@@ -2,8 +2,13 @@
 //!
 //! This crate is the ONE place a unit has a name. The service, the query
 //! service, the client plugin, its interface and the terminal view all
-//! depend on it; it depends on nothing of the chain, and its tests need
-//! none.
+//! depend on it. Declarations and plain arithmetic only: nothing here
+//! reads a table or calls the chain, and its tests need none.
+//!
+//! It also declares the service's UI events ([`ui`]: the service emits
+//! them, the client plugin decodes them) and holds the arithmetic of what
+//! a tie shows ([`tie`]: the query service and the client plugin answer
+//! by the same function).
 //!
 //! A UNIT is a number ([`Unit`], 16 bits) and one row of the table below:
 //! its letters, its name, and its PLACES, the number of decimal places its
@@ -37,6 +42,17 @@
 //! number: what a receipt stores and every answer gives.
 
 pub mod entry;
+pub mod tie;
+#[cfg(feature = "chain")]
+pub mod ui;
+
+// A view is built for wasm32-unknown-unknown and its host gives it `psi`
+// and nothing else. With `chain` this crate links `psibase`, whose own
+// dependencies import more there: such a view does not load.
+#[cfg(all(feature = "chain", target_arch = "wasm32", target_os = "unknown"))]
+compile_error!(
+    "favor-core's `chain` feature links psibase, which a view (wasm32-unknown-unknown) must not: take favor-core without it"
+);
 
 /// A unit's code: a row of [`UNITS`].
 ///

@@ -1,14 +1,32 @@
 //! Favor's terminal view without a client or a node: its screen is
-//! delivered a size and keys by hand, a fake plugin answers what the view
-//! asks, and the frames it sends are read back as text.
+//! delivered a size and keys by hand, and the frames it sends are read
+//! back as text.
+//!
+//! ITS PLUGIN IS PLAYED, and plays a stream. The view's prepared live
+//! queries are answered by the plugin's own schema over the plugin's own
+//! picture (`favor_client_plugin::query::Root`): the bytes the view reads
+//! are the bytes the plugin writes. Each open query is answered again
+//! when its answer changed, as the plugin's `live` does. What the chain
+//! says is put into that picture by the plugin's own fold of the
+//! service's events (`held::State::hears`), and what the person just did
+//! by `picture::begin`. What the view asks its plugin to DO a fake
+//! answers by hand, as the chain would have it.
 
 use favor_cli_view::__dispatcher as view;
-use favor_cli_view::{BALANCE, NO_PEOPLE, PAGE};
+use favor_cli_view::{queries, BALANCE, NOT_FOLLOWED, NO_PEOPLE, OLDER, PENDING, SIGN_IN};
+use favor_client_api::live::{self, kind};
 use favor_client_api::{self as api, api::args};
-use psibase_client_plugin::envelope::{Envelope, ERROR, HOST, OK};
+use favor_client_plugin::held::{self, Brought, Change};
+use favor_client_plugin::{picture, query::Root};
+use favor_core::entry::Kind;
+use favor_core::ui::FavorUi;
+use psibase::AccountNumber;
+use psibase_client_plugin::envelope::{Envelope, CANCEL, ERROR, HOST, NEXT, OK};
+use psibase_client_plugin::live::Live;
 use psibase_client_plugin::rt::testing as client;
 use psibase_client_plugin::term::{Frame, Key};
-use psibase_client_plugin::{Connection, Edge, Page, PageInfo};
+use psio::pssz::BoundedString;
+use std::collections::BTreeMap;
 
 const PLUGIN: &str = "favor";
 
@@ -20,6 +38,11 @@ const PSI: u16 = 1002;
 const HOUR: u16 = 1003;
 /// One PSI, in its smallest steps (4 places).
 const P: u64 = 10_000;
+/// The chain's time in these tests when the plugin reads the node, and in
+/// what was recorded: 2026-12-17 14:05 UTC. (The device's clock is set to
+/// it too when a world opens, and to anything else where a test shows
+/// that the view asks no clock of the device.)
+const NOW: u32 = 1_797_516_300;
 
 fn units() -> Vec<api::Unit> {
     [
@@ -49,14 +72,97 @@ fn said(amount: u64, unit: u16) -> String {
 /// Words no screen of this app says.
 const NEVER: &[&str] = &["debt", "owe", "iou", "collect", "repay", "credit"];
 
-/// The fake plugin: what it holds, what it was asked, what it refuses.
+fn account(name: &str) -> AccountNumber {
+    held::account(name).unwrap_or_else(|| panic!("{name:?} is no account name"))
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// A tie as the plugin holds it, of a row of these tests (what can flow
+/// is not held: the plugin works it out).
+fn held_tie(tie: &live::Tie, block: u32, entry: u64) -> (held::TieKey, held::Tie) {
+    (
+        (tie.unit, account(&tie.peer).value),
+        held::Tie {
+            you_extend: tie.you_extend,
+            they_extend: tie.they_extend,
+            your_fee_ppm: tie.your_fee_ppm,
+            their_fee_ppm: tie.their_fee_ppm,
+            your_forwarding: tie.your_forwarding,
+            their_forwarding: tie.their_forwarding,
+            standing: tie.shown_by_you as i64 - tie.shown_to_you as i64,
+            events_from: block + 1,
+            entry,
+        },
+    )
+}
+
+/// An entry as the plugin holds it (what its receipt holds), of a row of
+/// these tests.
+fn held_entry(entry: &live::Entry) -> held::Entry {
+    let who = |name: &str| (!name.is_empty()).then(|| account(name));
+    let (incoming, outgoing, received, sent) = match entry.kind {
+        // (The favor's size reached you; what was put on your side is
+        // that, or more where a row says those on the way kept a part.)
+        kind::SHOWN_TO_YOU | kind::INVITE_SHOWN_TO_YOU => (
+            None,
+            who(&entry.peer),
+            entry.amount,
+            entry.sent.max(entry.amount),
+        ),
+        kind::PASSED_ON => (
+            who(&entry.from),
+            who(&entry.to),
+            entry.amount + entry.earned,
+            entry.amount,
+        ),
+        _ => (who(&entry.peer), None, entry.amount, 0),
+    };
+    held::Entry {
+        id: entry.id,
+        kind: Kind::of_number(entry.kind).expect("one of the seven kinds"),
+        unit: entry.unit,
+        incoming,
+        outgoing,
+        received,
+        sent,
+        memo: entry.memo.clone(),
+        time: entry.time,
+    }
+}
+
+fn held_request(request: &live::Request) -> (held::Name, held::Request) {
+    (
+        request.name.clone().try_into().expect("32 bytes"),
+        held::Request {
+            unit: request.unit,
+            amount: request.amount,
+            expires_at: request.expires_at,
+            from: (!request.from.is_empty()).then(|| account(&request.from)),
+        },
+    )
+}
+
+/// The chain as these tests have it, the played plugin, and the screen.
 #[derive(Default)]
 struct World {
-    ties: Vec<api::Tie>,
-    /// The newest first, as the plugin gives them.
-    entries: Vec<api::Entry>,
-    requests: Vec<api::Request>,
-    settings: api::Settings,
+    /// What the chain holds for alice, in the words of the plugin's
+    /// queries. (What can flow is worked out by the plugin, not set here.)
+    ties: Vec<live::Tie>,
+    /// The newest first.
+    entries: Vec<live::Entry>,
+    /// Each with its secret where this device made it.
+    requests: Vec<live::Request>,
+    settings: live::Settings,
+    /// How far the chain's own time is past [`NOW`] at the plugin's next
+    /// read of the node, in seconds.
+    later: u32,
+    /// The chain's events do not reach the plugin.
+    not_followed: bool,
+    /// Nobody is signed in.
+    nobody: bool,
     /// What those who pass a favor on keep, in the next quote.
     fee: u64,
     refuse: Option<(&'static str, &'static str)>,
@@ -64,7 +170,15 @@ struct World {
     /// 16 bytes of that count here, so that a test can tell them apart.
     given: u8,
     asked: Vec<Envelope>,
+    /// The view's open live queries: the request, its query, the item sent last.
+    open: Vec<(u64, Vec<u8>, Vec<u8>)>,
+    /// How many items were sent to the view's open queries.
+    items: usize,
+    /// The block of the chain's last word.
+    block: u32,
     frame: Option<Frame>,
+    /// How many frames the view drew.
+    frames: usize,
     /// Every screen that was shown.
     shown: Vec<String>,
     /// The client's status line, as the view last set it.
@@ -73,38 +187,6 @@ struct World {
 
 fn ok<T: psio::pssz::PsszPack<psio::Pssz>>(value: &T) -> Result<Vec<u8>, String> {
     Ok(psio::to_pssz(value))
-}
-
-/// A page of `rows` as the plugin answers it: a cursor is a row's number.
-fn page_of<T: Clone>(rows: &[T], page: &Page) -> Connection<T> {
-    let from = page.after.as_ref().map_or(0, |cursor| {
-        cursor.parse::<usize>().expect("a cursor the plugin gave") + 1
-    });
-    let size = page.first.expect("the view pages forward") as usize;
-    let to = (from + size).min(rows.len());
-    Connection {
-        edges: (from..to)
-            .map(|n| Edge {
-                node: rows[n].clone(),
-                cursor: n.to_string(),
-            })
-            .collect(),
-        page_info: PageInfo {
-            has_next_page: to < rows.len(),
-            has_previous_page: from > 0,
-            start_cursor: if from < to {
-                from.to_string()
-            } else {
-                String::new()
-            },
-            end_cursor: if from < to {
-                (to - 1).to_string()
-            } else {
-                String::new()
-            },
-        },
-        block: 7,
-    }
 }
 
 fn done(text: impl Into<String>) -> api::Done {
@@ -117,6 +199,105 @@ fn done(text: impl Into<String>) -> api::Done {
 }
 
 impl World {
+    fn user(&self) -> &'static str {
+        if self.nobody {
+            ""
+        } else {
+            "alice"
+        }
+    }
+
+    /// The plugin's picture is what the chain holds now, as its read of
+    /// the node brings it.
+    fn read(&mut self) {
+        self.block += 1;
+        let block = self.block;
+        // (The number of alice's newest entry: what is read is as of it.)
+        let entry = self.entries.iter().map(|entry| entry.id).max().unwrap_or(0);
+        picture::as_new();
+        picture::user_is(self.user());
+        picture::held(|held| {
+            held.take(
+                vec![
+                    Brought::Ties {
+                        rows: self
+                            .ties
+                            .iter()
+                            .map(|tie| held_tie(tie, block, entry))
+                            .collect(),
+                        more: false,
+                        entry,
+                    },
+                    Brought::Settings {
+                        request_only: self.settings.request_only,
+                        ready: self.settings.routing_ready,
+                    },
+                    Brought::Requests {
+                        rows: self.requests.iter().map(held_request).collect(),
+                        more: false,
+                        time: NOW + self.later,
+                    },
+                    Brought::History {
+                        rows: self.entries.iter().map(held_entry).collect(),
+                        more: false,
+                        before: String::new(),
+                        entry,
+                    },
+                ],
+                (block, block),
+            )
+        });
+    }
+
+    /// What the plugin answers a prepared query with, now: its own schema
+    /// over its own picture.
+    fn live(&self, query: &[u8]) -> Vec<u8> {
+        let secrets: BTreeMap<[u8; 32], [u8; 32]> = self
+            .requests
+            .iter()
+            .filter(|request| !request.secret.is_empty())
+            .map(|request| {
+                (
+                    request.name[..].try_into().expect("a name is 32 bytes"),
+                    request.secret[..].try_into().expect("a secret is 32 bytes"),
+                )
+            })
+            .collect();
+        let root = Root::new(self.user().to_string(), Some(secrets));
+        let answer =
+            psio::graphql::service::answer(&root, query, &psio::graphql::Limits::default());
+        psio::to_pssz(&Live {
+            // (As the plugin says it: the block what the query selects is as of.)
+            block: picture::as_of(&root.reads.take()),
+            pending: root.pending.get(),
+            followed: !self.not_followed,
+            answer,
+        })
+    }
+
+    /// Every open query whose answer changed is answered again, as the
+    /// plugin's `live` does. NO KEY IS PRESSED HERE.
+    fn push(&mut self) {
+        for at in 0..self.open.len() {
+            let item = self.live(&self.open[at].1);
+            if item != self.open[at].2 {
+                self.open[at].2 = item.clone();
+                self.items += 1;
+                client::reply(view, self.open[at].0, NEXT, item);
+            }
+        }
+        self.pump();
+    }
+
+    /// The chain says this to alice's plugin, whose own fold takes it;
+    /// the open queries are answered again. No key is pressed.
+    fn chain_says(&mut self, event: FavorUi) {
+        self.block += 1;
+        let block = self.block;
+        picture::held(|held| held.hears(&event, block));
+        self.push();
+    }
+
     fn answer(&mut self, e: &Envelope) -> Result<Vec<u8>, String> {
         if let Some((method, words)) = self.refuse {
             if e.method == method {
@@ -126,19 +307,6 @@ impl World {
         let b = &e.body[..];
         match e.method.as_str() {
             "units" => ok(&units()),
-            "people" => ok(&page_of(
-                &self.ties,
-                &psio::from_pssz::<args::people>(b).unwrap().page,
-            )),
-            "history" => ok(&page_of(
-                &self.entries,
-                &psio::from_pssz::<args::history>(b).unwrap().page,
-            )),
-            "requests" => ok(&page_of(
-                &self.requests,
-                &psio::from_pssz::<args::requests>(b).unwrap().page,
-            )),
-            "settings" => ok(&self.settings),
             "quote" => {
                 let a = psio::from_pssz::<args::quote>(b).unwrap();
                 ok(&api::Quote {
@@ -147,20 +315,20 @@ impl World {
                     amount: a.amount,
                     fee: self.fee,
                     total: a.amount + self.fee,
-                    expires_at: 1_797_516_300,
+                    expires_at: NOW,
                     reference: [0x5a; 16],
                     encoded_route: b"sealed".to_vec(),
                 })
             }
             "record_favor" => {
                 let a = psio::from_pssz::<args::record_favor>(b).unwrap();
-                // As the service: the balance moves in the payee's favor.
+                // As the service: the tie moves in the payee's favor.
                 if let Some(tie) = self
                     .ties
                     .iter_mut()
                     .find(|tie| tie.peer == a.quote.payee && tie.unit == a.quote.unit)
                 {
-                    tie.shown_to_you = a.quote.amount;
+                    tie.shown_to_you += a.quote.amount;
                 }
                 ok(&done(format!(
                     "Recorded: a favor of {} that @{} showed you.",
@@ -179,13 +347,11 @@ impl World {
                         (tie.you_extend, tie.your_fee_ppm, tie.your_forwarding) =
                             (a.amount, a.fee_ppm, a.forwarding)
                     }
-                    None => self.ties.push(api::Tie {
-                        peer: a.peer.clone(),
-                        unit: a.unit,
+                    None => self.ties.push(live::Tie {
                         you_extend: a.amount,
                         your_fee_ppm: a.fee_ppm,
                         your_forwarding: a.forwarding,
-                        ..tie("", 0, 0, 0)
+                        ..tie(&a.peer, a.unit, 0, 0)
                     }),
                 }
                 ok(&done(if a.amount == 0 {
@@ -204,6 +370,14 @@ impl World {
             }
             "record_return" => {
                 let a = psio::from_pssz::<args::record_return>(b).unwrap();
+                // As the service: what you have shown them is that much less.
+                if let Some(tie) = self
+                    .ties
+                    .iter_mut()
+                    .find(|tie| tie.peer == a.peer && tie.unit == a.unit)
+                {
+                    tie.shown_by_you -= a.amount;
+                }
                 ok(&done(format!(
                     "Recorded: @{} returned a favor of {}.",
                     a.peer,
@@ -218,23 +392,23 @@ impl World {
             }
             "create_request" => {
                 let a = psio::from_pssz::<args::create_request>(b).unwrap();
-                let (hash, secret) = ([0xc0; 32], [0x5e; 32]);
-                let expires_at = self.settings.server_time + a.valid_seconds;
+                let (name, secret) = ([0xc0; 32], [0x5e; 32]);
+                let expires_at = NOW + a.valid_seconds;
                 self.requests.insert(
                     0,
-                    api::Request {
-                        hash,
+                    live::Request {
+                        name: name.to_vec(),
                         unit: a.unit,
                         amount: a.amount,
                         expires_at,
                         from: a.from,
-                        secret: Some(secret),
+                        secret: secret.to_vec(),
                         ..Default::default()
                     },
                 );
                 ok(&api::Made {
                     done: done("Request made. Give its secret to the person it is for."),
-                    hash,
+                    hash: name,
                     secret,
                     expires_at,
                 })
@@ -243,7 +417,7 @@ impl World {
                 // The chain deletes a withdrawn request: it is listed no more.
                 let hash = psio::from_pssz::<args::revoke_request>(b).unwrap().hash;
                 let listed = self.requests.len();
-                self.requests.retain(|request| request.hash != hash);
+                self.requests.retain(|request| request.name[..] != hash[..]);
                 assert_eq!(self.requests.len() + 1, listed, "a request");
                 ok(&done("Request revoked: it cannot be used any more."))
             }
@@ -264,16 +438,55 @@ impl World {
                 if e.to == HOST {
                     match e.method.as_str() {
                         "frame" => {
+                            self.frames += 1;
                             self.frame = Some(psio::from_pssz::<(Frame,)>(&e.body).unwrap().0)
                         }
                         "hint" => self.hint = psio::from_pssz::<(String,)>(&e.body).unwrap().0,
                         "quit" => self.asked.push(e),
+                        // A live query the view let go of.
+                        CANCEL => {
+                            let request = psio::from_pssz::<u64>(&e.body).unwrap();
+                            let before = self.open.len();
+                            self.open.retain(|open| open.0 != request);
+                            assert_eq!(self.open.len() + 1, before, "an open query is let go of");
+                        }
                         other => panic!("the view asked its client for {other}"),
                     }
                     continue;
                 }
+                // A live query: answered now, and kept open.
+                if e.method == "live" {
+                    match self.refuse.filter(|(method, _)| *method == "live") {
+                        Some((_, words)) => {
+                            client::reply(view, e.request, ERROR, psio::to_pssz(&words.to_string()))
+                        }
+                        None => {
+                            let query = psio::from_pssz::<(Vec<u8>,)>(&e.body).unwrap().0;
+                            let item = self.live(&query);
+                            self.open.push((e.request, query, item.clone()));
+                            client::reply(view, e.request, NEXT, item);
+                        }
+                    }
+                    self.asked.push(e);
+                    continue;
+                }
+                let changes = !matches!(e.method.as_str(), "units" | "quote");
                 match self.answer(&e) {
-                    Ok(body) => client::reply(view, e.request, OK, body),
+                    Ok(body) => {
+                        client::reply(view, e.request, OK, body);
+                        // What it changed the chain says: the open queries are answered again.
+                        if changes {
+                            self.read();
+                            for at in 0..self.open.len() {
+                                let item = self.live(&self.open[at].1);
+                                if item != self.open[at].2 {
+                                    self.open[at].2 = item.clone();
+                                    self.items += 1;
+                                    client::reply(view, self.open[at].0, NEXT, item);
+                                }
+                            }
+                        }
+                    }
                     Err(words) => {
                         client::reply(view, e.request, ERROR, psio::to_pssz(&words.to_string()))
                     }
@@ -298,15 +511,22 @@ impl World {
 
     fn open(mut self) -> World {
         client::reset();
-        client::login(view, "alice", PLUGIN, "c0ffee");
+        client::set_now(u64::from(NOW) * 1000);
+        self.read();
+        client::login(view, self.user(), PLUGIN, "c0ffee");
         assert!(
             client::sent().is_empty(),
             "a view does nothing until it has a screen"
         );
         client::request(view, HOST, 0, "resize", psio::to_pssz(&(150u16, 34u16)));
         self.pump();
-        // The units are asked for once, before anything is shown in them.
-        assert_eq!(self.commands(), ["units", "people", "settings"]);
+        // The units are asked for once, and then the one live query of
+        // the people and the settings is opened: nothing is read.
+        assert_eq!(self.commands(), ["units", "live"]);
+        assert_eq!(
+            self.open[0].1,
+            queries::people::Variables {}.request().unwrap()
+        );
         self.asked.clear();
         self
     }
@@ -342,6 +562,11 @@ impl World {
             .rev()
             .find(|e| e.to == PLUGIN && e.method == method)
             .unwrap_or_else(|| panic!("{method} was not asked: {:?}", self.commands()))
+    }
+
+    /// The queries the view has open now.
+    fn queries(&self) -> Vec<&[u8]> {
+        self.open.iter().map(|open| &open.1[..]).collect()
     }
 
     fn hint(&self) -> String {
@@ -392,8 +617,8 @@ impl World {
     }
 }
 
-fn tie(peer: &str, unit: u16, shown_to_you: u64, shown_by_you: u64) -> api::Tie {
-    api::Tie {
+fn tie(peer: &str, unit: u16, shown_to_you: u64, shown_by_you: u64) -> live::Tie {
+    live::Tie {
         peer: peer.into(),
         unit,
         shown_to_you,
@@ -406,21 +631,27 @@ fn tie(peer: &str, unit: u16, shown_to_you: u64, shown_by_you: u64) -> api::Tie 
         their_fee_ppm: 0,
         your_forwarding: true,
         their_forwarding: true,
+        pending: false,
     }
 }
 
-fn entry(id: u32, kind: u8, peer: &str, amount: u64, memo: &str) -> api::Entry {
-    api::Entry {
-        id: u64::from(id),
+fn entry(id: u64, kind: u8, peer: &str, amount: u64, memo: &str) -> live::Entry {
+    live::Entry {
+        id,
         kind,
         unit: PSI,
         peer: peer.into(),
         amount,
         earned: 0,
         memo: memo.into(),
-        time: 1_797_516_300,
+        time: NOW,
         ..Default::default()
     }
+}
+
+/// The note of a favor, as an event carries it.
+fn note(text: &str) -> BoundedString<256> {
+    BoundedString(text.to_string())
 }
 
 /// A newcomer (alice) whom dan invited with 200 PSI, and who has shown bob
@@ -429,17 +660,15 @@ fn entry(id: u32, kind: u8, peer: &str, amount: u64, memo: &str) -> api::Entry {
 fn world() -> World {
     // The newcomer's own side of the invite's tie is not set: it extends
     // nothing, keeps nothing and passes nothing on.
-    let invited = api::Tie {
+    let invited = live::Tie {
         they_extend: 200 * P,
         can_flow_to_them: 200 * P,
         your_forwarding: false,
         ..tie("dan", PSI, 200 * P, 0)
     };
-    let friend = api::Tie {
+    let friend = live::Tie {
         you_extend: 1000,
         they_extend: 1000,
-        can_flow_to_you: 1350,
-        can_flow_to_them: 650,
         your_fee_ppm: 2500,
         their_forwarding: false,
         ..tie("bob", HOUR, 0, 350)
@@ -447,29 +676,23 @@ fn world() -> World {
     World {
         ties: vec![friend, invited],
         entries: vec![
-            api::Entry {
+            live::Entry {
                 unit: HOUR,
-                ..entry(
-                    9,
-                    api::kind::SHOWN_BY_YOU,
-                    "bob",
-                    350,
-                    "helped move the piano",
-                )
+                ..entry(9, kind::SHOWN_BY_YOU, "bob", 350, "helped move the piano")
             },
-            api::Entry {
+            live::Entry {
                 from: "carol".into(),
                 to: "erin".into(),
                 peer: String::new(),
                 earned: P / 4,
-                ..entry(5, api::kind::PASSED_ON, "", 10 * P, "")
+                ..entry(5, kind::PASSED_ON, "", 10 * P, "")
             },
-            entry(1, api::kind::INVITE_SHOWN_TO_YOU, "dan", 200 * P, ""),
+            entry(1, kind::INVITE_SHOWN_TO_YOU, "dan", 200 * P, ""),
         ],
-        settings: api::Settings {
+        settings: live::Settings {
             request_only: false,
             routing_ready: true,
-            server_time: 1_797_516_300,
+            pending: false,
         },
         fee: 0,
         ..World::default()
@@ -487,14 +710,12 @@ fn the_people_are_listed_each_with_its_figures() {
     );
     // An amount is written with its unit's places: 350 of the hour's
     // smallest steps is 3.50, and a whole number of a unit has no fraction.
-    assert_eq!(
-        w.line("@bob"),
-        "> @bob HOUR 0.00 3.50 10.00 10.00 13.50 6.50"
-    );
+    // (In the plugin's order: by unit, then by account.)
     assert_eq!(
         w.line("@dan"),
-        "@dan PSI 200.00 0.00 0.00 200.00 0.00 200.00"
+        "> @dan PSI 200.00 0.00 0.00 200.00 0.00 200.00"
     );
+    assert_eq!(w.line("@bob"), "@bob HOUR 0.00 3.50 10.00 10.00 13.50 6.50");
     assert!(w.hint().contains("e: extend good will") && w.hint().contains("f: record a favor"));
 }
 
@@ -512,11 +733,10 @@ fn somebody_new_is_told_how_to_begin() {
 #[test]
 fn one_person_is_shown_in_full() {
     let mut w = world().open();
-    w.key("Down");
     w.key("Enter");
     assert!(
         w.commands().is_empty(),
-        "a person is shown from what was read"
+        "a person is shown from the answer that is there"
     );
     assert_eq!(w.line("@dan ·"), "@dan · PSI");
     assert!(w
@@ -548,7 +768,7 @@ fn one_person_is_shown_in_full() {
     );
     // The other one: what is kept and passed on, each side's own.
     w.key("Esc");
-    w.key("Up");
+    w.key("Down");
     w.key("Enter");
     assert!(w
         .screen()
@@ -561,45 +781,50 @@ fn one_person_is_shown_in_full() {
         .contains("By way of @bob toward you: no; they keep 0 millionths."));
 }
 
+/// A long list is all in the one answer: it is scrolled, and nothing is
+/// asked for on the way.
 #[test]
-fn a_long_list_is_read_a_page_at_a_time() {
-    let ties: Vec<api::Tie> = (0..PAGE + 5)
+fn a_long_list_is_all_there_and_is_scrolled() {
+    let ties: Vec<live::Tie> = (0..40)
         .map(|n| tie(&format!("friend{n:02}"), HOUR, 0, 100))
         .collect();
     let mut w = World { ties, ..world() }.open();
-    assert!(w.screen().contains("There are more: m reads on."));
-    for _ in 0..PAGE - 1 {
-        w.key("Down");
-    }
-    assert!(w.line(&format!("friend{:02}", PAGE - 1)).starts_with('>'));
-    w.key("Down");
+    let rows = w
+        .screen()
+        .lines()
+        .filter(|line| line.contains("@friend"))
+        .count();
     assert!(
-        w.line(&format!("friend{:02}", PAGE - 1)).starts_with('>'),
-        "nothing beyond what was read"
+        (1..40).contains(&rows),
+        "the screen has room for some of them:\n{}",
+        w.screen()
     );
-    w.key("m");
-    assert_eq!(w.commands(), ["people"]);
-    let asked = psio::from_pssz::<args::people>(&w.last("people").body)
-        .unwrap()
-        .page;
-    assert_eq!(asked, Page::after(PAGE, (PAGE - 1).to_string()));
-    assert!(!w.screen().contains("There are more"));
-    for _ in 0..5 {
+    let mut reached = std::collections::BTreeSet::new();
+    for _ in 0..45 {
+        let chosen = w
+            .screen()
+            .lines()
+            .find(|line| line.starts_with('>'))
+            .expect("a chosen row")
+            .to_string();
+        reached.insert(chosen);
         w.key("Down");
     }
-    assert!(w.line(&format!("friend{:02}", PAGE + 4)).starts_with('>'));
+    assert_eq!(reached.len(), 40, "every one of them is reached");
+    assert!(w.commands().is_empty(), "{:?}", w.commands());
 }
 
 #[test]
 fn the_history_says_each_entry_in_a_sentence() {
     let mut w = world().open();
     w.key("h");
-    assert_eq!(w.commands(), ["history"]);
+    // The history's query is opened when its screen is come to.
+    assert_eq!(w.commands(), ["live"]);
     assert_eq!(
-        psio::from_pssz::<args::history>(&w.last("history").body)
+        w.queries()[1],
+        queries::history::Variables { first: OLDER as _ }
+            .request()
             .unwrap()
-            .page,
-        Page::first(PAGE)
     );
     let screen = w.flat();
     assert!(
@@ -614,6 +839,11 @@ fn the_history_says_each_entry_in_a_sentence() {
     assert!(!screen.contains("Invite: fuel"));
     w.key("Esc");
     assert!(w.screen().contains("Person"));
+    assert_eq!(
+        w.queries().len(),
+        1,
+        "the history's query is let go of when its screen is left"
+    );
 }
 
 /// The one who records a favor reads the favor's size, as the one who
@@ -623,22 +853,22 @@ fn the_history_says_each_entry_in_a_sentence() {
 fn a_favor_others_kept_a_part_of_says_its_size_and_what_was_kept() {
     let mut world = world();
     world.entries = vec![
-        api::Entry {
+        live::Entry {
             received: 10 * P + 100,
             sent: 10 * P + 2_200,
             ..entry(
                 12,
-                api::kind::SHOWN_TO_YOU,
+                kind::SHOWN_TO_YOU,
                 "carol",
                 10 * P + 100,
                 "the long ladder",
             )
         },
         // Nobody kept anything on the way: nothing more is said.
-        api::Entry {
+        live::Entry {
             received: 3 * P,
             sent: 3 * P,
-            ..entry(11, api::kind::SHOWN_TO_YOU, "bob", 3 * P, "tea")
+            ..entry(11, kind::SHOWN_TO_YOU, "bob", 3 * P, "tea")
         },
     ];
     let mut w = world.open();
@@ -654,20 +884,26 @@ fn a_favor_others_kept_a_part_of_says_its_size_and_what_was_kept() {
 
 #[test]
 fn older_history_is_read_on_request() {
-    let entries: Vec<api::Entry> = (0..PAGE + 3)
+    let entries: Vec<live::Entry> = (0..u64::from(OLDER) + 3)
         .rev()
-        .map(|n| entry(n + 1, api::kind::SHOWN_TO_YOU, "bob", P, ""))
+        .map(|n| entry(n + 1, kind::SHOWN_TO_YOU, "bob", P, ""))
         .collect();
     let mut w = World { entries, ..world() }.open();
     w.key("h");
     assert!(w.screen().contains("There are older ones: m reads on."));
     w.asked.clear();
     w.key("m");
+    // More of it is asked for: the query is opened for twice as many, in
+    // place of the one before.
+    assert_eq!(w.commands(), ["live"]);
+    assert_eq!(w.queries().len(), 2);
     assert_eq!(
-        psio::from_pssz::<args::history>(&w.last("history").body)
-            .unwrap()
-            .page,
-        Page::after(PAGE, (PAGE - 1).to_string())
+        w.queries()[1],
+        queries::history::Variables {
+            first: (2 * OLDER) as _
+        }
+        .request()
+        .unwrap()
     );
     // The first of the older ones is at the top; the oldest is there.
     assert!(
@@ -700,20 +936,23 @@ fn good_will_is_extended_to_somebody_new() {
         (a.peer.as_str(), a.unit, a.amount, a.fee_ppm, a.forwarding),
         ("carol", PSI, 50 * P, 0, true)
     );
-    // What is shown was read again, and the plugin's sentence is said.
-    assert_eq!(w.commands(), ["extend", "people", "settings"]);
+    // Nothing is read after it: the open query's next answer has the
+    // tie, and the plugin's sentence is said.
+    assert_eq!(w.commands(), ["extend"]);
     assert!(w
         .screen()
         .contains("You extend @carol good will of 50.00 PSI."));
+    // (The figures are the plugin's: 50 PSI of favor can now flow to carol.)
     assert_eq!(
         w.line("@carol"),
-        "@carol PSI 0.00 0.00 50.00 0.00 0.00 0.00"
+        "@carol PSI 0.00 0.00 50.00 0.00 0.00 50.00"
     );
 }
 
 #[test]
 fn good_will_is_changed_and_ended_from_the_persons_own_screen() {
     let mut w = world().open();
+    w.key("Down");
     w.key("Enter");
     w.key("e");
     // What is there now is what the form begins with.
@@ -770,10 +1009,35 @@ fn good_will_is_changed_and_ended_from_the_persons_own_screen() {
         .contains("Your good will to @bob in HOUR has ended."));
 }
 
+/// The way of a favor is sealed: the view is told what is kept on it and
+/// nothing of who is on it. So it calls no favor direct. (Seen on a chain:
+/// a favor that went by way of somebody who keeps nothing was shown as
+/// "recorded directly between the two of you".)
+#[test]
+fn a_favor_whose_way_keeps_nothing_is_not_called_direct() {
+    // Somebody you have no tie with: the favor can only go by way of others.
+    let mut w = world().open();
+    w.key("f");
+    w.type_in("erin");
+    w.key("Tab");
+    w.key("Tab");
+    w.type_in("5");
+    w.key("Enter");
+    let screen = w.flat();
+    assert!(
+        screen.contains(
+            "@erin showed you a favor of 5.00 PSI. It goes by way of others, who keep nothing of it."
+        ),
+        "{screen}"
+    );
+    assert!(!screen.contains("directly"), "{screen}");
+}
+
+/// (With a tie of your own to them it may be between the two of you, and may
+/// not: what is known is said.)
 #[test]
 fn a_favor_is_quoted_first_and_recorded_on_a_yes() {
     let mut w = world().open();
-    w.key("Down");
     w.key("Enter");
     w.key("f");
     assert!(w.screen().contains("Record a favor somebody showed you"));
@@ -796,7 +1060,7 @@ fn a_favor_is_quoted_first_and_recorded_on_a_yes() {
         ("dan", PSI, 12 * P, None)
     );
     let screen = w.flat();
-    assert!(screen.contains("Record this favor? @dan showed you a favor of 12.00 PSI. It is recorded directly between the two of you. Note: “lunch”"), "{screen}");
+    assert!(screen.contains("Record this favor? @dan showed you a favor of 12.00 PSI. Nothing of it is kept on its way. Note: “lunch”"), "{screen}");
     assert!(w.hint().contains("y: record it"));
 
     // Back, and nothing was recorded; again, and a yes records what was quoted.
@@ -806,7 +1070,8 @@ fn a_favor_is_quoted_first_and_recorded_on_a_yes() {
     w.key("y");
     assert_eq!(
         w.commands(),
-        ["quote", "quote", "record_favor", "people", "settings"]
+        ["quote", "quote", "record_favor"],
+        "nothing is read after it"
     );
     let a = psio::from_pssz::<args::record_favor>(&w.last("record_favor").body).unwrap();
     assert_eq!(
@@ -884,6 +1149,7 @@ fn a_secret_that_is_not_64_hex_digits_is_refused_before_anything_is_asked() {
 #[test]
 fn a_favor_returned_is_recorded() {
     let mut w = world().open();
+    w.key("Down");
     w.key("Enter");
     w.key("t");
     assert!(w.screen().contains("Record a favor returned"));
@@ -917,6 +1183,7 @@ fn a_return_tried_again_is_sent_under_the_same_reference() {
         ..world()
     }
     .open();
+    w.key("Down");
     w.key("Enter");
     w.key("t");
     w.type_in("1.5");
@@ -928,9 +1195,12 @@ fn a_return_tried_again_is_sent_under_the_same_reference() {
     );
     w.refuse = None;
     w.key("Enter");
-    assert!(w
-        .screen()
-        .contains("Recorded: @bob returned a favor of 1.50 HOUR."));
+    assert!(
+        w.screen()
+            .contains("Recorded: @bob returned a favor of 1.50 HOUR."),
+        "{}",
+        w.screen()
+    );
     let references = |w: &World| -> Vec<[u8; 16]> {
         w.asked
             .iter()
@@ -969,32 +1239,37 @@ fn a_return_tried_again_is_sent_under_the_same_reference() {
 #[test]
 fn a_request_that_ran_out_is_listed_until_it_is_withdrawn() {
     let mut world = world();
-    let now = world.settings.server_time;
     world.requests = vec![
-        api::Request {
-            hash: [0xa1; 32],
+        live::Request {
+            name: [0xa1; 32].to_vec(),
             unit: PSI,
             amount: 5 * P,
-            expires_at: now - 1,
+            expires_at: NOW - 1,
             ..Default::default()
         },
-        api::Request {
-            hash: [0xb2; 32],
+        live::Request {
+            name: [0xb2; 32].to_vec(),
             unit: PSI,
-            expires_at: now + 600,
+            expires_at: NOW + 600,
             from: "bob".into(),
             ..Default::default()
         },
     ];
     let mut w = world.open();
     w.key("q");
-    assert_eq!(w.line("State"), "Request State Amount For Good until");
-    assert!(w
-        .line("a1a1a1a1a1a1")
-        .starts_with("> a1a1a1a1a1a1 ran out 5.00 PSI anybody"));
-    assert!(w
-        .line("b2b2b2b2b2b2")
-        .starts_with("b2b2b2b2b2b2 open any PSI @bob"));
+    assert_eq!(
+        w.line("Runs out"),
+        "Request Amount For Runs out (the chain's time when read: 2026-12-17 14:05 UTC)"
+    );
+    assert_eq!(
+        w.line("a1a1a1a1a1a1"),
+        "> a1a1a1a1a1a1 5.00 PSI anybody ran out 2026-12-17 14:04 UTC"
+    );
+    // (One that has not run out by the chain's time: WHEN it runs out.)
+    assert_eq!(
+        w.line("b2b2b2b2b2b2"),
+        "b2b2b2b2b2b2 any PSI @bob 2026-12-17 14:15 UTC"
+    );
     w.key("v");
     assert!(w
         .flat()
@@ -1007,14 +1282,20 @@ fn a_request_that_ran_out_is_listed_until_it_is_withdrawn() {
         [0xa1; 32]
     );
     assert!(!w.screen().contains("a1a1a1a1a1a1"), "{}", w.screen());
-    assert!(w.line("b2b2b2b2b2b2").starts_with("> b2b2b2b2b2b2 open"));
+    assert!(w
+        .line("b2b2b2b2b2b2")
+        .starts_with("> b2b2b2b2b2b2 any PSI @bob 2026-12-17 14:15 UTC"));
 }
 
 #[test]
 fn a_request_is_made_shown_with_its_secret_and_revoked() {
     let mut w = world().open();
     w.key("q");
-    assert_eq!(w.commands(), ["requests"]);
+    assert_eq!(w.commands(), ["live"]);
+    assert_eq!(
+        w.queries()[1],
+        queries::requests::Variables {}.request().unwrap()
+    );
     assert!(w.screen().contains("No requests yet. n makes one."));
     w.key("n");
     assert!(w.screen().contains("New request"));
@@ -1032,7 +1313,7 @@ fn a_request_is_made_shown_with_its_secret_and_revoked() {
         .contains("Request made. Give its secret to the person it is for."));
     assert_eq!(
         w.line("c0c0c0c0c0c0"),
-        "> c0c0c0c0c0c0 open any PSI @bob 2026-12-24 14:05 UTC"
+        "> c0c0c0c0c0c0 any PSI @bob 2026-12-24 14:05 UTC"
     );
     assert!(w.screen().contains(&"5e".repeat(32)), "its secret is shown");
 
@@ -1079,7 +1360,8 @@ fn the_settings_are_shown_and_requests_only_is_switched() {
         "Requests only off: anybody who has a way to you can record a favor you showed them"
     ));
     assert!(w.flat().contains("Recording favors ready"));
-    assert!(w.flat().contains("The chain's time 2026-12-17 14:05 UTC"));
+    // (No time is said here: the view asks no clock of the device.)
+    assert!(!w.flat().contains("The time here"), "{}", w.screen());
     w.key("o");
     assert!(
         psio::from_pssz::<args::set_receiving>(&w.last("set_receiving").body)
@@ -1097,7 +1379,7 @@ fn the_settings_are_shown_and_requests_only_is_switched() {
 #[test]
 fn a_network_that_has_not_set_recording_up_is_said_so() {
     let mut w = World {
-        settings: api::Settings {
+        settings: live::Settings {
             routing_ready: false,
             ..world().settings
         },
@@ -1118,7 +1400,6 @@ fn a_refusal_is_said_in_the_plugins_words_and_nothing_is_lost() {
         ..world()
     }
     .open();
-    w.key("Down");
     w.key("Enter");
     w.key("f");
     w.type_in("999");
@@ -1137,18 +1418,16 @@ fn a_refusal_is_said_in_the_plugins_words_and_nothing_is_lost() {
 
 #[test]
 fn nobody_signed_in_is_asked_to_sign_in() {
-    const SIGN_IN: &str = "not-signed-in: Sign in to see the favors you have given and been shown.";
-    let mut w = World {
-        refuse: Some(("people", SIGN_IN)),
+    let w = World {
+        nobody: true,
         ..world()
-    };
-    client::reset();
-    client::login(view, "", PLUGIN, "c0ffee");
-    client::request(view, HOST, 0, "resize", psio::to_pssz(&(150u16, 34u16)));
-    w.pump();
-    assert!(w
-        .screen()
-        .contains("Sign in to see the favors you have given and been shown."));
+    }
+    .open();
+    assert_eq!(
+        SIGN_IN,
+        "Sign in to see the favors you have given and been shown."
+    );
+    assert!(w.screen().contains(SIGN_IN));
     assert!(!w.screen().contains("not-signed-in"));
 }
 
@@ -1274,14 +1553,14 @@ fn what_is_not_a_unit_or_an_amount_of_it_is_said_before_anything_is_asked() {
 #[test]
 fn good_will_that_is_shown_is_sent_back_as_it_was() {
     let mut w = World {
-        ties: vec![api::Tie {
+        ties: vec![live::Tie {
             you_extend: 1234,
             ..tie("bob", 414, 0, 0)
         }],
         ..world()
     }
     .open();
-    assert_eq!(w.line("@bob"), "> @bob KWD 0.00 0.00 1.234 0.00 0.00 0.00");
+    assert_eq!(w.line("@bob"), "> @bob KWD 0.00 0.00 1.234 0.00 0.00 1.234");
     w.key("Enter");
     w.key("e");
     assert_eq!(
@@ -1291,4 +1570,326 @@ fn good_will_that_is_shown_is_sent_back_as_it_was() {
     w.key("Enter");
     let a = psio::from_pssz::<args::extend>(&w.last("extend").body).unwrap();
     assert_eq!((a.unit, a.amount), (414, 1234));
+}
+
+/// The columns of a person's row, without the mark of the chosen one:
+/// person, unit, showed you, you showed, you extend, they extend, can
+/// flow to you, can flow back.
+fn columns(w: &World, peer: &str) -> Vec<String> {
+    w.line(peer)
+        .trim_start_matches("> ")
+        .split(' ')
+        .map(str::to_string)
+        .collect()
+}
+
+/// THE OTHER SIDE CHANGES A TIE. The chain's event reaches the plugin,
+/// whose fold takes it, and the view's open query is answered again: the
+/// screen shows it with no key pressed and nothing asked.
+#[test]
+fn a_tie_changed_by_the_other_side_shows_with_no_key_pressed() {
+    let mut w = world().open();
+    assert_eq!(columns(&w, "@bob")[5], "10.00");
+    let (frames, items) = (w.frames, w.items);
+    // bob extends alice 25 hours where it was 10.
+    w.chain_says(FavorUi::Extended {
+        by: account("bob"),
+        to: account("alice"),
+        unit: favor_core::Unit(HOUR),
+        by_limit: 2500,
+        by_fee_ppm: 0,
+        by_forwarding: false,
+        to_limit: 1000,
+        to_fee_ppm: 2500,
+        to_forwarding: true,
+        // (Negative: `to`, alice, has shown `by` that much.)
+        balance: -350,
+    });
+    assert_eq!(w.items, items + 1, "the one open query is answered again");
+    assert!(w.frames > frames, "and the view draws the answer");
+    assert_eq!(
+        columns(&w, "@bob")[..6],
+        ["@bob", "HOUR", "0.00", "3.50", "10.00", "25.00"]
+    );
+    // The other tie is as it was, and nothing was asked.
+    assert_eq!(
+        w.line("@dan"),
+        "> @dan PSI 200.00 0.00 0.00 200.00 0.00 200.00"
+    );
+    assert!(w.commands().is_empty(), "{:?}", w.commands());
+    // An event that changes nothing this view shows draws nothing.
+    let frames = w.frames;
+    w.chain_says(FavorUi::Withdrawn {
+        account: account("alice"),
+        request: [7; 32],
+    });
+    assert_eq!((w.items, w.frames), (items + 1, frames));
+}
+
+/// SOMEBODY RECORDS A FAVOR YOU SHOWED THEM while the history is open:
+/// the entry is there, the newest first, with no key pressed; and the tie
+/// moved, in the other open query's answer.
+#[test]
+fn a_favor_recorded_for_you_shows_in_the_open_history_with_no_key_pressed() {
+    let mut w = world().open();
+    w.key("h");
+    assert!(w.row_begins("9 ") && !w.row_begins("10 "));
+    w.asked.clear();
+    let frames = w.frames;
+    // bob records a favor of 1.5 hours that alice showed him: her next
+    // entry (the newest she has is her 9th).
+    w.chain_says(FavorUi::Recorded {
+        account: account("alice"),
+        id: 10,
+        unit: favor_core::Unit(HOUR),
+        time: i64::from(NOW) + 60,
+        from: Some(account("bob")),
+        received: 150,
+        to: None,
+        sent: 0,
+        payer: Some(account("bob")),
+        payee: None,
+        note: note("tea and a talk"),
+        request: None,
+    });
+    assert!(w.frames > frames, "the view draws the answer");
+    let screen = w.flat();
+    assert!(
+        screen.contains(
+            "10 2026-12-17 14:06 UTC You showed @bob a favor of 1.50 HOUR “tea and a talk”"
+        ),
+        "{screen}"
+    );
+    let at = |row: &str| {
+        screen
+            .find(row)
+            .unwrap_or_else(|| panic!("{row}: {screen}"))
+    };
+    assert!(
+        at("10 2026-12-17 14:06") < at("9 2026-12-17 14:05"),
+        "the newest is first"
+    );
+    assert!(w.commands().is_empty(), "{:?}", w.commands());
+    // The tie: 3.50 hours shown, and 1.50 more.
+    w.key("Esc");
+    assert_eq!(columns(&w, "@bob")[..4], ["@bob", "HOUR", "0.00", "5.00"]);
+    assert!(w.commands().is_empty(), "{:?}", w.commands());
+}
+
+/// A row of the history that waits for the chain is set as a settled one
+/// is: the same space stands between when and what. (Its "when" is the
+/// longer by a letter, so its words begin a column further on.)
+#[test]
+fn a_waiting_history_row_is_spaced_as_a_settled_one() {
+    let mut w = world().open();
+    // As the plugin's `settle` does before it sends anything: alice
+    // records that bob returned 1.50 of the hours she showed him.
+    picture::begin(Change::Return {
+        peer: account("bob"),
+        unit: HOUR,
+        amount: 150,
+    });
+    w.push();
+    w.key("h");
+    let screen = w.screen();
+    let row = |text: &str| {
+        screen
+            .lines()
+            .find(|l| l.contains(text))
+            .unwrap_or_else(|| panic!("{text:?} is not shown:\n{screen}"))
+            .to_string()
+    };
+    // What stands between the end of `when` and the first of `what`.
+    let gap = |row: &str, when: &str, what: &str| {
+        let from = row.find(when).expect(when) + when.len();
+        row[from..row.find(what).expect(what)].to_string()
+    };
+    let (waiting, settled) = (row(PENDING), row("helped move the piano"));
+    assert_eq!(gap(&settled, "UTC", "You showed @bob"), "  ", "{settled:?}");
+    assert_eq!(
+        gap(&waiting, PENDING, "You recorded that @bob returned"),
+        "  ",
+        "{waiting:?}"
+    );
+    // The heading stands over the settled rows' words.
+    let heading = row("When");
+    assert_eq!(heading.find("What"), settled.find("You showed @bob"));
+}
+
+/// WHAT THE PERSON JUST DID is in the plugin's answer before the chain
+/// has said it, marked: the view draws it as waiting, and as it stands
+/// once the chain's word arrives.
+#[test]
+fn what_you_just_did_is_drawn_as_waiting_until_the_chain_says_it() {
+    let mut w = world().open();
+    assert!(!w.screen().contains(PENDING));
+    // As the plugin's `extend` does before it sends anything: alice
+    // extends bob 25 hours where it was 10.
+    picture::begin(Change::Extend {
+        peer: account("bob"),
+        unit: HOUR,
+        amount: 2500,
+        fee_ppm: 2500,
+        forwarding: true,
+    });
+    w.push();
+    assert_eq!(PENDING, "waiting for the chain");
+    let row = w.line("@bob");
+    assert!(row.starts_with("@bob HOUR 0.00 3.50 25.00 10.00 "), "{row}");
+    assert!(row.ends_with("(waiting for the chain)"), "{row}");
+    assert!(!w.line("@dan").contains(PENDING), "the other tie is not");
+    // In full too.
+    w.key("Down");
+    w.key("Enter");
+    assert!(w
+        .screen()
+        .contains("A change you made here is waiting for the chain."));
+    w.key("Esc");
+    // The chain says it: it is drawn as it stands, and no longer as waiting.
+    w.chain_says(FavorUi::Extended {
+        by: account("alice"),
+        to: account("bob"),
+        unit: favor_core::Unit(HOUR),
+        by_limit: 2500,
+        by_fee_ppm: 2500,
+        by_forwarding: true,
+        to_limit: 1000,
+        to_fee_ppm: 0,
+        to_forwarding: false,
+        balance: 350,
+    });
+    assert_eq!(
+        columns(&w, "@bob")[..6],
+        ["@bob", "HOUR", "0.00", "3.50", "25.00", "10.00"]
+    );
+    assert!(!w.screen().contains(PENDING), "{}", w.screen());
+    assert!(w.commands().is_empty(), "{:?}", w.commands());
+}
+
+/// While the plugin's answers do not follow the chain by themselves, the
+/// view says so, and `r` opens its queries anew (which is when the plugin
+/// reads then). Otherwise it says nothing of it.
+#[test]
+fn a_view_that_is_not_following_says_so_and_r_opens_its_queries_anew() {
+    let mut w = World {
+        not_followed: true,
+        ..world()
+    }
+    .open();
+    assert_eq!(
+        NOT_FOLLOWED,
+        "Not updating by itself right now. r reads again."
+    );
+    assert!(w.screen().contains(NOT_FOLLOWED));
+    let before = w.open[0].0;
+    w.key("r");
+    assert_eq!(w.commands(), ["live"]);
+    assert_eq!(w.queries().len(), 1, "the query before was let go of");
+    assert_ne!(w.open[0].0, before);
+    assert_eq!(
+        w.queries()[0],
+        queries::people::Variables {}.request().unwrap()
+    );
+    // Followed again: the line is gone, with no key pressed.
+    w.not_followed = false;
+    w.push();
+    assert!(!w.screen().contains(NOT_FOLLOWED));
+    assert!(!w.hint().contains("read again"));
+}
+
+/// Why the plugin's answers do not follow the chain is said beside the
+/// line that says they do not, as the plugin says it: the kind and the
+/// words of what its subscription ended with.
+#[test]
+fn a_view_that_is_not_following_says_why_in_the_plugins_words() {
+    let mut w = world().open();
+    assert!(!w.screen().contains(NOT_FOLLOWED));
+    let ended = |w: &mut World, kind: &str, text: &str| {
+        w.not_followed = true;
+        picture::held(|held| {
+            held.ended = Some(held::Ended {
+                kind: kind.into(),
+                text: text.into(),
+            })
+        });
+        w.push();
+        w.line(NOT_FOLLOWED)
+    };
+    assert_eq!(
+        ended(
+            &mut w,
+            "no-place",
+            "the node follows no more subscribers now"
+        ),
+        format!("{NOT_FOLLOWED} (no-place: the node follows no more subscribers now)")
+    );
+    // One that has no kind: its words alone.
+    assert_eq!(
+        ended(&mut w, "", "it ended, and no reason was given"),
+        format!("{NOT_FOLLOWED} (it ended, and no reason was given)")
+    );
+    // Followed again: nothing of it is left, with no key pressed.
+    w.not_followed = false;
+    picture::held(|held| held.ended = None);
+    w.push();
+    assert!(!w.screen().contains(NOT_FOLLOWED));
+    assert!(!w.screen().contains("no reason was given"));
+}
+
+/// Fault caught: whether a request ran out was said by this device's
+/// clock. It is said by THE CHAIN'S OWN TIME, which the plugin's answer of
+/// the requests carries (the time of the node's answer they were read
+/// from), and by nothing else: a device whose clock is a year ahead says
+/// "ran out" of nothing the chain's time is not past, and a request the
+/// chain's time is not past is said WHEN it runs out, never "open".
+#[test]
+fn a_request_ran_out_by_the_chains_time_and_by_no_clock_of_the_device() {
+    let request = |name: u8, expires_at| live::Request {
+        name: vec![name; 32],
+        unit: PSI,
+        amount: P,
+        expires_at,
+        ..Default::default()
+    };
+    let mut w = World {
+        requests: vec![request(0xa1, NOW - 1), request(0xb2, NOW + 60)],
+        ..world()
+    }
+    .open();
+    // This device's clock is a year ahead of the chain.
+    client::advance(365 * 86_400_000);
+    w.key("q");
+    assert_eq!(
+        w.line("a1a1a1a1a1a1"),
+        "> a1a1a1a1a1a1 1.00 PSI anybody ran out 2026-12-17 14:04 UTC"
+    );
+    assert_eq!(
+        w.line("b2b2b2b2b2b2"),
+        "b2b2b2b2b2b2 1.00 PSI anybody 2026-12-17 14:06 UTC"
+    );
+    assert!(w
+        .line("Runs out")
+        .ends_with("(the chain's time when read: 2026-12-17 14:05 UTC)"));
+    // The device's clock moves on, and something is drawn: nothing changes.
+    client::advance(120_000);
+    w.key("Down");
+    assert!(!w.line("b2b2b2b2b2b2").contains("ran out"));
+    // The plugin reads the requests again, two minutes of the chain's
+    // time later: its answer says that time, and by it the other ran out
+    // too. No key is pressed.
+    w.later = 120;
+    w.read();
+    w.push();
+    assert_eq!(
+        w.line("b2b2b2b2b2b2"),
+        "> b2b2b2b2b2b2 1.00 PSI anybody ran out 2026-12-17 14:06 UTC"
+    );
+    assert!(w
+        .line("Runs out")
+        .ends_with("(the chain's time when read: 2026-12-17 14:07 UTC)"));
+    assert_eq!(
+        w.commands(),
+        ["live"],
+        "only the requests' query was opened"
+    );
 }

@@ -11,6 +11,14 @@
 //! It asks its own app's plugin and nothing else, holds no logic of its
 //! own, and says what a command answered in the plugin's sentence.
 //!
+//! WHAT IT SHOWS it reads through LIVE QUERIES on the plugin, prepared
+//! when the view is built ([`queries`]): the people and the settings for
+//! as long as the view is open, the history and the requests while their
+//! screen is. Each is answered again when what it selects changed, and
+//! the view draws the answer. The view reads nothing itself: not after a
+//! command, and not on a timer. What the person just did is in the answer
+//! at once, and is drawn as waiting for the chain until the chain says it.
+//!
 //! A unit is a number and an amount a whole number of the unit's smallest
 //! steps in everything the plugin gives and takes. This view is where a
 //! person reads and types them, so it is the one place where the two are
@@ -21,17 +29,23 @@
 //! floating-point number. The units are the
 //! plugin's list ([`api::Api::units`]), read once.
 
+pub mod queries;
+
+use api::live::{kind, Entry, Request, Settings, Tie};
 use favor_client_api as api;
 use psibase_client_plugin::term::{self, view::ApiHandler as ViewHandler, Key, Mouse, Screen};
-use psibase_client_plugin::{self as pcp, host, Page, Remote, Result};
+use psibase_client_plugin::{self as pcp, host, live, Remote, Result};
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Line;
 use ratatui::widgets::{Paragraph, Wrap};
 use std::cell::RefCell;
 
-/// The rows one read asks for.
-pub const PAGE: u32 = 25;
+/// How many of the newest entries the history is asked for at first, and
+/// how many more each `m` asks for.
+pub const OLDER: u32 = api::live::HISTORY;
+/// The most entries the history is asked for.
+pub const DEEPEST: u32 = api::live::MAX_HISTORY as u32;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -114,22 +128,38 @@ enum Confirm {
 struct Ui {
     screen: Option<Screen>,
     mode: Mode,
-    /// The plugin answered once: an empty list is "none", not "not known".
+    /// The plugin answered about the people once: an empty list is "none", not "not known".
     loaded: bool,
     /// The built-in units, as the plugin listed them (once).
     units: Units,
-    ties: Vec<api::Tie>,
-    /// Where the next page of each list begins; none: it has no more.
-    more_ties: Option<String>,
+    ties: Vec<Tie>,
+    /// There are more ties than the plugin gives.
+    more_ties: bool,
     selected: usize,
-    entries: Vec<api::Entry>,
-    more_entries: Option<String>,
+    /// The history, the newest first: as many as were asked for (`depth`).
+    entries: Vec<Entry>,
+    more_entries: bool,
+    /// The history's query answered: an empty list is "none".
+    entries_known: bool,
+    /// How many of the newest entries are wanted, and how many the open query asks for.
+    depth: u32,
+    asked: u32,
     /// The first entry of the history that is shown.
     scroll: usize,
-    requests: Vec<api::Request>,
-    more_requests: Option<String>,
+    requests: Vec<Request>,
+    more_requests: bool,
+    requests_known: bool,
+    /// The chain's own time the requests are as of, as their answer says
+    /// it (0: not known yet).
+    chain_time: u32,
     chosen_request: usize,
-    settings: Option<api::Settings>,
+    /// The request to point at once the answer has it: the one just made.
+    choose: Option<[u8; 32]>,
+    settings: Option<Settings>,
+    /// The plugin's answers do not follow the chain by themselves now.
+    not_followed: bool,
+    /// Why not, as the plugin says it ([`why_not`]); empty: it says none.
+    why_not: String,
     fields: Vec<String>,
     focus: usize,
     /// The quote that waits for a yes, and the note it will carry.
@@ -145,6 +175,12 @@ struct Ui {
     hint: &'static str,
     message: String,
     failed: bool,
+    /// The live query of the people and the settings: open while the view is.
+    people: Option<live::Watch>,
+    /// The live query of the history: open while its screen is.
+    history: Option<live::Watch>,
+    /// The live query of the requests: open while their screen or their form is.
+    requesting: Option<live::Watch>,
 }
 
 thread_local! {
@@ -164,17 +200,37 @@ fn command() -> api::api::Proxy<Remote> {
     api::api::Proxy(Remote::to(host::service()).timeout(0))
 }
 
-const HINT_PEOPLE: &str = "Enter: show   e: extend good will   f: record a favor   t: a favor returned   h: history   q: requests   s: settings   m: more   r: read again   Esc: leave";
+const HINT_PEOPLE: &str = "Enter: show   e: extend good will   f: record a favor   t: a favor returned   h: history   q: requests   s: settings   Esc: leave";
 const HINT_ONE: &str = "e: change good will   x: end it   f: record a favor they showed you   t: record a favor returned   Esc: back";
-const HINT_HISTORY: &str = "Up, Down: scroll   m: older   r: read again   Esc: back";
-const HINT_REQUESTS: &str = "n: new request   v: revoke   m: more   r: read again   Esc: back";
-const HINT_SETTINGS: &str = "o: requests only, on or off   r: read again   Esc: back";
+const HINT_HISTORY: &str = "Up, Down: scroll   m: older   Esc: back";
+const HINT_REQUESTS: &str = "n: new request   v: revoke   Esc: back";
+const HINT_SETTINGS: &str = "o: requests only, on or off   Esc: back";
 const HINT_FORM: &str = "type   Tab: next   Enter: go on   Esc: back";
 const HINT_QUOTED: &str = "y: record it   Esc: back";
 
 pub const NO_PEOPLE: &str =
     "Nobody yet. e extends somebody good will; f records a favor somebody showed you.";
 pub const BALANCE: &str = "Favors should balance out: nothing here is a claim on anybody.";
+/// What the screen says where nobody is signed in.
+pub const SIGN_IN: &str = "Sign in to see the favors you have given and been shown.";
+/// What is said of something the person did here that the chain has not yet said.
+pub const PENDING: &str = "waiting for the chain";
+/// What is said while the plugin's answers do not follow the chain by
+/// themselves: `r` opens the view's queries anew, which is when the plugin
+/// reads then.
+pub const NOT_FOLLOWED: &str = "Not updating by itself right now. r reads again.";
+/// Why the plugin's answers do not follow the chain, in the plugin's
+/// words (the kind and the text of what its subscription ended with), as
+/// it stands after [`NOT_FOLLOWED`] on the same line.
+pub fn why_not(kind: &str, text: &str) -> String {
+    if kind.is_empty() {
+        format!(" ({text})")
+    } else {
+        format!(" ({kind}: {text})")
+    }
+}
+/// The plugin's schema is no longer the one this view's queries were prepared with.
+const UPDATED: &str = "Favor was updated: close this view and open it again.";
 
 // ---------------------------------------------------------------- words
 
@@ -244,11 +300,6 @@ pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// The first of a request's name, to tell requests apart on a line.
-fn short(name: &[u8; 32]) -> String {
-    hex(&name[..6])
-}
-
 /// What a person typed or pasted as a request's secret: 64 hex digits are
 /// its 32 bytes. Here, and nowhere else, a secret is read from text.
 pub fn secret_of(typed: &str) -> Option<[u8; 32]> {
@@ -285,7 +336,7 @@ fn amount_of(text: &str, unit: &api::Unit) -> std::result::Result<u64, String> {
 }
 
 /// What stands between you and a person, in a sentence.
-pub fn standing(tie: &api::Tie, units: &Units) -> String {
+pub fn standing(tie: &Tie, units: &Units) -> String {
     let (peer, unit) = (&tie.peer, tie.unit);
     if tie.shown_to_you != 0 {
         format!(
@@ -305,7 +356,7 @@ pub fn standing(tie: &api::Tie, units: &Units) -> String {
 /// A history entry, in a sentence: one for each of the seven kinds. A
 /// number that is no kind's is not an entry (the plugin refuses an answer
 /// that has one, so a view is given none): it is said as the error it is.
-pub fn told(entry: &api::Entry, units: &Units) -> String {
+pub fn told(entry: &Entry, units: &Units) -> String {
     use favor_core::entry::{Kind, NO_SUCH_KIND};
     let (favor, peer) = (units.say(entry.amount, entry.unit), &entry.peer);
     let Some(kind) = Kind::of_number(entry.kind) else {
@@ -325,8 +376,8 @@ pub fn told(entry: &api::Entry, units: &Units) -> String {
 /// What follows the note of a favor you recorded, where those it went by
 /// way of kept a part: what they kept, and what was put on your side (the
 /// favor and that part). Nothing where nobody kept anything.
-pub fn kept_on_the_way(entry: &api::Entry, units: &Units) -> String {
-    if entry.kind == api::kind::SHOWN_TO_YOU && entry.sent > entry.amount {
+pub fn kept_on_the_way(entry: &Entry, units: &Units) -> String {
+    if entry.kind == kind::SHOWN_TO_YOU && entry.sent > entry.amount {
         format!(
             "; {} was kept on the way: {} is on your side",
             units.say(entry.sent - entry.amount, entry.unit),
@@ -337,14 +388,33 @@ pub fn kept_on_the_way(entry: &api::Entry, units: &Units) -> String {
     }
 }
 
-/// A request that is listed can be used ("open") or has run out, by the
-/// chain's time (`now`; 0: not known yet). One that was used or withdrawn
-/// is not listed at all: the chain deletes it.
-fn state_of(request: &api::Request, now: u32) -> &'static str {
-    if now != 0 && request.expires_at < now {
-        "ran out"
+/// The first of a request's name, to tell requests apart on a line.
+fn short(name: &[u8]) -> String {
+    hex(&name[..name.len().min(6)])
+}
+
+/// What a row says after its figures while the chain has not yet said it.
+fn waiting(pending: bool) -> String {
+    if pending {
+        format!("   ({PENDING})")
     } else {
-        "open"
+        String::new()
+    }
+}
+
+/// When a listed request runs out, as its row says it. "ran out" is said
+/// ONLY where the chain's own time is past the request's last moment:
+/// `chain_time`, the time the plugin's answer of the requests says they
+/// are as of (the chain's time now is that or later; 0: not known yet).
+/// Otherwise WHEN it runs out is said, and nothing of whether it has.
+/// NO CLOCK OF THIS DEVICE IS ASKED: the chain decides, by its own time.
+/// (One that was used or withdrawn is not listed at all: the chain
+/// deletes it.)
+pub fn runs_out(expires_at: u32, chain_time: u32) -> String {
+    if expires_at < chain_time {
+        format!("ran out {}", when(expires_at))
+    } else {
+        when(expires_at)
     }
 }
 
@@ -382,6 +452,7 @@ fn redraw() {
             let head = Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD);
             let dim = Style::new().fg(Color::DarkGray);
             let bold = Style::new().add_modifier(Modifier::BOLD);
+            let warn = Style::new().fg(Color::Yellow);
             let said = Line::styled(format!("  {}", ui.message), Style::new().fg(if ui.failed { Color::LightRed } else { Color::Green }));
             let mut lines = Vec::new();
             let mut cursor = None;
@@ -401,7 +472,7 @@ fn redraw() {
                     let first = (ui.selected + 1).saturating_sub(room);
                     for (row, tie) in ui.ties.iter().enumerate().skip(first).take(room) {
                         let text = format!(
-                            "{} {:<14} {:<7} {:>13} {:>13} {:>11} {:>11} {:>13} {:>13}",
+                            "{} {:<14} {:<7} {:>13} {:>13} {:>11} {:>11} {:>13} {:>13}{}",
                             if row == ui.selected { ">" } else { " " },
                             format!("@{}", tie.peer),
                             ui.units.letters(tie.unit),
@@ -411,6 +482,7 @@ fn redraw() {
                             ui.units.figure(tie.they_extend, tie.unit),
                             ui.units.figure(tie.can_flow_to_you, tie.unit),
                             ui.units.figure(tie.can_flow_to_them, tie.unit),
+                            waiting(tie.pending),
                         );
                         let y = LIST_TOP + (row - first) as u16;
                         if y < area.height {
@@ -421,8 +493,8 @@ fn redraw() {
                     if ui.ties.is_empty() && ui.loaded {
                         lines.push(Line::from(format!("  {NO_PEOPLE}")));
                     }
-                    if ui.more_ties.is_some() {
-                        lines.push(Line::styled("  There are more: m reads on.", dim));
+                    if ui.more_ties {
+                        lines.push(Line::styled("  You have more ties than are shown here.", dim));
                     }
                 }
                 Mode::One(row) => match ui.ties.get(row) {
@@ -432,6 +504,9 @@ fn redraw() {
                         lines.push(Line::styled(format!("@{peer} · {letters}"), head));
                         lines.push(Line::from(""));
                         lines.push(Line::styled(format!("  {}", standing(tie, &ui.units)), bold));
+                        if tie.pending {
+                            lines.push(Line::styled(format!("  A change you made here is {PENDING}."), warn));
+                        }
                         lines.push(Line::from(""));
                         lines.push(figure("Favors they have shown you".into(), tie.shown_to_you, ""));
                         lines.push(figure("Favors you have shown them".into(), tie.shown_by_you, ""));
@@ -455,51 +530,56 @@ fn redraw() {
                     lines.push(Line::styled("History", head));
                     lines.push(Line::styled("  What was recorded for you, the newest first.", dim));
                     lines.push(Line::from(""));
-                    lines.push(Line::styled(format!("  {:<6} {:<21} {}", "No.", "When", "What"), dim));
+                    // Two spaces stand between when and what in every row: a time is 20 letters
+                    // and the heading is set over it; a waiting row's "when" is its own length.
+                    lines.push(Line::styled(format!("  {:<6} {:<20}  {}", "No.", "When", "What"), dim));
                     for entry in ui.entries.iter().skip(ui.scroll.min(ui.entries.len().saturating_sub(1))).take(room) {
                         let note = if entry.memo.is_empty() { String::new() } else { format!("  “{}”", entry.memo) };
-                        lines.push(Line::from(format!("  {:<6} {:<21} {}{note}{}", entry.id, when(entry.time), told(entry, &ui.units), kept_on_the_way(entry, &ui.units))));
+                        // What the chain has not yet said has no number and no time.
+                        let (number, time) = if entry.pending { ("…".to_string(), PENDING.to_string()) } else { (entry.id.to_string(), when(entry.time)) };
+                        lines.push(Line::from(format!("  {number:<6} {time:<20}  {}{note}{}", told(entry, &ui.units), kept_on_the_way(entry, &ui.units))));
                     }
-                    if ui.entries.is_empty() && ui.loaded {
+                    if ui.entries.is_empty() && ui.entries_known {
                         lines.push(Line::from("  Nothing was recorded yet."));
                     }
-                    if ui.more_entries.is_some() {
-                        lines.push(Line::styled("  There are older ones: m reads on.", dim));
+                    if ui.more_entries {
+                        lines.push(Line::styled(if ui.depth < DEEPEST { "  There are older ones: m reads on." } else { "  There are older ones than this view shows." }, dim));
                     }
                 }
                 Mode::Requests => {
                     list = true;
-                    let now = ui.settings.as_ref().map_or(0, |settings| settings.server_time);
+                    // (The chain's own time, as the answer of the requests says it: a request "ran out" by that and by nothing else.)
+                    let as_of = if ui.chain_time == 0 { String::new() } else { format!(" (the chain's time when read: {})", when(ui.chain_time)) };
                     lines.push(Line::styled("Requests", head));
                     lines.push(Line::styled("  Whoever holds a request's secret may record one favor you showed them.", dim));
                     lines.push(Line::from(""));
-                    lines.push(Line::styled(format!("  {:<14} {:<9} {:<16} {:<16} {}", "Request", "State", "Amount", "For", "Good until"), dim));
+                    lines.push(Line::styled(format!("  {:<14} {:<16} {:<16} {}{as_of}", "Request", "Amount", "For", "Runs out"), dim));
                     let first = (ui.chosen_request + 1).saturating_sub(room);
                     for (row, request) in ui.requests.iter().enumerate().skip(first).take(room) {
                         let text = format!(
-                            "{} {:<14} {:<9} {:<16} {:<16} {}",
+                            "{} {:<14} {:<16} {:<16} {}{}",
                             if row == ui.chosen_request { ">" } else { " " },
-                            short(&request.hash),
-                            state_of(request, now),
+                            short(&request.name),
                             if request.amount == 0 { format!("any {}", ui.units.letters(request.unit)) } else { ui.units.say(request.amount, request.unit) },
                             if request.from.is_empty() { "anybody".to_string() } else { format!("@{}", request.from) },
-                            when(request.expires_at),
+                            runs_out(request.expires_at, ui.chain_time),
+                            waiting(request.pending),
                         );
                         lines.push(if row == ui.chosen_request { Line::styled(text, bold) } else { Line::from(text) });
                     }
-                    if ui.requests.is_empty() && ui.loaded {
+                    if ui.requests.is_empty() && ui.requests_known {
                         lines.push(Line::from("  No requests yet. n makes one."));
                     }
-                    if ui.more_requests.is_some() {
-                        lines.push(Line::styled("  There are more: m reads on.", dim));
+                    if ui.more_requests {
+                        lines.push(Line::styled("  You made more requests than are shown here.", dim));
                     }
                     let secret = match (&ui.made, ui.requests.get(ui.chosen_request)) {
-                        (Some(made), Some(request)) if made.hash == request.hash => Some(made.secret),
-                        (Some(made), None) => Some(made.secret),
-                        (_, Some(request)) => request.secret,
-                        _ => None,
+                        (Some(made), Some(request)) if made.hash[..] == request.name[..] => made.secret.to_vec(),
+                        (Some(made), None) => made.secret.to_vec(),
+                        (_, Some(request)) => request.secret.clone(),
+                        _ => Vec::new(),
                     };
-                    if let Some(secret) = secret {
+                    if !secret.is_empty() {
                         lines.push(Line::from(""));
                         lines.push(Line::styled("  Its secret, for the person it is for:", dim));
                         lines.push(Line::styled(format!("  {}", hex(&secret)), bold));
@@ -511,16 +591,16 @@ fn redraw() {
                     match &ui.settings {
                         Some(settings) => {
                             lines.push(Line::from(format!(
-                                "  Requests only     {}",
-                                if settings.request_only { "on: a favor you showed somebody is recorded only against a request of yours" } else { "off: anybody who has a way to you can record a favor you showed them" }
+                                "  Requests only     {}{}",
+                                if settings.request_only { "on: a favor you showed somebody is recorded only against a request of yours" } else { "off: anybody who has a way to you can record a favor you showed them" },
+                                waiting(settings.pending)
                             )));
                             lines.push(Line::from(format!(
                                 "  Recording favors  {}",
                                 if settings.routing_ready { "ready" } else { "not set up on this network yet: ties, favors returned and requests work" }
                             )));
-                            lines.push(Line::from(format!("  The chain's time   {}", when(settings.server_time))));
                         }
-                        None => lines.push(Line::styled("  Not known yet: r reads again.", dim)),
+                        None => lines.push(Line::styled("  Not known yet.", dim)),
                     }
                 }
                 Mode::Form(form) => {
@@ -545,8 +625,12 @@ fn redraw() {
                     lines.push(Line::from(""));
                     if let Some((quote, memo)) = &ui.quote {
                         lines.push(Line::from(format!("  @{} showed you a favor of {}.", quote.payee, ui.units.say(quote.amount, quote.unit))));
+                        // The way is sealed: the view is told what is kept on it, not who is on it.
+                        // So no favor is called direct: with no tie of your own to them it cannot be,
+                        // and with one it may be and may not.
                         if quote.fee == 0 {
-                            lines.push(Line::from("  It is recorded directly between the two of you."));
+                            let tied = ui.more_ties || ui.ties.iter().any(|tie| tie.peer == quote.payee && tie.unit == quote.unit);
+                            lines.push(Line::from(if tied { "  Nothing of it is kept on its way." } else { "  It goes by way of others, who keep nothing of it." }));
                         } else {
                             lines.push(Line::from(format!("  It goes by way of others, who keep {}: {} is put on your side.", ui.units.say(quote.fee, quote.unit), ui.units.say(quote.total, quote.unit))));
                         }
@@ -556,6 +640,9 @@ fn redraw() {
                         lines.push(Line::styled(format!("  Good until {}. y records it.", when(quote.expires_at)), dim));
                     }
                 }
+            }
+            if ui.not_followed && !matches!(ui.mode, Mode::Form(_) | Mode::Quoted) {
+                lines.push(Line::styled(format!("  {NOT_FOLLOWED}{}", ui.why_not), dim));
             }
             if list {
                 let rows = (lines.len() as u16 + 1).min(area.height);
@@ -596,118 +683,288 @@ fn refuse(words: impl Into<String>) {
 
 // ------------------------------------------------------------- the plugin
 
-fn rest(info: &pcp::PageInfo) -> Option<String> {
-    info.has_next_page.then(|| info.end_cursor.clone())
+/// An answer of a live query, read with the types its query was prepared
+/// with: whether it follows the chain, what it selects, and its errors.
+macro_rules! read {
+    ($module:ident, $item:expr) => {
+        $item.and_then(
+            |live: live::Live| match queries::$module::read(&live.answer) {
+                Ok(queries::$module::Answer::Data { data, errors }) => {
+                    Ok((live.followed, data, errors))
+                }
+                Ok(queries::$module::Answer::Refused(why)) => Err(why),
+                Ok(queries::$module::Answer::OtherDefinitions) => Err(UPDATED.to_string()),
+                Err(why) => Err(why.to_string()),
+            },
+        )
+    };
 }
 
-/// The first page of the people, and the settings. A failure is said (and
-/// returned): what was read before stays, under the sentence.
-async fn load() -> Result<()> {
-    // The units are the plugin's own list, which does not change: once.
-    if with(|ui| ui.units.0.is_empty()) {
-        match plugin().units().await {
-            Ok(units) => with(|ui| ui.units = Units(units)),
-            Err(error) => {
-                say(Err(error.clone()));
-                return Err(error);
-            }
-        }
+/// Why a field of an answer failed, in the screen's words.
+fn why(first: Option<String>) -> String {
+    match first {
+        Some(words) if words == api::live::NOT_SIGNED_IN => SIGN_IN.to_string(),
+        Some(words) => words,
+        None => "Favor did not answer that.".to_string(),
     }
-    let people = plugin().people(Page::first(PAGE)).await;
-    let settings = match &people {
-        Ok(_) => plugin().settings().await,
-        Err(error) => Err(error.clone()),
+}
+
+/// The people as the plugin says them now. The chosen person stays chosen
+/// where they are still there, and so does the one shown in full.
+fn took_ties(ui: &mut Ui, rows: Vec<Tie>, more: bool) {
+    let key = |tie: &Tie| (tie.peer.clone(), tie.unit);
+    let chosen = ui.ties.get(ui.selected).map(key);
+    let shown = match ui.mode {
+        Mode::One(row) => ui.ties.get(row).map(key),
+        _ => None,
     };
-    let result = match (people, settings) {
-        (Ok(people), Ok(settings)) => with(|ui| {
-            // The chosen person stays chosen where they are still there.
-            let chosen = ui
-                .ties
-                .get(ui.selected)
-                .map(|tie| (tie.peer.clone(), tie.unit));
-            ui.more_ties = rest(&people.page_info);
-            ui.ties = people.edges.into_iter().map(|edge| edge.node).collect();
-            let found = chosen.and_then(|(peer, unit)| {
-                ui.ties
-                    .iter()
-                    .position(|tie| tie.peer == peer && tie.unit == unit)
+    let at = |wanted: Option<(String, u16)>| {
+        wanted.and_then(|wanted| rows.iter().position(|tie| key(tie) == wanted))
+    };
+    let (chosen, shown) = (at(chosen), at(shown));
+    if let Mode::One(_) = ui.mode {
+        // (A tie that is no longer there is said so on its screen.)
+        ui.mode = Mode::One(shown.unwrap_or(usize::MAX));
+    }
+    ui.selected = chosen.unwrap_or(0);
+    (ui.ties, ui.more_ties, ui.loaded) = (rows, more, true);
+}
+
+/// An answer of the live query of the people and the settings.
+fn people(item: std::result::Result<live::Live, String>) {
+    let failed = match read!(people, item) {
+        Ok((followed, Some(data), errors)) => with(|ui| {
+            ui.not_followed = !followed;
+            ui.why_not = data
+                .not_followed
+                .as_ref()
+                .map(|why| why_not(&why.kind, &why.text))
+                .unwrap_or_default();
+            let first = errors.first().map(|error| error.message.clone());
+            let mut failed = None;
+            match data.ties {
+                Some(ties) => {
+                    let rows = ties
+                        .rows
+                        .into_iter()
+                        .map(|tie| Tie {
+                            peer: tie.peer,
+                            unit: tie.unit,
+                            shown_to_you: tie.shown_to_you,
+                            shown_by_you: tie.shown_by_you,
+                            you_extend: tie.you_extend,
+                            they_extend: tie.they_extend,
+                            can_flow_to_you: tie.can_flow_to_you,
+                            can_flow_to_them: tie.can_flow_to_them,
+                            your_fee_ppm: tie.your_fee_ppm,
+                            their_fee_ppm: tie.their_fee_ppm,
+                            your_forwarding: tie.your_forwarding,
+                            their_forwarding: tie.their_forwarding,
+                            pending: tie.pending,
+                        })
+                        .collect();
+                    took_ties(ui, rows, ties.more);
+                }
+                None => failed = Some(why(first.clone())),
+            }
+            match data.settings {
+                Some(settings) => {
+                    ui.settings = Some(Settings {
+                        request_only: settings.request_only,
+                        routing_ready: settings.routing_ready,
+                        pending: settings.pending,
+                    })
+                }
+                None => failed = failed.or_else(|| Some(why(first))),
+            }
+            failed
+        }),
+        Ok((_, None, errors)) => Some(why(errors.first().map(|error| error.message.clone()))),
+        Err(words) => Some(words),
+    };
+    if let Some(words) = failed {
+        refuse(words);
+    }
+}
+
+/// An answer of the live query of the history.
+fn history(item: std::result::Result<live::Live, String>) {
+    let failed = match read!(history, item) {
+        Ok((_, Some(data), errors)) => with(|ui| match data.history {
+            Some(history) => {
+                ui.entries = history
+                    .rows
+                    .into_iter()
+                    .map(|entry| Entry {
+                        id: entry.id,
+                        kind: entry.kind,
+                        unit: entry.unit,
+                        peer: entry.peer,
+                        amount: entry.amount,
+                        from: entry.from,
+                        to: entry.to,
+                        received: entry.received,
+                        sent: entry.sent,
+                        earned: entry.earned,
+                        memo: entry.memo,
+                        time: entry.time,
+                        pending: entry.pending,
+                    })
+                    .collect();
+                (ui.more_entries, ui.entries_known) = (history.more, true);
+                ui.scroll = ui.scroll.min(ui.entries.len().saturating_sub(1));
+                None
+            }
+            None => Some(why(errors.first().map(|error| error.message.clone()))),
+        }),
+        Ok((_, None, errors)) => Some(why(errors.first().map(|error| error.message.clone()))),
+        Err(words) => Some(words),
+    };
+    if let Some(words) = failed {
+        refuse(words);
+    }
+}
+
+/// The request that was just made is pointed at, once the answer has it.
+fn choose(ui: &mut Ui) {
+    let found = ui.choose.as_ref().and_then(|hash| {
+        ui.requests
+            .iter()
+            .position(|request| request.name[..] == hash[..])
+    });
+    if let Some(row) = found {
+        (ui.chosen_request, ui.choose) = (row, None);
+    }
+}
+
+/// An answer of the live query of the requests.
+fn requests(item: std::result::Result<live::Live, String>) {
+    let failed = match read!(requests, item) {
+        Ok((_, Some(data), errors)) => with(|ui| match data.requests {
+            Some(requests) => {
+                ui.requests = requests
+                    .rows
+                    .into_iter()
+                    .map(|request| Request {
+                        name: request.name,
+                        unit: request.unit,
+                        amount: request.amount,
+                        expires_at: request.expires_at,
+                        from: request.from,
+                        secret: request.secret,
+                        pending: request.pending,
+                    })
+                    .collect();
+                (ui.more_requests, ui.requests_known) = (requests.more, true);
+                ui.chain_time = requests.chain_time;
+                ui.chosen_request = ui.chosen_request.min(ui.requests.len().saturating_sub(1));
+                choose(ui);
+                // A request made here that is not on the whole list was used
+                // or withdrawn: its secret opens nothing, and is not shown.
+                if !ui.more_requests
+                    && ui.made.as_ref().is_some_and(|made| {
+                        !ui.requests
+                            .iter()
+                            .any(|request| request.name[..] == made.hash[..])
+                    })
+                {
+                    ui.made = None;
+                }
+                None
+            }
+            None => Some(why(errors.first().map(|error| error.message.clone()))),
+        }),
+        Ok((_, None, errors)) => Some(why(errors.first().map(|error| error.message.clone()))),
+        Err(words) => Some(words),
+    };
+    if let Some(words) = failed {
+        refuse(words);
+    }
+}
+
+/// Opens the live query of the people and the settings: every answer is
+/// taken and drawn. Kept until the view ends.
+fn watch_people() {
+    let request = queries::people::Variables {}
+        .request()
+        .expect("a query without parameters");
+    let watch = live::watch(&host::service(), request, |item| {
+        people(item.map_err(|error| error.text().to_string()));
+        redraw();
+    });
+    with(|ui| ui.people = Some(watch));
+}
+
+/// The live queries of the history and of the requests are open exactly
+/// while their screens are: opened when the screen is come to (the history
+/// again when more of it is wanted), let go of when it is left.
+fn sync() {
+    let (mode, depth, asked, has_history, has_requests) = with(|ui| {
+        (
+            ui.mode,
+            ui.depth.clamp(OLDER, DEEPEST),
+            ui.asked,
+            ui.history.is_some(),
+            ui.requesting.is_some(),
+        )
+    });
+    if mode == Mode::History {
+        if !has_history || asked != depth {
+            let request = queries::history::Variables { first: depth as _ }
+                .request()
+                .expect("a number");
+            let watch = live::watch(&host::service(), request, |item| {
+                history(item.map_err(|error| error.text().to_string()));
+                redraw();
             });
-            if let (Mode::One(_), Some(row)) = (ui.mode, found) {
-                ui.mode = Mode::One(row);
-            }
-            ui.selected = found.unwrap_or(0);
-            (ui.settings, ui.loaded) = (Some(settings), true);
-            Ok(())
-        }),
-        (Err(error), _) | (_, Err(error)) => Err(error),
-    };
-    if let Err(error) = &result {
-        say(Err(error.clone()));
+            // (The query before is let go of: its watch is dropped.)
+            let before = with(|ui| {
+                (ui.depth, ui.asked) = (depth, depth);
+                ui.history.replace(watch)
+            });
+            drop(before);
+        }
+    } else if has_history {
+        let before = with(|ui| {
+            ui.entries.clear();
+            (ui.entries_known, ui.more_entries) = (false, false);
+            (ui.depth, ui.asked, ui.scroll) = (OLDER, 0, 0);
+            ui.history.take()
+        });
+        drop(before);
     }
-    result
-}
-
-async fn load_history(more: bool) {
-    let page = match with(|ui| ui.more_entries.clone()).filter(|_| more) {
-        Some(cursor) => Page::after(PAGE, cursor),
-        None => Page::first(PAGE),
-    };
-    match plugin().history(page).await {
-        Ok(read) => with(|ui| {
-            if !more {
-                ui.entries.clear();
-            }
-            // The first of what was just read is shown at the top.
-            ui.scroll = ui.entries.len();
-            ui.more_entries = rest(&read.page_info);
-            ui.entries
-                .extend(read.edges.into_iter().map(|edge| edge.node));
-            ui.loaded = true;
-        }),
-        Err(error) => say(Err(error)),
-    }
-}
-
-async fn load_requests(more: bool) {
-    let page = match with(|ui| ui.more_requests.clone()).filter(|_| more) {
-        Some(cursor) => Page::after(PAGE, cursor),
-        None => Page::first(PAGE),
-    };
-    match plugin().requests(page).await {
-        Ok(read) => with(|ui| {
-            if !more {
-                ui.requests.clear();
-            }
-            ui.more_requests = rest(&read.page_info);
-            ui.requests
-                .extend(read.edges.into_iter().map(|edge| edge.node));
-            ui.chosen_request = ui.chosen_request.min(ui.requests.len().saturating_sub(1));
-            ui.loaded = true;
-            // A request made here that is not on the whole list was used
-            // or withdrawn: its secret opens nothing, and is not shown.
-            if ui.more_requests.is_none()
-                && ui.made.as_ref().is_some_and(|made| {
-                    !ui.requests.iter().any(|request| request.hash == made.hash)
-                })
-            {
-                ui.made = None;
-            }
-        }),
-        Err(error) => say(Err(error)),
+    let wanted = matches!(mode, Mode::Requests | Mode::Form(Form::Request));
+    if wanted && !has_requests {
+        let request = queries::requests::Variables {}
+            .request()
+            .expect("a query without parameters");
+        let watch = live::watch(&host::service(), request, |item| {
+            requests(item.map_err(|error| error.text().to_string()));
+            redraw();
+        });
+        with(|ui| ui.requesting = Some(watch));
+    } else if !wanted && has_requests {
+        let before = with(|ui| {
+            ui.requests.clear();
+            (ui.requests_known, ui.more_requests, ui.chosen_request) = (false, false, 0);
+            ui.chain_time = 0;
+            ui.requesting.take()
+        });
+        drop(before);
     }
 }
 
-async fn more_people() {
-    let Some(cursor) = with(|ui| ui.more_ties.clone()) else {
-        return;
-    };
-    match plugin().people(Page::after(PAGE, cursor)).await {
-        Ok(read) => with(|ui| {
-            ui.more_ties = rest(&read.page_info);
-            ui.ties.extend(read.edges.into_iter().map(|edge| edge.node));
-        }),
-        Err(error) => say(Err(error)),
-    }
+/// `r`: the view's queries are opened anew. While the plugin's answers do
+/// not follow the chain by themselves, a query that is opened is when the
+/// plugin reads what it selects; while they do, it changes nothing.
+fn reopen() {
+    let before = with(|ui| {
+        ui.asked = 0;
+        (ui.people.take(), ui.history.take(), ui.requesting.take())
+    });
+    drop(before);
+    watch_people();
+    sync();
 }
 
 fn to(mode: Mode) {
@@ -761,14 +1018,13 @@ fn open(form: Form, back: Mode) {
     });
 }
 
-/// After a command: what is shown is read again, and its sentence said.
+/// After a command: its sentence is said. Nothing is read: the live
+/// queries say what it changed.
 async fn after(done: Result<api::Done>, then: Mode) {
     match done {
         Ok(done) => {
             to(then);
-            if load().await.is_ok() {
-                say(Ok(done.text));
-            }
+            say(Ok(done.text));
         }
         Err(error) => say(Err(error)),
     }
@@ -876,17 +1132,13 @@ async fn submit(form: Form) {
             {
                 Ok(made) => {
                     let text = made.done.text.clone();
-                    let hash = made.hash;
-                    with(|ui| ui.made = Some(made));
-                    to(Mode::Requests);
-                    load_requests(false).await;
+                    // It is pointed at once the answer has it (it may have it already).
                     with(|ui| {
-                        ui.chosen_request = ui
-                            .requests
-                            .iter()
-                            .position(|request| request.hash == hash)
-                            .unwrap_or(0)
+                        ui.choose = Some(made.hash);
+                        ui.made = Some(made);
+                        choose(ui);
                     });
+                    to(Mode::Requests);
                     say(Ok(text));
                 }
                 Err(error) => say(Err(error)),
@@ -934,7 +1186,6 @@ async fn confirmed(what: Confirm) {
                         ui.made = None;
                     }
                 });
-                load_requests(false).await;
                 say(Ok(done.text));
             }
             Err(error) => say(Err(error)),
@@ -958,7 +1209,12 @@ impl ViewHandler for View {
         });
         redraw();
         if first {
-            let _ = load().await;
+            // The units are the plugin's own list, which does not change: once.
+            match plugin().units().await {
+                Ok(units) => with(|ui| ui.units = Units(units)),
+                Err(error) => say(Err(error)),
+            }
+            watch_people();
             redraw();
         }
         Ok(())
@@ -1011,21 +1267,10 @@ impl ViewHandler for View {
                         to(Mode::One(row));
                     }
                 }
-                "h" if mode == Mode::People => {
-                    to(Mode::History);
-                    load_history(false).await;
-                }
-                "q" if mode == Mode::People => {
-                    to(Mode::Requests);
-                    load_requests(false).await;
-                }
+                "h" if mode == Mode::People => to(Mode::History),
+                "q" if mode == Mode::People => to(Mode::Requests),
                 "s" if mode == Mode::People => to(Mode::Settings),
-                "m" if mode == Mode::People => more_people().await,
-                "r" => {
-                    if load().await.is_ok() {
-                        say(Ok(String::new()));
-                    }
-                }
+                "r" => reopen(),
                 // A press on a row chooses it; on the chosen row, shows it.
                 row if mode == Mode::People && row.starts_with("row:") => {
                     let row = row[4..].parse::<usize>().unwrap_or(0);
@@ -1047,8 +1292,15 @@ impl ViewHandler for View {
                 "Down" => {
                     with(|ui| ui.scroll = (ui.scroll + 1).min(ui.entries.len().saturating_sub(1)))
                 }
-                "m" => load_history(true).await,
-                "r" => load_history(false).await,
+                // Older ones: the query is asked for more of them, and the
+                // first of those is at the top when they come.
+                "m" => with(|ui| {
+                    if ui.more_entries && ui.depth < DEEPEST {
+                        ui.depth = (ui.depth + OLDER).min(DEEPEST);
+                        ui.scroll = ui.entries.len();
+                    }
+                }),
+                "r" => reopen(),
                 _ => {}
             },
             Mode::Requests => match code {
@@ -1061,18 +1313,20 @@ impl ViewHandler for View {
                         (ui.chosen_request + 1).min(ui.requests.len().saturating_sub(1))
                 }),
                 "n" => open(Form::Request, mode),
-                "m" => load_requests(true).await,
-                "r" => load_requests(false).await,
+                "r" => reopen(),
                 "v" => match with(|ui| ui.requests.get(ui.chosen_request).cloned()) {
                     // Any request on the list is withdrawn so: one that
                     // can be used, and one that ran out and is only in the way.
-                    Some(request) => {
-                        with(|ui| ui.confirm = Some(Confirm::Revoke(request.hash)));
-                        say(Ok(format!(
-                            "Revoke request {}? It cannot be used any more. y: yes",
-                            short(&request.hash)
-                        )));
-                    }
+                    Some(request) => match <[u8; 32]>::try_from(&request.name[..]) {
+                        Ok(name) => {
+                            with(|ui| ui.confirm = Some(Confirm::Revoke(name)));
+                            say(Ok(format!(
+                                "Revoke request {}? It cannot be used any more. y: yes",
+                                short(&request.name)
+                            )));
+                        }
+                        Err(_) => refuse("That is not a request's name."),
+                    },
                     None => {}
                 },
                 _ => {}
@@ -1085,14 +1339,10 @@ impl ViewHandler for View {
                             say(Ok("Waiting for your approval…".to_string()));
                             after(command().set_receiving(!on).await, Mode::Settings).await;
                         }
-                        None => refuse("Not known yet: r reads again."),
+                        None => refuse("Not known yet."),
                     }
                 }
-                "r" => {
-                    if load().await.is_ok() {
-                        say(Ok(String::new()));
-                    }
-                }
+                "r" => reopen(),
                 _ => {}
             },
             Mode::Form(form) => {
@@ -1131,6 +1381,7 @@ impl ViewHandler for View {
             },
         }
         with(|ui| ui.busy = false);
+        sync();
         redraw();
         Ok(())
     }
@@ -1142,11 +1393,12 @@ impl ViewHandler for View {
 }
 
 psibase_client_plugin::export! {
+    contract: 2,
     interfaces: [],
     tables: [],
     dispatch: |m: pcp::Incoming| async move {
-        // The client's messages only: what the plugin says changed was
-        // changed by a command made here, after which this view reads again.
+        // The client's messages only: what changed the view is told by
+        // the answers of its live queries.
         if m.from == pcp::envelope::HOST {
             term::view::api_dispatch(&View, &m.method, &m.body).await
         } else {
@@ -1210,7 +1462,7 @@ mod tests {
     #[test]
     fn what_stands_between_two_people_is_said_in_favor_words() {
         let units = units();
-        let mut tie = api::Tie {
+        let mut tie = Tie {
             peer: "bob".into(),
             unit: 1002,
             shown_to_you: 200 * 10_000,
@@ -1235,7 +1487,7 @@ mod tests {
     #[test]
     fn an_entry_of_no_kind_is_said_as_the_error_it_is() {
         let units = units();
-        let entry = |kind: u8| api::Entry {
+        let entry = |kind: u8| Entry {
             kind,
             unit: 840,
             peer: "bob".into(),

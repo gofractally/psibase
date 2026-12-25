@@ -1,3 +1,4 @@
 # A favor's note: what the person who records a favor writes about it, in words, for the two of them to read.
 favor action pay memo
+favor event Recorded note
 favor row Receipts memo

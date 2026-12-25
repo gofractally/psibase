@@ -1,14 +1,22 @@
-//! The kinds of a history entry: what a record is to the one whose
-//! history it is in, in ONE place.
+//! The kinds of a history entry, and what an entry says to the one whose
+//! history it is: its kind, the one other person it is about, the favor's
+//! size and what was kept, in ONE place.
 //!
 //! A KIND IS A NUMBER wherever it is stored or given: the service writes
-//! it into each receipt, the query service and the client plugin give it
-//! as it is, and a view says its words. Nothing tells a kind from text,
-//! and nothing tells one from a note.
+//! it into each receipt and into each event, the query service and the
+//! client plugin give it as it is, and a view says its words. Nothing
+//! tells a kind from text, and nothing tells one from a note.
 //!
 //! THERE ARE SEVEN, and a number that is none of theirs is NO KIND
 //! ([`Kind::of_number`] gives none): whoever reads one fails with words
 //! ([`NO_SUCH_KIND`]). Nothing is told as an entry of some other kind.
+//!
+//! The query service tells an entry from the stored receipt and the
+//! client plugin tells the same entry from the event it was sent; both
+//! get these from [`told`], so the two cannot disagree.
+
+#[cfg(feature = "chain")]
+use psibase::AccountNumber;
 
 /// The kinds of a history entry, each with its number ([`Kind::number`]).
 /// A number is never given to another kind and never changed.
@@ -56,6 +64,60 @@ impl Kind {
 /// What a reader says of a record whose kind is a number no kind has.
 pub const NO_SUCH_KIND: &str = "A record of Favor has a kind that is none of Favor's";
 
+/// A history entry, in its unit's smallest steps.
+#[cfg(feature = "chain")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Told {
+    /// The one other person the entry is about; none for a favor passed
+    /// on (it has two: who it reached you from and who it went on to).
+    pub peer: Option<AccountNumber>,
+    /// The size of the favor the entry is about: what was shown, passed
+    /// on, or returned.
+    pub amount: u64,
+    /// What you kept of a favor you passed on.
+    pub earned: u64,
+}
+
+/// What an entry of `kind` says, from what its receipt holds: who it
+/// reached the owner from (`incoming`) and how much (`received`), who it
+/// went on to (`outgoing`) and how much (`sent`).
+///
+/// THE ONE A FAVOR WAS SHOWN TO (who recorded it, or the newcomer of an
+/// invite) has no `incoming` (no tie brought the favor), THE FAVOR'S SIZE
+/// as `received`, and as `sent` what was put on their side: the favor
+/// and what those on the way keep. So the favor's size is `received`
+/// for them as it is for the one who showed it, and what was kept on the
+/// way is `sent - received`.
+#[cfg(feature = "chain")]
+pub fn told(
+    kind: Kind,
+    incoming: Option<AccountNumber>,
+    outgoing: Option<AccountNumber>,
+    received: u64,
+    sent: u64,
+) -> Told {
+    let (peer, amount) = match kind {
+        // The one a favor was shown to has its size as what reached
+        // them, and what was put on their side as what went on.
+        Kind::ShownToYou | Kind::InviteShownToYou => (outgoing, received),
+        Kind::PassedOn => (None, sent),
+        Kind::ShownByYou | Kind::ReturnRecorded | Kind::Returned | Kind::InviteShownByYou => {
+            (incoming, received)
+        }
+    };
+    // Only one a favor went by way of keeps a part of it. (The one who
+    // recorded it has both figures too, and kept nothing.)
+    let earned = match kind {
+        Kind::PassedOn if received > 0 && sent > 0 => received.saturating_sub(sent),
+        _ => 0,
+    };
+    Told {
+        peer,
+        amount,
+        earned,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -93,5 +155,26 @@ mod tests {
                 .count(),
             KINDS.len()
         );
+    }
+
+    #[test]
+    fn an_entry_is_about_the_other_end_and_one_who_passes_on_keeps_the_difference() {
+        let (a, b) = (Some(AccountNumber::new(1)), Some(AccountNumber::new(2)));
+        // The one who recorded it: the favor's size, though more was put
+        // on their side (others kept 3 on the way), and they kept nothing.
+        let said = told(Kind::ShownToYou, None, b, 150, 153);
+        assert_eq!((said.peer, said.amount, said.earned), (b, 150, 0));
+        let said = told(Kind::ShownToYou, None, b, 150, 150);
+        assert_eq!((said.peer, said.amount, said.earned), (b, 150, 0));
+        let said = told(Kind::InviteShownToYou, None, b, 200, 200);
+        assert_eq!((said.peer, said.amount, said.earned), (b, 200, 0));
+        let said = told(Kind::InviteShownByYou, a, None, 200, 0);
+        assert_eq!((said.peer, said.amount, said.earned), (a, 200, 0));
+        let said = told(Kind::ShownByYou, a, None, 150, 0);
+        assert_eq!((said.peer, said.amount, said.earned), (a, 150, 0));
+        let said = told(Kind::PassedOn, a, b, 101, 100);
+        assert_eq!((said.peer, said.amount, said.earned), (None, 100, 1));
+        let said = told(Kind::Returned, a, None, 40, 0);
+        assert_eq!((said.peer, said.amount, said.earned), (a, 40, 0));
     }
 }
