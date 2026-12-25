@@ -446,7 +446,7 @@ async function stage1(context, narrow, scheme, tag) {
     // the straight line from the price to the edge (it flattens: 7.5% of the edge's height at the middle) and the
     // buyers' side under it (it steepens: 12.7%); and the orders still step on it.
     await w.press("#zooms button:nth-child(7)");
-    const drawn = await page.evaluate(() => {
+    const [buyers, sellers] = await page.evaluate(() => {
         const points = (path) => (path.getAttribute("d").match(/-?[\d.]+,-?[\d.]+/g) ?? []).map((s) => s.split(",").map(Number));
         return ["up", "down"].map((side) => {
             const pool = points(document.querySelector(`#plot .depth-${side} .poolcurve`)), total = points(document.querySelector(`#plot .depth-${side} .ordersline`)); // prettier-ignore
@@ -457,7 +457,6 @@ async function stage1(context, narrow, scheme, tag) {
             return { off: (chord - ym) / (y0 - y1), high: y0 - y1, steps: total.filter((q, i) => i > 0 && q[0] === total[i - 1][0] && Math.abs(q[1] - total[i - 1][1]) >= 1).length };
         });
     });
-    const [buyers, sellers] = drawn;
     ok(sellers.high > 20 && sellers.off > 0.06 && sellers.off < 0.09, `at 50% the sellers' side of the pool's line is not the curve (over the chord by ${sellers.off.toFixed(3)} of ${sellers.high.toFixed(0)} px; the rule gives 0.075)`);
     ok(buyers.high > 20 && buyers.off < -0.11 && buyers.off > -0.14, `at 50% the buyers' side of the pool's line is not the curve (under the chord by ${(-buyers.off).toFixed(3)} of ${buyers.high.toFixed(0)} px; the rule gives 0.127)`);
     ok(buyers.steps > 0 && sellers.steps > 0, `at 50% the orders' steps are not to be seen (buyers ${buyers.steps}, sellers ${sellers.steps})`);
