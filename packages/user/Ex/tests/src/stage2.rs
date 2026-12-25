@@ -39,11 +39,13 @@ type R<T> = Result<T, String>;
 
 const DAY: u32 = 86_400;
 
-/// The actions of the parts this build has.
+/// The actions of the parts this build has; and the person's own transfer
+/// (not an action of `ex`: the second step of the way from a margin row to
+/// the wallet, after `toSpot`).
 const ACTIONS: [&str; 18] = [
     "toMargin",
     "toSpot",
-    "withdrawMargin",
+    "tokens.transfer",
     "open",
     "createMarket",
     "enterPool",

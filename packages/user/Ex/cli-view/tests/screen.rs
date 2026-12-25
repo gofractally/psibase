@@ -2851,11 +2851,12 @@ fn the_history_says_funds_moved_a_loan_and_a_payment_with_its_interest_in_the_to
     open.sync();
     let all = does(&mut open, Action::CancelAll { market: 1 });
     assert!(all.interest > 0 && all.interest < all.repaid);
-    // Funds out of the margin account: to her own balance, and to her exchange balance.
+    // Funds out of the margin account, twice: to her exchange balance (from there her own transfer takes them
+    // to her wallet; no single action does both).
     let amount = 1_000_000;
     let out = does(
         &mut open,
-        Action::WithdrawMargin {
+        Action::ToSpot {
             market,
             token,
             amount,
@@ -2881,7 +2882,7 @@ fn the_history_says_funds_moved_a_loan_and_a_payment_with_its_interest_in_the_to
         history_said(&open),
         [
             "Moved to spot BTC/issuer.#2 −20,000 issuer.#2".to_string(),
-            "Moved to wallet BTC/issuer.#2 −10,000 issuer.#2".into(),
+            "Moved to spot BTC/issuer.#2 −10,000 issuer.#2".into(),
             // (The orders one "cancel all" cancelled paid her nothing: the line is the payment.)
             format!(
                 "Repaid from cancelled orders BTC/issuer.#2 −{} BTC",

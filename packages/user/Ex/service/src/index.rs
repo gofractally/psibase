@@ -148,7 +148,7 @@ pub const LINE_EXITED: u8 = 4;
 /// 1): `side` and `order` are the resting order's; `loan.borrowed` is what
 /// it borrowed. `traded_base`, `traded_quote`, `fee`, `px` and `seq` are 0.
 pub const LINE_BORROWED: u8 = 5;
-/// The sender MOVED funds (`toMargin`, `toSpot`, `withdrawMargin`):
+/// The sender MOVED funds (`toMargin`, `toSpot`):
 /// `traded_base` or `traded_quote` is the atoms moved, under the token
 /// moved, the other 0; `loan.to` says where to.
 pub const LINE_MOVED: u8 = 6;

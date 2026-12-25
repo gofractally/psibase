@@ -1761,13 +1761,14 @@ fn rates() -> Vec<(String, Value)> {
 fn margins() -> Vec<(String, Value)> {
     let mut out = vec![];
     out.push(
-        s2("margin-sell-borrows", &["MG1", "MG2", "MG3", "MG4", "MG5", "MG7"], "A margin sell of base the margin row does not hold: what the row lacks is borrowed from the pool's row first (`borrowed` in the answer, transfer `borrow`), the quote it brings stays in bob's own margin row as his collateral, and events 11 and 10 say the debt and his position (filed at the step at or under his collateral). What backs the loan does not leave (`collateral in use`); what is free does, to spot and to his own balance. A move names one of the market's two tokens and no more than the row holds. A resting bid that would borrow quote while he owes base is `owes the other token`. An hour later the debt has grown by the second and the rate has stepped. The opposite trade pays back first, by parts per million of his units (the tested model's form: what is not applied stays his, in the row); a move of the token owed into the margin row pays back too; a purchase of more than he owes closes the position and the rest stays in his row.", M)
+        s2("margin-sell-borrows", &["MG1", "MG2", "MG3", "MG4", "MG5", "MG7"], "A margin sell of base the margin row does not hold: what the row lacks is borrowed from the pool's row first (`borrowed` in the answer, transfer `borrow`), the quote it brings stays in bob's own margin row as his collateral, and events 11 and 10 say the debt and his position (filed at the step at or under his collateral). What backs the loan does not leave (`collateral in use`); what is free does, to spot, and from spot to his own balance by his own transfer (the way out to the wallet is these two steps: no single action does both). A move names one of the market's two tokens and no more than the row holds. A resting bid that would borrow quote while he owes base is `owes the other token`. An hour later the debt has grown by the second and the rate has stepped. The opposite trade pays back first, by parts per million of his units (the tested model's form: what is not applied stays his, in the row); a move of the token owed into the margin row pays back too; a purchase of more than he owes closes the position and the rest stays in his row.", M)
             .usual()
             .step("bob", mv("toMargin", 2, 500_000_000))
             .step("bob", sell_m(10_000_000))
             .step("bob", mv("toSpot", 2, 400_000_000))
             .step("bob", mv("toSpot", 2, 1_000_000))
-            .step("bob", mv("withdrawMargin", 2, 1_000_000))
+            .step("bob", mv("toSpot", 2, 1_000_000))
+            .step("bob", move_tokens(2, "ex.bob.16.0", "bob.bob.0.0", 1_000_000))
             .step("bob", mv("toSpot", 1, 1))
             .step("bob", mv("toMargin", 7, 1))
             .step("bob", order(1, 1, BUY, 30_000_000, p(780), 0))
@@ -1971,7 +1972,6 @@ fn bits_and_params() -> Vec<(String, Value)> {
             .usual()
             .step("bob", margin("toMargin"))
             .step("bob", margin("toSpot"))
-            .step("bob", margin("withdrawMargin"))
             .step("bob", take_as(1, 1, BUY, 1000, ANY_BUY, 0))
             .step("bob", order(1, 1, BUY, 1000, p(790), 0))
             .step("alice", claim_exit(1))

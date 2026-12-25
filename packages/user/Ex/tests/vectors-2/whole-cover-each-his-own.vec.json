@@ -2,7 +2,7 @@
   "v": 1,
   "name": "whole-cover-each-his-own",
   "rules": ["CV1", "CV4"],
-  "note": "WHOLE COVERS, AND EACH MEMBER HANDS OVER AT HIS OWN NEXT ACT. As `cover-stream-groups`, with `sweep` 0: no action collects for another. The raise of the line covers both groups whole and nobody hands over in it. The line is set back. Lender puts collateral in (his hand-over comes first: his position is gone, he keeps his part of what his group had left) and borrows anew on the step his old group stood on, whose record still stands for taker. Taker and other each move collateral out (each one's hand-over first; with the last member a record goes). A second raise covers lender's new loan whole, and he hands over at his next act. (INPUTS by the service's builder; every `expect` and `final` written by the model.)",
+  "note": "WHOLE COVERS, AND EACH MEMBER HANDS OVER AT HIS OWN NEXT ACT. As `cover-stream-groups`, with `sweep` 0: no action collects for another. The raise of the line covers both groups whole and nobody hands over in it. The line is set back. Lender puts collateral in (his hand-over comes first: his position is gone, he keeps his part of what his group had left) and borrows anew on the step his old group stood on, whose record still stands for taker. Taker and other each move collateral out to his spot row (each one's hand-over first; with the last member a record goes), and other sends it on to his wallet by his own transfer (the way to the wallet is these two steps). A second raise covers lender's new loan whole, and he hands over at his next act. (INPUTS by the service's builder; every `expect` and `final` written by the model.)",
   "config": { "max_levels": 32, "min_take": "10000", "open": 35 },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
@@ -909,14 +909,14 @@
     {
       "time": 9300,
       "sender": "other",
-      "action": "withdrawMargin",
+      "action": "toSpot",
       "args": { "market": 1, "token": 2, "amount": "1000000" },
       "expect": {
         "refused": null,
         "result": null,
         "transfers": [
           { "token": 2, "from": "ex.other.17.1", "to": "ex.ex.18.1", "amount": "45077047", "memo": "Forced cover", "data": { "v": 1, "w": "cover", "mk": 1 } },
-          { "token": 2, "from": "ex.other.17.1", "to": "other.other.0.0", "amount": "1000000", "memo": "Margin transfer", "data": { "v": 1, "w": "move", "mk": 1 } }
+          { "token": 2, "from": "ex.other.17.1", "to": "ex.other.16.0", "amount": "1000000", "memo": "Margin transfer", "data": { "v": 1, "w": "move", "mk": 1 } }
         ],
         "events": [
           {
@@ -938,6 +938,18 @@
             ]
           }
         ]
+      }
+    },
+    {
+      "time": 9300,
+      "sender": "other",
+      "action": "tokens.transfer",
+      "args": { "token": 2, "from": "ex.other.16.0", "to": "other.other.0.0", "amount": "1000000" },
+      "expect": {
+        "refused": null,
+        "result": null,
+        "transfers": [],
+        "events": []
       }
     },
     {

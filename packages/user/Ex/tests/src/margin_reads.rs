@@ -173,7 +173,7 @@ fn lines_of(vector: &Value) -> BTreeMap<String, Vec<Value>> {
                 let into = transfers.iter().any(|t| t["to"] == margin_row.as_str());
                 json!({ "kind": "PAID", "market": market, "base": b, "quote": q, "order": args.get("order").map_or(Value::Null, |o| json!(num(o))), "mode": if into || repaid > 0 { "MARGIN" } else { "SPOT" }, "to": null })
             }
-            "toMargin" | "toSpot" | "withdrawMargin" => {
+            "toMargin" | "toSpot" => {
                 let market = num(&args["market"]);
                 let amount = num(&args["amount"]);
                 let (b, q) = if num(&args["token"]) == tokens[&market].0 {
@@ -183,8 +183,7 @@ fn lines_of(vector: &Value) -> BTreeMap<String, Vec<Value>> {
                 };
                 let to = match action {
                     "toMargin" => "MARGIN",
-                    "toSpot" => "SPOT",
-                    _ => "WALLET",
+                    _ => "SPOT",
                 };
                 json!({ "kind": "MOVED", "market": market, "base": b, "quote": q, "order": null, "mode": "MARGIN", "to": to })
             }

@@ -6,6 +6,16 @@ driver reads the same files and reports the first difference. Rules are those of
 ("rule 9", "E5", "N5" below); the Tokens side is `../tokens-contract.md`.
 
 **Changes**
+- 2026-12-25: MARGIN TO THE WALLET IS TWO STEPS (`../model/CONTRACT-NOTES.md`, the section of
+  25 Dec). The single action `withdrawMargin` is gone from the model and the service: a step
+  that names it is `unknown action`. The way is `toSpot` and then the person's own
+  `tokens.transfer` out of the spot row. THREE FILES MOVED: `place-margin-not-open` and
+  `stage2/open-bits-closed-texts` lose the step (`toMargin` and `toSpot` answer
+  `margin not open`); in `stage2/margin-sell-borrows` the step is `toSpot` and bob's own
+  transfer, and every later step is a second later. A STAGE 2 DRIVER PLAYS A `tokens.transfer`
+  STEP, as a stage 1 driver does: the person's own transfer, with no transfer and no event of
+  `ex` (in a block of several steps it starts no block of its own). The planted fault
+  `CaWithdrawUnhanded` went with the action.
 - 2026-12-22 (fifth): THE MARKET'S FEE IS THE LEAST A POOL LEG PAYS (`../model/CONTRACT-NOTES.md`,
   the section of 22 Dec, 17:12; the owner that day: "a trade never pays less than the market's
   fee. Wherever the fee is under the cap this is the same as tested."). What a band charges is
@@ -503,8 +513,8 @@ sub-stage is built, then what is not built.
   accQuote, retired, paidAt, open]`; `exitChanged [account, market, generation, stake, acc0Base,
   acc0Quote, takenBase, takenQuote, owedBase, owedQuote, sharesIn, burnt]`; `paramsChanged
   [market, {36 fields}]`; `openChanged [open, built]`. 64-bit and wider numbers are strings.
-- **A refusal with Tokens' own text** (`withdrawMargin` to a balance that rejects): compare
-  only that the step was refused.
+- **A refusal with Tokens' own text** (a `tokens.transfer` step to a balance that rejects):
+  compare only that the step was refused.
 - **Rows**: a margin row is `ex.<account>.17.<market>` on terms 37 (0x25), the queue's
   `ex.ex.21.<market>` on 33 (0x21). A deposit `ex` did not make is a `tokens.transfer` step.
 - **Final queries** gain `config { open built }`, `market.clock { time slow variance sample sum deviation sellLimit buyLimit }`,

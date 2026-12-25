@@ -368,7 +368,7 @@ fn hands_over_first(w: &mut World, kind: &str, who: &str, a: Action, cover: (u32
 }
 
 fn each_action_hands_over(f: Faults) -> Play {
-    let people = names(&["tak", "plc", "clm", "cnl", "cal", "inn", "out", "wdr"]);
+    let people = names(&["tak", "plc", "clm", "cnl", "cal", "inn", "out"]);
     // No 1.25: a loan stands near its line. Nobody collects: each one's own action alone
     // hands over.
     let mut w = World::new(f, (X, Y), &people, |p| {
@@ -385,8 +385,8 @@ fn each_action_hands_over(f: Faults) -> Play {
     }
     // clm's is filled by another's purchase: there is something to claim.
     w.ok("the order is filled", "cyd", take(0, BUY, 4_000_000))?;
-    // Five borrow by a sale.
-    for who in ["tak", "plc", "inn", "out", "wdr"] {
+    // Four borrow by a sale.
+    for who in ["tak", "plc", "inn", "out"] {
         w.lend(who, 2_000_000, 60_000_000)?;
     }
     // THE COVER: the line is moved past every one of them.
@@ -439,15 +439,6 @@ fn each_action_hands_over(f: Faults) -> Play {
                 amount: 1,
             },
         ),
-        (
-            "withdrawMargin",
-            "wdr",
-            Action::WithdrawMargin {
-                market: MK,
-                token: QUOTE,
-                amount: 1,
-            },
-        ),
     ];
     for (kind, who, a) in acts {
         hands_over_first(&mut w, kind, who, a, cover[who])?;
@@ -470,7 +461,6 @@ fn every_action_that_reads_or_changes_a_position_hands_over_first() {
             (Fault::CaCancelAllUnhanded, "a cancelAll hands over first"),
             (Fault::CaInUnhanded, "toMargin hands over first"),
             (Fault::CaOutUnhanded, "toSpot hands over first"),
-            (Fault::CaWithdrawUnhanded, "withdrawMargin hands over first"),
             (Fault::CvCollateralStays, "a margin take hands over first"),
             (
                 Fault::CaReadStale,
@@ -4432,17 +4422,14 @@ fn rows_held(m: &Model) -> std::collections::BTreeMap<(Address, u32), u64> {
     held.map(|(k, r)| (k.clone(), r.amount)).collect()
 }
 
-/// `x` atoms of his collateral out of his margin row: to his spot row, or (`wallet`) to
-/// his own balance.
-fn out_of_margin(x: u64, wallet: bool) -> Action {
-    if wallet {
-        Action::WithdrawMargin {
-            market: MK,
-            token: QUOTE,
-            amount: x,
-        }
-    } else {
-        to_spot(x)
+/// The second of the two steps to his wallet: his own transfer of `x` atoms out of his spot
+/// row (the first is the move out of his margin row, `to_spot`).
+fn spot_to_wallet(who: &str, x: u64) -> Action {
+    Action::TokensTransfer {
+        token: QUOTE,
+        from: Address::spot(who),
+        to: Address::wallet(who),
+        amount: x,
     }
 }
 
@@ -4467,8 +4454,9 @@ fn in_short(m: &Model, who: &str) -> Short {
 /// A MOVE OUT OF WHAT NO GROUP COUNTS (the owner, 18 Dec: "margin to wallet is also allowed
 /// on same invariants"; the ruling of 22 Dec by the coordinator: in the tested design those
 /// atoms never left his wallet). `who` moves `x` atoms of his collateral out of his margin
-/// row, in `m` with `f` planted. Held, against the same state after pokes that hand over
-/// for the same people:
+/// row, in `m` with `f` planted: to his spot row, and (`wallet`) from there to his own
+/// balance by his own transfer, the two steps of the way out. Held, against the same state
+/// after pokes that hand over for the same people:
 /// - it is ACCEPTED;
 /// - `label`, what the state is there to show: AFTER THE MOVE HE STANDS AS HE STOOD, AND
 ///   SO DOES EVERYBODY ELSE: the whole margin book is the pokes' (what is counted for him,
@@ -4485,9 +4473,20 @@ fn out_stays(
     label: &str,
 ) -> Play {
     let m = planted(m, f);
-    let (put, done) = m.step(now, who, &out_of_margin(x, wallet)).map_err(|t| {
+    let (mut put, done) = m.step(now, who, &to_spot(x)).map_err(|t| {
         format!("[what no group counts goes back to his wallet] {who} takes out {x}: {t}")
     })?;
+    if wallet {
+        put = put
+            .step(now, who, &spot_to_wallet(who, x))
+            .map_err(|t| {
+                format!(
+                    "[what no group counts goes back to his wallet] {who} sends the {x} on to \
+                     his wallet: {t}"
+                )
+            })?
+            .0;
+    }
     let poked = the_same_hand_overs(&m, now, &done)?;
     check(label, put.s2.margin == poked.s2.margin, || {
         format!(

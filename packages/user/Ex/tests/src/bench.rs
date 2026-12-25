@@ -423,7 +423,9 @@ impl Bench {
         }
     }
 
-    /// The person's own transfer between two addresses.
+    /// The person's own transfer between two addresses. (Held, it starts no
+    /// block after it, as an action of `ex` does not: a step of a play whose
+    /// driver starts the blocks.)
     pub fn transfer(
         &self,
         sender: AccountNumber,
@@ -432,7 +434,7 @@ impl Bench {
         to: Address,
         amount: u64,
     ) -> Option<String> {
-        tokens::Wrapper::push_from(&self.chain, sender)
+        self.asks(sender)
             .transfer(
                 token,
                 from,

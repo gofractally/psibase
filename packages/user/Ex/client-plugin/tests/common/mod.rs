@@ -2027,7 +2027,7 @@ pub fn model_action(method: &str, data: &[u8]) -> Result<Action, String> {
                 at_least,
             }
         }
-        "toMargin" | "toSpot" | "withdrawMargin" => {
+        "toMargin" | "toSpot" => {
             let (market, token, amount) = args::<(u32, u32, u64)>(data)?;
             match method {
                 "toMargin" => Action::ToMargin {
@@ -2035,12 +2035,7 @@ pub fn model_action(method: &str, data: &[u8]) -> Result<Action, String> {
                     token,
                     amount,
                 },
-                "toSpot" => Action::ToSpot {
-                    market,
-                    token,
-                    amount,
-                },
-                _ => Action::WithdrawMargin {
+                _ => Action::ToSpot {
                     market,
                     token,
                     amount,

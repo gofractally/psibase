@@ -311,7 +311,6 @@ faults! {
     CaCancelAllUnhanded = "", "a cancelAll that reaches a margin order goes on from the sender's position as its row stands: nothing is handed over first";
     CaInUnhanded = "", "toMargin goes on from the sender's position as its row stands: nothing is handed over first";
     CaOutUnhanded = "", "toSpot goes on from the sender's position as its row stands: nothing is handed over first";
-    CaWithdrawUnhanded = "", "withdrawMargin goes on from the sender's position as its row stands: nothing is handed over first";
     CaKeptForgotten = "", "a position is brought to date with its units as its row has them, whatever its group's covers took";
     CaUnitsRoundDown = "", "a position's units are rounded down when it is brought to date: to the borrower";
     CaLeftoverKept = "", "what the roundings left of a group's units stays in the token's units when the group's last member leaves: nobody's";

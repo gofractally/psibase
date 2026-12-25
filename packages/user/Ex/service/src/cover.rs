@@ -1730,7 +1730,7 @@ pub fn place_limit<U: World>(
     covered(w, o.market, Kind::Action, &after)
 }
 
-/// `toMargin`, `toSpot`, `withdrawMargin`, with their covers.
+/// `toMargin`, `toSpot`, with their covers.
 pub fn moved<U: World>(
     w: &mut Trial<U>,
     which: margin::Move,

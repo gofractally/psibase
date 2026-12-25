@@ -215,11 +215,6 @@ pub fn action(name: &str, a: &Value) -> R<Action> {
             token: small(a, "token")?,
             amount: big(a, "amount")?,
         },
-        "withdrawMargin" => Action::WithdrawMargin {
-            market: small(a, "market")?,
-            token: small(a, "token")?,
-            amount: big(a, "amount")?,
-        },
         "tokens.transfer" => Action::TokensTransfer {
             token: small(a, "token")?,
             from: address(a, "from")?,
@@ -328,14 +323,6 @@ pub fn action_json(a: &Action) -> (&'static str, Value) {
             amount,
         } => (
             "toSpot",
-            json!({ "market": market, "token": token, "amount": s(amount) }),
-        ),
-        Action::WithdrawMargin {
-            market,
-            token,
-            amount,
-        } => (
-            "withdrawMargin",
             json!({ "market": market, "token": token, "amount": s(amount) }),
         ),
         Action::TokensTransfer {

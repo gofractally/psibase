@@ -1300,7 +1300,7 @@ and of the index, as built. Part 3's (`ratio`, `chase`, COVERED, the 25 figures)
   less the principal after; never under 0); `token` is the token of the first of those
   transfers. A margin placing that traded nothing and borrowed leaves a BORROWED line (the
   resting order and its side); a cancel or a claim that paid no proceeds out and paid a loan
-  back leaves a PAID line all the same; `toMargin`, `toSpot`, `withdrawMargin` leave a MOVED
+  back leaves a PAID line all the same; `toMargin` and `toSpot` leave a MOVED
   line (the atoms under the token moved, and `to`). Such a record changes nothing the index
   keeps of the market, so it is of the kind PAID and states `GAS_PAID`.
 - WHERE THE MARGIN PART IS KEPT, AND WHY. A line's row in `ex+2` (`LineTable`, its `line` a
@@ -1400,12 +1400,12 @@ reads another's position.
   `place { mode side amount limit { quote base } kind }`,
   `move { kind token amount }` with `kind` one of `TO_MARGIN`, `FROM_MARGIN`,
   `cancel { order }`; `mode` (`SPOT`, `MARGIN`) and a limit order's `kind` (`STANDARD`,
-  `POST_ONLY`) may be left out, as in `quote`. A MOVE HAS TWO KINDS, NOT THE ACTIONS' THREE:
-  `TO_MARGIN` is `toMargin`; `FROM_MARGIN` is a move out of the margin row, to the spot row
-  (`toSpot`) or to the wallet (`withdrawMargin`). The line does not depend on where the
-  funds go, and the two are refused for the same reasons, so no answer of the read could
-  show which was meant, and the read does not ask (it tries the move back to the spot row);
-  a page names `FROM_MARGIN` for both. ONE CODE PATH: the action is run by the function
+  `POST_ONLY`) may be left out, as in `quote`. A MOVE HAS TWO KINDS, AS THE ACTIONS HAVE:
+  `TO_MARGIN` is `toMargin`; `FROM_MARGIN` is `toSpot`, the move out of the margin row to
+  the spot row. (25 Dec: the single action from a margin row to the wallet,
+  `withdrawMargin`, is gone. The way to the wallet is `toSpot` and then the person's own
+  transfer out of the spot row, which is no action of `ex` and moves no line; a page that
+  sends the two in one transaction names `FROM_MARGIN` for the first.) ONE CODE PATH: the action is run by the function
   the service's own action runs (`ex::cover::take`, `place_limit`, `moved`, `settled`), as the
   account that asks, at the time of the block the query answers at, on a copy that is never
   written out; then `coverLine` is read off that copy. The person's funds are read (an action

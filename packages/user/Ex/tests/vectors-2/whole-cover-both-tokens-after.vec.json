@@ -2,7 +2,7 @@
   "v": 1,
   "name": "whole-cover-both-tokens-after",
   "rules": ["CV1", "CV4"],
-  "note": "WHOLE COVERS OF BOTH TOKENS, AND AFTER. As `cover-stream-crossing`; then a poke hands over for the member who owed quote (his collateral is base), the line is set back, and each of the two moves collateral out. (INPUTS by the service's builder; every `expect` and `final` written by the model.)",
+  "note": "WHOLE COVERS OF BOTH TOKENS, AND AFTER. As `cover-stream-crossing`; then a poke hands over for the member who owed quote (his collateral is base), the line is set back, and each of the two moves collateral out to his spot row; one of them sends it on to his wallet by his own transfer (the way to the wallet is these two steps). (INPUTS by the service's builder; every `expect` and `final` written by the model.)",
   "config": { "max_levels": 32, "min_take": "10000", "open": 35 },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
@@ -719,13 +719,13 @@
     {
       "time": 300,
       "sender": "taker",
-      "action": "withdrawMargin",
+      "action": "toSpot",
       "args": { "market": 1, "token": 2, "amount": "1000000" },
       "expect": {
         "refused": null,
         "result": null,
         "transfers": [
-          { "token": 2, "from": "ex.taker.17.1", "to": "taker.taker.0.0", "amount": "1000000", "memo": "Margin transfer", "data": { "v": 1, "w": "move", "mk": 1 } }
+          { "token": 2, "from": "ex.taker.17.1", "to": "ex.taker.16.0", "amount": "1000000", "memo": "Margin transfer", "data": { "v": 1, "w": "move", "mk": 1 } }
         ],
         "events": [
           {
@@ -743,6 +743,18 @@
             ]
           }
         ]
+      }
+    },
+    {
+      "time": 300,
+      "sender": "taker",
+      "action": "tokens.transfer",
+      "args": { "token": 2, "from": "ex.taker.16.0", "to": "taker.taker.0.0", "amount": "1000000" },
+      "expect": {
+        "refused": null,
+        "result": null,
+        "transfers": [],
+        "events": []
       }
     },
     {

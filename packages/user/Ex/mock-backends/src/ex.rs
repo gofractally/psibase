@@ -1489,11 +1489,6 @@ impl MockEx {
                 token,
                 amount,
             } => Some(self.move_line(*market, *token, *amount, TO_SPOT)),
-            Action::WithdrawMargin {
-                market,
-                token,
-                amount,
-            } => Some(self.move_line(*market, *token, *amount, TO_WALLET)),
             _ => None,
         };
         // THE INTEREST A PAYMENT PAID: the payment less what the position's cost fell by (the position

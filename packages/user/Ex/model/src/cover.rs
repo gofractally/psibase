@@ -930,9 +930,9 @@ impl Run {
     ///
     /// WHO DOES IT: the account's own action, before anything else of it reads the position
     /// or the margin row (`margin_enter`: a margin `take` and `placeLimit`, the `claim` and
-    /// the `cancel` of a margin order, a `cancelAll` that reaches one, `toMargin`, `toSpot`,
-    /// `withdrawMargin`); and any action that names the market, for at most `sweep`
-    /// positions (`Run::collect`).
+    /// the `cancel` of a margin order, a `cancelAll` that reaches one, `toMargin`,
+    /// `toSpot`); and any action that names the market, for at most `sweep` positions
+    /// (`Run::collect`).
     pub(crate) fn hand_over(&mut self, who: &str, mk: u32) -> R<bool> {
         let f = self.f();
         let key = (who.to_string(), mk);

@@ -47,9 +47,8 @@
     },
     { "time": 1001, "sender": "bob", "action": "toMargin", "args": { "market": 1, "token": 1, "amount": "1" }, "expect": { "refused": "margin not open" } },
     { "time": 1002, "sender": "bob", "action": "toSpot", "args": { "market": 1, "token": 1, "amount": "1" }, "expect": { "refused": "margin not open" } },
-    { "time": 1003, "sender": "bob", "action": "withdrawMargin", "args": { "market": 1, "token": 1, "amount": "1" }, "expect": { "refused": "margin not open" } },
     {
-      "time": 1004,
+      "time": 1003,
       "sender": "bob",
       "action": "placeLimit",
       "args": {
@@ -58,7 +57,7 @@
       "expect": { "refused": "margin not open" }
     },
     {
-      "time": 1005,
+      "time": 1004,
       "sender": "bob",
       "action": "take",
       "args": { "market": 1, "mode": 1, "side": 0, "amount": "1000", "worstPrice": { "quote": "801", "base": "8" }, "atLeast": "0" },

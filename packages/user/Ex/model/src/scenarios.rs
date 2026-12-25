@@ -439,7 +439,6 @@ fn basics() -> Vec<(String, Value)> {
             .usual()
             .step("bob", margin("toMargin"))
             .step("bob", margin("toSpot"))
-            .step("bob", margin("withdrawMargin"))
             .step("bob", order(1, 1, BUY, 1000, p(799), 1))
             .step("bob", take_as(1, 1, BUY, 1000, p(801), 0))
             .done(),

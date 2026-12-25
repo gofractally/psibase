@@ -1457,9 +1457,10 @@ now and the forced-cover price. How the service files a loan is in
   which the wallet's plugin adds after its ONE question, the one a
   withdrawal asks. It is in their balance when it is applied. A No to
   the wallet's question drops the transaction: nothing is sent, and
-  the amount is still in the margin account. The plugin does not send
-  `ex.withdrawMargin`: what `ex` itself pays into a person's own
-  balance waits in the wallet until they accept it (met on a node,
+  the amount is still in the margin account. `ex` has no single action
+  for it (25 Dec: `withdrawMargin`, which the plugin did not send, left
+  the service; what `ex` itself paid into a person's own balance
+  waited in the wallet until they accepted it, met on a node,
   `ui/e2e/ex-walk-margin.mjs`). The quote of that move (`marginMove`
   MARGIN to WALLET) is `toSpot`'s. The history has the two movements'
   lines: a MOVE to SPOT and a WITHDRAW.
@@ -1839,8 +1840,8 @@ ACTIONS the plugin sends, each only when a person pressed:
   `(market: u32, token: u32, amount: u64)`. A deposit to a margin
   account is the deposit's steps and `toMargin` in one transaction;
   out of a margin account to the person's own balance is `toSpot` and
-  the person's own transfer home in one transaction (18.1).
-  `withdrawMargin` is not sent.
+  the person's own transfer home in one transaction (18.1). (`ex` has
+  no `withdrawMargin`: it left the service on 25 Dec.)
 
 REFUSALS. The page is given a kind where the refusal's text ENDS with
 one of the model's texts, so the service must refuse in these words:
@@ -1895,7 +1896,7 @@ each figure is said so the service can get it the same way:
   when the proceeds went to the margin account or a loan was paid
   back. The line is written ALSO when the action paid no proceeds out
   and only paid a loan back.
-- MOVED (new): `toMargin`, `toSpot`, `withdrawMargin`. `base` or
+- MOVED (new): `toMargin`, `toSpot`. `base` or
   `quote`: the atoms moved, under the token moved, the other 0; `to`:
   MARGIN, SPOT or WALLET; `mode` MARGIN. A move in of the token owed
   pays the loan: its `repaid` and `interest` say so.

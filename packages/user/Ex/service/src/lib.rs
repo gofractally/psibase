@@ -1805,14 +1805,10 @@ pub mod service {
 
     /// From the sender's margin row of the market to its spot row; refused
     /// `collateral in use` where what is left would not back what it owes.
+    /// (To the sender's own balance there is no action: from the spot row
+    /// its own transfer takes the funds out.)
     #[action]
     fn toSpot(market: u32, token: u32, amount: u64) {
         moved(crate::margin::Move::ToSpot, market, token, amount)
-    }
-
-    /// From the sender's margin row of the market to its own balance.
-    #[action]
-    fn withdrawMargin(market: u32, token: u32, amount: u64) {
-        moved(crate::margin::Move::Withdraw, market, token, amount)
     }
 }

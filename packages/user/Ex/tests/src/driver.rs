@@ -266,14 +266,13 @@ impl Run {
             }
             "setMaxLevels" => b.set_max_levels(sender, arg(args, "n") as u32),
             "setMinTake" => b.set_min_take(sender, arg(args, "n")),
-            "toMargin" | "toSpot" | "withdrawMargin" => {
+            "toMargin" | "toSpot" => {
                 let (m, t, a) = (arg(args, "market") as u32, tk("token"), arg(args, "amount"));
                 let trace = {
                     let w = b.ex(sender);
                     match action {
                         "toMargin" => w.toMargin(m, t, a).trace,
-                        "toSpot" => w.toSpot(m, t, a).trace,
-                        _ => w.withdrawMargin(m, t, a).trace,
+                        _ => w.toSpot(m, t, a).trace,
                     }
                 };
                 b.done(trace, Value::Null)

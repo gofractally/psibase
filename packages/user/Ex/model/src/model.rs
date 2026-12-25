@@ -221,11 +221,6 @@ pub enum Action {
         token: u32,
         amount: u64,
     },
-    WithdrawMargin {
-        market: u32,
-        token: u32,
-        amount: u64,
-    },
     /// NOT an action of `ex`: the sender's own `tokens.transfer` (a deposit, a withdrawal).
     TokensTransfer {
         token: u32,
@@ -1099,13 +1094,6 @@ impl Run {
                 amount,
             } => self
                 .margin_move(Move::ToSpot, *market, *token, *amount)
-                .map(|_| Answer::None),
-            Action::WithdrawMargin {
-                market,
-                token,
-                amount,
-            } => self
-                .margin_move(Move::Withdraw, *market, *token, *amount)
                 .map(|_| Answer::None),
             Action::TokensTransfer {
                 token,

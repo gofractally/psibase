@@ -12692,3 +12692,35 @@ THE LINE IT BREAKS, and a fifth that no line can see, by the play's figures
 - `MgRateParamsFirst` (where the margin part is open, the new settings of `setParams` are in
   force in the action's own clock step; an inert hook in `Run::act`): no line of the step check,
   the events of step 7 of `rate-step-in-the-action-that-moves-the-bound` differ.
+
+## 25 Dec: MARGIN TO THE WALLET IS TWO STEPS: THE SINGLE ACTION `withdrawMargin` IS GONE
+
+SETTLED on 25 Dec. `ex` has two moves, `toMargin` and `toSpot`. From a margin row to the
+person's own balance there is no action: the way is `toSpot` and then the person's own
+transfer out of the spot row (a `tokens.transfer` step in a vector; the page and the client
+plugin send exactly these two in one transaction, and no longer sent the single action).
+WHY: what `ex` itself paid into a person's own balance waited in
+the wallet until they accepted it; the person's own transfer does not.
+
+WHAT LEFT: `Action::WithdrawMargin` and its name in a vector (`vector::action` answers
+`unknown action` for it: `tests/vectors.rs`, `margin_to_the_wallet_is_no_single_action`),
+`Move::Withdraw`, and the planted fault `CaWithdrawUnhanded` with its line of
+`every_action_that_reads_or_changes_a_position_hands_over_first` (the hand-over before a
+move out is `toSpot`'s, `CaOutUnhanded`).
+
+WHAT IS HELD AS BEFORE, BY THE TWO STEPS: what no group counts goes back to his wallet (the
+section of 22 Dec, 11:30): `what_no_group_counts_goes_back_to_his_wallet_at_the_raised_line`
+takes all of it to his spot row and on to his own balance by his own transfer, and holds the
+margin book and every row of the ledger as before (`tests/cover_accounting.rs`,
+`out_stays`).
+
+THE FILES THAT MOVED: `place-margin-not-open` and `stage2/open-bits-closed-texts` (the step
+of the action is gone: `toMargin` and `toSpot` answer `margin not open`), and
+`stage2/margin-sell-borrows` (the step is `toSpot` and bob's own transfer; every later step
+is one second later).
+
+EARLIER SECTIONS of these notes name `withdrawMargin` beside `toSpot` (the refusals of a
+move out, the hand-over first, the read `coverLineAfter`, what no group counts): each holds
+of `toSpot`, and none of them is changed.
+
+A removed action is a changed shape: a chain that ran an `ex` that had it is made anew.

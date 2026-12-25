@@ -32,7 +32,7 @@
 
 use crate::rules::{
     debit_spot, pool_row, send, spot, Act, Event, Leg, World, KIND_MARGIN, NO_FUNDS, NO_MARKET,
-    OVERFLOW, R, TERMS_OWN, TERMS_POOL, TERMS_SPOT,
+    OVERFLOW, R, TERMS_POOL, TERMS_SPOT,
 };
 use crate::tables::*;
 use crate::two;
@@ -286,12 +286,11 @@ pub fn rates_step<W: World>(w: &mut W, market: u32) -> R<()> {
     Ok(())
 }
 
-/// The three moves.
+/// The two moves.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Move {
     ToMargin,
     ToSpot,
-    Withdraw,
 }
 
 /// What a margin action notes while it runs.
@@ -307,8 +306,8 @@ pub struct Notes {
     /// The action made a loan; it took collateral out of the margin row.
     loaned: bool,
     took_out: bool,
-    /// `toSpot`, `withdrawMargin`: the action moved funds of the margin row
-    /// out to the sender's own (not to rest in an order).
+    /// `toSpot`: the action moved funds of the margin row out to the
+    /// sender's own (not to rest in an order).
     moved_out: bool,
     /// The group the sender stood on, as it was before its position left
     /// it, where a cover had written the group's figure: what an action
@@ -973,7 +972,7 @@ pub fn earned_of<W: World>(w: &mut W, m: &MarketRow) -> (u64, u64) {
     (of(w.debt(m.id, m.base)), of(w.debt(m.id, m.quote)))
 }
 
-/// `toMargin`, `toSpot`, `withdrawMargin`.
+/// `toMargin`, `toSpot`.
 pub fn moved<W: World>(w: &mut W, which: Move, market: u32, token: u32, amount: u64) -> R<()> {
     if !two::is_open(w, two::part::MARGIN) {
         return Err(text::NOT_OPEN);
@@ -999,7 +998,6 @@ pub fn moved<W: World>(w: &mut W, which: Move, market: u32, token: u32, amount: 
     act.mg.as_mut().ok_or(BOOKS)?.to = match which {
         Move::ToMargin => crate::index::TO_MARGIN,
         Move::ToSpot => crate::index::TO_SPOT,
-        Move::Withdraw => crate::index::TO_WALLET,
     };
     match which {
         Move::ToMargin => {
@@ -1008,16 +1006,13 @@ pub fn moved<W: World>(w: &mut W, which: Move, market: u32, token: u32, amount: 
             }
             debit_spot(act.w, sender, token, &row, amount, TERMS_MARGIN, &data)?;
         }
-        Move::ToSpot | Move::Withdraw => {
+        Move::ToSpot => {
             if act.held(token) < amount {
                 return Err(NO_FUNDS);
             }
-            let (to, terms) = if which == Move::ToSpot {
-                (mine, TERMS_SPOT)
-            } else {
-                (Address::own(sender), TERMS_OWN)
-            };
-            debit_margin(act.w, sender, market, token, &to, amount, terms, &data)?;
+            debit_margin(
+                act.w, sender, market, token, &mine, amount, TERMS_SPOT, &data,
+            )?;
             let g = act.mg.as_mut().ok_or(BOOKS)?;
             (g.took_out, g.moved_out) = (true, true);
         }
