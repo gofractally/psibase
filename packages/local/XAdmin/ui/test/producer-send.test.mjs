@@ -177,17 +177,18 @@ test("a transaction built for another block than the head's is not signed", asyn
     assert.deepEqual(log, ["touch", "head", "build"]);
 });
 
-for (const refusal of ["the transaction names a block this chain does not hold", "transaction references non-existing block"])
-    test(`the chain's refusal is told with what was being done, and nothing signs again by itself: "${refusal}"`, async () => {
-        const { sending, log } = world();
-        sending.push = async () => {
-            log.push("push");
-            return { error: refusal };
-        };
-        await assert.rejects(sendAsProducer(sending), { message: `Paying 5 to x-signup: ${refusal}` });
-        // (The fault: after a refusal that names another block, the head read again and the vault asked again.)
-        assert.deepEqual(log, ["touch", "head", "build", "sign", "push"]);
-    });
+test("the chain's refusal is told with what was being done, and nothing signs again by itself", async () => {
+    // (What a chain says of a transaction that names a block it does not hold: the node and Transact say it in the same words.)
+    const refusal = "the transaction names a block this chain does not hold";
+    const { sending, log } = world();
+    sending.push = async () => {
+        log.push("push");
+        return { error: refusal };
+    };
+    await assert.rejects(sendAsProducer(sending), { message: `Paying 5 to x-signup: ${refusal}` });
+    // (The fault: after a refusal that names another block, the head read again and the vault asked again.)
+    assert.deepEqual(log, ["touch", "head", "build", "sign", "push"]);
+});
 
 test("the page is told what is being done: the touch asked for by the producer's name, then the wait for a block", async () => {
     const { sending, seen } = world();

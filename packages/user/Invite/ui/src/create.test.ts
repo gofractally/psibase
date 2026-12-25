@@ -10,8 +10,8 @@ import { FILE_HEAD, FILE_HEADS, type Read, fromHex, headOfCase, preimageOf, read
 const ACTION = { sender: "cred-sys", service: "invite", method: "newAccount", rawData: "0401000000ff" };
 const TOO_EARLY = "transaction was submitted too early: it may expire at most 10 seconds after the block's time";
 const EXPIRED = "transaction has expired";
-/** What a chain says of a transaction that names a block it does not hold: the node's words, and Transact's. */
-const OTHER_BLOCK = ["the transaction names a block this chain does not hold", "transaction references non-existing block"];
+/** What a chain says of a transaction that names a block it does not hold: the node and Transact say it in the same words. */
+const OTHER_BLOCK = "the transaction names a block this chain does not hold";
 /** The chain's time in the tests: 2027-01-15T08:00:00Z, in seconds. */
 const S = 1_800_000_000;
 
@@ -263,13 +263,12 @@ describe("a refusal of the header's time", () => {
         }
     });
 
-    for (const why of OTHER_BLOCK)
-        it(`a refusal that names another block than was signed is not one of the time, and nothing signs again by itself: "${why}"`, async () => {
-            expect(isTimeRefusal(why)).toBe(false);
-            const { node, log } = nodeOf({ seconds: S }, [{ ok: false, why }, { ok: true }]);
-            expect(await sendFresh(node, ACTION, claim())).toEqual({ ok: false, why });
-            expect(log).toEqual(["head", "sign", "send"]);
-        });
+    it("a refusal that names another block than was signed is not one of the time, and nothing signs again by itself", async () => {
+        expect(isTimeRefusal(OTHER_BLOCK)).toBe(false);
+        const { node, log } = nodeOf({ seconds: S }, [{ ok: false, why: OTHER_BLOCK }, { ok: true }]);
+        expect(await sendFresh(node, ACTION, claim())).toEqual({ ok: false, why: OTHER_BLOCK });
+        expect(log).toEqual(["head", "sign", "send"]);
+    });
 
     it("the second refusal, if of another kind, is the one told", async () => {
         const { node } = nodeOf({ seconds: S }, [{ ok: false, why: TOO_EARLY }, { ok: false, why: "account already exists" }]);
