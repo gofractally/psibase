@@ -44,7 +44,7 @@ import * as psio from "../../../../../../external/psio/js/src/index";
 import { appNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
 import { accountName, accountNumberFromString } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
 import { InclusionProofRecord, checkInclusionProof } from "./inclusion-proof";
-import { NOTED_PROOF, type Note, type NotedAnswer, type NotedProof, type SignedPath, dropHeld, fromBase64, heldBytes, heldNotes, notedNames, readNote, removeNote } from "./signed-log";
+import { NOTED_PROOF, type Note, type NotedAnswer, type NotedProof, type ProvenBlock, type SignedPath, dropHeld, fromBase64, heldBytes, heldNotes, notedNames, readNote, removeNote } from "./signed-log";
 import { HOST_SIGNED_DB, HOST_SIGNED_READERS, HOST_SIGNED_STORE } from "./storage-keys";
 
 const { record, list, optional, nested } = psio;
@@ -136,25 +136,9 @@ export type SignedRow = {
     withdrawn?: (ProvenBlock & { at: number })[];
 };
 
-/** A block as a proof that checked names it: its number and its id (64 lower-case hex digits). */
-export type ProvenBlock = { number: number; id: string };
-
-export { type SignedState, idDiffers, stateOf } from "./signed-log";
-
-/**
- * WHAT IS PROVEN TO THE SENDER of a row's transaction, kept apart from what the node says (`stateOf`):
- *   "proven"    the node's proof checked: the block of this id holds the transaction. The sender's own assurance,
- *               and NOT that the block is final or still the chain's (that is the node's word: `stateOf`);
- *   "refused"   the node gave a proof and it did not check, and no proof of this transaction has checked;
- *   undefined   neither: no proof was given, or none could be checked (the row's `proofUnchecked` says which).
- * A proof that checked stays what is proven when a later one did not check: the later one is the row's `proofRefused`.
- */
-export type SignedProven = { is: "proven"; block: ProvenBlock; at: number } | { is: "refused"; step: string; why: string; at: number };
-export const provenOf = (row: Pick<SignedRow, "proof" | "proofRefused">): SignedProven | undefined => {
-    if (row.proof) return { is: "proven", block: { number: row.proof.block.number, id: row.proof.block.id }, at: row.proof.at };
-    if (row.proofRefused) return { is: "refused", step: row.proofRefused.step, why: row.proofRefused.why, at: row.proofRefused.at };
-    return undefined;
-};
+// (What a reader of a row asks: the node's word in one word, and what is proven to the sender. They are the seam's
+// file's, which reads nothing: a reader does not load this file, the transaction's reading and the check, for them.)
+export { type ProvenBlock, type SignedProven, type SignedState, idDiffers, provenOf, stateOf } from "./signed-log";
 
 /**
  * The record of a reply's `proof` member, packed: the member is read as psio reads the JSON a node writes (I-JSON:

@@ -29,8 +29,10 @@
 // block it names holds the transaction (PUSH-LEVELS.md, "The proof"). The
 // note keeps that member AS IT CAME, beside the node's word and not in it,
 // up to `NOTED_PROOF` characters; the fold checks it against the bytes that
-// were sent (./signed-rows.ts, ./inclusion-proof.ts). Nothing here says what
-// it proves, and no row holds it in this form.
+// were sent (./signed-rows.ts, ./inclusion-proof.ts). Nothing here reads or
+// checks it, and no row holds it in this form. (`provenOf`, below, says of a
+// row what the fold found; it is here for the readers of a row, beside
+// `stateOf`, so that reading a row loads nothing that reads a transaction.)
 //
 // THIS FILE IS ON THE PATH OF EVERY PUSH, of the sign-in pages too: it
 // imports only names, reads nothing of the transaction, and NO FUNCTION OF IT
@@ -117,6 +119,25 @@ export const stateOf = (row: { answer?: NotedAnswer }): SignedState => {
 
 /** Whether the node named another transaction than the one that was sent: its id is not the id of the bytes. */
 export const idDiffers = (row: { id: string; answer?: NotedAnswer }): boolean => row.id !== "" && row.answer?.id !== undefined && row.answer.id !== row.id;
+
+/** A block as a proof that checked names it: its number and its id (64 lower-case hex digits). */
+export type ProvenBlock = { number: number; id: string };
+
+/**
+ * WHAT IS PROVEN TO THE SENDER of a row's transaction, kept apart from what the node says (`stateOf`):
+ *   "proven"    the node's proof checked: the block of this id holds the transaction. The sender's own assurance,
+ *               and NOT that the block is final or still the chain's (that is the node's word: `stateOf`);
+ *   "refused"   the node gave a proof and it did not check, and no proof of this transaction has checked;
+ *   undefined   neither: no proof was given, or none could be checked (the row's `proofUnchecked` says which).
+ * A proof that checked stays what is proven when a later one did not check: the later one is the row's `proofRefused`.
+ * IT IS ALL OF A PROOF THAT LEAVES THIS FRAME (./signed-reader.ts): the block and the time, never the proof itself.
+ */
+export type SignedProven = { is: "proven"; block: ProvenBlock; at: number } | { is: "refused"; step: string; why: string; at: number };
+export const provenOf = (row: { proof?: { block: ProvenBlock; at: number; final?: true }; proofRefused?: { step: string; why: string; at: number } }): SignedProven | undefined => {
+    if (row.proof) return { is: "proven", block: { number: row.proof.block.number, id: row.proof.block.id }, at: row.proof.at };
+    if (row.proofRefused) return { is: "refused", step: row.proofRefused.step, why: row.proofRefused.why, at: row.proofRefused.at };
+    return undefined;
+};
 
 /**
  * WHAT A REPLY CARRIES FOR THE FOLD beside the node's word. It is kept in the note and in no row: a row has what the

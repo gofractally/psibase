@@ -4,15 +4,18 @@ The Supervisor writes down every transaction it pushes as a person before the re
 and adds what the node answered. The record is the person's, kept in the browser. An app
 (Activity is the first) shows it to them, and reads it only after they said so in Home.
 
-**No proof is in it.** Every answer in a row is the node's word. A proof that a block holds
-the transaction, checked on the device, is a later stage; a row has room for it.
+**Every answer in a row is the node's word.** Where a node gives, with its answer, a proof
+that the block holds the transaction, this device checks it (`host/inclusion-proof.ts`) and
+the row holds it where it checked. It is the sender's own assurance that the block of that id
+holds their transaction, and it never leaves this frame: a reader of the log is told what is
+proven (which block, and when), never given the proof.
 
 ## What is kept
 
 | | |
 |---|---|
 | a note | written to this origin's `localStorage` (`psibase-client-host-signed-pending:<name>`) by `noteSending`, synchronously, BEFORE the POST: the bytes (up to 16 KiB), the time, the host it goes to, and whose page sent it |
-| a row | in IndexedDB `psibase-client-host-signed`, store `sent`, at `[chain, account, time, name]`: what `host/signed-rows.ts` reads from the bytes (the id, each action's sender, service, method and size, the block it named, its expiration or sequence, how many claims and signatures) and what the node answered (status, level, outcome, block, the id it named, its error text, the action a refusal named). A trace is never kept |
+| a row | in IndexedDB `psibase-client-host-signed`, store `sent`, at `[chain, account, time, name]`: what `host/signed-rows.ts` reads from the bytes (the id, each action's sender, service, method and size, the block it named, its expiration or sequence, how many claims and signatures) and what the node answered (status, level, outcome, block, the id it named, its error text, the action a refusal named); and, where the node gave a proof that its block holds the transaction, the proof once it checked here, or why it did not hold, or that it could not be checked here, and the blocks of earlier proofs that a later one replaced. A trace is never kept |
 | a line | store `readers`, at `[chain, account, app]`: `{ allowed, at }`. An app that asked has one |
 
 The newest 5,000 rows of an account are kept. The log outlives a sign-out; "Erase what this
@@ -58,6 +61,14 @@ const { rows: [row] } = await clientPlugin().signedLog(account, { at, name });  
 
 Rows come newest first, at most `limit` (and 200). To read on, ask from the last row's `at`
 + 1 and leave out the rows you have: two rows can be of one millisecond.
+
+A row leaves as the members `host/signed-reader.ts` names (`SignedWire`), and no other. Its
+`answer` is the node's word. Of a proof it says only what is proven: `proven` is
+`{ is: "proven", block, at }` (this device checked that the block of that number and id holds
+the transaction, and when) or `{ is: "refused", step, why, at }` (what the node gave did not
+hold); `unchecked` is a proof that came and could not be checked here; `withdrawn` is the
+blocks of earlier proofs that a later one replaced. The proof itself is handed to no page.
+(The page library's `SignedLogRow` does not name these three members yet.)
 
 It rejects with a code: `no-leave`, `another-account` (the page is not signed in as that
 account), `refused` (in a role; the terminal page; a malformed request), `unavailable`.
@@ -143,7 +154,7 @@ In the `/host.html` frame's own context (the browser's console with that frame c
 test's script evaluated in it):
 
 ```ts
-await signedLog.rows(user, { before?, limit? })    // the rows, with their bytes
+await signedLog.rows(user, { before?, limit? })    // the rows as a page gets them, with their bytes
 await signedLog.readers(user)                      // [{ app, allowed, at }]
 await signedLog.setReader(user, app, allowed)      // write a line
 await signedLog.forgetReader(user, app)            // as if the app never asked
@@ -161,14 +172,17 @@ No page of an app and no plugin can reach that object.
   Home's words, and "Not now" holds for the next minute.
 - It cannot name another app or another account in a request.
 - With leave it reads everything of that account on that network in this browser: each app
-  the person used, each action, the bytes.
+  the person used, each action, the bytes, and of a proof which block is proven and when.
+  Never the proof.
 - It cannot keep its own push out of the log or write a row.
 - It can crowd the log: older rows go past 5,000. It cannot pick which.
 - What it or a node writes into a row is shown as text by Activity, never as markup.
 
 ## Not built
 
-- A proof. A row says only what the node answered.
+- Asking a node for a proof: a row holds only one the node gave with its answer. Saying that
+  a block is final. Telling the person of a fork. A page that shows what is proven: Activity
+  still says every answer is the network's word.
 - THE NEW ACCOUNT'S FIRST TRANSACTION. In a sign-up the invite's own page sends two
   transactions by itself, from its own origin (`packages/user/Invite/ui/src/accept.ts`): the
   one that makes the account, signed with the invite's key, and the account's first, which
@@ -197,8 +211,9 @@ No page of an app and no plugin can reach that object.
 ## Tests
 
 `src/host/`: `signed-log.test.ts` (the notes, the rows, the store), `signed-sites.test.ts`
-(every place that pushes), `signed-reader.test.ts` (whose log, the leave, the dock's five
-actions), `signed-ask.test.ts` (when the person is asked, what ends a question),
+(every place that pushes), `inclusion-proof.test.ts` (the check of a proof),
+`signed-proof.test.ts` (a proof in a row), `signed-reader.test.ts` (whose log, the leave,
+what leaves of a row, the dock's five actions), `signed-ask.test.ts` (when the person is asked, what ends a question),
 `frame-signed.test.ts` and `frame-signed-ask.test.ts` (through the real frame),
 `page-signed.test.ts` (the page library's side). `src/plugin/signed-push.test.ts` (a
 plugin's push through the real request path). Activity: `packages/user/Activity/tests/`.
