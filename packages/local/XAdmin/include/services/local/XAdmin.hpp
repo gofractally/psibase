@@ -34,8 +34,10 @@ namespace LocalService
 
    /// The node's admin. At most one. `kind` says which it is:
    ///
-   /// `passkey`: an enrolled passkey. `credentialId` is the credential's
-   /// id, as the browser gave it; `publicKey` the passkey's.
+   /// Nothing: an enrolled passkey. `credentialId` is the credential's
+   /// id, as the browser gave it; `publicKey` the passkey's. (A passkey's
+   /// row has no `kind` at all, so it is byte for byte the row it was
+   /// before there was any other kind.)
    ///
    /// `key`: a secret key, 32 bytes that never leave the admin's page.
    /// `publicKey` is the public half of the P-256 sign-in key the page
@@ -45,13 +47,12 @@ namespace LocalService
    /// so neither is told to a caller who is not signed in with it.
    struct AdminPasskeyRow
    {
-      static constexpr std::uint8_t passkey = 0;
-      static constexpr std::uint8_t key     = 1;
+      static constexpr std::uint8_t key = 1;
       std::vector<char>             credentialId;
       /// DER SubjectPublicKeyInfo of a P-256 key, uncompressed point
       std::vector<char> publicKey;
       std::int64_t      created = 0;
-      std::uint8_t      kind    = passkey;
+      std::optional<std::uint8_t> kind;
       PSIO_REFLECT(AdminPasskeyRow, credentialId, publicKey, created, kind)
    };
    using AdminPasskeyTable = psibase::Table<AdminPasskeyRow, psibase::SingletonKey{}>;
