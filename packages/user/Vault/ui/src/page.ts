@@ -29,6 +29,7 @@ import {
 import { raiseEpoch } from "./enter/epoch";
 import { checked, isSigned, peek } from "./enter/ticket";
 import { idOf } from "./session";
+import { ownPageStarts } from "./own-page";
 import { type Ticket, dropTicket, getRecord, markOwnPage, readTicket } from "./store";
 
 void markOwnPage();
@@ -345,6 +346,8 @@ const copiesAreStale = () => {
 };
 
 const start = async () => {
+    // (No key of an account that left since it was kept, before this page reads what is kept here: own-page.ts.)
+    await ownPageStarts();
     const kind = query.has("import") ? "import" : query.has("destroy") ? "destroy" : "export";
     ticketId = query.get(kind) ?? "";
     if (ticketId) {

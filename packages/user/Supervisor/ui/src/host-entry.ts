@@ -43,7 +43,7 @@ import { forgetArrival } from "./arrived-list";
 import { forgetLeft, noteLeft, noteSignedOut } from "./left-list";
 import { DOCK_APP, ofThisNetwork, serviceFromOrigin, underDock } from "./host/origin";
 import { browserEnv, readIdentity } from "./host/token-reader";
-import { signedButApart, takesUp } from "./signed-mark";
+import { signedButApart, takesUp, vaultSaid } from "./signed-mark";
 
 /** The network's chain id, as `/common/chainid` answers (host.html asks for it with the script). */
 const chainId: Promise<string> = fetch("/common/chainid", { credentials: "same-origin" }).then((r) => {
@@ -77,6 +77,8 @@ const held = async (app: string): Promise<unknown> => {
     if (!signedButApart()) return undefined;
     const { vaultRequest } = await import("./vault-client");
     const answer = await vaultRequest("host", "host", { op: "ks/held", app });
+    // (Where the vault's frame says it is not kept apart, neither is this one, and it is not asked again: signed-mark.ts `vaultSaid`.)
+    if (answer.ok) vaultSaid(answer.value);
     return answer.ok ? answer.value : undefined;
 };
 
