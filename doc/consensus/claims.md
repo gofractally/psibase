@@ -358,9 +358,12 @@ checks that the code's row IS THERE, whether it holds the code's compiled form o
 (`service code record is missing` where it is not: a node that holds the compiled form and
 one that does not give the same answer). It is checked once for a service in a transaction:
 what the node made at the first use is kept to the transaction's end, so a service that was
-already used keeps running in that transaction after its code's row is removed in it. (A
-service the transaction also calls in a changed run mode, as a callback or a subjective
-call, is made once more for that mode, with the same check.) A node that holds the compiled
+already used keeps running in that transaction after its code's row is removed in it.
+(Calls in a changed run mode, a callback or a subjective call, use a second set of
+instances, one for both modes, each made with the same check. A node that is not producing
+runs only the callbacks: a subjective call's answer is read from the transaction. That
+second set may be dropped before the transaction ends, after a failed callback or when no
+instance is left on such a node, and is then made again.) A node that holds the compiled
 form (in memory, or in its store of compiled modules, under the code's hash, its version
 and the limits it was compiled with) then runs it and does not read the row. Otherwise it
 reads the code's row, holds it to
@@ -436,8 +439,9 @@ missing row's is 0. So with the default at 1 the change is told, and no row is w
     (checked again, counted nothing more), and one holder is counted where the first
     block's services hold the code too;
   - whoever uploaded or staged those bytes and then lets go of them (its own `setCode` to
-    other code or to none, or `unstageCode`) takes that count to 0, and the code's row is
-    removed from under the first block's services. No first-block account has to act;
+    other code or to none, or `unstageCode`) takes one from that count: where its hold was
+    the only one counted, the count comes to 0 and the code's row is removed from under the
+    first block's services. No first-block account has to act;
   - a first-block account that changes or removes its code aborts with `Missing reference
     count` where nobody has uploaded or staged the same bytes since. Where somebody has, it
     takes one from THAT count, and at 0 the code's row is removed from under whoever still
