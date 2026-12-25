@@ -6,15 +6,35 @@
 // goes back is a public key, a signature, ciphertext or a yes: never a
 // private key. The account's active key, which signs its transactions, is
 // put in the vault's key store from here (`adopt`).
+//
+// THE ONE THING THAT IS CARRIED TO THIS FRAME FROM THE VAULT'S OWN PAGE
+// besides what a passkey unlocked (gofractally/psibase#3252): the account's
+// active key, sealed to a request this frame made for that account
+// (`pk/key-begin`, `sealKeyForSignIn`, `pk/key-finish`). The sign-in page
+// passes the request and the sealed text on, and can open neither. The
+// request waits here until the visitor is back: it is used up by what was
+// sealed to it (`pk/key-finish`), and dropped where nothing was
+// (`pk/key-drop`) or the account is signed out (`pk/forget-account`).
 import { accountNamePattern, appNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
-import { forgetAccountKey, keepAccountKey, keepsAccountKey, signAsAccount } from "../keystore";
+import { forgetAccountKey, keepAccountKey, keepsAccountKey, keptStands, signAsAccount, signingKeyForGrant } from "../keystore";
 import { openWith } from "../session";
 import { noteEntered } from "../enter/again";
 import { noteChosen } from "../enter/chosen";
-import { presentEpoch, raiseEpoch } from "../enter/epoch";
+import { epochs, presentEpoch, raiseEpoch } from "../enter/epoch";
 import { dropGrant } from "../enter/kept";
 import { digestOf, encodeStatement, statedBytes, transitOf } from "../enter/statement";
-import { decodeRequest, encodeRequest, newRequestKey, openWith as openWith_, saysHeld } from "../enter/transport";
+import {
+    CARRIED_KEY,
+    type Request,
+    decodeCarriedKey,
+    decodeRequest,
+    encodeCarriedKey,
+    encodeRequest,
+    newRequestKey,
+    openWith as openWith_,
+    saysHeld,
+    sealFor,
+} from "../enter/transport";
 import { type TerminalRecord, deleteRecord, getRecord, putRecord, seesOwnPage, terminalNoteId } from "../store";
 import { peekOtk, put as put_, take as take_ } from "../transit";
 import { noteIntent } from "./intent";
@@ -218,6 +238,94 @@ export const adopt = async (kept: Unlocked, account: string, ownerSeq: bigint, a
     return { ...publicKeys(kept, account, ownerSeq, activeSeq), vault };
 };
 
+/** The one request a frame keeps for an account's signing key to be carried to it (`pk/key-begin`). */
+const KEY_REQUEST = "signer-key";
+/** How long such a request is answered: as long as the sign-in page keeps its own record of the visit it was made for. */
+const KEY_REQUEST_MS = 10 * 60 * 1000;
+type KeyRequest = { id: string; account: string; privateKey: CryptoKey; publicHalf: Uint8Array; nonce: Uint8Array; at: number };
+
+/**
+ * THE VAULT'S OWN PAGE HANDS THE ACCOUNT'S ACTIVE KEY TO THE VAULT'S FRAME UNDER THE SIGN-IN PAGES
+ * (gofractally/psibase#3252), sealed to `request`: the one that frame made for the account (`pk/key-begin`), which
+ * the sign-in page passed on unread. Answers the sealed text, for the address fragment back to the sign-in page; its
+ * one-time key is left with the node for that frame, in a slot of its own (transit.ts `signer`).
+ *
+ * WHO CALLS THIS, AND WHEN: the page that hands an account's keys to an app (enter/page.ts), in the visit in which it
+ * makes the app's grant and in no other. The person said yes there, or pressed the account for the app a moment ago.
+ * It is read out for this, used and wiped. ONLY THE ACTIVE KEY: nothing a passkey unlocked is here to be sealed.
+ *
+ * ONLY A KEY THAT STANDS AS IT IS SEALED, AND AT THE EPOCH IT WAS KEPT AT (keystore.ts `signingKeyForGrant`, with the
+ * epochs read here): that page looked at the key as it started and may have shown a question since, and the account
+ * may have been signed out of this browser in another tab meanwhile. A key from before that is not sealed. And what
+ * is sealed says the epoch the key was KEPT at, not the epoch as it reads at this line: a sign-out that lands
+ * between the look and the seal leaves a text that is behind already, which the frame it is for refuses
+ * (`keepCarriedKey`).
+ *
+ * ANYONE CAN WRITE A REQUEST (the page takes one from its address after a check of its form, and a page's own script
+ * can make a key pair): what is sealed here is of use only to whoever holds that request's private half, and the
+ * frame keeps the one it made in its own storage, where it cannot be read out.
+ *
+ * Nothing where no key that stands is kept here or the account's vault was locked by its holder, and nothing for a
+ * request that says its frame shares this storage (that frame reads the key store itself).
+ */
+export const sealKeyForSignIn = async (request: Request, account: string): Promise<string | undefined> => {
+    if (request.shared) return undefined;
+    const kept = await signingKeyForGrant(account, epochs());
+    if (!kept) return undefined;
+    const key = kept.key;
+    try {
+        const plain = encodeCarriedKey({ chainId: await fetchChainId(), account, epoch: kept.keptAt, curve: key.curve, secret: key.secret });
+        try {
+            const sealed = await sealFor(request, CARRIED_KEY, account, plain);
+            await put_("signer", sealed.key);
+            return sealed.message;
+        } finally {
+            plain.fill(0);
+        }
+    } finally {
+        key.secret.fill(0);
+    }
+};
+
+/**
+ * THE FRAME'S PART (`pk/key-finish`): what the vault's own page sealed for this frame's request is opened and the
+ * account's active key kept here, as `adopt` keeps one, at the epoch it was handed on at. Whether it was kept.
+ *
+ * NOT KEPT, and the passkey is the way as before: no request of this frame's waits, or it was made for another
+ * account, or too long ago; the node has no one-time key for it; `sealed` is not what was sealed to it for this
+ * account; it is of another chain; or THE ACCOUNT'S EPOCH HAS MOVED SINCE IT WAS SEALED (the account was signed out
+ * of this browser meanwhile) or cannot be read here. The request and the one-time key are used once whatever follows.
+ */
+const keepCarriedKey = async (account: string, sealed: unknown): Promise<boolean> => {
+    const pending = await getRecord<KeyRequest>(KEY_REQUEST);
+    if (!pending) return false;
+    await deleteRecord(KEY_REQUEST);
+    const key = await take_("signer");
+    if (pending.account !== account || !(Date.now() - pending.at < KEY_REQUEST_MS) || !key || typeof sealed !== "string") return false;
+    let plain: Uint8Array;
+    try {
+        plain = await openWith_(pending.privateKey, { publicHalf: pending.publicHalf, nonce: pending.nonce, shared: false }, CARRIED_KEY, account, { message: sealed, key });
+    } catch {
+        return false;
+    }
+    let secret: Uint8Array | undefined;
+    try {
+        const carried = decodeCarriedKey(plain);
+        secret = carried.secret;
+        const chain = await fetchChainId();
+        if (carried.account !== account || !carried.chainId.every((b, i) => b === chain[i])) return false;
+        if (!keptStands(carried.epoch, epochs()[account])) return false;
+        await keepAccountKey(account, { curve: carried.curve, secret }, carried.epoch);
+        return true;
+    } catch (e) {
+        console.warn("The account's signing key was not kept:", e instanceof Error ? e.message : "it could not be read");
+        return false;
+    } finally {
+        plain.fill(0);
+        secret?.fill(0);
+    }
+};
+
 /** Whether this frame may use a passkey at all; undefined where the browser does not say. */
 const allowedHere = (): boolean | undefined => {
     const policy = (document as unknown as { featurePolicy?: { allowsFeature(name: string): boolean } }).featurePolicy;
@@ -290,6 +398,10 @@ export const passkeyOp = async (request: PasskeyOp): Promise<unknown> => {
         case "pk/forget-account":
             await forgetAccountKey(String(request.account));
             await dropGrant(String(request.account));
+            // And the request this frame keeps waiting for the account's signing key to be carried to it
+            // (`pk/key-begin`): a vault's page that was opened with it before the sign-out may still be showing
+            // its question, and nothing it seals after this is opened here.
+            if ((await getRecord<KeyRequest>(KEY_REQUEST))?.account === String(request.account)) await deleteRecord(KEY_REQUEST);
             // Signed out of this browser: every copy of the account's keys
             // that a frame keeps under some app's pages stops standing
             // (enter/epoch.ts), and the vault's own page asks for the
@@ -376,6 +488,26 @@ export const passkeyOp = async (request: PasskeyOp): Promise<unknown> => {
             }
             return {};
         }
+        case "pk/key-begin": {
+            const account = String(request.account);
+            if (!ACCOUNT.test(account)) throw new PasskeyError("invalid-input", "not an account");
+            // ONLY WHERE THIS FRAME KEEPS ITS STORAGE APART AND HAS NO KEY OF THE ACCOUNT'S. Where it sees the
+            // vault's own storage the key store is that one; where it keeps a key, that key signs.
+            if ((await seesOwnPage()) || (await keepsAccountKey(account))) return {};
+            const made = await newRequestKey();
+            await putRecord({ id: KEY_REQUEST, account, ...made, at: Date.now() } satisfies KeyRequest);
+            return { request: encodeRequest({ ...made, shared: false }) };
+        }
+        case "pk/key-finish": {
+            const account = String(request.account);
+            if (!ACCOUNT.test(account)) throw new PasskeyError("invalid-input", "not an account");
+            return { kept: await keepCarriedKey(account, request.sealed) };
+        }
+        case "pk/key-drop":
+            // THE WAITING REQUEST DOES NOT OUTLIVE ITS ROUND: its private half, the account's name and the time are
+            // of no use once the visitor is back with nothing sealed to it, and are not left lying here.
+            await deleteRecord(KEY_REQUEST);
+            return {};
         case "pk/terminal": {
             const note = await getRecord<TerminalRecord>(terminalNoteId(bytesToHex(await fetchChainId()), String(request.account)));
             return (note ? { at: note.at, publicKey: note.publicKey } : {}) satisfies TerminalNote;

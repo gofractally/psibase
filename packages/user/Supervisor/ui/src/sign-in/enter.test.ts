@@ -85,3 +85,134 @@ describe("what is taken from an address", () => {
         for (const from of ["", "https://evil.test/", "https://other.net.example/", "http://tokens.net.example/", "https://tokens.net.example.evil.test/", "not a url"]) expect(sentByApp(from, "https://tokens.net.example")).toBe(false);
     });
 });
+
+// THE VAULT'S FRAME IN THIS PAGE HAS NO KEY OF THE ACCOUNT'S (gofractally/psibase#3252): a sign-up makes the passkey
+// on the vault's own page and never passes this one. The passkey is not asked for that: the frame's request goes with
+// the visitor to the vault's own page, and what that page seals for the frame comes back in the fragment.
+describe("the vault's frame under the sign-in page is handed the account's signing key by the vault's own page", () => {
+    const to = { account: "alice", app: "tokens", back: "https://supervisor.psibase.localhost/sign-in.html?app=tokens&path=%2F" };
+    const SIGNER = "AQAE" + "zY98-_".repeat(17) + "zY98-";
+    const noKey = new Error("No key for this account is kept in this browser (0344a1b2c3d4e5f6…). Sign in again.");
+    const pressed = { quiet: false, apart: true, keyFile: false, cameBackWithout: false };
+
+    it("the frame's request goes in the address of the vault's page byte for byte, beside the app's own, and is not there where the frame gave none", async () => {
+        const { vaultPageAddress: address } = await import("./enter");
+        const told = new URL(address(VAULT, q({ app: "tokens", enter: REQUEST }), { ...to, signer: SIGNER }));
+        expect(told.search).toContain(`signer=${SIGNER}`);
+        expect(Object.fromEntries(told.searchParams)).toEqual({ account: "alice", app: "tokens", enter: REQUEST, signer: SIGNER, return: to.back });
+        expect(told.hash).toBe("");
+        for (const not of [{ ...to }, { ...to, signer: undefined }, { ...to, signer: "" }]) expect(new URL(address(VAULT, q({ app: "tokens", enter: REQUEST }), not)).searchParams.has("signer"), JSON.stringify(not)).toBe(false);
+    });
+
+    it("THE APP'S LOGIN IS OWED where it failed for want of the key, in a round a person pressed for, with a vault's own page to go by, for an account that has a passkey", async () => {
+        const { owesLogin } = await import("./enter");
+        expect(owesLogin(pressed, noKey)).toBe(true);
+        expect(owesLogin(pressed, noKey.message)).toBe(true);
+    });
+
+    it("NOT OWED, each for its own reason: another failure; no vault's own page to go by; a round nobody pressed for; an account from a key file; a return from the vault's page a moment ago that brought no key", async () => {
+        const { owesLogin } = await import("./enter");
+        for (const failure of [new Error("alice is frozen"), new Error("alice's vault is locked. Use your passkey to unlock it, then try again."), new Error("Account not found"), undefined]) expect(owesLogin(pressed, failure), String(failure)).toBe(false);
+        expect(owesLogin({ ...pressed, apart: false }, noKey)).toBe(false);
+        expect(owesLogin({ ...pressed, quiet: true }, noKey)).toBe(false);
+        expect(owesLogin({ ...pressed, keyFile: true }, noKey)).toBe(false);
+        expect(owesLogin({ ...pressed, cameBackWithout: true }, noKey)).toBe(false);
+    });
+
+    it("what came back for the frame is taken from the fragment only in a sealed key's form: the URL-safe alphabet alone, at most 1,024 characters", async () => {
+        const { carriedKeyText } = await import("./enter");
+        const sealed = "AbC-_09" + "x".repeat(140);
+        expect(carriedKeyText(sealed)).toBe(sealed);
+        expect(carriedKeyText("x".repeat(1024))).toBe("x".repeat(1024));
+        for (const bad of [null, undefined, "", "a b", "a.b", "a#b", "a&vg=b", "a%20", "<x>", "x".repeat(1025)]) expect(carriedKeyText(bad), String(bad).slice(0, 12)).toBeUndefined();
+    });
+
+    it("THE SESSION IS NOT POSTED AT ONCE on the way back where the frame is to be handed a key first, or the app's login is still to be made: both are the page's to finish. A visit with neither is finished at once, as before", async () => {
+        const { finishedByThePage } = await import("./enter");
+        expect(finishedByThePage({ keyAsked: true })).toBe(true);
+        expect(finishedByThePage({ loginOwed: true })).toBe(true);
+        expect(finishedByThePage({ keyAsked: true, loginOwed: true })).toBe(true);
+        expect(finishedByThePage({})).toBe(false);
+        expect(finishedByThePage({ keyAsked: false, loginOwed: undefined })).toBe(false);
+    });
+});
+
+// BACK FROM THE VAULT'S OWN PAGE, where the page itself finishes the round (main.ts `resumeHandOver`). The marks and
+// the fragment are words in an address: a page that holds the window can write them while the visitor is on the
+// vault's page. What is believed of such an address is here.
+describe("back from the vault's own page: what its address is believed for", () => {
+    const BACK = `https://supervisor.psibase.localhost/sign-in.html?app=tokens&path=%2F&enter=${REQUEST}&via=enter`;
+    const AT = 1_700_000_000_000;
+    const kept = (over: Record<string, unknown> = {}) => ({ app: "tokens", path: "/", back: BACK, at: AT, ...over });
+
+    it("the address without the two marks and the fragment is the one the vault's page was asked to come back to; the grant and the sealed key are read from the fragment, EACH ONLY IN ITS OWN FORM", async () => {
+        const { readReturn } = await import("./enter");
+        expect(readReturn(`${BACK}&vg=1#vg=AbC-_09.s1&vk=AbC-_09x`)).toEqual({ here: BACK, sealed: "AbC-_09.s1", carried: "AbC-_09x", error: null });
+        expect(readReturn(`${BACK}&vg=1&vg_error=declined`)).toEqual({ here: BACK, sealed: undefined, carried: undefined, error: "declined" });
+        // What a page could write there to have more than a grant put in the last step's address: nothing of it is taken.
+        for (const text of ["a%26again%3D1", "a%23b", "a%20b", "made~up", "%3Cx%3E", "x".repeat(16385)]) expect(readReturn(`${BACK}&vg=1#vg=${text}`).sealed, text.slice(0, 16)).toBeUndefined();
+        expect(readReturn(`${BACK}&vg=1#vg=AAAA&vk=a.b`)).toMatchObject({ sealed: "AAAA", carried: undefined });
+    });
+
+    it("THE TAB'S RECORD IS THE ROUND'S ONLY FOR THE VERY ADDRESS IT WAS KEPT FOR: an address a page wrote for the same app and path, with another request in it, with something more, or with something less, is not that round coming back", async () => {
+        const { returnsTo } = await import("./enter");
+        expect(returnsTo(kept(), BACK, AT + 5000)).toBe(true);
+        for (const here of [BACK.replace(REQUEST, REQUEST.replace("aZ", "bY")), `${BACK}&enterAgain=1`, `${BACK}&quiet=1`, BACK.replace("&via=enter", ""), BACK.replace("supervisor.", "supervisor.evil.")])
+            expect(returnsTo(kept(), here, AT + 5000), here.slice(-40)).toBe(false);
+    });
+
+    it("THE NAME THE ROUND SIGNED IN UNDER NEED NOT BE THE NAME IN THE ADDRESS (the network's own name is `www` for the plugins; a name whose host is redirected is signed in under the app that serves it): the record of such a round is the round's, by its address", async () => {
+        const { returnsTo } = await import("./enter");
+        const asked = BACK.replace("app=tokens", "app=psibase");
+        expect(returnsTo(kept({ app: "www", back: asked }), asked, AT + 5000)).toBe(true);
+        // (And not another address's, though it names the app the record has.)
+        expect(returnsTo(kept({ app: "www", back: asked }), BACK.replace("app=tokens", "app=www"), AT + 5000)).toBe(false);
+    });
+
+    it("nor without a record, with one that names no address, or with one older than ten minutes", async () => {
+        const { returnsTo } = await import("./enter");
+        for (const none of [undefined, null]) expect(returnsTo(none, BACK, AT)).toBe(false);
+        expect(returnsTo(kept({ back: undefined }), BACK, AT + 5000)).toBe(false);
+        expect(returnsTo(kept(), BACK, AT + 10 * 60 * 1000 - 1)).toBe(true);
+        expect(returnsTo(kept(), BACK, AT + 10 * 60 * 1000)).toBe(false);
+        expect(returnsTo(kept({ at: "now" }), BACK, AT + 5000)).toBe(false);
+    });
+});
+
+// THE REQUEST THE VAULT'S FRAME KEEPS WAITING (its private half, the account's name, the time) is for one round. What
+// the page does about it when the visitor is back from the vault's page, whichever way the round ended.
+describe("the vault frame's waiting request does not outlive the round it was made for", () => {
+    const asked = { keyAsked: true, account: "4you" };
+    const came = { carried: "AbC-_09x", error: null };
+
+    it("ANSWERED where this round asked for it and a sealed key came back with no refusal: handed to the frame, which uses the request up", async () => {
+        const { requestOnReturn } = await import("./enter");
+        expect(requestOnReturn(asked, came)).toBe("answer");
+    });
+
+    it('DROPPED on every other return of a round that asked for it: "Not now", a round nobody was there to answer, a page that stopped, and a return with nothing sealed for the frame', async () => {
+        const { requestOnReturn } = await import("./enter");
+        for (const error of ["declined", "quiet", "stopped", "anything"]) {
+            expect(requestOnReturn(asked, { carried: undefined, error }), error).toBe("drop");
+            // (A refusal is a refusal whatever else the address carries.)
+            expect(requestOnReturn(asked, { carried: "AbC-_09x", error }), error).toBe("drop");
+        }
+        expect(requestOnReturn(asked, { carried: undefined, error: null })).toBe("drop");
+        // (A record that asked and names nobody to keep the key for: there is nothing to hand the frame.)
+        for (const account of [undefined, "", 7]) expect(requestOnReturn({ keyAsked: true, account }, came), String(account)).toBe("drop");
+    });
+
+    it("DROPPED in a tab that has no record of the round (none, one for another address, an old one): what waits was not made for a round this tab can finish", async () => {
+        const { requestOnReturn } = await import("./enter");
+        expect(requestOnReturn(undefined, came)).toBe("drop");
+        expect(requestOnReturn(undefined, { carried: undefined, error: "declined" })).toBe("drop");
+    });
+
+    it("LEFT ALONE where the record says the frame gave no request for this round (it keeps a key, or shares the vault's storage): the frame is not asked anything on the way back", async () => {
+        const { requestOnReturn } = await import("./enter");
+        for (const kept of [{ account: "4you" }, { keyAsked: false, account: "4you" }, { keyAsked: "yes", account: "4you" }]) {
+            expect(requestOnReturn(kept, came), JSON.stringify(kept)).toBe("none");
+            expect(requestOnReturn(kept, { carried: undefined, error: "declined" }), JSON.stringify(kept)).toBe("none");
+        }
+    });
+});

@@ -22,6 +22,8 @@ const DAY = 24 * 60 * 60;
 
 const browser = () => {
     const rows = new Map<string, unknown>();
+    /** `reads`: called with the id of each row as it is read (what another tab does between two steps of one page). */
+    const place: { rows: Map<string, unknown>; reads?: (id: string) => void; use: () => void } = { rows, use: () => void ((globalThis as { indexedDB?: unknown }).indexedDB = idb) };
     const request = <T>(tx: { oncomplete?: () => void }, result: T) => {
         const req = { result };
         queueMicrotask(() => tx.oncomplete?.());
@@ -33,7 +35,7 @@ const browser = () => {
         transaction: () => {
             const tx: { oncomplete?: () => void; objectStore: () => unknown } = {
                 objectStore: () => ({
-                    get: (id: string) => request(tx, rows.get(id)),
+                    get: (id: string) => (place.reads?.(id), request(tx, rows.get(id))),
                     put: (row: { id: string }) => (rows.set(row.id, row), request(tx, row.id)),
                     delete: (id: string) => (rows.delete(id), request(tx, undefined)),
                     getAllKeys: () => request(tx, [...rows.keys()]),
@@ -49,7 +51,7 @@ const browser = () => {
             return req;
         },
     };
-    return { rows, use: () => void ((globalThis as { indexedDB?: unknown }).indexedDB = idb) };
+    return place;
 };
 
 const passkey = (secret: number, account: string) => {
@@ -154,7 +156,7 @@ describe("who is given P: the grant the vault's own page makes (enter/make-grant
                 jar.set(pair.slice(0, pair.indexOf("=")), pair.slice(pair.indexOf("=") + 1));
             },
         });
-        await (await import("./keystore")).keepAccountKey("bob", signing());
+        await (await import("./keystore")).keepAccountKey("bob", signing(), (await import("./enter/epoch")).presentEpoch("bob"));
         const { newRequestKey, openWith } = await import("./enter/transport");
         const frame = await newRequestKey();
         const request = { publicHalf: frame.publicHalf, nonce: frame.nonce, shared: false, held: [] };
@@ -199,18 +201,24 @@ describe("the vault's own record that an app was given an account (enter/make-gr
                 jar.set(pair.slice(0, pair.indexOf("=")), pair.slice(pair.indexOf("=") + 1));
             },
         });
-        await (await import("./keystore")).keepAccountKey("bob", signing());
-        const { newRequestKey } = await import("./enter/transport");
+        /** The account's signing key kept at its present epoch, as its passkey keeps it (passkey/ops.ts `keepActiveKey`); `at`: at that epoch instead, or with none. */
+        const keep = async (at?: number | "none") =>
+            (await import("./keystore")).keepAccountKey("bob", signing(), at === "none" ? undefined : (at ?? (await import("./enter/epoch")).presentEpoch("bob")));
+        await keep();
+        const { newRequestKey, openWith } = await import("./enter/transport");
         /** `spoiled`: the frame's request names no key anything can be sealed to. */
         const give = async (app: string, spoiled = false) => {
             const frame = await newRequestKey();
             const request = { publicHalf: spoiled ? new Uint8Array(5) : frame.publicHalf, nonce: frame.nonce, shared: false, held: [] };
             const v = (await store.recall(`${hex(CHAIN)}:bob`))!;
-            return (await import("./enter/make-grant")).sealedGrantFor(v, request, "bob", app);
+            const sealed = await (await import("./enter/make-grant")).sealedGrantFor(v, request, "bob", app);
+            /** The grant, as the frame that asked opens it. */
+            return { opened: async () => decodeGrant(await openWith(frame.privateKey, request, "grant", app, sealed)) };
         };
         const record = (app: string) => place.rows.get(`partition:${hex(CHAIN)}:bob:${app}`) as { secret: Uint8Array; epoch?: number } | undefined;
-        return { jar, give, record };
+        return { place, jar, give, keep, record };
     };
+    const signOut = async () => (await import("./enter/epoch")).raiseEpoch("bob");
     it("says the EPOCH THE GRANT WAS MADE AT, for that app and no other: the account's first is 1", async () => {
         const { give, record } = await own();
         expect(record("tokens")).toBeUndefined();
@@ -218,13 +226,14 @@ describe("the vault's own record that an app was given an account (enter/make-gr
         expect(record("tokens")?.epoch).toBe(1);
         expect(record("notes")).toBeUndefined();
     });
-    it("after the account was signed out of this browser (its epoch raised) the record still says the epoch that no longer stands, until a grant is made again: then the new one, under the same partition secret", async () => {
-        const { jar, give, record } = await own();
+    it("after the account was signed out of this browser (its epoch raised) the record still says the epoch that no longer stands, until a grant is made again, with the key its passkey has put here since: then the new one, under the same partition secret", async () => {
+        const { jar, give, keep, record } = await own();
         await give("tokens");
         const secret = hex(record("tokens")!.secret);
-        (await import("./enter/epoch")).raiseEpoch("bob");
+        await signOut();
         expect(jar.get("__Host-VE-bob")).toBe("2");
         expect(record("tokens")?.epoch).toBe(1);
+        await keep();
         await give("notes");
         expect(record("tokens")?.epoch).toBe(1);
         expect(record("notes")?.epoch).toBe(2);
@@ -233,15 +242,62 @@ describe("the vault's own record that an app was given an account (enter/make-gr
         expect(hex(record("tokens")!.secret)).toBe(secret);
     });
     it("a grant that COULD NOT BE MADE is not recorded as given: a first one leaves a record with no epoch, a later one leaves the epoch of the grant that was made", async () => {
-        const { give, record } = await own();
+        const { give, keep, record } = await own();
         await expect(give("tokens", true)).rejects.toThrow();
         expect(record("tokens")).toBeDefined();
         expect(record("tokens")).not.toHaveProperty("epoch");
         await give("tokens");
         expect(record("tokens")?.epoch).toBe(1);
-        (await import("./enter/epoch")).raiseEpoch("bob");
+        await signOut();
+        await keep();
         await expect(give("tokens", true)).rejects.toThrow();
         expect(record("tokens")?.epoch).toBe(1);
+    });
+
+    // A PAGE DECIDES THAT A GRANT MAY BE MADE, MAY SHOW A QUESTION FOR MINUTES, AND MAKES IT AFTER THE ANSWER. What
+    // it found as it started is not what is handed on: the key is looked at again where the grant is made.
+    it("THE ACCOUNT WAS SIGNED OUT OF THIS BROWSER SINCE ITS KEY WAS KEPT (in another tab, while a question stood: its epoch is raised and the key is still here): NO GRANT IS MADE with that key, for an app that was given the account before or for one that was not, and nothing is recorded", async () => {
+        const { give, record } = await own();
+        await give("tokens");
+        await signOut();
+        await expect(give("tokens")).rejects.toThrow("no signing key for bob that stands");
+        await expect(give("notes")).rejects.toThrow("no signing key for bob that stands");
+        expect(record("tokens")?.epoch).toBe(1);
+        expect(record("notes")).toBeUndefined();
+    });
+    it("nor with a key that was kept with NO epoch, nor where the account's epoch CANNOT BE READ now: and the epoch is not made anew for the asking", async () => {
+        const none = await own();
+        await none.keep("none");
+        await expect(none.give("tokens")).rejects.toThrow("no signing key for bob that stands");
+
+        const unread = await own();
+        unread.jar.clear();
+        await expect(unread.give("tokens")).rejects.toThrow("no signing key for bob that stands");
+        expect(unread.jar.size).toBe(0);
+        expect(unread.record("tokens")).toBeUndefined();
+    });
+    it("THE GRANT SAYS THE EPOCH ITS KEY WAS KEPT AT, not the epoch as it reads when the grant is sealed: a sign-out that lands after the key was read out leaves a grant that is behind as it is made. Its record says that epoch too, and the frame it was made for does not keep it", async () => {
+        const { place, jar, give, record } = await own();
+        // (The sign-out lands between the key being read out and the grant being put together: as the page reads its record of the app.)
+        const { raiseEpoch } = await import("./enter/epoch");
+        let landed = 0;
+        place.reads = (id) => {
+            if (id.startsWith("partition:") && landed++ === 0) raiseEpoch("bob");
+        };
+        const grant = await (await give("tokens")).opened();
+        expect(landed).toBeGreaterThan(0);
+        expect(jar.get("__Host-VE-bob")).toBe("2");
+        expect(grant.epoch).toBe(1);
+        expect(record("tokens")?.epoch).toBe(1);
+        // (Under the app's pages, with the account's epoch as it reads there now: enter/kept.ts.)
+        browser().use();
+        await load(false);
+        const kept = await import("./enter/kept");
+        await kept.keepGrant(grant);
+        expect(await kept.grantOf(hex(CHAIN), "bob", { bob: 2 })).toBeUndefined();
+        // (One made at the epoch that stands is kept and answered from.)
+        await kept.keepGrant({ ...grant, epoch: 2 });
+        expect((await kept.grantOf(hex(CHAIN), "bob", { bob: 2 }))?.app).toBe("tokens");
     });
 });
 

@@ -81,6 +81,7 @@ import tls from "node:tls";
 import { menuDrawnForGood, press as pressByTheLibrary, reds } from "../../../../system/MultiAuth/ui/e2e/press.mjs";
 import { softPasskeys } from "../../../Vault/e2e/soft-passkey.mjs";
 import { firstContact } from "./first-contact.mjs";
+import { kindOf, readableName } from "../../../Tokens/ui/e2e/names.mjs";
 
 const port = process.argv[2];
 const host = process.env.PSIBASE_HOST;
@@ -111,9 +112,9 @@ if (REFUSE && !APPS.includes(REFUSE)) {
 }
 const words = (text) => (text ?? "").replace(/\s+/g, " ").trim();
 // (A free name: nine characters with a digit. Of common letters only: a name of rare ones may not fit an account's.)
-const freeName = (first) => `${first}${Array.from({ length: 5 }, () => "aeinorst"[Math.floor(Math.random() * 8)]).join("")}${Math.floor(Math.random() * 10)}`;
-const ONE = freeName("one");
-const TWO = freeName("two");
+const ONE = readableName("one1");
+const TWO = readableName("two1");
+console.log(`names: ONE = ${kindOf(ONE)}; TWO = ${kindOf(TWO)}`);
 const tag = `[${ENGINE} ${W}x${H}]`;
 
 // ------------------------------------------------------------------ the count
@@ -498,17 +499,33 @@ const openInHome = async (p, app) => {
 /** Who `app`'s own host takes the page in `frame` (or the tab `frame`) for, asked by that page. */
 const pageWhoami = (frame) => frame.evaluate(async () => (await (await fetch("/common/whoami", { cache: "no-store" })).json()).account);
 /**
- * `app`'s OWN ADDRESS, opened in the tab `tab` by somebody signed in as `who`: what the sign-in page asks on the way
- * ("Continue as <who>", for an app that is not the network's own) is answered, once. Returns what was asked.
+ * `app`'s OWN ADDRESS, opened in the tab `tab` by somebody signed in as `who`: what is asked on the way is answered,
+ * each question once. The sign-in page's ("Continue as <who>", for an app that is not the network's own); and, in a
+ * browser that keeps the vault's frames apart, THE VAULT'S OWN PAGE'S ("Let <app> use <who>?"), which is asked where
+ * nobody pressed for the round on the sign-in page. Returns what was asked.
  */
 const openOwn = async (tab, app, who) => {
     const questions = [];
+    let signInAsked = false;
+    let vaultAsked = false;
     await tab.goto(`${origin(app)}/`).catch(() => {});
     await until(`${app}'s own page, with a session as ${who}`, async () => {
         const u = new URL(tab.url());
         if (u.host === `${app}.${root}` && !u.pathname.startsWith("/common/enter")) return (await sessions()).some((s) => s.app === app && s.sub === who);
         const go = tab.locator("button.si-btn", { hasText: new RegExp(`^\\s*Continue as ${who}\\s*$`) }).first();
-        if (u.host === `supervisor.${root}` && !questions.length && (await go.isVisible().catch(() => false))) questions.push(await press(tab, go, `the sign-in page's question for ${app}`));
+        if (u.host === `supervisor.${root}` && !signInAsked && (await go.isVisible().catch(() => false))) {
+            signInAsked = true;
+            questions.push(await press(tab, go, `the sign-in page's question for ${app}`));
+        }
+        // (The vault's page: its one control, once it is active. It is not active for the first second it is shown.)
+        const yes = tab.locator("#act:not([hidden]):not([disabled])").first();
+        if (u.host === `vault.${root}` && u.pathname === "/grant.html" && !vaultAsked && (await yes.isVisible().catch(() => false))) {
+            const title = words(await tab.locator("#title").innerText().catch(() => ""));
+            if (title === `Let ${app}.${root.replace(/:\d+$/, "")} use ${who}?`) {
+                vaultAsked = true;
+                questions.push(`${title} > ${await press(tab, yes, `the vault's question for ${app}`)}`);
+            }
+        }
         return false;
     });
     return questions;
