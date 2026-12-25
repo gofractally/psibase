@@ -40,6 +40,8 @@ export type Environment = {
     outside(request: OutsideRequest, channel: Channel, via: string): Promise<OutsideResponse>;
     /** Has the vault's frame use the user's key in an app (app-keys.ts), through one of this user's `/host.html` frames: the one that has the page `channel`, where one is named. */
     appKeys?(request: AppKeyRequest, channel?: Channel): Promise<AppKeySaid>;
+    /** Has this host's pages make room for a Wasm memory (./room.ts). Only a host that is not in the page itself has it. */
+    makeRoom?(): Promise<void>;
     log(line: string): void;
 };
 
@@ -211,6 +213,7 @@ export const makeDeps = async (env: Environment): Promise<HostDeps> => {
         backgroundStore: typeof indexedDB !== "undefined" ? idbBackground(indexedDB) : memoryBackground(),
         outside: env.outside,
         appKeys: env.appKeys,
+        ...(env.makeRoom ? { makeRoom: env.makeRoom } : {}),
         now: () => Date.now(),
         setTimeout: (run, ms) => setTimeout(run, ms),
         clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),

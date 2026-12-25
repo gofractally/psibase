@@ -224,3 +224,29 @@ describe("a query says the block it wants to be answered at or after (gofractall
         expect(sent[0].headers["Psibase-At-Least-Block"]).toBeUndefined();
     });
 });
+
+describe("room for a Wasm memory (room.ts; gofractally/psibase#3153)", () => {
+    const env = (makeRoom?: () => Promise<void>) =>
+        ({
+            user: "alice",
+            token: () => "a-token",
+            chain: "c0ffee",
+            session: 1,
+            sibling: (app: string, path: string) => `https://${app}.example${path}`,
+            submit: async () => ({ id: "", block: 0, floor: 0 }),
+            outside: () => Promise.reject(new Error("no outside request in this test")),
+            log: () => undefined,
+            ...(makeRoom ? { makeRoom } : {}),
+        }) as Environment;
+
+    it("a host that is given somebody to ask (a host in a worker: its pages) asks THEM, each time", async () => {
+        let asked = 0;
+        const deps = await makeDeps(env(async () => void asked++));
+        await deps.makeRoom!();
+        await deps.makeRoom!();
+        expect(asked).toBe(2);
+    });
+    it("a host that is given nobody (a host in the page itself) has nobody to ask: nothing is made up in its place", async () => {
+        expect((await makeDeps(env())).makeRoom).toBeUndefined();
+    });
+});

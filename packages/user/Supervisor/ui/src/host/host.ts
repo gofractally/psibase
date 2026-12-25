@@ -61,6 +61,7 @@ import { isVaultKeyMethod, vaultKeyAnswer, vaultKeyRequest } from "./vault-keys"
 import { AskBounds, KEY_DIRECTORY, KEY_HELD, firstContactOf, keyAskAnswer, keyAskNames, keyAskRequest } from "./key-ask";
 import { type PublishKind, Publications, balanceQuery, billingOf, billingQuery, fuelOf } from "./publications";
 import type { SubscribedStore } from "./subscribed";
+import { startWithRoom } from "./room";
 import { SITE_FILTERS, pluginMayHaveChanged } from "./site-changed";
 import { compilePlugin, startPlugin } from "./wasm-module";
 
@@ -330,6 +331,11 @@ export type HostDeps = {
     broker(): Promise<WebAssembly.Module>;
     /** The app's `/client/client-plugin.wasm`; nothing if it has none. */
     loadPlugin(app: string): Promise<WebAssembly.Module | Response | undefined>;
+    /**
+     * Has the pages of this host make room for a Wasm memory (./room.ts): resolves when each has, or is gone. Asked
+     * when a start was refused for want of one. Absent: the host runs in the page itself, and nobody is asked.
+     */
+    makeRoom?(): Promise<void>;
     /**
      * THE SAME FILE ASKED FOR AGAIN, by a host that knows what the node gave last (`ClientHost.fresh`). `tag`: the
      * content id that came with the file its plugin runs from (its `ETag`), sent as `If-None-Match`: the node then
@@ -1136,10 +1142,21 @@ export class ClientHost {
 
     // --------------------------------------------------------- plugins
 
+    /**
+     * The host's own start: the broker, once. A START THAT FAILED IS NOT KEPT (gofractally/psibase#3153): whoever
+     * was waiting for it gets that one failure, and the next ask starts anew. Kept, it answered every later ask of
+     * the host's life with the words of the first failure, whatever had changed since: a person's "Try again" could
+     * start nothing, and only loading the tab again helped. Nothing starts it by the clock: an ask does.
+     */
     private start(): Promise<void> {
-        return (this.starting ??= this.deps
+        if (this.starting) return this.starting;
+        const starting = this.deps
             .broker()
-            .then((module) => Broker.start(module, this.deps.told ?? this.deps.user, this.deps.chain, (line) => this.deps.log(`[broker] ${line}`)))
+            .then((module) =>
+                this.withRoom("the host's own start", () =>
+                    Broker.start(module, this.deps.told ?? this.deps.user, this.deps.chain, (line) => this.deps.log(`[broker] ${line}`)),
+                ),
+            )
             .then((broker) => {
                 this.broker = broker;
                 // A signed-in user's fuel is kept up by the resource app's plugin, asked by the broker itself.
@@ -1151,7 +1168,28 @@ export class ClientHost {
                 // addresses it (`load_plugin` below): one app's plugin calls another's whether or
                 // not the user has that app's page open.
                 broker.loadsPlugins();
-            }));
+            });
+        this.starting = starting;
+        starting.catch(() => {
+            if (this.starting === starting) this.starting = undefined;
+        });
+        return starting;
+    }
+
+    /**
+     * One start of a Wasm module (the broker's, a plugin's), with room made for it where the engine refused it for
+     * want of a memory (./room.ts): the pages are asked, and the start is tried again, a bounded number of times.
+     */
+    private withRoom<T>(what: string, start: () => Promise<T>): Promise<T> {
+        const makeRoom = this.deps.makeRoom;
+        return startWithRoom(
+            start,
+            makeRoom &&
+                (() => {
+                    this.deps.log(`${what} was refused for want of a Wasm memory: the pages are asked to make room`);
+                    return makeRoom();
+                }),
+        );
     }
 
     /** Starts `app`'s client plugin once. False: the app has none. */
@@ -1208,12 +1246,13 @@ export class ClientHost {
      * that one as it adds this (what it was to answer fails as `instance-ended`, what it had asked is forgotten)
      * and tells this host nothing of what the ended instance had asked of it: that is dropped here (`instanceOver`).
      * THROWS, WITH NOTHING CHANGED, where the file is no client plugin, is of a contract this host does not run, or
-     * has a schema the broker cannot read: what ran still runs.
+     * has a schema the broker cannot read: what ran still runs. A start the engine refused for want of a Wasm memory
+     * is tried again once the pages have made room (`withRoom`), for a first start and for a replacement alike.
      */
     private async run(app: string, source: WebAssembly.Module | Response, asOf: number) {
         const tag = source instanceof WebAssembly.Module ? undefined : source.headers.get("ETag") || undefined;
         const module = source instanceof WebAssembly.Module ? source : await compilePlugin(app, source);
-        const running = await startPlugin(app, module, (line) => this.deps.log(`[${app}] ${line}`), this.deps.now);
+        const running = await this.withRoom(`the start of ${app}'s plugin`, () => startPlugin(app, module, (line) => this.deps.log(`[${app}] ${line}`), this.deps.now));
         const schema = running.schema();
         const outcome = this.broker!.addPlugin(app, running, this.deps.now());
         if (outcome.error != null) throw new Error(outcome.error);
