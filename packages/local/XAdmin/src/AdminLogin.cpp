@@ -453,7 +453,15 @@ namespace LocalService::AdminLogin
          auto m = c.scalar_from_wide_bytes(hash);
          if (!m)
             return false;
-         // Nothing here is secret, so the variable-time functions are used.
+         // No private key is used here, and the digest and the signature
+         // are the caller's own: the variable-time functions are used.
+         // The public key `q` is the one input a caller may not know. A
+         // passkey's is no secret. A secret key admin's is told to nobody
+         // (with it, guesses of a key that was not made at random could
+         // be tried without asking the node: the head of this file), and
+         // the time this takes is NOT held to be the same for every `q`:
+         // nothing here was written or measured to keep a caller who
+         // times many checks from learning something of it.
          auto w     = c.scalar_invert_vartime(*s);
          auto u1    = c.scalar_mul(*m, w);
          auto u2    = c.scalar_mul(*r, w);
