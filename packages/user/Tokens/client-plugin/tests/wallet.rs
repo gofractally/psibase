@@ -4427,7 +4427,40 @@ fn setting_an_icon_stops_where_the_files_app_or_the_chain_refuses_and_says_which
         CAT,
     );
     assert!(out.iter().all(|e| e.to != "ipfs"), "{out:?}");
-    assert!(!failure_of(&out, 60).is_empty());
+    assert_eq!(
+        failure_of(&out, 60),
+        "An icon is a PNG, JPEG or WebP image or an SVG drawing, not text/html"
+    );
+
+    // AN SVG DRAWING IS HELD TO THE ALLOW LIST BEFORE ANYBODY IS ASKED:
+    // one that is not allowed is refused with the rule it breaks, and
+    // nothing is stored. (A script; a png said to be a drawing; a drawing
+    // of more than 16 KiB; no bytes.)
+    let as_drawing =
+        |bytes: &[u8]| psio::to_pssz(&(OWN, bytes.to_vec(), "image/svg+xml".to_string()));
+    let scripted =
+        br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><script/></svg>"#;
+    let long = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">{}</svg>"#,
+        " ".repeat(api::drawing::MAX_BYTES)
+    );
+    let refused: [(u64, &[u8], &str); 4] = [
+        (51, scripted, api::drawing::NOT_AN_ELEMENT),
+        (52, b"\x89PNG\r\n\x1a\n", api::drawing::NOT_A_DOCUMENT),
+        (53, long.as_bytes(), api::drawing::TOO_LONG),
+        (54, b"", "The icon is empty"),
+    ];
+    for (request, bytes, rule) in refused {
+        let out = about_own_token(request, "set_icon", as_drawing(bytes), CAT);
+        assert!(out.iter().all(|e| e.to != "ipfs"), "{out:?}");
+        nothing_more(&out);
+        assert_eq!(failure_of(&out, request), rule);
+    }
+    // AN ALLOWED DRAWING goes the way of every icon: the Files app is
+    // asked for the wallet's room first. (Left there: the steps after it
+    // are the same whatever the image.)
+    let drawn = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><circle cx="32" cy="32" r="30"/></svg>"#;
+    icon_room_asked(about_own_token(55, "set_icon", as_drawing(drawn), CAT));
 
     // NOT THE TOKEN'S ISSUER: refused in the wallet's words, and the Files
     // app is asked nothing, so nothing is stored. (Token 1 is `psi`'s, and
@@ -5351,6 +5384,32 @@ fn a_tokens_groups_are_read_from_both_of_its_lists_at_a_block() {
         ERROR,
         psio::to_pssz(&"refused: not now".to_string()),
     );
+    // WHAT THE ROWS' TRUSTEES CALL THEIR KINDS OF ACCOUNT is asked before
+    // the rows are worded: ONE read for all of them together (the
+    // exchange, which keeps something for alice, and alice herself, who
+    // keeps something for carol), and of nobody else (not bob, whose
+    // payment only waits).
+    let asked = one(sent(), "read");
+    let text = String::from_utf8(
+        psio::from_pssz::<args::read>(&asked.body)
+            .unwrap()
+            .request
+            .body,
+    )
+    .unwrap();
+    assert_eq!(
+        text,
+        r#"query { kindNames(trustees: ["exchange","alice"]) { trustee kind name } }"#
+    );
+    broker::reply(
+        plugin,
+        asked.request,
+        OK,
+        psio::to_pssz(&psibase_client_plugin::stamp::Stamped {
+            body: br#"{"data":{"kindNames":[{"trustee":"exchange","kind":16,"name":"Trading balance"},{"trustee":"exchange","kind":17,"name":"Another kind"}]}}"#.to_vec(),
+            block: None,
+        }),
+    );
     let out = sent();
     assert!(
         out.iter()
@@ -5383,11 +5442,15 @@ fn a_tokens_groups_are_read_from_both_of_its_lists_at_a_block() {
             .iter()
             .map(|r| (r.party.as_str(), r.name.as_str()))
             .collect::<Vec<_>>(),
+        // (The exchange's holding by the name the exchange registered
+        // for its kind 16, and no type's number anywhere.)
         [
             ("bob", "Payment · waiting"),
-            ("exchange", "Holding · type 16")
+            ("exchange", "Trading balance")
         ]
     );
+    // (What alice holds for carol: she named none of her kinds.)
+    assert_eq!(g.held_by_you.rows[0].name, "");
     assert_eq!(g.held_for_you.rows[0].actions[0].label, "Claim");
     assert_eq!(g.held_by_you.rows[0].actions[0].label, "Take back");
     // The list of what she holds for others goes on: said, and no total claimed.

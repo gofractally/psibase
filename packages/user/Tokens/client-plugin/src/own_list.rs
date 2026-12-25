@@ -277,6 +277,9 @@ pub fn issuer_not_read(token: u32, issuer: &str) -> String {
 fn listed(row: api::TokenFigures, own: &OwnList) -> api::ListedToken {
     api::ListedToken {
         own_name: own.name_of(row.token.id),
+        // (What its issuer says of it is the caller's to add: `live`.)
+        display_name: String::new(),
+        description: String::new(),
         token: row.token,
         token_name: row.token_name,
         route: row.route,
@@ -365,6 +368,8 @@ fn matches(token: &api::ListedToken, typed: &str) -> bool {
     has(&token.own_name)
         || has(&token.token_name)
         || has(&token.token.label)
+        || has(&token.display_name)
+        || has(&token.description)
         || kept::number_of(typed)
             .is_some_and(|account| account != 0 && issuer_of(&token.token) == Ok(account))
 }

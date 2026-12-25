@@ -13,6 +13,9 @@
 //! - [`plugin`]: the methods of the interface (`tokens-client-api`).
 //! - [`named`]: the accounts of a live query's answer by their names,
 //!   from one table of which members are accounts.
+//! - [`display`]: what is registered with the token service to be shown
+//!   of a token (its issuer's words, mark and halves; a trustee's names
+//!   of its kinds of account), asked once and kept current by events.
 //! - [`own_list`]: what a person made of their list of tokens on this
 //!   device (their own names for tokens, their order, the groups by
 //!   issuer), kept by the host and never on chain.
@@ -36,6 +39,8 @@ pub mod logic;
 pub mod standing;
 
 pub mod callers;
+pub mod coins;
+pub mod display;
 #[cfg(feature = "audit-faults")]
 pub mod faults;
 pub mod live;
@@ -67,7 +72,7 @@ psibase_client_plugin::export! {
     interfaces: [api::api::Tag, api::events::api::Tag],
     tables: [state::Token, state::Balance, state::Waiting, state::HeldRow, state::Sync, state::RequestRow, state::Watched,
         state::Issued, state::StandingRow, state::Reader, state::Asked, state::SubName, state::StandingTo, state::Approved,
-        own_list::OwnList],
+        own_list::OwnList, coins::KeptPicture, coins::PictureShelf],
     dispatch: |m: psibase_client_plugin::Incoming| async move {
         // (The host's switch: say what is answered from the picture.)
         if let Some(taken) = client_picture::host_message(&m) {
