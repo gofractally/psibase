@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import names from "../../../../../rust/psibase_client_plugin/apps.txt?raw";
 import page from "../index.html?raw";
 
-import { HOME_SETTINGS, accountWays, asksAllowing, asksBlocking, asksWithout, mayAsk, cleanSettings, mayReachClosed, mayUseMedia, frameAllow, settingsKeyOf, MAX_FAVS, MAX_ICON, appsOf, fuelPercent, isIcon, readIcons, address, closed, deskOf, isRoute, opened, originOf, parse, read, said, widthClass, whyNotShown, parted, partedNote, WELCOME_PATH, isWelcomeRoute, welcomeAsked, welcomeBorneOut, welcomeSteps, STORE_KEY, isShown, makeFront, leftTheList, welcomeOnStart, ownPagePaints, waitsPlain } from "./desk";
+import { HOME_SETTINGS, accountWays, asksAllowing, asksBlocking, asksWithout, mayAsk, cleanSettings, mayReachClosed, mayUseMedia, frameAllow, settingsKeyOf, MAX_FAVS, MAX_ICON, appsOf, fuelPercent, isIcon, readIcons, address, closed, deskOf, isRoute, opened, originOf, parse, read, said, widthClass, whyNotShown, parted, partedNote, WELCOME_PATH, isWelcomeRoute, welcomeAsked, welcomeBorneOut, welcomeSteps, STORE_KEY, isShown, makeFront, leftTheList, welcomeOnStart, ownPagePaints, waitsPlain, welcomeLater, welcomeUnderWay, waitingWelcomeFires } from "./desk";
 
 describe("the dock's addresses", () => {
     it("reads /@app/rest with its query and fragment", () => {
@@ -515,6 +515,33 @@ describe("the first thing painted after a new account arrives is the right one (
     });
     it("an ordinary visit paints the landing page from the first: decided at once", () => {
         expect(ownPagePaints({ welcome: welcomeOnStart("/", "", "bob", undefined), storeSilent: false })).toBe("landing");
+    });
+});
+
+describe("a welcome that waits, and Settings (waitingWelcomeFires, welcomeUnderWay; gofractally/psibase#3293)", () => {
+    // (The new account was on its way somewhere: its welcome waits for the dock's own first page.)
+    const waits = welcomeLater({ inviter: "", at: 0 });
+    const underWay = { inviter: "dan", at: 1, invite: "p4w8ah" };
+    it("is offered at the dock's first page", () => {
+        expect(waitingWelcomeFires(waits, { settings: false })).toBe(true);
+    });
+    it("GOES ON WAITING AT SETTINGS, which is at the dock's own address too (with a fragment): a press on Settings is not answered with the welcome", () => {
+        expect(waitingWelcomeFires(waits, { settings: true })).toBe(false);
+    });
+    it("nothing is offered where no welcome is kept", () => {
+        expect(waitingWelcomeFires(undefined, { settings: false })).toBe(false);
+    });
+    it("one under way is not offered by this: its itinerary shows its own steps", () => {
+        expect(waitingWelcomeFires(underWay, { settings: false })).toBe(false);
+    });
+    it("DOES NOT KEEP SETTINGS DOWN: one that only waits is not under way", () => {
+        expect(welcomeUnderWay(waits)).toBe(false);
+    });
+    it("one whose steps are being shown is under way", () => {
+        expect(welcomeUnderWay(underWay)).toBe(true);
+    });
+    it("no welcome is none under way", () => {
+        expect(welcomeUnderWay(undefined)).toBe(false);
     });
 });
 

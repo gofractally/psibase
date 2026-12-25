@@ -358,6 +358,22 @@ Each with the alternative that was not taken.
       the person goes anywhere by themselves (an app from the bar, Home,
       Back). An app's welcome page is then taken away, so the app opens at
       its own first page afterwards.
+    - *One that waits, waits for the first page, and Settings is not it*
+      (gofractally/psibase#3293). A new account that was on its way
+      somewhere is taken there first, and its welcome waits
+      (`desk.ts welcomeLater`) for the next time the person is at the
+      dock's own first page; nothing they do meanwhile ends it. Settings
+      is at the dock's own address with a fragment, with no app in front,
+      as the first page is. It was taken for the first page: a press on
+      "Settings" showed the welcome's first step and never Settings. A
+      person who asks for Settings is given Settings (by the press, by
+      Back or Forward, by a reload at its address); the welcome goes on
+      waiting, and is offered when they are next at the first page
+      (`desk.ts waitingWelcomeFires`). And one that only waits is not
+      under way, so it does not keep Settings from being shown
+      (`desk.ts welcomeUnderWay`, `main.ts settingsWanted`). A welcome
+      UNDER WAY is as before: Settings pressed ends it, and a reload goes
+      on at its step.
     - *A welcome page is never in the dock's address.* The address during a
       step is the app's alone (`/@profiles/`), and the dock, having an
       itinerary that stands at that app, shows the step there. (When this
