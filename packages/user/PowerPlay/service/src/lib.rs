@@ -101,7 +101,9 @@ pub mod tables {
         pub window: u32,
         pub seed: Hash,
         pub difficulty: u8,
-        /// The SHA-256 of the round's program.
+        /// The SHA-256 of the round's program as the chain stores it: the
+        /// module in one stream, not compressed. The hash the code service
+        /// knows it by, and what a miner compares.
         pub program: Hash,
         /// Fixed when the round opened.
         pub token: u32,

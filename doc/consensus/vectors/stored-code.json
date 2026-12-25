@@ -2,7 +2,7 @@
  "about": "gofractally/psibase#3275 and #2480: code is stored as one Brotli stream, and its uploader states what it inflates to. Bytes are lower-case hex.",
  "rule": [
   "code is exactly one complete Brotli stream as RFC 7932 defines it: no byte after its end, not cut short, no dictionary given to the decoder, not the large-window extension",
-  "what is a stream is what one decoder says, the same one in both nodes (the Rust crate brotli-decompressor, version 4.0.3): `streams` holds its answer for each corner found, and the one place it is known to take what RFC 7932 has rejected is the bits left in the last byte after the last meta-block, which it does not look at",
+  "what is a stream is what one decoder says, the same one in both nodes (the Rust crate brotli-decompressor, version 4.0.3): `streams` holds its answer for each corner found, and the one place it is known to take what RFC 7932 has rejected is the bits left in the last byte after a last meta-block that is empty, which it does not look at (a last meta-block that is metadata leaves none: the bits up to the byte boundary are its own fill bits, held to zero)",
   "whoever stores code states the size it inflates to; a node that is given the code to store inflates it, never past the stated size, and refuses it unless it is one stream that inflates to exactly that size",
   "the hash a code is known by, and its id, are of the compressed bytes",
   "the stated size is at most `limit` (the most a module may be on any chain), which a node checks before it inflates anything",
@@ -259,12 +259,18 @@
    "inflatedHash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
   },
   {
-   "name": "the same with the bit left in its byte set",
-   "code": "1a",
+   "name": "the same in a stream that declares a window of 2^24: the metadata meta-block's own five fill bits, all zero",
+   "code": "df00",
    "outcome": "accepted",
    "inflatedSize": 0,
    "inflatedHash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-   "note": "as above for the bits after the last meta-block: the decoder does not look at them"
+   "note": "the bytes df 00. With a window of 2^16 the meta-block ends its byte and has no fill bit. Nothing is ever left over after a last meta-block that is metadata: the bits up to the byte boundary are its own fill bits"
+  },
+  {
+   "name": "the same with those five fill bits set",
+   "code": "dff8",
+   "outcome": "refused",
+   "note": "the bytes df f8: fill bits of a metadata meta-block that are not zero, as in the case above with bytes of metadata, and refused as RFC 7932 has it. It is only after a last meta-block that is EMPTY that this decoder does not look at the bits left in the byte"
   },
   {
    "name": "a byte after the end of the stream",
@@ -494,6 +500,13 @@
    "name": "the row under the key of another version",
    "key": "00030093a44bbb96c751218e4c00d479e4c14358122a389acca16205b1e4d0dc5f94760102",
    "value": "2a00000093a44bbb96c751218e4c00d479e4c14358122a389acca16205b1e4d0dc5f94760101080000002a0000000061736d01000000",
+   "outcome": "refused",
+   "why": "CodeByHashRow has incorrect key"
+  },
+  {
+   "name": "the row under the key of another version, stating a size above the limit",
+   "key": "00030093a44bbb96c751218e4c00d479e4c14358122a389acca16205b1e4d0dc5f94760102",
+   "value": "2a00000093a44bbb96c751218e4c00d479e4c14358122a389acca16205b1e4d0dc5f947601010100f0002a0000000061736d01000000",
    "outcome": "refused",
    "why": "CodeByHashRow has incorrect key"
   },

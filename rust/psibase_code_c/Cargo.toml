@@ -11,7 +11,7 @@ license.workspace = true
 # A static library the NATIVE node program written in C++, and native C++ tools,
 # link (include/psibase_code.h), and a Rust library so that this crate's own tests
 # call the same functions. NO WASM LINKS IT: a service, a plugin or a test that
-# runs as a wasm is of one language, and none of them holds a decoder.
+# runs as a wasm is of one language, and none of them decides what code is.
 [lib]
 crate-type = ["staticlib", "rlib"]
 

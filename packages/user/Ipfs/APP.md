@@ -284,7 +284,12 @@ half of #2480: the code file is then the Brotli stream itself, its entry
 states what it inflates to, the file's id is what `setCode` records, and
 a code file that did not change is skipped without a read. Until then
 the code of an app that is deployed from a folder is stored not
-compressed, and is counted by its own length.
+compressed, and is counted by its own length; and every deploy READS AND
+HASHES each code file of the folder, changed or not, to find whether the
+account already runs it (the folder knows the file by the hash of its
+module, the chain knows the code by the hash of the stream). Before code
+was stored as a stream, a code file that had not changed was compared
+without a read.
 
 ### A code file must be where a transaction can read it
 

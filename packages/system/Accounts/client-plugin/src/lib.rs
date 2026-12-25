@@ -501,6 +501,39 @@ fn may_replace(account: &str) -> Result<(AccountNumber, String)> {
     Ok((service, user))
 }
 
+/// Why code that was handed over to be passed on as given is not sent at
+/// all, in words for a person; `Ok`: it is passed on. Nothing of the code is
+/// read: this is about its length and the size stated with it.
+///
+/// `setCode` with no code REMOVES an account's program. This plugin replaces
+/// one, and the person is asked about a replacement: no code is never
+/// passed on, whoever asks and whatever size is stated with it.
+pub fn check_given(inflated_size: u32, code: &[u8]) -> std::result::Result<(), String> {
+    if code.is_empty() {
+        return Err("There is no program to send: the code is empty.".to_string());
+    }
+    if inflated_size == 0 {
+        return Err(
+            "There is no program to send: the code is stated to inflate to no bytes.".to_string(),
+        );
+    }
+    if inflated_size as usize > api::MAX_CODE {
+        return Err(format!(
+            "The program is too large: it is stated to inflate to {} bytes, and a program is at most {} bytes.",
+            inflated_size,
+            api::MAX_CODE
+        ));
+    }
+    if code.len() > api::MAX_CODE {
+        return Err(format!(
+            "The program is too large: its code is {} bytes, and a program is at most {} bytes.",
+            code.len(),
+            api::MAX_CODE
+        ));
+    }
+    Ok(())
+}
+
 /// `setcode::setCode`: its method's name and its packed arguments. `code`
 /// is the code as the chain stores it (one Brotli stream) and
 /// `inflated_size` what it is stated to inflate to: both go in as given.
@@ -562,6 +595,9 @@ impl ApiHandler for Accounts {
         // The code and its stated size are passed on as they were given:
         // nothing here inflates, compresses or reads them. The chain holds
         // the code to the size and to its own rules, or refuses the action.
+        // Only what is no program by its length is refused here, and first
+        // of all no code at all, which the chain would take as a removal.
+        check_given(inflated_size, &code).map_err(|why| Error::of(kind::REFUSED, why))?;
 
         let (sender, origin) = (host::sender(), host::origin());
         let own = own_view();

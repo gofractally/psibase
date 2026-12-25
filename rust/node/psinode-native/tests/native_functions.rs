@@ -651,7 +651,8 @@ fn native_remove(key: &[u8]) -> Vec<u8> {
 /// Storage billing of stored code (doc/consensus/claims.md, section 5;
 /// storage-billing.md): a code row is counted as its key and the larger of
 /// its value's length and 4 times the size its code inflates to, when it
-/// is written, and the same is taken off when it is removed. A stream that
+/// is written where no row was, and nothing is taken off when it is
+/// removed or written over. A stream that
 /// carries bytes which give no output is counted by its length: nothing is
 /// stored for less than its bytes.
 #[test]

@@ -778,10 +778,18 @@ def stored_code_file():
                 brotli_by_hand([("data", MODULE_1, 5)])),
         accepted("a stream whose last meta-block is metadata of no bytes (one byte)",
                  brotli_by_hand([], last_is_metadata=True), b""),
-        accepted("the same with the bit left in its byte set",
-                 brotli_by_hand([], last_is_metadata=True, last_fill=1), b"",
-                 "as above for the bits after the last meta-block: the decoder does not look "
-                 "at them"),
+        accepted("the same in a stream that declares a window of 2^24: the metadata "
+                 "meta-block's own five fill bits, all zero",
+                 brotli_by_hand([], last_is_metadata=True, window=24), b"",
+                 "the bytes df 00. With a window of 2^16 the meta-block ends its byte and has "
+                 "no fill bit. Nothing is ever left over after a last meta-block that is "
+                 "metadata: the bits up to the byte boundary are its own fill bits"),
+        refused("the same with those five fill bits set",
+                brotli_by_hand([], last_is_metadata=True, window=24, last_fill=0x1f),
+                "the bytes df f8: fill bits of a metadata meta-block that are not zero, as in "
+                "the case above with bytes of metadata, and refused as RFC 7932 has it. It is "
+                "only after a last meta-block that is EMPTY that this decoder does not look "
+                "at the bits left in the byte"),
         refused("a byte after the end of the stream", stored + b"\x00"),
         refused("the stream without its last byte", stored[:-1]),
         refused("the stream cut in the middle of the module", stored[:10]),
@@ -884,6 +892,9 @@ def stored_code_file():
                  "CodeByHashRow has incorrect codeHash"),
         row_case("the row under the key of another version", code_row_key(sha256(no_stream), 1, 2),
                  good_value, "CodeByHashRow has incorrect key"),
+        row_case("the row under the key of another version, stating a size above the limit",
+                 code_row_key(sha256(no_stream), 1, 2),
+                 code_row(1, 1, MAX_MODULE + 1, no_stream), "CodeByHashRow has incorrect key"),
         row_case("the row under its own key, stating a size above the limit", good_key,
                  code_row(1, 1, MAX_MODULE + 1, no_stream), above_the_limit),
         row_case("the row under its own key", good_key, good_value, not_a_stream),
@@ -957,8 +968,10 @@ def stored_code_file():
                  "what is a stream is what one decoder says, the same one in both nodes "
                  "(the Rust crate brotli-decompressor, version 4.0.3): `streams` holds its "
                  "answer for each corner found, and the one place it is known to take what "
-                 "RFC 7932 has rejected is the bits left in the last byte after the last "
-                 "meta-block, which it does not look at",
+                 "RFC 7932 has rejected is the bits left in the last byte after a last "
+                 "meta-block that is empty, which it does not look at (a last meta-block that "
+                 "is metadata leaves none: the bits up to the byte boundary are its own fill "
+                 "bits, held to zero)",
                  "whoever stores code states the size it inflates to; a node that is given the "
                  "code to store inflates it, never past the stated size, and refuses it unless "
                  "it is one stream that inflates to exactly that size",

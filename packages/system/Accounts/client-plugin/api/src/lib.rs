@@ -47,6 +47,10 @@
 //! The plugin inflates nothing, compresses nothing and reads nothing of
 //! it; whoever calls `set_code` formed the stream, and the chain holds the
 //! code to the stated size and to its own rules, or refuses the action.
+//! Refused here is only what is no program by its length: NO CODE AT ALL
+//! (the chain's `setCode` takes that as the removal of the account's
+//! program, and this plugin replaces a program: it removes none), a stated
+//! size of zero, and a stated size or a code above [`MAX_CODE`] bytes.
 //!
 //! A FILE THE PERSON CHOSE IS CHECKED ON THE DEVICE before anything else:
 //! it is a plain core WebAssembly module that parses (every section, every
@@ -66,7 +70,8 @@ pub const SERVICE: &str = "accounts";
 /// The service accounts is the front of, whose `setCode` this plugin builds.
 pub const SETCODE: &str = "setcode";
 
-/// The most bytes of a module chosen from a file: the chain's default
+/// The most bytes of a module chosen from a file, and the most a code
+/// passed on as given may be or be stated to inflate to: the chain's default
 /// `max_module_bytes` (libraries/psibase/common/include/psibase/block.hpp).
 /// A chain that set a smaller limit refuses a larger program itself.
 pub const MAX_CODE: usize = 8 * 1024 * 1024;

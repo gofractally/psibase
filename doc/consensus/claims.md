@@ -168,23 +168,27 @@ the compiled form of a code does not read its row again: "Other ways", below).
   same code through `rust/psibase_code_c` (a static library; its header is
   `include/psibase_code.h`), as it already links the Rust engine: the interface is built and
   held to the vector file from Rust; the C++ node program's use of it is not built yet, and
-  until it is that node has no rule for stored code. THE DECODER IS IN THE NATIVE NODE
-  PROGRAMS ONLY. No wasm links that library, and no service holds a decoder: a service
-  states a size and the node checks it. A wasm is of one language; code that runs as a wasm
-  and has to form code does it with a few lines of its own ("Who compresses", below). The
-  decoder's answer for every corner found so far is in `vectors/stored-code.json`, in
-  streams the vector script makes bit by bit:
+  until it is that node has no rule for stored code. THAT C LIBRARY IS FOR NATIVE PROGRAMS
+  ONLY. No wasm links it: a wasm is of one language, and C++ that runs as a wasm and has to
+  form code does it with a few lines of its own ("Who compresses", below). NO SERVICE
+  DECIDES WHAT CODE IS: `setcode` compares hashes and sizes and inflates nothing, and the
+  node holds the row to the rule. (A service written in Rust can use the Rust crate, and
+  some services hold a Brotli decoder for data of their own, the file stores for one.
+  Nothing in this section rests on what a service makes of a stream.) The decoder's answer
+  for every corner found so far is in `vectors/stored-code.json`, in streams the vector
+  script makes bit by bit:
   - taken: several meta-blocks; a metadata meta-block (bytes that give no output), empty or
-    full, before the module or after it; a last meta-block that is metadata; a stream that
-    declares a window of 2^24 for a module of 16 bytes; the empty stream, which inflates to
-    nothing;
+    full, before the module or after it; a last meta-block that is metadata of no bytes
+    (the bytes `1a`, and `df 00` with a window of 2^24); a stream that declares a window of
+    2^24 for a module of 16 bytes; the empty stream, which inflates to nothing;
   - refused, as RFC 7932 has it: a metadata meta-block whose reserved bit is set; a metadata
     length written in more bytes than it needs; a meta-block's length written in more
     nibbles than it needs; fill bits that are not zero before bytes that are not compressed,
-    or before the bytes of metadata;
+    or in a metadata meta-block, also in a last one that has no bytes (`df f8`);
   - taken, where RFC 7932 (section 9.2) has the stream rejected: bits left over in the last
-    byte, after the last meta-block (empty or metadata), that are not zero. This decoder
-    does not look at them.
+    byte after a last meta-block that is EMPTY, that are not zero. This decoder does not
+    look at them. (Nothing is ever left over after a last meta-block that is metadata: the
+    bits up to the byte boundary are its own fill bits, which are held to zero.)
 
   The decoder's version is part of the rule. Another version is a change both nodes make
   together, after the vectors were run against it.
@@ -249,7 +253,8 @@ The first that fails refuses the write, and with it the transaction:
 | 8 | the row is counted (below) | |
 
 Checks 2 to 4 are the row's own, in that order, and none of them inflates anything (`rows`
-of the vector file: rows that are wrong in one of them and hold code that is no stream).
+of the vector file: rows that are wrong in one of them and hold code that is no stream, and
+one under a wrong key that also states a size above the limit: the key is what is told).
 Check 5 is made before anything is inflated. Check 6 is one function, the same in both
 nodes (`stored_module` of `rust/psibase_code`), with three texts:
 
@@ -263,16 +268,20 @@ nodes (`stored_module` of `rust/psibase_code`), with three texts:
 THE RULE IS WHETHER THE CODE IS TAKEN: it is taken exactly when it is one stream that
 inflates to exactly the stated size. Which of the three texts a code gets that is wrong in
 more than one way is what that function gives, and is not part of the rule (a refused write
-leaves no state, and no block holds the text). `stated` of the vector file has examples:
+refuses its transaction, which leaves no state). `stated` of the vector file has examples:
 for a stream cut short, or with a byte after its end, a stated size that is too small is
 what is told; for a stream that is damaged after its module, the damage is.
 
 **The work a wrong stream can cause.** The node takes the output in pieces of 32 KiB and
 stops with the piece that passes the stated size, so it never keeps more than the stated
 size. The decoder itself may fill its own window (as large as the stream declares, at most
-16 MiB) before it hands a piece out. So the work is bounded by one window and the stated
-size, and the stated size by the limit: not by the stated size alone. It runs in the
-transaction's own time, as all of a write does.
+16 MiB) before it hands a piece out (so its source has it, in the version that is pinned).
+So the work is bounded by one window and the stated size, and the stated size by the limit:
+not by the stated size alone. It runs in the transaction's own time, as all of a write
+does. Check 6 comes before check 7: a module within the limit and above the chain's own,
+lower `maxModuleBytes` is inflated whole before admission refuses it. A node that inflates
+code again to compile it ("Code a node is about to compile", below) does so outside any
+transaction's time: that is the node's own cost.
 
 Rows of another `vmType` are held to checks 1 to 6 and counted; the chain does not run them
 and no admission rule is applied.
@@ -313,22 +322,25 @@ count costs the account that pays is the billing service's rule, and not part of
 | `kvRemove`, and each row of a `kvRemoveRange` | nothing | no: a code row is never counted as removed |
 | the first block: the code of each service its first action names | checks 5 to 7 (below); the node writes the rows itself | no |
 | a node-local service's own `kvPut` (the node-local database) | checks 1 to 7, admission by the rule for the node's own code | never |
-| the services a node installs for itself when it starts | none there: the node compresses each module and writes its row itself; held to the last line of this table when first compiled | never |
+| the services a node installs for itself when it starts | admission of each module as it was built, by the rule for the node's own code; then the node compresses it and writes its row itself (no check 2 to 6 there); held to the last line of this table when first compiled | never |
 | a row in a state delta a node applies | checks 2 to 6 | no |
 | a row of a snapshot a node is started on | nothing row by row (below) | no |
 | verify code a block header carries | see "Headers" below | no |
 | code a node is about to compile | checks 5 and 6 again, then admission again (below) | |
 
-**The first block.** Its first action names each service with its flags, `vmType`,
-`vmVersion`, `inflatedSize` and `code` (`GenesisService`: `inflatedSize` is the member after
-`vmVersion`). For each, in order: the account is not 0 (`account 0 is reserved`) and has no
+**The first block.** Its transaction has exactly one action (`genesis transaction must
+have exactly 1 action`), whose data must be the action's form before anything else is done
+(`invalid genesis action data`). A node that already holds a debug setting from an earlier
+first-block record refuses one that differs (`the genesis records differ in debug`). The
+action names each service with its flags, `vmType`, `vmVersion`, `inflatedSize` and `code`
+(`GenesisService`: `inflatedSize` is the member after `vmVersion`). For each, in order: the
+account is not 0 (`account 0 is reserved`) and has no
 row yet (`account already created`); its row is written; the code is held to checks 5 and 6
 and, where `vmType` is 0, to check 7 by the chain's rule; then the account's row is given
 the code's hash, with `vmType` and `vmVersion` AS THEY WERE GIVEN (0 is not turned into the
 chain's default there: whoever makes the first block names the version), and the code's row
 is written unless a row with that key is there already (two services of the first block
-with the same code: the second keeps the first one's row). Data that is not the action's
-form is refused with `invalid genesis action data`.
+with the same code: the second keeps the first one's row).
 
 **A state delta.** A code row a delta brings is held to checks 2 to 6, as a write in a block
 is, without admission and without a count: every code row a node holds from a block or from
@@ -341,14 +353,19 @@ carries and the producers' signatures on it, which need only the lower of the ch
 thresholds (`vectors/snapshot-signature-threshold.json`). A code row in a signed state that
 no block could have written is therefore possible only if that many producers signed it.
 
-**Code a node is about to compile.** A node that holds the compiled form of a code (in
-memory, or in its store of compiled modules, under the code's hash, its version and the
-limits it was compiled with) runs it and reads no row. Otherwise it reads the code's row,
-holds it to checks 5 and 6 again, and admits the module again before it compiles it: with
-the chain's limits as they are now, which may have changed since the row was written, and
-by the rule that also lets through what a node's own services import (the chain's own rule
-for imports was applied when the code was stored). Code whose stream or size is wrong does
-not compile, and so does not run on a node that has to compile it.
+**Code a node is about to compile.** Every run of a service first checks that the code's
+row IS THERE, whether the node holds the code's compiled form or not (`service code record
+is missing` where it is not: a node that holds the compiled form and one that does not give
+the same answer). A node that holds the compiled form (in memory, or in its store of
+compiled modules, under the code's hash, its version and the limits it was compiled with)
+then runs it and does not read the row. Otherwise it reads the code's row, holds it to
+checks 5 and 6 again, and admits the module again before it compiles it: with the chain's
+limits as they are now, which may have changed since the row was written, and by the rule
+that also lets through what a node's own services import. The chain's own rule for imports
+was applied when the row was written in a block, by every node that ran that block. A node
+that got the row in a state delta or a snapshot never applies it: what holds such a row to
+the chain's rule is that the nodes which signed that state ran the block. Code whose stream
+or size is wrong does not compile, and so does not run on a node that has to compile it.
 
 **Code that is already stored.** Where the same bytes are stored already for the same
 `vmType` and `vmVersion` (another account holds them, or they are staged), no row is
@@ -381,9 +398,20 @@ is with the owner; this is what is built until he says otherwise. Section 9.)
 4. Code that is stored already: the stated size is the stored one (above).
 
 Then: an account that already runs exactly this code under this type and version is left as
-it is (nothing is written and nothing is told). Otherwise the account lets go of the code
-it ran, its row is written, and the new code gains a holder; the code's row is written only
-where the code had no holder.
+it is (nothing is written and nothing is told). Otherwise, in this order:
+
+- the account lets go of the code it ran (`Missing reference count` where `setcode` holds
+  no count for that code, which happens only before `init`, below);
+- where the account is a verify service and a change of the producers is pending, the
+  action aborts: `Cannot update verify services while a consensus update is pending`;
+- the account's row is written, or removed where the account then has neither code nor
+  flags, and the change is told;
+- the new code gains a holder (`Integer overflow` where the count would wrap), and the
+  code's row is written only where the code had no holder.
+
+An account with no row whose code is removed is not "left as it is": the version asked for
+is the chain's default and the missing row's is 0, so the change is told, and no row is
+written.
 
 - An action that names code already stored by its hash (`setCodeStaged`) is given no bytes
   and states no size. A staged code counts as a holder. When the account takes it, the
@@ -396,11 +424,24 @@ where the code had no holder.
   called by anyone and gives the same counts each time.
 - **`init` has to run in the boot, before any transaction of a person.** The code of the
   first block is stored by the node before `setcode` runs, so until `init` has run
-  `setcode` knows of no holder of it: an upload of the same bytes writes the same row again
-  (checked again, counted nothing more), a first-block account that changes its code
-  aborts with `Missing reference count`, and the last holder `setcode` does know of takes
-  the row away from under the first block's services when it lets go. The system's own
-  package runs `init` in its boot transactions.
+  `setcode` holds no count for it, and what it then does with that code is NOT what this
+  section says of code that has holders:
+  - an upload or a staging of the same bytes finds no count: the same row is written again
+    (checked again, counted nothing more), and one holder is counted where the first
+    block's services hold the code too;
+  - a first-block account that changes or removes its code aborts with `Missing reference
+    count` where nobody has uploaded or staged the same bytes since. Where somebody has, it
+    takes one from THAT count, and at 0 the code's row is removed from under whoever still
+    runs it;
+  - a first-block account that takes staged code equal to the code it runs gives back the
+    staged row's hold, the only one counted: the count comes to 0 and the row of the code
+    it runs is removed.
+
+  None of this can happen once `init` has run: it counts every account's row and every
+  staged row. The system's own package marks `setcode` to be initialised, so its boot runs
+  `init` in the boot's own transactions and no transaction of a person comes first.
+  `setcode` does not itself refuse to act before `init`: a boot that leaves `init` out is
+  not caught by it ("Built, and not yet").
 
 It does not matter which service writes the row or where the bytes came from: an action's
 own data, an action inside a proposal that runs days later, or a file. A stated size that
@@ -420,8 +461,11 @@ bytes before every 64 KiB and one byte at the end (`code_not_compressed` of
 `rust/psibase_code`; for no bytes, the one byte `06`). That is code like any other, with
 other bytes than a compressor gives and so another hash and id, and its row is counted the
 same (4 times the module). Two services do so today: the file store's `deploy`, which sets
-an app's code from the code file of its folder, and PowerPlay. The hash an app's account
-consents to for a deploy is therefore of that stream (`app_deploy::deployed_code_hash`).
+an app's code from the code file of its folder, and PowerPlay, whose miners compare the
+hash of the same form. Two plugins send that form in a transaction too, where a module
+comes from a file on the device: Accounts' (a file the person chose) and Workshop's. The
+hash an app's account consents to for a deploy is therefore of that stream
+(`app_deploy::deployed_code_hash`).
 C++ code that runs as a wasm and forms code (a test chain's first block and package
 install, the node's admin service installing a module) writes the same few lines in C++:
 no compressor, no decoder, and nothing of the other language. So that every writer of this
@@ -429,7 +473,10 @@ form gives the same bytes, and so the same hash, the vector file has it (`notCom
 modules of 0 to 131,073 bytes). It is a form for tools, not a rule of the chain: a node
 takes any stream that is code.
 An app folder that holds its code compressed is the app half of gofractally/psibase#2480:
-not built, and no rule here changes when it is.
+not built, and no rule here changes when it is. Until it is, a deploy reads and hashes every
+code file of the folder each time, to find whether the account already runs it: the file
+store knows a file by the hash of its module, and the chain knows code by the hash of the
+stream.
 
 **Headers.** Verify code that a block header carries (the producers' list, section 9) is the
 code as it is stored: compressed. A header states no size. Whoever follows headers inflates
@@ -462,6 +509,8 @@ admission. Verify code reading its transaction is therefore not part of this set
 | Rust callers of the two actions: the file store's deploy and PowerPlay (not compressed, above); the Accounts client plugin (passes on what it is given); the SetCode, Packages and Workshop plugins; their tests; the node's Python tests | built; the services' own tests and the Python tests are not yet run | |
 | the C++ service, library, tester and tests (`SetCode.cpp`, `package.cpp`, `DefaultTestChain.cpp`, the node's own install in `XAdmin.cpp`) | | not yet: they call the old form |
 | vectors for a header that carries code and for a first block | not yet | not yet |
+| `setcode` refusing its other actions until `init` has run (what holds without it is said above) | not built | not built |
+| PowerPlay's page: a miner compares the hash of its program in the stored form | built (TypeScript); its tests are run with the pages' tests, not yet | |
 
 (`vectors/stored-code.json`: streams that are code and that are not; stated sizes that are
 accepted and refused; the limit; the data of a `setCode`; the row; rows wrong in their form,

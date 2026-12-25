@@ -118,6 +118,70 @@ fn the_code_and_the_size_stated_for_it_are_passed_on_as_they_were_given() {
 }
 
 #[test]
+fn code_of_no_bytes_or_above_the_size_of_a_program_is_refused_and_nothing_is_sent() {
+    // `setCode` with no code REMOVES an account's program. This function
+    // replaces one, and the person is asked about a replacement: nobody has
+    // a program removed through it, whatever size is stated with it.
+    const NO_CODE: &str = "refused: There is no program to send: the code is empty.";
+    let mut host = Host::start();
+    for size in [0u32, 7] {
+        let refused = host
+            .view("set_code", set_code_as_given("alice", size, b"", None))
+            .unwrap_err();
+        assert_eq!(refused, NO_CODE, "accounts' own view, size {size}");
+        let refused = host
+            .call_on(
+                "appstore",
+                "appstore",
+                "set_code",
+                set_code_as_given("alice", size, b"", Some(7)),
+            )
+            .unwrap_err();
+        assert_eq!(refused, NO_CODE, "another app's plugin, size {size}");
+    }
+    // Code that is stated to inflate to nothing is no program either (the
+    // byte 06 is a whole stream of no bytes).
+    let refused = host
+        .view("set_code", set_code_as_given("alice", 0, b"\x06", None))
+        .unwrap_err();
+    assert_eq!(
+        refused,
+        "refused: There is no program to send: the code is stated to inflate to no bytes."
+    );
+    // Above the size of a program: the size that is stated, and the code
+    // itself (what is sent is never longer than a program may be).
+    let over = api::MAX_CODE as u32 + 1;
+    for (size, code) in [(over, b"\x06".to_vec()), (7, vec![0u8; api::MAX_CODE + 1])] {
+        for tx in [None, Some(7)] {
+            let (origin, from) = if tx.is_some() {
+                ("appstore", "appstore")
+            } else {
+                ("accounts", VIEW)
+            };
+            let refused = host
+                .call_on(origin, from, "set_code", set_code_as_given("alice", size, &code, tx))
+                .unwrap_err();
+            assert!(
+                refused.starts_with("refused: The program is too large: ")
+                    && refused.contains("8388609")
+                    && refused.contains("at most 8388608 bytes"),
+                "{refused}"
+            );
+        }
+    }
+    // Nothing was sent, nothing was added to a transaction, nobody was asked.
+    assert!(host.requests().is_empty());
+    assert!(host.quiet());
+    // The size of a program itself is taken.
+    host.view(
+        "set_code",
+        set_code_as_given("alice", api::MAX_CODE as u32, b"not a program", None),
+    )
+    .unwrap();
+    assert_eq!(host.submitted.len(), 1);
+}
+
+#[test]
 fn accounts_own_view_sends_one_transaction_with_setcodes_action_packed_as_the_service_packs_it() {
     let mut host = Host::start();
     let answer = host

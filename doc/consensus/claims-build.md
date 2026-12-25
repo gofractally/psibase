@@ -146,7 +146,8 @@ every standard checker, 50,000,000.
   holds the row to it when the row is written (in a transaction, in a state delta, in the
   first block), and counts it once, never at its removal (`claims.md`, section 5, which
   says what of this is built). The decoder is one Rust crate, run by both native node
-  programs; no wasm holds it.
+  programs; its C interface is linked by native programs only, and no service decides what
+  code is.
 - **Step 4.** Verify runs on the metered engine; the charge table of verify mode; native table
   32, the pair with its change record, written by a privileged service and checked by the
   node; the budget's rules; Transact hands the stated gas to billing in the call it already

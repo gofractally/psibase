@@ -7,9 +7,10 @@
  * called from any thread.
  *
  * FOR NATIVE PROGRAMS ONLY. No wasm links this library: a service, a plugin or a test
- * that runs as a wasm is of one language and holds no decoder. C++ that runs as a wasm
- * and has to form code puts the module in a stream without compressing it, in its own
- * few lines (the vector file's `notCompressed`).
+ * that runs as a wasm is of one language. C++ that runs as a wasm and has to form code
+ * puts the module in a stream without compressing it, in its own few lines (the vector
+ * file's `notCompressed`). No service decides what code is: the node does, with these
+ * functions.
  */
 #ifndef PSIBASE_CODE_H
 #define PSIBASE_CODE_H
