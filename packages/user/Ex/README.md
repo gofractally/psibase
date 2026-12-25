@@ -225,14 +225,38 @@ exactly this on its own chain, and says which of the two it had to do).
 
 ## Not built
 
-- STAGE 2: margin and lending. The service refuses them (`margin not
-  open`, `bad kind`); the page keeps them, and stops, behind its `stage2`
-  switch, which is off. BUILT of the margin stage: part 1, a market's
-  price clock and the trade protections that stand on it (the speed
-  limit, the surcharge and its pot, the hand-over that knows the fee, the
-  grid by distance from the average), behind bit 2 of `open` (`setOpen`);
-  with the bit closed every action answers as before. `enterInProportion`
-  (rule 4c) makes the action's clock step before its figure.
+- OF STAGE 2 (margin and lending): AN ORDER TO LEND. The service refuses
+  it (`bad kind`): the pool lends, and whoever holds a market's shares is
+  the lender. Nor the gradual pool exit (`setOpen` with its bit: `not
+  built`), a stop on a margin position, a position's profit or loss. The
+  page keeps these for its mock-up alone, behind switches that are off
+  on a network (`Features`, `ui/src/hooks.ts`: `stage2`, `lending`,
+  `margin_stops`, `profit`). BUILT of the stage, and closed on a network
+  until `ex` opens it ("Opening margin on a network", above; with the
+  bits closed every action answers as before, and a margin action
+  `margin not open`): a market's price clock and the
+  trade protections that stand on it (the speed limit, the surcharge and
+  its pot, the hand-over that knows the fee, the grid by distance from
+  the average), behind bit 2 of `open`; and behind bit 1 MARGIN: a
+  margin account a market, an order that borrows from the market's pool,
+  interest, paying a loan back, and FORCED COVERS: once a market's
+  average price has passed a loan's forced-cover price the exchange
+  sells collateral of it, a charge in what is sold, and pays the loan
+  down with what that brings. A cover is written on the loan's group,
+  and the margin account hands over what was sold at its own next action
+  in the market or in anybody's that collects it. The page (the margin
+  form, the Positions tab and their sheets) and the terminal view say a
+  loan where a market's margin is open. `enterInProportion` (rule 4c)
+  makes the action's clock step before its figure.
+- AFTER A RELOAD HISTORY HAS NO LINE OF A FORCED COVER (issue 3267). The
+  exchange keeps no line of one in anybody's history: the line is the
+  client plugin's, from the exchange's word to the covered person at the
+  hand-over, said once and held in memory. The loan as it stands after
+  the cover, and the cover's row among the market's trades, are read
+  again as before.
+- NO UPGRADE IN PLACE FROM AN `ex` WITHOUT FORCED COVERS: rows of orders,
+  positions and steps gained members and there are new tables. A chain
+  that ran one is made anew.
 - THE PERSON'S DEPOSITS AND WITHDRAWALS ON A CHAIN READ EMPTY TODAY (OPEN,
   with the owner; 2026-12-19): `r-ex` asks the token service for the
   pair's transfers
