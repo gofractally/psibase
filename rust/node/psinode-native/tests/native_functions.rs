@@ -579,12 +579,22 @@ fn a_code_row_is_counted_as_four_times_what_it_inflates_to() {
         writeOnlyAdded: 0,
         writeOnlyRemoved: 0,
     };
-    for size in [0usize, 1, 1_000, 100_000] {
+    // The sizes and what each is counted as are the vector file's: the
+    // node's count is held to numbers a third reading of the rule wrote.
+    let file: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../doc/consensus/vectors/stored-code.json"
+    ))
+    .unwrap();
+    let cases = file["counted"].as_array().unwrap();
+    assert!(cases.len() >= 9);
+    for case in cases {
+        let size = case["inflatedSize"].as_u64().unwrap() as usize;
         // (a kind of code the chain does not run: no admission rule)
         let stored = psibase::CodeByHashRow::of_module(&vec![7u8; size], 1, 1);
         let key = psio::to_key(&stored.key());
         let value = psio::to_pssz(&stored);
-        let counted = psibase::storage_cost(key.len() as u64, 4 * size as u64);
+        assert_eq!(case["keyLen"].as_u64(), Some(key.len() as u64), "{size}");
+        let counted = case["counted"].as_u64().unwrap();
         assert_ne!(
             counted,
             psibase::storage_cost(key.len() as u64, value.len() as u64),

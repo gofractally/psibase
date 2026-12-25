@@ -3,7 +3,8 @@
  "rule": [
   "code is exactly one complete Brotli stream as RFC 7932 defines it: no byte after its end, not cut short, no dictionary given to the decoder, not the large-window extension",
   "whoever stores code states the size it inflates to; a node that is given the code to store inflates it, never past the stated size, and refuses it unless it is one stream that inflates to exactly that size",
-  "the hash a code is known by, and its id, are of the compressed bytes"
+  "the hash a code is known by, and its id, are of the compressed bytes",
+  "where storage is billed a code's row is counted as its key (37 bytes) and 4 times the stated size, in place of the length of its value: counted = cost(37 + 4 * inflatedSize), cost as in storage-billing.md"
  ],
  "setCode": {
   "note": "setCode(service, vmType, vmVersion, inflatedSize, code): the data of the action for the first stream of `streams`",
@@ -17,6 +18,58 @@
   "codeHash": "423346ca77884d35350f95e4b05ea23a4743edc3dee2dc4cd55f528adb182df6",
   "data": "1200000000000000008f170900001000000012000000f000100061736d010000000005046e616d650103"
  },
+ "row": {
+  "note": "the row of `native` that holds the first stream of `streams` as code of vmType 0, vmVersion 0: its key and its value",
+  "key": "000300423346ca77884d35350f95e4b05ea23a4743edc3dee2dc4cd55f528adb182df60000",
+  "value": "2a000000423346ca77884d35350f95e4b05ea23a4743edc3dee2dc4cd55f528adb182df60000100000002a000000f000100061736d010000000005046e616d650103"
+ },
+ "counted": [
+  {
+   "inflatedSize": 0,
+   "keyLen": 37,
+   "counted": 54
+  },
+  {
+   "inflatedSize": 1,
+   "keyLen": 37,
+   "counted": 59
+  },
+  {
+   "inflatedSize": 16,
+   "keyLen": 37,
+   "counted": 152
+  },
+  {
+   "inflatedSize": 35,
+   "keyLen": 37,
+   "counted": 311
+  },
+  {
+   "inflatedSize": 36,
+   "keyLen": 37,
+   "counted": 317
+  },
+  {
+   "inflatedSize": 687,
+   "keyLen": 37,
+   "counted": 2921
+  },
+  {
+   "inflatedSize": 1000,
+   "keyLen": 37,
+   "counted": 4173
+  },
+  {
+   "inflatedSize": 100000,
+   "keyLen": 37,
+   "counted": 400173
+  },
+  {
+   "inflatedSize": 16777216,
+   "keyLen": 37,
+   "counted": 67109037
+  }
+ ],
  "streams": [
   {
    "name": "a module kept as it is, in one meta-block that is not compressed",

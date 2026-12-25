@@ -725,6 +725,38 @@ fn the_library_packs_a_set_code_as_the_vectors_say() {
     assert_eq!(placed.rawData, expected);
 }
 
+/// The row a code is stored in, and what that row is counted as where
+/// storage is billed: its key and 4 times the size the code inflates to,
+/// in place of the length of its value (doc/consensus/claims.md, section
+/// 5; storage-billing.md). The file's row is the first stream as code the
+/// chain runs.
+#[test]
+fn a_code_row_and_what_it_is_counted_as_are_as_the_vectors_say() {
+    let file = vectors("stored-code.json");
+    let set = &file["setCode"];
+    let row = psibase::CodeByHashRow::of_code(hex(&set["code"]), n32(&set["inflatedSize"]), 0, 0);
+    let key = psio::to_key(&row.key());
+    assert_eq!(key, hex(&file["row"]["key"]));
+    assert_eq!(psio::to_pssz(&row), hex(&file["row"]["value"]));
+    let read: psibase::CodeByHashRow = psio::from_pssz(&hex(&file["row"]["value"])).unwrap();
+    assert_eq!(read, row);
+    let counted = cases(&file, "counted");
+    assert!(counted.len() >= 9);
+    for case in counted {
+        let size = case["inflatedSize"].as_u64().unwrap();
+        // the key's length does not depend on the code
+        assert_eq!(case["keyLen"].as_u64(), Some(key.len() as u64), "{case}");
+        assert_eq!(
+            case["counted"].as_u64(),
+            Some(psibase::storage_cost(key.len() as u64, 4 * size)),
+            "{case}"
+        );
+    }
+    // (both arms of the cost are among the cases: 37 + 4 * 35 = 177 and 37 + 4 * 36 = 181)
+    let sizes: Vec<u64> = counted.iter().map(|c| c["inflatedSize"].as_u64().unwrap()).collect();
+    assert!(sizes.contains(&35) && sizes.contains(&36) && sizes.contains(&(MAX_INFLATED_CODE as u64)));
+}
+
 /// What the library compresses, a node takes: the stream inflates back to
 /// the module at the module's own length, and to no other stated length;
 /// it does not ask for the large window; the same module gives the same

@@ -157,8 +157,9 @@ inflates it when it is stored, to check it, and when it compiles it.
   hold is that two different codes never answer to one id. So keep the compressed file that
   was uploaded; compressing again may give another id.
 - The inflated module may be at most a size the chain sets.
-- `setCode` is charged for 4 times the INFLATED size (the compiled form a node keeps is about
-  4 times the module). The uploader states that size; the node checks it (below).
+- Stored code is COUNTED, where storage is billed, as 4 times the INFLATED size (the compiled
+  form a node keeps is about 4 times the module), not as the bytes it is stored in. The
+  uploader states that size; the node checks it (below).
 - To compare deployed code with a build, inflate and compare the modules, never the ids: two
   encoders, or two versions of one, may write different streams for the same module.
 
@@ -172,22 +173,33 @@ code          the module, compressed: the one Brotli stream
 inflatedSize  u32: the number of bytes it inflates to
 ```
 
-- Whoever gives code to `setcode` states what it inflates to. `setcode` charges 4 times that
-  number, refuses a number above the chain's limit, and stores the number with the code (the
-  code's row holds `inflatedSize` after `vmVersion`).
+- Whoever gives code to `setcode` states what it inflates to. `setcode` stores the number
+  with the code (the code's row holds `inflatedSize` after `vmVersion`) and judges nothing
+  about it for code that is new: the limit and the size are the node's to hold.
 - THE NODE checks it, in the same place and at the same moment at which it already checks
   every module that is stored: when the code's row is written. The row is refused, and with
   it the transaction, unless
   1. `codeHash` is the SHA-256 of `code` (the compressed bytes),
-  2. `code` is one Brotli stream (above) that inflates to exactly `inflatedSize` bytes, and
-  3. the inflated module passes the chain's admission rule, as before.
+  2. `inflatedSize` is at most the limit, and `code` is one Brotli stream (above) that
+     inflates to exactly `inflatedSize` bytes, and
+  3. where the row is code the chain runs (`vmType` 0), the inflated module passes the
+     chain's admission rule, as before.
   The node never inflates past the stated size, so the work is bounded by what was paid for.
+- THE NODE counts it. Storage billing counts a row by the lengths of its key and its value
+  (`storage-billing.md`); a code row is counted as its key and 4 times `inflatedSize`, in
+  place of the length of its value, when it is written, and the same is taken off when it is
+  removed. That is the whole charge for code: `setcode` adds none of its own. The row is
+  checked before it is counted, so the number counted is one the node has checked.
+- Code that is already stored (another account holds the same bytes, for the same `vmType`
+  and `vmVersion`): no row is written, so the node checks nothing and counts nothing more.
+  `setcode` keeps the size the code was stored with beside its count of the accounts that
+  hold it, and refuses a stated size that differs.
 - It does not matter which service writes the row or where the bytes came from: an action's
   own data, an action inside a proposal that runs days later, or a file the file store kept
   (an app deployed from its folder: the file IS the compressed code, and `authCode` names the
   hash of those compressed bytes).
 - A stated size that is wrong fails the transaction as any failed action does: nothing is
-  stored and nothing of the 4 times charge is kept; what the attempt itself used is spent.
+  stored and nothing is counted; what the attempt itself used is spent.
 - Removing an account's code is `setCode` with `code` of no bytes and `inflatedSize` 0 (any
   other number is refused). No row is written, so nothing is inflated or checked. (No bytes
   are not a stream: as CODE they are refused, which is the case "no bytes at all" of the
@@ -197,8 +209,13 @@ inflatedSize  u32: the number of bytes it inflates to
 - A package holds each service's code compressed, with its size, from the moment it is
   built. Whoever boots a chain or installs a package hands on what the package holds and
   compresses nothing; only a module that was just built is compressed, once, by its builder.
-- The code a chain begins with is given to the first block compressed, each with its size,
-  and is held to the same three checks.
+- The code a chain begins with is given to the first block compressed, each with its size
+  (the record of a service in the first block holds `inflatedSize` after `vmVersion`), and
+  is held to the same three checks. Like all of the first block's rows it is not counted.
+- Verify code that a block header carries (the producers' list, section 9) is the code as it
+  is stored: compressed. A header states no size. Whoever follows headers reads the size
+  from the stream itself, within the limit, and refuses a header whose code is not one
+  stream. No byte of a header changes.
 
 Measured on three service modules of 207 to 284 KB (one core, optimized): the admission check
 a node already runs at the write costs 3.2 ms per MB of module; inflating costs 3.0 ms per MB

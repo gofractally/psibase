@@ -596,6 +596,30 @@ def set_code_data(account, vm_type, vm_version, inflated_size, code):
             + code)
 
 
+def storage_cost(key_len, value_len):
+    """What a row is counted as where storage is billed (doc/consensus/storage-billing.md)."""
+    n = key_len + value_len
+    return n + 12 + n * n // 256 if n <= 178 else n + 136
+
+
+# The key of a code's row in `native`: the table (3, a u16) and the index (0), most significant
+# byte first, then codeHash, vmType, vmVersion.
+CODE_BY_HASH_TABLE = 3
+
+
+def code_row_key(code_hash, vm_type, vm_version):
+    assert len(code_hash) == 32
+    return CODE_BY_HASH_TABLE.to_bytes(2, "big") + b"\x00" + code_hash + bytes([vm_type,
+                                                                                vm_version])
+
+
+def code_row(vm_type, vm_version, inflated_size, code):
+    """The code's row: 42 as a u32 (the size of the fixed part), codeHash, vmType, vmVersion,
+    inflatedSize (u32), the code's offset from the start of the fixed part (42), the code."""
+    return (u32(42) + sha256(code) + bytes([vm_type, vm_version]) + u32(inflated_size) + u32(42)
+            + code)
+
+
 def stored_code_file():
     stored = brotli_stored(MODULE_1)
     assert stored.hex() == "f000100061736d010000000005046e616d650103"
@@ -665,13 +689,23 @@ def stored_code_file():
                  "whoever stores code states the size it inflates to; a node that is given the "
                  "code to store inflates it, never past the stated size, and refuses it unless "
                  "it is one stream that inflates to exactly that size",
-                 "the hash a code is known by, and its id, are of the compressed bytes"],
+                 "the hash a code is known by, and its id, are of the compressed bytes",
+                 "where storage is billed a code's row is counted as its key (37 bytes) and 4 "
+                 "times the stated size, in place of the length of its value: "
+                 "counted = cost(37 + 4 * inflatedSize), cost as in storage-billing.md"],
         "setCode": {"note": "setCode(service, vmType, vmVersion, inflatedSize, code): the data "
                             "of the action for the first stream of `streams`",
                     "service": hx(SETCODE), "method": hx(SET_CODE), "account": hx(ALICE),
                     "vmType": 0, "vmVersion": 0, "inflatedSize": n1, "code": hx(stored),
                     "codeHash": hx(sha256(stored)),
                     "data": hx(set_code_data(ALICE, 0, 0, n1, stored))},
+        "row": {"note": "the row of `native` that holds the first stream of `streams` as code "
+                        "of vmType 0, vmVersion 0: its key and its value",
+                "key": hx(code_row_key(sha256(stored), 0, 0)),
+                "value": hx(code_row(0, 0, n1, stored))},
+        "counted": [{"inflatedSize": size, "keyLen": 37,
+                     "counted": storage_cost(37, 4 * size)}
+                    for size in (0, 1, 16, 35, 36, 687, 1000, 100_000, 16 * 1024 * 1024)],
         "streams": streams,
         "stated": sizes,
     }

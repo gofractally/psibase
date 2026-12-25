@@ -108,9 +108,19 @@ them):
 | `kvPut` | `writeOnlyAdded += cost(key, value)`, whether or not a row with that key exists |
 | `kvRemove` | nothing |
 
-The count is made before the node's checks of a `native` row's content, and
-before the row is written. A write that is then refused fails the
-transaction.
+**A row of stored code** (the row of `native` that holds code under its
+hash) is counted by what it states, not by its length. In every rule above
+its `value.len` is `4 * inflatedSize`: 4 times the size its code inflates
+to, which is a member of the row (`claims.md`, section 5). The compiled form
+a node keeps is about 4 times the module, whatever the compressed bytes come
+to. Nothing else of the row is counted: not the length of the compressed
+code, not its other members. The node has held `inflatedSize` to the code
+before it counts (next paragraph), and the stored row a removal takes off
+was held to it when it was written.
+
+A `native` row is held to the node's checks of its content first and counted
+after; a row of another database is counted before it is written. A write
+that is refused fails the transaction, and its counts are seen by no one.
 
 ## Reading them
 
