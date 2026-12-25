@@ -30,9 +30,9 @@ index is read from. A signer reads the head as 67 packed bytes from `GET /common
 verify code and stores code compressed), and the budget is stated but not metered or billed
 (step 4). `doc/consensus/claims-build.md` has the steps.
 
-**Where this tip stands.** The tip before this one (`b3a4ab6d71`) was built as a whole on
-the Linux build machine on 25 December (both nodes, every package, warnings denied) and one
-chain of each kind of node was run from it; browsers have run against chains of the branch
+**Where this tip stands.** The tip before this one (`b4fc945357`) was built as a whole on
+the Linux build machine on 25 December (both nodes, every package, warnings denied), one
+chain of each kind of node was run from it, and a browser has run against a chain of it
 (see "What was run"). This tip adds one round of merges that has NOT been built as a whole
 yet.
 
@@ -41,9 +41,12 @@ yet.
 - The head a signer reads is never cached (`Cache-Control: no-store`), on both nodes.
 - The recorded `BlockMessage` frame and the stored captures of a running chain are of the new
   form (taken again from a chain of this branch).
-- New in this tip: a plugin is handed the answers of its own actions when its transaction is
-  applied (#3303): the type and its reader are here, and NO host fills them yet (a plugin
-  reads "none given").
+- A plugin is handed the answers of its own actions when its transaction is applied (#3303).
+  New in this tip: the two hosts fill them, the browser's (the Supervisor) and the terminal
+  client's. Each reads them from the node's reply to the push, only where the transaction
+  is in a block, and hands a plugin the answers of the actions that plugin itself added
+  (the broker says which) and no other's. Where a host cannot tell, a plugin reads "none
+  given", as before.
 - Written down and NOT acted on by any node or service (step 3): what an upload of code
   states (`doc/consensus/claims.md`, section 5; `vectors/stored-code.json`). A node of this
   branch stores code as it is given, not compressed. That text is being mended on its own
@@ -66,7 +69,7 @@ yet.
 | The same: Transact's plugins that sign; a plugin's GET as bytes | to come | #3275 | whole |
 | The same: the Supervisor's own packer and its readers of the head | to come | #3275 | whole |
 | The upload rule (compressed code, stated size): rules and vectors | to come | #2480 | rules only |
-| A plugin is handed the answers of its own actions | to come | #3303 | the type and its reader; no host fills it |
+| A plugin is handed the answers of its own actions | #3298, #3304 | #3303 | whole: the browser host and the terminal client fill them |
 | One wording for a block not held: the browser library, pages, terminal client | #3298, #3302, #3304 | #3275 | whole |
 | Tests that sign by hand sign what a key signs; the tester prints byte lists | to come | #3275, #3301 | whole |
 | The recorded frame and captures, taken again | to come | #3275 | whole |
@@ -85,7 +88,8 @@ yet.
 | + step 2, terminal and pages | their crates and pages, macOS | their own unit tests (see below) |
 | + the browser core, the library's reader, the upload rule | whole, Linux, warnings denied (`1097d357ed`) | see below |
 | + one wording, `no-store` on the head, the follow-ups, two doc pages | whole, Linux, warnings denied (`b3a4ab6d71`) | see below |
-| + answers of a plugin's own actions, the browser side's follow-ups, the mended tests, the new captures | not yet as a whole | see below |
+| + answers of a plugin's own actions, the browser side's follow-ups, the mended tests, the new captures | whole, Linux, warnings denied (`b4fc945357`) | see below |
+| + the two hosts fill the answers | not yet as a whole | see below |
 
 Step 2, Rust half, on macOS at the tip that was merged: library `claims_vectors` 14,
 `sign_for_block` 5, unit tests 223; node `system_services` 17, `state_deltas` 14,
@@ -163,11 +167,31 @@ package set of `b3a4ab6d71` (26 of 26, 13 of 13). The terminal client signed in 
 call against a node in test mode. NOT shown: a real passkey, Safari itself, a phone, the
 terminal client in production mode, the hand-over and WebKit on `b3a4ab6d71`.
 
-This tip (the round after `b3a4ab6d71`) has not been built as a whole. Its Rust parts
-compiled on macOS at their own tips (the plugin library's tests 28 passed; the terminal
-client and the broker with their tests compile on the merged tip); the 42 test hosts that
-gained the new member were swept by a script and are NOT compiled yet: the whole build
-shows them.
+The whole branch at `b4fc945357` on the Linux build machine, 25 December: built in one
+pass, warnings denied. The test hosts that gained the new member of `Applied` all compile
+(19 crates). The short list of the new features passed, 9 entries of 9, among them the C++
+Transact test and the C++ tests of the tester; Rust: the library's unit tests 267,
+`claims_vectors` 18, the plugin library 28, the node's `system_services` 17, `golden` 12
+of 12, the compare set. One chain of each kind of node: a transaction signed with a key
+accepted, the same one unsigned refused, the head answered 67 bytes with `no-store`, a
+push that names an empty slot refused with the one wording. The terminal client's unit
+tests: 299 passed, and ONE RED that is not of this branch: its test with a vault peer has
+failed on Linux since 20 December (#2716) and passes on macOS. NOT run there: the whole
+test set, the tests of the swept hosts, the pages' browser scripts.
+
+A browser on macOS against that package set (the browser session's figures), Chromium,
+production mode, the Rust node: the admin page booted the chain and its checks passed (26
+of 26); a passkey sign-up and a transfer signed in the browser were taken, kept in the
+signed log, and the transfer's proof read to its block (13 of 13). NOT shown on that tip:
+WebKit, a phone, the walk's later steps.
+
+This tip (the round after `b4fc945357`) has not been built as a whole. What its builders
+ran at their own tips: the Supervisor's tests of the answers (the reader of a push reply,
+41, two of them on replies a node sent; the host, 11); the terminal client's walk on a node
+holds one answer for each action a plugin added. On the merged tip, on macOS: the broker's
+tests 147 passed; the terminal client's unit tests 316 passed (1 ignored) and its test with
+a vault peer passed. The Supervisor's own tests were NOT run on the merged tip: the whole
+build runs them.
 
 Each member was built and tested at its own tip before it was merged here; the merged state is
 built on the Linux build machine and this table says what that showed.
