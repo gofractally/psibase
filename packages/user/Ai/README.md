@@ -2,6 +2,10 @@
 
 `@ai` is an installable account with a settings screen, a permission prompt and a Rust client plugin. After setup, **close AI**. An installed game can ask for a move and an editor can request function calls through the same connection. The requesting app, Home, Supervisor and Vault handle the request in the browser. Cloud providers and local servers use the browser directly. Apple Intelligence uses a sandboxed Safari Web Extension.
 
+## Install local AI
+
+Open **Set up local AI** in the model access screen. The [setup page](site/local.html) shows LM Studio and Ollama for Mac, Windows and Linux, as well as Apple Intelligence on Mac. It uses the current network's Supervisor origin for Ollama. The connection button selects the matching provider and suggests the local server's usual address. Confirm the actual address and port shown by your server. Review the Vault request before connecting. The setup page never probes localhost or installs software on your behalf.
+
 ## Use the on-device Mac model
 
 Select **Apple Intelligence** and follow the [Mac setup guide](apple/README.md). The network can supply a directly downloadable companion when a verified Developer ID release is available. This works with Safari Web Extensions in Mac Dock web apps. No App Store account or API key is required for inference.

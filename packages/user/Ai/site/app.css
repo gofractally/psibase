@@ -612,3 +612,19 @@ button:focus-visible {
 #apple-instructions li + li { margin-top: 8px; }
 #apple-status:not(:empty) { margin-top: 12px; font-weight: 600; }
 #apple-download { background: var(--green); color: white; font-weight: 600; padding: 10px 14px; text-decoration: none; border-radius: 10px; }
+
+.local-setup {
+  display: flex;
+  gap: 6px 18px;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  padding: 14px 18px;
+  border-radius: 14px;
+  background: #e5efd8;
+  color: var(--green);
+  text-decoration: none;
+  font-weight: 650;
+}
+.local-setup > span:last-child { font-size: 14px; font-weight: 500; }
+.local-setup:hover, .local-setup:focus-visible { background: var(--pale); }

@@ -588,6 +588,28 @@ try {
     await page.waitForTimeout(180);
   }
 
+  if (process.argv.includes("--guide")) {
+    assert(native, "Use --guide with --lmstudio or --ollama");
+    await app.locator("#local-guide").click();
+    await app.locator("#method-ollama").waitFor();
+    await page.screenshot({path:path.join(out,"local-guide.png")});
+    for (const platform of ["mac","windows","linux"]) {
+      await app.locator("#platform").selectOption(platform);
+      assert.equal(await app.locator("#method-apple").isVisible(), platform === "mac");
+      await app.locator("#method-ollama").click();
+      assert.equal(await app.locator("#supervisor-origin").textContent(),network("supervisor"));
+      const command=await app.locator("#ollama-command").textContent();
+      assert(command.includes("OLLAMA_ORIGINS") && command.includes(network("supervisor")));
+      assert(!command.includes("*"));
+    }
+    await app.locator("#method-"+localApi).click();
+    await app.locator("#connect-"+localApi).click();
+    await app.locator("#local-api:visible").waitFor();
+    assert.equal(await app.locator("#cloud-provider").inputValue(),"local");
+    assert.equal(await app.locator("#local-api").inputValue(),localApi);
+    assert.equal(await app.locator("#origin").inputValue(),"http://127.0.0.1:" + (localApi==="lmstudio"?"1234":"11434"));
+    console.log("Local setup guide PASS",localApi);
+  }
   const providers = switching ? [provider, ...otherProviders] : [provider];
   for (const name of providers) {
     if (name !== provider) await app.locator("#edit:enabled").click();
@@ -1201,6 +1223,8 @@ function gameReply(request, seat, limitField = outputLimit) {
   assert.equal(request.tools, undefined);
   const board = JSON.parse(promptText(request));
   assert.equal(board.actor, seat ? seat.actor : 1);
+  assert.match(board.rules, /Shortfalls/);
+  assert.match(board.history, /1\/0:roll[1-6][1-6]/);
   assert.equal(board.tiles.length, 40);
   assert(board.moves.length > 1);
   const encoded = JSON.stringify(board);
@@ -1394,7 +1418,7 @@ async function testDuel() {
             purpose ===
             "Choose one legal move for solo Cryptopoly seat " +
               (s.actor + 1) +
-              " from an anonymous board.",
+              " using the rules, anonymous board and full play history.",
         );
         assert(seat, "Unexpected duel approval scope");
         assert(

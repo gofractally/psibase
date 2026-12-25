@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Local setup • AI</title>
+    <link rel="icon" href="./icon.svg" />
+    <link rel="stylesheet" href="./app.css" />
+    <link rel="stylesheet" href="./local.css" />
+    <script type="module" src="./local.js"></script>
+  </head>
+  <body>
+    <main>
+      <header>
+        <img src="./icon.svg" width="40" height="40" alt="" />
+        <strong>AI</strong>
+        <a href="./">Back to models</a>
+      </header>
+      <h1>Run AI on your computer</h1>
+      <p class="intro">Download a model once. Use it offline without an API key.</p>
+      <div id="choices">
+        <div role="group" aria-label="Choose a model provider">
+          <button id="method-lmstudio" aria-controls="lmstudio" aria-pressed="true">LM Studio</button>
+          <button id="method-ollama" aria-controls="ollama" aria-pressed="false">Ollama</button>
+          <button id="method-apple" aria-controls="apple" aria-pressed="false" hidden>Apple Intelligence</button>
+        </div>
+        <select id="platform" aria-label="Your operating system">
+          <option value="mac">Mac</option>
+          <option value="windows">Windows</option>
+          <option value="linux">Linux</option>
+        </select>
+      </div>
+
+      <section id="lmstudio" aria-labelledby="method-lmstudio">
+        <ol>
+          <li>
+            <h2><a href="https://lmstudio.ai/download" target="_blank" rel="noopener noreferrer">Download LM Studio ↗</a></h2>
+            <p>Install it and open <strong>Discover</strong>. Search for <strong>Qwen3 4B</strong> and download a version that fits your computer.</p>
+          </li>
+          <li>
+            <h2>Start the local server</h2>
+            <p>Open <strong>Developer → Server Settings</strong>. Keep <strong>Serve on Local Network</strong> off. Turn on <strong>Enable CORS</strong>, then choose <strong>Start server</strong>.</p>
+            <aside>
+              With CORS on, other websites may use this keyless server. Stop it when finished or
+              <button id="switch-ollama">use Ollama</button> to allow a specific site.
+            </aside>
+          </li>
+          <li>
+            <h2>Connect to AI</h2>
+            <p>Copy the server address shown in LM Studio. Paste it in AI, approve the connection and choose your model.</p>
+            <a class="continue" id="connect-lmstudio" href="./?setup=lmstudio">Connect LM Studio →</a>
+          </li>
+        </ol>
+      </section>
+
+      <section id="ollama" aria-labelledby="method-ollama" hidden>
+        <ol>
+          <li>
+            <h2><a id="ollama-download" href="https://ollama.com/download" target="_blank" rel="noopener noreferrer">Download Ollama ↗</a></h2>
+            <p>Install and start Ollama. Run this in <strong id="terminal">Terminal</strong> to download a small chat model.</p>
+            <div class="snippet">
+              <code id="pull">ollama pull gemma3:1b</code>
+              <button class="secondary" data-copy="pull" aria-label="Copy model command">Copy</button>
+            </div>
+          </li>
+          <li>
+            <h2>Allow this network’s Supervisor</h2>
+            <p id="invalid-origin" role="status" hidden>Open AI through your trusted HTTPS Home app to get the correct address.</p>
+            <div id="permissions" hidden>
+              <p>Check that you trust <strong id="supervisor-origin"></strong> before adding it.</p>
+              <p id="before-command"></p>
+              <div class="snippet">
+                <code id="ollama-command"></code>
+                <button class="secondary" data-copy="ollama-command" aria-label="Copy Ollama configuration">Copy</button>
+              </div>
+              <p id="after-command"></p>
+              <details>
+                <summary>Already set OLLAMA_ORIGINS?</summary>
+                <p>The example replaces your current value. To keep other trusted sites, append the Supervisor address to your existing list with a comma. Avoid wildcards.</p>
+              </details>
+            </div>
+          </li>
+          <li>
+            <h2>Connect to AI</h2>
+            <p>Ollama normally uses <code>http://127.0.0.1:11434</code>. Confirm your address in AI and choose your model.</p>
+            <a class="continue" id="connect-ollama" href="./?setup=ollama">Connect Ollama →</a>
+          </li>
+        </ol>
+      </section>
+
+      <section id="apple" aria-labelledby="method-apple" hidden>
+        <ol>
+          <li>
+            <h2>Enable Apple Intelligence</h2>
+            <p>On a compatible Mac with macOS 26 or later, open <strong>System Settings → Apple Intelligence &amp; Siri</strong>. Wait for the model to download.</p>
+          </li>
+          <li>
+            <h2>Enable Psibase AI</h2>
+            <p id="apple-release">This network has no signed Mac download yet. If you already have Psibase AI installed, you can connect it.</p>
+            <p>In Safari or the Home web app in your Dock, open <strong>Settings → Extensions</strong>. Turn on Psibase AI and grant access only to your trusted Home network.</p>
+          </li>
+          <li>
+            <h2>Connect to AI</h2>
+            <p>Reload Home after enabling the extension. In AI, choose <strong>Check availability</strong> and add the model.</p>
+            <a class="continue" id="connect-apple" href="./?setup=apple">Set up Apple Intelligence →</a>
+          </li>
+        </ol>
+      </section>
+
+      <details id="help">
+        <summary>Choosing a model or having trouble?</summary>
+        <p>For games, start with a small chat model. For PsiDE’s coding agent, choose a model with tool calling and enough context for your project. Apple Intelligence supports shorter requests.</p>
+        <p id="server-help">Use a server on this computer and its actual port. Keep it running while you use AI. If the browser asks for local network access, confirm the requesting site first.</p>
+        <p id="server-guides">
+          <a href="https://lmstudio.ai/docs/developer/core/server/settings" target="_blank" rel="noopener noreferrer">LM Studio settings ↗</a>
+          <a href="https://docs.ollama.com/faq" target="_blank" rel="noopener noreferrer">Ollama settings ↗</a>
+        </p>
+      </details>
+      <p id="copy-status" role="status"></p>
+    </main>
+  </body>
+</html>

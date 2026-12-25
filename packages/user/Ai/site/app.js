@@ -27,6 +27,9 @@ let serial = 0,
   catalog,
   savedKeys;
 const picker = $("cloud-provider");
+// The guide may select a provider. Only an explicit connection click can
+// submit settings. No endpoint or credential is accepted from a URL.
+let preset = new URL(location.href).searchParams.get("setup");
 const saved = (provider) =>
   state?.savedProviders?.includes(provider) ||
   (state?.saved && state.provider === provider);
@@ -316,6 +319,27 @@ function setState(current) {
     localApi.value = current.discovery?.local?.localApi ?? "compatible";
     $("origin").value =
       current.savedOrigins?.local || current.discovery?.local?.origin || "";
+  }
+  if (
+    initial &&
+    !current.setupProvider &&
+    ["lmstudio", "ollama", "apple"].includes(preset)
+  ) {
+    editing = true;
+    picker.value = preset === "apple" ? "apple" : "local";
+    if (preset !== "apple") {
+      localApi.value = preset;
+      if (
+        !current.savedOrigins?.local ||
+        current.discovery?.local?.localApi !== preset
+      )
+        $("origin").value =
+          preset === "ollama"
+            ? "http://127.0.0.1:11434"
+            : "http://127.0.0.1:1234";
+    }
+    preset = null;
+    requestAnimationFrame(() => $("setup").scrollIntoView({ block: "start" }));
   }
   say(
     current.models?.some((item) => item.connected && !item.ready)

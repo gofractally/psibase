@@ -101,6 +101,9 @@ try {
       const result = JSON.parse(content);
       if (target === "cryptopoly") {
         const board = JSON.parse(request.input.messages.at(-1).content);
+        assert.match(board.rules, /Shortfalls/);
+        assert.match(board.history, /1\/0:roll[1-6][1-6]/);
+        console.log("Rulebook and history", board.rules.length, board.history.length);
         assert(Number.isInteger(result.index) && board.moves[result.index]);
         console.log(
           "Legal choice",
