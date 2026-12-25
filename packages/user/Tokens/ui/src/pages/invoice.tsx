@@ -7,7 +7,7 @@ import { TokenIcon } from "@/components/token-icon";
 import { useCommand } from "@/hooks/use-command";
 import { useToken } from "@/hooks/use-tokens";
 import { useWallet } from "@/hooks/use-wallet";
-import { leaveTo, rootHost } from "@/lib/host";
+import { rootHost } from "@/lib/host";
 import { commands } from "@/lib/commands";
 import { formatAmount, normalizeAmount, toUnits } from "@/lib/decimal";
 import { invoiceReturn, parseInvoice } from "@/lib/request-link";
@@ -26,9 +26,12 @@ import { Button } from "@shared/shadcn/ui/button";
 /**
  * Another app asks to be paid. It sent the visitor here with who is to be
  * paid, which token, how much and what for; the user reads that on the
- * wallet's own page and pays or declines, and is then sent back to the
- * app if the address to go back to is the site of the account that is
- * paid (lib/request-link.ts).
+ * wallet's own page and pays or declines, and then has ONE LINK BACK to
+ * the app, if the address to go back to is the site of the account that
+ * is paid (lib/request-link.ts). The page moves nobody by itself: the
+ * wallet is shown in Home (gofractally/psibase#2892), where a frame does
+ * not move the tab, and a plain link to another app is what Home shows
+ * that app for, at the person's own press.
  *
  * Nothing is sent until the user presses Pay, and what is sent is exactly
  * what is shown: the amount cannot be edited here, since the app asked
@@ -53,11 +56,7 @@ export const InvoicePage = () => {
 
     const pay = useCommand(commands.send, {
         toast: { loading: "Paying", success: "Paid", error: "Could not pay" },
-        onSuccess: () => {
-            setDone("paid");
-            if (invoice?.returnTo)
-                leaveTo(invoiceReturn(invoice.returnTo, "paid"));
-        },
+        onSuccess: () => setDone("paid"),
     });
 
     if (!invoice) {
@@ -104,11 +103,6 @@ export const InvoicePage = () => {
         const toClaim = waitingToClaim(wallet, user, token.id);
         if (toClaim) problem += ` ${toClaim}, on its screen in this wallet.`;
     }
-
-    const leave = (status: "declined") => {
-        if (invoice.returnTo)
-            leaveTo(invoiceReturn(invoice.returnTo, status));
-    };
 
     return (
         <FormScreen
@@ -165,18 +159,35 @@ export const InvoicePage = () => {
             {done === "paid" ? (
                 <div className="space-y-3" data-testid="invoice-paid">
                     <p className="text-sm">
-                        Paid.{" "}
-                        {invoice.returnTo
-                            ? `Taking you back to ${new URL(invoice.returnTo).host}.`
-                            : `${invoice.to} may still need to accept it; until then you can take it back from the token's screen.`}
+                        Paid. {invoice.to} may still need to accept it; until
+                        then you can take it back from the token's screen.
                     </p>
-                    {tokenId !== undefined && (
-                        <Button asChild variant="secondary">
-                            <Link to={`/token/${tokenId}`}>
-                                See it in your wallet
-                            </Link>
-                        </Button>
-                    )}
+                    <div className="flex flex-wrap gap-2.5">
+                        {invoice.returnTo && (
+                            <Button asChild className="rounded-xl">
+                                <a
+                                    href={invoiceReturn(
+                                        invoice.returnTo,
+                                        "paid",
+                                    )}
+                                    data-testid="invoice-back"
+                                >
+                                    Back to {invoice.to}
+                                </a>
+                            </Button>
+                        )}
+                        {tokenId !== undefined && (
+                            <Button
+                                asChild
+                                variant="secondary"
+                                className="rounded-xl"
+                            >
+                                <Link to={`/token/${tokenId}`}>
+                                    See it in your wallet
+                                </Link>
+                            </Button>
+                        )}
+                    </div>
                 </div>
             ) : (
                 <div className="flex gap-2.5">
@@ -203,14 +214,29 @@ export const InvoicePage = () => {
                     >
                         Pay {formatAmount(amount ?? invoice.amount)} {name}
                     </Button>
-                    {invoice.returnTo ? (
+                    {invoice.returnTo && pay.isPending ? (
                         <Button
                             variant="secondary"
                             className="rounded-xl"
-                            disabled={pay.isPending}
-                            onClick={() => leave("declined")}
+                            disabled
                         >
                             Decline
+                        </Button>
+                    ) : invoice.returnTo ? (
+                        <Button
+                            asChild
+                            variant="secondary"
+                            className="rounded-xl"
+                        >
+                            <a
+                                href={invoiceReturn(
+                                    invoice.returnTo,
+                                    "declined",
+                                )}
+                                data-testid="invoice-decline"
+                            >
+                                Decline
+                            </a>
                         </Button>
                     ) : (
                         <Button
@@ -229,7 +255,7 @@ export const InvoicePage = () => {
                 data-testid="invoice-return"
             >
                 {invoice.returnTo
-                    ? `Afterwards you go back to ${new URL(invoice.returnTo).host}, the site of the account you pay.`
+                    ? `Afterwards you can go back to ${new URL(invoice.returnTo).host}, the site of the account you pay.`
                     : invoice.refusedReturn
                       ? `It asked to send you on to another address afterwards. That address is not the site of ${invoice.to}, so you will stay in your wallet.`
                       : "Afterwards you stay in your wallet."}
