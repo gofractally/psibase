@@ -11,6 +11,8 @@ import { type Published, type SchemaCheck, schemaCheck } from "./peer-schema";
 import { MessageEnvelope, MessageSchema, schemaCodec } from "./peer-schema-codec";
 import type { Live } from "./hooks";
 import { ANSWER_MS, ASK_MS, HOLD_MAX, HOLD_MS, REQUESTS_PER_SENDER, REQUEST_WINDOW_MS, WATCHED_ACCOUNTS, peerRouter } from "./peer";
+import { type HostRelay, hostRelayOf } from "./host-relay";
+import { Ice, iceOf } from "./host-relay-codec";
 
 const bytes = (text: string) => new TextEncoder().encode(text);
 const text = (data: unknown) => new TextDecoder().decode(data as Uint8Array);
@@ -37,6 +39,11 @@ const clock = () => {
         },
     };
 };
+
+/** The addresses the played host's relay has, and what its record comes to for an account that asked at `at`: good for an hour. */
+const ICE_MS = 3_600_000;
+const RELAY = ["stun:turn.host.example:3478", "turn:turn.host.example:3478?transport=udp"];
+const relayed = (account: string, at: number) => ({ stun: [RELAY[0]], turn: [{ urls: [RELAY[1]], username: `${(at + ICE_MS) / 1000}:${account}.home`, credential: "cGFzc3dvcmQ=", expires: (at + ICE_MS) / 1000 }] });
 
 /** What x-intro does, in a few lines: connections that are present for labels, and blobs passed between them. */
 const node = () => {
@@ -69,7 +76,7 @@ const node = () => {
 };
 
 /** One account's dock: its router, what its pages were told, what it woke. */
-const dockOf = (account: string, net: ReturnType<typeof node>, time: ReturnType<typeof clock>, more: { contacts?: string[]; reach?: string[]; apps?: string[]; providers?: Record<string, string>; schema?: SchemaCheck } = {}) => {
+const dockOf = (account: string, net: ReturnType<typeof node>, time: ReturnType<typeof clock>, more: { contacts?: string[]; reach?: string[]; apps?: string[]; providers?: Record<string, string>; schema?: SchemaCheck; relay?: HostRelay } = {}) => {
     // (What a page is told is read as the test names it: a message of any shape.)
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const told: { page: number; message: any }[] = [];
@@ -117,6 +124,24 @@ const dockOf = (account: string, net: ReturnType<typeof node>, time: ReturnType<
     /** Where each account is reached, as watched: which accounts' watches were opened and stopped, in order, and the hand that says an account's provider anew. */
     const provided = { opened: [] as string[], stopped: [] as string[], open: new Map<string, (now: Live<string | null>) => void>() };
     const provider = (other: string, named: string | null) => provided.open.get(other)?.({ pending: false, followed: true, data: named });
+    // THE ACCOUNT'S OWN HOST AND ITS RELAY, PLAYED (the host itself, with its refusals: ./host-relay.test.ts): it gives whoever
+    // is signed in a credential in the wire's record. `ice.asked`: for whom it was asked, each time; `ice.wait`: its
+    // answer comes only once the test lets it.
+    const ice = { asked: [] as (string | null)[], wait: undefined as Promise<void> | undefined };
+    const relay = hostRelayOf({
+        hosts: async () => ["myhost"],
+        ask: async () => {
+            const asker = state.who;
+            ice.asked.push(asker);
+            const expires_ms = time.now() + ICE_MS;
+            await ice.wait;
+            return { status: 200, state: "", body: Ice.encodeChecked({ urls: RELAY, username: `${expires_ms / 1000}:${asker}.home`, credential: "cGFzc3dvcmQ=", expires_ms: BigInt(expires_ms), refresh_ms: 600_000n }) };
+        },
+        read: async (body) => iceOf(body),
+        own: () => ({ stun: [], turn: [] }),
+        now: time.now,
+        later: time.later,
+    });
     const router = peerRouter({
         who: () => state.who,
         tell: (page, message) => told.push({ page, message }),
@@ -148,6 +173,7 @@ const dockOf = (account: string, net: ReturnType<typeof node>, time: ReturnType<
         // (The routing is what these tests are of: every blob passes. The check itself: ./peer-schema.test.ts, and
         // the two together at the end of this file.)
         schema: more.schema ?? { check: async () => ({ ok: true }), reset: () => undefined },
+        relay: more.relay ?? relay,
         link: (provider, delivery, opened) => {
             state.foreign.push(provider);
             if (provider !== undefined) return { cost: { sent: 0, received: 0, messagesOut: 0, messagesIn: 0, opened: 0 }, labels: () => undefined, send: () => Promise.reject(new Error("no ticket for the node's introducer")), close: () => undefined };
@@ -162,7 +188,7 @@ const dockOf = (account: string, net: ReturnType<typeof node>, time: ReturnType<
     const say = (page: number, app: string, message: object) => router.from(page, app, { dock: 1, type: "peer", ...message });
     const replies = (page: number) => told.filter((t) => t.page === page && t.message.type === "peer-reply").map((t) => t.message);
     const got = (page: number) => told.filter((t) => t.page === page && t.message.type === "peer-message").map((t) => ({ from: t.message.from, text: text(t.message.data) }));
-    return { router, told, woke, state, say, replies, got, contactsChanged, plugin, contactsWatched, provided, provider };
+    return { router, told, woke, state, say, replies, got, contactsChanged, plugin, contactsWatched, provided, provider, ice };
 };
 
 const pair = (more: { alice?: Parameters<typeof dockOf>[3]; bob?: Parameters<typeof dockOf>[3] } = {}) => {
@@ -428,6 +454,101 @@ describe("accounts and providers", () => {
         expect(alice.replies(1).at(-1)).toMatchObject({ id: 2, ok: false, code: "unreachable" });
         // Nothing for dave went to this node.
         expect(net.sent).toEqual([]);
+    });
+});
+
+// THE SERVERS A CONNECTION MAY TRY: the gate is the router's (this file); what the host is asked, when, and what
+// its refusals come to: ./host-relay.test.ts.
+describe("the servers a connection may try", () => {
+    const answer = (id: number, value: unknown) => ({ dock: 1, type: "peer-reply", id, ok: true, value });
+    /** (The way to the host and back is longer than a blob's.) */
+    const hostAnswered = async () => {
+        for (let i = 0; i < 60; ++i) await Promise.resolve();
+    };
+
+    it("are handed to the page that asked and to no other, whichever of the dock's apps it is and present or not; the node is told nothing of it", async () => {
+        const { net, time, alice } = pair();
+        alice.say(1, "chat", { op: "ice-servers", id: 5 });
+        await hostAnswered();
+        expect(alice.told).toEqual([{ page: 1, message: answer(5, relayed("alice", time.now())) }]);
+        // (Another app's page is handed the same: the credential is the account's, and its host is not asked again.)
+        alice.say(2, "mailapp", { op: "ice-servers", id: 1 });
+        await hostAnswered();
+        expect(alice.told.slice(1)).toEqual([{ page: 2, message: answer(1, relayed("alice", time.now())) }]);
+        expect(alice.ice.asked).toEqual(["alice"]);
+        expect(net.sockets).toEqual([]);
+        expect(alice.router.seen()).toEqual([]);
+    });
+
+    it("a page of an app the dock does not serve is told nothing, and so is a question without a number: the account's host is asked for neither", async () => {
+        const { alice } = pair();
+        expect(alice.say(1, "strayapp", { op: "ice-servers", id: 1 })).toBe(true);
+        expect(alice.say(2, "chat", { op: "ice-servers" })).toBe(true);
+        expect(alice.say(2, "chat", { op: "ice-servers", id: "1" })).toBe(true);
+        await hostAnswered();
+        expect(alice.told).toEqual([]);
+        expect(alice.ice.asked).toEqual([]);
+    });
+
+    it("with nobody signed in the page is told `signed-out`, and no host is asked", async () => {
+        const { alice } = pair();
+        alice.router.reset();
+        alice.state.who = null;
+        alice.say(1, "chat", { op: "ice-servers", id: 1 });
+        await hostAnswered();
+        expect(alice.replies(1)).toEqual([{ dock: 1, type: "peer-reply", id: 1, ok: false, code: "signed-out", message: "nobody is signed in" }]);
+        expect(alice.ice.asked).toEqual([]);
+    });
+
+    it("the account changes while its host is being asked: the page that waited is handed nothing, and the next account's servers are its own", async () => {
+        const { time, alice } = pair();
+        let open: () => void = () => undefined;
+        alice.ice.wait = new Promise<void>((go) => (open = go));
+        alice.say(1, "chat", { op: "ice-servers", id: 1 });
+        await hostAnswered();
+        // Alice signs out and Bob signs in, in this dock, before her host has answered.
+        alice.router.reset();
+        alice.state.who = "bob";
+        alice.ice.wait = undefined;
+        open();
+        await hostAnswered();
+        expect(alice.replies(1)).toEqual([{ dock: 1, type: "peer-reply", id: 1, ok: false, code: "unavailable", message: "the account changed" }]);
+        alice.say(1, "chat", { op: "ice-servers", id: 2 });
+        await hostAnswered();
+        expect(alice.replies(1).at(-1)).toEqual(answer(2, relayed("bob", time.now())));
+        expect(alice.ice.asked).toEqual(["alice", "bob"]);
+    });
+
+    it("signing out lets go of the credential: the same account, signed in again, has its host asked again", async () => {
+        const { alice } = pair();
+        alice.say(1, "chat", { op: "ice-servers", id: 1 });
+        await hostAnswered();
+        alice.say(1, "chat", { op: "ice-servers", id: 2 });
+        await hostAnswered();
+        expect(alice.ice.asked).toEqual(["alice"]);
+        alice.router.reset();
+        alice.say(1, "chat", { op: "ice-servers", id: 3 });
+        await hostAnswered();
+        expect(alice.ice.asked).toEqual(["alice", "alice"]);
+    });
+
+    it("servers that could not be worked out are a refusal the page is told, not a question left unanswered", async () => {
+        const failing: HostRelay[] = [
+            { servers: () => Promise.reject(new Error("no")), reset: () => undefined },
+            {
+                servers: () => {
+                    throw new Error("no");
+                },
+                reset: () => undefined,
+            },
+        ];
+        for (const relay of failing) {
+            const time = clock();
+            const alice = dockOf("alice", node(), time, { relay });
+            alice.say(1, "chat", { op: "ice-servers", id: 1 });
+            await hostAnswered();
+            expect(alice.replies(1)).toEqual([{ dock: 1, type: "peer-reply", id: 1, ok: false, code: "unavailable", message: "the servers could not be read" }]);
+        }
     });
 });
 
