@@ -62,7 +62,11 @@ async function readReply(response, tools) {
     : null;
 }
 
-export function createAiRelay(model, apiKey = process.env.OPENAI_API_KEY) {
+export function createAiRelay(
+  model,
+  apiKey = process.env.OPENAI_API_KEY,
+  calls = 12,
+) {
   if (model === undefined) return null;
   if (
     typeof model !== "string" ||
@@ -74,7 +78,8 @@ export function createAiRelay(model, apiKey = process.env.OPENAI_API_KEY) {
   const key = apiKey?.trim();
   if (!key) throw Error("Set OPENAI_API_KEY before starting AI proposals.");
   const token = randomBytes(32).toString("hex");
-  let remaining = 12;
+  if (![12, 72].includes(calls)) throw Error("Invalid session budget.");
+  let remaining = calls;
   let busy = false;
 
   async function propose(req, res, send, grantSignal) {

@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
 import { serve } from "../host.mjs";
+import { testNative } from "./ai-preview-native.mjs";
 
 const pw = createRequire(
   process.env.PLAYWRIGHT_CORE
@@ -262,9 +263,11 @@ try {
       );
       assert.equal(await p.locator("iframe").count(), 0);
       await p.evaluate(() => driver.dispose());
+      await testNative(p, run);
+      assert.deepEqual(outside, []);
       console.log(
         engine,
-        "passed SDK build, state, GUI actions, safety, navigation, abort and invalid build",
+        "passed SDK build, state, GUI actions, safety, navigation, abort, invalid build, native bridge and console",
       );
     } finally {
       await browser.close();

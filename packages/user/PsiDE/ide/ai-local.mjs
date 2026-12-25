@@ -333,19 +333,23 @@ export const appleRunner = (path) => async (prompt, signal) =>
 export async function askForKey(signal, pairCode) {
   if (!/^[0-9]{6}$/.test(pairCode)) throw Error("Missing pairing code.");
   const dialog =
-    'text returned of (display dialog "Connect PsiDE on this Mac to OpenAI? Enter your OpenAI API key for this tab. Up to 12 requests in 30 minutes. Usage may incur charges. The key stays in this local process." default answer "" with hidden answer buttons {"Cancel", "Connect"} default button "Connect" cancel button "Cancel" with title "PsiDE  •  OpenAI" giving up after 120)';
-  const key = await pipe(
+    'set grant to display dialog "Only continue if PsiDE shows code ' +
+    pairCode +
+    '. Enter your OpenAI API key for this tab. Choose a maximum number of requests in 30 minutes. Usage may incur charges. The key stays in this local process." default answer "" with hidden answer buttons {"Cancel", "12 calls", "72 calls"} default button "12 calls" cancel button "Cancel" with title "PsiDE  •  OpenAI" giving up after 120';
+  const answer = await pipe(
     "/usr/bin/osascript",
     [
       "-e",
-      dialog.replace(
-        "Connect PsiDE on this Mac to OpenAI?",
-        "Only continue if PsiDE shows code " + pairCode + ".",
-      ),
+      dialog,
+      "-e",
+      "return (button returned of grant) & linefeed & (text returned of grant)",
     ],
     "",
     signal,
   );
+  const [budget, key, ...other] = answer.split("\n");
+  if (other.length || !["12 calls", "72 calls"].includes(budget))
+    throw Error("Invalid selection.");
   if (!/^sk-[A-Za-z0-9_-]{18,500}$/.test(key)) throw Error("Invalid key.");
-  return key;
+  return { key, calls: budget === "72 calls" ? 72 : 12 };
 }

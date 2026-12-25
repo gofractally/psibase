@@ -91,23 +91,26 @@ impl Runtime {
         }))
     }
     #[cfg(feature = "live")]
-    pub fn live<'a>(
-        replacements: Option<impl Iterator<Item = (&'a str, &'a [u8])>>,
-    ) -> Result<Rc<Self>, String> {
+    pub fn live(project: &[(String, Vec<u8>)], replace_tickets: bool) -> Result<Rc<Self>, String> {
         let mut runtime = Self::new(&[])?;
         let vm = Rc::get_mut(&mut runtime).ok_or("Runtime already shared")?;
         kit::extend(&vm.engine, &mut vm.modules)?;
-        if let Some(modules) = replacements {
+        if !project.is_empty() {
             use wasmi::{
                 FuncType,
                 ValType::{I32, I64},
             };
-            for (name, bytes) in modules {
-                if !matches!(name, "tickets" | "tickets+1" | "verify-tkt") {
-                    return Err("Unsupported replacement".into());
-                }
+            for (name, bytes) in project {
                 let id = Account::from_exact(name).map_err(|e| e.to_string())?.value;
-                let entry = vm.modules.get_mut(&id).ok_or("Unknown project service")?;
+                if replace_tickets {
+                    if !matches!(name.as_str(), "tickets" | "tickets+1" | "verify-tkt")
+                        || !vm.modules.contains_key(&id)
+                    {
+                        return Err("Unsupported replacement".into());
+                    }
+                } else if id == 0 || vm.modules.contains_key(&id) {
+                    return Err(format!("Reserved service account: {name}"));
+                }
                 // Validate the supplied binary before adding any execution-only
                 // memory export. Code identities always refer to the original.
                 wasmi::Module::validate(&vm.engine, bytes).map_err(|e| format!("{name}: {e}"))?;
@@ -132,7 +135,7 @@ impl Runtime {
                         bad.name()
                     ));
                 }
-                *entry = module;
+                vm.modules.insert(id, module);
             }
         }
         Ok(runtime)

@@ -353,13 +353,14 @@ export function createCompanion({
         prompting = true;
         nextPrompt = Date.now() + 10000;
         try {
-          const key = await keyPrompt(signal, s.pairCode);
+          const grant = await keyPrompt(signal, s.pairCode);
+          const key = typeof grant === "string" ? grant : grant?.key;
           if (signal.aborted || !key) throw Error();
-          s.cloud = createAiRelay(cloudModel, key);
+          s.cloud = createAiRelay(cloudModel, key, grant.calls);
           s.deadline = Date.now() + sessionMs;
           return send(200, {
             model: cloudModel,
-            remaining: 12,
+            remaining: s.cloud.session().remaining,
             deadline: s.deadline,
           });
         } catch {

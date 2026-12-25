@@ -31,6 +31,7 @@ for (const name of [
   "interface-compat.mjs",
   "interface-bindings.mjs",
   "project-libraries.mjs",
+  "native-profile.mjs",
   "cargo-driver.mjs",
   "cargo-opt.mjs",
   "cargo-schema.mjs",

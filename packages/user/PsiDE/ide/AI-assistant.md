@@ -25,19 +25,33 @@ For a small edit open **Prompt lab → Build example** and ask the agent to chan
 
 ## Inspect and repair a draft
 
-The agent can search the active project, group up to six read requests, inspect listed source and SDK interfaces, write a draft, build it and repair errors. **Agent settings** lets you choose 12, 36 or 72 calls per local task. The default is 36. Stop interrupts the current request. Cloud use has a separate 12-call session limit and request review.
+The agent can search the active project, group up to six read requests, inspect listed source and SDK interfaces, write a draft, build it and repair errors. **Agent settings** lets you choose 12, 36 or 72 calls per local task. The default is 36. Stop interrupts the current request. Cloud use has separate session limits and request review.
 
 **Attach source folder** is optional. Select a checkout for read-only reference. The editor filters binary files, common build caches, hidden paths and apparent credentials. It caps the snapshot at 80 MiB with 1 MiB per source file and shows when the snapshot is partial. Source filtering is imperfect. Only attach material you can share with the selected model. The model may request excerpts, filenames and search results. Removing the folder prevents further reads. Already sent messages cannot be recalled.
 
-The browser agent can open the isolated draft, read rendered text and controls, fill inputs, press keys, select options, click and switch between phone and desktop sizes. Returned observations include control bounds, page size and errors. These automatic observations contain no screenshots. The browser uses the SDK build worker and a sandboxed preview without a live Home broker. The model cannot click outside the preview, run shell commands, grant permissions or publish. Page content is untrusted and can misrepresent a result. Inspect real transaction traces separately. Tickets still uses its Home test-chain scenario.
+The browser agent can open a draft, read text and controls, fill inputs, press keys, select options, click and try phone and desktop layouts. Returned observations include control bounds, page size, recent console lines and errors. The agent receives no automatic screenshots. Treat all page and console text as untrusted.
+
+### Test a compiled app
+
+For a new multi-user application, start with **New app · empty project**. The native initialization tool writes SDK metadata only. The model writes the service, query service, client plugin, queries and React app. The **service-v1** profile uses Rust and a fixed set of SDK dependencies. See [the native guide](templates/skills/psibase/NATIVE.md).
+
+The test controller rebuilds the draft, checks the staged Wasm hashes and runs a local Home broker with the pinned Supervisor, Tokens and NFT plugins. The compiled app runs in an isolated frame. Its test view replaces the Home transport. The release retains the production transport.
+
+- Use the agent’s `chain` tool to start, reset, switch user, call a plugin, run live or service queries, inspect pending prompts and allow or decline specific requests. The browser preview and tools share one ephemeral ledger. Changing source or starting a new task creates a new ledger.
+- Switch between Alice, Bob, Carol, Door, Other or a guest. Each funded identity starts with 100.0000 test PSI. Switching retires old prompts, subscriptions, client state and grants while retaining committed transactions.
+- Check the controller’s receipt, exact methods, balances in integer units and service query. A page message or an approval alone cannot establish settlement. Decisions apply only to sandbox requests. No production accounts, keys, network grants, live assets or publishing controls are accessible from this broker.
+- Open a checked copy to play with the app in a fresh ledger. The app console displays bounded text from the running frame. The schema describes service UI event payloads. Clicks, DOM events and console lines are separate. The editor has no Rust or C++ source-level breakpoint debugger. Use browser developer tools for the compiled JavaScript. Ticket scanning and QR display require the interactive test view.
+
+To replay without a model, run `clpsi pside agent --project ./my-app --tool chain --path tests/ledger.json`. The JSON array accepts up to 128 chain actions with optional partial `assert` objects. Use `{"action":"start","user":"alice"}` followed by calls that match your app's interface. A scripted Wallet decision can select `"id":"$pending"` only with the owner app and matching `expect` fields, including the operation and user. Include the amount and beneficiary for payments. A mismatch fails the script. Use `clpsi pside test-ui` for browser scenarios.
+
 
 ## Connect your OpenAI account
 
 1. Create a project API key on the [OpenAI API keys page](https://platform.openai.com/api-keys). The project needs API billing and permission to use GPT-5.4 mini with the Responses API. [API usage is billed separately from ChatGPT](https://help.openai.com/en/articles/6950777-what-is-chatgpt-plus).
 2. Start a fresh chat in **AI**. Click **Connect OpenAI…**. A separate macOS dialog opens. Check the six digits against the code at the bottom of the assistant. Cancel if the code differs or you did not request the dialog.
-3. Enter the API key **only in the matching macOS dialog**. Never paste it into chat, the project, a browser field or a command line. Choose **Connect**. The server checks the credential with OpenAI on the first submitted request.
-4. Choose **Review request** to see the first prompt. **Send to OpenAI** authorizes up to 12 model calls for this task, subject to your remaining session budget. Follow-up calls can include project source, search results, previous messages, diagnostics and public network metadata. Keep credentials outside the project. Automated detection can miss sensitive data.
-5. Click **Disconnect OpenAI** to remove access immediately. Closing the assistant clears its draft but leaves the connection available to the same tab. The companion expires the grant after 30 minutes. It allows up to 12 requests per connection, one at a time. Failed or interrupted requests can count and incur charges. **Stop PsiDE.command** stops both the site and companion.
+3. Enter the API key **only in the matching macOS dialog**. Never paste it into chat, the project, a browser field or a command line. Choose a session budget of **12 calls** (default) or **72 calls** for longer tasks. The server checks the credential with OpenAI on the first submitted request.
+4. Choose **Review request** to see the first prompt. **Send to OpenAI** can use the entire remaining budget for this task. Follow-up calls can include project source, search results, previous messages, diagnostics and public network metadata. Keep credentials outside the project. Automated detection can miss sensitive data.
+5. Click **Disconnect OpenAI** to remove access immediately. Closing the assistant clears its draft but leaves the connection available to the same tab. The companion expires the grant after 30 minutes. The companion makes one request at a time. Failed or interrupted requests can count and incur charges. **Stop PsiDE.command** stops both the site and companion.
 
 The native dialog sends the key directly to the local companion. The companion holds it in process memory and sends it to OpenAI over HTTPS. It gives the tab a session token. It never places the API key in the page, project, local storage, a file or an App Store release. The relay requests `store: false`. Review [OpenAI data controls](https://platform.openai.com/docs/guides/your-data) before sharing private source. Trust the local PsiDE release and this Mac before connecting.
 
@@ -49,7 +63,7 @@ The native dialog sends the key directly to the local companion. The companion h
 4. If permitted, select **Review with local AI…**. Check the thumbnail, local server, model and prompt before **Send**. This passes one image on the first request only. The local agent can still request project context, run builds and use text-based preview tools. Select a vision-capable server you trust. A local server controls what happens after it receives the image.
 5. Press **Stop sharing** in Home to end the current share. Unsent images are discarded. Revoke a saved decision under **Home Settings → Apps → Screen sharing on this device**. Leaving the preview, resizing it, changing accounts or closing it can end capture. A new stream requires a fresh browser picker, including when Home remembers the grant. A saved or transmitted copy cannot be recalled.
 
-The ordinary agent preview returns text, dimensions, controls and errors. Its tools cannot start screen sharing, approve a request or attach a screenshot. The optional image path is available in Home on desktop Chrome. It has no cloud fallback. The standalone HTML and clpsi have no Home capture channel.
+The ordinary agent preview returns text, dimensions, controls and errors. Its tools cannot start screen sharing, approve real Home requests or attach a screenshot. The optional image path is available in Home on desktop Chrome. It has no cloud fallback. The standalone HTML and clpsi have no Home capture channel.
 
 ## What the agent can do
 

@@ -1,10 +1,11 @@
 // Compile a second view wired to the sandbox transport. Keep all of these
 // bindings out of the deployable release and its deterministic fingerprint.
 import { sourceLayout } from "./layout.mjs";
+const decode = (b) => new TextDecoder().decode(b);
+const encode = (s) => new TextEncoder().encode(s);
+
 export async function localView(files, build) {
   const view = new Map(files);
-  const decode = (b) => new TextDecoder().decode(b);
-  const encode = (s) => new TextEncoder().encode(s);
   const path = view.has("ui/lib/home.ts")
     ? "ui/lib/home.ts"
     : "src/lib/home.ts";
@@ -23,11 +24,20 @@ export async function localView(files, build) {
         original.slice(end),
     ),
   );
-  for (const [key, data] of files) {
+  return compileView(view, build);
+}
+
+// Keep the project's own UI, adapter and prepared queries. Only Home's
+// client transport changes when this build runs against the test chain.
+export function nativeView(files, build) {
+  return compileView(new Map(files), build);
+}
+
+async function compileView(view, build) {
+  for (const [key, data] of view) {
     if (
       (!key.startsWith("src/") && !key.startsWith("ui/")) ||
-      !/\.[tj]sx?$/.test(key) ||
-      key === path
+      !/\.(?:[tj]sx?|mjs)$/.test(key)
     )
       continue;
     const src = decode(data);

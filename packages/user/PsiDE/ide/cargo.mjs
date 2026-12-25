@@ -7,6 +7,7 @@ import {
   withCargoInputs,
 } from "./cargo-driver.mjs";
 import {
+  serviceSchemas,
   schemaExterns,
   schemaPaths,
   schemaGenerator,
@@ -18,8 +19,11 @@ import {
 import { embedSchemas, verifySchemas } from "./schema.mjs";
 
 export const cargoProfile = "tickets-v2";
-function profile(funding) {
-  const account = funding ? "give" : "tickets";
+import {nativeProfile, nativeName} from "./native-profile.mjs";
+function profile(settings) {
+  const native = settings.cargo === nativeProfile;
+  const funding = native || settings.cargo===fundingProfile;
+  const account = native ? nativeName(settings.components?.find(c=>c.role==="service")?.account) : funding ? "give" : "tickets";
   const modules = {
     [account]: "server/" + account + ".wasm",
     ["r-" + account]: "server/" + account + "+1.wasm",
@@ -56,14 +60,15 @@ function profile(funding) {
     paths: funding ? fundingPaths : schemaPaths,
     generator: funding ? fundingGenerator : schemaGenerator,
     generate: funding ? generateFundingSchemas : generateTicketSchemas,
+    ...(native?serviceSchemas(account):{}),
     externs: funding
-      ? ["psio", "give_core", "give_client_api", "give", "r_give"]
+      ? ["psio", account+"_core", account+"_client_api", account, "r_"+account]
       : schemaExterns,
   };
 }
 export function validateCargo(project, m, app) {
-  const funding = m.cargo === fundingProfile;
-  const { account, modules, paths } = profile(funding);
+  const funding = m.cargo === fundingProfile || m.cargo===nativeProfile;
+  const { account, modules, paths } = profile(m);
   const languages = funding ? ["rust"] : ["rust", "cpp"];
   if (
     (!funding && m.cargo !== cargoProfile) ||
@@ -124,7 +129,7 @@ async function compileCargo(project, log, attempt, cache) {
   const driver = await cargoDriver(project, log, attempt, cache);
   const { root } = driver;
   const { account, modules, interfaces, paths, generator, generate, externs } =
-    profile(driver.units.has("give"));
+    profile(JSON.parse(new TextDecoder().decode(project.get("pside.json"))));
   const files = new Map();
   driver.fs.writeFile(root + "/client-plugin/api/schema.bin", new Uint8Array());
   for (const [name, unit] of driver.units) {

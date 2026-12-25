@@ -61,6 +61,14 @@ export const schemaPaths = Object.freeze(pathsByIndex.flat().sort());
 const fundingIndex = pathsByIndex.map((paths, i) =>
   i === 6 ? [] : paths.map((path) => path.replace("tickets", "give")),
 );
+export function serviceSchemas(account) {
+  const outputs = pathsByIndex.map((paths,i)=> i===6 ? [] : paths.map(path=>path.replace("tickets",account)));
+  return {
+    paths:outputs.flat().sort(),
+    generator:generator(account,false),
+    generate:compiled=>generateSchemas(compiled,outputs,account)
+  };
+}
 export const fundingPaths = Object.freeze(fundingIndex.flat().sort());
 
 const text = new TextDecoder("utf-8", { fatal: true });

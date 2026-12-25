@@ -29,12 +29,12 @@ async function run() {
     if (!files.has(name)) throw Error("Missing " + name);
     return JSON.parse(new TextDecoder().decode(files.get(name)));
   };
-  input("pside.json");
+  const settings = input("pside.json");
   // Use the same script selection as the editor, including older exports.
   const app = input(
     files.has("psibase.json") ? "psibase.json" : "release/psibase.json",
   );
-  const home = app.account === "tickets";
+  const home = app.account === "tickets" || settings.cargo === "service-v1";
   const scenario = home ? "home.json" : "ui.json";
   const script = ["tests/", "test/"]
     .map((prefix) => prefix + scenario)

@@ -1265,14 +1265,19 @@ async function fetchProject(item) {
 }
 function present(result, test = false) {
   stopCheck();
-  $("ui-test").hidden =
-    result.account === "tickets"
-      ? !testInput("home.json")
-      : !testInput("ui.json");
+  const native =
+    files.has("pside.json") &&
+    JSON.parse(text(files.get("pside.json"))).cargo === "service-v1";
+  const home = native || result.account === "tickets";
+  const steps = testInput(home ? "home.json" : "ui.json");
+  $("ui-test").hidden = !native && !steps;
+  $("ui-test").title = steps
+    ? "Run this project's UI checks"
+    : "Open interactive testing";
   $("ui-test").disabled = false;
   $("stats").style.color = "";
-  if (result.account === "tickets") {
-    if (test) return lab.test(testInput("home.json"));
+  if (home) {
+    if (test) return steps ? lab.test(steps) : lab.expand();
     lab.show(result);
     return;
   }

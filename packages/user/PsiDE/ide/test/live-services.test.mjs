@@ -4,7 +4,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { createRuntime } from "../sdk/test-chain.mjs";
+import { createRuntime } from "../chain-runtime.mjs";
+import { createLab } from "../live.mjs";
 
 const sample = JSON.parse(
   await readFile(new URL("profiles-chain.json", import.meta.url), "utf8"),
@@ -14,6 +15,48 @@ const now = 1800000000;
 const sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const boot = (run, services) =>
   run("chain_live", JSON.stringify({ op: "boot", now, seed: false, services }));
+
+test("a project needs its own application and query Wasm, bound in order", async () => {
+  const run = await createRuntime();
+  const app = "oakfund";
+  const pair = [wasm, wasm];
+  const install = (services) =>
+    run("chain_live", JSON.stringify({ op: "boot", now, app, services }));
+  assert.throws(() => run.stageServices([wasm], app), /both/);
+  assert.throws(() => run.stageServices([...pair, wasm], app), /both/);
+  run.stageServices(pair, app);
+  assert.match(install([sha(wasm), "0".repeat(64)]).error, /hash mismatch/);
+  assert.equal(install(pair.map(sha)).ok, false, "staged slots are consumed");
+  run.stageServices(pair, app);
+  const report = install(pair.map(sha));
+  assert.equal(report.ok, true, report.error);
+  assert.equal(report.app, app);
+  assert.deepEqual(
+    report.services.filter((s) => s.source === "project").map((s) => s.account),
+    [app, app + "+1"],
+  );
+});
+
+test("the local broker never registers projects on protected or partial channels", async () => {
+  const start = (app, services) =>
+    createLab(() => {}, wasm, false, services, app);
+  for (const app of [
+    "tokens",
+    "supervisor",
+    "home",
+    "cli",
+    "nft",
+    "alice",
+    "give+1",
+  ])
+    await assert.rejects(start(app), /reserved/);
+  await assert.rejects(start("give"), /Rebuild both/);
+  await assert.rejects(
+    start("give", { give: wasm, tokens: wasm }),
+    /Rebuild both/,
+  );
+  await assert.rejects(start("tickets", { tickets: wasm }), /three Tickets/);
+});
 
 test("only a complete hash-bound project set overrides the three Tickets slots", async () => {
   const run = await createRuntime();

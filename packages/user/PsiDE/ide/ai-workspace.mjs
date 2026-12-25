@@ -477,6 +477,31 @@ export async function manageDependencies(
     for (const name of changed(tree, files))
       if (!/^(?:deps\/|libraries\/|dependencies\.lock$)/.test(safePath(name)))
         throw Error("Dependency change outside the managed paths.");
+    // Only a checked SDK dependency can contribute a listing explanation.
+    // The account identity and host content policy are never model editable.
+    if (request.reason !== undefined) {
+      const name = account?.replace(/^@/, "");
+      const reason = string(request.reason, 241).trim();
+      if (
+        !["add", "update"].includes(action) ||
+        !name ||
+        !/^[a-z][a-z0-9-]{0,23}$/.test(name) ||
+        !reason ||
+        reason.length > 240 ||
+        !clean(reason) ||
+        /[\x00-\x1f]/.test(reason)
+      )
+        throw Error("Provide one short reason for a named dependency.");
+      const manifest = JSON.parse(decode(tree.get("psibase.json")));
+      manifest.dependencies = {
+        ...manifest.dependencies,
+        [name]: { ...manifest.dependencies?.[name], reason },
+      };
+      files.set(
+        "psibase.json",
+        enc.encode(JSON.stringify(manifest, null, 2) + "\n"),
+      );
+    }
   }
   return { message: message.slice(start(offset)), files, report };
 }
@@ -530,6 +555,10 @@ export function agentContext(tree, task, index, history = [], active = "") {
     ? Math.min(100, Math.max(1, index.maxCalls))
     : 36;
   const extra = [
+    index.chain
+      ? 'Test chain available. For apps with shared state, transactions or payments begin with {"tool":"native","action":"init","account":"myapp","title":"My App"} on the EMPTY tree. This installs only pinned Cargo and PsiDE metadata, no starter code. Write the service, query service, plugin and UI yourself following the returned SDK guide. Reread it via {"tool":"native","action":"guide"}. Use example to inspect Tickets. Test the compiled app before finish. Do not substitute browser-only state for a network feature. Native apps use chain to test. Use preview too when available. Omit the web-only checks array. ' +
+        'Use {"tool":"chain","action":"start","user":"alice"} to build and run the draft. Preview shares that ledger. Actions: switch with user (alice, bob, carol, door, other or empty guest), status (inspect trusted balances, pending Home permission or Wallet approval and last receipt), call with method and args (JSON object or JSON text, invokes your compiled plugin), live or query with query (GraphQL selection against plugin or service), approve or decline with exact pending id, reset (empty ledger). Source edits reset the chain. Use status after UI interactions when a preview is available. Inspect the owning app, requester, user, operation, amount, recipient and scope before any decision. Test refusal and success and check the actual account balances and query results. No live funds.'
+      : "",
     "You can group up to 6 read-only local tools, for example " +
       JSON.stringify({
         tool: "batch",
@@ -567,9 +596,9 @@ ${extra}
 {"tool":"ls"} lists this project. Use rg with query, read with path and optional character offset, cat/head/tail/sed with path, line and lines.
 {"tool":"exec_command","cmd":"rg -n 'transfer|buy' -g '*.rs' | head -n 20"} inspects the snapshot. Use pwd, ls, tree, find -name, rg --files, grep, cat, nl, sed -n '1,80p', head, tail, wc -l, git status/diff/log/show/branch. No shell. Paths and workdir are relative. rg supports literal alternatives, anchors and -w. Use -F for punctuation. read_file takes path, line and lines. After build, read generated files with scope "artifacts". Use {"tool":"typecheck"} for strict TypeScript diagnostics. {"tool":"verify"} compares the last successful build to a clean rebuild, or two clean builds if needed.
 {"tool":"apply_patch","patch":"*** Begin Patch\\n*** Update File: ui/main.tsx\\n@@\\n-old line\\n+new line\\n*** End Patch"} applies exact lines atomically in the draft. Use a space for context. Add File uses + lines. Delete File and Move to are supported. Supply account for a new project. Review with git diff, test and finish.
-{"tool":"dependencies","action":"list"} shows locked dependencies. Use check or bindings with account, language and optional path. For an authorized draft edit, use add, update or remove with account and optional methods. Never edit the lock directly.
+{"tool":"dependencies","action":"list"} shows locked dependencies. Use check or bindings with account, language and optional path. For an authorized draft edit, use add, update or remove with account and optional methods. On add/update supply a short reason to declare the dependency for review in psibase.json. Never edit the lock directly.
 {"tool":"change","account":"your-account","message":"Summary","edits":[{"path":"path","content":"entire new file"},{"path":"existing","find":"unique exact text","replace":"new text"}]}. This builds and tests, then finishes on success. Use tool "write" with the same arguments to save without finishing. "test" builds the draft. You can correct diagnostics. "answer" with "message" is for questions only. Produce valid compact JSON, escaping newlines. At most 4096 output tokens per call.
-Start with an empty project for a new app. Choose a lowercase account on your first write. PsiDE supplies psibase.json, ui/_csp and pside.lock only. Author pside.json with name and entry (relative TSX path), ui/index.html with root div and module script src pointing to the entry from /, and all implementation files. Import CSS locally. React, react-dom/client and @psibase/common-lib are installed. The SDK only exports these lucide-react icons: ArrowLeft ArrowUpRight CalendarDays CalendarPlus Camera Check CheckCircle2 ChevronRight MapPin Plus QrCode ScanLine Search Send Tag Ticket TicketCheck Trash2 UserCircle2 UserPlus WifiOff X XCircle. No npm downloads. UI checks are a JSON array of arrays. On change use the top-level field "checks":[["","#id","exact text"],["#button","#id","updated text"]]. The IDE appends to tests/ui.json. Never edit existing tests directly. A web build only bundles the frontend. Simply declaring a plugin component or writing Rust does not compile it. Service and plugin builds require one of the SDK's pinned Cargo profiles. Disclose any unmet requirements in your message. The test sandbox is offline. Never fake production capabilities.
+For web-only apps start with an empty project. Choose a lowercase account on your first write. PsiDE supplies psibase.json, ui/_csp and pside.lock only. These three files are managed by PsiDE and cannot be edited. Author pside.json with name and entry (relative TSX path), ui/index.html with root div and module script src pointing to the entry from /, and all implementation files. Import CSS locally. React, react-dom/client and @psibase/common-lib are installed. The SDK only exports these lucide-react icons: ArrowLeft ArrowUpRight CalendarDays CalendarPlus Camera Check CheckCircle2 ChevronRight MapPin Plus QrCode ScanLine Search Send Tag Ticket TicketCheck Trash2 UserCircle2 UserPlus WifiOff X XCircle. No npm downloads. UI checks are a JSON array of arrays. On change use the top-level field "checks":[["","#id","exact text"],["#button","#id","updated text"]]. The IDE appends to tests/ui.json. Never edit existing tests directly. A web build only bundles the frontend. Simply declaring a plugin component or writing Rust does not compile it. Service and plugin builds require one of the SDK's pinned Cargo profiles. Disclose any unmet requirements in your message. The test sandbox is offline. Never fake production capabilities.
 `;
   return {
     intro: intro + index.guide,
@@ -638,6 +667,7 @@ export function toolPrompt(context, events, step = events.length + 1) {
 }
 function readTool(current, a, index, tree, git, artifacts) {
   if (!a || typeof a.tool !== "string") throw Error("Missing read tool.");
+  if (a.tool === "example" && index.example) return index.example(a);
   if (a.tool === "dependencies")
     return manageDependencies(current, a, true, index.network).then(
       (r) => r.message,
@@ -749,6 +779,59 @@ export async function runAgent({
           events,
           git,
         };
+      if (a.tool === "native") {
+        const guide = decode(
+          await localInput("templates/skills/psibase/NATIVE.md"),
+        );
+        if (a.action === "guide") {
+          events.push({ request: a, result: guide });
+          continue;
+        }
+        if (a.action !== "init" || current.size)
+          throw Error("Use native init only on an empty project.");
+        const { configureNative } = await import("./native-profile.mjs");
+        const { project, inputs } = await configureNative(a.account, a.title);
+        await initialize(project, a.account);
+        signal.throwIfAborted();
+        title = string(a.title, 50) || a.account;
+        git.record(current, project);
+        current = project;
+        artifacts = undefined;
+        stage(current, title, "Configure Rust SDK");
+        events.push({
+          tool: a.tool,
+          saved: [...project.keys()],
+          inputs,
+          guide,
+        });
+        progress("Configured Rust SDK for @" + a.account);
+        continue;
+      }
+      if (a.tool === "chain") {
+        if (typeof index.chain !== "function")
+          throw Error("Test chain unavailable in this session.");
+        progress("Test chain · " + a.action);
+        const snapshot = await index.chain(current, a, signal);
+        signal.throwIfAborted();
+        const result = clip(compact(snapshot), 11000);
+        if (!clean(result))
+          throw Error(
+            "Chain output may contain credentials. Details withheld.",
+          );
+        events.push({ request: a, result });
+        progress(
+          "Test block " +
+            snapshot.block +
+            " · " +
+            (snapshot.user || "guest") +
+            (snapshot.pending
+              ? " · " + snapshot.pending.app + " request"
+              : snapshot.reply?.error
+                ? " · " + snapshot.reply.error
+                : ""),
+        );
+        continue;
+      }
       if (a.tool === "preview") {
         if (!index.preview) throw Error("Preview requires the browser agent.");
         progress("Preview · " + (a.action || "steps"));

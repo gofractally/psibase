@@ -3,8 +3,8 @@
   "algorithm": "sha256",
   "files": {
     "bin/clpsi": {
-      "bytes": 21020096,
-      "sha256": "be6f935b1c1e88fee5cb52127dd6647e7187b8ca08a3c8ba14992f92ae2a402b"
+      "bytes": 21019584,
+      "sha256": "c5f6974eb0aa189c1ac3743f06fbdae858c92c86e8128471f1089bef827c0e63"
     },
     "cli/cli.wasm": {
       "bytes": 287002,
@@ -43,12 +43,12 @@
       "sha256": "8a2bc8feba5372b20e960e7ce885247e0eaed48d7d04e806ddc92030e436dc16"
     },
     "sdk/cargo-inputs.json": {
-      "bytes": 2334,
-      "sha256": "9c15b5145334b380d0c95dd157e3093fd7ec376f4533f41ba1df251a4e6367f0"
+      "bytes": 2358,
+      "sha256": "e81cb70404bd18bac6c18d3df49bde5dc1a779c7bff1d8f3111e956bcb679329"
     },
     "sdk/cargo.lock": {
       "bytes": 161,
-      "sha256": "b8f0698e6fe3feb77eabcac27a89e7f39e959a814a91e28bc2190608636148df"
+      "sha256": "73e3f704466954bca9b2cd9ebe03d18aa6a02382b0c0b2995793a50a36bf0271"
     },
     "sdk/cargo/clang.sha256": {
       "bytes": 65,
@@ -1603,8 +1603,8 @@
       "sha256": "f1f23f8d4cd57601e6686e742991ff48e237f973242315cf4f666b2f49822e23"
     },
     "sdk/test-chain.wasm": {
-      "bytes": 5375972,
-      "sha256": "a468fbcf406d13444f8df27d30f257ce82545ef125d1dff8037bdfae4adf8c60"
+      "bytes": 5412452,
+      "sha256": "d99c8571a977d42ed2c94b3329894ab3c57a163d30b0c47fa7a625d4a1b0f18a"
     },
     "sdk/tickets-v1.json": {
       "bytes": 9565,

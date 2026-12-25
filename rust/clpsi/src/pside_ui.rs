@@ -12,7 +12,7 @@ use std::{
 #[derive(Parser)]
 #[command(
     name = "clpsi pside test-ui",
-    about = "Run tests/ui.json or Tickets tests/home.json in a local preview (Node 22.13+, Playwright Core and a browser)"
+    about = "Run tests/ui.json or native tests/home.json in a local preview (Node 22.13+, Playwright Core and a browser)"
 )]
 struct Args {
     /// Local source directory. Defaults to the SDK's Tickets example.

@@ -1538,6 +1538,41 @@ dialog input {
   height: 7px;
   margin-right: 7px;
 }
+#app-console {
+  margin: 0 14px 12px;
+  border: 1px solid var(--edge);
+  border-radius: 8px;
+  background: var(--deep);
+  overflow: hidden;
+  flex: none;
+}
+#app-console summary {
+  cursor: pointer;
+  font-size: 12px;
+  padding: 8px 10px;
+  color: #c1ced9;
+}
+#app-console summary span {
+  color: #e8bf8c;
+  margin-left: 8px;
+  font-size: 11px;
+}
+#console-count { float: right; font-weight: 500; color: var(--accent); }
+#console-output:empty::before {
+  content: "No messages from this app yet.";
+  color: var(--muted);
+}
+#console-output {
+  height: min(22vh, 150px);
+  margin: 0;
+  padding: 9px 10px;
+  border-top: 1px solid var(--edge);
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  font: 11px/1.55 Menlo, monospace;
+  color: #bccbd7;
+}
 #preview.wide {
   display: flex;
   position: fixed;

@@ -2,6 +2,12 @@
 
 Start with [Home, Tickets and release verification](Home-and-verification.md) for a complete walkthrough and the terminal equivalents.
 
+## Test a native draft
+
+In **AI**, choose **New app · empty project**. The [agent](AI-assistant.md) can initialize a [Rust service project](templates/skills/psibase/NATIVE.md) with no starter code. It can build and exercise the app with separate accounts and test Wallet approvals. Open the checked copy and select **Test UI** to play with the result. The app console shows output from the isolated view. The build log shows transaction methods. A test-chain reset discards the ledger.
+
+Native projects use `tests/home.json` for browser actions. Run the same file with `clpsi pside test-ui DIR`. For scripted plugin, permission, ledger and live-query checks, run `clpsi pside agent --project DIR --tool chain --path tests/ledger.json` with the local SDK selected.
+
 ## Open the app
 
 **Browser.** Open the supplied PsiDE.html directly in Chromium or WebKit. It contains the editor, templates and local compiler packs. It works with networking disabled. Select **New**, choose Rust, C++ or React, and enter the target account. The account is a project setting. Creating a project makes no network changes. Build with Command or Ctrl + Enter.

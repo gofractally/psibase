@@ -17,7 +17,8 @@ import {
   applyPatch,
   manageDependencies,
 } from "./ai-workspace.mjs";
-import { agentTools } from "./ai-tools.mjs";
+import { chainTools } from "./ai-tools.mjs";
+import { nodeChain } from "./ai-chain-node.mjs";
 import { testFunding } from "./test-funding.mjs";
 import { Readable } from "node:stream";
 import { EventEmitter } from "node:events";
@@ -25,6 +26,7 @@ import { createAiRelay } from "./ai-relay.mjs";
 
 const toolNames = [
   ...gitReads,
+  "chain",
   "list",
   "ls",
   "find",
@@ -171,9 +173,13 @@ export async function main(argv) {
       const built = await tools.buildWithArtifacts(tree, log, undefined, {
         sdk,
       });
-      const service = built.files.has("server/give.wasm")
-        ? await testFunding(built.files, log)
-        : null;
+      const service =
+        tree.has("pside.json") &&
+        JSON.parse(new TextDecoder().decode(tree.get("pside.json"))).cargo ===
+          "funding-v1" &&
+        built.files.has("server/give.wasm")
+          ? await testFunding(built.files, log)
+          : null;
       const report = {
         ok: true,
         message:
@@ -202,7 +208,61 @@ export async function main(argv) {
     }
   }
   const output = (x) => console.log(JSON.stringify(x, null, 2));
-  if (v.tool === "tools") return output(agentTools);
+  if (v.tool === "tools") return output(chainTools);
+  if (v.tool === "chain") {
+    const script = v.path && project.get(v.path);
+    if (!script)
+      throw Error(
+        "Supply --path to a project JSON array of test chain actions.",
+      );
+    const steps = JSON.parse(new TextDecoder().decode(script));
+    if (!Array.isArray(steps) || !steps.length || steps.length > 128)
+      throw Error("Provide between 1 and 128 chain steps.");
+    const matches = (actual, expected) => {
+      if (actual === expected) return true;
+      if (
+        !actual ||
+        typeof actual !== "object" ||
+        !expected ||
+        typeof expected !== "object"
+      )
+        return false;
+      return Object.entries(expected).every(
+        ([key, value]) =>
+          Object.hasOwn(actual, key) && matches(actual[key], value),
+      );
+    };
+    const lab = nodeChain(log);
+    try {
+      let last;
+      const results = [];
+      for (const step of steps) {
+        if (step.id === "$pending") {
+          const { app, row, id } = last?.pending ?? {};
+          const expect = step.expect;
+          const identified =
+            app === "nft"
+              ? expect?.account && expect.operation
+              : expect?.what && expect.user;
+          if (!identified || step.app !== app || !matches(row, expect))
+            throw Error(
+              "Pending approval does not match the expected app and request.",
+            );
+          step.id = id;
+        }
+        last = await lab.run(project, step, signal);
+        if (step.assert && !matches(last, step.assert))
+          throw Error("Chain assertion failed after " + step.action);
+        if (last.reply?.error && !step.assert?.reply?.error)
+          throw Error(last.reply.error);
+        results.push(last);
+      }
+      output(results);
+    } finally {
+      lab.dispose();
+    }
+    return;
+  }
   if (v.tool === "dependencies") {
     const result = await manageDependencies(project, v, true, v.network);
     if (result.report?.ok === false) process.exitCode = 1;
@@ -250,6 +310,8 @@ export async function main(argv) {
       "Use agent --tool apps or agent --output NEW_DIR 'Build an app…'.",
     );
   index.maxCalls = !v.model || v.model === "studio" ? 36 : 12;
+  const lab = nodeChain(log);
+  index.chain = (tree, input, signal) => lab.run(tree, input, signal);
   const context = agentContext(project, positionals.join(" "), index);
   const model = v.model ?? "studio";
   let ask = askStudio;
@@ -285,7 +347,7 @@ export async function main(argv) {
     signal,
     progress: log,
     stage: () => {},
-  });
+  }).finally(() => lab.dispose());
   if (r.tree !== project) {
     if (!v.output)
       throw Error("Specify a new --output folder to save the project.");

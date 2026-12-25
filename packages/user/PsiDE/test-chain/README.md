@@ -16,11 +16,27 @@ The scripted runner is a scoped test environment. Genesis, peer networking, cons
 
 Build the browser library with `--features live`. Its `chain_live` entry point shares the JSON input buffer and result encoding with `chain_test`. The worker owns the ledger and the fixed test identity at each call. Switching account replaces the client session and its subscriptions while keeping the same worker ledger. Booting again creates a clean ledger. Closing the worker discards it.
 
-- `boot` takes Unix seconds in `now` and an optional boolean `seed`. Alice, Bob, Carol, Door and Other each start with 100.00 of token #1. The optional sample is an open 24-seat event organized by Alice with Door assigned.
+- `boot` takes Unix seconds in `now` and an optional boolean `seed`. In Tickets mode, Alice, Bob, Carol, Door and Other each start with 100.00 of token #1. The optional sample is an open 24-seat event organized by Alice with Door assigned.
 - `query` takes `now`, `user` (empty for anonymous), `service`, `path` and a hex `body`. Tickets, NFT and Tokens use their own pinned PQL servers. The mirrored Accounts module supports legacy GraphQL text. Each read runs in an isolated fork. The HTTP service uses a fixed local root host and RPCs can read write-only history. This snapshot includes balances and omits pre-boot transfer history.
 - `submit` takes `now`, `user`, packed `actions` and optional `evidence`. The worker supplies the sender to every action. Accepted submissions advance a synthetic local header and run Transact's startBlock for the next TAPoS reference. Failed submissions commit neither ledger changes nor events. The broker filters UI events by service and audience before delivery. Each body contains the stamped service, type and data. The host clock can move forward while different submissions in the same second keep distinct blocks.
 
 The extra hashes in `kit/live.json` cover the network's HTTP service and the three additional query modules. Verify them with `python3 packages/user/PsiDE/test-chain/prepare.py "$PSIBASE_PACKAGE_DIR" --live`. The original scenario lock and CLI report remain independent of these browser RPC inputs.
+
+### Running a new application
+
+Stage the compiled primary service in slot 0 and its query service in slot 1 with `chain_stage_input(index, byte_length)`. Copy their raw bytes into the returned addresses. Supply the primary account in `app` and the two lowercase SHA-256 hashes in slot order. For example, the Give project uses the following boot request, replacing the hash placeholders with the actual digests.
+
+```json
+{"op":"boot","now":1800000000,"app":"give","services":["<give.wasm hash>","<give+1.wasm hash>"]}
+```
+
+The primary account must be a new canonical name. The runtime blocks existing accounts, the local issuer, infrastructure names beginning with `x-` and subaccount spellings. It checks the pair against all loaded service IDs and asks Accounts to create both names with `requireNew`. The manifest returned by boot identifies both modules with `source` set to `project`. The Tickets sample event option is unavailable in this mode.
+
+The runtime clears the disposable copy of the Tokens tables and creates the local `psi` issuer. It runs the pinned Tokens service through Transact to create token #1 with precision 4, mint it, name it `psi`, enable automatic acceptance, and transfer 100.0000 PSI into each of the five test accounts. Only the five test accounts can submit actions. Pass the application's packed action arguments in hex as `bytes`. The transaction can include a direct Tokens transfer and the application action together. Rejected transactions discard all changes and events. For queries, send the primary name in `service` and use `/pql-schema` and `/pql` to call the staged query service through the local HTTP boundary.
+
+The host can issue `{"op":"balances"}` in either mode. Each balance comes from the pinned Tokens service's `getBalance` action, called as the respective test account on a private read-only fork. The reply includes `token`, `symbol`, `precision`, `block`, `clock`, `trace` and `balances` keyed by account name in whole base units. This inspection is for test assertions only.
+
+The live build also accepts `"fixture":"psi"` in a `chain_test` script. This isolated regression fixture starts Alice, Bob and Carol at 1.0000 PSI apiece and leaves the initial `setName` action to the script. It gives the local HTTP account test authorization for scripted `serveSys` requests. These requests run only in the script's temporary VM. A script using this fixture always reports `nativeParity: false`. The default scripted reference and kit files remain unchanged.
 
 ### Running a rebuilt Tickets project
 

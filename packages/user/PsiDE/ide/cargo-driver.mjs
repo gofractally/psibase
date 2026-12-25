@@ -7,6 +7,7 @@ import { bytes } from "./sdk/input.mjs";
 import bootstrap from "./sdk/rust/libs.mjs";
 import { attachMacroHost } from "./macro-host.mjs";
 import { safePath } from "./files.mjs";
+import { nativeManifests, nativeName, nativeProfile } from "./native-profile.mjs";
 import { localResolver } from "./project-libraries.mjs";
 
 const text = new TextDecoder("utf8", { fatal: true });
@@ -222,22 +223,22 @@ const fundingHashes = {
   "give-client-api": "5cd1199253189b9d88b98a22364fc7707b206c1a23974a507aaee426bdfbcce5",
   "give-client-plugin": "3555971156ec8cc1b41e1af5e3f9691c174b9074fc4d523288e3d038ffd4ef2f",
 };
-function fundingGraph(graph, sdk) {
+function fundingGraph(graph, sdk, account="give", hashes=fundingHashes) {
   const crates = {}, targets = {};
-  for (const [name, manifestSha256] of Object.entries(fundingHashes)) {
-    const key = name.replace("give", "tickets");
+  for (const [name, manifestSha256] of Object.entries(hashes)) {
+    const key = name.replace(account, "tickets");
     const target = sdk[key];
     targets[name] = {
-      source: target.source.replace("tickets", "give"),
+      source: target.source.replace("tickets", account),
       manifestSha256,
     };
-    if (name === "give-pkg") continue;
+    if (name === account+"-pkg") continue;
     const unit = graph.crates[key];
     failUnless(unit && pinned(target, unit.manifestSha256), "Cargo SDK unit mismatch: " + key);
     const externs = {};
     for (const [alias, path] of Object.entries(unit.externs)) {
       if (path.startsWith("@")) {
-        externs[alias.replace("tickets", "give")] = path.replace("tickets", "give");
+        externs[alias.replace("tickets", account)] = path.replace("tickets", account);
       } else externs[alias] = path;
     }
     crates[name] = { ...unit, externs, manifestSha256 };
@@ -252,9 +253,22 @@ export async function resolveUnits(project, graph, tools) {
   // Targets bind the source layout to the external SDK dependency graph.
   // Resolve no user-supplied ../ paths in the compiler's virtual filesystem.
   const sdk = JSON.parse(text.decode(await read("targets.json")));
-  const funding = JSON.parse(text.decode(project.get("pside.json"))).cargo === fundingProfile;
+  const manifest = JSON.parse(text.decode(project.get("pside.json")));
+  const native = manifest.cargo === nativeProfile;
+  const funding = native || manifest.cargo === fundingProfile;
+  const account = native ? nativeName(manifest.components.find(c=>c.role==="service").account) : funding ? "give" : "tickets";
+  const baselines = JSON.parse(text.decode(await read("workspace.json")));
+  let docsForProfile = baselines[account], hashes;
+  if(native) {
+    const data=await nativeManifests(account,baselines);
+    docsForProfile=data.docs;
+    hashes=Object.create(null);
+    hashes[account+"-pkg"]=await sha(data.project.get("Cargo.toml"));
+    for(const [path,doc] of Object.entries(docsForProfile))
+      hashes[doc.package.name]=await sha(data.project.get(path));
+  }
   const { crates, targets } = funding
-    ? fundingGraph(graph, sdk)
+    ? fundingGraph(graph, sdk, account, hashes)
     : { crates: graph.crates, targets: sdk };
   const names = Object.keys(crates).sort();
   const sdkNames = Object.keys(graph.crates);
@@ -276,12 +290,12 @@ export async function resolveUnits(project, graph, tools) {
   const [pkg, ...docs] = tools.manifests(
     paths.map((p) => text.decode(project.get(p))),
   );
-  const pkgName = funding ? "give-pkg" : "tickets-pkg";
+  const pkgName = account+"-pkg";
   const pkgTarget = targets[pkgName];
   failUnless(
     pkg.package?.name === pkgName &&
       pkg.package.metadata?.psibase?.services?.join(",") ===
-        (funding ? "give" : "tickets,verify-tkt"),
+        (funding ? account : "tickets,verify-tkt"),
     "Expected the " + pkgName + " service package.",
   );
   failUnless(
@@ -292,8 +306,7 @@ export async function resolveUnits(project, graph, tools) {
     "Missing package source or changed root manifest. Resolve a new Cargo lock.",
   );
   const loaded = new Map();
-  const baselines = JSON.parse(text.decode(await read("workspace.json")));
-  const extend = localResolver(project, tools, graph, baselines[funding ? "give" : "tickets"], loaded);
+  const extend = localResolver(project, tools, graph, docsForProfile, loaded);
   for (const [i, name] of names.entries()) {
     const unit = { ...crates[name], externs: { ...crates[name].externs } },
       doc = docs[i],
@@ -458,7 +471,7 @@ async function mount(fs, graph, projectRoot, attempt) {
 // Only these files enter the compiler filesystem. The preview cache uses
 // exactly the same predicate, including files read by Rust macros.
 export const isCargoSource = (path) =>
-  /^(?:Cargo\.toml$|pside\.(?:json|lock)$|dependencies\.lock$|(?:tickets|give)_package\.rs$|tests\/.+\.rs$|(?:services|shared|client|cli|core|verify|service|query-service|client-plugin|cli-view|libraries|deps)\/)/.test(
+  /^(?:Cargo\.toml$|pside\.(?:json|lock)$|dependencies\.lock$|[a-z][a-z0-9]*_package\.rs$|tests\/.+\.rs$|(?:services|shared|client|cli|core|verify|service|query-service|client-plugin|cli-view|libraries|deps)\/)/.test(
     path,
   );
 export async function loadClang(load = bytes) {
@@ -473,8 +486,10 @@ export async function cargoDriver(project, log = () => {}, attempt = {}, cache) 
   const tools = await cargoTools();
   const graph = JSON.parse(text.decode(await read("manifest.json")));
   const units = await resolveUnits(project, graph, tools);
-  const funding = units.has("give");
-  const projectRoot = funding ? "/work/Give" : root;
+  const settings=JSON.parse(text.decode(project.get("pside.json")));
+  const account=settings.cargo===nativeProfile ? nativeName(settings.components.find(c=>c.role==="service").account) : settings.cargo===fundingProfile?"give":"tickets";
+  const funding=account!=="tickets";
+  const projectRoot = funding ? "/work/"+account[0].toUpperCase()+account.slice(1) : root;
   const fs = volume();
   const count = attempt.prefetch
     ? graph.files.filter(f => attempt.prefetch.has(f.sha256)).length
@@ -649,7 +664,7 @@ export async function cargoDriver(project, log = () => {}, attempt = {}, cache) 
       });
     },
     package() {
-      const account = funding ? "give" : "tickets";
+
       return rustc({
         name: account + "-pkg",
         dir: projectRoot,

@@ -60,6 +60,7 @@ export const agentTools = [
       language: { type: "string", enum: ["rust", "cpp"] },
       path: text,
       methods: { type: "array", items: text },
+      reason: text,
       events: { type: "array", items: text },
       tables: { type: "array", items: text },
       queries: { type: "array", items: text },
@@ -151,6 +152,42 @@ export const agentTools = [
 ];
 export const agentMode = (prompt) =>
   prompt.startsWith("You are a developer in PsiDE.");
+const native = tool(
+  "native",
+  "Set up an empty native project (build metadata only), or read SDK development notes.",
+  {
+    action: { type: "string", enum: ["init", "guide"] },
+    account: text,
+    title: text,
+  },
+  ["action"],
+);
+const chain = tool(
+  "chain",
+  "Run the compiled draft on a private disposable test ledger. Use status to inspect broker permissions. Supply args as a JSON object encoded as text.",
+  {
+    action: {
+      type: "string",
+      enum: [
+        "start",
+        "reset",
+        "status",
+        "switch",
+        "call",
+        "query",
+        "live",
+        "approve",
+        "decline",
+      ],
+    },
+    user: text,
+    id: text,
+    method: text,
+    args: text,
+    query: text,
+  },
+  ["action"],
+);
 const preview = tool(
   "preview",
   "Use the isolated browser preview. Inspect visible text and controls after each action.",
@@ -173,10 +210,19 @@ const preview = tool(
   },
   ["action"],
 );
-export const providerTools = (prompt) =>
-  prompt.startsWith("You are a developer in PsiDE. Browser preview available.")
-    ? [...agentTools, preview]
-    : agentTools;
+export const chainTools = [...agentTools, native, chain];
+export const providerTools = (prompt) => {
+  const list =
+    prompt.startsWith("You are a developer in PsiDE.") &&
+    prompt.includes("Test chain available.")
+      ? chainTools
+      : agentTools;
+  return prompt.startsWith(
+    "You are a developer in PsiDE. Browser preview available.",
+  )
+    ? [...list, preview]
+    : list;
+};
 function matches(value, schema) {
   if (schema.anyOf) return schema.anyOf.some((s) => matches(value, s));
   if (schema.enum) return schema.enum.includes(value);

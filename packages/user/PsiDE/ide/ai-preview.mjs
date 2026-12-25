@@ -1,5 +1,8 @@
 // One private GUI per agent task. Snapshots are untrusted observations, never
 // proof of a successful build, transaction, permission or test.
+import { transport } from "./playground.mjs";
+import { virtualCamera } from "./pass-broker.mjs";
+
 const clean = (x, n = 500) =>
   String(x ?? "")
     .replace(/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, " ")
@@ -108,13 +111,17 @@ function build(tree, signal) {
 
 // Serialized by itself. A private channel is created before running any
 // project code, and the setup key is removed from the document immediately.
-function drive() {
+function drive(transport, camera) {
   const script = document.currentScript;
   const key = script.dataset.key;
   script.remove();
   const { port1, port2 } = new MessageChannel();
   const reply = port1.postMessage.bind(port1);
+  const opening = new Set();
+  const pluginPort = transport?.(camera, opening);
+  const stringify = JSON.stringify;
   const errors = [];
+  const messages = [];
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const short = (x, n = 120) =>
     String(x ?? "")
@@ -125,6 +132,44 @@ function drive() {
     const line = short(message, 240);
     if (line && !errors.includes(line) && errors.length < 5) errors.push(line);
   };
+  // Keep a small tail of the project's console. Avoid invoking object getters
+  // or walking entire graphs (including React trees and binary buffers).
+  const summarize = (value) => {
+    if (value === null || typeof value !== "object")
+      return short(String(value), 180);
+    if (value instanceof Error) return short(value.message, 180);
+    if (ArrayBuffer.isView(value)) return "[" + value.byteLength + " bytes]";
+    const fields = [];
+    for (const key in value) {
+      const own = Object.getOwnPropertyDescriptor(value, key);
+      if (!own) continue;
+      const v = own.value;
+      fields.push(
+        short(key, 32) +
+          "=" +
+          (own.get
+            ? "[getter]"
+            : v && typeof v === "object"
+              ? "…"
+              : short(String(v), 80)),
+      );
+      if (fields.length === 4) break;
+    }
+    return "{" + fields.join(", ") + "}";
+  };
+  for (const level of ["log", "info", "warn", "error"]) {
+    const original = console[level].bind(console);
+    console[level] = (...args) => {
+      try {
+        const text = short(args.slice(0, 6).map(summarize).join(" "), 180);
+        messages.push({ level, text });
+        if (messages.length > 8) messages.shift();
+      } catch {
+        // Logging unusual values must not interrupt project code.
+      }
+      original(...args);
+    };
+  }
   addEventListener(
     "error",
     (e) => error(e.message || "A preview resource failed to load."),
@@ -140,7 +185,11 @@ function drive() {
     addEventListener(
       name,
       (e) => {
-        if (e.target?.closest?.("a[href],area[href]")) e.preventDefault();
+        const link = e.target?.closest?.("a[href],area[href]");
+        if (!link) return;
+        e.preventDefault();
+        if (pluginPort && name === "click" && link.matches('a[href^="#"]'))
+          location.hash = link.getAttribute("href");
       },
       true,
     );
@@ -251,7 +300,8 @@ function drive() {
       );
     if (disabled(el)) throw Error("Control " + target + " is disabled.");
     if (action === "click") {
-      if (el.matches("a[href]")) throw Error("Preview navigation is blocked.");
+      if (el.matches("a[href]") && !(pluginPort && el.matches('a[href^="#"]')))
+        throw Error("Preview navigation is blocked.");
       el.click();
     } else if (action === "press") {
       const key = value === "Space" ? " " : value;
@@ -314,6 +364,13 @@ function drive() {
           i++
         )
           await sleep(20);
+        // React can render its loading state before mounting subscriptions.
+        // Bound this wait so a broken query still yields a useful snapshot.
+        if (pluginPort) {
+          await sleep(30);
+          for (let i = 0; i < 75 && opening.size && !errors.length; i++)
+            await sleep(20);
+        }
         first = false;
       }
       perform(data);
@@ -323,7 +380,7 @@ function drive() {
       let space = 6400;
       for (const el of items.slice(0, 80)) {
         const row = describe(el, controls.length);
-        space -= JSON.stringify(row).length;
+        space -= stringify(row).length;
         if (space < 0) break;
         controls.push(row);
       }
@@ -332,6 +389,7 @@ function drive() {
         text: short(document.body.innerText, 2300),
         controls,
         errors,
+        console: messages,
         omitted: items.length - controls.length,
         viewport: {
           width: innerWidth,
@@ -340,22 +398,26 @@ function drive() {
           scrollHeight: document.documentElement.scrollHeight,
         },
       };
-      reply(JSON.stringify(snapshot));
+      reply(stringify(snapshot));
     } catch (e) {
-      reply(JSON.stringify({ failure: short(e.message, 260) }));
+      reply(stringify({ failure: short(e.message, 260) }));
     }
   };
   addEventListener(
     "pagehide",
     () =>
       reply(
-        JSON.stringify({
+        stringify({
           failure: "Preview navigation was blocked. Use reload to reset.",
         }),
       ),
     { once: true },
   );
-  parent.parent.postMessage(key, "*", [port2]);
+  parent.parent.postMessage(
+    key,
+    "*",
+    pluginPort ? [port2, pluginPort] : [port2],
+  );
 }
 
 function b64(bytes) {
@@ -365,8 +427,22 @@ function b64(bytes) {
   return btoa(s);
 }
 
-function markup({ app, css }, key) {
-  const test = b64(new TextEncoder().encode("(" + drive.toString() + ")()"));
+function markup({ app, css = new Uint8Array(), icon, connect }, key) {
+  const plugin = connect
+    ? `${transport.toString()},${virtualCamera.toString()}`
+    : "";
+  const test = b64(
+    new TextEncoder().encode(`(${drive.toString()})(${plugin})`),
+  );
+  if (icon)
+    app = new TextEncoder().encode(
+      new TextDecoder()
+        .decode(app)
+        .replaceAll(
+          "/appstore/img/icon.svg",
+          "data:image/svg+xml;base64," + b64(icon),
+        ),
+    );
   const policy = `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src data: 'wasm-unsafe-eval'; style-src data: 'unsafe-inline'; img-src data:; worker-src 'none'; connect-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'"><meta name="referrer" content="no-referrer">`;
   // The surrounding opaque document's frame-src policy also restricts
   // navigation of its child. Only generated markup and data URLs enter it.
@@ -414,6 +490,55 @@ if (typeof window !== "undefined")
     true,
   );
 
+// Never forward arbitrary frame messages. The controller owns the user,
+// session and request IDs on the worker, including all approval decisions.
+function connectApp(port, output) {
+  const connection = output.connect((m) => {
+    if (["reply", "live", "live-end"].includes(m.type)) port.postMessage(m);
+  });
+  port.onmessage = async ({ data: m }) => {
+    if (!m) return;
+    const { type, id } = m;
+    let request;
+    if (type === "choose") request = { type };
+    else if (!Number.isSafeInteger(id) || id < 1) return;
+    else if (type === "live" && m.query instanceof Uint8Array)
+      request = { type, id, query: m.query };
+    else if (type === "stop") request = { type, id };
+    else if (type === "call" && typeof m.method === "string")
+      request = { type, id, method: m.method, args: m.args };
+    else if (
+      type === "pass" &&
+      output.account === "tickets" &&
+      [
+        "key",
+        "status",
+        "reconcile",
+        "sync",
+        "suspend",
+        "remove",
+        "show",
+        "camera",
+      ].includes(m.op)
+    )
+      request = { type, id, op: m.op, fields: m.fields };
+    try {
+      if (!request) throw Error("Unsupported test app request.");
+      await connection.send(request);
+    } catch (err) {
+      const message = clean(err.message);
+      if (type === "live") port.postMessage({ type: "live-end", id, message });
+      else if (type === "call" || type === "pass")
+        port.postMessage({ type: "reply", id, error: message });
+    }
+  };
+  return () => {
+    port.onmessage = null;
+    port.close();
+    connection.close();
+  };
+}
+
 function mount(output, signal) {
   const key = crypto.randomUUID();
   const frame = document.createElement("iframe");
@@ -425,15 +550,27 @@ function mount(output, signal) {
   frame.style.cssText =
     "position:fixed;top:0;left:-12000px;width:1080px;height:820px;pointer-events:none;border:0";
   frame.srcdoc = markup(output, key);
-  let port, ready, failed;
+  let port, ready, failed, disconnect, inner;
   const linked = new Promise((resolve, reject) => {
     ready = resolve;
     failed = reject;
   });
   const listener = (event) => {
-    if (port || event.data !== key || event.ports.length !== 1) return;
+    if (
+      port ||
+      event.data !== key ||
+      event.ports.length !== (output.connect ? 2 : 1)
+    )
+      return;
+    inner = event.source;
     port = event.ports[0];
-    ready();
+    try {
+      if (output.connect) disconnect = connectApp(event.ports[1], output);
+      ready();
+    } catch (err) {
+      event.ports[1]?.close();
+      failed(err);
+    }
   };
   const timer = setTimeout(
     () => failed(Error("Preview startup timed out.")),
@@ -448,9 +585,11 @@ function mount(output, signal) {
     clearTimeout(timer);
     frames.delete(outer);
     retired.add(outer);
+    if (inner) retired.add(inner);
     signal.removeEventListener("abort", stop);
     port?.close();
     frame.remove();
+    disconnect?.();
   };
   const act = async (step, abortSignal) => {
     await linked;
@@ -488,12 +627,15 @@ function mount(output, signal) {
   return { act, dispose };
 }
 
-export function createPreview() {
+export function createPreview(chain) {
   let source, output, frame, active;
-  function dispose() {
-    active?.abort();
+  function unmount() {
     frame?.dispose();
     frame = output = source = undefined;
+  }
+  function dispose() {
+    active?.abort();
+    unmount();
   }
   async function run(tree, request = {}, signal) {
     if (active) throw Error("A preview step is already running.");
@@ -506,10 +648,17 @@ export function createPreview() {
       completed = 0;
     try {
       signal?.throwIfAborted();
-      if (tree !== source) {
-        frame?.dispose();
-        frame = output = source = undefined;
-        output = await build(tree, stop);
+      if (source !== tree) unmount();
+      const view = await chain?.preview(tree, stop);
+      stop.throwIfAborted();
+      if (
+        view?.session !== output?.session ||
+        view?.user !== output?.user ||
+        view?.account !== output?.account
+      )
+        unmount();
+      if (!output) {
+        output = view ?? (await build(tree, stop));
         stop.throwIfAborted();
         source = tree;
       }
@@ -528,8 +677,25 @@ export function createPreview() {
         completed++;
       }
       stop.throwIfAborted();
-      if (!snapshot.failure)
-        return { ...snapshot, mode: output.mode, steps: completed };
+      if (!snapshot.failure) {
+        // Only observations cross back from the project. In particular the
+        // project cannot introduce its own receipt, mode, user or approval.
+        const { title, text, controls, errors, console, omitted, viewport } =
+          snapshot;
+        return {
+          mode: output.mode,
+          ...(view ? { account: view.account, user: view.user } : {}),
+          steps: completed,
+          untrusted: true,
+          title,
+          text,
+          errors,
+          console,
+          viewport,
+          omitted,
+          controls,
+        };
+      }
     } catch (e) {
       dispose();
       throw e;

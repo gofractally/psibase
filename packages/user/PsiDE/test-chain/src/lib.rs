@@ -7,6 +7,8 @@ mod kit;
 mod live;
 #[path = "../../../Tickets/client/tickets_pass.rs"]
 mod pass;
+#[cfg(feature = "live")]
+mod psi;
 mod query;
 mod vm;
 use psibase::{
@@ -219,6 +221,14 @@ pub fn run(script: &str) -> R<Value> {
         return Err("Install up to four local modules.".into());
     }
     let vm = Runtime::new(&script.install)?;
+    #[cfg(feature = "live")]
+    if let Some(fixture) = script.fixture.as_deref() {
+        if fixture != "psi" {
+            return Err("Unknown test fixture".into());
+        }
+        psi::script(&vm, &mut state)?;
+        manifest["fixture"] = json!(fixture);
+    }
     let locals = script
         .install
         .iter()
@@ -237,7 +247,9 @@ pub fn run(script: &str) -> R<Value> {
     let mut saves = script::Saves::new();
     let mut results = Vec::new();
     let mut events = Vec::new();
-    let mut full = script.install.is_empty() && script.steps.len() == reference.steps.len();
+    let mut full = manifest.get("fixture").is_none()
+        && script.install.is_empty()
+        && script.steps.len() == reference.steps.len();
     let mut failed = None;
     for (index, step) in script.steps.iter().enumerate() {
         let Step::Transaction {
@@ -439,6 +451,9 @@ pub fn run(script: &str) -> R<Value> {
     ));
     let mut report = json!({"kit":kit,"chainId":reference.chain_id,"clock":state.clock,"block":reference.block,
         "ok":failed.is_none(),"services":manifest["services"],"results":results,"events":events.len(),"digest":digest,"nativeParity":full && failed.is_none()});
+    if let Some(fixture) = manifest.get("fixture") {
+        report["fixture"] = fixture.clone();
+    }
     if let Some(error) = failed {
         report["error"] = json!(error)
     }

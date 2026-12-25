@@ -3,13 +3,13 @@ import { createPassBroker, virtualCamera } from "./pass-broker.mjs";
 
 // This function is serialized into the opaque-origin app iframe. Its private
 // port only reaches this test session. No vault, Files, deployment or IDE API.
-function transport(camera) {
+export function transport(camera, opening) {
   let next = 0;
   const channel = new MessageChannel(),
     port = channel.port1,
     pending = new Map(),
     subs = new Map();
-  const send = (m) => port.postMessage(m);
+  const send = port.postMessage.bind(port);
   const request = (fields) =>
     new Promise((resolve, reject) => {
       const id = ++next;
@@ -43,7 +43,7 @@ function transport(camera) {
           visible,
         );
         const target = inputs.find((x) =>
-          [x.name, x.placeholder, x.getAttribute("aria-label")].includes(
+          [x.name, x.id, x.placeholder, x.getAttribute("aria-label")].includes(
             step.fill.name,
           ),
         );
@@ -59,6 +59,7 @@ function transport(camera) {
       }
       return;
     }
+    if (m.type === "live" || m.type === "live-end") opening?.delete(m.id);
     if (m.type === "live") subs.get(m.id)?.item(m);
     if (m.type === "live-end") {
       const sub = subs.get(m.id);
@@ -77,8 +78,10 @@ function transport(camera) {
     live(query, item, end = () => {}) {
       const id = ++next;
       subs.set(id, { item, end });
+      opening?.add(id);
       send({ type: "live", query, id });
       return () => {
+        opening?.delete(id);
         subs.delete(id);
         send({ type: "stop", id });
       };
@@ -108,8 +111,91 @@ function transport(camera) {
     e.preventDefault();
     location.hash = a.getAttribute("href");
   });
-  parent.postMessage({ psiTickets: true }, "*", [channel.port2]);
+  return channel.port2;
 }
+
+// Run before the app in its opaque sandbox. Give the IDE a distinct port for
+// text output. A console record never becomes a plugin or worker request.
+function connect(transport, camera) {
+  const script = document.currentScript;
+  const key = script.dataset.key;
+  script.remove();
+  const app = transport(camera);
+  if (camera) return parent.postMessage(key, "*", [app]);
+  const { port1, port2 } = new MessageChannel();
+  const send = port1.postMessage.bind(port1);
+  let sent = 0;
+  const now = Date.now;
+  let since = now();
+  function text(value) {
+    if (value instanceof Error) return value.message;
+    if (ArrayBuffer.isView(value)) return "[" + value.byteLength + " bytes]";
+    if (value == null || typeof value !== "object") return String(value);
+    const fields = [];
+    for (const key in value) {
+      const own = Object.getOwnPropertyDescriptor(value, key);
+      if (!own) continue;
+      const v = own.value;
+      fields.push(
+        key.slice(0, 32) +
+          "=" +
+          (own.get
+            ? "[getter]"
+            : v && typeof v === "object"
+              ? "…"
+              : String(v).slice(0, 80)),
+      );
+      if (fields.length === 4) break;
+    }
+    return "{" + fields.join(", ") + "}";
+  }
+  const output = (level, args) => {
+    try {
+      if (now() - since >= 1000) {
+        sent = 0;
+        since = now();
+      }
+      if (++sent > 40) return;
+      send({ level, text: args.slice(0, 6).map(text).join(" ").slice(0, 512) });
+    } catch {
+      // A proxy or an unusual console value must not interrupt the app.
+    }
+  };
+  for (const level of ["log", "info", "warn", "error", "debug"]) {
+    const original = console[level].bind(console);
+    console[level] = (...args) => {
+      output(level, args);
+      original(...args);
+    };
+  }
+  addEventListener(
+    "error",
+    (e) => output("error", [e.message || "Resource failed to load."]),
+    true,
+  );
+  addEventListener("unhandledrejection", (e) => output("error", [e.reason]));
+  addEventListener("securitypolicyviolation", (e) =>
+    output("warn", ["Preview blocked", e.violatedDirective]),
+  );
+  for (const name of ["click", "auxclick"])
+    addEventListener(
+      name,
+      (e) => {
+        const link = e.target.closest?.("a[href],area[href]");
+        if (link && !link.matches('a[href^="#"]')) e.preventDefault();
+      },
+      true,
+    );
+  parent.parent.postMessage(key, "*", [app, port2]);
+}
+
+const plain = (s) =>
+  s
+    .slice(0, 512)
+    .replace(/[\x00-\x1f\x7f-\x9f\u2028-\u202e\u2066-\u2069]/g, " ");
+const tickets = (build) => build.account === "tickets";
+const view = (build) => (tickets(build) ? build.preview : build.nativeView);
+const title = (build) => (tickets(build) ? "Tickets" : "@" + build.account);
 
 const el = (tag, name, text) => {
   const node = document.createElement(tag);
@@ -125,13 +211,55 @@ const explain = {
   door: "Usher",
   other: "Visitor",
 };
-const summary = (app, row) => {
-  if (app === "tokens")
+function walletAddress({ trustee, beneficiary, kind, tag }) {
+  const address = "@" + trustee;
+  if (trustee === beneficiary && !kind) return address;
+  return (
+    address + " for @" + beneficiary + " (kind " + kind + ", tag " + tag + ")"
+  );
+}
+const summary = (app, row, funds) => {
+  if (app === "tokens") {
+    const by =
+      "Requested by @" +
+      row.asker +
+      (row.sender === row.asker ? "" : " through @" + row.sender);
+    if (row.what === "balances")
+      return [
+        "Share @" + row.user + "’s test balances?",
+        by,
+        "This shares balances, pending transfers, and accepted and rejected tokens for this session.",
+      ];
+    if (row.what === "accept")
+      return ["Accept token #" + row.token + " for @" + row.user + "?", by];
+    if (row.what === "permission")
+      return [
+        "Allow repeated payments of token #" + row.token + "?",
+        by,
+        "From @" + row.user + " to @" + row.sender + " for this session.",
+        "Up to " +
+          row.standing.each +
+          " per payment and " +
+          row.standing.total +
+          " total in any " +
+          row.standing.days +
+          " days.",
+      ];
     return [
-      "Pay " + row.amount + " of token #" + row.token + "?",
+      funds?.token === row.token && funds.symbol
+        ? "Pay " +
+          row.amount +
+          " " +
+          funds.symbol.toUpperCase() +
+          " (token #" +
+          row.token +
+          ")?"
+        : "Pay " + row.amount + " of token #" + row.token + "?",
+      by,
+      "From " + walletAddress(row.from) + " to " + walletAddress(row.to),
       row.memo,
-      "From @" + row.user + " to @" + row.to.trustee,
     ];
+  }
   const what = {
     accept: "Accept",
     offer: "Offer",
@@ -159,6 +287,8 @@ export function playground({ say }) {
     who = $("test-user"),
     stats = $("stats"),
     expand = $("widen"),
+    consolePanel = $("app-console"),
+    consoleOutput = $("console-output"),
     status = $("lab-status-line");
   let scripted = null,
     proof = [],
@@ -167,6 +297,10 @@ export function playground({ say }) {
   let worker,
     passes,
     port,
+    consolePort,
+    key,
+    serial = 0,
+    funds,
     frame,
     session = 0,
     account = "bob",
@@ -179,15 +313,27 @@ export function playground({ say }) {
     timer,
     modal;
   const send = (m) => worker?.postMessage({ lab: m });
+  const ids = new Map(),
+    routes = new Map();
+  function balance(name) {
+    if (!name || !funds?.balances || tickets(payload)) return "";
+    return (
+      " · " +
+      (funds.balances[name] / 10 ** funds.precision).toFixed(funds.precision) +
+      " " +
+      funds.symbol.toUpperCase()
+    );
+  }
   const report = () => {
     status.textContent =
       "Local · #" +
       receipt +
       " · " +
       reads +
-      " reads · " +
+      (reads === 1 ? " read · " : " reads · ") +
       lives +
-      (lives === 1 ? " live answer" : " live answers");
+      (lives === 1 ? " live answer" : " live answers") +
+      balance(account);
   };
   const closeModal = () => {
     modal?.remove();
@@ -229,6 +375,13 @@ export function playground({ say }) {
     clearTimeout(timer);
     port?.close();
     port = null;
+    key = null;
+    ids.clear();
+    routes.clear();
+    consolePort?.close();
+    consolePort = null;
+    consoleOutput.textContent = "";
+    $("console-count").textContent = "";
     closeModal();
     frame?.remove();
     frame = null;
@@ -245,7 +398,7 @@ export function playground({ say }) {
     hide();
   }
   function hide() {
-    bar.hidden = expand.hidden = status.hidden = true;
+    bar.hidden = expand.hidden = status.hidden = consolePanel.hidden = true;
     $("preview").classList.remove("wide");
     expand.textContent = "Expand";
     stats.hidden = false;
@@ -273,15 +426,18 @@ export function playground({ say }) {
     closePage();
     active = true;
     const at = session;
+    const legacy = tickets(payload);
+    key = crypto.randomUUID();
     who.value = account;
+    $("wallet").hidden = !legacy;
     $("wallet").disabled = !account;
-    passes.switchAccount(account);
+    consolePanel.hidden = legacy;
+    passes?.switchAccount(account);
     const next = (frame = el("iframe", "test-frame"));
-    next.title = "Tickets · Local test chain";
+    next.title = title(payload) + " · Local test chain";
     next.setAttribute("sandbox", "allow-scripts allow-forms");
     next.setAttribute("referrerpolicy", "no-referrer");
-    const src =
-      "(" + transport.toString() + ")(" + virtualCamera.toString() + ")";
+    const src = `(${connect.toString()})(${transport.toString()},${legacy ? virtualCamera.toString() : "null"})`;
     const url = (type, data) => "data:" + type + ";base64," + b64(data);
     const script = (data) =>
       '<script type="module" src="' +
@@ -293,10 +449,20 @@ export function playground({ say }) {
       site.get("appstore/img/icon.svg") || new Uint8Array(),
     );
     const js = new TextDecoder()
-      .decode(payload.preview)
+      .decode(view(payload))
       .replaceAll("/appstore/img/icon.svg", icon);
     const policy =
-      "default-src 'none'; script-src data: 'wasm-unsafe-eval'; style-src data: 'unsafe-inline'; img-src data:; media-src blob:; base-uri 'none'; form-action 'none'";
+      "default-src 'none'; script-src data: 'wasm-unsafe-eval'; style-src data: 'unsafe-inline'; img-src data:; media-src blob:; worker-src 'none'; connect-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'";
+    const head =
+      '<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="' +
+      policy +
+      '"><meta name="referrer" content="no-referrer">';
+    const boot =
+      '<script data-key="' +
+      key +
+      '" src="' +
+      url("text/javascript", new TextEncoder().encode(src)) +
+      '"></script>';
     const page = new TextDecoder()
       .decode(site.get("site/index.html"))
       .replaceAll("/appstore/img/icon.svg", icon)
@@ -304,31 +470,35 @@ export function playground({ say }) {
         "./app.css",
         url("text/css", site.get("site/app.css") || new Uint8Array()),
       )
-      .replace(
-        '<script type="module" src="./app.js"></script>',
-        () =>
-          script(new TextEncoder().encode(src)) +
-          script(new TextEncoder().encode(js)),
+      .replace('<script type="module" src="./app.js"></script>', () =>
+        script(new TextEncoder().encode(js)),
       );
     send({ type: "start", user: account, session });
-    next.srcdoc =
-      '<meta http-equiv="Content-Security-Policy" content="' +
-      policy +
-      '">' +
-      page;
+    const inner = head + boot + page;
+    // The outer frame's policy prevents a service-v1 app from navigating
+    // itself to a network URL. The inner page still runs at an opaque origin.
+    next.srcdoc = legacy
+      ? inner
+      : head +
+        "<style>body{margin:0}iframe{display:block;width:100vw;height:100vh;border:0}</style>" +
+        '<iframe title="App preview" sandbox="allow-scripts allow-forms" srcdoc="' +
+        inner.replaceAll("&", "&amp;").replaceAll('"', "&quot;") +
+        '"></iframe>';
     mount.replaceChildren(
       homeShell({
         frame: next,
         icon,
-        account: "tickets",
+        account: payload.account,
         name: payload.name,
         user: account,
         choose,
-        browse: () => passes.browse(),
+        browse: passes ? () => passes.browse() : undefined,
       }),
     );
+    report();
     timer = setTimeout(() => {
-      if (at === session) fault("Tickets did not answer within 30 seconds.");
+      if (at === session)
+        fault(title(payload) + " did not answer within 30 seconds.");
     }, 30000);
   }
   function change(user) {
@@ -337,71 +507,146 @@ export function playground({ say }) {
     open();
   }
   function choose() {
+    if (modal || !active) return;
     prompt(
       "Switch test account",
-      ["Each account has its own tickets and test balance."],
+      [
+        tickets(payload)
+          ? "Each account has its own tickets and test balance."
+          : "Switching accounts keeps the test ledger and clears local permissions.",
+      ],
       [...who.options].map((o) => [
         o.value,
-        o.textContent,
+        o.textContent + balance(o.value),
         o.value === account,
       ]),
       change,
     );
   }
-  const receive = ({ source, data, ports }) => {
-    if (
-      !active ||
-      !frame ||
-      source !== frame.contentWindow ||
-      port ||
-      !data?.psiTickets ||
-      ports.length !== 1
-    )
-      return;
+  function receive(event) {
+    const { source, data, ports } = event;
+    if (!active || !frame || event.origin !== "null" || !source) return;
+    const outer = frame.contentWindow;
+    const legacy = tickets(payload);
+    if (!outer || source !== (legacy ? outer : outer[0])) return;
+    // This app gets only the ports established before its code started.
+    event.stopImmediatePropagation();
+    if (port || data !== key || ports.length !== (legacy ? 1 : 2)) return;
+    key = null;
     const channel = (port = ports[0]),
       at = session;
+    if (!legacy) {
+      clearTimeout(timer); // Apps with no initial live query are valid too.
+      consolePort = ports[1];
+      const lines = [];
+      consolePort.onmessage = ({ data }) => {
+        if (
+          at !== session ||
+          port !== channel ||
+          !data ||
+          !["log", "info", "warn", "error", "debug"].includes(data.level) ||
+          typeof data.text !== "string"
+        )
+          return;
+        lines.push(data.level + "  " + plain(data.text));
+        if (lines.length > 60) lines.shift();
+        $("console-count").textContent = String(lines.length);
+        consoleOutput.textContent = lines.join("\n");
+        consoleOutput.scrollTop = consoleOutput.scrollHeight;
+      };
+    }
     channel.onmessage = async ({ data: m }) => {
       if (at !== session || port !== channel || !m) return;
       if (m.type === "found" && scripted && m.nonce === scripted.nonce)
         found = m.nonce;
-      if (["live", "call", "stop"].includes(m.type))
-        send({ ...m, session: at });
-      if (m.type === "choose") choose();
-      if (m.type === "pass") {
+      if (m.type === "choose") return choose();
+      const { type, id } = m;
+      if (!Number.isSafeInteger(id) || id < 1) return;
+      if (type === "stop") {
+        const n = ids.get(id);
+        if (routes.get(n)?.live) {
+          ids.delete(id);
+          routes.delete(n);
+          send({ type, id: n, session: at });
+        }
+        return;
+      }
+      if (ids.has(id)) return;
+      const live = type === "live";
+      if (!live && type !== "call" && type !== "pass") return;
+      if (
+        ids.size >= 128 ||
+        (live && !(m.query instanceof Uint8Array)) ||
+        (type === "call" && typeof m.method !== "string")
+      ) {
+        const reason = "Invalid test request or too many requests in progress.";
+        return channel.postMessage(
+          live
+            ? { type: "live-end", id, message: reason }
+            : { type: "reply", id, error: reason },
+        );
+      }
+      // Never pass along a frame's account, session, sequence, decision, or
+      // request ID. Only this controller maps replies to the current frame.
+      const n = ++serial;
+      ids.set(id, n);
+      if (type === "pass") {
         try {
+          if (
+            !passes ||
+            ![
+              "key",
+              "status",
+              "reconcile",
+              "sync",
+              "suspend",
+              "remove",
+              "show",
+              "camera",
+            ].includes(m.op)
+          )
+            throw Error("Passes are available only in Tickets.");
           const value = await passes.request(account, {
             ...m.fields,
             op: m.op,
           });
-          if (at === session)
-            channel.postMessage({ type: "reply", id: m.id, value });
+          if (at === session) channel.postMessage({ type: "reply", id, value });
         } catch (err) {
           if (at === session)
-            channel.postMessage({
-              type: "reply",
-              id: m.id,
-              error: err.message,
-            });
+            channel.postMessage({ type: "reply", id, error: err.message });
+        } finally {
+          if (at === session) ids.delete(id);
         }
+        return;
       }
+      routes.set(n, { id, live });
+      send(
+        live
+          ? { type, id: n, session: at, query: m.query }
+          : { type, id: n, session: at, method: m.method, args: m.args },
+      );
     };
-  };
-  addEventListener("message", receive);
+  }
+  addEventListener("message", receive, true);
   function boot(seed = true) {
+    const legacy = tickets(payload);
+    seed = legacy && seed;
     end();
     project = payload;
+    funds = null;
+    $("wallet").hidden = !legacy;
     bar.hidden = expand.hidden = status.hidden = false;
     stats.hidden = true;
     who.disabled = $("wallet").disabled = true;
     message(
-      "Starting Tickets…",
+      "Starting " + title(payload) + "…",
       "Preparing local services and your test accounts.",
     );
     reads = lives = 0;
     status.textContent = "Starting test chain…";
-    if (!payload.preview)
+    if (!view(payload))
       return fault(payload.previewError || "No preview available.");
-    passes = createPassBroker();
+    passes = legacy ? createPassBroker() : null;
     worker =
       globalThis.startPsiWorker?.() ??
       new Worker(new URL("./worker.mjs", import.meta.url), { type: "module" });
@@ -420,6 +665,7 @@ export function playground({ say }) {
       if (m.type === "boot") {
         clearTimeout(timer);
         receipt = m.block;
+        funds = m;
         report();
         who.replaceChildren(
           ...m.accounts.map(
@@ -431,21 +677,37 @@ export function playground({ say }) {
         say(
           "Home · " +
             m.accounts.length +
-            " test accounts · token #1 · 100.00 each",
+            (legacy
+              ? " test accounts · token #1 · 100.00 each"
+              : " test accounts each start with " +
+                (m.balances.alice / 10 ** m.precision).toFixed(m.precision) +
+                " test PSI"),
         );
         if (seed) say("Winter market · @alice organizes · @door checks in");
         open();
       } else if (m.type === "log") {
-        if (!m.line.includes("fuel is not kept up:")) say(m.line);
+        if (!m.line.includes("fuel is not kept up:"))
+          say(
+            (m.session != null && !legacy ? "Plugin · " : "") + plain(m.line),
+          );
       } else if (m.type === "approval") {
-        const [title, ...body] = summary(m.app, m.row);
+        const [title, ...body] = summary(m.app, m.row, legacy ? null : funds);
+        const confirm =
+          m.app === "nft"
+            ? "Allow once"
+            : {
+                payment: "Pay once",
+                accept: "Accept token",
+                balances: "Share for this session",
+                permission: "Allow repeated payments",
+              }[m.row.what];
         const forSession = session;
         prompt(
           title,
           body,
           [
             [false, "Decline"],
-            [true, m.app === "tokens" ? "Pay once" : "Allow once", true],
+            [true, confirm, true],
           ],
           (allow) =>
             send({
@@ -456,11 +718,16 @@ export function playground({ say }) {
             }),
         );
         modal.dataset.app = m.app;
+        modal.dataset.request = m.id;
+      } else if (m.type === "dismiss") {
+        if (modal?.dataset.app === m.app && modal.dataset.request === m.id)
+          closeModal();
       } else if (m.type === "rpc") {
         reads++;
         report();
       } else if (m.type === "receipt") {
         receipt = m.block;
+        funds = m;
         if (scripted) proof.push(...m.methods);
         say(
           "#" +
@@ -479,6 +746,12 @@ export function playground({ say }) {
         m.type === "live-end" ||
         m.type === "reply"
       ) {
+        const route = routes.get(m.id);
+        if (!route || route.live !== (m.type !== "reply")) return;
+        if (m.type !== "live") {
+          ids.delete(route.id);
+          routes.delete(m.id);
+        }
         if (m.type === "live") {
           clearTimeout(timer);
           lives++;
@@ -486,9 +759,13 @@ export function playground({ say }) {
         }
         if (m.type === "live-end" || m.error) {
           clearTimeout(timer);
-          say("Tickets · " + (m.message || m.error || "Query ended"));
+          say(
+            title(payload) +
+              " · " +
+              plain(m.message || m.error || "Query ended"),
+          );
         }
-        port?.postMessage(m);
+        port?.postMessage({ ...m, id: route.id });
       }
     };
     worker.onerror = (e) => {
@@ -498,7 +775,8 @@ export function playground({ say }) {
     send({
       type: "boot",
       plugin: payload.files.get("client/client-plugin.wasm"),
-      services: serviceFiles(payload.files),
+      services: serviceFiles(payload),
+      account: payload.account,
       seed,
     });
   }
@@ -514,13 +792,20 @@ export function playground({ say }) {
     prompt(
       "Reset local chain?",
       [
-        "This clears test transactions and saved passes. Your source files stay in the editor.",
+        tickets(payload)
+          ? "This clears test transactions and saved passes. Your source files stay in the editor."
+          : "This clears test transactions and permissions and restores the starting balances. Your source files stay in the editor.",
       ],
-      [
-        [null, "Cancel"],
-        ["empty", "Empty events"],
-        ["sample", "With sample", true],
-      ],
+      !tickets(payload)
+        ? [
+            [null, "Cancel"],
+            ["empty", "Reset chain", true],
+          ]
+        : [
+            [null, "Cancel"],
+            ["empty", "Empty events"],
+            ["sample", "With sample", true],
+          ],
       (key) => {
         if (key) boot(key === "sample");
       },
@@ -532,7 +817,7 @@ export function playground({ say }) {
   // Declarative script, limited to THIS test view. Only verified broker
   // presentations and the simulated camera are actionable outside the iframe.
   async function exercise(steps) {
-    account = "bob";
+    account = tickets(payload) ? "bob" : "alice";
     boot(true);
     const token = (scripted = { progress: "Starting UI test…" });
     proof = [];
@@ -549,7 +834,7 @@ export function playground({ say }) {
           " · " +
           op +
           " " +
-          (arg.name || arg);
+          plain(String(arg.name || arg));
         status.textContent = token.progress;
         const nonce = (token.nonce = crypto.randomUUID());
         for (;;) {
@@ -631,7 +916,8 @@ export function playground({ say }) {
           (op === "fill"
             ? typeof arg?.name !== "string" || typeof arg.value !== "string"
             : typeof arg !== "string") ||
-          (op === "pass" && arg !== "capture" && arg !== "scan")
+          (op === "pass" &&
+            (!tickets(payload) || (arg !== "capture" && arg !== "scan")))
         )
           throw Error("Invalid Home UI step.");
       }
@@ -649,15 +935,20 @@ export function playground({ say }) {
         },
       );
     },
+    expand() {
+      if (!$("preview").classList.contains("wide")) expand.click();
+    },
     show(result) {
       scripted = null;
-      if (!result.preview) {
+      if (!view(result)) {
         $("ui-test").hidden = true;
         const info = result.previewError || "The local preview is unavailable.";
         message("Preview unavailable", info);
         say("Preview · " + info);
         return;
       }
+      if (payload?.account !== result.account)
+        account = tickets(result) ? "bob" : "alice";
       payload = result;
       if (project && worker && sameRuntime(project, result)) {
         project = result;
@@ -679,10 +970,15 @@ export function playground({ say }) {
     end,
   };
 }
-const serviceNames = ["tickets", "tickets+1", "verify-tkt"];
+const servicesOf = (build) =>
+  tickets(build)
+    ? ["tickets", "tickets+1", "verify-tkt"]
+    : [build.account, build.account + "+1"];
 const servicePath = (name) => "server/" + name + ".wasm";
 
-function serviceFiles(files) {
+function serviceFiles(build) {
+  const { files } = build;
+  const serviceNames = servicesOf(build);
   if (!serviceNames.some((name) => files.has(servicePath(name)))) return;
   // Forward even an incomplete build so the worker refuses to run stale code.
   return Object.fromEntries(
@@ -691,11 +987,12 @@ function serviceFiles(files) {
 }
 
 function sameRuntime(a, b) {
+  if (a.account !== b.account) return false;
   // Preserve the ledger across UI-only edits. A changed client or service
   // requires a new session so no prior instance can handle its actions.
   for (const path of [
     "client/client-plugin.wasm",
-    ...serviceNames.map(servicePath),
+    ...servicesOf(b).map(servicePath),
   ]) {
     const x = a.files.get(path),
       y = b.files.get(path);

@@ -28,6 +28,7 @@ use std::{
   clpsi pside agent --tool tools
   clpsi pside agent --project ./my-app --tool sed --path ui/main.tsx --line 20 --lines 8
   clpsi pside agent --project ./my-app --tool test
+  clpsi pside agent --project ./my-app --tool chain --path tests/ledger.json
   clpsi pside agent --project ./my-app --tool git-status
   clpsi pside agent --project ./my-app --tool git-branches
   clpsi pside agent --project ./my-app --tool git-log --ref main
@@ -61,7 +62,7 @@ struct Args {
     #[arg(long, value_parser = ["list", "ls", "find", "tree", "search", "grep", "rg",
         "exec_command", "apply_patch", "read_file", "tools", "dependencies", "typecheck", "verify",
         "read", "cat", "head", "tail", "sed", "api", "apps", "example", "docs", "skill", "build", "test",
-        "git-status", "git-diff", "git-log", "git-show", "git-branches"])]
+        "chain", "git-status", "git-diff", "git-log", "git-show", "git-branches"])]
     tool: Option<String>,
     /// Read an interface or check the pinned project dependencies.
     #[arg(long, value_parser = ["list", "bindings", "check"])]
@@ -363,9 +364,13 @@ fn agent(args: Args) -> Result<()> {
         cmd.arg(format!("--allow-fs-read={}", build::grant(&staging)?))
             .arg(format!("--allow-fs-write={}", build::grant(&staging)?));
     }
+    // The test ledger runs only the SDK worker. Never grant this to reads.
+    if matches!(args.tool.as_deref(), None | Some("chain")) {
+        cmd.arg("--allow-worker");
+    }
     if matches!(
         args.tool.as_deref(),
-        None | Some("build" | "test" | "typecheck")
+        None | Some("chain" | "build" | "test" | "typecheck")
     ) {
         if let Err(e) = build::allow_cache(&mut cmd, &sdk, project.as_deref()) {
             eprintln!("Compiler cache unavailable ({e}). Building clean.");
@@ -516,6 +521,7 @@ mod tests {
             "git-log",
             "git-show",
             "git-branches",
+            "chain",
         ] {
             let args = Args::try_parse_from([
                 "agent",

@@ -3,7 +3,6 @@
 import { execute } from "./sdk/test-chain.mjs";
 import { loadSchema, compileQuery, readAnswer } from "./sdk/pql/pql.js";
 import { accountNumber } from "./sdk/account-codec.mjs";
-import { bytes } from "./sdk/input.mjs";
 
 const encode = new TextEncoder();
 const decode = new TextDecoder("utf-8", { fatal: true });
@@ -16,54 +15,6 @@ const sha = async (data) =>
 
 function check(condition, message) {
   if (!condition) throw Error("Give test chain · " + message);
-}
-
-// The Tickets kit starts with mint's two-decimal number 1. Give must reject
-// that currency. For an independent sandbox ONLY, substitute the canonical
-// PSI issuer and four-decimal scale in the starting ledger. Name it using a
-// real Tokens transaction below. The SDK file, executable code, service hashes,
-// fixture transactions and expected results never change. Hash both fixtures
-// so a new kit cannot silently exercise the wrong ledger.
-async function psiFixture(kit) {
-  const copy = new Uint8Array(kit);
-  const start = 3072756;
-  const seed = copy.subarray(start, start + 27781);
-  check(
-    (await sha(seed)) ===
-      "c539734a27b19e557dfd51169de912ab9156fe6817328bef75610f9df892181b",
-    "The pinned test fixture changed. Review its PSI seed before running.",
-  );
-  const rows = JSON.parse(decode.decode(seed));
-  for (const row of rows) {
-    const [db, key, value] = row;
-    if (db !== 0) continue;
-    // Account numbers are big-endian in keys and little-endian in rows.
-    row[1] = key.replaceAll("45d0000000000000", "62f4800000000000");
-    row[2] = value.replaceAll("000000000000d045", "000000000080f462");
-    // This test harness accepts named transactions only. Give the local
-    // http account the same test signer as Alice and Bob. It can then
-    // exercise the real give+1 endpoint, whose only caller is http.
-    if (key === "0b1f639e7d0000000001003d5e5db000000000") {
-      row[2] = row[2].replace(
-        /^2c00000000b05d5e3d000028db30843c0b/,
-        "2c00000000b05d5e3d00000002f1833c0b",
-      );
-    }
-    if (key === "1fa66af40000000000010000000001") {
-      row[2] = row[2].replace(/^520100000002/, "520100000004");
-    }
-  }
-  const updated = encode.encode(
-    JSON.stringify(rows, null, 2).replaceAll("\n", "\n  "),
-  );
-  check(
-    updated.length === seed.length &&
-      (await sha(updated)) ===
-        "5ff593bff691566cc0a84a92470c77f9f1f1ccc652c99eaf82b0822440421536",
-    "Unexpected PSI test ledger.",
-  );
-  seed.set(updated);
-  return copy;
 }
 
 // PSSZ action arguments for the local service. The runner reads built-in
@@ -343,10 +294,11 @@ export async function testFunding(outputs, log = () => {}) {
   const schema = outputs.get("client-plugin/api/node.bin");
   check(schema?.length, "Missing node.bin for PQL.");
   const query = queryCase(schema);
-  const run = (kit, steps) =>
-    execute(JSON.stringify({ suite: "tickets", install, steps }), () => kit);
-  const kit = await bytes("test-chain.wasm");
-  const original = await run(kit, [
+  // The default ledger has a different issuer. The isolated PSI fixture
+  // must pass the same contract check that rejects the default ledger.
+  const run = (steps, fixture) =>
+    execute(JSON.stringify({ suite: "tickets", fixture, install, steps }));
+  const original = await run([
     {
       name: "Reject unrelated issuer",
       as: "alice",
@@ -365,7 +317,7 @@ export async function testFunding(outputs, log = () => {}) {
   log(
     "Testing your rebuilt Give service and PQL with local Tokens and Transact",
   );
-  const report = await run(await psiFixture(kit), steps);
+  const report = await run(steps, "psi");
   check(
     report.ok,
     (report.results.at(-1)?.name ?? "sandbox") + " · " + report.error,

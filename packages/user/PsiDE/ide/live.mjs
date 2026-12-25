@@ -14,7 +14,8 @@ import {
   unpackBeside,
   failure,
 } from "./sdk/live-host.mjs";
-import { createRuntime } from "./sdk/test-chain.mjs";
+import { isAccountName } from "./sdk/account-codec.mjs";
+import { createRuntime } from "./chain-runtime.mjs";
 import { bytes } from "./sdk/input.mjs";
 
 const decode = (b) => new TextDecoder().decode(b);
@@ -29,31 +30,66 @@ const door = (type) =>
       : "/graphql";
 const human = (e) => String(e?.message || e);
 const supported = ["alice", "bob", "carol", "door", "other"];
-export async function createLab(post, plugin, seed = true, services) {
+const pinned = ["supervisor", "tokens", "nft"];
+
+export async function createLab(
+  post,
+  plugin,
+  seed = true,
+  services,
+  account = "tickets",
+) {
+  // Only the application channel can use a project plugin. The runtime checks
+  // the account again against the services and accounts in its own ledger.
+  if (
+    !isAccountName(account) ||
+    !/^[a-z]/.test(account) ||
+    [...pinned, ...supported, "home", "cli"].includes(account)
+  )
+    throw Error("Invalid or reserved test app account.");
+  if (!(plugin instanceof Uint8Array) || !plugin.length)
+    throw Error("Missing client/client-plugin.wasm");
+  const tickets = account === "tickets";
+  const names = [account, account + "+1"];
+  if (tickets) names.push("verify-tkt");
+  if (
+    (!tickets || services !== undefined) &&
+    (!services ||
+      Object.keys(services).length !== names.length ||
+      names.some((name) => !Object.hasOwn(services, name)))
+  )
+    throw Error(
+      tickets
+        ? "Rebuild all three Tickets services to use the preview."
+        : "Rebuild both " +
+            account +
+            " and " +
+            account +
+            "+1 to use the preview.",
+    );
   const [run, lock] = await Promise.all([
     createRuntime(),
     bytes("live.lock").then((b) => JSON.parse(decode(b))),
   ]);
   const mods = new Map();
-  const load = async (name, code) => {
-    const wasm = code ?? (await bytes(name + ".wasm"));
-    const sha = await digest(wasm);
-    if (sha !== lock[name].sha256 && name !== "tickets")
+  const load = async (name) => {
+    const wasm = await bytes(name + ".wasm");
+    if ((await digest(wasm)) !== lock[name].sha256)
       throw Error("Local module mismatch: " + name);
-    if (sha !== lock[name].sha256)
-      post({
-        type: "log",
-        line: "Project Tickets client plugin · " + sha.slice(0, 12),
-      });
     mods.set(name, await WebAssembly.compile(wasm));
   };
-  if (!(plugin instanceof Uint8Array))
-    throw Error("Missing client/client-plugin.wasm");
-  await Promise.all(
-    Object.keys(lock).map((name) =>
-      load(name, name === "tickets" ? plugin : undefined),
-    ),
-  );
+  const code = new Uint8Array(plugin);
+  const [pluginSha256, client] = await Promise.all([
+    digest(code),
+    WebAssembly.compile(code),
+    ...pinned.map(load),
+  ]);
+  mods.set(account, client);
+  post({
+    type: "log",
+    line:
+      "Project " + account + " client plugin · " + pluginSha256.slice(0, 12),
+  });
   const rpc = (data) => {
     const reply = run(
       "chain_live",
@@ -62,16 +98,20 @@ export async function createLab(post, plugin, seed = true, services) {
     if (!reply.ok) throw Error(reply.error);
     return reply;
   };
-  const names = ["tickets", "tickets+1", "verify-tkt"];
   let hashes;
   if (services !== undefined) {
-    if (!services || Object.keys(services).length !== names.length)
-      throw Error("Rebuild all three Tickets services to use the preview.");
     const modules = names.map((name) => services[name]);
-    run.stageServices(modules);
+    run.stageServices(modules, account);
     hashes = await Promise.all(modules.map(digest));
   }
-  const info = rpc({ op: "boot", seed, services: hashes });
+  const info = rpc({
+    op: "boot",
+    app: tickets ? undefined : account,
+    seed: tickets && seed,
+    services: hashes,
+  });
+  if (!tickets && info.app !== account)
+    throw Error("Unexpected app identity in the preview.");
   if (hashes) {
     const active = names.map((name, i) => {
       const row = info.services.find((s) => s.account === name);
@@ -83,12 +123,35 @@ export async function createLab(post, plugin, seed = true, services) {
   }
   const accounts = supported.filter((a) => Object.hasOwn(info.accounts, a));
   let block = info.block,
-    active = null;
-  post({ type: "boot", accounts, block, chain: info.chainId });
+    active = null,
+    lastSession = -1;
+  // Read actual Wallet balances from a read-only fork of this worker's ledger.
+  // The test controller gets this information. No app page receives it.
+  function funds() {
+    const { token, precision, symbol, balances } = rpc({ op: "balances" });
+    return { token, precision, symbol, balances };
+  }
+  function snapshot() {
+    return {
+      account,
+      accounts: [...accounts],
+      block,
+      chain: info.chainId,
+      services: info.services.map((s) => ({ ...s })),
+      pluginSha256,
+      ...funds(),
+    };
+  }
+  post({ type: "boot", ...snapshot() });
   function start(user, session) {
-    active?.close();
     if (user !== "" && !accounts.includes(user))
       throw Error("Unknown test account.");
+    // Even a message delayed past a switch back to the same user must refer
+    // to a retired channel. Never reuse a session number on this ledger.
+    if (!Number.isSafeInteger(session) || session <= lastSession)
+      throw Error("Expected a fresh test session number.");
+    active?.close();
+    lastSession = session;
     let ended = false;
     const send = (data) => {
       if (!ended) post({ ...data, session });
@@ -163,11 +226,18 @@ export async function createLab(post, plugin, seed = true, services) {
       actions,
       evidence = [],
       origin,
+      channel,
       confirm,
       background,
     }) {
       assertOpen();
-      if (origin !== "tickets" || !user || background || confirm)
+      if (
+        origin !== account ||
+        channel !== page ||
+        !user ||
+        background ||
+        confirm
+      )
         throw Error("Only direct test app transactions are enabled.");
       try {
         const r = rpc({
@@ -190,12 +260,21 @@ export async function createLab(post, plugin, seed = true, services) {
             e.kind === 0 && (e.readers == null || e.readers.includes(user)),
         );
         const methods = actions.map((a) => a.service + "." + a.method);
+        // A diagnostic read failing after commit cannot undo the transaction.
+        let balance;
+        try {
+          balance = funds();
+        } catch (e) {
+          log("Balance read failed · " + human(e));
+        }
         send({
           type: "receipt",
+          id: r.id,
           block,
           methods,
           count: events.length,
           trace: r.trace,
+          ...balance,
         });
         for (const [id, sub] of [...subscriptions]) {
           if (block <= sub.from) continue;
@@ -239,7 +318,9 @@ export async function createLab(post, plugin, seed = true, services) {
       localEvents,
       // Only the verifier installed alongside Tickets in this pinned kit.
       localVerifiers: async (app) =>
-        app === "tickets" && lock.tickets.services.includes("verify-tkt")
+        tickets &&
+        app === account &&
+        lock.tickets.services.includes("verify-tkt")
           ? ["verify-tkt"]
           : [],
     });
@@ -273,20 +354,48 @@ export async function createLab(post, plugin, seed = true, services) {
       });
     }
     let pending = null;
-    async function present(app, id) {
-      if (app !== "nft" && app !== "tokens")
-        throw Error("Unexpected request from " + app);
-      const row = await pluginCall(app, "request", { id });
-      assertOpen();
-      pending = { app, id };
-      send({ type: "approval", app, id, row });
+    async function present(asked) {
+      const { app, request: id, askerApp } = asked;
+      if (pending?.app === app && pending.request === id) return;
+      // A second prompt must never replace the one being reviewed. Return
+      // its call to the broker just as if its approval window was closed.
+      if (
+        pending ||
+        !user ||
+        askerApp !== account ||
+        (app !== "nft" && app !== "tokens")
+      )
+        return dock.undecided(asked);
+      pending = asked;
+      try {
+        const row = await pluginCall(app, "request", { id });
+        if (ended || pending !== asked) return;
+        const valid =
+          app === "tokens"
+            ? row.user === user &&
+              row.asker === account &&
+              row.state === "pending" &&
+              ["payment", "permission", "balances", "accept"].includes(
+                row.what,
+              ) &&
+              (row.what !== "permission" || row.standing)
+            : row.account === user && row.app === account;
+        if (!valid || row.id !== id)
+          throw Error("Invalid " + app + " approval for this session.");
+        asked.ready = true;
+        send({ type: "approval", app, id, row });
+      } catch (error) {
+        if (ended || pending !== asked) return;
+        pending = null;
+        dock.undecided(asked);
+        log("Approval unavailable · " + human(error));
+      }
     }
-    const fatal = (e) => send({ type: "fault", message: human(e) });
     // This is Home's real carrier. It creates the page's own channel,
     // filters byte payloads, routes approvals and keeps live items ordered.
     let key;
     const page = {
-      app: "tickets",
+      app: account,
       shell: "home",
       page: true,
       send(payload) {
@@ -296,12 +405,17 @@ export async function createLab(post, plugin, seed = true, services) {
     const dock = carrier({
       who: () => user || null,
       parted: () => false,
-      serves: (name) => name === "tickets",
+      serves: (name) => name === account,
       asks: () => false,
       unpublished() {},
       device() {},
-      dismiss() {},
-      present: ({ app, request }) => present(app, request).catch(fatal),
+      dismiss(app, id) {
+        if (pending?.app === app && pending.request === id) {
+          pending = null;
+          send({ type: "dismiss", app, id });
+        }
+      },
+      present,
       tell(_page, { payload: p }) {
         if (p.kind === "state") send({ type: "state", state: p.state });
         else if (p.kind === "reply") {
@@ -318,7 +432,7 @@ export async function createLab(post, plugin, seed = true, services) {
           send({ type: p.kind, ...p });
       },
       post(m) {
-        if (m.action === "open" && m.view === "tickets") {
+        if (m.action === "open" && m.view === account) {
           key = m.channel;
           host.attach(page);
           return;
@@ -328,11 +442,12 @@ export async function createLab(post, plugin, seed = true, services) {
           host.call(page, m.id, m.method, m.args, m.beside);
         if (m.action === "live") host.live(page, m.id, m.query);
         if (m.action === "live-stop") host.liveStop(page, m.id);
+        if (m.action === "undecided") host.undecided(page, m.app, m.request);
         if (m.action === "close") host.detach(page);
       },
     });
     const route = (action, fields = {}) =>
-      dock.from(1, "tickets", {
+      dock.from(1, account, {
         type: "CLIENT_PLUGIN_REQUEST",
         channel: "preview",
         action,
@@ -343,6 +458,7 @@ export async function createLab(post, plugin, seed = true, services) {
       close() {
         if (ended) return;
         ended = true;
+        pending = null;
         route("close");
         host.end();
         for (const r of requests.values()) r.reject(Error("Session ended"));
@@ -355,17 +471,35 @@ export async function createLab(post, plugin, seed = true, services) {
           return;
         }
         if (m.type === "decision") {
-          if (!pending || m.id !== pending.id) return;
-          const { app, id } = pending;
-          pending = null;
-          await pluginCall(app, app === "nft" ? "answer_request" : "decide", {
-            id,
-            allow: m.allow === true,
-          });
-          return;
+          if (!pending?.ready || m.id !== pending.request) return false;
+          const asked = pending;
+          const { app, request: id } = asked;
+          asked.ready = false;
+          try {
+            await pluginCall(app, app === "nft" ? "answer_request" : "decide", {
+              id,
+              allow: m.allow === true,
+            });
+            return !ended;
+          } catch (e) {
+            if (ended) return false;
+            dock.undecided(asked);
+            throw e;
+          } finally {
+            if (pending === asked) pending = null;
+          }
         }
         if (!Number.isSafeInteger(m.id) || m.id < 1) return;
-        if (m.type === "live" && m.query instanceof Uint8Array)
+        // The controller can inspect the query service independently of the
+        // client plugin's own pql method. UI transports never forward this type.
+        if (m.type === "ledger-query" && m.query instanceof Uint8Array) {
+          try {
+            const { body: value } = raw(account, "/pql", m.query);
+            send({ type: "reply", id: m.id, value });
+          } catch (e) {
+            send({ type: "reply", id: m.id, error: human(e) });
+          }
+        } else if (m.type === "live" && m.query instanceof Uint8Array)
           route("live", { id: m.id, query: m.query });
         else if (m.type === "stop") route("live-stop", { id: m.id });
         else if (m.type === "call" && typeof m.method === "string") {
@@ -386,6 +520,7 @@ export async function createLab(post, plugin, seed = true, services) {
   }
   return {
     start,
+    snapshot,
     handle: (m) => active?.handle(m),
     close: () => active?.close(),
   };

@@ -17,9 +17,6 @@ pub fn serve(
     body: Vec<u8>,
     trace: &mut Vec<String>,
 ) -> R<(u16, Vec<u8>)> {
-    if !matches!(service, "tickets" | "tokens" | "nft" | "accounts") {
-        return Err(format!("Unavailable query service: {service}"));
-    }
     let reply = match path {
         "/pql-schema" | "/pql" if service == "accounts" => return Ok((404, Vec::new())),
         "/pql-schema" if body.is_empty() => request(vm, state, service, user, None, trace)?,

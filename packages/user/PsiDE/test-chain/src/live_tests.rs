@@ -204,3 +204,169 @@ fn rebuilt_services_are_scoped_to_one_boot() {
     reference.steps[2].error = Some("only the organizer".into());
     native_step(&mut session, &reference, 2);
 }
+
+#[test]
+fn scripted_psi_fixture_is_opt_in() {
+    let script = json!({"suite":"tickets","fixture":"psi","steps":[
+      {"as":"psi","actions":[{"service":"tokens","method":"setName","args":{"token_id":1,"name":"psi"}}],"expect":"ok"},
+      {"as":"bob","actions":[{"service":"tokens","method":"getBalance","args":{"token_id":1,"account":"bob"}}],"expect":"ok","returns":["081027000000000000"]}
+    ]});
+    let report = crate::run(&script.to_string()).unwrap();
+    assert_eq!(report["ok"], true, "{report}");
+    assert_eq!(report["fixture"], "psi");
+    assert_eq!(report["nativeParity"], false);
+    let mut bad = script;
+    bad["fixture"] = json!("wrong");
+    assert!(crate::run(&bad.to_string()).is_err());
+}
+
+// Reuse kit Wasm under a fresh account. Its embedded Tokens table prefix
+// should be inaccessible to the newly named service. The query root's type
+// needs no project-specific table, keeping this test independent of the SDK.
+fn stage_pair(name: &str, now: u32) -> Value {
+    let slots = [
+        &include_bytes!("../kit/tokens.z")[..],
+        &include_bytes!("../kit/tickets+1.z")[..],
+    ]
+    .map(|data| miniz_oxide::inflate::decompress_to_vec_zlib(data).unwrap());
+    let digests = slots.each_ref().map(|data| hx(sha256(data)));
+    let [app, query] = slots;
+    STAGED.set([app, query, Vec::new()]);
+    json!({"op":"boot","now":now,"app":name,"services":digests})
+}
+
+#[test]
+fn staging_checks_each_pair_and_rejects_reserved_identities() {
+    let now = 1_800_000_000u32;
+    let mut s = None;
+    for name in [
+        "", "give+1", "x-http", "psi", "tokens", "tickets", "alice", "http", "transact",
+    ] {
+        let msg = stage_pair(name, now);
+        assert!(
+            run(&mut s, &serde_json::to_vec(&msg).unwrap()).is_err(),
+            "{name}"
+        );
+    }
+    let mut bad = stage_pair("give", now);
+    bad["services"][1] = bad["services"][0].clone();
+    assert!(run(&mut s, &serde_json::to_vec(&bad).unwrap())
+        .unwrap_err()
+        .contains("hash mismatch"));
+    let good = stage_pair("give", now);
+    STAGED.with(|slots| slots.borrow_mut()[2] = vec![0; 8]);
+    let bytes = serde_json::to_vec(&good).unwrap();
+    assert!(run(&mut s, &bytes).unwrap_err().contains("complete hash"));
+    assert!(run(&mut s, &bytes).unwrap_err().contains("missing"));
+    assert!(s.is_none());
+    let init = request(&mut s, stage_pair("give", now));
+    assert_eq!(init["app"], "give");
+    assert!(run(&mut s, &bytes).is_err());
+}
+
+#[test]
+fn live_app_pair_uses_real_accounts_balances_and_rollback() {
+    let now = 1_800_000_000u32;
+    let mut s = None;
+    let boot = stage_pair("oakfund", now);
+    let init = request(&mut s, boot.clone());
+    assert_eq!(init["symbol"], "psi");
+    assert_eq!(init["precision"], 4);
+    for (i, name) in ["oakfund", "oakfund+1"].iter().enumerate() {
+        let service = init["services"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["account"] == *name)
+            .unwrap();
+        assert_eq!(service["source"], "project");
+        assert_eq!(service["sha256"], boot["services"][i]);
+        let view = read(
+            &mut s,
+            "bob",
+            "accounts",
+            &format!(r#"{{getAccount(accountName:"{name}"){{accountNum}}}}"#),
+        );
+        assert_eq!(view["getAccount"]["accountNum"], *name);
+    }
+    let initial = request(&mut s, json!({"op":"balances"}));
+    assert_eq!(
+        initial["balances"],
+        json!({"alice":1_000_000,"bob":1_000_000,"carol":1_000_000,"door":1_000_000,"other":1_000_000})
+    );
+    assert_eq!(
+        initial["trace"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|x| *x == "tokens.getbalance")
+            .count(),
+        USERS.len()
+    );
+    let view = read(&mut s, "bob", "oakfund", "{__typename}");
+    assert_eq!(view["__typename"], "Query");
+    let token = read(&mut s, "alice", "tokens", "{tokens(ids:[1]){id precision}}");
+    assert_eq!(token["tokens"][0]["precision"], 4);
+
+    let lookup =
+        json!({"service":"tokens","method":"getNamed","args":{"issuer":"psi","name":"psi"}});
+    let call =
+        |user: &str, actions: Value| json!({"op":"submit","now":now,"user":user,"actions":actions});
+    for user in ["psi", "mint", "oakfund", "http", ""] {
+        let message = call(user, json!([lookup]));
+        assert!(run(&mut s, &serde_json::to_vec(&message).unwrap())
+            .unwrap_err()
+            .contains("test account"));
+    }
+    let answer = request(&mut s, call("alice", json!([lookup])));
+    let id: Option<u32> =
+        psio::from_pssz(&hex(answer["returns"][0].as_str().unwrap()).unwrap()).unwrap();
+    assert_eq!(id, Some(1));
+
+    let pay = json!({"service":"tokens","method":"transfer","args":{
+        "token_id":1, "from":{"trustee":"bob","beneficiary":"bob","kind":0,"tag":"0"},
+        "to":{"trustee":"alice","beneficiary":"alice","kind":0,"tag":"0"},
+        "amount":{"value":1234},"memo":"Campaign 1","flags":0,"terms":0,"data":""
+    }});
+    // The staged action must execute under its new account. Even if the
+    // service bytes are identical, the DB forbids writes to Tokens' tables.
+    // Rejection also rolls back the preceding payment in this transaction.
+    let init = actions::pack(account!("bob"), "tokens", "init", &json!({})).unwrap();
+    let staged = json!({"service":"oakfund","method":"init","bytes":hx(init.rawData)});
+    let failed = request(&mut s, call("bob", json!([pay, staged])));
+    assert_eq!(failed["ok"], false);
+    assert!(failed["error"]
+        .as_str()
+        .unwrap()
+        .contains("oakfund cannot write"));
+    assert!(failed["trace"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("oakfund.init")));
+    assert_eq!(failed["block"], answer["block"]);
+    assert!(failed.get("events").is_none());
+    assert_eq!(
+        request(&mut s, json!({"op":"balances"}))["balances"],
+        initial["balances"]
+    );
+    let spoof = request(&mut s, call("carol", json!([pay])));
+    assert_eq!(spoof["ok"], false);
+    let settled = request(&mut s, call("bob", json!([pay])));
+    assert_eq!(settled["ok"], true);
+    let rows = s.as_ref().unwrap().state.rows.clone();
+    let final_state = request(&mut s, json!({"op":"balances","now":now}));
+    assert_eq!(final_state["block"], settled["block"]);
+    assert_eq!(final_state["balances"]["bob"], 998766);
+    assert_eq!(final_state["balances"]["alice"], 1001234);
+    assert_eq!(final_state["balances"]["carol"], 1000000);
+    assert_eq!(s.as_ref().unwrap().state.rows, rows);
+
+    request(&mut s, json!({"op":"boot","now":now}));
+    let tickets = request(&mut s, json!({"op":"balances"}));
+    assert_eq!(tickets["precision"], 2);
+    assert_eq!(tickets["balances"]["bob"], 10000);
+    assert!(tickets["symbol"].is_null());
+    let old =
+        json!({"op":"query","now":now,"user":"alice","service":"oakfund","path":"/pql-schema"});
+    assert!(run(&mut s, &serde_json::to_vec(&old).unwrap()).is_err());
+}

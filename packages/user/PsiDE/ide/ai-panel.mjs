@@ -1,3 +1,4 @@
+import { createAgentChain } from "./ai-chain.mjs";
 import { createPreview } from "./ai-preview.mjs";
 import { pickCheckout } from "./ai-checkout.mjs";
 import {
@@ -364,7 +365,7 @@ export function attachAssistant({ snapshot, openCopy }) {
     $("privacy").textContent = discovering
       ? "Finding models on this Mac…"
       : paid
-        ? "OpenAI can receive project and attached source, preview text and results for up to 12 calls. Charges may apply. " +
+        ? "OpenAI can receive project and attached source, preview text and test-chain results. Sending may use all remaining calls and incur charges. " +
           ((choice === "relay" ? relay : cloud)?.remaining ?? 0) +
           " calls left."
         : {
@@ -384,7 +385,7 @@ export function attachAssistant({ snapshot, openCopy }) {
         ? 'Try Replace "One Seat" with "Workshop Pass"'
         : "Describe your app or ask about this project…";
     $("context").textContent = agentMode()
-      ? "Search, edit, build, preview & test"
+      ? "Edit, build, preview & test on a private chain"
       : "Automatic context · focused edits";
   }
   function agentMode() {
@@ -567,8 +568,8 @@ export function attachAssistant({ snapshot, openCopy }) {
       index.maxCalls =
         mode.value === "studio"
           ? Number($("budget").value)
-          : Math.min(12, provider?.remaining || 12);
-      index.preview = true;
+          : Math.min(72, provider?.remaining || 12);
+      index.preview = index.chain = true;
       catalog = index;
       showContext();
       const question = task.value.trim();
@@ -730,7 +731,9 @@ export function attachAssistant({ snapshot, openCopy }) {
         const progress = (s) => {
           if (current()) say(String(s).slice(0, 180));
         };
-        const preview = createPreview();
+        const lab = createAgentChain(progress);
+        index.chain = (tree, input, sig) => lab.run(tree, input, sig);
+        const preview = createPreview(lab);
         index.preview = (tree, input, sig) => preview.run(tree, input, sig);
         let result;
         try {
@@ -810,6 +813,8 @@ export function attachAssistant({ snapshot, openCopy }) {
           });
         } finally {
           preview.dispose();
+          lab.dispose();
+          delete index.chain;
           delete index.preview;
         }
         if (!current() || !valid()) return;

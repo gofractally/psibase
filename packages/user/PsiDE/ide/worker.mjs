@@ -49,9 +49,23 @@ onmessage = async (e) => {
             m.plugin,
             m.seed,
             m.services,
+            m.account,
           );
-        } else if (m.type === "start") lab.start(m.user, m.session);
-        else await lab.handle(m);
+        } else {
+          let ok = true;
+          if (m.type === "start") lab.start(m.user, m.session);
+          else if (m.type !== "snapshot") ok = await lab.handle(m);
+          if (m.seq)
+            postMessage({
+              lab: {
+                type: "ack",
+                seq: m.seq,
+                session: m.session,
+                ok,
+                ...lab.snapshot(),
+              },
+            });
+        }
       } catch (err) {
         postMessage({
           lab: { type: "fault", message: String(err.message || err) },
@@ -74,14 +88,42 @@ onmessage = async (e) => {
       files,
       (line) => postMessage({ seq, line }),
       previewCache,
-      { sdk, clean: e.data.clean === true, clearCache: e.data.clearCache === true },
+      {
+        sdk,
+        clean: e.data.clean === true,
+        clearCache: e.data.clearCache === true,
+      },
     );
     output.files = withSource(files, output.files);
     postMessage({
       seq,
       line: "Source snapshot · " + files.size + " files · included in release",
     });
-    if (output.files.has("server/give.wasm") && e.data.runServiceChecks) {
+    const profile =
+      files.has("pside.json") &&
+      JSON.parse(new TextDecoder().decode(files.get("pside.json"))).cargo;
+    if (
+      (e.data.nativePreview || profile === "service-v1") &&
+      profile &&
+      output.account !== "tickets"
+    ) {
+      const { nativeView } = await import("./preview-build.mjs");
+      const view = new Map(files);
+      for (const [path, data] of output.files)
+        if (path.startsWith("schema/")) view.set(path, data);
+      // A transport that the simulator does not support must not change
+      // whether the release itself builds or verifies.
+      try {
+        output.nativeView = await nativeView(view, build);
+      } catch (err) {
+        output.previewError = err.message;
+      }
+    }
+    if (
+      profile === "funding-v1" &&
+      output.files.has("server/give.wasm") &&
+      e.data.runServiceChecks
+    ) {
       const { testFunding } = await import("./test-funding.mjs");
       const { checks, refused, balances } = await testFunding(
         output.files,
@@ -89,7 +131,12 @@ onmessage = async (e) => {
       );
       output.checkedService = { checks, refused, balances };
     }
-    if (output.account === "give" && files.has("tests/adapter.ts")) {
+    if (
+      !e.data.nativePreview &&
+      profile === "funding-v1" &&
+      output.account === "give" &&
+      files.has("tests/adapter.ts")
+    ) {
       const { sourceLayout } = await import("./layout.mjs");
       const preview = new Map(files);
       preview.set("ui/adapter.ts", files.get("tests/adapter.ts"));

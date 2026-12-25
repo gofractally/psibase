@@ -6,6 +6,8 @@ use std::rc::Rc;
 #[serde(deny_unknown_fields)]
 pub struct Script {
     pub suite: String,
+    #[cfg(feature = "live")]
+    pub fixture: Option<String>,
     pub steps: Vec<Step>,
     #[serde(default)]
     pub install: Vec<Install>,
