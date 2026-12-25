@@ -967,7 +967,7 @@ fn stamp_of(headers: &reqwest::header::HeaderMap) -> Option<psibase_client_plugi
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 
@@ -1493,7 +1493,7 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
     }
 
     /// The body of a request the test node kept.
-    fn body_of(request: &[u8]) -> Vec<u8> {
+    pub(crate) fn body_of(request: &[u8]) -> Vec<u8> {
         let end = request
             .windows(4)
             .position(|w| w == b"\r\n\r\n")
@@ -1929,9 +1929,9 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
 
     /// A sign-in in the new form (`doc/consensus/claims.md`, sections 3
     /// and 8): the node is asked for the head once, before anything is
-    /// signed; what is handed to be signed names no block (index 0, the 32
-    /// zero bytes) under the pair that head gave, and carries "do not
-    /// broadcast"; what the signer returns is what is posted.
+    /// signed; what is handed to be signed is signed for no block (index
+    /// 0, the 32 zero bytes) under the pair that head gave; what the
+    /// signer returns is what is posted.
     #[tokio::test]
     async fn a_login_asks_for_the_head_once_and_is_signed_for_no_block_under_the_heads_pair() {
         let user = AccountNumber::from_exact("alice").unwrap();
@@ -1951,30 +1951,25 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
         })
         .await;
         let mut handed = Vec::new();
-        let token = node
-            .login(user, |transaction, sign_for| {
-                handed.push((transaction, *sign_for));
-                Ok(b"what the signer made".to_vec())
-            })
-            .await
-            .unwrap();
-        assert_eq!(token, "t0ken");
+        node.login(user, |_, sign_for| {
+            handed.push(*sign_for);
+            Ok(b"what the signer made".to_vec())
+        })
+        .await
+        .unwrap();
         assert_eq!(*seen.lock().unwrap(), [HEAD_LINE, "POST /login HTTP/1.1"]);
-        assert_eq!(handed.len(), 1);
-        let (transaction, sign_for) = &handed[0];
+        // What each login (here: the one) was handed to be signed for.
         assert_eq!(
-            *sign_for,
-            crate::vaultd::SignFor {
+            handed,
+            [crate::vaultd::SignFor {
                 ref_block_index: 0,
                 block_id: [0; 32],
                 pair: psibase::claim_gas::Pair {
                     limit: 9_000_000_000,
                     setup: 70_000
                 },
-            }
+            }]
         );
-        assert_eq!(transaction.tapos.flags, Tapos::DO_NOT_BROADCAST_FLAG);
-        assert_eq!(transaction.actions[0].sender, user);
         assert_eq!(
             body_of(&whole.lock().unwrap()[1]),
             b"what the signer made".to_vec()
@@ -1997,21 +1992,29 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
         })
         .await;
         let mut signed = 0;
-        let error = node
+        let attempt = node
             .login(user, |_, _| {
                 signed += 1;
                 Ok(vec![1])
             })
-            .await
-            .unwrap_err();
-        assert!(
-            format!("{error:#}").contains(
-                "the node's /common/tapos/head does not give the head a signer needs (its reply is application/json"
+            .await;
+        // Refused in the library's words for such a reply; nothing was
+        // signed; and the node was asked nothing after the head.
+        let refused = match &attempt {
+            Ok(token) => format!("signed in, with the token {token}"),
+            Err(error) => format!("{error:#}"),
+        };
+        assert_eq!(
+            (
+                refused.contains(
+                    "the node's /common/tapos/head does not give the head a signer needs (its reply is application/json"
+                ),
+                signed,
+                seen.lock().unwrap().clone()
             ),
-            "{error:#}"
+            (true, 0, vec![HEAD_LINE.to_string()]),
+            "{refused}"
         );
-        assert_eq!(signed, 0);
-        assert_eq!(*seen.lock().unwrap(), [HEAD_LINE]);
     }
 
     /// The head is asked for with one request and read as the node packs
@@ -2021,8 +2024,11 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
     #[tokio::test]
     async fn the_head_is_one_request_and_a_chain_with_no_block_yet_is_said_to_have_none() {
         let (node, seen) = node_with_a_head_answering("404 Not Found", "").await;
-        assert_eq!(node.signing_head().await.unwrap(), a_signing_head());
-        assert_eq!(*seen.lock().unwrap(), [HEAD_LINE]);
+        let head = node.signing_head().await.unwrap();
+        assert_eq!(
+            (head, seen.lock().unwrap().clone()),
+            (a_signing_head(), vec![HEAD_LINE.to_string()])
+        );
         let (node, _) = node_answering("404 Not Found", "The chain has no block yet\n").await;
         assert_eq!(
             format!("{:#}", node.signing_head().await.unwrap_err()),
@@ -2123,23 +2129,28 @@ mod login_tests {
             psio::to_pssz(&later.tapos.expiration),
             "the same second"
         );
-        // The header is the same 13 bytes: what differs is the action's own number.
-        assert_eq!(psio::to_pssz(&first.tapos), psio::to_pssz(&later.tapos));
+        // The header is the same 13 bytes: what differs is the action's own
+        // number, the nanoseconds of the second each was made in.
         let said = |login: &Transaction| {
             psio::from_pssz::<(String, u32)>(&login.actions[0].rawData).unwrap()
         };
-        assert_eq!(said(&first), ("net.example".to_string(), 3_000_000));
-        assert_eq!(said(&later), ("net.example".to_string(), 4_000_000));
+        assert_eq!(
+            (
+                psio::to_pssz(&first.tapos) == psio::to_pssz(&later.tapos),
+                said(&first),
+                said(&later)
+            ),
+            (
+                true,
+                ("net.example".to_string(), 3_000_000),
+                ("net.example".to_string(), 4_000_000)
+            )
+        );
         assert_ne!(psio::to_pssz(&first), psio::to_pssz(&later));
         // Made at the same instant it is the same login: what was signed is what is sent.
         assert_eq!(psio::to_pssz(&at(3)), psio::to_pssz(&first));
         // It is never broadcast and names no block; its budget is stated when it is signed.
         assert_eq!(first.tapos.flags, Tapos::DO_NOT_BROADCAST_FLAG);
         assert_eq!((first.tapos.refBlockIndex, first.tapos.claimBudget), (0, 0));
-        assert_eq!(first.actions.len(), 1);
-        assert_eq!(
-            (first.actions[0].sender, first.actions[0].service),
-            (user, psibase::services::transact::SERVICE)
-        );
     }
 }

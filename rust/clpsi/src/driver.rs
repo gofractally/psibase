@@ -2722,14 +2722,11 @@ impl Driver {
                     self.broker.forget_allowed_verifiers(&app);
                 }
             },
-            // (Only for a transaction that still waits for its head: one
-            // that was refused or signed meanwhile is told nothing more.)
             Msg::SigningHead { id, result } => match result {
                 Ok(head) => self.push(id, head),
                 Err(error) => {
-                    if self.waiting.remove(&id).is_some() {
-                        self.broker.host_fail(id, &format!("{error:#}"));
-                    }
+                    self.waiting.remove(&id);
+                    self.broker.host_fail(id, &format!("{error:#}"));
                 }
             },
             Msg::Described { id, app, lines } => {
@@ -6214,9 +6211,12 @@ pub(crate) mod tests {
     /// The head a node gives a signer that asks it: it names its head,
     /// block 7, under the pair a chain boots with.
     fn a_head() -> psibase::SigningHead {
+        // (A block's id begins with its number.)
+        let mut id = [7; 32];
+        id[..4].copy_from_slice(&7u32.to_be_bytes());
         psibase::SigningHead::of_block(
             7,
-            &[7; 32],
+            &id,
             TimePointSec::from_ticks(1_800_000_000),
             psibase::claim_gas::DEFAULT_PAIR,
         )
@@ -6259,6 +6259,194 @@ pub(crate) mod tests {
             "a transaction went to the key and the head"
         );
         assert!(driver.waiting.is_empty(), "a transaction waits");
+    }
+
+    // -----------------------------------------------------------------
+    // The order of a signing (`doc/consensus/claims.md`, section 8)
+
+    /// What happened, in the order it happened: what the person did, as a
+    /// test does it, and what the node was asked, as the node got it.
+    type Story = std::sync::Arc<std::sync::Mutex<Vec<String>>>;
+
+    /// A node that gives a signer `head`, refuses every push with `refusal`
+    /// (status 500, whose body is the answer of a refused push), and knows
+    /// nothing else (404). It writes each asking for the head and each
+    /// push into the story when it gets it. The second value: every
+    /// request it got, whole.
+    async fn a_node_that_tells(
+        story: &Story,
+        head: psibase::SigningHead,
+        refusal: String,
+    ) -> (Node, std::sync::Arc<std::sync::Mutex<Vec<Vec<u8>>>>) {
+        use crate::node::tests::{head_answer, node_playing, HEAD_LINE};
+        let story = story.clone();
+        let (node, _, whole) = node_playing(move |line, _| {
+            let tell = |what: &str| story.lock().unwrap().push(what.to_string());
+            if line == HEAD_LINE {
+                tell("the node is asked for the head");
+                head_answer(&head)
+            } else if line.starts_with("POST /push_transaction") {
+                tell("the transaction is pushed");
+                (
+                    "500 Internal Server Error",
+                    String::new(),
+                    refusal.clone().into_bytes(),
+                )
+            } else {
+                ("404 Not Found", String::new(), Vec::new())
+            }
+        })
+        .await;
+        (node, whole)
+    }
+
+    /// THE ORDER OF A SIGNING. The person's yes and the key's passphrase
+    /// come first; THEN the node is asked for the head, once, over the
+    /// connection clpsi has; then the transaction is made for the block
+    /// that head names, signed and pushed, once. Nothing a person waits on
+    /// comes between the head and the signature.
+    ///
+    /// What is pushed names the head's block by its index and states the
+    /// budget of one signature under the head's pair, and its proof is the
+    /// key's signature of the hash of that block's whole id and the
+    /// transaction's id: not of the id.
+    ///
+    /// The node refuses the push in the two ways a transaction is refused
+    /// that names a block the chain does not hold. Neither says that
+    /// another block was signed than is there: the plugin is told, in the
+    /// refusal's words, and nothing is signed again.
+    #[tokio::test]
+    async fn the_head_is_asked_once_after_the_yes_and_the_passphrase_and_a_refused_push_is_not_signed_again(
+    ) {
+        use p256::ecdsa::signature::hazmat::PrehashVerifier;
+        use p256::pkcs8::DecodePublicKey;
+        let transacts = "transaction references non-existing block";
+        let hex: String = transacts.bytes().map(|b| format!("{b:02x}")).collect();
+        let refusals = [
+            // The node's own words, as it writes them where no service ran.
+            (
+                psibase::NAMES_NO_BLOCK.to_string(),
+                psibase::NAMES_NO_BLOCK,
+            ),
+            // Transact's, as the node answers a service's abort.
+            (
+                crate::refusal::answer("service", "", &hex, transacts),
+                transacts,
+            ),
+        ];
+        for (at, (answer, words)) in refusals.into_iter().enumerate() {
+            let (mut driver, shop, _one, _two, home) = two_terminals(&format!("order-{at}"));
+            let mall = a_mall(&mut driver);
+            has_a_locked_key(&mut driver, &home);
+            // The head the node gives: its newest final block, 387, three
+            // behind its head, under a pair of the chain's own (not the
+            // one a chain boots with).
+            let head = psibase::SigningHead {
+                claimGasLimit: 9_000_000_000,
+                claimGasSetup: 70_000,
+                ..crate::node::tests::a_signing_head()
+            };
+            let story = Story::default();
+            let (node, requests) = a_node_that_tells(&story, head, answer).await;
+            driver.node = node.clone();
+            let tell = |what: &str| story.lock().unwrap().push(what.to_string());
+            let asked = |driver: &Driver| {
+                format!(
+                    "asked: {}",
+                    driver.question(2).map_or("nothing", |q| q.title.as_str())
+                )
+            };
+            // (A request of this test's own, which the node answers after
+            // whatever was sent to it before: an asking for the head that
+            // came too early is in the story before the person's next
+            // step is.)
+            let nothing = number("nothing");
+
+            // Terminal 2's view leads to a transaction that crosses apps:
+            // it is put before the person there.
+            let serving = the_mall_asks_the_shop(&mut driver, &mall, &shop, 2, 12);
+            the_plugin_submits(&mut driver, &shop, serving, 52);
+            let end = Instant::now() + Duration::from_secs(60);
+            while driver.question(2).is_none() && Instant::now() < end {
+                driver.step(Duration::from_millis(50)).await;
+            }
+            tell(&asked(&driver));
+            let _ = node.schema(nothing).await;
+            tell("the person says yes");
+            driver.answer(2, Answer::Choice(0));
+            tell(&asked(&driver));
+            let _ = node.schema(nothing).await;
+            tell("a wrong passphrase");
+            driver.answer(2, Answer::Text("not the passphrase".to_string()));
+            tell(&asked(&driver));
+            let _ = node.schema(nothing).await;
+            tell("the passphrase");
+            driver.answer(2, Answer::Text("a passphrase".to_string()));
+            tell(&asked(&driver));
+            // The head comes; the transaction is signed and pushed; the
+            // node's refusal comes back and the plugin is told.
+            while shop.replies(52).is_empty() && Instant::now() < end {
+                driver.step(Duration::from_millis(50)).await;
+            }
+            for (how, said) in shop.replies(52) {
+                tell(&format!(
+                    "the plugin is told, {how}: {}",
+                    psio::from_pssz::<String>(&said).unwrap_or_default()
+                ));
+            }
+            // (What would sign again by itself has had its turn.)
+            let _ = node.schema(nothing).await;
+            driver.settle();
+            let _ = node.schema(nothing).await;
+
+            let happened = story.lock().unwrap().clone();
+            assert_eq!(
+                happened,
+                [
+                    "asked: Sign this transaction?".to_string(),
+                    "the person says yes".to_string(),
+                    "asked: Passphrase of your key".to_string(),
+                    "a wrong passphrase".to_string(),
+                    "asked: Passphrase of your key".to_string(),
+                    "the passphrase".to_string(),
+                    "asked: nothing".to_string(),
+                    "the node is asked for the head".to_string(),
+                    "the transaction is pushed".to_string(),
+                    format!(
+                        "the plugin is told, {ERROR}: {}",
+                        failure(kind::CHAIN, words)
+                    ),
+                ],
+                "refused with: {words}"
+            );
+
+            // WHAT WAS PUSHED.
+            let pushed: Vec<Vec<u8>> = requests
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|request| request.starts_with(b"POST /push_transaction"))
+                .map(|request| crate::node::tests::body_of(request))
+                .collect();
+            let signed: psibase::SignedTransaction = psio::from_pssz(&pushed[0]).unwrap();
+            let stated = signed.transaction.decode().unwrap();
+            let id = psibase::sha256(signed.transaction.bytes());
+            let key = p256::ecdsa::VerifyingKey::from(
+                p256::PublicKey::from_public_key_der(&driver.vault.spki("alice").unwrap()).unwrap(),
+            );
+            let signature = p256::ecdsa::Signature::from_slice(&signed.proofs[0]).unwrap();
+            let is_of = |hash: &[u8; 32]| key.verify_prehash(hash, &signature).is_ok();
+            assert_eq!(
+                (
+                    stated.tapos.refBlockIndex,
+                    Some(stated.tapos.claimBudget),
+                    is_of(&psibase::signed_hash(&head.refBlockId, &id)),
+                    is_of(&id),
+                ),
+                (3, head.signature_budget(1), true, false),
+                "refused with: {words}"
+            );
+        }
     }
 
     fn pay() -> Vec<host::Action> {
