@@ -148,7 +148,12 @@ test("what a key signs takes a block's id and an id of 32 bytes, and never the z
 });
 
 // ---- the block an index names (claims.md, section 4) ----
-// Held here to the RULE, by walking the record a node keeps as its chain grows: every block is written to the slot
+
+test("an index names the block the file says: every head and index of its list", () => {
+    for (const c of signed.namedBlock) assert.equal(namedBlock(c.head, c.refBlockIndex), c.names, `head ${c.head}, index ${c.refBlockIndex}`);
+});
+
+// And the RULE itself, by walking the record a node keeps as its chain grows: every block is written to the slot
 // of its low 7 bits; a multiple of 8,192 also to the old slot of the low 7 bits of its number / 8,192; and the
 // chain's first block (2) stands in the first old slot (index 128) until block 1,048,576 takes it.
 
