@@ -100,6 +100,64 @@ namespace tree_by_hand
       return over(previous, leaves, 0, static_cast<std::uint32_t>(leaves.size()));
    }
 
+   // The lengths of the hashes on the path of leaf `index` of `count`
+   // leaves, from the leaf up: the other side of each node, 32 bytes
+   // where it is one leaf and 16 where it is a node. Counted in 64 bits.
+   inline std::vector<std::uint8_t> pathLengths(std::uint64_t index, std::uint64_t count)
+   {
+      std::vector<std::uint8_t> down;
+      std::uint64_t             a = 0, b = count;
+      while (b - a > 1)
+      {
+         std::uint64_t k = 1;
+         while (k * 2 < b - a)
+            k *= 2;
+         const auto other = index < a + k ? b - (a + k) : k;
+         down.push_back(other == 1 ? 32 : 16);
+         if (index < a + k)
+            b = a + k;
+         else
+            a += k;
+      }
+      return {down.rbegin(), down.rend()};
+   }
+
+   // The root from one leaf and its path (from the leaf up), by the
+   // definition of the tree over [a, b), counted in 64 bits: a tree of
+   // more than 2^31 leaves has a node of level 32 at its top.
+   inline std::vector<char> rootFromPath(const Checksum256&                    previous,
+                                         const Checksum256&                    leaf,
+                                         std::uint64_t                         index,
+                                         std::uint64_t                         a,
+                                         std::uint64_t                         b,
+                                         const std::vector<std::vector<char>>& path,
+                                         std::size_t                           depth = 0)
+   {
+      if (b - a == 1)
+         return {leaf.begin(), leaf.end()};
+      std::uint64_t k     = 1;
+      std::uint32_t level = 1;
+      while (k * 2 < b - a)
+      {
+         k *= 2;
+         ++level;
+      }
+      const auto&       other = path.at(path.size() - 1 - depth);
+      const bool        isLeft = index < a + k;
+      const auto        under = isLeft ? rootFromPath(previous, leaf, index, a, a + k, path, depth + 1)
+                                       : rootFromPath(previous, leaf, index, a + k, b, path, depth + 1);
+      std::vector<char> pre{'\x01'};
+      pre.insert(pre.end(), previous.begin(), previous.end());
+      put32(pre, level);
+      put32(pre, static_cast<std::uint32_t>(a >> level));
+      const auto& left  = isLeft ? under : other;
+      const auto& right = isLeft ? other : under;
+      pre.insert(pre.end(), left.begin(), left.end());
+      pre.insert(pre.end(), right.begin(), right.end());
+      const auto full = hash(pre);
+      return {full.begin(), full.begin() + 16};
+   }
+
    // Bytes of the file as a hash of the tree (none, 32 or 16 bytes)
    inline TreeHash treeHash(const std::vector<char>& bytes)
    {

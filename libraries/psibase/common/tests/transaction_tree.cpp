@@ -6,6 +6,8 @@
 
 #include <psibase/TransactionTree.hpp>
 
+#include "tree_by_hand.hpp"
+
 #include <catch2/catch_all.hpp>
 
 #include <algorithm>
@@ -421,5 +423,80 @@ TEST_CASE("A path proves its leaf and the leaf's place, and nothing folds a wron
             CHECK(!foldTransactionTreePath(previous, leaves[i], 0, 1, {&root, 1}));
          }
       }
+   }
+}
+
+// A proof says its own number of leaves, and whoever checks one is handed
+// it by somebody else: every place and number that fit in 32 bits are
+// folded as the definition says, or refused. Above 2^31 leaves the top
+// node is of level 32 (index 0), and the split and the indices are
+// counted past 32 bits. What is expected is the definition in 64 bits
+// (tree_by_hand.hpp).
+TEST_CASE("A path in a tree of more than 2^31 leaves folds as the definition says",
+          "[transaction-tree]")
+{
+   Checksum256 previous, leaf;
+   previous.fill(0x5a);
+   leaf.fill(0xc3);
+   const std::uint32_t half = std::uint32_t{1} << 31;
+   const std::uint32_t most = ~std::uint32_t{0};
+   struct Place
+   {
+      std::uint32_t index, count;
+   };
+   for (const auto [index, count] :
+        {Place{half, half + 1}, Place{0, half + 1}, Place{half - 1, half + 1}, Place{0, most},
+         Place{most - 1, most}, Place{half, most}, Place{half - 1, most}, Place{0, half},
+         Place{half - 1, half}, Place{half + 7, half + (half >> 1) + 5}, Place{12345, most - 12345}})
+   {
+      INFO("leaf " << index << " of " << count);
+      const auto expected = tree_by_hand::pathLengths(index, count);
+
+      std::vector<std::vector<char>> byHand;
+      std::vector<TreeHash>          path;
+      for (std::size_t i = 0; i < expected.size(); ++i)
+      {
+         byHand.emplace_back(expected[i], static_cast<char>(0x10 + i));
+         TreeHash hash;
+         hash.size = expected[i];
+         std::memcpy(hash.bytes.data(), byHand.back().data(), expected[i]);
+         path.push_back(hash);
+      }
+      const auto root   = tree_by_hand::rootFromPath(previous, leaf, index, 0, count, byHand);
+      const auto folded = foldTransactionTreePath(previous, leaf, index, count, path);
+      REQUIRE(folded.has_value());
+      CHECK(*folded == tree_by_hand::treeHash(root));
+
+      // No such leaf; a hash too few or too many; a hash of the other length
+      CHECK(!foldTransactionTreePath(previous, leaf, count, count, path));
+      auto fewer = path;
+      fewer.pop_back();
+      CHECK(!foldTransactionTreePath(previous, leaf, index, count, fewer));
+      auto more = path;
+      more.push_back(path.back());
+      CHECK(!foldTransactionTreePath(previous, leaf, index, count, more));
+      auto other      = path;
+      other[0].size   = other[0].size == 32 ? 16 : 32;
+      CHECK(!foldTransactionTreePath(previous, leaf, index, count, other));
+   }
+
+   // The last leaf of 2^31 + 1, written out: its path is the one node
+   // over the 2^31 leaves before it, and the root is the node of level
+   // 32, index 0
+   {
+      TreeHash left;
+      left.size = 16;
+      left.bytes.fill(0x77);
+      std::vector<char> pre{'\x01'};
+      pre.insert(pre.end(), previous.begin(), previous.end());
+      for (unsigned char byte : {32, 0, 0, 0, 0, 0, 0, 0})
+         pre.push_back(static_cast<char>(byte));
+      pre.insert(pre.end(), 16, '\x77');
+      pre.insert(pre.end(), leaf.begin(), leaf.end());
+      const auto full = sha256(pre.data(), pre.size());
+      const auto top  = foldTransactionTreePath(previous, leaf, half, half + 1, {&left, 1});
+      REQUIRE(top.has_value());
+      CHECK(top->size == 16);
+      CHECK(std::memcmp(top->bytes.data(), full.data(), 16) == 0);
    }
 }
