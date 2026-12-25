@@ -26,6 +26,11 @@ namespace UserService
           "The inviter's deposit with the invite service holds less than the resources named";
       constexpr std::string_view notEnoughResources =
           "Resources provided for the invite are below the required minimum";
+      constexpr std::string_view reserveTooSmall =
+          "The reserve named for the invite is less than the transaction that creates the account "
+          "is expected to cost now";
+      constexpr std::string_view reserveTooLarge =
+          "The reserve named for the invite is more than twice what the invite service quotes";
       constexpr std::string_view inviteIdTaken   = "Invite ID already taken";
       constexpr std::string_view inviteCorrupted = "Invite is corrupted";
       constexpr std::string_view fprintInvalid   = "Fingerprint is invalid";
