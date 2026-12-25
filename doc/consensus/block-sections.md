@@ -729,14 +729,20 @@ Rust node does not make the tree of a body twice: a block
 that passed the check is executed without feeding the tree again, and
 the header it writes has the `trxHash` and the block the `proofHash` that
 were checked. That is safe because execution runs every transaction of
-exactly those sections, in order, or fails the block. A block that did
-not come through this check (one read back from the block log, one a
-producer builds) is hashed as it is executed or built, each transaction's
-leaf from the id its execution computed. The C++ node makes the tree twice
-for a block it received: on arrival (`Block::bodyMatchesHeader`) and
-again, from the block's sections, when it executes the block
-(`Block::executionRoot()`). That is a cost and not a difference in what is
-accepted, since both nodes end in the comparison of the block's id.
+exactly those sections, in order, or fails the block. In the Rust node a
+block that did not come through this check (one read back from the block
+log, one a producer builds) is hashed as it is executed or built, each
+transaction's leaf from the id its execution computed. The C++ node makes
+the tree twice for a block it received: on arrival
+(`Block::bodyMatchesHeader`) and again, from the block's sections, when it
+executes the block (`Block::executionRoot()`). Every block the C++ node
+runs and did not build, one read back from its block log included, takes
+its root that second way: once, at the end of the run, from the block's
+own sections, and it is held to its header through the header that run
+writes. A block the C++ producer builds is hashed as each transaction is
+added, its id hashed again from the bytes that go into the block. These
+are costs and not differences in what is accepted: both nodes end in the
+comparison of the block's id.
 V: any block of `blocks`, altered in one byte of `transactions`, of
 `subjectiveData` or of `proofs`, or in its `proofHash` member, or with a
 section one entry short, fails the check with the same header and id; the
