@@ -20,6 +20,13 @@
 // for a touch. The passkey's answer and the unlock secret are wiped as
 // soon as the box is made (`boxFor`).
 //
+// AN ADMIN WHOSE WAY IN IS A SECRET KEY (gofractally/psibase#3019) is asked
+// for the key where a passkey is touched, at EVERY change: the page keeps
+// nothing of it between two. Its 32 bytes go where the passkey's answer
+// goes, into the same call (`boxFor`), which makes the same unlock secret
+// and the same box and wipes the bytes; the vault cannot tell which it was
+// shown. What the vault refuses is then said of a key (`keyWords`).
+//
 // A secret's value goes to the node in that one request and is kept
 // nowhere on the page: not in state, not in storage, not in an error.
 //
@@ -28,11 +35,13 @@
 // change is sent without one.
 import {
     AdminLoginError,
+    KEY_NOT_SEALED,
     NO_PRF,
     type Passkeys,
     type UsedPasskey,
     boxFor,
     fromBase64Url,
+    keyWords,
     prfOf,
     toBase64Url,
 } from "./admin-login.ts";
@@ -129,6 +138,21 @@ export const touchOptions = (c: TouchChallenge): PublicKeyCredentialRequestOptio
     } as AuthenticationExtensionsClientInputs,
 });
 
+/**
+ * The node's challenge as a key's touch needs it: its key and its nonce.
+ * (What names a passkey, `rpId` and `credentialId`, is not asked for: a
+ * key has neither.)
+ */
+export const parseKeyChallenge = (body: unknown): { publicKey: string; nonce: string } => {
+    const b = record(body);
+    if (!b || typeof b.publicKey !== "string" || typeof b.nonce !== "string")
+        throw new Error("The node gave no challenge for the secret key.");
+    return { publicKey: b.publicKey, nonce: b.nonce };
+};
+
+/** Asks the person for the admin's secret key: its 32 bytes (`readKey`), which the touch wipes. Rejects if it was not given. */
+export type AskKey = () => Promise<Uint8Array>;
+
 export type VaultChange = "set-secret" | "remove-secret" | "prepare" | "activate";
 
 type Fetch = (address: string, init?: RequestInit) => Promise<Response>;
@@ -182,33 +206,76 @@ export const vaultAdmin = (ask: Fetch = (address, init) => fetch(address, init))
         if (!box) throw new AdminLoginError(0, NO_PRF);
         return { nonce: challenge.nonce, box: toBase64Url(box) };
     };
+    /** A refusal of the node's, said of a key: the vault's sentences name a passkey. */
+    const ofKey = (e: unknown): unknown =>
+        e instanceof AdminLoginError ? new AdminLoginError(e.status, keyWords(e.message)) : e;
+    /**
+     * One touch by an admin whose way in is a secret key. The person is
+     * asked FIRST (a closed box sends nothing, and no challenge of the
+     * node's waits while they look for the key); then a challenge of the
+     * node's, and the key's 32 bytes where the passkey's answer stands:
+     * `boxFor`, the same call, which wipes them. Nothing of the key is
+     * kept for a next touch, and nothing of it is in what is thrown.
+     */
+    const touchByKey = async (askKey: AskKey): Promise<{ nonce: string; box: string }> => {
+        const key: unknown = await askKey();
+        try {
+            if (!(key instanceof Uint8Array) || key.length !== 32)
+                throw new Error("The secret key was not read: nothing was sent.");
+            let challenge: { publicKey: string; nonce: string };
+            try {
+                challenge = parseKeyChallenge(await post("/vault/challenge", {}));
+            } catch (e) {
+                throw ofKey(e);
+            }
+            const { box } = await boxFor(key, challenge);
+            if (!box) throw new AdminLoginError(0, KEY_NOT_SEALED);
+            return { nonce: challenge.nonce, box: toBase64Url(box) };
+        } finally {
+            if (key instanceof Uint8Array) key.fill(0);
+        }
+    };
     /**
      * One change to one name. `development`: the vault's view said the node
-     * is a test node, which has no passkey to touch. `value` only for
-     * `set-secret`; it is in the request and nowhere else.
+     * is a test node, whose vault asks for no touch. Otherwise the touch
+     * is the admin's: `key` asks for the secret key of an admin who has
+     * one, `passkeys` are the browser's for one who has a passkey.
+     * `value` only for `set-secret`; it is in the request and nowhere else.
      */
     const change = async (
         method: VaultChange,
         label: string,
-        how: { passkeys: Passkeys; development: boolean; value?: string },
+        how: { passkeys?: Passkeys; key?: AskKey; development: boolean; value?: string },
     ): Promise<VaultContents> => {
         if (!validLabel(label))
             throw new Error(
                 "A name in the vault is the service's account, a dot, and a name: lower-case letters, digits and hyphens, such as x-signup.github.",
             );
         if (method === "set-secret" && !how.value) throw new Error("The secret is empty.");
+        const proof = async () => {
+            if (how.key) return touchByKey(how.key);
+            if (how.passkeys) return touch(how.passkeys);
+            throw new Error("A change to the node's vault needs the admin's passkey or secret key.");
+        };
         const body = {
             label,
             ...(method === "set-secret" ? { value: how.value } : {}),
-            ...(how.development ? {} : { touch: await touch(how.passkeys) }),
+            ...(how.development ? {} : { touch: await proof() }),
         };
-        const view = parseVaultContents(await post(`/vault/${method}`, body));
+        let answer: unknown;
+        try {
+            answer = await post(`/vault/${method}`, body);
+        } catch (e) {
+            throw how.key ? ofKey(e) : e;
+        }
+        const view = parseVaultContents(answer);
         if (!view) throw new Error("The node's answer about its vault is not one.");
         return view;
     };
     return {
         contents,
         touch,
+        touchByKey,
         change,
         /** Forgets everything the vault holds in memory: the node stops serving until an admin signs in again. */
         lock: async (): Promise<void> => {
