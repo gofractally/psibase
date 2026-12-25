@@ -60,6 +60,13 @@ def action(sender, service, method, raw):
     return u32(28) + sender + service + method + u32(28) + raw
 
 
+def login_data(root_host, nonce):
+    """The data of a sign-in's one action, loginSys: rootHost (text), nonce (u32). 8 as a u32
+    (the size of the fixed part), the offset of the text from the start of the fixed part (8),
+    the nonce, then the text's bytes with no length before them."""
+    return u32(8) + u32(8) + u32(nonce) + root_host.encode()
+
+
 def claim(code_id, raw):
     assert len(code_id) == 8
     return u32(12) + code_id + u32(12) + raw
@@ -229,6 +236,7 @@ ALICE = bytes.fromhex("00000000008f1709")
 TOKENS = bytes.fromhex("00000000f46aa61f")
 CREDIT = bytes.fromhex("000000000000483b")
 LOGIN_SERVICE = bytes.fromhex("000000b8f5f1d21f")   # transact
+LOGIN_SYS = bytes.fromhex("000000801be8b212")       # the method loginSys
 EMPTY_MODULE = bytes.fromhex("0061736d01000000")
 KEY = bytes.fromhex("3036301006072a8648ce3d020106052b8104000a03220002207bba70bc66309baa582a6ac120fd52"
                     "d68026c51f6326f8ccedcbd2c1b7eb82")
@@ -305,7 +313,8 @@ def signed_transaction_file():
         tx_case("no claim", (1_800_000_008, 0, 387 & 0x7F, 0), [credit], [], 387, b387,
                 "nothing signs it, and its budget is 0"),
         tx_case("a sign-in: it names no block", (1_800_000_008, 1, 0, 0x2000),
-                [action(ALICE, LOGIN_SERVICE, CREDIT, bytes.fromhex("aabbccdd"))], one_claim,
+                [action(ALICE, LOGIN_SERVICE, LOGIN_SYS, login_data("psibase.io", 0x01020304))],
+                one_claim,
                 None, NO_BLOCK,
                 "32 zero bytes stand where a block's id would; it carries flag 1 (do not "
                 "broadcast) and is never in a block"),
@@ -328,6 +337,10 @@ def signed_transaction_file():
                  "0 until block 1,048,576 takes that slot; a slot never written names nothing"],
         "header": header_cases,
         "signingHead": heads,
+        "loginData": [{"rootHost": host, "nonce": nonce, "method": hx(LOGIN_SYS),
+                       "packed": hx(login_data(host, nonce))}
+                      for host, nonce in (("psibase.io", 0x01020304), ("psibase.io", 0),
+                                          ("", 7), ("m\u00fcnchen.example", 0xFFFFFFFF))],
         "transactions": tx,
         "namedBlock": named,
     }

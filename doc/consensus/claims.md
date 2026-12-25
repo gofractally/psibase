@@ -63,7 +63,9 @@ be used as a transaction, nor a transaction as a sign-in. It carries flag 1 (do 
 broadcast); a node refuses a sign-in without it. Its one action, `loginSys`, carries
 `rootHost` (text) and `nonce` (u32), in that order: a sign-in is accepted once and expires on a
 whole second, so the signer puts in `nonce` any number two sign-ins of that second do not
-share (the fraction of the second, or a count).
+share (the fraction of the second, or a count). Packed, that data is
+`08000000 | 08000000 | nonce | the text's bytes`; the action's method is `loginSys`
+(`000000801be8b212`).
 
 A proof is what it was: for a signature, the signature of `signedHash` under the claim's key.
 
@@ -325,7 +327,7 @@ ever carries. Checks of producers' signatures are not metered.
 
 | File | What it pins |
 |---|---|
-| `vectors/signed-transaction.json` | the 13 bytes; id and `signedHash`; the named block; the head |
+| `vectors/signed-transaction.json` | the 13 bytes; ids; a sign-in's data; named block; head |
 | `vectors/claim-gas.json` | the pattern; the pair in force; when it may change; the sums |
 | `vectors/code-id.json` | the id of code; the binding rule |
 
