@@ -28,9 +28,19 @@ pub struct Figures {
     /// Good will the peer extends you: how far the balance may stand in
     /// their favor. Their limit, set by them alone.
     pub they_extend: u64,
-    /// How much more favor the peer can show you now.
+    /// How much of what the peer extends you take: yours alone to set.
+    /// What is in effect is the smaller of the two, so the peer's good
+    /// will counts only as far as you accepted it.
+    pub you_accept: u64,
+    /// How much of what you extend the peer takes: theirs alone to set.
+    pub they_accept: u64,
+    /// How much more favor the peer can show you now: what is in effect
+    /// of their good will (the smaller of what they extend and what you
+    /// accept) and what stands in your favor.
     pub can_flow_to_you: u64,
-    /// How much favor can flow back to the peer now.
+    /// How much favor can flow back to the peer now: what is in effect of
+    /// your good will (the smaller of what you extend and what they
+    /// accept) and what stands in their favor.
     pub can_flow_to_them: u64,
     pub your_fee_ppm: u32,
     pub their_fee_ppm: u32,
@@ -56,6 +66,7 @@ pub fn figures(line: &Line, you: AccountNumber) -> Figures {
         }
     }
     let (you_extend, they_extend) = pick(low, line.low_limit, line.high_limit);
+    let (you_accept, they_accept) = pick(low, line.low_accept, line.high_accept);
     let (your_fee_ppm, their_fee_ppm) = pick(low, line.low_fee, line.high_fee);
     let (your_forwarding, their_forwarding) = pick(low, line.low_forward, line.high_forward);
     Figures {
@@ -64,6 +75,8 @@ pub fn figures(line: &Line, you: AccountNumber) -> Figures {
         shown_by_you: balance.max(0) as u64,
         you_extend,
         they_extend,
+        you_accept,
+        they_accept,
         can_flow_to_you: capacity(line, you),
         can_flow_to_them: capacity(line, peer),
         your_fee_ppm,
@@ -163,11 +176,19 @@ mod tests {
             high: account!("bob"),
             low_limit,
             high_limit,
+            // Each takes whatever the other extends, where a test does
+            // not say otherwise.
+            low_accept: favor::routing::MAX_AMOUNT,
+            high_accept: favor::routing::MAX_AMOUNT,
             balance,
             low_fee: 100,
             high_fee: 2_000,
             low_forward: true,
             high_forward: false,
+            low_class: favor::class::OWN,
+            high_class: favor::class::OWN,
+            room_into_low: 0,
+            room_into_high: 0,
             revision: 1,
         }
     }
@@ -177,12 +198,17 @@ mod tests {
         assert!(account!("alice").value < account!("bob").value);
     }
 
-    /// An invite of 200: the inviter (alice, the lower name) extended 200
-    /// and all of it stands in her favor.
+    /// An invite of 200: the inviter (alice, the lower name) extended 200,
+    /// the newcomer accepted it by taking the invite, and all of it stands
+    /// in her favor. The row is as `invite_favor` writes it: the inviter
+    /// has accepted nothing, there being nothing extended to her.
     #[test]
     fn an_invites_tie_as_each_of_the_two_sees_it() {
-        let invited = line(200 * UNIT, 0, 200 * UNIT as i64);
+        let mut invited = line(200 * UNIT, 0, 200 * UNIT as i64);
+        invited.low_accept = 0;
+        invited.high_accept = 200 * UNIT;
         let inviter = figures(&invited, account!("alice"));
+        assert_eq!((inviter.you_accept, inviter.they_accept), (0, 200 * UNIT));
         assert_eq!(inviter.peer, account!("bob"));
         assert_eq!(
             (inviter.shown_by_you, inviter.shown_to_you),
@@ -208,6 +234,7 @@ mod tests {
             (200 * UNIT, 0)
         );
         assert_eq!((newcomer.you_extend, newcomer.they_extend), (0, 200 * UNIT));
+        assert_eq!((newcomer.you_accept, newcomer.they_accept), (200 * UNIT, 0));
         assert_eq!(
             (newcomer.can_flow_to_you, newcomer.can_flow_to_them),
             (0, 200 * UNIT)
@@ -221,13 +248,36 @@ mod tests {
             (false, true)
         );
 
-        // The newcomer extends the same good will back: twice as much can flow back.
-        let both = line(200 * UNIT, 200 * UNIT, 200 * UNIT as i64);
+        // The newcomer extends the same good will back. Until the inviter
+        // accepts it, it is an offer: no more can flow back than before.
+        // (Before the acceptance there was, this read 400 at once: what
+        // one extended counted without the other's word.)
+        let mut both = line(200 * UNIT, 200 * UNIT, 200 * UNIT as i64);
+        both.low_accept = 0;
+        both.high_accept = 200 * UNIT;
         let newcomer = figures(&both, account!("bob"));
         assert_eq!(
             (newcomer.you_extend, newcomer.they_extend),
             (200 * UNIT, 200 * UNIT)
         );
+        assert_eq!(
+            (newcomer.can_flow_to_you, newcomer.can_flow_to_them),
+            (0, 200 * UNIT)
+        );
+        // She accepts half of it: that half is added.
+        both.low_accept = 100 * UNIT;
+        let newcomer = figures(&both, account!("bob"));
+        assert_eq!(
+            (newcomer.you_accept, newcomer.they_accept),
+            (200 * UNIT, 100 * UNIT)
+        );
+        assert_eq!(
+            (newcomer.can_flow_to_you, newcomer.can_flow_to_them),
+            (0, 300 * UNIT)
+        );
+        // She accepts all of it: twice as much can flow back.
+        both.low_accept = 200 * UNIT;
+        let newcomer = figures(&both, account!("bob"));
         assert_eq!(
             (newcomer.can_flow_to_you, newcomer.can_flow_to_them),
             (0, 400 * UNIT)

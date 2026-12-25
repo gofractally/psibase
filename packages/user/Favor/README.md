@@ -22,13 +22,79 @@ A TIE is you and one other person in one UNIT. A unit is one of the built-in
 ones: the ISO 4217 currencies in circulation, gold, silver, BTC, ETH, PSI
 and the hour. It is what the two count in and is tied to no token: a tie in
 `USD` moves no dollar, and a tie in `PSI` no PSI.
-Each side says how much good will it extends: how much favor it is willing to
-show the other before any comes back. Each sets only its own.
+Each side says how much good will it EXTENDS: how much favor it is willing to
+show the other before any comes back. And each says how much of the good
+will the other extends it ACCEPTS. Each sets only its own two numbers.
+
+GOOD WILL IS AN OFFER AND AN ACCEPTANCE, AND THE SMALLER OF THE TWO IS IN
+EFFECT. If Bob extends Alice a million and Alice accepts ten thousand of it,
+ten thousand is what can come to stand between them that way. If Alice has
+accepted nothing, nothing can, however much Bob extends. So anybody may
+extend anybody any amount: it moves nothing, makes nobody a way for others,
+and costs the one it is extended to nothing to leave alone. To accept
+whatever the other extends, now and later, a side accepts the most an amount
+may be (`routing::MAX_AMOUNT`; the plugin's `ACCEPT_ALL`; "all" in a view).
+There is no acceptance for an account as a whole: each is of one person, in
+one unit.
 
 One number is kept for a tie: whose favors stand on record, and how many. A
 favor shown the other way first takes away from what stands, then goes on in
-the other direction. Lowering the good will you extend never changes what
-stands on record; it only leaves less room for more.
+the other direction. Lowering the good will you extend, or what you accept,
+never changes what stands on record; it only leaves less room for more
+(none, while more stands than is in effect).
+
+### The four lists a tie can be in
+
+For each of its two accounts a tie is in exactly ONE of four lists
+(`Line::low_class` and `high_class`; the numbers are `favor::class`):
+
+| Class | The account's list | The tie is there when |
+| --- | --- | --- |
+| 0, its own | its people (`people`) | the account set its side of it at least once (`set_line`), or an invite it gave or took made it |
+| 1, offered | its offers (`offers`) | the other extended it good will, it has not answered, and it has a tie of its own with that account in another unit |
+| 2, offered by anybody else | `offersFromOthers` | the same, and it has no tie of its own with that account |
+| 3, put aside | `putAside` | it put the tie aside (`set_aside`) |
+
+The class is the second member of the two keys the lists are read by (see
+"The tables' keys" below), so a page of an account's people reads none of
+what others extended to it: any number of offers from strangers is in the
+way of nothing. Not of its people, not of its offers, and not of the search
+for a way (an offer nobody accepted has no room, and a tie with no room is
+not read: see "Finding a way").
+
+Classes 1 and 2 follow from the rows. After every change to the ties of two
+accounts they are worked out again for those two, in every unit: what one
+of them was offered and has not answered is class 1 exactly where it has a
+class 0 tie with the other among the rows that are kept, and class 2 where
+it has none. So making a tie of one's own with somebody moves everything
+that person had extended into one's offers, and that tie going moves it
+back. Classes 0 and 3 are not touched by this. The other side's class is in
+no answer.
+
+PUTTING ASIDE (`set_aside`) is for good will an account does not want among
+its offers. It is allowed where the account extends nothing on the tie and
+nothing stands on it; what the account accepts becomes nothing, and the tie
+is listed only under what it put aside. THE OTHER IS TOLD NOTHING BY IT:
+everything it can ask answers what it answered of good will nobody had
+answered. WHAT WAS PUT ASIDE STAYS ASIDE until the account takes the tie up
+again with a `set_line` of its own: where the other only raises or lowers
+what it extends, and also where it ends it and extends it again. That it
+was put aside is kept in a row of the account's own (`Asides`: the account,
+the other, the unit), which outlasts the tie's row; a tie's new row is made
+put aside where there is one. So somebody whose good will was put aside
+cannot bring it back among an account's offers, and an account has as many
+of these rows as it put aside itself and has not taken up. It is of one
+tie: what the same person extends in another unit is another offer.
+
+A TIE NOTHING IS ON IS NOT KEPT. Where neither side extends anything and
+nothing stands, the row is deleted, or never made, whatever either side
+accepted, kept, passed on or put aside: after `set_line`, `set_aside`,
+`settle` and `pay` alike. So an acceptance does not wait for an offer
+(accepting what nobody extends makes no row), the row of what was put aside
+goes when the offer is withdrawn (that it was put aside is kept beside it,
+in `Asides`), and `Lines` holds only ties something is on.
+
+### Passing favors on
 
 A favor can be recorded between two people who have no tie with each other,
 by way of people who do: Alice records a favor Carol showed her, and it goes
@@ -41,16 +107,18 @@ favor.
 Whether somebody passes favors on toward a person is part of THEIR OWN side
 of their tie with that person, as their good will and what they keep are,
 and each side is its own account's alone to set. Whoever makes a tie sets
-only their own side; the other side is NOT YET SET: it extends nothing, keeps
-nothing and passes nothing on, until that account sets it (`set_line`).
+only their own side; the other side is NOT YET SET: it extends nothing,
+accepts nothing, keeps nothing and passes nothing on, until that account
+sets it (`set_line`).
 So NOBODY PASSES A FAVOR ON OVER A TIE THEY HAVE NOT SET THEIR OWN SIDE OF:
 if Carol extends Bob good will and Bob has said nothing toward Carol, no
-favor of Alice's goes to Carol by way of Bob, however much Carol extends.
-Bob's own acts over that tie are his to make (he can record a favor Carol
-showed him); once he sets his side toward Carol, passing on (a limit of 0 is
-enough), favors of others can go that way. An invite is the inviter's act:
-the inviter's side of the tie it makes passes favors on, the newcomer's does
-not until the newcomer sets it.
+favor of Alice's goes to Carol by way of Bob, however much Carol extends,
+and no favor of Bob's own is recorded over it either (he has accepted
+nothing). Once he accepts what she extends, his own acts over that tie are
+his to make (he can record a favor Carol showed him); once his side toward
+Carol passes on (a limit of 0 is enough), favors of others can go that way.
+An invite is the inviter's act: the inviter's side of the tie it makes
+passes favors on, the newcomer's does not until the newcomer sets it.
 
 Units are independent of each other: a favor is in one unit from end to
 end, and moves no tie of another.
@@ -144,6 +212,13 @@ receipts are of kinds of their own (6 for the newcomer, 7 for the inviter:
 see "A receipt's kind") and carry no note. No note is reserved: an invite's
 favor is told by its kind, and by nothing a person could write.
 
+TAKING THE INVITE IS THE ACCEPTANCE. The tie is written with the inviter
+extending the amount and the newcomer accepting all of it, and it is the
+own tie of both: among the people of each, in no list of offers. (The
+inviter is extended nothing by it and accepts nothing.) As the favor is
+returned, as much can be shown again with no word of the newcomer's; what
+the inviter extends beyond the invite's amount is an offer like any other.
+
 `invite_favor` records the number it is given, in `PSI`'s smallest steps,
 which are the token's (4 places): 200 PSI is 2,000,000. Favor scales nothing.
 The scaling is the invite service's: its `favorDecimals` is the places of
@@ -157,7 +232,8 @@ real invite service passed need an `InviteService` package built with that
 
 | Action | Who | What |
 | --- | --- | --- |
-| `set_line(peer, unit, limit, fee_ppm, forwarding)` | you | Your side of your tie with `peer`: the good will you extend, what you keep of a favor you pass on to them, and whether favors between others may go by way of you. The first one between two accounts makes the tie; the other side is not yet set (limit 0, fee 0, passes nothing on). |
+| `set_line(peer, unit, limit, accept, fee_ppm, forwarding)` | you | Your WHOLE side of your tie with `peer`: the good will you extend, how much of the good will they extend you accept (`routing::MAX_AMOUNT`: whatever they extend), what you keep of a favor you pass on to them, and whether favors between others may go by way of you. The tie becomes your own (class 0). The first one between two accounts makes the tie; the other side is not yet set (limit 0, accepts 0, fee 0, passes nothing on). Where nothing is on the tie after it, the row is deleted or not made. |
+| `set_aside(peer, unit)` | you | Puts your tie with `peer` aside (class 3; what you accept becomes 0). Only where you extend nothing on it and nothing stands on it ("A tie is put aside only where you extend nothing on it and nothing stands on it"); "No relationship with this person" where there is none. Nothing of `peer`'s side changes, and `peer` is told nothing. It stays aside until a `set_line` of your own for the tie, also where `peer` ends what it extends and extends it again (`Asides`). |
 | `pay(payee, unit, amount, max_total, encoded_route, reference, memo)` | you | Records a favor `payee` showed you, along the way a quote sealed. |
 | `settle(peer, unit, amount, nonce)` | you | Records that `peer` returned some of the favors you have shown them. |
 | `set_receiving(request_only)` | you | Whether a favor you showed somebody is recorded only against a request of yours. |
@@ -165,6 +241,29 @@ real invite service passed need an `InviteService` package built with that
 | `revoke_request(hash)` | you | Withdraws your request of that name: its row is deleted. |
 | `invite_favor(newcomer, inviter, amount)` | the invite service | An invite's favor, in `PSI`. |
 | `rotate_key(secret)` | the account `favor` | Provisions the key quotes are sealed with. |
+
+### The tables' keys: `Lines`
+
+A tie is one row of `Lines`, keyed by its two accounts in the order of their
+numbers (`low`, `high`) and its unit. Each side has its limit, what it
+accepts, what it keeps, whether it passes on, and its class.
+
+| Key | Members | Read by |
+| --- | --- | --- |
+| 0 | `id` | a sealed way's steps (`pay`) |
+| 1 `by_pair` | `low`, `high`, `unit` | one tie; all the ties of two accounts, in every unit (one short range: where the classes are worked out) |
+| 2 `by_low` | `low`, `low_class`, `unit`, `high` | the lists of the lower account, each class a range of its own |
+| 3 `by_high` | `high`, `high_class`, `unit`, `low` | the same for the higher account |
+| 4 `into_low` | `low`, `unit`, `room_into_low`, `high` | the search: the ties into an account by their room |
+| 5 `into_high` | `high`, `unit`, `room_into_high`, `low` | the same for the higher account |
+
+A key is made of members a row stores, so the two rooms are members
+(`with_rooms` sets them on every write, from the other members), and so are
+the two classes. EVERYTHING THAT READS A TIE'S ROOM READS IT THROUGH ONE
+FUNCTION (`capacity`): what is in effect (`in_effect`: the smaller of what
+the other extends and what this side accepts) with what stands in this
+side's favor, never below nothing. The check of a sealed way, the two kept
+rooms and the queries' `canFlow` figures are that one number.
 
 `unit` is a unit's code (`Unit`, a `u16`) and every amount a `u64` of its
 smallest steps. A code that is no built-in unit's is refused with "That unit
@@ -296,12 +395,24 @@ another service's proxy is answered as nobody.
 | Field | Answers |
 | --- | --- |
 | `units` | The built-in units: `code`, `letters`, `name`, `places`. About nobody, so answered without a sign-in. |
-| `people(first, last, before, after)` | Your ties, by the unit's code and then account. |
-| `tie(peer, unit)` | One tie, or null. |
+| `people(first, last, before, after)` | Your people: the ties whose side you set (class 0), by the unit's code and then account. |
+| `offers(first, last, before, after)` | Good will extended to you that you have not answered, by somebody you have a tie of your own with (class 1). The same rows and order as `people`. |
+| `offersFromOthers(first, last, before, after)` | The same, by anybody else (class 2). |
+| `putAside(first, last, before, after)` | What you put aside (class 3). |
+| `tie(peer, unit)` | One tie, whichever list it is in, or null. |
 | `settings` | `requestOnly`, `routingReady`, `serverTime`. |
 | `history(first, last, before, after)` | What was recorded for you, oldest first. An entry's `id` is its number among your own (1, 2, 3, no gap): a number, as every 64-bit number here. |
 | `requests(first, last, before, after)` | Your requests that are still there (usable, or run out and not withdrawn), by name (`hash`, 32 bytes): `hash`, `unit`, `amount`, `expiresAt`, `from`. |
 | `quote(payee, unit, amount, reference, requestSecret)` | A sealed way to record a favor. `reference` is 16 bytes and `requestSecret` 32: bytes, as an entry's `kind` is a number. |
+
+A tie's row: `peer`, `unit`, `shownToYou`, `shownByYou`, `youExtend`,
+`theyExtend`, `youAccept`, `theyAccept`, `canFlowToYou`, `canFlowToThem`,
+`yourFeePpm`, `theirFeePpm`, `yourForwarding`, `theirForwarding`. The four
+lists are one read, each of its own class (a page of one reads no row of
+another), and the class itself is in no answer: an account learns which
+list a tie of its own is in by the list it finds it in, and nothing of
+which list it is in for the other. `theyAccept` is 0 for good will nobody
+answered and for good will that was put aside alike.
 
 A `unit` is its code and an amount a whole number in every argument and
 every answer (`tie(peer: "bob", unit: 840)`,
@@ -373,15 +484,25 @@ are only ever ones an earlier answer handed out. A connection:
   "peer": "bob", "unit": 840,
   "shown_to_you": 2020, "shown_by_you": 0,
   "you_extend": 10000, "they_extend": 10000,
+  "you_accept": 9000000000000000, "they_accept": 9000000000000000,
   "can_flow_to_you": 7980, "can_flow_to_them": 12020,
   "your_fee_ppm": 0, "their_fee_ppm": 10000,
   "your_forwarding": true, "their_forwarding": true
 }
 ```
 
-(In `USD`, of two places: 20.20 shown to you, good will of 100 each way.)
-Of `shown_to_you` and `shown_by_you` at most one is not zero.
-`can_flow_to_them` is what "Can flow back to @bob" shows.
+(In `USD`, of two places: 20.20 shown to you, good will of 100 each way,
+each accepting whatever the other extends: `ACCEPT_ALL`, which a view says
+as "all".) Of `shown_to_you` and `shown_by_you` at most one is not zero.
+`can_flow_to_them` is what "Can flow back to @bob" shows. The two
+`can_flow` figures are of what is IN EFFECT: of each side's good will, the
+smaller of what is extended and what the other accepts of it.
+
+`offers({"page": Page})`, `offers_from_others({"page": Page})` and
+`put_aside({"page": Page})` → the same connection of `Tie`, of the three
+lists of what was extended to you and is not a tie of your own ("The four
+lists a tie can be in"). A view shows the first with the people or beside
+them, and asks for the other two only when the person does.
 
 `tie({"peer": "bob", "unit": 840})` → a `Tie`, or `null`.
 
@@ -503,12 +624,20 @@ was recorded already: the same record is not made twice."
 Each is one transaction and answers `Done` (as above; `reference` is null
 except for `record_return`).
 
-- `extend({"peer": "bob", "unit": 840, "amount": 10000, "fee_ppm": 0, "forwarding": true})`:
-  sets your side of your tie with `bob`: the good will you extend (`0` ends
-  it; what stands on record stays), what you keep (`fee_ppm`, at most
-  1000000) and whether favors between others may go by way of you toward
-  `bob`. Their side is theirs: on a tie you make it is not yet set, and
-  `their_forwarding` is false until they set it.
+- `extend({"peer": "bob", "unit": 840, "amount": 10000, "accept": 5000, "fee_ppm": 0, "forwarding": true})`:
+  sets your WHOLE side of your tie with `bob`: the good will you extend (`0`
+  ends it; what stands on record stays), how much of the good will `bob`
+  extends you accept (`accept`: an amount, `ACCEPT_ALL` for whatever they
+  extend, `0` for none; it is always said, and nothing is assumed for it),
+  what you keep (`fee_ppm`, at most 1000000) and whether favors between
+  others may go by way of you toward `bob`. Their side is theirs: on a tie
+  you make it is not yet set, and `their_forwarding` is false and
+  `they_accept` 0 until they set it. Answering good will somebody extended
+  is this same call (with `amount` 0 to extend nothing back): the tie is
+  one of your people from then on.
+- `set_aside({"peer": "bob", "unit": 840})`: puts what `bob` extends you in
+  that unit aside. Only where you extend nothing on the tie and nothing
+  stands on it. `bob` is told nothing.
 - `reference()` → 16 bytes of the host's randomness: a reference for ONE
   thing a person means to record. A view asks for one when the person
   begins a return, and hands it back with every try of that return.
@@ -584,8 +713,9 @@ file. It is a view of the client plugin and nothing else.
 
 | Screen | Keys |
 | --- | --- |
-| People (opens here) | Up, Down; Enter: one tie; `e` extend good will; `f` record a favor; `t` a favor returned; `h` history; `q` requests; `s` settings; `m` more; `r` read again; Esc leave |
-| One tie | `e` change good will; `x` end it (asks `y`); `f` record a favor they showed you; `t` record a favor returned; Esc back |
+| People (opens here) | Up, Down; Enter: one tie; `e` extend good will; `f` record a favor; `t` a favor returned; `o` what was extended to you; `h` history; `q` requests; `s` settings; `m` more; `r` read again; Esc leave |
+| Extended to you (three lists) | `o` the next: by people you have a tie with, by anybody else, put aside, and back to the people; Up, Down; Enter: one tie; `m` more; `r` read again; Esc the people |
+| One tie | `e` good will: yours, and what you accept of theirs; `x` end yours (asks `y`); `a` put aside (asks `y`); `f` record a favor they showed you; `t` record a favor returned; Esc back |
 | History | Up, Down; `m` older; `r` read again; Esc back |
 | Requests | Up, Down; `n` new request; `v` revoke (asks `y`); `m` more; `r` read again; Esc back |
 | Settings | `o` request only on or off; `r` read again; Esc back |
@@ -593,6 +723,14 @@ file. It is a view of the client plugin and nothing else.
 | A quote | `y` record it; Esc back |
 
 Lists are read 25 rows at a time.
+
+A row of a list and a tie's own screen show what is accepted beside what is
+extended, each way ("all" for whatever is extended). The good will form has
+a field for what you accept of theirs: `all`, or an amount (`0`: none). On a
+tie of your own it begins as it is; on a new tie, and on good will somebody
+extended that you are answering, it is empty and must be typed: the view
+puts no figure there for you. A tie is put aside from its own screen, where
+you extend nothing on it and nothing stands.
 
 The Requests screen lists the requests that are still there, each "open" or
 "ran out" by the chain's time. A used or withdrawn request is not listed
@@ -676,12 +814,50 @@ is walked in a browser on a chain: `demo/e2e/favor-walk.mjs <port>`.
 
 ## Finding a way, and what stays private
 
-A way is looked for only in a signed-in query. The search goes backwards from
-the payee and finds the cheapest simple path of at most seven ties that has
-room, with the parts kept along it rounded exactly. It does not split a favor.
-Neighbours are read lazily from the account-and-unit indexes; a search
-looks at no more than 20,000 directed ties and 50,000 work labels and
-otherwise answers that no way was found.
+A way is looked for only in a signed-in query. The search
+(`service/src/routing.rs`) goes backwards from the payee, the cheapest first,
+and finds a simple path of at most seven ties that has room, with the parts
+kept along it rounded exactly. It does not split a favor.
+
+**It reads only ties that can carry the favor.** For each end of a tie,
+`Lines` keeps where the tie stands among the ties INTO that account, by the
+room for a favor passed on over it (`into_low` and `into_high`; a side that
+passes nothing on counts as no room). THE ROOM IS OF WHAT IS IN EFFECT: the
+smaller of what one side extends and what the other accepts of it, with
+what stands. Good will nobody accepted has no room, so it is never read
+here, however much of it there is and whoever extended it; and an account's
+own neighbours are read from its own ties (class 0) alone. So "the ties into this account with
+room for at least this amount, the roomiest first" is one range of an index,
+and a tie below the amount is not read at all. What an account's quote costs
+does not grow with the ties that cannot carry it, and no number of ties
+refuses a quote. The bounds:
+
+- **The payer's own tie first.** At every account reached, the payer's tie
+  with it is looked up by its key. The payer's own step costs nothing and
+  accounts are reached cheapest first, so the first such tie with room ends
+  the search.
+- **At most 256 ties into one account are listed**, the roomiest. Where a list
+  is full, the payer's own neighbours with room for the amount are looked up
+  by key as well (up to 64 of them, from the first 256 of the payer's ties),
+  so a payer who has a tie with one of a hub's neighbours is not missed.
+- **About 20,000 ties read and 50,000 places kept at most**; past that the
+  answer is that no way was found.
+
+What that costs, plainly. Where no list was full, the way found is the
+cheapest there is. At an account with more than 256 ties that can carry the
+amount, the ties beyond the 256 roomiest are followed only where the other
+end is the payer's own neighbour: a cheaper way through another of them is
+not seen, and somebody whose only way goes through another of them is told
+that no way was found. No way is ever reported that cannot carry the favor,
+and `pay` checks every tie of it again.
+
+What it costs to keep: a tie's row has two more index entries (and the two
+numbers they are made of, `room_into_low` and `room_into_high`, which every
+write of a row sets from its other members), and each entry is
+written again only when its own key changed (the room in that direction, or
+whether that side passes on). A favor over a tie changes the room both ways,
+so recording it rewrites two entries for each tie of the way: one read, one
+remove and one write each, on top of the row itself.
 
 A quote holds the whole way in a sealed envelope: 491 bytes of one fixed
 layout (`service/src/crypto.rs`), whatever the way is. First what it says of

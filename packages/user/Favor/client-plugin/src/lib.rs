@@ -158,15 +158,38 @@ pub mod words {
             format!("No way was found to record this favor now. There may not be enough good will between you and @{payee}, directly or by way of others, or @{payee} may take favors only against a request. Try a smaller amount, or ask @{payee} for a request.")
         }
     }
-    pub fn extended(peer: &str, amount: u64, unit: &UnitRow) -> String {
-        if amount == 0 {
+    /// What `extend` did: the good will you extend, and how much of the
+    /// good will `peer` extends you accept (`accept`: an amount, or
+    /// `ACCEPT_ALL` for whatever they extend).
+    pub fn extended(peer: &str, amount: u64, accept: u64, unit: &UnitRow) -> String {
+        // (Said of what is so now, whatever was before: `extend` with no
+        // good will also answers an offer of somebody the account never
+        // extended anything, where "has ended" would be false.)
+        let yours = if amount == 0 {
             format!(
-                "Your good will to @{peer} in {} has ended. What is on record between you stays.",
+                "You extend @{peer} no good will in {}; what is on record between you stays.",
                 unit.letters
             )
         } else {
             format!("You extend @{peer} good will of {}.", said(amount, unit))
-        }
+        };
+        let theirs = if accept >= crate::api::ACCEPT_ALL {
+            format!("You accept whatever good will @{peer} extends you.")
+        } else if accept == 0 {
+            format!("You accept none of the good will @{peer} extends you.")
+        } else {
+            format!(
+                "You accept up to {} of the good will @{peer} extends you.",
+                said(accept, unit)
+            )
+        };
+        format!("{yours} {theirs}")
+    }
+    pub fn put_aside(peer: &str, unit: &UnitRow) -> String {
+        format!(
+            "Put aside: the good will @{peer} extends you in {}. Nothing of it is in effect, and @{peer} is told nothing.",
+            unit.letters
+        )
     }
     pub fn recorded(payee: &str, amount: u64, unit: &UnitRow) -> String {
         format!(
@@ -189,6 +212,7 @@ fn plain(error: Error) -> Error {
         ("request a fresh preview", "This favor cannot be recorded as quoted any more (something between you changed, or the quote ran out). Ask for a fresh quote."),
         ("A favor returned cannot be more", "That is more than the favors you have shown this person: a favor returned cannot be more than that."),
         ("No relationship with this person", "You have no tie with this person in this unit."),
+        ("A tie is put aside only where", "This is put aside only where you extend no good will on it and nothing stands between you."),
         ("not one of Favor's built-in units", words::NO_SUCH_UNIT),
         ("Amount too large", words::TOO_MUCH),
         ("reference has already been used", "This was recorded already: the same record is not made twice."),
@@ -359,6 +383,24 @@ impl ApiHandler for Plugin {
         answers::people_of(&data, block)
     }
 
+    async fn offers(&self, page: Page) -> Result<Connection<Tie>> {
+        mine()?;
+        let (data, block) = ask(answers::ties(answers::OFFERS, &page)).await?;
+        answers::ties_of(&data, answers::OFFERS, block)
+    }
+
+    async fn offers_from_others(&self, page: Page) -> Result<Connection<Tie>> {
+        mine()?;
+        let (data, block) = ask(answers::ties(answers::OFFERS_FROM_OTHERS, &page)).await?;
+        answers::ties_of(&data, answers::OFFERS_FROM_OTHERS, block)
+    }
+
+    async fn put_aside(&self, page: Page) -> Result<Connection<Tie>> {
+        mine()?;
+        let (data, block) = ask(answers::ties(answers::PUT_ASIDE, &page)).await?;
+        answers::ties_of(&data, answers::PUT_ASIDE, block)
+    }
+
     async fn tie(&self, peer: String, unit: u16) -> Result<Option<Tie>> {
         mine()?;
         let (data, _) = ask(answers::tie(
@@ -523,6 +565,7 @@ impl ApiHandler for Plugin {
         peer: String,
         unit: u16,
         amount: u64,
+        accept: u64,
         fee_ppm: u32,
         forwarding: bool,
     ) -> Result<Done> {
@@ -532,19 +575,36 @@ impl ApiHandler for Plugin {
         if peer == account(&user)? {
             return Err(Error::new("Choose somebody other than yourself."));
         }
-        let (unit, amount) = (self::unit(unit)?, self::amount(amount)?);
+        let (unit, amount, accept) = (
+            self::unit(unit)?,
+            self::amount(amount)?,
+            self::amount(accept)?,
+        );
         if fee_ppm > 1_000_000 {
             return Err(Error::new(
                 "What you keep of a favor you pass on is at most all of it (1000000 millionths).",
             ));
         }
         let applied =
-            push(Service::pack().set_line(peer, unit.unit, amount, fee_ppm, forwarding)).await?;
+            push(Service::pack().set_line(peer, unit.unit, amount, accept, fee_ppm, forwarding))
+                .await?;
         Ok(done(
-            words::extended(peer_name, amount, unit),
+            words::extended(peer_name, amount, accept, unit),
             applied,
             None,
         ))
+    }
+
+    async fn set_aside(&self, peer: String, unit: u16) -> Result<Done> {
+        let user = mine()?;
+        let peer_name = spelling(&peer);
+        let peer = account(peer_name)?;
+        if peer == account(&user)? {
+            return Err(Error::new("Choose somebody other than yourself."));
+        }
+        let unit = self::unit(unit)?;
+        let applied = push(Service::pack().set_aside(peer, unit.unit)).await?;
+        Ok(done(words::put_aside(peer_name, unit), applied, None))
     }
 
     async fn reference(&self) -> Result<[u8; 16]> {
@@ -815,11 +875,20 @@ mod tests {
             unit(392).unwrap(),
         );
         assert_eq!(
-            words::extended("bob", 200 * 10_000, psi),
-            "You extend @bob good will of 200.00 PSI."
+            words::extended("bob", 200 * 10_000, api::ACCEPT_ALL, psi),
+            "You extend @bob good will of 200.00 PSI. You accept whatever good will @bob extends you."
         );
-        assert!(
-            words::extended("bob", 0, psi).starts_with("Your good will to @bob in PSI has ended.")
+        assert_eq!(
+            words::extended("bob", 200 * 10_000, 50 * 10_000, psi),
+            "You extend @bob good will of 200.00 PSI. You accept up to 50.00 PSI of the good will @bob extends you."
+        );
+        assert_eq!(
+            words::extended("bob", 0, 0, psi),
+            "You extend @bob no good will in PSI; what is on record between you stays. You accept none of the good will @bob extends you."
+        );
+        assert_eq!(
+            words::put_aside("bob", usd),
+            "Put aside: the good will @bob extends you in USD. Nothing of it is in effect, and @bob is told nothing."
         );
         assert_eq!(
             words::recorded("bob", 150, hour),
