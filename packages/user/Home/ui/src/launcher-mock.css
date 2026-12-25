@@ -24,3 +24,5 @@ body[data-width="narrow"] #mock-foot b { display: none; }
 .mock-frame { display: none; justify-items: center; gap: 12px; }
 .mock-frame.on { display: grid; }
 .mock-page { margin: 0; color: var(--dim); }
+/* The page's field, in a frame of its own (the stage's own rule for frames is for an app's whole page). */
+#mock-frames .mock-field { display: block; width: min(320px, 80vw); height: 46px; border: 0; background: none; }

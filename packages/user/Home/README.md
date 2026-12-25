@@ -332,6 +332,28 @@ Each with the alternative that was not taken.
     take the keyboard whenever it liked; here the dock decides, and only
     for the app the person is looking at. (Until 12-10 the Terminal's page
     asked for the focus itself and the browser logged a refusal each load.)
+    AND THE DOCK TAKES THE KEYBOARD BACK FROM A FRAME IT STOPS SHOWING
+    (`keys-back.ts`, `main.ts notShown`; gofractally/psibase#3025): a frame
+    that is no longer the one in front, or that is taken out of the page,
+    does not keep it. It comes to the dock's own page and is left with
+    nothing there (the stage takes it and lets it go), as a browser leaves
+    it at a press on something that takes none; the app that comes to the
+    front is handed it as before. What is not in such a frame is not moved
+    (a control the person pressed keeps the keyboard), and the page is sent
+    nothing: its browser tells it that its window and its field lost the
+    focus, as at any press outside it. ALTERNATIVES NOT TAKEN: leaving it
+    to the browser (each engine walked took the keyboard out of the frame
+    by itself once the page was drawn again, and Playwright's WebKit left
+    the caret in the field of the page that was no longer shown); asking
+    the frame to let go, `blur()` (in Playwright's WebKit its field lost
+    the caret and the frame kept the keyboard); the stage keeping the
+    keyboard (the home screen takes its keys while nothing has it, or
+    something of its own, `launcher.tsx onKey`); the stage able to take
+    the keyboard for good (with it so, the mock walks of the home screen
+    and of the record's sheet were red in Playwright's WebKit: the home
+    screen's Escape and arrow keys did nothing, and after the sheet the
+    keyboard was at the stage). It is able to only while the dock moves
+    the keyboard.
 
 21. **The welcome of a new account is an itinerary the dock holds; each
     step is one app's own page; a page says "done" by asking for Home**

@@ -59,6 +59,7 @@ import type { ChangedKey } from "./hooks";
 // (`always`: a watch of what is known without asking. Named so here, where `known` is the start's own word.)
 import { asked, known as always, mapped } from "./watch";
 import { introLink } from "./intro-link";
+import { groundOf, keysBack } from "./keys-back";
 import { isAccount, peerRouter } from "./peer";
 import { schemaCheck } from "./peer-schema";
 // (The one list of what each app is called: read as text, as it is written.)
@@ -269,7 +270,20 @@ const tellShown = () => {
     }
 };
 document.addEventListener("visibilitychange", tellShown);
+/**
+ * THE ONE PLACE A FRAME STOPS BEING SHOWN, as far as the keyboard goes (keys-back.ts; gofractally/psibase#3025). It is
+ * called for every frame that is not the one in front each time the stage is drawn (`draw`: the home screen, another
+ * app, Settings, Back and Forward all end there), and for a frame before it is taken out of the page (`forget`, which
+ * every way of taking one away calls first: a close, another account or a role, a page loaded anew, an approval
+ * window that ends). If the keyboard is in the frame it comes to the dock's own page and is left with nothing there
+ * (the STAGE takes it and lets it go): no control is armed, and the app that comes to the front is handed it as before
+ * (`keyboardTo`). If it is anywhere else it is left where it is. The page is sent nothing.
+ * NOT THROUGH HERE: a frame that stays the one in front and is covered or held from presses (`slotIs`, `holdCarried`:
+ * `inert`, `blur()` on the frame), and the approval window's frame while its page is not there (`hidden`).
+ */
+const notShown = keysBack<Element>({ at: () => document.activeElement, ground: groundOf($("stage")) });
 const forget = (frame: HTMLIFrameElement | undefined) => {
+    if (frame) notShown(frame);
     const id = frame && pageOfFrame(frame);
     if (id === undefined) return;
     carry?.gone(id);
@@ -1164,7 +1178,10 @@ const draw = () => {
     drawTop();
     drawPanels();
 
-    for (const [app, frame] of frames) frame.classList.toggle("on", app === active);
+    for (const [app, frame] of frames) {
+        if (app !== active) notShown(frame);
+        frame.classList.toggle("on", app === active);
+    }
     tellShown();
     // (An app waits for the store's answer on a visit after the first, `show`: the stage is the dock's plain ground for
     // that moment, not the landing page. If the store does not answer at the first asking, the landing page says so.)
