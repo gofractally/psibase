@@ -97,8 +97,9 @@ RANDOM_KEY_DIFFER = {
 RUN_DEPENDENT_LINES = {
     ("psibase-tests.wasm", "P-256 verifiers agree: generated cases"):
         (r'reasons given by verify-\w+:( "[^"]*" x\d+)+',
-         "how many of the 160 points made from an arbitrary x have no point on the curve: the keys "
-         "are drawn anew in every run (test_verifier_differential.cpp:399)"),
+         "how many of about 640 altered points have no point on the curve (160 made from an "
+         "arbitrary x, 480 with a bit flipped in the compressed point), about half of them: the "
+         "keys are drawn anew in every run (test_verifier_differential.cpp:352 and :399)"),
     ("psibase-tests.wasm", "verifiers: time of one verification in its own transaction"):
         (r"\S+( \S+)*\s+\d+\s+\d+|\d+ &lt; \d+",
          "measured microseconds: the table of times, and the two checks that compare them "
@@ -106,7 +107,8 @@ RUN_DEPENDENT_LINES = {
     ("Transact-test.wasm", "push_transaction: a transaction this node knows to be in a block is answered at once"):
         (r'"[0-9a-f]{64}"',
          "the id of a transaction the test builds, printed by the check of the answer's id against it "
-         "(Transact-test.cpp:2199)"),
+         "(Transact-test.cpp:2199): the transaction refers to the head block (TestChain::fillTapos), "
+         "whose id is another in every run"),
 }
 
 # Cases the Rust tester passes and the C++ tester is known not to, each with
