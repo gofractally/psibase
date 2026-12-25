@@ -88,64 +88,6 @@ const Code = ({ children }: { children: ReactNode }) => (
 
 export const said = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-export const DevPasswordScreen = ({
-    state,
-    node,
-    onDone,
-}: {
-    state: AdminLoginState;
-    node: Node;
-    onDone: () => Promise<void> | void;
-}) => {
-    const [password, setPassword] = useState("");
-    const [busy, setBusy] = useState(false);
-    const [failure, setFailure] = useState<string>();
-
-    const submit = async (event: FormEvent) => {
-        event.preventDefault();
-        if (busy || !password) return;
-        setBusy(true);
-        setFailure(undefined);
-        try {
-            await node.devPassword(password);
-            setPassword("");
-            await onDone();
-        } catch (e) {
-            setFailure(said(e));
-        } finally {
-            setBusy(false);
-        }
-    };
-
-    return (
-        <Screen
-            testId="admin-login-dev-password"
-            title={`Node admin of ${hostOf(state)}`}
-            description="Sign in with the development password for this test node."
-        >
-            <form className="space-y-4" onSubmit={(e) => void submit(e)}>
-                <div className="space-y-2">
-                    <Label htmlFor="admin-login-password">Development password</Label>
-                    <Input
-                        id="admin-login-password"
-                        type="password"
-                        autoComplete="current-password"
-                        autoFocus
-                        value={password}
-                        disabled={busy}
-                        onChange={(e) => setPassword(e.target.value)}
-                    />
-                </div>
-                {state.signedIn ? <Note>You are signed in, but the node’s vault is locked.</Note> : null}
-                {failure ? <Failure>{failure}</Failure> : null}
-                <Button type="submit" className="w-full" disabled={busy || !password}>
-                    {busy ? "Signing in…" : "Sign in"}
-                </Button>
-            </form>
-        </Screen>
-    );
-};
-
 /**
  * No passkey is enrolled and enrolment is armed: the one-time password, then
  * a passkey. `onOther`: the one small link under the button, to the way in

@@ -10,7 +10,7 @@ Access to `x-admin` is allowed only if
 
 The first passkey is enrolled at the admin page with a one-time password taken from the environment variable `PSIBASE_ADMIN_ENROLL_PASSWORD` when the node starts. Signing in with the passkey also unlocks the node's vault.
 
-No network address makes a request an admin's (the loopback interface included).
+No network address makes a request an admin's (the loopback interface included), and no password is taken with a request. The one exception is a test node, started with `--insecure-test-mode` (this machine only): requests over its UNIX socket are an admin's.
 
 ### An admin without a passkey
 
@@ -26,9 +26,9 @@ What is made from the key and how a sign-in is proved is in `rust/node/psinode/V
 
 ### Local test nodes
 
-A node started with `--insecure-test-mode` accepts admin requests over its UNIX socket. To sign in from a browser without WebAuthn, set `PSIBASE_DEV_ADMIN_PASSWORD` (16–256 bytes) before starting the test node. Use a unique development password, leave `PSIBASE_ADMIN_ENROLL_PASSWORD` unset, and open the node's `x-admin` page. An existing passkey takes precedence.
+To sign in to a test node from a browser without a passkey prompt, set its admin up as a secret key, as on any other node: start it with `PSIBASE_ADMIN_ENROLL_PASSWORD` set, open its `x-admin` page, choose "Other options" and give the one-time password. A test node has no password of its own.
 
-The password starts a browser session only. It does not encrypt or unlock the test vault, which is already open. Five consecutive wrong passwords disable password login until restart. Restarting the node ends all development password sessions. Nodes outside test mode ignore this variable.
+A test node's vault is already open, by the node's test option and not by the key. The key is recorded there as an admin that waits to be approved, as a passkey enrolled on a test node is: its session administers the node, and changes to what the vault holds are made over the socket.
 
 ## Configuration Options
 

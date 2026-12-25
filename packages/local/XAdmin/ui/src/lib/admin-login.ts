@@ -4,8 +4,7 @@
 // The routes are x-admin's own, on this page's host, JSON in and out, every
 // binary field base64url without padding:
 //
-//   GET  /admin-login/state         {enrolled, armed, devPassword?, keyAdmin?, signedIn, authorized, rpId, rootHost}
-//   POST /admin-login/dev-password  {password}  -> {signedIn} and a session cookie
+//   GET  /admin-login/state         {enrolled, armed, keyAdmin?, signedIn, authorized, rpId, rootHost}
 //   POST /admin-login/enroll/begin  {password}  -> the options for `navigator.credentials.create`
 //   POST /admin-login/enroll/finish {challenge, credentialId, clientDataJSON, authenticatorData, publicKey, algorithm}
 //   POST /admin-login/begin         {}          -> the options for `navigator.credentials.get`, and `vault`
@@ -55,8 +54,6 @@ export interface AdminLoginState {
     enrolled: boolean;
     /** Enrolment is open: a one-time password is set, unspent, and no passkey is enrolled. */
     armed: boolean;
-    /** This test node accepts a development password instead of enrolment. */
-    devPassword?: boolean;
     /** The node's admin is a secret key, not a passkey: the sign-in asks for the key. */
     keyAdmin: boolean;
     /** A valid admin session came with the request (the cookie). */
@@ -75,7 +72,6 @@ export type AdminLoginScreen =
     | "open"
     /** The admin pages. */
     | "admin"
-    | "dev-password"
     /** The one-time password, and a passkey is enrolled. */
     | "enroll"
     /** The node has no admin passkey and none can be enrolled: how one is. */
@@ -168,7 +164,6 @@ export const parseState = (body: unknown): AdminLoginState | undefined => {
     return {
         enrolled: b.enrolled,
         armed: b.armed,
-        devPassword: b.devPassword === true,
         // (Said by a node whose admin is a key; a node that does not say it has a passkey, or none.)
         keyAdmin: b.keyAdmin === true,
         signedIn: b.signedIn,
@@ -191,7 +186,6 @@ export const screenFor = (
     // but the way in by it, whatever else the node would take this visitor
     // for (`authorized`: a connection from the node's own machine is one).
     if (state.enrolled) return "sign-in";
-    if (state.devPassword) return "dev-password";
     if (state.armed) return "enroll";
     // No passkey and none can be enrolled: a node run without one (a
     // development node), whose admin is whoever the node says is.
@@ -577,7 +571,6 @@ export const gateScreen = (
     const screen = screenFor(state);
     if (screen !== "admin" || vaultIsOpen(vault)) return screen;
     if (state?.enrolled) return "sign-in";
-    if (state?.devPassword) return "dev-password";
     return state?.armed ? "enroll" : "not-armed";
 };
 
@@ -789,9 +782,6 @@ export const adminLogin = (
             if (!reply.ok) throw await refusal(reply);
             // (An older node may answer any address it does not know with the page itself.)
             return parseState(await reply.json().catch(() => undefined));
-        },
-        devPassword: async (password: string): Promise<void> => {
-            await post("/admin-login/dev-password", { password });
         },
         /**
          * The one-time password for a passkey: the node keeps the new

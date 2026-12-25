@@ -277,11 +277,11 @@ def restart(node, password=PASSWORD, extra_args=[]):
 class TestAdminLogin(unittest.TestCase):
     @testutil.psinode_test
     def test_not_armed(self, cluster):
-        # Neither passkey enrolment nor development password login is enabled.
-        (a,) = cluster.complete('a', env={VARIABLE: None, 'PSIBASE_DEV_ADMIN_PASSWORD': None})
+        # No password in the environment: nobody can enrol
+        (a,) = cluster.complete('a', env={VARIABLE: None})
         admin = Admin(a)
         state = admin.state()
-        self.assertEqual(state, {'enrolled': False, 'armed': False, 'devPassword': False, 'keyAdmin': False, 'signedIn': False,
+        self.assertEqual(state, {'enrolled': False, 'armed': False, 'keyAdmin': False, 'signedIn': False,
                                  'authorized': True, 'rpId': 'x-admin.a', 'rootHost': 'a'})
         self.assertEqual(admin.get('/admin-login/state').headers['Cache-Control'], 'no-store')
         self.assertFalse(admin.state(REMOTE)['authorized'])
@@ -295,48 +295,6 @@ class TestAdminLogin(unittest.TestCase):
         log = log_of(a)
         self.assertIn('shorter than 16 characters', log)
         self.assertNotIn('tooshort-pw-1', log)
-
-    @testutil.psinode_test
-    def test_development_password(self, cluster):
-        variable = 'PSIBASE_DEV_ADMIN_PASSWORD'
-        path = '/admin-login/dev-password'
-        body = {'password': PASSWORD}
-        (a,) = cluster.complete('a', env={VARIABLE: None, variable: PASSWORD})
-        admin = Admin(a)
-        self.assertTrue(admin.state()['devPassword'])
-        self.assertFalse(admin.state(REMOTE)['authorized'])
-        self.assertEqual(admin.post(path, body, origin=False).status_code, 403)
-        self.assertEqual(admin.post(path, body, origin='https://other.a').status_code, 403)
-        self.assertEqual(admin.post(path, {'password': 'wrong'}).status_code, 403)
-        session = session_of(admin.post(path, body))
-        self.assertTrue(admin.state(dict(REMOTE, **session))['authorized'])
-        self.assertFalse(admin.state(session)['enrolled'])
-        admin.post('/admin-login/out', {}, session).raise_for_status()
-        self.assertFalse(admin.state(session)['signedIn'])
-        session = session_of(admin.post(path, body))
-        for _ in range(5):
-            self.assertEqual(admin.post(path, {'password': 'wrong'}).status_code, 403)
-        self.assertEqual(admin.post(path, body).status_code, 403)
-        restart(a, None)
-        self.assertFalse(admin.state(session)['signedIn'])
-        session_of(admin.post(path, body))
-        self.assertNotIn(PASSWORD, log_of(a))
-        restart(a, PASSWORD)
-        self.assertFalse(admin.state()['devPassword'])
-        self.assertEqual(admin.post(path, body).status_code, 403)
-        a.env[variable] = 'short'
-        restart(a, None)
-        self.assertFalse(admin.state()['devPassword'])
-        self.assertEqual(admin.post(path, {'password': 'short'}).status_code, 403)
-
-    @testutil.psinode_test
-    def test_dev_password_does_not_enable_production_startup(self, cluster):
-        a = cluster.make_node('a', start=False, env={VARIABLE: None, 'PSIBASE_DEV_ADMIN_PASSWORD': PASSWORD})
-        a.insecure_test_mode = False
-        with self.assertRaises(Exception):
-            a.start()
-        self.assertIn(VARIABLE + ' is not set', log_of(a))
-        self.assertNotIn(PASSWORD, log_of(a))
 
     @testutil.psinode_test
     def test_wrong_password_limit(self, cluster):
@@ -402,7 +360,7 @@ class TestAdminLogin(unittest.TestCase):
         self.assertEqual(reply.json(), {'signedIn': True})
         session = session_of(reply)
         state = admin.state(dict(REMOTE, **session))
-        self.assertEqual(state, {'enrolled': True, 'armed': False, 'devPassword': False, 'keyAdmin': False, 'signedIn': True,
+        self.assertEqual(state, {'enrolled': True, 'armed': False, 'keyAdmin': False, 'signedIn': True,
                                  'authorized': True, 'rpId': 'x-admin.a', 'rootHost': 'a'})
         self.assertEqual(admin.post('/admin-login/enroll/begin', {'password': PASSWORD}).status_code, 409)
 
@@ -1624,6 +1582,137 @@ class TestAdminKey(unittest.TestCase):
         state = other_admin.state()
         self.assertEqual((state['enrolled'], state['keyAdmin']), (True, False))
         self.assertEqual(other_admin.sign_in(passkey).status_code, 200)
+
+    # A TEST NODE, AND THE START RULE. A test node has no way in of its own:
+    # the key serves it as it serves any other node.
+    #
+    # The first case: a browser signs in to a TEST node without a passkey
+    # prompt. A test node that is armed with the one-time password is set up
+    # and signed in to by key like any other node, and no passkey route is
+    # asked anything.
+    #
+    # The second: a way in without a passkey does not let a node that is NOT
+    # a test node start without the means to set its admin up. With no admin
+    # and no one-time password that can set one up (none, or one too short)
+    # it still does not start; a key, like a passkey, is set up only behind
+    # that password, and once it is, the node starts without it.
+
+    @testutil.psinode_test
+    def test_key_on_a_test_node(self, cluster):
+        (a,) = cluster.complete('a', env={VARIABLE: PASSWORD})
+        admin = KeyAdmin(a)
+        (key, other) = vector_keys()[:2]
+        state = admin.state()
+        self.assertEqual((state['enrolled'], state['armed'], state['keyAdmin']), (False, True, False))
+        # (It is a test node: its vault was unlocked by the node's test option.)
+        view = admin.vault()
+        self.assertEqual((view['state'], view['development']), ('unlocked', True))
+        # A browser that is not on the node's socket is nobody yet
+        routes = ['/config', '/admin_accounts', '/native/admin/status']
+        self.assertFalse(admin.state(REMOTE)['authorized'])
+        for path in routes:
+            self.assertEqual(admin.get(path, REMOTE).status_code, 401, path)
+
+        # Set up by key: the one-time password and the key. No passkey's
+        # route is asked anything, here or below.
+        reply = admin.enroll_key(key)
+        self.assertEqual(reply.status_code, 200, reply.text)
+        self.assertEqual(reply.json()['signedIn'], True)
+        session = dict(REMOTE, **session_of(reply))
+        state = admin.state(session)
+        self.assertEqual((state['enrolled'], state['keyAdmin'], state['armed'], state['signedIn'], state['authorized']),
+                         (True, True, False, True, True))
+        for path in routes:
+            self.assertEqual(admin.get(path, session).status_code, 200, path)
+            self.assertEqual(admin.get(path, REMOTE).status_code, 401, path)
+        # A change, from the admin page with the session
+        grant = {'account': 'alice', 'admin': True}
+        self.assertEqual(admin.post('/admin_accounts', grant, REMOTE).status_code, 401)
+        self.assertEqual(admin.post('/admin_accounts', grant, session).status_code, 200)
+        self.assertEqual(admin.get('/admin_accounts', session).json(), ['alice'])
+        self.assertEqual(admin.post('/admin_accounts', {'account': 'alice', 'admin': False}, session).status_code, 200)
+
+        # Out, and in again with the key (and not with another)
+        self.assertEqual(admin.post('/admin-login/out', None, session).status_code, 204)
+        self.assertFalse(admin.state(session)['signedIn'])
+        self.assertEqual(admin.get('/config', session).status_code, 401)
+        reply = admin.sign_in_key(other)
+        self.assertEqual((reply.status_code, reply.json()), (403, {'error': NOT_THE_KEY}))
+        reply = admin.sign_in_key(key)
+        self.assertEqual(reply.status_code, 200, reply.text)
+        self.assertEqual(reply.json()['signedIn'], True)
+        session = dict(REMOTE, **session_of(reply))
+        for path in routes:
+            self.assertEqual(admin.get(path, session).status_code, 200, path)
+        # The key's own session is told its identifier; the node's socket,
+        # which is a test node's administrator and reads the same state, is not
+        view = admin.vault(session)
+        self.assertEqual((view['development'], view['thisCredential']['id']), (True, key.id.hex()))
+        reply = admin.get('/vault')
+        self.assertEqual(reply.status_code, 200, reply.text)
+        self.assertEqual(told_of(key, reply), [])
+
+        # The admin is kept: the node starts without the password, and the key signs in
+        restart(a, None)
+        state = admin.state()
+        self.assertEqual((state['enrolled'], state['keyAdmin'], state['armed']), (True, True, False))
+        reply = admin.sign_in_key(key)
+        self.assertEqual(reply.status_code, 200, reply.text)
+        self.assertEqual(admin.get('/config', dict(REMOTE, **session_of(reply))).status_code, 200)
+        self.nothing_told(admin, key)
+
+    @testutil.psinode_test
+    def test_key_start_rule(self, cluster):
+        # A node that is not a test node, on its UNIX socket alone (behind a
+        # proxy that serves https), as in test_start_rule.
+        a = cluster.make_node('a', env={VARIABLE: None}, start=False)
+        a.insecure_test_mode = False
+        admin = KeyAdmin(a)
+        (key, other) = vector_keys()[:2]
+
+        def start(password):
+            if hasattr(a, 'child') and a.child.poll() is None:
+                a.shutdown()
+            a.env[VARIABLE] = password
+            a.start()
+        def refused(password):
+            '''Starts the node, which must stop by itself; returns what it wrote'''
+            before = len(log_of(a))
+            with self.assertRaises(Exception):
+                start(password)
+            self.assertIsNotNone(a.child.poll())
+            self.assertGreater(a.child.returncode, 0)
+            text = log_of(a)[before:]
+            if password:
+                self.assertNotIn(password, text)
+            return text
+
+        # No admin, and nothing that can set one up: it does not start, and says why
+        self.assertIn(VARIABLE + ' is not set', refused(None))
+        self.assertIn('is too short', refused('tooshort-pw-1'))
+
+        # With the one-time password it starts, armed, and is set up by key
+        start(PASSWORD)
+        state = admin.state()
+        self.assertEqual((state['enrolled'], state['armed'], state['keyAdmin'], state['authorized']),
+                         (False, True, False, False))
+        reply = admin.enroll_key(key)
+        self.assertEqual((reply.status_code, reply.json()), (200, {'signedIn': True, 'vault': 'made'}))
+
+        # An admin who is a key is an admin: the node starts without the
+        # variable, and with the spent password, which sets nothing up
+        start(None)
+        state = admin.state()
+        self.assertEqual((state['enrolled'], state['keyAdmin'], state['armed']), (True, True, False))
+        reply = admin.sign_in_key(key)
+        self.assertEqual((reply.status_code, reply.json()), (200, {'signedIn': True, 'vault': 'unlocked'}))
+        start(PASSWORD)
+        state = admin.state()
+        self.assertEqual((state['enrolled'], state['keyAdmin'], state['armed']), (True, True, False))
+        self.assertEqual(admin.post('/admin-login/key/enroll/begin', {'password': PASSWORD}).status_code, 409)
+        self.assertEqual(admin.sign_in_key(other).status_code, 403)
+        self.assertNotIn(PASSWORD, log_of(a))
+        self.nothing_told(admin, key)
 
 if __name__ == '__main__':
     testutil.main()

@@ -60,7 +60,6 @@ namespace
    {
       bool        enrolled;
       bool        armed;
-      bool        devPassword;
       bool        keyAdmin;
       bool        signedIn;
       bool        authorized;
@@ -69,7 +68,6 @@ namespace
       PSIO_REFLECT(State,
                    enrolled,
                    armed,
-                   devPassword,
                    keyAdmin,
                    signedIn,
                    authorized,

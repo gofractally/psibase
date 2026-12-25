@@ -8,7 +8,6 @@
 //   signed in by passkey                              the admin pages
 //   a passkey is enrolled, not signed in by it        "Sign in with your passkey", and nothing else
 //   the admin is a secret key, not signed in by it    the secret key's field, and nothing else
-//   none is enrolled, development password enabled    the development password
 //   none is enrolled, enrolment is armed              the one-time password, and nothing else
 //                                                     (a passkey; under its button, one link to
 //                                                     the way in without one: key-screens.tsx)
@@ -109,13 +108,7 @@ import {
     KeySignInScreen,
     OtherOptionsScreen,
 } from "./key-screens";
-import {
-    DevPasswordScreen,
-    EnrollScreen,
-    NotArmedScreen,
-    Screen,
-    SignInScreen,
-} from "./screens";
+import { EnrollScreen, NotArmedScreen, Screen, SignInScreen } from "./screens";
 
 /** The tab's own storage, where the browser gives one. */
 const tabStore = () => {
@@ -381,8 +374,6 @@ export const AdminLoginGate = ({ children }: { children: ReactNode }) => {
             </Screen>
         );
 
-    if (state && screen === "dev-password")
-        return <DevPasswordScreen state={state} node={node} onDone={signedIn} />;
     if (state && screen === "enroll")
         return <SetUp state={state} onDone={signedIn} />;
     if (state && screen === "not-armed") return <NotArmedScreen state={state} />;

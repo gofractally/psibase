@@ -433,6 +433,37 @@ test("nothing made from the key is told to a visitor who is not signed in, and t
     assert.deepEqual(Object.keys(begun).sort(), ["challenge", "rpId", "vault"]);
 });
 
+test("a test node is signed in to from a browser by a secret key, and no passkey is asked for", async () => {
+    // A test node has no way in of its own. It is set up as any other node is, behind the
+    // one-time password. Its vault was opened by the node's test option, so a key that is set up there unlocks
+    // nothing and waits; the pages are shown all the same, because the vault is open.
+    const { standIn, b, keys, client } = armed();
+    standIn.state.vaultDevelopment = true;
+    standIn.state.vaultWaiting = true;
+    assert.equal(login.gateScreen(await client.state(), undefined), "enroll");
+    assert.deepEqual(await keys.enrollKey(PASSWORD, await readKey(KEY_TEXT)), { answer: "waiting", words: login.KEY_WAITING });
+    let state = await client.state();
+    assert.deepEqual([state.enrolled, state.keyAdmin, state.signedIn], [true, true, true]);
+    assert.deepEqual(await client.vault(), { state: "unlocked", development: true });
+    assert.equal(login.gateScreen(state, await client.vault()), "admin");
+    // Out, and in again by the key: two requests, both to the key's routes. (This browser has no passkeys to ask.)
+    await client.signOut();
+    state = await client.state();
+    assert.deepEqual([state.keyAdmin, state.signedIn], [true, false]);
+    assert.equal(login.gateScreen(state, await client.vault()), "sign-in");
+    const before = b.sent.length;
+    assert.deepEqual(await keys.signInKey(await readKey(KEY_TEXT)), { answer: "waiting", words: login.KEY_WAITING });
+    assert.deepEqual(b.sent.slice(before).map((s) => s.path), ["/admin-login/key/begin", "/admin-login/key/finish"]);
+    state = await client.state();
+    assert.equal(state.signedIn, true);
+    assert.equal(login.gateScreen(state, await client.vault()), "admin");
+    // Another key is not this node's admin: refused in the key's words, and nobody is signed in.
+    await client.signOut();
+    const other = await readKey(await writeKey(new Uint8Array(32).fill(7)));
+    await assert.rejects(keys.signInKey(other), (e) => e instanceof login.AdminLoginError && e.status === 403 && e.message === login.KEY_WRONG);
+    assert.equal((await client.state()).signedIn, false);
+});
+
 test("a node whose admin is a passkey, or that has none, refuses a key in words; a node that gives no vault challenge is set up without a box", async () => {
     const { standIn, keys } = armed();
     await assert.rejects(keys.signInKey(await readKey(KEY_TEXT)), (e) => e.status === 409 && e.message === "This node has no admin yet");

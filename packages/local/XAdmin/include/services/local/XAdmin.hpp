@@ -63,7 +63,6 @@ namespace LocalService
    /// made the session (enrolled it or signed in with it), or the
    /// identifier of the secret key that did: who is acting on the node's
    /// vault is read from here and from nowhere else.
-   /// Empty only for development password sessions, discarded at restart.
    struct AdminSessionRow
    {
       std::string       id;
@@ -93,14 +92,6 @@ namespace LocalService
    };
    using AdminEnrollTriesTable = psibase::Table<AdminEnrollTriesRow, psibase::SingletonKey{}>;
    PSIO_REFLECT_TYPENAME(AdminEnrollTriesTable)
-
-   struct AdminDevTriesRow
-   {
-      std::uint32_t wrong = 0;
-      PSIO_REFLECT(AdminDevTriesRow, wrong)
-   };
-   using AdminDevTriesTable = psibase::Table<AdminDevTriesRow, psibase::SingletonKey{}>;
-   PSIO_REFLECT_TYPENAME(AdminDevTriesTable)
 
    /// What kind of node this run is, written ONCE, when its session
    /// starts, and read by `isTestNode` (which asks nothing else, so that
@@ -263,8 +254,7 @@ namespace LocalService
                                                 AdminEnrollTriesTable,
                                                 AdminChallengeTable,
                                                 AdminRunTable,
-                                                HandoverRequestTable,
-                                                AdminDevTriesTable>;
+                                                HandoverRequestTable>;
       /// Returns true if the account or the remote end of socket is a node admin
       bool isAdmin(std::optional<psibase::AccountNumber>          account,
                    std::optional<std::int32_t>                    socket,

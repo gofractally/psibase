@@ -87,7 +87,6 @@ namespace LocalService::AdminLogin
    namespace
    {
       constexpr std::string_view passwordVariable = "PSIBASE_ADMIN_ENROLL_PASSWORD";
-      constexpr std::string_view devPasswordVariable = "PSIBASE_DEV_ADMIN_PASSWORD";
       constexpr std::string_view cookieName       = "__Host-ADMIN";
 
       constexpr std::size_t   minPassword       = 16;
@@ -570,22 +569,6 @@ namespace LocalService::AdminLogin
          return result;
       }
 
-      // Require the vault's explicit test-mode marker, not just a local host or socket.
-      // Never replace passkey sign-in or compete with an enrolment password.
-      std::optional<Checksum256> devPasswordHash()
-      {
-         auto service = XAdmin{};
-         auto run     = service.open<AdminRunTable>().get({});
-         if (!run || !run->development || service.open<AdminPasskeyTable>().get({}))
-            return {};
-         if (auto enrol = getEnv(passwordVariable); enrol && !enrol->empty())
-            return {};
-         auto password = getEnv(devPasswordVariable);
-         if (!password || password->size() < minPassword || password->size() > maxPassword)
-            return {};
-         return hashOf(*password);
-      }
-
       // ---------------------------------------------------- challenges
 
       // A CHALLENGE THAT WAS ISSUED IS NEVER PUSHED OUT BY ANOTHER. Beginning
@@ -801,7 +784,8 @@ namespace LocalService::AdminLogin
          table.put(row);
       }
 
-      // `credential`: the passkey id (of a secret key, its identifier), or empty for a development password session
+      // `credential`: the id of the passkey that makes the session; of a
+      // secret key, its identifier
       AdminSessionRow newSession(std::string_view  cookie,
                                  std::int64_t      now,
                                  std::vector<char> credential)
@@ -959,7 +943,6 @@ namespace LocalService::AdminLogin
       {
          bool        enrolled   = false;
          bool        armed      = false;
-         bool        devPassword = false;
          // The admin is a secret key, not a passkey. That and no more:
          // nothing that is made from the key is said here.
          bool        keyAdmin   = false;
@@ -970,7 +953,6 @@ namespace LocalService::AdminLogin
          PSIO_REFLECT(StateReply,
                       enrolled,
                       armed,
-                      devPassword,
                       keyAdmin,
                       signedIn,
                       authorized,
@@ -1189,55 +1171,11 @@ namespace LocalService::AdminLogin
          auto enrol = enrolment();
          return json(HttpStatus::ok, StateReply{.enrolled   = enrol.enrolled,
                                                 .armed      = enrol.state == Arming::armed,
-                                                .devPassword = devPasswordHash().has_value(),
                                                 .keyAdmin   = enrol.key,
                                                 .signedIn   = hasSession(req),
                                                 .authorized = authorized(),
                                                 .rpId       = req.host,
                                                 .rootHost   = rootHost});
-      }
-
-      HttpReply devSignIn(const HttpRequest& req)
-      {
-         auto expected = devPasswordHash();
-         if (!expected)
-            return fail(HttpStatus::forbidden, "Development password login is disabled");
-         PasswordRequest body;
-         if (req.body.size() > maxPasswordBody || !parse(req.body, body) ||
-             body.password.size() > maxPassword)
-            return fail(HttpStatus::badRequest, "Expected {\"password\": \"...\"}");
-
-         auto        service  = XAdmin{};
-         auto        tries    = service.open<AdminDevTriesTable>();
-         auto        sessions = service.open<AdminSessionTable>();
-         auto        cookie   = randomBase64Url();
-         auto        now      = nowUs();
-         bool        correct  = sameHash(hashOf(body.password), *expected);
-         bool        locked   = false;
-         ChainTokens retired;
-         PSIBASE_SUBJECTIVE_TX
-         {
-            retired.clear();
-            auto row = tries.get({}).value_or(AdminDevTriesRow{});
-            locked   = row.wrong >= maxWrongTries;
-            if (!locked && correct)
-            {
-               if (row.wrong)
-                  tries.remove(row);
-               putSession(sessions, newSession(cookie, now, {}), now, retired);
-            }
-            else if (!locked)
-            {
-               ++row.wrong;
-               tries.put(row);
-            }
-         }
-         if (locked)
-            return fail(HttpStatus::forbidden, "Too many attempts. Restart the test node to try again.");
-         if (!correct)
-            return fail(HttpStatus::forbidden, "Wrong password");
-         retire(retired);
-         return json(HttpStatus::ok, SignedInReply{}, {sessionCookie(cookie, sessionSeconds)});
       }
 
       // THE ONE-TIME PASSWORD, as either way of setting the admin up asks
@@ -2130,27 +2068,12 @@ namespace LocalService::AdminLogin
          auto tries = service.open<AdminEnrollTriesTable>();
          if (auto row = tries.get({}))
             tries.remove(*row);
-         auto devTries = service.open<AdminDevTriesTable>();
-         if (auto row = devTries.get({}))
-            devTries.remove(*row);
          auto                           challenges = service.open<AdminChallengeTable>();
          std::vector<AdminChallengeRow> issued;
          for (auto row : challenges.getIndex<0>())
             issued.push_back(std::move(row));
          for (const auto& row : issued)
             challenges.remove(row);
-         // A development login must never carry into a different run or node mode.
-         auto                         sessions = service.open<AdminSessionTable>();
-         std::vector<AdminSessionRow> signedIn;
-         for (auto row : sessions.getIndex<0>())
-            if (reset || row.credential.empty())
-               signedIn.push_back(std::move(row));
-         for (const auto& row : signedIn)
-         {
-            sessions.remove(row);
-            if (!reset)
-               forgetTokens(row.id, retired);
-         }
          if (reset)
          {
             auto passkeys = service.open<AdminPasskeyTable>();
@@ -2159,6 +2082,12 @@ namespace LocalService::AdminLogin
             auto spent = service.open<AdminEnrollSpentTable>();
             if (auto row = spent.get({}))
                spent.remove(*row);
+            auto                         sessions = service.open<AdminSessionTable>();
+            std::vector<AdminSessionRow> signedIn;
+            for (auto row : sessions.getIndex<0>())
+               signedIn.push_back(std::move(row));
+            for (const auto& row : signedIn)
+               sessions.remove(row);
             // Every token, also those of callers that had no session
             auto                       tokens = service.open<AdminTokenTable>();
             std::vector<AdminTokenRow> issuedTokens;
@@ -2181,8 +2110,6 @@ namespace LocalService::AdminLogin
          message = "The admin passkey and every admin session were forgotten (" +
                    std::string{resetOption} + "). ";
       auto        severity = Severity::notice;
-      if (devPasswordHash())
-         return std::pair{severity, message + "Development password login enabled for this test node."};
       std::string variable{passwordVariable};
       switch (enrolment().state)
       {
@@ -2419,16 +2346,13 @@ namespace LocalService::AdminLogin
                    path == "/admin-login/out" || path == "/admin-login/token" ||
                    path == "/admin-login/key/enroll/begin" ||
                    path == "/admin-login/key/enroll/finish" ||
-                   path == "/admin-login/key/begin" || path == "/admin-login/key/finish" ||
-                   path == "/admin-login/dev-password";
+                   path == "/admin-login/key/begin" || path == "/admin-login/key/finish";
       if (!known)
          return fail(HttpStatus::notFound, "No such route");
       if (req.method != "POST")
          return HttpReply::methodNotAllowed(req);
       if (!fromOwnOrigin(req))
          return fail(HttpStatus::forbidden, "Only the admin host's own pages");
-      if (path == "/admin-login/dev-password")
-         return devSignIn(req);
       if (path == "/admin-login/enroll/begin")
          return enrollBegin(req, *rootHost);
       if (path == "/admin-login/enroll/finish")
