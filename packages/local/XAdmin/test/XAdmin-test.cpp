@@ -5,6 +5,11 @@
 // The passkey is a P-256 key held by the test; authenticatorData and
 // clientDataJSON are written by hand, as a browser and an authenticator
 // would write them.
+//
+// An admin without a passkey is a secret key (gofractally/psibase#3019):
+// the tests "x-admin key: ..." at the end. What the page makes from a key
+// is made here by the test's own code, which is held to the one definition
+// (rust/node/psinode-vault/admin-key-vectors.json) before it is used.
 #include <services/local/XAdmin.hpp>
 
 #include <catch2/catch_test_macros.hpp>
@@ -55,12 +60,19 @@ namespace
    {
       bool        enrolled;
       bool        armed;
-      bool        devPassword;
+      bool        keyAdmin;
       bool        signedIn;
       bool        authorized;
       std::string rpId;
       std::string rootHost;
-      PSIO_REFLECT(State, enrolled, armed, devPassword, signedIn, authorized, rpId, rootHost)
+      PSIO_REFLECT(State,
+                   enrolled,
+                   armed,
+                   keyAdmin,
+                   signedIn,
+                   authorized,
+                   rpId,
+                   rootHost)
    };
    struct Challenge
    {
@@ -287,6 +299,207 @@ namespace
    {
       return b64(vaultbox::sealToChallenge(p256(), secret, rawBytes(challenge.publicKey),
                                            rawBytes(challenge.nonce)));
+   }
+
+   // ---- An admin who is a secret key (gofractally/psibase#3019): the
+   // page's half. The key is 32 bytes; the unlock secret is made from them
+   // as from a passkey's answer, and the sign-in key under a label of its
+   // own. The definition is rust/node/psinode-vault/admin-key-vectors.json,
+   // which the first of the key's tests holds all of this to.
+
+   const std::string keySignInLabel = "psibase node admin key sign-in v1";
+   const std::string keyProofLabel  = "psibase node admin key proof v1";
+   const std::string notTheKey      = "This is not the secret key of this node's admin";
+   const std::string adminIsKey     = "This node's admin signs in with a secret key";
+   const std::string adminIsPasskey = "This node's admin signs in with a passkey";
+
+   std::string stringOf(std::span<const unsigned char> bytes)
+   {
+      return {reinterpret_cast<const char*>(bytes.data()), bytes.size()};
+   }
+
+   // PKCS8 PrivateKeyInfo of a P-256 private key, with its public point
+   // (RFC 5958 around RFC 5915's ECPrivateKey)
+   PrivateKeyInfo p256Key(std::span<const unsigned char, 32> scalar)
+   {
+      auto point = p256().publicOf(scalar);
+      auto der =
+          unhex("308187020100301306072a8648ce3d020106082a8648ce3d030107046d306b0201010420");
+      der.insert(der.end(), scalar.begin(), scalar.end());
+      auto tail = unhex("a144034200");
+      der.insert(der.end(), tail.begin(), tail.end());
+      der.insert(der.end(), point.begin(), point.end());
+      return PrivateKeyInfo{.data = std::move(der)};
+   }
+
+   // What a proof signs: the label, the purpose, the admin host and the
+   // challenge as text, each ended by a zero byte, then SHA-256 of the box
+   std::string keyProofMessage(std::string_view purpose,
+                               std::string_view host,
+                               std::string_view challenge,
+                               std::string_view box)
+   {
+      std::string message{keyProofLabel};
+      message += '\0';
+      message += purpose;
+      message += '\0';
+      message += host;
+      message += '\0';
+      message += challenge;
+      message += '\0';
+      auto hash = sha256(box.data(), box.size());
+      message.append(reinterpret_cast<const char*>(hash.data()), hash.size());
+      return message;
+   }
+
+   struct AdminKey
+   {
+      // The key: what the person keeps, and what never leaves their page
+      std::array<unsigned char, 32> bytes;
+      // What the vault is shown, in a box
+      Secret unlock;
+      // The sign-in key
+      PrivateKeyInfo signer;
+      // Its public half, DER SubjectPublicKeyInfo: what the node keeps
+      std::string publicKey;
+      // SHA-256 of that: the admin's identifier
+      std::string identifier;
+
+      explicit AdminKey(std::span<const unsigned char, 32> key)
+      {
+         std::copy(key.begin(), key.end(), bytes.begin());
+         unlock    = vaultbox::unlockSecret(bytes);
+         signer    = p256Key(vaultbox::deriveKey(bytes, keySignInLabel));
+         auto spki = getSubjectPublicKeyInfo(signer);
+         publicKey.assign(spki.data.begin(), spki.data.end());
+         auto id = sha256(publicKey.data(), publicKey.size());
+         identifier.assign(reinterpret_cast<const char*>(id.data()), id.size());
+      }
+      static AdminKey of(unsigned char byte)
+      {
+         std::array<unsigned char, 32> key;
+         key.fill(byte);
+         return AdminKey{key};
+      }
+
+      // The proof: r || s over the message, by the sign-in key
+      std::string proof(std::string_view purpose,
+                        std::string_view host,
+                        std::string_view challenge,
+                        std::string_view box) const
+      {
+         auto message = keyProofMessage(purpose, host, challenge, box);
+         return stringOf(
+             SystemService::AuthSig::sign(signer, sha256(message.data(), message.size())));
+      }
+   };
+
+   // The admin's row as it was before an admin could be a secret key
+   struct AdminRowBefore
+   {
+      std::vector<char> credentialId;
+      std::vector<char> publicKey;
+      std::int64_t      created = 0;
+      PSIO_REFLECT(AdminRowBefore, credentialId, publicKey, created)
+   };
+
+   // What a key's `begin` answers
+   struct KeyChallenge
+   {
+      std::string                   challenge;
+      std::string                   rpId;
+      std::optional<VaultChallenge> vault;
+      PSIO_REFLECT(KeyChallenge, challenge, rpId, vault)
+   };
+
+   // A secret in a box to a challenge of the vault's: the bytes, whose hash
+   // a key's proof signs
+   std::string boxBytes(const VaultChallenge& challenge, const Secret& secret)
+   {
+      return stringOf(vaultbox::sealToChallenge(p256(), secret, rawBytes(challenge.publicKey),
+                                             rawBytes(challenge.nonce)));
+   }
+
+   // ECDSA on P-256 of r || s over a digest, with the steps of x-admin's
+   // own check (AdminLogin.cpp, `verify`): for the definition's signature
+   bool verifiesP256(std::span<const unsigned char> point,
+                     const Checksum256&             digest,
+                     std::span<const unsigned char> rs)
+   {
+      const auto& c = *p256().curve;
+      if (rs.size() != 64)
+         return false;
+      auto q = c.deserialize_point_uncompressed(point);
+      auto r = c.deserialize_scalar(rs.first(32));
+      auto s = c.deserialize_scalar(rs.last(32));
+      if (!q || !r || !s)
+         return false;
+      auto m = c.scalar_from_wide_bytes(std::span<const std::uint8_t>{digest.data(), digest.size()});
+      if (!m)
+         return false;
+      auto w     = c.scalar_invert_vartime(*s);
+      auto u1    = c.scalar_mul(*m, w);
+      auto u2    = c.scalar_mul(*r, w);
+      auto table = c.mul2_setup_g(*q);
+      return c.mul2_vartime_x_mod_order_eq(*table, *r, u1, u2);
+   }
+
+   // Whether a reply, its body or a header, holds `bytes` in a form a reply
+   // could carry them in: as they are, in hex of either case, in base64url
+   // or in base64. (The last character of a base64 form holds bits of
+   // whatever follows the bytes, so it is not looked for.)
+   bool tells(const HttpReply& reply, std::string_view bytes)
+   {
+      std::string all = text(reply);
+      for (const auto& header : reply.headers)
+      {
+         all += '\n';
+         all += header.name;
+         all += ": ";
+         all += header.value;
+      }
+      std::string upper = hex(bytes);
+      std::ranges::transform(upper, upper.begin(),
+                             [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+      std::string url = b64(bytes);
+      std::string std64 = toBase64(std::span<const char>{bytes.data(), bytes.size()});
+      while (!std64.empty() && std64.back() == '=')
+         std64.pop_back();
+      url.pop_back();
+      std64.pop_back();
+      for (const std::string& form : {std::string{bytes}, hex(bytes), upper, url, std64})
+         if (all.find(form) != std::string::npos)
+            return true;
+      return false;
+   }
+
+   // Whether a reply holds anything that is made from the key: the public
+   // key as it is kept, its point, either coordinate, or the identifier
+   bool tellsOf(const HttpReply& reply, const AdminKey& key)
+   {
+      const auto& spki = key.publicKey;
+      for (const std::string& part : {spki, spki.substr(26), spki.substr(27, 32),
+                                      spki.substr(59, 32), key.identifier})
+         if (tells(reply, part))
+            return true;
+      return false;
+   }
+
+   // The one definition (rust/node/psinode-vault, test `admin_key_vectors`),
+   // which the build puts beside the test (CMakeLists.txt)
+   psio::json_value adminKeyVectors()
+   {
+      auto file = readWholeFile("admin-key-vectors.json");
+      REQUIRE(!file.empty());
+      return psio::from_ijson<psio::json_value>(std::string{file.begin(), file.end()});
+   }
+
+   const std::string& vectorText(const psio::json_value& v, std::string_view name)
+   {
+      const auto* member = v.find(name);
+      REQUIRE(member);
+      REQUIRE(member->as_string());
+      return *member->as_string();
    }
 
    // GET /vault, as x-admin answers it
@@ -650,6 +863,72 @@ namespace
          XAdmin{}.open<AdminPasskeyTable>().put(row);
          check(tester::raw::commitSubjective(t.nativeHandle()), "Failed to commit changes");
          passkey = key;
+      }
+
+      // ---- an admin who is a secret key
+
+      HttpReply keyEnrollBegin(const std::string& pw = password)
+      {
+         return post("/admin-login/key/enroll/begin", std::format(R"({{"password":"{}"}})", pw));
+      }
+
+      // `box`: the bytes, sent in base64url, or no box at all
+      HttpReply keyEnrollFinish(const std::string&                challenge,
+                                std::string_view                  publicKey,
+                                std::string_view                  signature,
+                                const std::optional<std::string>& box)
+      {
+         return post("/admin-login/key/enroll/finish",
+                     std::format(R"({{"challenge":"{}","publicKey":"{}","signature":"{}"{}}})",
+                                 challenge, b64(publicKey), b64(signature),
+                                 box ? std::format(R"(,"box":"{}")", b64(*box)) : std::string{}));
+      }
+
+      // Sets the node's admin up as `key`, behind the one-time password,
+      // as the page does: the reply
+      HttpReply keyEnroll(const AdminKey& key, const std::string& pw = password)
+      {
+         auto begin = as<KeyChallenge>(keyEnrollBegin(pw));
+         REQUIRE(begin.vault.has_value());
+         auto box = boxBytes(*begin.vault, key.unlock);
+         return keyEnrollFinish(begin.challenge, key.publicKey,
+                                key.proof("enroll", adminHost, begin.challenge, box), box);
+      }
+
+      KeyChallenge keyBegin() { return as<KeyChallenge>(post("/admin-login/key/begin", "{}")); }
+
+      HttpReply keyFinish(const std::string&                challenge,
+                          std::string_view                  signature,
+                          const std::optional<std::string>& box)
+      {
+         return post("/admin-login/key/finish",
+                     std::format(R"({{"challenge":"{}","signature":"{}"{}}})", challenge,
+                                 b64(signature),
+                                 box ? std::format(R"(,"box":"{}")", b64(*box)) : std::string{}));
+      }
+
+      // A sign-in with `key`, as the page does it: the reply
+      HttpReply keySignIn(const AdminKey& key)
+      {
+         auto begin = keyBegin();
+         REQUIRE(begin.vault.has_value());
+         auto box = boxBytes(*begin.vault, key.unlock);
+         return keyFinish(begin.challenge, key.proof("sign-in", adminHost, begin.challenge, box),
+                          box);
+      }
+
+      // The node's one admin becomes this secret key, with the sessions
+      // kept (as `enrolled` for a passkey)
+      void enrolledKey(const AdminKey& key)
+      {
+         AdminPasskeyRow row{
+             .credentialId = std::vector<char>(key.identifier.begin(), key.identifier.end()),
+             .publicKey    = std::vector<char>(key.publicKey.begin(), key.publicKey.end()),
+             .created      = 1,
+             .kind         = AdminPasskeyRow::key};
+         tester::raw::checkoutSubjective(t.nativeHandle());
+         XAdmin{}.open<AdminPasskeyTable>().put(row);
+         check(tester::raw::commitSubjective(t.nativeHandle()), "Failed to commit changes");
       }
    };
 
@@ -4103,4 +4382,1163 @@ TEST_CASE("x-admin vault: on a test node a secret is set by the node's admin, wi
          HttpStatus::unauthorized);
    CHECK(f.send("POST", "/vault/remove-secret", R"({"label":"x-signup.github"})").status ==
          HttpStatus::ok);
+}
+
+// ---------------------------------------------------------------------------
+// AN ADMIN WHO IS A SECRET KEY (gofractally/psibase#3019).
+
+TEST_CASE("x-admin key: what this test makes from a secret key is the one definition's")
+{
+   // The file is written by the test `admin_key_vectors` of the node's
+   // vault crate and read by the admin page's test and the node's. What
+   // the cases below sign with is this test's own code: held here to the
+   // same numbers, so that what x-admin takes from it, it takes from the
+   // definition.
+   auto        vectors = adminKeyVectors();
+   const auto* labels  = vectors.find("labels");
+   REQUIRE(labels);
+   CHECK(vectorText(*labels, "signIn") == keySignInLabel);
+   CHECK(vectorText(*labels, "proof") == keyProofLabel);
+   CHECK(vectorText(*labels, "unlock") == "psibase node vault unlock v1");
+
+   const auto* keys = vectors.find("keys");
+   REQUIRE(keys);
+   REQUIRE(keys->as_array());
+   REQUIRE(keys->as_array()->size() >= 3);
+   for (const auto& v : *keys->as_array())
+   {
+      INFO(vectorText(v, "name"));
+      auto raw = unhex(vectorText(v, "key"));
+      REQUIRE(raw.size() == 32);
+      const AdminKey key{std::span<const unsigned char, 32>{raw.data(), 32}};
+      // The unlock secret: what a passkey whose answer is these bytes gives
+      CHECK(hex(key.unlock) == vectorText(v, "unlockSecret"));
+      CHECK(hex(key.unlock) != vectorText(v, "key"));
+      // The sign-in key's public half, as the node keeps it, and its hash
+      CHECK(key.publicKey.size() == 91);
+      CHECK(hex(key.publicKey) == vectorText(v, "publicKey"));
+      CHECK(hex(key.identifier) == vectorText(v, "identifier"));
+      // (The faults: the sign-in key made from the unlock secret, or the
+      // 32 bytes used as the key themselves.)
+      const auto* never = v.find("never");
+      REQUIRE(never);
+      CHECK(hex(key.publicKey) != vectorText(*never, "publicKeyIfMadeFromTheUnlockSecret"));
+      const auto* asScalar = never->find("publicKeyIfTheKeyWereTheScalar");
+      REQUIRE(asScalar);
+      if (asScalar->as_string())
+      {
+         CHECK(hex(key.publicKey) != *asScalar->as_string());
+      }
+   }
+
+   const auto* proofs = vectors.find("proofs");
+   REQUIRE(proofs);
+   REQUIRE(proofs->as_array());
+   REQUIRE(proofs->as_array()->size() >= 5);
+   std::size_t valid = 0;
+   for (const auto& p : *proofs->as_array())
+   {
+      INFO(vectorText(p, "name"));
+      auto box     = stringOf(unhex(vectorText(p, "box")));
+      auto message = keyProofMessage(vectorText(p, "purpose"), vectorText(p, "host"), vectorText(p, "challenge"), box);
+      // What is signed, byte for byte
+      CHECK(hex(message) == vectorText(p, "message"));
+      auto raw = unhex(vectorText(p, "key"));
+      REQUIRE(raw.size() == 32);
+      const AdminKey key{std::span<const unsigned char, 32>{raw.data(), 32}};
+      auto           point  = unhex(hex(key.publicKey).substr(52));
+      auto           digest = sha256(message.data(), message.size());
+      // The definition's signature is good for the one message it was
+      // made for: another purpose, host, challenge or box, and it is not
+      bool        good = verifiesP256(point, digest, unhex(vectorText(p, "signature")));
+      const auto* said = p.find("valid");
+      REQUIRE(said);
+      REQUIRE(said->as_bool());
+      CHECK(good == *said->as_bool());
+      valid += good ? 1 : 0;
+      // ... and what this test signs with is good for its own
+      CHECK(verifiesP256(point, digest,
+                         unhex(hex(key.proof(vectorText(p, "purpose"), vectorText(p, "host"),
+                                             vectorText(p, "challenge"), box)))));
+   }
+   CHECK(valid == 1);
+}
+
+TEST_CASE("x-admin key: a passkey admin's row is the row it was before an admin could be a key")
+{
+   // A node whose admin was enrolled before this has that row in its
+   // database, and reads it with this code. (The fault: a member that
+   // every row must have, which makes the row of before one that is no
+   // longer read, and the node one that nobody signs in to.)
+   const std::vector<char> id{'i', 'd'};
+   const std::vector<char> spki(91, '\x04');
+   auto                    before = psio::to_pssz(AdminRowBefore{id, spki, 7});
+   auto now = psio::to_pssz(AdminPasskeyRow{.credentialId = id, .publicKey = spki, .created = 7});
+   CHECK(hex(std::string_view{now.data(), now.size()}) ==
+         hex(std::string_view{before.data(), before.size()}));
+   auto read =
+       psio::from_pssz<AdminPasskeyRow>(std::span<const char>{before.data(), before.size()});
+   CHECK(read.credentialId == id);
+   CHECK(read.publicKey == spki);
+   CHECK(read.created == 7);
+   // ... and it is a passkey's: it has no kind
+   CHECK(!read.kind.has_value());
+   // A key admin's row says so, and is read back as one
+   auto ofKey  = psio::to_pssz(AdminPasskeyRow{
+       .credentialId = id, .publicKey = spki, .created = 7, .kind = AdminPasskeyRow::key});
+   auto readKey =
+       psio::from_pssz<AdminPasskeyRow>(std::span<const char>{ofKey.data(), ofKey.size()});
+   CHECK(readKey.kind == std::optional<std::uint8_t>{AdminPasskeyRow::key});
+   CHECK(ofKey.size() > before.size());
+}
+
+TEST_CASE("x-admin key: the admin is set up as a secret key behind the one-time password, whose wrong tries count with the passkey's")
+{
+   Fixture f{Fixture::production};
+   f.start(password);
+   CHECK(f.state().armed);
+   CHECK(!f.state().keyAdmin);
+   const auto key   = AdminKey::of(0x21);
+   const auto other = AdminKey::of(0x22);
+
+   // Only the admin host's own pages, and only by POST
+   {
+      auto body = std::format(R"({{"password":"{}"}})", password);
+      for (std::string path : {"/admin-login/key/enroll/begin", "/admin-login/key/enroll/finish",
+                               "/admin-login/key/begin", "/admin-login/key/finish"})
+      {
+         INFO(path);
+         CHECK(f.send("POST", path, body).status == HttpStatus::forbidden);
+         CHECK(f.send("POST", path, body, {{"Origin", "https://psibase.io"}}).status ==
+               HttpStatus::forbidden);
+         CHECK(f.send("GET", path).status == HttpStatus::methodNotAllowed);
+      }
+      CHECK(f.send("GET", "/admin-login/key/nothing").status == HttpStatus::notFound);
+   }
+   CHECK(f.post("/admin-login/key/enroll/begin", "{}").status == HttpStatus::badRequest);
+   CHECK(f.keyEnrollBegin(std::string(257, 'x')).status == HttpStatus::badRequest);
+
+   // FIVE WRONG TRIES IN ALL, by either way of setting the admin up, and
+   // not five for each. (The fault: a count of its own for the key's
+   // route, which would give ten guesses at the one password.)
+   {
+      auto wrongByKey = [&] { return f.keyEnrollBegin("correct horse batterx").status; };
+      auto wrongByPasskey = [&] { return f.enrollBegin("correct horse batterx").status; };
+      CHECK(wrongByKey() == HttpStatus::forbidden);
+      CHECK(wrongByPasskey() == HttpStatus::forbidden);
+      CHECK(wrongByKey() == HttpStatus::forbidden);
+      CHECK(wrongByPasskey() == HttpStatus::forbidden);
+      CHECK(f.state().armed);
+      CHECK(wrongByKey() == HttpStatus::forbidden);
+      // Closed, for both, and for the right password too
+      CHECK(!f.state().armed);
+      CHECK(f.keyEnrollBegin().status == HttpStatus::conflict);
+      CHECK(f.enrollBegin().status == HttpStatus::conflict);
+      // ... and the other way round: the fifth by the passkey's route
+      f.start(password);
+      CHECK(f.state().armed);
+      for (int i = 0; i < 2; ++i)
+      {
+         CHECK(wrongByPasskey() == HttpStatus::forbidden);
+         CHECK(wrongByKey() == HttpStatus::forbidden);
+      }
+      CHECK(wrongByPasskey() == HttpStatus::forbidden);
+      CHECK(!f.state().armed);
+      CHECK(f.keyEnrollBegin().status == HttpStatus::conflict);
+      // A start is a start
+      f.start(password);
+      CHECK(f.state().armed);
+   }
+
+   // A right password: a challenge, the admin host and the vault's
+   // challenge, and nothing else. It spends nothing.
+   {
+      auto reply = f.keyEnrollBegin();
+      INFO(text(reply));
+      REQUIRE(reply.status == HttpStatus::ok);
+      auto said = psio::from_ijson<psio::json_value>(text(reply));
+      REQUIRE(said.as_object());
+      CHECK(said.as_object()->size() == 3);
+      auto begin = as<KeyChallenge>(reply);
+      CHECK(begin.challenge.size() == 43);
+      CHECK(begin.rpId == adminHost);
+      REQUIRE(begin.vault.has_value());
+      CHECK(rawBytes(begin.vault->publicKey).size() == 65);
+      CHECK(rawBytes(begin.vault->nonce).size() == 32);
+      CHECK(f.state().armed);
+      CHECK(!f.state().enrolled);
+   }
+
+   // WHAT DOES NOT SET THE ADMIN UP. Each is refused, signs nobody in and
+   // leaves the node without an admin.
+   auto notSetUp = [&](const HttpReply& reply)
+   {
+      INFO(text(reply));
+      CHECK(reply.status == HttpStatus::badRequest);
+      CHECK(cookieOf(reply).empty());
+      CHECK(!f.state().enrolled);
+   };
+   {
+      // A proof made for a sign-in
+      auto begin = as<KeyChallenge>(f.keyEnrollBegin());
+      auto box   = boxBytes(*begin.vault, key.unlock);
+      notSetUp(f.keyEnrollFinish(begin.challenge, key.publicKey,
+                                 key.proof("sign-in", adminHost, begin.challenge, box), box));
+   }
+   {
+      // A proof for another host
+      auto begin = as<KeyChallenge>(f.keyEnrollBegin());
+      auto box   = boxBytes(*begin.vault, key.unlock);
+      notSetUp(f.keyEnrollFinish(begin.challenge, key.publicKey,
+                                 key.proof("enroll", "x-admin.other.io", begin.challenge, box),
+                                 box));
+   }
+   {
+      // A proof by another key than the one whose public half is sent
+      auto begin = as<KeyChallenge>(f.keyEnrollBegin());
+      auto box   = boxBytes(*begin.vault, key.unlock);
+      notSetUp(f.keyEnrollFinish(begin.challenge, key.publicKey,
+                                 other.proof("enroll", adminHost, begin.challenge, box), box));
+   }
+   {
+      // A proof for another box than the one that is sent, and for none
+      auto begin = as<KeyChallenge>(f.keyEnrollBegin());
+      auto box   = boxBytes(*begin.vault, key.unlock);
+      auto sent  = boxBytes(*begin.vault, other.unlock);
+      notSetUp(f.keyEnrollFinish(begin.challenge, key.publicKey,
+                                 key.proof("enroll", adminHost, begin.challenge, box), sent));
+      begin = as<KeyChallenge>(f.keyEnrollBegin());
+      box   = boxBytes(*begin.vault, key.unlock);
+      notSetUp(f.keyEnrollFinish(begin.challenge, key.publicKey,
+                                 key.proof("enroll", adminHost, begin.challenge, ""), box));
+   }
+   {
+      // A proof over another challenge of the node's than the one it is sent with
+      auto first  = as<KeyChallenge>(f.keyEnrollBegin());
+      auto second = as<KeyChallenge>(f.keyEnrollBegin());
+      auto box    = boxBytes(*second.vault, key.unlock);
+      notSetUp(f.keyEnrollFinish(second.challenge, key.publicKey,
+                                 key.proof("enroll", adminHost, first.challenge, box), box));
+   }
+   {
+      // A public key that is not a P-256 key; a signature that is not 64 bytes
+      auto begin = as<KeyChallenge>(f.keyEnrollBegin());
+      auto box   = boxBytes(*begin.vault, key.unlock);
+      notSetUp(f.keyEnrollFinish(begin.challenge, std::string(91, '\x04'),
+                                 key.proof("enroll", adminHost, begin.challenge, box), box));
+      begin = as<KeyChallenge>(f.keyEnrollBegin());
+      box   = boxBytes(*begin.vault, key.unlock);
+      notSetUp(f.keyEnrollFinish(begin.challenge, key.publicKey, std::string(63, '\x01'), box));
+   }
+   {
+      // A challenge that was given for a passkey's enrolment, and a key's
+      // challenge at a passkey's: each is good for what it was given for
+      auto passkeys = as<Challenge>(f.enrollBegin()).challenge;
+      notSetUp(f.keyEnrollFinish(passkeys, key.publicKey,
+                                 key.proof("enroll", adminHost, passkeys, ""), std::nullopt));
+      auto keys = as<KeyChallenge>(f.keyEnrollBegin()).challenge;
+      notSetUp(f.enrollFinish(keys, clientData("webauthn.create", keys, ownOrigin),
+                              authData(adminHost, 0x45), b64(f.passkey.pub.data)));
+      // A challenge the node never gave
+      notSetUp(f.keyEnrollFinish(std::string(43, 'A'), key.publicKey,
+                                 key.proof("enroll", adminHost, std::string(43, 'A'), ""),
+                                 std::nullopt));
+   }
+
+   // THE SET-UP: the key's public half, its proof, and its unlock secret
+   // in a box. The admin is the key, the visitor is signed in, the vault
+   // is made for the key, and the one-time password is spent.
+   f.start(password);
+   auto begin = as<KeyChallenge>(f.keyEnrollBegin());
+   auto box   = boxBytes(*begin.vault, key.unlock);
+   auto proof = key.proof("enroll", adminHost, begin.challenge, box);
+   auto reply = f.keyEnrollFinish(begin.challenge, key.publicKey, proof, box);
+   INFO(text(reply));
+   auto said = as<VaultSignedIn>(reply);
+   CHECK(said.signedIn);
+   CHECK(said.vault == "made");
+   CHECK(!hasHeader(reply, "access-control-allow-origin"));
+   auto session = cookieOf(reply);
+   REQUIRE(session.size() == 43);
+   {
+      auto state = f.state({cookie(session)});
+      CHECK(state.enrolled);
+      CHECK(state.keyAdmin);
+      CHECK(!state.armed);
+      CHECK(state.signedIn);
+      CHECK(f.send("GET", "/config", "", {remote, cookie(session)}).status == HttpStatus::ok);
+      auto view = f.vault({remote, cookie(session)});
+      CHECK(view.state() == "unlocked");
+      CHECK(view.admins() == 1);
+      // The vault knows the admin by the hash of the public key, under
+      // the name a passkey is enrolled with
+      CHECK(view.admin(key.identifier) == "sealed");
+      CHECK(view.mine() == std::pair{hex(key.identifier), std::string{"sealed"}});
+      CHECK(view.canUnlock());
+   }
+   // Once: the same request again sets nothing up
+   CHECK(f.keyEnrollFinish(begin.challenge, key.publicKey, proof, box).status ==
+         HttpStatus::conflict);
+   // The password is spent, for both ways, also after a start
+   CHECK(f.keyEnrollBegin().status == HttpStatus::conflict);
+   f.start(password);
+   CHECK(f.state().enrolled);
+   CHECK(f.state().keyAdmin);
+   CHECK(!f.state().armed);
+   CHECK(f.keyEnrollBegin().status == HttpStatus::conflict);
+   CHECK(f.enrollBegin().status == HttpStatus::conflict);
+   CHECK(f.state({cookie(session)}).signedIn);
+}
+
+TEST_CASE("x-admin key: a sign-in is the key's signature for this node's challenge, and the vault is asked nothing before it holds")
+{
+   Fixture f{Fixture::production};
+   f.start(password);
+   const auto key   = AdminKey::of(0x31);
+   const auto other = AdminKey::of(0x32);
+   auto       first = f.keyEnroll(key);
+   REQUIRE(as<VaultSignedIn>(first).vault == "made");
+   auto session = cookieOf(first);
+   REQUIRE(session.size() == 43);
+   REQUIRE(f.post("/vault/lock", "", {remote, cookie(session)}).status == HttpStatus::ok);
+   REQUIRE(f.vault({remote, cookie(session)}).state() == "locked");
+
+   // EACH OF THESE COMES WITH THE BOX THAT WOULD UNLOCK THE VAULT: the
+   // admin's unlock secret, sealed to the challenge it is sent with. The
+   // vault stays locked and lists who it listed, so it was not asked; the
+   // answer is the one sentence, and nobody is signed in. (The fault: the
+   // vault asked first, or a box taken for the proof.)
+   auto refused = [&](const HttpReply& reply, const std::string& why = notTheKey)
+   {
+      INFO(text(reply));
+      CHECK(reply.status == HttpStatus::forbidden);
+      CHECK(as<Refusal>(HttpReply{.status = HttpStatus::ok, .body = reply.body}).error == why);
+      CHECK(cookieOf(reply).empty());
+      auto view = f.vault({remote, cookie(session)});
+      CHECK(view.state() == "locked");
+      CHECK(view.admins() == 1);
+   };
+   {
+      // Another key's signature
+      auto begin = f.keyBegin();
+      auto box   = boxBytes(*begin.vault, key.unlock);
+      refused(f.keyFinish(begin.challenge, other.proof("sign-in", adminHost, begin.challenge, box),
+                          box));
+   }
+   {
+      // The admin's signature for a set-up
+      auto begin = f.keyBegin();
+      auto box   = boxBytes(*begin.vault, key.unlock);
+      refused(f.keyFinish(begin.challenge, key.proof("enroll", adminHost, begin.challenge, box),
+                          box));
+   }
+   {
+      // ... for another host
+      auto begin = f.keyBegin();
+      auto box   = boxBytes(*begin.vault, key.unlock);
+      refused(f.keyFinish(begin.challenge,
+                          key.proof("sign-in", "x-admin.other.io", begin.challenge, box), box));
+      begin = f.keyBegin();
+      box   = boxBytes(*begin.vault, key.unlock);
+      refused(f.keyFinish(begin.challenge,
+                          key.proof("sign-in", "psibase.io", begin.challenge, box), box));
+   }
+   {
+      // ... over another challenge of this node's
+      auto one = f.keyBegin();
+      auto two = f.keyBegin();
+      auto box = boxBytes(*two.vault, key.unlock);
+      refused(f.keyFinish(two.challenge, key.proof("sign-in", adminHost, one.challenge, box), box));
+   }
+   {
+      // ... with another box than the one it signed, and with a box where it signed none
+      auto begin = f.keyBegin();
+      auto box   = boxBytes(*begin.vault, key.unlock);
+      auto again = boxBytes(*begin.vault, key.unlock);
+      refused(f.keyFinish(begin.challenge, key.proof("sign-in", adminHost, begin.challenge, box),
+                          again));
+      begin = f.keyBegin();
+      box   = boxBytes(*begin.vault, key.unlock);
+      refused(f.keyFinish(begin.challenge, key.proof("sign-in", adminHost, begin.challenge, ""),
+                          box));
+   }
+   {
+      // What is not a signature at all
+      auto begin = f.keyBegin();
+      auto box   = boxBytes(*begin.vault, key.unlock);
+      refused(f.keyFinish(begin.challenge, std::string(64, '\0'), box));
+      begin = f.keyBegin();
+      box   = boxBytes(*begin.vault, key.unlock);
+      refused(f.keyFinish(begin.challenge, std::string(63, '\x01'), box));
+   }
+   // A challenge the node never gave
+   refused(f.keyFinish(std::string(43, 'A'), key.proof("sign-in", adminHost, std::string(43, 'A'), ""),
+                       std::nullopt),
+           "The challenge was not given for a sign-in with a secret key, was used, or has expired");
+
+   // (The node's challenges are counted: a start forgets them.)
+   f.start(password);
+
+   // The admin's signature with no box: signed in, and the vault, which
+   // was shown nothing, is locked still
+   {
+      auto begin = f.keyBegin();
+      auto reply = f.keyFinish(begin.challenge,
+                               key.proof("sign-in", adminHost, begin.challenge, ""), std::nullopt);
+      CHECK(as<VaultSignedIn>(reply).vault == "no-prf");
+      CHECK(cookieOf(reply).size() == 43);
+      CHECK(f.vault({remote, cookie(session)}).state() == "locked");
+   }
+
+   // THE SIGN-IN: the admin's signature for this challenge and this box
+   auto begin = f.keyBegin();
+   auto box   = boxBytes(*begin.vault, key.unlock);
+   auto proof = key.proof("sign-in", adminHost, begin.challenge, box);
+   {
+      auto reply = f.keyFinish(begin.challenge, proof, box);
+      INFO(text(reply));
+      auto said = as<VaultSignedIn>(reply);
+      CHECK(said.signedIn);
+      CHECK(said.vault == "unlocked");
+      auto signedIn = cookieOf(reply);
+      REQUIRE(signedIn.size() == 43);
+      CHECK(f.state({cookie(signedIn)}).signedIn);
+      CHECK(f.send("GET", "/config", "", {remote, cookie(signedIn)}).status == HttpStatus::ok);
+      auto view = f.vault({remote, cookie(signedIn)});
+      CHECK(view.state() == "unlocked");
+      CHECK(view.mine() == std::pair{hex(key.identifier), std::string{"sealed"}});
+   }
+   // A PROOF IS GOOD ONCE: the same request again, taken from the wire,
+   // signs nobody in and unlocks nothing
+   REQUIRE(f.post("/vault/lock", "", {remote, cookie(session)}).status == HttpStatus::ok);
+   refused(f.keyFinish(begin.challenge, proof, box),
+           "The challenge was not given for a sign-in with a secret key, was used, or has expired");
+
+   // A change to the vault by this admin is the key's unlock secret in a
+   // box again, as a passkey's touch is
+   CHECK(as<VaultSignedIn>(f.keySignIn(key)).vault == "unlocked");
+   {
+      auto set = [&](const Secret& unlock)
+      {
+         return f.post("/vault/set-secret",
+                       std::format(R"({{"label":"x-signup.github","value":"v","touch":{}}})",
+                                   f.touch(session, unlock)),
+                       {remote, cookie(session)});
+      };
+      // (Another key's: the vault's own refusal, and nothing is set.)
+      CHECK(set(other.unlock).status == HttpStatus::forbidden);
+      CHECK(secretsOf(f.vault({remote, cookie(session)}).json).empty());
+      auto reply = set(key.unlock);
+      INFO(text(reply));
+      CHECK(reply.status == HttpStatus::ok);
+      CHECK(secretsOf(f.vault({remote, cookie(session)}).json) ==
+            std::vector<std::string>{"x-signup.github"});
+   }
+
+   // A NODE WHOSE ADMIN IS A KEY REFUSES THE PASSKEY'S ROUTES, in words
+   for (std::string path : {"/admin-login/begin", "/admin-login/finish"})
+   {
+      INFO(path);
+      auto reply = f.post(path, "{}");
+      CHECK(reply.status == HttpStatus::conflict);
+      CHECK(as<Refusal>(HttpReply{.status = HttpStatus::ok, .body = reply.body}).error ==
+            adminIsKey);
+   }
+   {
+      auto reply = f.enrollBegin();
+      CHECK(reply.status == HttpStatus::conflict);
+      CHECK(as<Refusal>(HttpReply{.status = HttpStatus::ok, .body = reply.body}).error ==
+            adminIsKey);
+      auto challenge = std::string(43, 'A');
+      CHECK(f.enrollFinish(challenge, clientData("webauthn.create", challenge, ownOrigin),
+                           authData(adminHost, 0x45), b64(f.passkey.pub.data))
+                .status == HttpStatus::badRequest);
+      CHECK(f.state().keyAdmin);
+   }
+}
+
+TEST_CASE("x-admin key: a node whose admin is a passkey, or that has none, refuses the key's routes")
+{
+   Fixture f{Fixture::production};
+   f.start(password);
+   const auto key = AdminKey::of(0x41);
+   auto       says = [](const HttpReply& reply, const std::string& words)
+   {
+      INFO(text(reply));
+      CHECK(reply.status == HttpStatus::conflict);
+      CHECK(as<Refusal>(HttpReply{.status = HttpStatus::ok, .body = reply.body}).error == words);
+      CHECK(cookieOf(reply).empty());
+   };
+   // No admin yet: there is nobody to sign in as
+   says(f.post("/admin-login/key/begin", "{}"), "This node has no admin yet");
+   says(f.keyFinish(std::string(43, 'A'), key.proof("sign-in", adminHost, std::string(43, 'A'), ""),
+                    std::nullopt),
+        "This node has no admin yet");
+
+   // A passkey is enrolled: the key's four routes refuse, the right
+   // one-time password and a well-made proof included
+   auto unused = as<KeyChallenge>(f.keyEnrollBegin());
+   REQUIRE(f.enroll().status == HttpStatus::ok);
+   CHECK(f.state().enrolled);
+   CHECK(!f.state().keyAdmin);
+   says(f.post("/admin-login/key/begin", "{}"), adminIsPasskey);
+   says(f.keyFinish(std::string(43, 'A'), key.proof("sign-in", adminHost, std::string(43, 'A'), ""),
+                    std::nullopt),
+        adminIsPasskey);
+   says(f.keyEnrollBegin(), adminIsPasskey);
+   {
+      // (A challenge that was given for a key's set-up before the passkey was enrolled)
+      auto box = boxBytes(*unused.vault, key.unlock);
+      says(f.keyEnrollFinish(unused.challenge, key.publicKey,
+                             key.proof("enroll", adminHost, unused.challenge, box), box),
+           adminIsPasskey);
+   }
+   // The admin is the passkey still, and it signs in as before
+   CHECK(!f.state().keyAdmin);
+   CHECK(f.signIn().status == HttpStatus::ok);
+}
+
+TEST_CASE("x-admin key: the same 32 bytes unlock the same vault as a passkey's answer and as a secret key")
+{
+   // The key's 32 bytes stand where a passkey's PRF answer stands: the
+   // vault is shown the same unlock secret in the same box, under the
+   // admin's id, and cannot tell which it was.
+   //
+   // x-admin makes no unlock secret (the page does), so the two sides are
+   // taken from where each page is held to a number, and not from one
+   // function of this test called twice. BY A PASSKEY: what the passkey
+   // page's own vector gives for an answer of 0x66 thirty-two times
+   // (packages/local/XAdmin/ui/test/vault-box.test.mjs). BY THE KEY'S
+   // ROUTE: the `unlockSecret` that the definition holds for the key of
+   // the same 32 bytes (rust/node/psinode-vault, admin-key-vectors.json),
+   // to which the page's code for a key is held. A key's route that made
+   // its unlock secret in any other way would have another number there,
+   // and the passkey below would not open the vault the key made.
+   Fixture f{Fixture::production};
+   f.start(password);
+   std::array<unsigned char, 32> bytes;
+   bytes.fill(0x66);
+   auto secretFrom = [](std::string_view text)
+   {
+      auto raw = unhex(text);
+      REQUIRE(raw.size() == 32);
+      Secret secret;
+      std::copy(raw.begin(), raw.end(), secret.begin());
+      return secret;
+   };
+   const Secret byAPasskey =
+       secretFrom("32f8c80765f8ad5cf66a3324b1f95747ec963a95e85f4e0367e1433a0c0cb97e");
+   auto        vectors = adminKeyVectors();
+   const auto* keys    = vectors.find("keys");
+   REQUIRE(keys);
+   REQUIRE(keys->as_array());
+   REQUIRE(keys->as_array()->size() >= 2);
+   const auto& same    = (*keys->as_array())[0];
+   const auto& another = (*keys->as_array())[1];
+   REQUIRE(vectorText(same, "key") == hex(bytes));
+   REQUIRE(vectorText(another, "key") != hex(bytes));
+   AdminKey key{bytes};
+   key.unlock                = secretFrom(vectorText(same, "unlockSecret"));
+   const Secret ofAnotherKey = secretFrom(vectorText(another, "unlockSecret"));
+
+   // The vault is made by the key's set-up, with the number of the key's route
+   auto made = f.keyEnroll(key);
+   REQUIRE(as<VaultSignedIn>(made).vault == "made");
+   auto session = cookieOf(made);
+   REQUIRE(session.size() == 43);
+   REQUIRE(f.post("/vault/lock", "", {remote, cookie(session)}).status == HttpStatus::ok);
+
+   // ... and unlocked by a PASSKEY of the same id whose answer is the
+   // same 32 bytes, with the number of the passkey's page. (What the
+   // key's route makes of another key is not this admin's.)
+   Passkey passkey;
+   passkey.id = key.identifier;
+   f.enrolled(passkey);
+   CHECK(!f.state().keyAdmin);
+   CHECK(f.vaultSignIn(ofAnotherKey).first == theOneSentence);
+   CHECK(f.vault({remote, cookie(session)}).state() == "locked");
+   CHECK(f.vaultSignIn(byAPasskey).first == "unlocked");
+   CHECK(f.vault({remote, cookie(session)}).state() == "unlocked");
+
+   // ... and by the KEY again, with the admin a secret key once more
+   REQUIRE(f.post("/vault/lock", "", {remote, cookie(session)}).status == HttpStatus::ok);
+   f.enrolledKey(key);
+   CHECK(f.state().keyAdmin);
+   CHECK(as<VaultSignedIn>(f.keySignIn(key)).vault == "unlocked");
+   CHECK(f.vault({remote, cookie(session)}).state() == "unlocked");
+   CHECK(f.vault({remote, cookie(session)}).admins() == 1);
+}
+
+TEST_CASE("x-admin key: nothing that is made from the key is told to a caller who is not signed in with it")
+{
+   // A person may set up a key of their own, which can be well formed and
+   // still be guessed. The public key, and the identifier that is its
+   // hash, would let a guess be tested without the node: so neither is
+   // said to anybody but the session the key itself made.
+   SECTION("a node nobody else is an admin of")
+   {
+      Fixture f{Fixture::production};
+      f.start(password);
+      const auto key   = AdminKey::of(0x51);
+      const auto other = AdminKey::of(0x52);
+      auto       made  = f.keyEnroll(key);
+      REQUIRE(as<VaultSignedIn>(made).vault == "made");
+      auto session = cookieOf(made);
+      REQUIRE(session.size() == 43);
+
+      // EVERY ROUTE A CALLER WITHOUT A SESSION REACHES, as a stranger far
+      // away and as the node's own socket (which is nobody here)
+      for (const std::vector<HttpHeader>& from :
+           {std::vector<HttpHeader>{remote}, std::vector<HttpHeader>{}})
+      {
+         auto told = [&](const HttpReply& reply)
+         {
+            INFO(text(reply));
+            CHECK(!tellsOf(reply, key));
+         };
+         // The state: that the admin is a key, and no more
+         {
+            auto reply = f.send("GET", "/admin-login/state", "", from);
+            told(reply);
+            CHECK(as<State>(reply).keyAdmin);
+            CHECK(as<State>(reply).enrolled);
+         }
+         // The passkey's routes, which on a passkey node name its credential
+         told(f.post("/admin-login/begin", "{}", from));
+         told(f.post("/admin-login/finish", "{}", from));
+         told(f.post("/admin-login/enroll/begin", std::format(R"({{"password":"{}"}})", password),
+                     from));
+         told(f.post("/admin-login/enroll/finish", "{}", from));
+         // The key's own: a begin gives a challenge and the vault's, and
+         // NOT the public key and NOT the identifier
+         {
+            auto reply = f.post("/admin-login/key/begin", "{}", from);
+            REQUIRE(reply.status == HttpStatus::ok);
+            told(reply);
+            auto said = psio::from_ijson<psio::json_value>(text(reply));
+            REQUIRE(said.as_object());
+            CHECK(said.as_object()->size() == 3);
+            CHECK(said.find("challenge"));
+            CHECK(said.find("rpId"));
+            CHECK(said.find("vault"));
+            // A finish by somebody who does not hold the key
+            auto begin = as<KeyChallenge>(reply);
+            auto box   = boxBytes(*begin.vault, other.unlock);
+            auto wrong = f.post("/admin-login/key/finish",
+                                std::format(R"({{"challenge":"{}","signature":"{}","box":"{}"}})",
+                                            begin.challenge,
+                                            b64(other.proof("sign-in", adminHost, begin.challenge,
+                                                            box)),
+                                            b64(box)),
+                                from);
+            CHECK(wrong.status == HttpStatus::forbidden);
+            told(wrong);
+         }
+         told(f.post("/admin-login/key/finish", "{}", from));
+         told(f.post("/admin-login/key/enroll/begin",
+                     std::format(R"({{"password":"{}"}})", password), from));
+         told(f.post("/admin-login/key/enroll/finish", "{}", from));
+         told(f.post("/admin-login/token", "", from));
+         told(f.post("/admin-login/out", "", from));
+         // The vault's routes and the admin's own: not theirs to read
+         for (std::string path : {"/vault", "/config", "/admin_accounts", "/handover/pending"})
+         {
+            auto reply = f.send("GET", path, "", from);
+            told(reply);
+         }
+         {
+            auto reply = f.send("GET", "/vault", "", from);
+            CHECK(reply.status == HttpStatus::unauthorized);
+         }
+         for (std::string path : {"/vault/challenge", "/vault/lock", "/vault/approve"})
+            told(f.post(path, "{}", from));
+      }
+
+      // WHAT THE KEY'S OWN SESSION IS TOLD: the identifier, as the id of
+      // its session's admin (the vault's list, and the touch's challenge).
+      // The public key is in no answer to anybody.
+      {
+         auto view = f.send("GET", "/vault", "", {remote, cookie(session)});
+         REQUIRE(view.status == HttpStatus::ok);
+         CHECK(text(view).find(hex(key.identifier)) != std::string::npos);
+         CHECK(!tells(view, key.publicKey));
+         CHECK(f.vault({remote, cookie(session)}).mine() ==
+               std::pair{hex(key.identifier), std::string{"sealed"}});
+         auto touch = f.post("/vault/challenge", "", {remote, cookie(session)});
+         REQUIRE(touch.status == HttpStatus::ok);
+         CHECK(as<TouchChallenge>(touch).credentialId == b64(key.identifier));
+         CHECK(!tells(touch, key.publicKey));
+         auto state = f.send("GET", "/admin-login/state", "", {cookie(session)});
+         CHECK(!tellsOf(state, key));
+      }
+   }
+
+   SECTION("a test node, whose socket reads the vault's state without a session")
+   {
+      // (The node's socket is an admin's on a test node, and the vault
+      // lists its admins by their ids: the key admin's is left out for it.)
+      Fixture f;
+      f.start(password);
+      const auto key  = AdminKey::of(0x53);
+      auto       made = f.keyEnroll(key);
+      INFO(text(made));
+      // A test node's vault was made by its test option: the key is
+      // recorded and waits, as a passkey would
+      CHECK(as<VaultSignedIn>(made).vault == "waiting");
+      auto session = cookieOf(made);
+      REQUIRE(session.size() == 43);
+
+      auto mine = f.vault({cookie(session)});
+      CHECK(mine.mine().first == hex(key.identifier));
+      CHECK(mine.admin(key.identifier) == "waiting");
+
+      auto bySocket = f.send("GET", "/vault");
+      INFO(text(bySocket));
+      REQUIRE(bySocket.status == HttpStatus::ok);
+      CHECK(!tellsOf(bySocket, key));
+      VaultView theirs{psio::from_ijson<psio::json_value>(text(bySocket))};
+      // The same admins, the key's without its id
+      CHECK(theirs.admins() == mine.admins());
+      CHECK(theirs.admin(key.identifier).empty());
+      CHECK(theirs.mine().first.empty());
+      CHECK(theirs.why().starts_with("This session is not the admin's secret key's"));
+      CHECK(!tellsOf(f.send("GET", "/admin-login/state"), key));
+      CHECK(!tellsOf(f.post("/admin-login/key/begin", "{}"), key));
+   }
+}
+
+TEST_CASE("x-admin key: a chain account appointed as admin is not told the key admin's identifier")
+{
+   // (A chain of a node nobody signed in to: the vault is the key's to make.)
+   DefaultTestChain chain{DefaultTestChain::defaultPackages(), false, {}, true, false};
+   Fixture          f(chain);
+   f.setPassword(password);
+   const auto key  = AdminKey::of(0x61);
+   auto       made = f.keyEnroll(key);
+   REQUIRE(as<VaultSignedIn>(made).vault == "made");
+   auto session = cookieOf(made);
+   REQUIRE(session.size() == 43);
+
+   auto alice = chain.addAccount("alice");
+   REQUIRE(f.send("POST", "/admin_accounts", R"({"account":"alice","admin":true})",
+                  {remote, cookie(session), {"Origin", ownOrigin}})
+               .status == HttpStatus::ok);
+   auto             aliceToken = chain.login(alice, SystemService::Accounts::service);
+   const HttpHeader byBearer{"Authorization", "Bearer " + aliceToken};
+
+   // The account reads the vault's state, as any admin does: who the
+   // vault's admin is, by its id, is not in it
+   auto reply = f.send("GET", "/vault", "", {remote, byBearer, {"Origin", ownOrigin}});
+   INFO(text(reply));
+   REQUIRE(reply.status == HttpStatus::ok);
+   CHECK(!tellsOf(reply, key));
+   VaultView view{psio::from_ijson<psio::json_value>(text(reply))};
+   CHECK(view.state() == "unlocked");
+   CHECK(view.admins() == 1);
+   CHECK(view.admin(key.identifier).empty());
+   CHECK(view.mine().first.empty());
+   CHECK(!view.canUnlock());
+   CHECK(view.why().starts_with("This session is not the admin's secret key's"));
+   // ... and it administers nothing of the vault, in words that name what this node's admin is
+   for (std::string path : {"/vault/lock", "/vault/challenge"})
+   {
+      INFO(path);
+      auto refused = f.send("POST", path, "", {remote, byBearer, {"Origin", ownOrigin}});
+      CHECK(refused.status == HttpStatus::forbidden);
+      CHECK(!tellsOf(refused, key));
+      CHECK(as<Refusal>(HttpReply{.status = HttpStatus::ok, .body = refused.body})
+                .error.starts_with("Only a session of the admin's secret key"));
+   }
+   // The key's own session is told it
+   CHECK(f.vault({remote, cookie(session)}).admin(key.identifier) == "sealed");
+}
+
+// ---------------------------------------------------------------------------
+// A TEST NODE'S VAULT AND AN ADMIN WHO SIGNED IN FROM A BROWSER
+// (gofractally/psibase#3019).
+//
+// A test node's vault is opened by the node's test option, says
+// `development`, and asks for no touch (VAULT.md, section 9). A secret key
+// or a passkey that is set up there is recorded by that vault and waits:
+// it unlocks nothing, so no touch of it is one the vault would take. An
+// admin who signed in there changes the test vault as the node's socket
+// does, with no touch. It is the vault's word `development` that waives
+// the touch and nothing about the session: on any other node nothing is
+// changed without one.
+
+namespace
+{
+   // What an admin does to the vault from the admin page with no touch, on a
+   // node whose vault asks for none: each a path and its body. In this order
+   // each can be done after the ones before it, by anybody, any number of
+   // times.
+   std::vector<std::pair<std::string, std::string>> changesWithNoTouch()
+   {
+      return {{"/vault/set-secret", R"({"label":"x-signup.github","value":"typed-by-the-admin"})"},
+              {"/vault/remove-secret", R"({"label":"x-signup.github"})"},
+              {"/vault/account-key", R"({"label":"node.account.producer"})"},
+              {"/vault/sign-as-accounts",
+               std::format(R"({{"label":"node.account.producer","value":"{}"}})",
+                           b64(std::string(32, '\x5a')))},
+              {"/vault/prepare", R"({"label":"node.account.producer"})"},
+              {"/vault/activate", R"({"label":"node.account.producer"})"}};
+   }
+
+   bool saysDevelopment(const VaultView& view)
+   {
+      const auto* said = view.json.find("development");
+      REQUIRE(said);
+      REQUIRE(said->as_bool());
+      return *said->as_bool();
+   }
+}  // namespace
+
+TEST_CASE("x-admin vault: on a test node an admin who signed in changes the vault with no touch, as its socket does")
+{
+   Fixture f;
+   f.start(password);
+   f.setProducer("prod");
+   std::string session;
+   SECTION("signed in with a secret key")
+   {
+      auto made = f.keyEnroll(AdminKey::of(0x71));
+      INFO(text(made));
+      REQUIRE(made.status == HttpStatus::ok);
+      session = cookieOf(made);
+   }
+   SECTION("signed in with a passkey")
+   {
+      auto made = f.enroll();
+      INFO(text(made));
+      REQUIRE(made.status == HttpStatus::ok);
+      session = cookieOf(made);
+   }
+   REQUIRE(session.size() == 43);
+   // From a browser: not the node's socket, and the admin page's own request
+   const std::vector<HttpHeader> mine{remote, cookie(session)};
+   {
+      // The vault says it is a test node's, and the session is one that an
+      // admin's key or passkey made. (What this is not: a session with no
+      // credential, which was never asked for a touch.)
+      auto view = f.vault(mine);
+      CHECK(view.state() == "unlocked");
+      CHECK(saysDevelopment(view));
+      CHECK(!view.mine().first.empty());
+   }
+   auto names = [&] { return secretsOf(f.vault(mine).json); };
+
+   // EVERY CHANGE, BY THE SESSION. (The fault: a touch asked of a session on
+   // a node whose vault takes none. The page, which sends none there, could
+   // change nothing: 400.)
+   const auto       changes = changesWithNoTouch();
+   std::vector<int> bySession;
+   for (const auto& [path, body] : changes)
+   {
+      INFO(path);
+      auto reply = f.post(path, body, mine);
+      INFO(text(reply));
+      CHECK(reply.status != HttpStatus::badRequest);
+      CHECK(text(reply).find("typed-by-the-admin") == std::string::npos);
+      if (path == "/vault/set-secret")
+      {
+         REQUIRE(reply.status == HttpStatus::ok);
+         CHECK(names() == std::vector<std::string>{"x-signup.github"});
+         // (The node's one vault: its socket reads the same.)
+         CHECK(secretsOf(f.vault({}).json) == std::vector<std::string>{"x-signup.github"});
+      }
+      if (path == "/vault/remove-secret")
+      {
+         REQUIRE(reply.status == HttpStatus::ok);
+         CHECK(names().empty());
+      }
+      if (path == "/vault/account-key")
+      {
+         REQUIRE(reply.status == HttpStatus::ok);
+      }
+      bySession.push_back(static_cast<int>(reply.status));
+   }
+   // THE MEASURE: the node's socket, which is a test node's admin by
+   // itself, asks the same after it and is answered the same.
+   std::vector<int> bySocket;
+   for (const auto& [path, body] : changes)
+      bySocket.push_back(static_cast<int>(f.post(path, body).status));
+   CHECK(bySession == bySocket);
+   CHECK(names().empty());
+
+   // THE HAND-OVER OF THE PRODUCER'S ACCOUNT is begun with no touch, and is
+   // the session's own: the node's socket does not end it. (The faults: the
+   // touch asked for; the request kept as nobody's, so that any admin of
+   // the node ends it.)
+   {
+      auto begun = f.post("/handover/begin", beginBody("prod", handoverState), mine);
+      INFO(text(begun));
+      REQUIRE(begun.status == HttpStatus::noContent);
+      CHECK(pendingStatus(f, "prod", handoverState) == HttpStatus::noContent);
+      auto row = XAdmin{}.open<HandoverRequestTable>().get({});
+      REQUIRE(row.has_value());
+      CHECK(row->session.size() == 64);
+      CHECK(f.post("/handover/finish", finishBody(handoverState)).status == HttpStatus::noContent);
+      CHECK(pendingStatus(f, "prod", handoverState) == HttpStatus::noContent);
+      CHECK(f.post("/handover/finish", finishBody(handoverState), mine).status ==
+            HttpStatus::noContent);
+      CHECK(pendingStatus(f, "prod", handoverState) == HttpStatus::notFound);
+   }
+
+   // A touch, on a node that asks for none, is no request of the page's
+   CHECK(f.post("/vault/set-secret",
+                R"({"label":"x-signup.github","value":"v","touch":{"nonce":"AA","box":"AA"}})", mine)
+             .status == HttpStatus::badRequest);
+   CHECK(names().empty());
+
+   // ONLY AN ADMIN. The same requests from a browser with no session, with
+   // the session's cookie from a page of another site, and with a cookie
+   // that is no session's change nothing. (The fault: the test node's rule
+   // taken for "anybody": the vault's word waives the touch, and not the
+   // admin check before it.)
+   for (const std::vector<HttpHeader>& nobody :
+        {std::vector<HttpHeader>{remote, {"Origin", ownOrigin}},
+         std::vector<HttpHeader>{remote, cookie(session),
+                                 {"Origin", "https://x-admin.psibase.io.evil.example"}},
+         std::vector<HttpHeader>{remote, cookie(std::string(43, 'A')), {"Origin", ownOrigin}}})
+   {
+      for (const auto& [path, body] : changes)
+      {
+         INFO(path);
+         auto status = f.send("POST", path, body, nobody).status;
+         CHECK((status == HttpStatus::unauthorized || status == HttpStatus::forbidden));
+      }
+      auto status =
+          f.send("POST", "/handover/begin", beginBody("prod", otherState), nobody).status;
+      CHECK((status == HttpStatus::unauthorized || status == HttpStatus::forbidden));
+      CHECK(pendingStatus(f, "prod", otherState) == HttpStatus::notFound);
+      CHECK(names().empty());
+   }
+}
+
+TEST_CASE("x-admin vault: on a node that is not a test node a secret key's session changes nothing without the key")
+{
+   // The other half of the test node's rule, so that it cannot reach a
+   // node a key unlocks: there the session alone is not the admin's
+   // presence, as it is not for a passkey's.
+   Fixture f{Fixture::production};
+   f.start(password);
+   f.setProducer("prod");
+   const auto key  = AdminKey::of(0x73);
+   auto       made = f.keyEnroll(key);
+   INFO(text(made));
+   REQUIRE(as<VaultSignedIn>(made).vault == "made");
+   auto session = cookieOf(made);
+   REQUIRE(session.size() == 43);
+   const std::vector<HttpHeader> mine{remote, cookie(session)};
+   {
+      auto view = f.vault(mine);
+      CHECK(view.state() == "unlocked");
+      CHECK(!saysDevelopment(view));
+      CHECK(view.mine() == std::pair{hex(key.identifier), std::string{"sealed"}});
+   }
+   auto names = [&] { return secretsOf(f.vault(mine).json); };
+   REQUIRE(f.post("/vault/account-key", R"({"label":"node.account.producer"})", mine).status ==
+           HttpStatus::ok);
+
+   // WITHOUT A TOUCH NOTHING IS CHANGED AND NOTHING IS SIGNED
+   for (const auto& [path, body] : changesWithNoTouch())
+   {
+      if (path == "/vault/account-key")
+         continue;
+      INFO(path);
+      auto reply = f.post(path, body, mine);
+      INFO(text(reply));
+      CHECK(reply.status == HttpStatus::badRequest);
+      CHECK(names().empty());
+   }
+   // ... and no hand-over is begun: said of a key
+   {
+      auto reply = f.post("/handover/begin", beginBody("prod", handoverState), mine);
+      INFO(text(reply));
+      CHECK(reply.status == HttpStatus::badRequest);
+      CHECK(said(reply) == "The secret key's touch is missing");
+      CHECK(pendingStatus(f, "prod", handoverState) == HttpStatus::notFound);
+   }
+   // With the key's touch the same change is made: the touch was what was missing
+   {
+      auto reply = f.post("/vault/set-secret",
+                          std::format(R"({{"label":"x-signup.github","value":"v","touch":{}}})",
+                                      f.touch(session, key.unlock)),
+                          mine);
+      INFO(text(reply));
+      CHECK(reply.status == HttpStatus::ok);
+      CHECK(names() == std::vector<std::string>{"x-signup.github"});
+   }
+}
+
+// ---------------------------------------------------------------------------
+// A SECRET KEY'S CHALLENGES ARE GOOD FOR WHAT THEY WERE GIVEN FOR, ONCE, AND
+// FOR THEIR LIFETIME; and the route of the test node's password is gone.
+
+TEST_CASE("x-admin key: a challenge of a set-up is not one of a sign-in, nor the other way round")
+{
+   // With the key itself, and its true proof for the route it is sent to:
+   // what is refused is the challenge, for what it was given for. (The
+   // fault: one kind of challenge taken for the other, so that a proof
+   // made for a set-up signs somebody in, or a sign-in's sets an admin up.)
+   Fixture f{Fixture::production};
+   f.start(password);
+   const auto key = AdminKey::of(0x75);
+
+   // A SET-UP'S CHALLENGE, AT THE SIGN-IN'S FINISH. It is given while the
+   // node has no admin; the node's admin then becomes this key (the row is
+   // put here, so that the one-time password stays unspent for below).
+   {
+      auto setUp = as<KeyChallenge>(f.keyEnrollBegin());
+      REQUIRE(setUp.vault.has_value());
+      {
+         auto row = XAdmin{}.open<AdminChallengeTable>().get(setUp.challenge);
+         REQUIRE(row.has_value());
+         CHECK(row->purpose == AdminChallengeRow::keyEnroll);
+      }
+      f.enrolledKey(key);
+      REQUIRE(f.state().keyAdmin);
+      auto box = boxBytes(*setUp.vault, key.unlock);
+      for (std::string purpose : {"sign-in", "enroll"})
+      {
+         INFO(purpose);
+         auto reply = f.keyFinish(setUp.challenge,
+                                  key.proof(purpose, adminHost, setUp.challenge, box), box);
+         INFO(text(reply));
+         CHECK(reply.status == HttpStatus::forbidden);
+         CHECK(said(reply) == "The challenge was not given for a sign-in with a secret key, was "
+                              "used, or has expired");
+         CHECK(cookieOf(reply).empty());
+      }
+   }
+
+   // A SIGN-IN'S CHALLENGE, AT THE SET-UP'S FINISH. It is given while the
+   // admin is a key; the node then has no admin again (which no route
+   // does: the row is taken out here) and is armed as before.
+   {
+      auto signIn = f.keyBegin();
+      REQUIRE(signIn.vault.has_value());
+      {
+         auto row = XAdmin{}.open<AdminChallengeTable>().get(signIn.challenge);
+         REQUIRE(row.has_value());
+         CHECK(row->purpose == AdminChallengeRow::keySignIn);
+      }
+      {
+         auto table = XAdmin{}.open<AdminPasskeyTable>();
+         auto row   = table.get({});
+         REQUIRE(row.has_value());
+         table.remove(*row);
+      }
+      REQUIRE(!f.state().enrolled);
+      REQUIRE(f.state().armed);
+      auto box = boxBytes(*signIn.vault, key.unlock);
+      for (std::string purpose : {"enroll", "sign-in"})
+      {
+         INFO(purpose);
+         auto reply = f.keyEnrollFinish(signIn.challenge, key.publicKey,
+                                        key.proof(purpose, adminHost, signIn.challenge, box), box);
+         INFO(text(reply));
+         CHECK(reply.status == HttpStatus::badRequest);
+         CHECK(said(reply) == "The challenge was not given for setting up a secret key, was used, "
+                              "or has expired");
+         CHECK(cookieOf(reply).empty());
+         CHECK(!f.state().enrolled);
+      }
+   }
+
+   // (Each with a challenge of its own kind is taken: what was refused
+   // above was the challenge, and nothing about the key or its proofs.)
+   REQUIRE(as<VaultSignedIn>(f.keyEnroll(key)).vault == "made");
+   CHECK(f.keySignIn(key).status == HttpStatus::ok);
+}
+
+TEST_CASE("x-admin key: a challenge past its lifetime is refused, at a set-up and at a sign-in")
+{
+   Fixture f{Fixture::production};
+   f.start(password);
+   const auto key = AdminKey::of(0x76);
+   auto now = []
+   {
+      return std::chrono::duration_cast<std::chrono::microseconds>(
+                 std::chrono::system_clock::now().time_since_epoch())
+          .count();
+   };
+   // The challenge's record: of this kind, good for this long from now (give
+   // or take the test's own time), and then as it is one microsecond after
+   auto runOut = [&](const std::string& challenge, std::uint8_t purpose, std::int64_t seconds)
+   {
+      auto table = XAdmin{}.open<AdminChallengeTable>();
+      auto row   = table.get(challenge);
+      REQUIRE(row.has_value());
+      CHECK(row->purpose == purpose);
+      CHECK(row->expires > now() + (seconds - 60) * 1'000'000);
+      CHECK(row->expires <= now() + seconds * 1'000'000);
+      row->expires = now() - 1;
+      table.put(*row);
+   };
+
+   // A SET-UP: the key, its true proof and its box, and a challenge that
+   // has run out (five minutes)
+   {
+      auto begun = as<KeyChallenge>(f.keyEnrollBegin());
+      REQUIRE(begun.vault.has_value());
+      runOut(begun.challenge, AdminChallengeRow::keyEnroll, 300);
+      auto box   = boxBytes(*begun.vault, key.unlock);
+      auto reply = f.keyEnrollFinish(begun.challenge, key.publicKey,
+                                     key.proof("enroll", adminHost, begun.challenge, box), box);
+      INFO(text(reply));
+      CHECK(reply.status == HttpStatus::badRequest);
+      CHECK(said(reply) == "The challenge was not given for setting up a secret key, was used, or "
+                           "has expired");
+      CHECK(cookieOf(reply).empty());
+      CHECK(!f.state().enrolled);
+      CHECK(f.state().armed);
+   }
+   // (The same with a challenge that has not: the admin is set up.)
+   REQUIRE(as<VaultSignedIn>(f.keyEnroll(key)).vault == "made");
+
+   // A SIGN-IN (two minutes)
+   {
+      auto begun = f.keyBegin();
+      REQUIRE(begun.vault.has_value());
+      runOut(begun.challenge, AdminChallengeRow::keySignIn, 120);
+      auto box   = boxBytes(*begun.vault, key.unlock);
+      auto reply = f.keyFinish(begun.challenge,
+                               key.proof("sign-in", adminHost, begun.challenge, box), box);
+      INFO(text(reply));
+      CHECK(reply.status == HttpStatus::forbidden);
+      CHECK(said(reply) == "The challenge was not given for a sign-in with a secret key, was used, "
+                           "or has expired");
+      CHECK(cookieOf(reply).empty());
+   }
+   CHECK(f.keySignIn(key).status == HttpStatus::ok);
+}
+
+TEST_CASE("x-admin login: the test node's development password has no route")
+{
+   // (gofractally/psibase#3019: a test node is signed in to as any other
+   // node is. The fault: the route answering again, on a test node or on
+   // any other.)
+   for (auto kind : {Fixture::testNode, Fixture::production})
+   {
+      Fixture f{kind};
+      f.start(password);
+      for (const std::string body :
+           {std::format(R"({{"password":"{}"}})", password), std::string{"{}"}})
+      {
+         auto reply = f.post("/admin-login/dev-password", body, {remote});
+         INFO(text(reply));
+         CHECK(reply.status == HttpStatus::notFound);
+         CHECK(said(reply) == "No such route");
+         CHECK(cookieOf(reply).empty());
+      }
+      CHECK(f.send("GET", "/admin-login/dev-password", "", {remote}).status ==
+            HttpStatus::notFound);
+      // Nobody was signed in and nothing was armed or spent by asking
+      auto state = f.state({remote});
+      CHECK(!state.signedIn);
+      CHECK(!state.authorized);
+      CHECK(!state.enrolled);
+      CHECK(state.armed);
+   }
 }

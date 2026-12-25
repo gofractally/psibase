@@ -573,11 +573,13 @@ namespace LocalService::Handover
                           .contentType = "text/html",
                           .body        = std::vector<char>(said.begin(), said.end())};
       }
-      // THE VAULT ACTS FOR AN ADMIN'S PASSKEY SESSION, from the admin
-      // host's own pages, and for nobody else: not a chain account that
-      // was appointed admin, not a token, not a socket (but a test node's,
-      // whose vault asks for no touch). The same for all three: a request
-      // is begun, completed and ended by the session that began it.
+      // THE VAULT ACTS FOR THE SESSION OF AN ADMIN'S PASSKEY OR SECRET KEY,
+      // from the admin host's own pages, and for nobody else: not a chain
+      // account that was appointed admin, not a token, not a socket. (On a
+      // test node, whose vault asks for no touch, it acts for any request
+      // that passed the admin check above: AdminLogin::vaultActor.) The
+      // same for all three: a request is begun, completed and ended by the
+      // session that began it.
       auto actor = AdminLogin::vaultActor(req);
       if (!actor)
          return refusal(HttpStatus::forbidden,

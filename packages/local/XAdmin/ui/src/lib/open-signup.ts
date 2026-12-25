@@ -5,8 +5,10 @@
 // account, paying it) is two transactions sent as that account. Each is
 // built here (the page's wasm), its digest is signed by the key of the
 // node's vault that signs for the producer's account
-// (`node.account.producer`) after ONE TOUCH of the admin's passkey, and it
-// is pushed and waited for until it is in a block. No key is in the page.
+// (`node.account.producer`) after ONE TOUCH of the admin's (their passkey;
+// on a node whose admin is a secret key, the key, asked for in its box:
+// producer-touch.ts), and it is pushed and waited for until it is in a
+// block. No key is in the page.
 //
 // Nothing here needs the producers' own authority (`root`): an account may
 // make another of eight characters or more.
@@ -17,7 +19,8 @@ import { siblingUrl } from "@psibase/common-lib";
 import { transactions } from "wasm-transpiled";
 
 import { adminFetch } from "./admin-fetch";
-import { type Passkeys, fromBase64Url, toBase64Url } from "./admin-login";
+import { fromBase64Url, toBase64Url } from "./admin-login";
+import { type AdminTouch, refusedError, signingTouch, signingWords } from "./producer-touch";
 import { pushToBlock } from "./push-to-block";
 import { type InviterInfo, signupAdmin } from "./signup-admin";
 import { amountUnits } from "./signup-amounts";
@@ -33,8 +36,9 @@ export interface OpenSignup {
     /** What the sign-up account is given as fuel, and to hand out, as decimals of the network's token. */
     fuel: string;
     balance: string;
-    passkeys: Passkeys;
-    /** A test node (the vault's view says `development`): no passkey is asked for. */
+    /** This node's touch (the page's `useVaultTouch()`): the admin's passkey, or the box that asks for the admin's secret key. */
+    admin: AdminTouch;
+    /** A test node (the vault's view says `development`): neither a passkey nor a secret key is asked for. */
     development: boolean;
     /** What is being done now, for the page to say. */
     progress: (words: string) => void;
@@ -73,8 +77,9 @@ const head = async () => {
 export interface AsProducer {
     /** The producer's account: the node's configured producer name. */
     producer: string;
-    passkeys: Passkeys;
-    /** A test node (the vault's view says `development`): no passkey is asked for. */
+    /** This node's touch (the page's `useVaultTouch()`): the admin's passkey, or the box that asks for the admin's secret key. */
+    admin: AdminTouch;
+    /** A test node (the vault's view says `development`): neither a passkey nor a secret key is asked for. */
     development: boolean;
     /** What is being done now, for the page to say. */
     progress: (words: string) => void;
@@ -83,23 +88,28 @@ export interface AsProducer {
 /**
  * TRANSACTIONS AS THE PRODUCER'S ACCOUNT: `send` builds one (the page's
  * wasm, given the chain's head), has its digest signed by the vault's key
- * for the producer's account after ONE TOUCH of the admin's passkey,
- * pushes it and waits until it is in a block. `producerKey`: that key's
- * public half, which a builder names as the transaction's claim.
+ * for the producer's account after ONE TOUCH of the admin's (`how.admin`:
+ * the passkey, or the secret key asked for; taken again for each
+ * transaction), pushes it and waits until it is in a block. `producerKey`:
+ * that key's public half, which a builder names as the transaction's claim.
  */
 export const asProducer = async (how: AsProducer) => {
     const vault = vaultAdmin();
     const producerKey = await accountKeyPem(post, PRODUCER_ACCOUNT_KEY);
     const send = async (what: string, build: (at: Awaited<ReturnType<typeof head>>) => Uint8Array) => {
-        how.progress(how.development ? `${what}.` : `${what}: touch your passkey to sign as ${how.producer}.`);
+        how.progress(signingWords(what, how));
         const transaction = build(await head());
         const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", transaction as BufferSource));
         const body = {
             label: PRODUCER_ACCOUNT_KEY,
             value: toBase64Url(digest),
-            ...(how.development ? {} : { touch: await vault.touch(how.passkeys) }),
+            ...(await signingTouch(how, vault)),
         };
-        const answer = await (await post("/vault/sign-as-accounts", body)).json();
+        // (What the vault refuses names a passkey: on a node whose admin is a secret key it is said of the key.)
+        const signed = await post("/vault/sign-as-accounts", body).catch((e: unknown) => {
+            throw refusedError(how.admin, e);
+        });
+        const answer = await signed.json();
         const proofs = (Array.isArray(answer?.signatures) ? answer.signatures : []).map((s: string) => fromBase64Url(s));
         if (proofs.length !== 1 || proofs[0].length !== 64) throw new Error("The node's vault gave no signature.");
         how.progress(`${what}: sent, waiting for a block.`);
