@@ -500,23 +500,26 @@ const loginAdmin = (method: string, ...params: unknown[]): Call => ({
     params,
 });
 
-// The key store looks an account up through its own query path, which can
-// trail the node's view by a block, so "not found" is tried again.
-const adopting = async (adopt: () => Promise<unknown>) => {
-    let lastError: unknown;
-    for (let attempt = 0; attempt < 8; ++attempt) {
-        try {
-            await adopt();
-            return;
-        } catch (e) {
-            lastError = e;
-            const text = String((e as Error)?.message ?? e).toLowerCase();
-            if (!text.includes("not found") && !text.includes("active key") && !text.includes("no key")) break;
-            await new Promise((r) => setTimeout(r, 700));
-        }
-    }
-    throw lastError;
-};
+// AN ADOPT IS ASKED ONCE, AND ITS REFUSAL IS THE CALLER'S AS IT CAME (gofractally/psibase#3146). The three below
+// (`adoptFor`, `adoptFromVault`, `loginFor`) asked up to eight times, 700 ms apart, whenever the refusal's words held
+// "not found", "active key" or "no key": from when these pages made the account themselves and were answered before
+// a query could see it. The vault's "No key for this account is kept in this browser" (../supervisor.ts `sign`)
+// holds "no key", and nothing but the account's passkey changes it: a person whose browser keeps the vault's frame
+// apart waited five seconds, eight refused calls, before the passkey was asked for.
+//
+// NOTHING IS WAITED FOR HERE, because each caller already has what a wait would be for:
+//   - a caller that has just changed the account (account.ts `importAccount` and `recover`, manage.ts
+//     `rotateActive`) pushed with `wait_for=block` and was answered (push-reply.ts `requireInBlock`): the node
+//     holds that answer until the block is published, and a query sent on receipt reads it
+//     (packages/system/Transact/PUSH-LEVELS.md, "the hold");
+//   - every other caller has read the account's record from the node itself a moment ago (`keysFor`,
+//     `fetchRecord`), or signs in an account this browser has listed since an earlier page (`loginFor`; one
+//     that arrived by the vault's own page was listed after the node took its sign-in, ../arrived-list.ts);
+//   - no page here makes an account any more (signup.ts).
+// So what a refusal says is so, and waiting changes none of it: there is no such account ("Account not found:
+// <account>", Host/plugin/login/src/errors.rs and Transact/plugin/query-auth/src/errors.rs), or the vault keeps no
+// key for the key the account has, or something else. No refusal of the plugins and services these calls go
+// through holds "active key".
 
 /**
  * Signs an account in to `app` with a key the visitor brought as a key
@@ -525,7 +528,7 @@ const adopting = async (adopt: () => Promise<unknown>) => {
  * signs with it.
  */
 export const adoptFor = (app: string, account: string, activePem: string) =>
-    adopting(() => callPlugin(loginAdmin("adoptAccountFor", app, account, activePem)));
+    callPlugin(loginAdmin("adoptAccountFor", app, account, activePem));
 
 /**
  * Signs an account in to `app` with its passkey. The vault derives the
@@ -540,7 +543,7 @@ export const adoptFromVault = async (
     keys: Pick<AccountKeys, "owner" | "active">,
 ) => {
     await adoptInVault(unlocked, account, keys.owner.seq, keys.active.seq);
-    await adopting(() => callPlugin(loginAdmin("adoptVaultAccountFor", app, account)));
+    await callPlugin(loginAdmin("adoptVaultAccountFor", app, account));
 };
 
 export const loginFor = async (app: string, account: string) => {
@@ -553,7 +556,7 @@ export const loginFor = async (app: string, account: string) => {
         // pages told them; the sign-in is signed in the vault, which asks for the passkey where this
         // page's frame of it holds no key for the account.
         if (!/not known to this device/i.test(String((e as Error)?.message ?? e))) throw e;
-        return await adopting(() => callPlugin(loginAdmin("adoptVaultAccountFor", app, account)));
+        return await callPlugin(loginAdmin("adoptVaultAccountFor", app, account));
     }
 };
 /**
