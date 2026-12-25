@@ -25,7 +25,10 @@ function resolveBreakpoints(index, points) {
 function pauseAt(points, action, from, event) {
   if (from && event.count <= from.count) return;
   const { path, line } = event.point;
-  if (points.some((p) => p.path === path && p.resolvedLine === line))
+  if (
+    event.entersLine &&
+    points.some((p) => p.path === path && p.resolvedLine === line)
+  )
     return "breakpoint";
   if (action === "launch") return points.length ? undefined : "entry";
   if (

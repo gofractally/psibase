@@ -19,7 +19,7 @@ For a quicker first run, create a Rust or C++ project and debug its exported `ta
 | Step back in a recorded scenario | Shift + F10 |
 | Stop the worker | Shift + F5 |
 
-A source line may have no instruction. The breakpoint then resolves to the next mapped statement in that file. Breakpoints are stored per project in this browser. The stack shows mapped project functions. SDK internals and unmapped or inlined frames may be absent. The variables pane uses compiler metadata for arguments, locals, primitive values, pointers, short Rust strings and selected fields. Unsupported expressions and unavailable locations stay unavailable. It does not run arbitrary expressions or modify memory.
+A source line may have no instruction. The breakpoint then resolves to the next mapped statement in that file. Breakpoints are stored per project in this browser. The stack shows mapped project functions. SDK internals and unmapped or inlined frames may be absent. The variables pane uses compiler metadata for arguments, locals, primitive values, pointers, Rust strings and the pinned C++ standard library’s strings and selected fields. Unsupported expressions and unavailable locations stay unavailable. It does not run arbitrary expressions or modify memory.
 
 ## What a stop means
 

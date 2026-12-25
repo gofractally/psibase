@@ -35,7 +35,7 @@ for (const language of languages) {
     method: "create",
     breakpoints: [{ path, line }],
     args: {
-      title: "Debug",
+      title: "The Observatory",
       venue: "Hall",
       zone: "UTC",
       starts: now + 86400,
@@ -55,7 +55,13 @@ for (const language of languages) {
   const capacity = paused.frames[0].locals.find((v) => v.name === "capacity");
   assert.equal(capacity?.value, "17");
   assert.equal(capacity.parameter, true);
-  const next = await session.run({ action: "stepOver", breakpoints: [] });
+  const local = (name) =>
+    paused.frames[0].locals.find((v) => v.name === name)?.value;
+  assert.equal(paused.frames[0].name, "create");
+  assert.equal(local("title"), '"The Observatory"');
+  assert.equal(local("venue"), '"Hall"');
+  // Leave the breakpoint enabled across the nested call to now().
+  const next = await session.run({ action: "stepOver" });
   assert(
     next.position > paused.position &&
       next.frames.length <= paused.frames.length,

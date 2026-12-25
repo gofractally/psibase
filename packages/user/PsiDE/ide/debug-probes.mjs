@@ -92,6 +92,30 @@ function rustString(mem, ty, bits) {
   const owned = ty.name === "String";
   const size = field(owned ? "vec.len" : "length");
   const start = field(owned ? "vec.buf.inner.ptr.pointer.pointer" : "data_ptr");
+  return quoted(mem, start, size);
+}
+// The pinned wasm32 libc++ uses the alternate 12-byte basic_string ABI.
+// For a short string the final byte stores the size. For a long string its
+// top bit is set and the first two words hold the data pointer and length.
+function cppString(mem, ty, bits) {
+  const [field, offset, rep] = ty.members[0];
+  if (
+    ty.size !== 12 ||
+    field !== "__rep_" ||
+    offset !== 0 ||
+    rep.name !== "__rep" ||
+    rep.size !== 12
+  )
+    throw Error("unknown libc++ layout");
+  const tag = Number(read(mem, bits + 11n, 1));
+  const long = !!(tag & 128);
+  const size = long ? Number(read(mem, bits + 4n, 4)) : tag;
+  const start = long ? Number(read(mem, bits, 4)) : Number(bits);
+  if ((!long && size > 10) || read(mem, start + size, 1) !== 0n)
+    throw Error("invalid libc++ string");
+  return quoted(mem, start, size);
+}
+function quoted(mem, start, size) {
   if (start + size > mem.byteLength || !start) throw Error("invalid string");
   const prefix = new Uint8Array(
     mem.buffer,
@@ -107,6 +131,11 @@ function rustString(mem, ty, bits) {
 function describe(mem, ty, { bits, direct }) {
   const { kind, size } = ty;
   if (kind === "struct" && !direct && ty.members?.length) {
+    if (ty.name === "string" || ty.name.startsWith("basic_string<char,")) {
+      try {
+        return cppString(mem, ty, bits);
+      } catch {}
+    }
     if (ty.name === "String" || ty.name === "&str") {
       try {
         return rustString(mem, ty, bits);
@@ -173,7 +202,7 @@ export function observe(index, onSite) {
   return (id, reg, bits, mem) => {
     if (reg === -1) {
       if (stack.length >= 512) throw Error("Debug stack limit reached.");
-      stack.push({ fn: id, regs: new Map() });
+      stack.push({ fn: id, regs: new Map(), lines: new Set() });
       return;
     }
     const frame = stack.at(-1);
@@ -205,6 +234,14 @@ export function observe(index, onSite) {
     if (++count > 250000)
       throw Error("Debug execution exceeded 250,000 source stops.");
     previous = { frame, ...site };
+    // Clang may attribute two instructions to the start of a call,
+    // with an argument on the next line between them. Preserve all
+    // sites for stepping but only break on the first forward visit.
+    // Each loop backedge and recursive invocation starts fresh.
+    if (frame.point && site.pc <= frame.point.pc) frame.lines.clear();
+    const key = site.path + ":" + site.line;
+    const revisit = frame.lines.has(key);
+    frame.lines.add(key);
     frame.point = {
       name: fn.name || "(anonymous)",
       path: site.path,
@@ -215,6 +252,7 @@ export function observe(index, onSite) {
     };
     return onSite({
       count,
+      entersLine: !revisit,
       point: frame.point,
       depth: stack.length,
       frames: () =>
