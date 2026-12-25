@@ -172,7 +172,7 @@ test("a transaction built for another block than the head's is not signed", asyn
         log.push("build");
         return built({ ...at, refBlockIndex: at.refBlockIndex + 1 });
     };
-    await assert.rejects(sendAsProducer(sending), { message: "the transaction names another block than the head it is signed for" });
+    await assert.rejects(sendAsProducer(sending), { message: "the transaction's header does not name the block it would be signed for" });
     // (The fault: signed by the id and the head's block, whatever the header names.)
     assert.deepEqual(log, ["touch", "head", "build"]);
 });
