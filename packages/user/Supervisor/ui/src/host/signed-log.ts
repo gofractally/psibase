@@ -126,15 +126,17 @@ export type ProvenBlock = { number: number; id: string };
 /**
  * WHAT IS PROVEN TO THE SENDER of a row's transaction, kept apart from what the node says (`stateOf`):
  *   "proven"    the node's proof checked: the block of this id holds the transaction. The sender's own assurance,
- *               and NOT that the block is final or still the chain's (that is the node's word: `stateOf`);
+ *               and NOT that the block is final or still the chain's. `final`, where it is there, is THE NODE'S
+ *               WORD that this block is irreversible, said when it was asked for the proof (./signed-proofs.ts):
+ *               nothing proven says so, and it is with what is proven only because it is said of that block;
  *   "refused"   the node gave a proof and it did not check, and no proof of this transaction has checked;
  *   undefined   neither: no proof was given, or none could be checked (the row's `proofUnchecked` says which).
  * A proof that checked stays what is proven when a later one did not check: the later one is the row's `proofRefused`.
  * IT IS ALL OF A PROOF THAT LEAVES THIS FRAME (./signed-reader.ts): the block and the time, never the proof itself.
  */
-export type SignedProven = { is: "proven"; block: ProvenBlock; at: number } | { is: "refused"; step: string; why: string; at: number };
+export type SignedProven = { is: "proven"; block: ProvenBlock; at: number; final?: true } | { is: "refused"; step: string; why: string; at: number };
 export const provenOf = (row: { proof?: { block: ProvenBlock; at: number; final?: true }; proofRefused?: { step: string; why: string; at: number } }): SignedProven | undefined => {
-    if (row.proof) return { is: "proven", block: { number: row.proof.block.number, id: row.proof.block.id }, at: row.proof.at };
+    if (row.proof) return { is: "proven", block: { number: row.proof.block.number, id: row.proof.block.id }, at: row.proof.at, ...(row.proof.final === true ? { final: true as const } : {}) };
     if (row.proofRefused) return { is: "refused", step: row.proofRefused.step, why: row.proofRefused.why, at: row.proofRefused.at };
     return undefined;
 };

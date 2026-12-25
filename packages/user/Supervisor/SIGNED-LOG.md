@@ -67,8 +67,10 @@ A row leaves as the members `host/signed-reader.ts` names (`SignedWire`), and no
 `{ is: "proven", block, at }` (this device checked that the block of that number and id holds
 the transaction, and when) or `{ is: "refused", step, why, at }` (what the node gave did not
 hold); `unchecked` is a proof that came and could not be checked here; `withdrawn` is the
-blocks of earlier proofs that a later one replaced. The proof itself is handed to no page.
-(The page library's `SignedLogRow` does not name these three members yet.)
+blocks of earlier proofs that are the row's proof no longer; `unplaced` says that where the
+transaction is now is not known (the row had a proof of block `was`, and a node that was asked
+named another block at that height, `named`). `final` inside `proven` is the node's word that
+the proven block is irreversible: it is not proven. The proof itself is handed to no page.
 
 It rejects with a code: `no-leave`, `another-account` (the page is not signed in as that
 account), `refused` (in a role; the terminal page; a malformed request), `unavailable`.

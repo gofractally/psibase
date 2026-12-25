@@ -175,12 +175,13 @@ describe("what leaves of a row: the members named, and of a proof what is proven
                 proofRefused: more({ step: "trxHash", why: "it did not check", at: 6000 }),
                 proofUnchecked: more({ why: "it was not checked", at: 7000 }),
                 withdrawn: [more({ number: 3, id: "ef".repeat(32), at: 4000 })],
+                unplaced: more({ was: "ef".repeat(32), named: more({ number: 3, id: "dd".repeat(32) }), at: 8000 }),
             }),
         );
     /** Where bytes are in a value, as paths: a proof's bytes are bytes wherever they hide. */
     const bytesIn = (value: unknown, at = ""): string[] =>
         ArrayBuffer.isView(value) || value instanceof ArrayBuffer ? [at] : value && typeof value === "object" ? Object.entries(value).flatMap(([key, held]) => bytesIn(held, at ? `${at}.${key}` : key)) : [];
-    const NAMED = ["account", "actionCount", "actions", "answer", "app", "as", "at", "background", "bytes", "claims", "differs", "id", "name", "path", "proofs", "proven", "shell", "size", "state", "tapos", "to", "unchecked", "unread", "withdrawn", "words"];
+    const NAMED = ["account", "actionCount", "actions", "answer", "app", "as", "at", "background", "bytes", "claims", "differs", "id", "name", "path", "proofs", "proven", "shell", "size", "state", "tapos", "to", "unchecked", "unplaced", "unread", "withdrawn", "words"];
 
     it("A ROW GIVEN A MEMBER THE LIST DOES NOT NAME DOES NOT PASS IT ON: what leaves is the named members, and not `v`, `proof`, `proofRefused`, `proofUnchecked`", () => {
         expect(Object.keys(wireOf(full(), true)).sort()).toEqual(NAMED);
@@ -211,9 +212,10 @@ describe("what leaves of a row: the members named, and of a proof what is proven
             answer: { at: 8, status: 200, level: "block", outcome: "ok", id, block: { number: 7, id: "cd".repeat(32) }, error: "words", cause: "service", action: { index: 0, service: "tokens", method: "credit" } },
             state: "in-block",
             differs: false,
-            proven: { is: "proven", block, at: 5000 },
+            proven: { is: "proven", block, at: 5000, final: true },
             unchecked: { why: "it was not checked", at: 7000 },
             withdrawn: [{ number: 3, id: "ef".repeat(32), at: 4000 }],
+            unplaced: { was: "ef".repeat(32), named: { number: 3, id: "dd".repeat(32) }, at: 8000 },
             bytes: "0102ff",
         });
     });

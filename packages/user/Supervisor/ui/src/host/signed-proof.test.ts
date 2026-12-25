@@ -410,11 +410,11 @@ describe("what is proven to the sender, for a reader of a row", () => {
     const proof = { packed: unhex(ONLY.packed), block, at: 100 };
     const refused = { step: "trxHash", why: "it did not check", at: 200 };
 
-    it("proven, with the block and when: the block's id and number and nothing else of the proof, and never that it is final", () => {
-        expect([provenOf({ proof }), provenOf({ proof: { ...proof, final: true } })]).toStrictEqual([
-            { is: "proven", block, at: 100 },
-            { is: "proven", block, at: 100 },
-        ]);
+    it("proven, with the block and when: the block's id and number and nothing else of the proof", () => {
+        expect(provenOf({ proof })).toStrictEqual({ is: "proven", block, at: 100 });
+    });
+    it("proven, of a block the node called final: that word is with it", () => {
+        expect(provenOf({ proof: { ...proof, final: true } })).toStrictEqual({ is: "proven", block, at: 100, final: true });
     });
     it("refused, with the step and why, where no proof has checked; and a proof that checked stays what is proven beside a later refusal", () => {
         expect(provenOf({ proofRefused: refused })).toStrictEqual({ is: "refused", step: "trxHash", why: "it did not check", at: 200 });

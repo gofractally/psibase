@@ -23,7 +23,7 @@
 // THE NODE'S PROOF NEVER LEAVES. A row may hold the node's proof that a block holds the transaction, where it checked
 // (./signed-rows.ts). It is the sender's own assurance and is made for nobody else, so a row leaves with WHAT IS
 // PROVEN, in words (`proven`: the block and when it was checked, or that the node's proof did not check and why;
-// `unchecked`; `withdrawn`), and never with the proof. And A ROW LEAVES AS A LIST OF NAMED MEMBERS (`SignedWire`,
+// `unchecked`; `withdrawn`; `unplaced`), and never with the proof. And A ROW LEAVES AS A LIST OF NAMED MEMBERS (`SignedWire`,
 // `wireOf`), written out here and not taken from the stored row's type: what a row gains later stays in the store
 // until it is named here. Home's own page is given this same form: it carries an app's reading to the app's page.
 //
@@ -86,12 +86,19 @@ export type SignedWire = {
     /**
      * WHAT IS PROVEN TO THE SENDER (signed-log.ts `provenOf`): the block the transaction was proven to be in and when
      * that was checked on this device, or that the node's proof did not check, the step and why. Never the proof.
+     * `final` in it is the node's word that the proven block is irreversible: it is not proven.
      */
     proven?: SignedProven;
     /** The node gave a proof and nothing was checked on this device: why, and when. It says nothing of that proof. */
     unchecked?: { why: string; at: number };
-    /** The blocks of earlier proofs that a later proof of another block took the place of, newest first: each with when its proof had been checked. */
+    /** The blocks of earlier proofs that are the row's proof no longer, newest first: each with when its proof had been checked. */
     withdrawn?: { number: number; id: string; at: number }[];
+    /**
+     * WHERE THE TRANSACTION IS NOW IS NOT KNOWN: the row had a proof of the block `was` (its id; it is in `withdrawn`),
+     * and a node that was asked named another block at that height (`named`: the node's word; `at`: when). It does
+     * not say that the transaction is in no block.
+     */
+    unplaced?: { was: string; named: { number: number; id: string }; at: number };
     /** What was sent, as hex: only on the one row asked for by its time and name, where the log kept it. */
     bytes?: string;
 };
@@ -180,6 +187,7 @@ export const wireOf = (row: SignedRow, withBytes: boolean): SignedWire => {
     if (proven) wire.proven = proven;
     if (row.proofUnchecked) wire.unchecked = { why: row.proofUnchecked.why, at: row.proofUnchecked.at };
     if (row.withdrawn?.length) wire.withdrawn = row.withdrawn.map((block) => ({ number: block.number, id: block.id, at: block.at }));
+    if (row.unplaced) wire.unplaced = { was: row.unplaced.was, named: { number: row.unplaced.named.number, id: row.unplaced.named.id }, at: row.unplaced.at };
     if (withBytes && row.bytes) wire.bytes = hex(row.bytes);
     return wire;
 };
