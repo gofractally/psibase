@@ -270,6 +270,20 @@ the page's own path back; the page is taken as there only then. A page says
 no hello of its own, and a page the frame loaded by itself (not through the
 dock) is given no word and stays covered.
 
+**The challenge.** A browser can fire a frame's `load` again with the same
+page still in it (when the tab steps back over a place the page pushed), and
+the dock cannot tell that from a new page. So at a later load the dock asks:
+`{ dock: 1, type: "challenge", challenge }`, posted once to the frame's
+window for the app's origin. The library answers by itself, at once, with
+`{ dock: 1, type: "proof", word, challenge }`, to the dock's origin: the
+word of its load and the challenge as it came. The page writes no code for
+it. Until the answer the page stays drawn but gets no press and no key, and
+what it says to the dock is kept (up to 64 things) and taken when the answer
+comes. A page that does not answer within 400 ms is covered with "Reload":
+a page the frame loaded by itself, and one built with a library from before
+the challenge, so build against the current library. The word is kept in the
+page's memory only; do not copy it anywhere a later page could read it.
+
 ## 9. A welcome page (an app with a question for a new account) — there
 
 The dock leads a new account through a short welcome: a list of apps, each

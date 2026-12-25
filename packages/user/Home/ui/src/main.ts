@@ -77,7 +77,7 @@ import { mountNotices, mountSigned } from "./signed";
 import { signedSwitchesWhileShown } from "./signed-core";
 import { SIGNED_AGAIN, SIGNED_DO, signedBeside, signedRows } from "./signed-settings";
 
-import { type Slot, WORD_BYTES, type Served, askPage, canonicalOf, goRuling, keysOpens, leftWords, mayBeFolder, servedAs, pathAsRead, posts, slotAsked, slotHello, slotKeysReady, slotLoaded, slotMade, slotWaited, wordOf } from "./slot";
+import { type Slot, PROOF_WAIT_MS, WORD_BYTES, type Served, askPage, asksProof, canonicalOf, goRuling, inDoubt, keysOpens, leftWords, mayBeFolder, servedAs, pathAsRead, posts, slotAsked, slotHeld, slotHello, slotKeysReady, slotLoaded, slotMade, slotProved, slotUnproved, slotWaited, wordOf } from "./slot";
 import { forgetFragment, keptPlaceOf, placeForRound as roundPlace, takeFragment, withoutFragment } from "./kept-fragment";
 import { type Opened, OPENED_BACK, OPENED_CLOSE, backOf, openedAfter, openedStill, openedWords } from "./opened";
 import { type Desk, type HomeSettings, type Named, type WelcomeKnown, welcomeOnStart, ownPagePaints, waitsPlain, accountWays, HOME_SETTINGS, MEDIA_DEFAULT, mayUseMedia, frameAllow, cleanSettings, settingsKeyOf, closed, isWelcomeRoute, welcomeAsked, welcomeLater, nextAsked, nextKept, welcomeBorneOut, welcomeSteps, ICONS_KEY, MAX_ROUTE, STORE_KEY, isShown, makeFront, address, appsOf, deskOf, fuelPercent, isIcon, readIcons, whyNotShown, KEYS_APP, KEYS_NAME, appAt, appMayLeave, leaveInDock, linkWay, tabAddress, keepsOwnAddress, keysMayGo, keysPage, parted, partedNote, isApp, isRoute, opened, originOf, parse, placeInDock, read, said, widthClass, mayReachClosed, REACH_DEFAULT, leftTheList, mayAsk, asksBlocking, asksAllowing, asksWithout } from "./desk";
@@ -293,11 +293,23 @@ const silent = new Set<string>();
 const greeted = new Map<string, number>();
 /**
  * WHAT EACH SLOT MAY SHOW (slot.ts): nothing of a frame until the word the dock made for its load has come back
- * from a document of the app's own origin, and nothing again from the moment the frame loads a document the dock
- * did not load. `left`: the apps whose page went elsewhere; the dock's cover is over their place, with the press
- * that loads the app anew.
+ * from a document of the app's own origin, and nothing again once the frame has loaded a document the dock did not
+ * load (a later load puts the slot IN DOUBT, below, until the document that holds the word has answered or the wait
+ * for it has run out). `left`: the apps whose page went elsewhere; the dock's cover is over their place, with the
+ * press that loads the app anew.
  */
 const slots = new Map<string, Slot>();
+/**
+ * A FRAME WHOSE SLOT IS IN DOUBT (slot.ts, "A later load": the frame loaded again, and its document has not yet
+ * shown that it holds the word). THE FRAME STAYS DRAWN and is `inert`: no press and no key (`slotIs`; for the
+ * approval window's frame `askSlotIs`). WHAT ITS WINDOW SAYS MEANWHILE IS NOT TAKEN (`doubtHears`): what a document
+ * of the app's own origin says is KEPT HERE, in its order, and anything else is let go. When the answer comes, the
+ * document that gave it was in the frame all the while, and what it said is taken then, through the one place a
+ * frame's message is taken (`frameSaid`); when the slot dies instead it is let go unread (`ruleMoves`).
+ */
+const saidInDoubt = new WeakMap<HTMLIFrameElement, MessageEvent[]>();
+/** The frames that had the keyboard when their slot came into doubt: it is theirs again when the answer has come (`ruleMoves`). */
+const keysInDoubt = new WeakSet<HTMLIFrameElement>();
 /** A window of the dock's is over the stage (`underAsking`): everything under it is inert meanwhile. */
 let underAsk = false;
 /** A sheet of the dock's own is over the stage, its question about background transactions or about the record of what was sent (`underSheet`): everything under it is inert meanwhile. */
@@ -328,8 +340,25 @@ const opens = openApps<HTMLIFrameElement, Slot>({
     home: () => goHome(),
     draw: () => draw(),
 });
-/** A word for one load: random, from the browser. */
+/** A word for one load: random, from the browser. (And a challenge, slot.ts "A later load": as long as a word.) */
 const freshWord = () => wordOf(crypto.getRandomValues(new Uint8Array(WORD_BYTES)));
+/**
+ * A FRAME IN DOUBT, OR NO LONGER (an app's on the stage). In doubt it is `inert`, with nothing of the dock's over it:
+ * no press, no key, and the keys leave a document that had them. `data-doubt` is the dock's own mark of it, for the
+ * places that work `inert` out again (`heldFromPresses`: `underAsking`, `underSheet`).
+ */
+const doubtIs = (frame: HTMLIFrameElement, doubted: boolean) => {
+    if (!doubted) return void delete frame.dataset.doubt;
+    frame.dataset.doubt = "1";
+    const keysWereThere = document.activeElement === frame;
+    frame.toggleAttribute("inert", true);
+    if (!keysWereThere) return;
+    // (No run in either engine shows the next line is needed: both give no key to an inert frame by themselves. Kept, as for a frame the dock covers.)
+    frame.blur();
+    keysInDoubt.add(frame);
+};
+/** A frame of the stage that takes no press whatever is over it or not: one the dock covers, and one in doubt. */
+const heldFromPresses = (child: Element) => child instanceof HTMLIFrameElement && (!!child.dataset.waiting || !!child.dataset.doubt);
 /** The rule's word for a frame, put on the frame and the stage. THE ONE PLACE a frame becomes visible or pressable. */
 const slotIs = (app: string, frame: HTMLIFrameElement, slot: Slot) => {
     if (frames.get(app) !== frame) return;
@@ -343,6 +372,8 @@ const slotIs = (app: string, frame: HTMLIFrameElement, slot: Slot) => {
     frame.toggleAttribute("inert", covered || underAsk || underBackground);
     // (The keys were in the document that is now covered: they come back to the dock.)
     if (covered && document.activeElement === frame) frame.blur();
+    // (IN DOUBT, slot.ts: the frame stays DRAWN, and takes no press and no key until its document has answered.)
+    doubtIs(frame, inDoubt(slot));
     const was = `${silent.has(app)}${left.has(app)}`;
     if (slot.cover === "silent") silent.add(app);
     else silent.delete(app);
@@ -361,6 +392,83 @@ const slotIs = (app: string, frame: HTMLIFrameElement, slot: Slot) => {
         return;
     }
     if (app === active && was !== `${silent.has(app)}${left.has(app)}`) draw();
+};
+/**
+ * A FRAME UNDER THE SLOT RULE, as the rule of a later load needs it (slot.ts, "A later load"): an app's on the stage
+ * (`ruledApp`) or the approval window's (`ruledAsk`). ONE RULE FOR BOTH, done once: `ruleMoves`, `askProof`, `doubtHears`.
+ */
+type Ruled = {
+    frame: HTMLIFrameElement;
+    /** The origin its document is to be of: the app's own. */
+    own: string;
+    /** The rule's word for the frame now. None: it is no longer the dock's frame for that place. */
+    slot: () => Slot | undefined;
+    /** The rule's word is put on the frame: what is drawn, and what takes a press. */
+    put: (slot: Slot) => void;
+    /** The keyboard is handed to the frame. */
+    keys: () => void;
+};
+const ruledApp = (app: string, frame: HTMLIFrameElement): Ruled => ({
+    frame,
+    own: originOf(app, here),
+    slot: () => (frames.get(app) === frame ? slots.get(app) : undefined),
+    put: (slot) => slotIs(app, frame, slot),
+    keys: () => keyboardTo(app),
+});
+/**
+ * THE RULE MOVED A FRAME'S SLOT, from `before` to `now`: it is put, and A DOUBT THAT ENDED IS SETTLED. Ended by the
+ * answer (the slot is shown again): the keyboard is the frame's again if it was, and what the frame's window said
+ * meanwhile is taken now, in its order (`frameSaid`). Ended dead: what it said is let go unread.
+ */
+const ruleMoves = (of: Ruled, before: Slot, now: Slot) => {
+    of.put(now);
+    if (!inDoubt(before) || inDoubt(now)) return;
+    const said = saidInDoubt.get(of.frame) ?? [];
+    saidInDoubt.delete(of.frame);
+    const hadKeys = keysInDoubt.delete(of.frame);
+    if (now.cover) return;
+    if (hadKeys) of.keys();
+    for (const event of said) frameSaid(event);
+};
+/**
+ * A LATER LOAD PUT THE SLOT IN DOUBT (slot.ts `asksProof`): THE DOCK ASKS THE DOCUMENT IN THE FRAME, ONCE. The
+ * challenge goes to the frame's window FOR THE APP'S ORIGIN ONLY (the browser hands it to no document of another
+ * origin), and there is ONE wait for the one answer: when it runs out, a slot still in THAT doubt is dead
+ * (`slotUnproved`). Nothing is asked again, and nothing is asked on a clock.
+ */
+const askProof = (of: Ruled, challenge: string) => {
+    of.frame.contentWindow?.postMessage({ dock: 1, type: "challenge", challenge }, of.own);
+    setTimeout(() => {
+        const slot = of.slot();
+        const now = slot && slotUnproved(slot, challenge);
+        if (slot && now && now !== slot) ruleMoves(of, slot, now);
+    }, PROOF_WAIT_MS);
+};
+/**
+ * WHAT A FRAME'S WINDOW SAYS, BEFORE ANYTHING ELSE IS DONE WITH IT (`frameSaid`). THE ANSWER TO THE DOCK'S CHALLENGE
+ * (`proof`) is ruled on by slot.ts `slotProved`, with the origin the browser reports, and is never anything else.
+ * WHILE THE SLOT IS IN DOUBT NOTHING ELSE IS TAKEN: what a document of the app's own origin says is kept for the
+ * answer (`saidInDoubt`), what any other says is let go. NO MORE IS KEPT IN ONE DOUBT THAN THE RULE HAS ROOM FOR: the
+ * thing after that ends the doubt, dead (slot.ts `slotHeld`). True: nothing more is done with the message now.
+ */
+const doubtHears = (page: Shown, event: MessageEvent): boolean => {
+    const of = page.asked ? (asking?.frame === page.frame ? ruledAsk(asking) : undefined) : ruledApp(page.app, page.frame);
+    const slot = of?.slot();
+    if (!of || !slot) return false;
+    const m = event.data as { dock?: unknown; type?: unknown; word?: unknown; challenge?: unknown } | null;
+    if (m && m.dock === 1 && m.type === "proof") {
+        const now = slotProved(slot, event.origin, of.own, m.word, m.challenge);
+        if (now !== slot) ruleMoves(of, slot, now);
+        return true;
+    }
+    if (!inDoubt(slot)) return false;
+    if (event.origin !== of.own) return true;
+    // (KEPT, in its order, while there is room for it. One thing more than the room ends the doubt: slot.ts `slotHeld`.)
+    const kept = saidInDoubt.get(of.frame) ?? [];
+    const ruled = slotHeld(slot, kept.length);
+    if (ruled !== slot) ruleMoves(of, slot, ruled);
+    else saidInDoubt.set(of.frame, [...kept, event]);
+    return true;
 };
 /**
  * How long a frame's document may be loaded without a word before the dock says the app cannot open here. A host
@@ -505,11 +613,18 @@ const frameFor = (app: string, path: string): HTMLIFrameElement => {
     frame.addEventListener("load", () => {
         if (!started) return;
         // EVERY LOAD. At the frame's FIRST the word is posted to the frame's window FOR THE APP'S ORIGIN ONLY: a
-        // document of another origin is never handed it. At any later one (the page moved itself, or was loaded
-        // again) nothing is posted: the word is dead and the slot covered at once.
+        // document of another origin is never handed it. AT ANY LATER ONE THE WORD IS NOT POSTED AGAIN. The browser
+        // fires a later load with the same document still in the frame too, and the dock cannot tell that from a
+        // document that came into it (slot.ts, "A later load"): a slot that was shown is IN DOUBT, its document is
+        // asked once (`askProof`) and nothing of the frame is taken until it has answered; any other slot is dead
+        // and covered at once.
         if (frames.get(app) !== frame) return;
-        const slot = slotLoaded(slots.get(app) ?? made);
-        slotIs(app, frame, slot);
+        const before = slots.get(app) ?? made;
+        const slot = slotLoaded(before, freshWord());
+        const ruled = ruledApp(app, frame);
+        ruleMoves(ruled, before, slot);
+        const challenge = asksProof(before, slot);
+        if (challenge !== undefined) return void askProof(ruled, challenge);
         const word = posts(slot);
         if (word === undefined) return;
         frame.contentWindow?.postMessage({ dock: 1, type: "word", word }, own);
@@ -3710,8 +3825,12 @@ document.addEventListener("click", (event) => {
 });
 
 // What a frame may say. Anything else is ignored.
-window.addEventListener("message", (event: MessageEvent) => {
+const frameSaid: (event: MessageEvent) => void = (event) => {
     const page = pageOfWindow(event.source);
+    // A SLOT IN DOUBT (slot.ts, "A later load"; `doubtHears`): until the document that holds the word has answered the
+    // dock's challenge, NOTHING its frame's window says is taken, whatever origin says it and whatever it asks. The
+    // answer itself is taken here and nowhere below.
+    if (page && doubtHears(page, event)) return;
     // THE NETWORK'S SIGN-IN PAGE, IN THE FRAME OF AN APP'S SLOT, ASKS FOR THE TAB: the node sent the app's frame there
     // (the app answers only somebody). Known by the window (this slot's own frame, not an approval page's and not a
     // frame inside it) and by the origin the browser reports, which is that page's and not the app's. Nothing the
@@ -3978,7 +4097,8 @@ window.addEventListener("message", (event: MessageEvent) => {
             // is asked for. README, decision 2, says what that rests on and what it gives up.
             return;
     }
-});
+};
+window.addEventListener("message", frameSaid);
 
 window.addEventListener("popstate", () => {
     const at = parse(location.pathname, location.search, location.hash);
@@ -4055,6 +4175,53 @@ let asking: Asking | undefined;
 
 /** The dock's words over an approval page: both apps by their accounts first (arrive.ts `askingWords`). */
 const wordsOfAsking = (of: { app: string; askerApp: string }) => askingWords({ app: of.app, name: appOf(of.app)?.name ?? "", asker: { app: of.askerApp, name: appOf(of.askerApp)?.name ?? "" } });
+
+/** The dock's own words in the window, in place of a page that is not there (never came, or went elsewhere). */
+const askNoPage = (mine: Asking) => {
+    const words = wordsOfAsking(mine);
+    mine.frame.hidden = true;
+    if ($("ask-body").querySelector(".waiting")) return;
+    $("ask-body").prepend(
+        el(
+            "div",
+            { class: "waiting" },
+            el("p", {}, words.noPage),
+            el("p", { class: "hint" }, words.undecided),
+            el("button", { class: "press", "data-do": "ask-close" }, words.back),
+        ),
+    );
+};
+/**
+ * THE APPROVAL WINDOW'S FRAME AT A LOAD, AND WHEN THE RULE OF A LATER LOAD MOVED ITS SLOT (slot.ts `askPage`; its hello
+ * is taken where it is heard, `frameSaid`). IN DOUBT, as before its hello: no press and no key, and a page that was
+ * shown STAYS DRAWN meanwhile. THE ANSWER CAME: pressable again, as its hello left it. GONE (it left, or nobody
+ * answered for it): nothing of it is shown again, and the window says nothing can be answered here.
+ */
+const askSlotIs = (mine: Asking, slot: Slot) => {
+    mine.slot = slot;
+    const state = askPage(slot);
+    if (state === "gone") {
+        mine.greeted = false;
+        return askNoPage(mine);
+    }
+    const keysWereThere = document.activeElement === mine.frame;
+    // (IN A ROLE the description is read and not pressed, whatever its slot: the dock's own press is under it. `drawRoleAsk`.)
+    mine.frame.toggleAttribute("inert", state !== "shown" || !!mine.role);
+    if (!inDoubt(slot) || !keysWereThere) return;
+    mine.frame.blur();
+    keysInDoubt.add(mine.frame);
+};
+/** The approval window's frame under the rule of a later load (`Ruled`), while it is the window's. */
+const ruledAsk = (mine: Asking): Ruled => ({
+    frame: mine.frame,
+    own: originOf(mine.app, here),
+    slot: () => (asking === mine ? mine.slot : undefined),
+    put: (slot) => askSlotIs(mine, slot),
+    keys: () => {
+        mine.frame.focus();
+        mine.frame.contentWindow?.focus();
+    },
+});
 
 const drawAsking = () => {
     if (!asking) return;
@@ -4445,30 +4612,20 @@ const ask = (asked: Asked) => {
     const mine: Asking = { ...asked, frame, greeted: false, timer: 0, slot: slotMade(freshWord(), pathAsRead(owner, approve)) };
     asking = mine;
     frame.src = `${owner}${approve}`;
-    /** The dock's own words in the window, in place of a page that is not there (never came, or went elsewhere). */
-    const noPage = () => {
-        const words = wordsOfAsking(mine);
-        frame.hidden = true;
-        if ($("ask-body").querySelector(".waiting")) return;
-        $("ask-body").prepend(
-            el(
-                "div",
-                { class: "waiting" },
-                el("p", {}, words.noPage),
-                el("p", { class: "hint" }, words.undecided),
-                el("button", { class: "press", "data-do": "ask-close" }, words.back),
-            ),
-        );
-    };
     frame.addEventListener("load", () => {
-        // (As for an app's frame: the word at the first load, for the owning app's origin. A later load is the
-        // page's own doing: nothing of it is shown, and the window says nothing can be answered here.)
+        // (As for an app's frame, by the same rule: the word at the first load, for the owning app's origin. A LATER
+        // LOAD of a page that was shown puts it IN DOUBT (slot.ts, "A later load"): drawn still, no press and no key,
+        // and its document is asked once (`askProof`). With no answer, and at a later load of a page that was not
+        // shown, nothing of it is shown again and the window says nothing can be answered here: `askSlotIs`.)
         if (asking !== mine) return;
-        mine.slot = slotLoaded(mine.slot);
-        const word = posts(mine.slot);
-        if (word !== undefined) return void frame.contentWindow?.postMessage({ dock: 1, type: "word", word }, owner);
-        mine.greeted = false;
-        noPage();
+        const before = mine.slot;
+        const now = slotLoaded(before, freshWord());
+        const ruled = ruledAsk(mine);
+        ruleMoves(ruled, before, now);
+        const challenge = asksProof(before, now);
+        if (challenge !== undefined) return void askProof(ruled, challenge);
+        const word = posts(now);
+        if (word !== undefined) frame.contentWindow?.postMessage({ dock: 1, type: "word", word }, owner);
     });
     const id = nextPage++;
     pages.set(id, { app: asked.app, frame, asked });
@@ -4480,7 +4637,7 @@ const ask = (asked: Asked) => {
     // panel every time. 2026-12-10.) The asking app goes on without the answer when the panel is closed.
     mine.timer = window.setTimeout(() => {
         if (asking !== mine || mine.greeted) return;
-        noPage();
+        askNoPage(mine);
     }, HELLO_WAIT_MS + 1500);
     $("ask").style.removeProperty("--ask-h");
     $("ask-body").replaceChildren(frame);
@@ -4496,6 +4653,8 @@ const ask = (asked: Asked) => {
         window.setTimeout(() => {
             if (asking !== mine) return;
             $("ask").classList.remove("hold");
+            // (IN DOUBT no key is given: the keyboard is the page's when its answer has come, `ruleMoves`.)
+            if (inDoubt(mine.slot)) return void keysInDoubt.add(frame);
             frame.focus();
             frame.contentWindow?.focus();
         }, ASK_HOLD_MS);
@@ -4514,8 +4673,8 @@ const ask = (asked: Asked) => {
 let keysWere: HTMLElement | null = null;
 const underAsking = (on: boolean) => {
     underAsk = on;
-    // (A frame the dock covers stays inert when the window goes: `slotIs`.)
-    for (const child of $("stage").children) if (child.id !== "ask" && !SHEET_ROOTS.includes(child.id)) child.toggleAttribute("inert", on || underBackground || (child instanceof HTMLIFrameElement && !!child.dataset.waiting));
+    // (A frame the dock covers, and one in doubt, stays inert when the window goes: `slotIs`.)
+    for (const child of $("stage").children) if (child.id !== "ask" && !SHEET_ROOTS.includes(child.id)) child.toggleAttribute("inert", on || underBackground || heldFromPresses(child));
     if (on) {
         // (The dock's question about background transactions may be up: it waits from here on (`drawBackground`), and this window is not under it.)
         $("ask").removeAttribute("inert");
@@ -4602,7 +4761,7 @@ const sheetUp = { background: false, signed: false };
 const underSheet = (sheet: keyof typeof sheetUp) => (up: boolean) => {
     sheetUp[sheet] = up;
     underBackground = sheetUp.background || sheetUp.signed;
-    for (const child of $("stage").children) if (!SHEET_ROOTS.includes(child.id)) child.toggleAttribute("inert", underBackground || (child.id !== "ask" && (underAsk || (child instanceof HTMLIFrameElement && !!child.dataset.waiting))));
+    for (const child of $("stage").children) if (!SHEET_ROOTS.includes(child.id)) child.toggleAttribute("inert", underBackground || (child.id !== "ask" && (underAsk || heldFromPresses(child))));
 };
 const [underBackgroundSheet, underSignedSheet] = [underSheet("background"), underSheet("signed")];
 /** The sheets and the notices, for who is signed in on this device as themselves; for nobody: none, and nothing is heard. */
@@ -5349,9 +5508,9 @@ const onDevice = (user: string) => {
     get left() {
         return [...left];
     },
-    /** Each slot as the rule has it: why it is covered ("" if shown), how often its frame loaded, whether its word lives, the path the dock started. (Never the word.) */
+    /** Each slot as the rule has it: why it is covered ("" if shown), how often its frame loaded, whether its word lives, whether it is in doubt, the path the dock started. (Never the word, nor the challenge.) */
     get slots() {
-        return Object.fromEntries([...slots].map(([app, slot]) => [app, { cover: slot.cover ?? "", loads: slot.loads, worded: slot.word !== undefined, keyed: slot.keys !== undefined, greeted: slot.greeted, path: slot.path }]));
+        return Object.fromEntries([...slots].map(([app, slot]) => [app, { cover: slot.cover ?? "", loads: slot.loads, worded: slot.word !== undefined, keyed: slot.keys !== undefined, greeted: slot.greeted, doubted: inDoubt(slot), path: slot.path }]));
     },
     get others() {
         return {};
