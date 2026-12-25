@@ -1,0 +1,8 @@
+query($tokens: [Int!]!) {
+  user
+  tokenWords(tokens: $tokens) {
+    token
+    displayName
+    description
+  }
+}

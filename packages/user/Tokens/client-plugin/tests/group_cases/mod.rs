@@ -48,6 +48,8 @@ impl Case {
             kept: self.kept.clone(),
             more_mine: self.more_mine,
             more_held: self.more_held,
+            // (No trustee of these cases registered a name of a kind.)
+            kind_name: &|_, _| None,
         })
     }
     /// The same rows as the list of tokens sums them.

@@ -1,0 +1,12 @@
+query($tokens: [Int!]!) {
+  user
+  coins(tokens: $tokens) {
+    token
+    svg
+    image
+    rim
+    backSvg
+    backImage
+    halves { token name svg image }
+  }
+}

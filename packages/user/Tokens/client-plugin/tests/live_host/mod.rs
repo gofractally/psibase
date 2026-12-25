@@ -413,6 +413,16 @@ fn one(method: &str) -> Envelope {
     found.remove(0)
 }
 
+/// WHAT THE PLUGIN ASKED OF OTHER APPS' PLUGINS with `method` since this
+/// was last asked: each request as it went out (to whom, its number, its
+/// bytes), taken.
+pub fn asked_of_apps(method: &str) -> Vec<Envelope> {
+    take(method)
+        .into_iter()
+        .filter(|e| e.to != HOST && e.in_reply_to.is_none())
+        .collect()
+}
+
 /// What the host keeps of one of the plugin's kept tables: each row's key
 /// and the row, as the plugin wrote them.
 pub fn kept_rows(table: &str) -> Vec<(Vec<u8>, Vec<u8>)> {
@@ -573,6 +583,79 @@ pub fn queries() -> Vec<(u64, String)> {
         asked.sort();
     }
     asked
+}
+
+/// How many keys the list after `field(` in a query names (0: the query
+/// has no such field).
+fn keys_asked(text: &str, field: &str) -> usize {
+    text.split(field)
+        .nth(1)
+        .and_then(|rest| rest.split(']').next())
+        .map_or(0, |list| {
+            list.split(',')
+                .filter(|key| key.chars().any(|c| c.is_alphanumeric()))
+                .count()
+        })
+}
+
+/// WHAT IS REGISTERED TO BE SHOWN OF TOKENS (the wallet's `display`: an
+/// issuer's words of a token, an issuer's mark, a trustee's names of its
+/// kinds of account) IS NOTHING: the node answers every such read nobody
+/// answered yet, as the service does where nothing is registered (none
+/// for each token and each issuer asked, no name of any kind). Every
+/// other read is left as it was. The texts of the reads answered, in
+/// the order they were asked.
+pub fn nothing_registered() -> Vec<String> {
+    let mut answered = Vec::new();
+    loop {
+        settle();
+        let asked: Vec<Envelope> = OUT.with(|o| {
+            let mut out = o.borrow_mut();
+            let (taken, rest) = out.drain(..).partition(|e| {
+                e.method == "read"
+                    && ["tokensDisplay(", "marks(", "kindNames("]
+                        .iter()
+                        .any(|field| String::from_utf8_lossy(&e.body).contains(field))
+            });
+            *out = rest;
+            taken
+        });
+        if asked.is_empty() {
+            return answered;
+        }
+        for e in asked {
+            let text =
+                String::from_utf8(psio::from_pssz::<args::read>(&e.body).unwrap().request.body)
+                    .unwrap();
+            let nulls = |count: usize| vec!["null"; count].join(",");
+            let mut members = Vec::new();
+            if text.contains("tokensDisplay(") {
+                members.push(format!(
+                    r#""tokensDisplay":[{}]"#,
+                    nulls(keys_asked(&text, "tokensDisplay(ids: ["))
+                ));
+            }
+            if text.contains("marks(") {
+                members.push(format!(
+                    r#""marks":[{}]"#,
+                    nulls(keys_asked(&text, "marks(issuers: ["))
+                ));
+            }
+            if text.contains("kindNames(") {
+                members.push(r#""kindNames":[]"#.to_string());
+            }
+            broker::reply(
+                plugin,
+                e.request,
+                OK,
+                psio::to_pssz(&psibase_client_plugin::stamp::Stamped {
+                    body: format!(r#"{{"data":{{{}}}}}"#, members.join(",")).into_bytes(),
+                    block: None,
+                }),
+            );
+            answered.push(text);
+        }
+    }
 }
 
 /// The node's answer to a query: `{"data":{<members>}}`.

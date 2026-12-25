@@ -6,10 +6,11 @@ import { ownsTab, siblingUrl } from "@psibase/common-lib";
 
 import { LiveIndicator } from "@/components/live-indicator";
 import { SignInCard } from "@/components/sign-in-card";
-import { TokenIcon } from "@/components/token-icon";
+import { CoinFront } from "@/components/coin";
 import { Banner, Summary, YourTokens } from "@/components/token-list";
 
 import { useAfterPaint } from "@/hooks/use-after-paint";
+import { useCoins } from "@/hooks/use-coins";
 import { useFuel } from "@/hooks/use-fuel";
 import { useIsDesktop } from "@/hooks/use-is-desktop";
 import { useLiveWallet } from "@/hooks/use-live-wallet";
@@ -142,6 +143,13 @@ const Issued = ({ user }: { user: string }) => {
     // round trip (about 300 ms at 150 ms a request; see useAfterPaint).
     const painted = useAfterPaint();
     const owned = useIssuedTokens(user, painted);
+    // Their coins, as the wallet's plugin has them (the same query the
+    // list above asks, for these tokens).
+    const ids = useMemo(
+        () => (owned.data?.tokens ?? []).map((token) => token.id),
+        [owned.data],
+    );
+    const fronts = useCoins(user, ids);
     return (
         <>
             <h3 className="text-muted-foreground mx-5 mb-1 mt-2 text-xs font-semibold uppercase tracking-wider">
@@ -158,11 +166,17 @@ const Issued = ({ user }: { user: string }) => {
                             data-token={token.id}
                             className="hover:bg-muted/60 flex items-center gap-3 rounded-2xl px-3.5 py-2"
                         >
-                            <TokenIcon
-                                tokenId={token.id}
-                                icon={token.icon}
-                                accepted
-                                className="size-8 text-xs"
+                            <CoinFront
+                                token={{
+                                    id: token.id,
+                                    name: tokenName(token.id),
+                                    issuer: user,
+                                    icon: token.icon,
+                                }}
+                                front={fronts.data?.find(
+                                    (coin) => coin.token === token.id,
+                                )}
+                                size="arrange"
                             />
                             <span className="min-w-0 flex-1">
                                 <span className="block truncate text-sm font-semibold">
@@ -241,7 +255,6 @@ const Sidebar = ({
                     <Summary wallet={wallet} user={user} />
                     <Banner wallet={wallet} user={user} />
                     <YourTokens
-                        wallet={wallet}
                         user={user}
                         list={list.data}
                         failed={list.isError}

@@ -231,6 +231,21 @@ fn groups(user: &str, mine: &[String], held: &[String]) -> api::Groups {
         if let Some(reply) = out.iter().find(|e| e.in_reply_to == Some(905)) {
             break reply.clone();
         }
+        // (What the rows' trustees call their kinds of account is asked
+        // before the rows are worded: here they named none.
+        // `tests/display.rs` is about the names.)
+        if let Some(names) = out.iter().find(|e| e.method == "read") {
+            broker::reply(
+                plugin,
+                names.request,
+                OK,
+                psio::to_pssz(&psibase_client_plugin::stamp::Stamped {
+                    body: br#"{"data":{"kindNames":[]}}"#.to_vec(),
+                    block: None,
+                }),
+            );
+            continue;
+        }
         let asked = one(out, "query");
         if query_of(&asked).contains(&lists) {
             asked_lists += 1;

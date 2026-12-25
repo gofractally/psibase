@@ -25060,7 +25060,7 @@
       ]
     },
     {
-      "name": "a row's action: Deposit more (Holding 8 · type 20, what apps hold for the account: one it may withdraw from, one only the app moves)",
+      "name": "a row's action: Deposit more (Holding 8, what apps hold for the account: one it may withdraw from, one only the app moves)",
       "asked": {
         "kind": "between",
         "token": 1,
@@ -25182,7 +25182,7 @@
       ]
     },
     {
-      "name": "a row's action: Take back all (Holding · type 17, what the account holds for others, by its terms)",
+      "name": "a row's action: Take back all (alice/erin/17/0, what the account holds for others, by its terms)",
       "asked": {
         "kind": "between",
         "token": 1,
@@ -25309,7 +25309,7 @@
       ]
     },
     {
-      "name": "a row's action: Withdraw my standing order (Holding · type 16, what the account holds for others, by its terms)",
+      "name": "a row's action: Withdraw my standing order (alice/gina/16/0, what the account holds for others, by its terms)",
       "asked": {
         "kind": "order",
         "token": 1,
@@ -34331,7 +34331,7 @@
               "key": "bridge/alice/17/0",
               "what": "holding",
               "party": "bridge",
-              "name": "Holding · type 17",
+              "name": "",
               "memo": "",
               "amount": "3.0000",
               "figure": "3.0000",
@@ -34486,7 +34486,7 @@
               "key": "escrowapp/alice/20/8",
               "what": "holding",
               "party": "escrowapp",
-              "name": "Holding 8 · type 20",
+              "name": "Holding 8",
               "memo": "",
               "amount": "9.0000",
               "figure": "9.0000",
@@ -34592,7 +34592,7 @@
               "key": "exchange/alice/16/0",
               "what": "holding",
               "party": "exchange",
-              "name": "Holding · type 16",
+              "name": "",
               "memo": "",
               "amount": "12.5000",
               "figure": "12.5000",
@@ -34807,17 +34807,15 @@
         "Name",
         "Amount",
         "bridge",
-        "Holding · type 17",
         "3.0000",
         "Withdraw",
         "Deposit more",
         "escrowapp",
-        "Holding 8 · type 20",
+        "Holding 8",
         "9.0000",
         "only @escrowapp moves it",
         "Deposit more",
         "exchange",
-        "Holding · type 16",
         "12.5000",
         "Withdraw",
         "Deposit more",
@@ -34949,7 +34947,7 @@
               "key": "alice/bob/16/0",
               "what": "holding",
               "party": "bob",
-              "name": "Holding · type 16",
+              "name": "",
               "memo": "",
               "amount": "1.0000",
               "figure": "1.0000",
@@ -35100,7 +35098,7 @@
               "key": "alice/carol/16/0",
               "what": "holding",
               "party": "carol",
-              "name": "Holding · type 16",
+              "name": "",
               "memo": "",
               "amount": "2.0000",
               "figure": "2.0000",
@@ -35206,7 +35204,7 @@
               "key": "alice/dave/16/0",
               "what": "holding",
               "party": "dave",
-              "name": "Holding · type 16",
+              "name": "",
               "memo": "",
               "amount": "3.0000",
               "figure": "3.0000",
@@ -35357,7 +35355,7 @@
               "key": "alice/erin/17/0",
               "what": "holding",
               "party": "erin",
-              "name": "Holding · type 17",
+              "name": "",
               "memo": "",
               "amount": "4.0000",
               "figure": "4.0000",
@@ -35514,7 +35512,7 @@
               "key": "alice/frank/18/3",
               "what": "holding",
               "party": "frank",
-              "name": "Holding 3 · type 18",
+              "name": "Holding 3",
               "memo": "",
               "amount": "0.0000",
               "figure": "0.0000",
@@ -35633,7 +35631,7 @@
               "key": "alice/gina/16/0",
               "what": "holding",
               "party": "gina",
-              "name": "Holding · type 16",
+              "name": "",
               "memo": "",
               "amount": "6.0000",
               "figure": "6.0000",
@@ -35804,31 +35802,26 @@
         "Name",
         "Amount",
         "bob",
-        "Holding · type 16",
         "1.0000",
         "Take back",
         "Deposit more",
         "carol",
-        "Holding · type 16",
         "2.0000",
         "only @carol moves it",
         "Deposit more",
         "dave",
-        "Holding · type 16",
         "3.0000",
         "Take back",
         "Deposit more",
         "erin",
-        "Holding · type 17",
         "4.0000",
         "Take back all",
         "Deposit more",
         "frank",
-        "Holding 3 · type 18",
+        "Holding 3",
         "0.0000",
         "Deposit more",
         "gina",
-        "Holding · type 16",
         "6.0000",
         "Take back",
         "Deposit more",
@@ -35999,7 +35992,7 @@
               "key": "exchange/alice/16/0",
               "what": "holding",
               "party": "exchange",
-              "name": "Holding · type 16",
+              "name": "",
               "memo": "",
               "amount": "12.5000",
               "figure": "12.5000",
@@ -36090,7 +36083,7 @@
               "key": "alice/bob/16/0",
               "what": "holding",
               "party": "bob",
-              "name": "Holding · type 16",
+              "name": "",
               "memo": "",
               "amount": "1.0000",
               "figure": "1.0000",
@@ -36176,7 +36169,6 @@
         "5.0000",
         "Frozen by the token's issuer: it can be neither claimed nor sent back nor taken back until it is unfrozen.",
         "exchange",
-        "Holding · type 16",
         "12.5000",
         "Frozen by the token's issuer: nothing goes in or out until it is unfrozen.",
         "HELD BY YOU FOR OTHERS",
@@ -36186,7 +36178,6 @@
         "Name",
         "Amount",
         "bob",
-        "Holding · type 16",
         "1.0000",
         "Frozen by the token's issuer: nothing goes in or out until it is unfrozen.",
         "10.0000",
@@ -36338,7 +36329,7 @@
               "key": "exchange/alice/16/0",
               "what": "holding",
               "party": "exchange",
-              "name": "Holding · type 16",
+              "name": "",
               "memo": "",
               "amount": "12.5000",
               "figure": "12.5000",
@@ -36384,7 +36375,7 @@
               "key": "alice/bob/16/0",
               "what": "holding",
               "party": "bob",
-              "name": "Holding · type 16",
+              "name": "",
               "memo": "",
               "amount": "1.0000",
               "figure": "1.0000",
@@ -36429,7 +36420,6 @@
         "5.0000",
         "The token is cancelled: nothing of it moves again.",
         "exchange",
-        "Holding · type 16",
         "12.5000",
         "The token is cancelled: nothing of it moves again.",
         "HELD BY YOU FOR OTHERS",
@@ -36439,7 +36429,6 @@
         "Name",
         "Amount",
         "bob",
-        "Holding · type 16",
         "1.0000",
         "The token is cancelled: nothing of it moves again.",
         "10.0000",
@@ -36827,7 +36816,7 @@
               "key": "exchange/alice/16/0",
               "what": "holding",
               "party": "exchange",
-              "name": "Holding · type 16",
+              "name": "",
               "memo": "",
               "amount": "40",
               "figure": "40",
@@ -37278,7 +37267,6 @@
         "Name",
         "Amount",
         "exchange",
-        "Holding · type 16",
         "40",
         "Withdraw",
         "Deposit more",
@@ -38350,6 +38338,8 @@
                 },
                 "token_name": "psi",
                 "own_name": "",
+                "display_name": "",
+                "description": "",
                 "route": "/token/1",
                 "figures": [
                   {
@@ -38426,6 +38416,8 @@
                 },
                 "token_name": "psi",
                 "own_name": "",
+                "display_name": "",
+                "description": "",
                 "route": "/token/1",
                 "figures": [
                   {
@@ -38492,6 +38484,8 @@
                 },
                 "token_name": "psi",
                 "own_name": "",
+                "display_name": "",
+                "description": "",
                 "route": "/token/1",
                 "figures": [
                   {
@@ -38558,6 +38552,8 @@
                 },
                 "token_name": "psi",
                 "own_name": "",
+                "display_name": "",
+                "description": "",
                 "route": "/token/1",
                 "figures": [
                   {
@@ -38631,6 +38627,8 @@
                 },
                 "token_name": "psi",
                 "own_name": "",
+                "display_name": "",
+                "description": "",
                 "route": "/token/1",
                 "figures": [
                   {
@@ -38700,6 +38698,8 @@
                 },
                 "token_name": "psi",
                 "own_name": "",
+                "display_name": "",
+                "description": "",
                 "route": "/token/1",
                 "figures": [
                   {
@@ -38767,6 +38767,8 @@
                 },
                 "token_name": "psi",
                 "own_name": "",
+                "display_name": "",
+                "description": "",
                 "route": "/token/1",
                 "figures": [
                   {
@@ -38840,6 +38842,8 @@
                 },
                 "token_name": "psi",
                 "own_name": "",
+                "display_name": "",
+                "description": "",
                 "route": "/token/1",
                 "figures": [
                   {
@@ -38913,6 +38917,8 @@
                 },
                 "token_name": "psi",
                 "own_name": "",
+                "display_name": "",
+                "description": "",
                 "route": "/token/1",
                 "figures": [
                   {
@@ -38986,6 +38992,8 @@
                 },
                 "token_name": "psi",
                 "own_name": "",
+                "display_name": "",
+                "description": "",
                 "route": "/token/1",
                 "figures": [
                   {
@@ -39059,6 +39067,8 @@
                 },
                 "token_name": "psi",
                 "own_name": "",
+                "display_name": "",
+                "description": "",
                 "route": "/token/1",
                 "figures": [
                   {
@@ -39138,6 +39148,8 @@
                 },
                 "token_name": "psi",
                 "own_name": "",
+                "display_name": "",
+                "description": "",
                 "route": "/token/1",
                 "figures": [
                   {
@@ -39218,6 +39230,8 @@
                 },
                 "token_name": "alice.#3",
                 "own_name": "",
+                "display_name": "",
+                "description": "",
                 "route": "/token/3",
                 "figures": [
                   {
@@ -39297,6 +39311,8 @@
                 },
                 "token_name": "psi",
                 "own_name": "",
+                "display_name": "",
+                "description": "",
                 "route": "/token/1",
                 "figures": [
                   {
@@ -39363,6 +39379,8 @@
                 },
                 "token_name": "psi",
                 "own_name": "Rainy day",
+                "display_name": "",
+                "description": "",
                 "route": "/token/1",
                 "figures": [
                   {
