@@ -110,11 +110,13 @@ describe("the page", () => {
         await type(doc.querySelector("#amount") as HTMLInputElement, "");
         await type(price, "63800");
         expect([(await first(mockOf().parse_price(1, "BUY", "63800")))?.shown, doc.querySelector("#rests")?.textContent]).toEqual(["63750", "63,750.00"]);
-        // An order that trades in part and rests with what is left says both prices, the one as the other.
+        // An order that trades in part and rests with what is left is at ONE price, the grid price under the figure
+        // typed (64,500 is none): it fills to that price and no further, and rests there. Both lines say that price,
+        // the one as the other, and neither says the figure typed.
         await type(price, "64500");
         await type(doc.querySelector("#amount") as HTMLInputElement, "10");
         await until(() => !!doc.querySelector("#fills") && !!doc.querySelector("#rests"));
-        expect([doc.querySelector("#fills")?.textContent, doc.querySelector("#rests")?.textContent]).toEqual(["64,500.00", "64,453.125"]);
+        expect([doc.querySelector("#fills")?.textContent, doc.querySelector("#rests")?.textContent]).toEqual(["64,453.125", "64,453.125"]);
     });
     it("the Total of an order that is not nought never reads 0, and never says more than the amount at its price", async () => {
         const doc = await page("");
@@ -627,7 +629,9 @@ describe("the page", () => {
         await gone();
         expect(says()).toEqual(["Enter an amount", "", true]);
         expect(placed.map((o) => [o.market, o.side, o.amount, o.kind])).toEqual([[1, "BUY", 10n ** BigInt(b.precision - 2), "STANDARD"]]);
-        expect(placed[0].limit).toEqual(parsePrice("60000.5", b.precision, q.precision, "BUY"));
+        // THE ORDER IS AT THE PRICE IT RESTS AT, not at the figure typed: 60,000, the grid price at or under 60,000.5
+        // (768 * 2^-7 quote atoms a base atom), though the field, never left, still holds 60,000.5.
+        expect([field("price").value, placed[0].limit]).toEqual(["60,000.5", { quote: 768n, base: 128n }]);
         expect(rows() - before).toBe(1);
 
         // More than she has: until the reading has come the button says the page is checking, and a press sends nothing.
@@ -854,6 +858,209 @@ describe("the page", () => {
         await readings.come();
         expect([...says(), ...under()]).toEqual(["Buy BTC", "", false, null, null]);
     });
+    // ---- THE PRICE FIELD OF A LIMIT ORDER SHOWS THE PRICE THE ORDER RESTS AT (form.tsx `useGridPrice`)
+    // BTC against USD has 8 and 4 places. Near 64,000 its grid prices are 78.125 apart (m * 2^-7 quote atoms a base
+    // atom): 63,828.125 (m 817, the sample book's third bid), 63,906.25 (818), 63,984.375 (819, its best bid), 64,062.5
+    // (820, its best offer). The field writes a price with two places there: 63,984.375 as 63,984.38, 63,828.125 as
+    // 63,828.13. Read again as a figure typed, either text is a sale one grid price higher.
+    /** The field is left as a browser tells it: it loses the focus. */
+    const leave = (input: HTMLInputElement) => act(async () => void input.dispatchEvent(new Event("focusout", { bubbles: true })));
+    /** The places of the lines under the fields (the room of a line that is not said has no name: its class). */
+    const lineIds = (doc: Document) => [...doc.querySelectorAll("#lines > div:not(.note)")].map((line) => line.id || line.className);
+    const saidAt = (doc: Document, selector: string) => doc.querySelector(selector)?.textContent ?? null;
+    /** A figure of 27 digits: over the highest price BTC/USD has (1023 * 2^64 quote atoms a base atom: 188,710,191,874,048,713,031,680,000). */
+    const FAR = "2" + "0".repeat(26), FAR_SHOWN = "200" + ",000".repeat(8); // prettier-ignore
+    it("the field left with a figure that is not on the grid takes the grid price of the order's side, and Total follows; where the order rests is said while the figure is typed, and not once the field holds it: its room stays, empty, at the foot", async () => {
+        const doc = await page("");
+        const { field } = orderForm(doc);
+        await type(field("price"), "64000");
+        await type(field("amount"), "0.01");
+        // TYPED, the field not left: the figure as typed, the Total the amount at it; the purchase rests one grid price
+        // under it, which the line says, and what is paid is the amount at THAT price.
+        expect([field("price").value, field("total").value, saidAt(doc, "#rests"), saidAt(doc, "#est"), lineIds(doc)]).toEqual(["64,000", "640", "63,984.375", "639.8438 USD", ["r-avail", "r-rests", "r-est", "r-fee"]]);
+        await leave(field("price"));
+        // LEFT: the field has the grid price, written as the book writes a price
+        expect(field("price").value).toBe("63,984.38");
+        // (0.01 BTC at 63,984.375 is 639.84375 USD: cut to the places a total is read with)
+        expect(field("total").value).toBe("639.84");
+        // (what is paid is of the same price as before: the order did not change with the field's text)
+        expect(saidAt(doc, "#est")).toBe("639.8438 USD");
+        expect(doc.querySelector("#r-rests")).toBeNull();
+        expect(lineIds(doc)).toEqual(["r-avail", "r-est", "r-fee", "blank"]);
+    });
+    it("leaving the field asks the plugin nothing anew: the reading in hand is of the order at its grid price already, so the button that was on stays on and is to press", async () => {
+        const doc = await page("");
+        const readings = lateReadings(mockOf() as unknown as Readings);
+        const { field, says } = orderForm(doc);
+        await type(field("price"), "64000");
+        await type(field("amount"), "0.01");
+        await readings.come();
+        const before = says();
+        await leave(field("price"));
+        expect([before, field("price").value, readings.waiting, says()]).toEqual([["Buy BTC", "", false], "63,984.38", 0, ["Buy BTC", "", false]]);
+    });
+    it("a figure the plugin has not read yet when the field is left: the field takes the grid price when the reading comes", async () => {
+        const doc = await page("");
+        const readings = lateReadings(mockOf() as unknown as Readings);
+        const { field } = orderForm(doc);
+        await type(field("price"), "64000");
+        await leave(field("price"));
+        const then = [readings.waiting > 0, field("price").value];
+        await readings.come();
+        expect([then, field("price").value]).toEqual([[true, "64,000"], "63,984.38"]);
+    });
+    it("Enter in the field takes the grid price as leaving does, and sends nothing", async () => {
+        const doc = await page(""), placed = vi.spyOn(mockOf(), "place_limit"); // prettier-ignore
+        const { field } = orderForm(doc);
+        await type(field("price"), "64000");
+        await type(field("amount"), "0.01");
+        await act(async () => void field("price").dispatchEvent(Object.assign(new Event("keydown", { bubbles: true }), { key: "Enter" })));
+        expect([field("price").value, field("total").value, placed.mock.calls.length]).toEqual(["63,984.38", "639.84", 0]);
+    });
+    it("a press elsewhere leaves the field whether or not the browser takes the focus from it; a press on the field's own label does not", async () => {
+        const doc = await page("");
+        const { field } = orderForm(doc);
+        const down = (selector: string) => act(async () => void doc.querySelector(selector)!.dispatchEvent(new Event("pointerdown", { bubbles: true })));
+        // (the field takes the focus, and no browser ever says that it lost it)
+        await act(async () => void field("price").dispatchEvent(new Event("focusin", { bubbles: true })));
+        await type(field("price"), "64000");
+        await down("#l-price");
+        expect(field("price").value).toBe("64,000");
+        await down("#amount");
+        expect(field("price").value).toBe("63,984.38");
+    });
+    it("a sale at a price pressed in the book goes AT that price: at the third bid, 63,828.125, and not at 63,906.25, where a sale at the field's text 63,828.13 would rest", async () => {
+        const doc = await page(""), placed = vi.spyOn(mockOf(), "place_limit"); // prettier-ignore
+        const { field, press, until } = orderForm(doc);
+        await press(".sides .s");
+        await press("#bids .lv:nth-child(3)");
+        await type(field("amount"), "0.01");
+        await press("#go");
+        await until(() => placed.mock.calls.length > 0);
+        expect([field("price").value, placed.mock.calls.map(([o]) => [o.side, o.amount, o.limit])]).toEqual(["63,828.13", [["SELL", 1_000_000n, { quote: 817n, base: 128n }]]]);
+    });
+    it("a purchase at the form's first price goes AT that price: ETH against USD at its best bid, 3,198.2421875 (655 * 2^-11), and not at 3,193.359375, where a purchase at the field's text 3,198.24 would rest", async () => {
+        const doc = await page("market=2"), placed = vi.spyOn(mockOf(), "place_limit"); // prettier-ignore
+        const { field, press, until } = orderForm(doc);
+        await until(() => field("price").value !== "");
+        await type(field("amount"), "0.1");
+        await press("#go");
+        await until(() => placed.mock.calls.length > 0);
+        expect([field("price").value, placed.mock.calls.map(([o]) => [o.market, o.side, o.amount, o.limit])]).toEqual(["3,198.24", [[2, "BUY", 10_000_000n, { quote: 655n, base: 2048n }]]]);
+    });
+    it("the side changed over a grid price the field has taken: nothing moves, and the sale goes at the very price the purchase would have rested at", async () => {
+        const doc = await page(""), placed = vi.spyOn(mockOf(), "place_limit"); // prettier-ignore
+        const { field, press, until } = orderForm(doc);
+        await type(field("price"), "64000");
+        await type(field("amount"), "0.01");
+        await leave(field("price"));
+        await press(".sides .s");
+        // (the field's text read as a sale's would rest at 64,062.50, and the line would say so)
+        expect([field("price").value, field("total").value, doc.querySelector("#r-rests")]).toEqual(["63,984.38", "639.84", null]);
+        await press("#go");
+        await until(() => placed.mock.calls.length > 0);
+        expect(placed.mock.calls.map(([o]) => [o.side, o.amount, o.limit])).toEqual([["SELL", 1_000_000n, { quote: 819n, base: 128n }]]);
+    });
+    it("any change of the field's text by the person drops the price the form kept for it: one key, and a paste; where the order rests is said again, of the figure now in the field", async () => {
+        const doc = await page("");
+        const { field, press } = orderForm(doc);
+        await press("#bids .lv:nth-child(3)");
+        await type(field("amount"), "0.01");
+        // KEPT: the order is at 63,828.125 (0.01 BTC there: 638.28125 USD), and no line says the field's figure again
+        expect([field("price").value, saidAt(doc, "#est"), doc.querySelector("#r-rests")]).toEqual(["63,828.13", "638.2813 USD", null]);
+        // ONE KEY (a nought after the figure: the same number, another text): the figure is the person's now, and is read as typed
+        await type(field("price"), "63,828.130");
+        expect([field("price").value, saidAt(doc, "#rests")]).toEqual(["63,828.130", "63,828.125"]);
+        await leave(field("price"));
+        expect([field("price").value, doc.querySelector("#r-rests")]).toEqual(["63,828.13", null]);
+        // A PASTE, as a browser tells it
+        const pasted = field("price");
+        await act(async () => {
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(pasted, "63,828.14");
+            pasted.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertFromPaste" }));
+        });
+        expect([field("price").value, saidAt(doc, "#rests")]).toEqual(["63,828.14", "63,828.125"]);
+    });
+    it("with a grid price kept, the Total of an amount typed and the amount of a Total typed are worked from that price, not from the field's rounded text", async () => {
+        const doc = await page("");
+        const { field, press } = orderForm(doc);
+        await press("#bids .lv:nth-child(3)");
+        // (100 BTC at 63,828.125 is 6,382,812.5 USD; at the text's 63,828.13 it would be 6,382,813)
+        await type(field("amount"), "100");
+        expect(field("total").value).toBe("6,382,812.5");
+        // (638,281.25 USD at 63,828.125 buys 10 BTC; at the text's 63,828.13 it would be 9.99999922)
+        await type(field("total"), "638281.25");
+        expect(field("amount").value).toBe("10");
+    });
+    it("a figure that is a grid price, typed in full, is the price the order rests at: no line says it a second time, and left, the field keeps it as it was typed", async () => {
+        const doc = await page("");
+        const { field } = orderForm(doc);
+        await type(field("price"), "63984.375");
+        expect([doc.querySelector("#r-rests"), lineIds(doc)]).toEqual([null, ["r-avail", "r-est", "r-fee", "blank"]]);
+        await leave(field("price"));
+        expect(field("price").value).toBe("63,984.375");
+    });
+    it("a figure above the highest price of the market: the button is off and says so, for a sale and for a purchase, and nothing asks for a price that is there", async () => {
+        const doc = await page("");
+        const { field, press, says } = orderForm(doc);
+        await press(".sides .s");
+        await type(field("amount"), "0.01");
+        await type(field("price"), FAR);
+        expect(says()).toEqual(["Price is above the highest here", "", true]);
+        await press(".sides .b");
+        expect(says()).toEqual(["Price is above the highest here", "", true]);
+    });
+    it("a figure outside the grid takes nothing when the field is left: it stays as it was typed, and no line says where it would rest", async () => {
+        const doc = await page("");
+        const { field } = orderForm(doc);
+        await type(field("price"), FAR);
+        await leave(field("price"));
+        expect([field("price").value, doc.querySelector("#r-rests")]).toEqual([FAR_SHOWN, null]);
+    });
+    it("a stop's trigger is no resting price: left, the field keeps the figure as it was typed, and the stop is of that figure", async () => {
+        const doc = await page("stage2=on");
+        const { field, press } = orderForm(doc);
+        await press(".types button:nth-child(3)");
+        await type(field("price"), "64000");
+        await leave(field("price"));
+        expect([field("price").value, saidAt(doc, "#stop-does")]).toEqual(["64,000", "buys when the price reaches 64,000.00 while this app is open on this device"]);
+    });
+    it("a limit order is at ONE price, the grid price not past the figure typed, and takes nothing beyond it: with the pool at 64,000 a purchase typed at 64,010 takes nothing and waits whole at 63,984.375, and a sale typed at 63,990 waits whole at 64,062.50; the lines say so before the press, and the limit sent is that grid price", async () => {
+        const doc = await page(""), placed = vi.spyOn(mockOf(), "place_limit"); // prettier-ignore
+        const { field, press, until } = orderForm(doc);
+        /** Before the press: the lines' places, where the order rests, what it pays or brings, its fee. */
+        const lines = () => [lineIds(doc), saidAt(doc, "#rests"), saidAt(doc, "#est"), saidAt(doc, "#fee")];
+        await type(field("price"), "64010");
+        await type(field("amount"), "0.01");
+        // NOTHING FILLS (no "Fills to", and no fee: an order that only waits pays none) and ALL OF IT WAITS at
+        // 63,984.375: what is paid is the amount at THAT price (0.01 BTC there: 639.84375 USD)
+        expect(lines()).toEqual([["r-avail", "r-rests", "r-est", "r-fee"], "63,984.375", "639.8438 USD", "—"]);
+        await press("#go");
+        await until(() => placed.mock.calls.length === 1 && field("amount").value === "");
+        await press(".sides .s");
+        await type(field("price"), "63990");
+        await type(field("amount"), "0.01");
+        // (the sale: 0.01 BTC at 64,062.50 brings 640.625 USD)
+        expect(lines()).toEqual([["r-avail", "r-rests", "r-est", "r-fee"], "64,062.50", "640.625 USD", "—"]);
+        await press("#go");
+        await until(() => placed.mock.calls.length === 2);
+        // THE LIMIT SENT is the grid price (819 and 820 * 2^-7 quote atoms a base atom), not the figure typed
+        expect(placed.mock.calls.map(([o]) => [o.side, o.amount, o.limit])).toEqual([["BUY", 1_000_000n, { quote: 819n, base: 128n }], ["SELL", 1_000_000n, { quote: 820n, base: 128n }]]);
+    });
+    it("where a limit order fills to is the price the order is at, never a figure typed that is no grid price: a purchase typed at 64,100 takes the market up to 64,062.50 and no further, the line says 64,062.50, and so it does once the field has taken that price", async () => {
+        const doc = await page(""), placed = vi.spyOn(mockOf(), "place_limit"); // prettier-ignore
+        const { field, press, until } = orderForm(doc);
+        await type(field("price"), "64100");
+        await type(field("amount"), "0.01");
+        // TYPED, the field not left: the order trades at once, and the line says how far it goes
+        expect([field("price").value, saidAt(doc, "#fills")]).toEqual(["64,100", "64,062.50"]);
+        await leave(field("price"));
+        // LEFT: the field has the order's price, and the line says the same price still
+        expect([field("price").value, saidAt(doc, "#fills")]).toEqual(["64,062.5", "64,062.50"]);
+        await press("#go");
+        await until(() => placed.mock.calls.length > 0);
+        expect(placed.mock.calls.map(([o]) => [o.side, o.amount, o.limit])).toEqual([["BUY", 1_000_000n, { quote: 820n, base: 128n }]]);
+    });
     // ---- THE ADVANCED FOLD of the order form
     /** [what the fold's line says, open or closed as a screen reader is told (null: no fold), which of the fold's controls are on the page] */
     const foldShows = (doc: Document) => [doc.querySelector("#adv")?.textContent ?? null, doc.querySelector("#adv")?.getAttribute("aria-expanded") ?? null, ["kind", "kindinfo", "expires", "worst", "whole"].filter((id) => doc.querySelector("#" + id)).join(" ")];
@@ -873,11 +1080,15 @@ describe("the page", () => {
         const notInside = () => ["#kind", "#kindinfo", "#expires", "#worst", "#whole"].filter((id) => doc.querySelector(id) && !doc.querySelector(id)?.closest("#advbox"));
         // CLOSED: one line that says Advanced; a screen reader is told it is closed and what it opens; none of its controls is on the page.
         expect([...foldShows(doc), doc.querySelector("#adv")?.tagName, doc.querySelector("#adv")?.getAttribute("aria-controls"), box().hidden]).toEqual(["Advanced", "false", "", "BUTTON", "advbox", true]);
-        expect(notOutside(["#price", "#amount", ".pct", "#total", "#avail", "#rests", "#est", "#go", "#msg"])).toEqual([]);
+        // (the form opens with a grid price in its field: where the order rests is the field's own figure, and has no line)
+        expect(notOutside(["#price", "#amount", ".pct", "#total", "#avail", "#est", "#go", "#msg"])).toEqual([]);
         // OPEN, a limit order: its kind with the (i), and its time.
         await press("#adv");
         expect([...foldShows(doc), box().hidden, notInside()]).toEqual(["Advanced", "true", "kind kindinfo expires", false, []]);
-        expect(notOutside(["#price", "#amount", ".pct", "#total", "#avail", "#rests", "#est", "#go", "#msg"])).toEqual([]);
+        expect(notOutside(["#price", "#amount", ".pct", "#total", "#avail", "#est", "#go", "#msg"])).toEqual([]);
+        // (and where the order rests, said while a figure off the grid is typed, is outside the fold as well)
+        await type(doc.querySelector("#price") as HTMLInputElement, "64000");
+        expect(notOutside(["#price", "#rests"])).toEqual([]);
         // A market order: its worst price and All or nothing.
         await press(".types button:nth-child(2)");
         expect([...foldShows(doc), box().hidden, notInside()]).toEqual(["Advanced", "true", "worst whole", false, []]);
@@ -984,8 +1195,8 @@ describe("the page", () => {
         const edge = (await first(mock.lending_market(1)))!.edge.bid!, threshold = gridNumber(edge, 8, 4); // prettier-ignore
         await press("#adv");
         await type(field("amount"), "0.01");
-        // (a Standard order: nothing is said, and nothing was asked)
-        await until(() => !!doc.querySelector("#rests"));
+        // (a Standard order: nothing is said, and nothing was asked; its reading has come when what it pays is said)
+        await until(() => /\d/.test(doc.querySelector("#est")?.textContent ?? ""));
         expect([chip(), asked.mock.calls.length]).toEqual([[null, null], 0]);
         await choose(doc, "kind", "LEND");
         // at the threshold itself: it earns
@@ -1231,6 +1442,25 @@ describe("the page", () => {
         expect(doc.querySelector("#atabs [data-atab=history]")?.getAttribute("aria-pressed")).toBe("true");
         expect([doc.querySelector("#acct .empty")?.textContent, doc.querySelector("#acct")?.textContent]).toEqual(["", ""]);
         expect([doc.querySelector("#unread"), doc.querySelector("#notlive"), doc.querySelector("#reread"), doc.querySelector("#hlines"), doc.querySelector("#hresting")]).toEqual([null, null, null, null, null]);
+    });
+    it("the host holds this app's updates: where the badge is, Not live with the host's own reason and Refresh; after the person's press, Live, and the reason is gone", async () => {
+        const { HELD_WORDS } = await import("./hooks-dummy");
+        const doc = await page("show=held");
+        const there = () => [doc.querySelector("#live .badge")?.textContent, doc.querySelector("#live #whynot")?.textContent ?? null, !!doc.querySelector("#live #refresh")];
+        expect(there()).toEqual(["Not live", HELD_WORDS, true]);
+        expect(doc.querySelector("#live .badge")?.classList.contains("off")).toBe(true);
+        // (The reason is the badge's own, and nowhere else on the page.)
+        expect((doc.body.textContent ?? "").split(HELD_WORDS).length).toBe(2);
+        await act(async () => (doc.querySelector("#live #refresh") as HTMLButtonElement).click());
+        expect(there()).toEqual(["Live", null, false]);
+        expect(doc.querySelector("#live .badge")?.classList.contains("off")).toBe(false);
+        expect(doc.body.textContent).not.toContain(HELD_WORDS);
+    });
+    it("not live with no reason given (the node at its limit, the plugin's own word): the badge and Refresh, and no words made up beside them", async () => {
+        const doc = await page("show=busy");
+        expect([doc.querySelector("#live .badge.off")?.textContent, doc.querySelector("#whynot"), !!doc.querySelector("#live #refresh")]).toEqual(["Not live", null, true]);
+        await act(async () => (doc.querySelector("#live #refresh") as HTMLButtonElement).click());
+        expect([doc.querySelector("#live .badge.off")?.textContent, doc.querySelector("#whynot"), !!doc.querySelector("#live #refresh")]).toEqual(["Not live", null, true]);
     });
     it("a network with no market yet says so, with the one thing to do: a new market signed in, Sign in otherwise", async () => {
         let doc = await page("markets=none");
@@ -1485,8 +1715,10 @@ describe("the page", () => {
         await make("9", "0.3", "0.40", "PSI/USD");
         expect(said("#last")).toBe("0.00001500");
         await press(".types button:nth-child(1)");
-        // (The form's own price, where the person has typed none for this market: the market's, with its digits.)
-        expect((doc.querySelector("#price") as HTMLInputElement).value).toBe("0.000015");
+        // (The form's own price, where the person has typed none for this market and its book has no order to begin
+        // from: the market's price, 0.000015, which nobody is typing, taken to the grid at once: for a purchase the grid
+        // price at or under it, 1006 * 2^-26 = 0.0000149905..., written with the market's digits.)
+        expect((doc.querySelector("#price") as HTMLInputElement).value).toBe("0.00001499");
         await type(doc.querySelector("#price") as HTMLInputElement, "0.00001432");
         expect((doc.querySelector("#price") as HTMLInputElement).value).toBe("0.00001432");
         await until(() => !!doc.querySelector("#rests"));

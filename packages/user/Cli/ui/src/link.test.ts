@@ -94,6 +94,43 @@ describe("the supervisor's frame", () => {
         p.hear(message);
         expect(got).toEqual([[1, true, "\"evil\""]]);
     });
+    it("a live query is opened by number with its bytes as they are, and let go of by that number", async () => {
+        const p = await ready();
+        const channel = p.link.open("profiles", {});
+        channel.live(4, Uint8Array.of(1, 2, 0xab));
+        channel.liveStop(4);
+        const [open, live, stop] = p.posted.map((m) => m.message);
+        expect(live).toEqual({ type: "CLIENT_PLUGIN_REQUEST", channel: open.channel, action: "live", id: 4, query: Uint8Array.of(1, 2, 0xab) });
+        expect(stop).toEqual({ type: "CLIENT_PLUGIN_REQUEST", channel: open.channel, action: "live-stop", id: 4 });
+    });
+    it("a live query's answers and its end are its channel's, and are not taken for the answer to what was asked by number", async () => {
+        const p = await ready();
+        const got: unknown[] = [];
+        const channel = p.link.open("profiles", {
+            live: (id, answer) => void got.push(["live", id, answer]),
+            liveEnd: (id, why) => void got.push(["end", id, why]),
+        });
+        // Something asked by number waits, under the number the live query has too.
+        let views: unknown = "not answered";
+        void channel.ask("views", { apps: ["www"] }).then((answer) => (views = answer));
+        const { channel: name, id } = p.posted.at(-1)!.message;
+        const say = (payload: unknown) => p.hear({ type: "CLIENT_PLUGIN_MESSAGE", channel: name, payload });
+        say({ kind: "live", id, block: 9, pending: true, followed: false, answer: Uint8Array.of(5, 6) });
+        say({ kind: "live", id, block: 10, pending: false, followed: true, answer: new Uint8Array() });
+        say({ kind: "live-end", id, message: "not-signed-in: sign in first" });
+        say({ kind: "live-end", id: 77 });
+        expect(got).toEqual([
+            ["live", id, { block: 9, pending: true, followed: false, answer: Uint8Array.of(5, 6) }],
+            ["live", id, { block: 10, pending: false, followed: true, answer: new Uint8Array() }],
+            ["end", id, "not-signed-in: sign in first"],
+            ["end", 77, undefined],
+        ]);
+        await Promise.resolve();
+        expect(views).toBe("not answered");
+        say({ kind: "views", id, apps: ["www"] });
+        await Promise.resolve();
+        expect(views).toMatchObject({ apps: ["www"] });
+    });
     it("what is asked by number is answered once, to whoever asked", async () => {
         const p = await ready();
         const channel = p.link.open(undefined, {});

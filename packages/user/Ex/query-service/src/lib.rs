@@ -1408,7 +1408,7 @@ mod service {
             // The level being walked: (side, rank, sum of remaining).
             let mut level: Option<(u8, u32, u64)> = None;
             let mut next = None;
-            let mut check = |l: (u8, u32, u64), checked: &mut i32, faults: &mut i32| {
+            let check = |l: (u8, u32, u64), checked: &mut i32, faults: &mut i32| {
                 let token = if l.0 == BID { m.quote } else { m.base };
                 *checked += 1;
                 if held(token, rules::level_row(EX, market, l.0, l.1))

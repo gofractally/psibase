@@ -33,6 +33,9 @@ function(add suffix)
     target_include_directories(VerifyR1${suffix} PUBLIC
         ${ROOT_BINARY_DIR}/wasm/deps/include/botan-3
         ${ROOT_BINARY_DIR}/wasm/deps/include/botan-3-internal)
+    # The internal headers include public ones that say, by #pragma message,
+    # that they will be made internal.
+    target_compile_options(VerifyR1${suffix} PRIVATE "-Wno-#pragma-messages")
     target_link_libraries(VerifyR1${suffix} PUBLIC -lbotan-3 exception-stub${suffix} ${VERIFY_R1_MEMORY})
     set_target_properties(VerifyR1${suffix} PROPERTIES
         RUNTIME_OUTPUT_NAME         VerifyR1-prestart${suffix}
@@ -72,6 +75,7 @@ function(add suffix)
     target_include_directories(VerifyR1NotPreinitialized${suffix} PUBLIC
         ${ROOT_BINARY_DIR}/wasm/deps/include/botan-3
         ${ROOT_BINARY_DIR}/wasm/deps/include/botan-3-internal)
+    target_compile_options(VerifyR1NotPreinitialized${suffix} PRIVATE "-Wno-#pragma-messages")
     target_link_libraries(VerifyR1NotPreinitialized${suffix} PUBLIC -lbotan-3 exception-stub${suffix} -Wl,-z,stack-size=${VERIFY_R1_STACK})
     set_target_properties(VerifyR1NotPreinitialized${suffix} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${ROOT_BINARY_DIR})
 endfunction(add)

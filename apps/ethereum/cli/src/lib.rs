@@ -24,6 +24,14 @@
 //! once, as it opens, to ask the vault (`wallet_open`), and shows in one
 //! line what the plugin then says of it (`wallet.vaultSaid`).
 //!
+//! A DEPOSIT IS BROUGHT OVER FROM HERE TOO (the Deposit screen): one sent
+//! from any wallet is named by its Ethereum transaction's hash (`h`), the
+//! plugin reads it and makes its proof (`r` reads again: nothing reads
+//! because time passed), and `o` publishes the proof that is ready. The
+//! Ethereum node and the beacon node the plugin asks are the account's
+//! own (`n`, `e`), each a host outside the network that the client asks
+//! the person about. A terminal has no vault, so it sends no deposit.
+//!
 //! What the user does is an intent of the plugin's. What needs a
 //! transaction on Ethereum is SHOWN (to, value, data, a ready command
 //! line) for the user's own Ethereum wallet: nothing here sends it.
@@ -51,6 +59,8 @@ struct Book {
     mine: Option<live::Watch>,
     relay: Option<live::Watch>,
     wallet: Option<live::Watch>,
+    /// The deposits the account brings over itself, and its own nodes.
+    moves: Option<live::Watch>,
     /// The live query of the batch in front, while one is.
     batch: Option<live::Watch>,
 }
@@ -130,8 +140,8 @@ fn redraw() {
     term::client().hint(with(|b| b.model.hint()));
 }
 
-/// Opens the three live queries the view keeps: every answer is put into
-/// the model and drawn.
+/// Opens the live queries the view keeps: every answer is put into the
+/// model and drawn.
 fn watch() {
     let said = |e: pcp::Error| e.text().to_string();
     let public = live::watch(
@@ -174,11 +184,22 @@ fn watch() {
             redraw();
         },
     );
+    let moves = live::watch(
+        &host::service(),
+        queries::moves::Variables {}
+            .request()
+            .expect("a query without parameters"),
+        move |item| {
+            with(|b| b.model.moves(item.map_err(said)));
+            redraw();
+        },
+    );
     with(|b| {
         b.public = Some(public);
         b.mine = Some(mine);
         b.relay = Some(relay);
         b.wallet = Some(wallet);
+        b.moves = Some(moves);
     });
 }
 
@@ -264,6 +285,21 @@ async fn run(asks: Vec<Ask>) {
             Ask::BatchCall { nonce } => call(plugin().batch_call(nonce).await),
             Ask::ClaimCall { token, recipient } => {
                 call(plugin().claim_call(token, recipient).await)
+            }
+            // A deposit the person brings over themselves. (A terminal
+            // has no vault: it sends no deposit, and can bring over one
+            // that was sent from any wallet.)
+            Ask::DepositAdd { hash } => plugin().deposit_add(hash).await.map(|()| Heard::Done),
+            Ask::DepositRead => plugin().deposit_read().await.map(|()| Heard::Done),
+            Ask::DepositBring { hash } => plugin().deposit_bring(hash).await.map(Heard::Proved),
+            Ask::DepositForget { hash } => {
+                plugin().deposit_forget(hash).await.map(|()| Heard::Done)
+            }
+            Ask::ServersOwn { address } => {
+                plugin().servers_own(address).await.map(|()| Heard::Done)
+            }
+            Ask::BeaconsOwn { address } => {
+                plugin().beacons_own(address).await.map(|()| Heard::Done)
             }
         };
         with(|b| b.model.heard(ask, result.map_err(refusal)));

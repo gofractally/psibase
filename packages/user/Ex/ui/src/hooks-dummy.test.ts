@@ -4,7 +4,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Balance, Entry, Live, Order, OrderInput, PoolPoint, Quote, Ratio, Stop } from "./hooks";
-import { type Dummy, type DummyOptions, TAPE_KEPT, UNREAD_WORDS, makeDummy, pace } from "./hooks-dummy";
+import { type Dummy, type DummyOptions, HELD_WORDS, TAPE_KEPT, UNREAD_WORDS, makeDummy, pace } from "./hooks-dummy";
 import { HistoryPages, first, rowsOf } from "./lib/history";
 import { enter } from "./lib/pool";
 import { readRows } from "./lib/rows";
@@ -888,6 +888,25 @@ describe("live data, never asked for twice", () => {
         // the person's own applied action reads the picture again too
         expect((await d.deposit(USD, 10_000n, "SPOT", null, false)).state).toBe("APPLIED");
         expect(pushed).toBe(3);
+        stop();
+    });
+    it("held by the host: not live, with the host's words, and nothing pushed for what others do; the person's next action ends it, and then it is live", async () => {
+        const d = dummy({ show: "held" });
+        expect(await now(d.stamp)).toEqual({ block: expect.any(Number), live: false, reason: HELD_WORDS });
+        let last = 0n;
+        const stop = d.trades(1, 1, null)((t) => void (last = t[0].seq));
+        const shown = last;
+        for (let i = 0; i < 40; i++) d.tick_once();
+        expect(last).toBe(shown);
+        // THE PERSON'S NEXT ACTION HERE: what was held back is said, and the stamp is live, with no reason left on it.
+        expect((await d.deposit(USD, 10_000n, "SPOT", null, false)).state).toBe("APPLIED");
+        const newest = (await now(d.trades(1, 1, null)))[0].seq;
+        expect([last === newest, newest === shown]).toEqual([true, false]);
+        const after = await now(d.stamp);
+        expect([after.live, "reason" in after]).toEqual([true, false]);
+        // (And from then on what others do is pushed, as on any live view.)
+        for (let i = 0; i < 40; i++) d.tick_once();
+        expect(last).not.toBe(newest);
         stop();
     });
     it("markets come by id, a page at a time; the change shown is since 00:00 UTC (prev_close, day)", async () => {

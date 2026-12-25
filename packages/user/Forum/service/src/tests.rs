@@ -817,41 +817,42 @@ fn graphql_text_is_answered_through_the_nodes_virtual_door(
 
     // A service that answers `/graphql` itself (it publishes no pql schema)
     // is asked as it always was: its own engine's answer, and its own
-    // words for a query it does not have.
+    // words for a query it does not have. The service is `producers`: one
+    // of the C++ query services not yet moved to compiled queries
+    // (gofractally/psibase#3079; `accounts` was the example here until it
+    // was). When `producers` is moved, this part moves to another such
+    // service or, when none is left, goes. Its answer is the test chain's
+    // one producer, the account the tester boots the chain with.
     #[derive(serde::Deserialize)]
-    struct Account {
-        #[serde(rename = "accountNum")]
-        account_num: String,
+    struct Producer {
+        name: String,
     }
     #[derive(serde::Deserialize)]
     struct Data {
-        #[serde(rename = "getAccount")]
-        get_account: Option<Account>,
+        producers: Vec<Producer>,
     }
     #[derive(serde::Deserialize)]
     struct Reply {
         data: Data,
     }
     for _ in 0..2 {
-        let own: Reply = chain.graphql(
-            account!("accounts"),
-            "query { getAccount(accountName: \"alice\") { accountNum } }",
-        )?;
+        let own: Reply = chain.graphql(account!("producers"), "query { producers { name } }")?;
         assert_eq!(
             own.data
-                .get_account
-                .map(|account| account.account_num)
-                .as_deref(),
-            Some("alice")
+                .producers
+                .iter()
+                .map(|producer| producer.name.as_str())
+                .collect::<Vec<_>>(),
+            [psibase::tester::PRODUCER_ACCOUNT.to_string()]
         );
     }
-    let no_schema = chain.get(account!("accounts"), "/pql-schema")?;
+    let no_schema = chain.get(account!("producers"), "/pql-schema")?;
     assert!(
         no_schema.status != 200 || no_schema.contentType != "application/octet-stream",
-        "accounts publishes no pql schema"
+        "producers publishes no pql schema"
     );
     let own_refusal = chain.post(
-        account!("accounts"),
+        account!("producers"),
         "/graphql",
         HttpBody::graphql("{ noSuchField }"),
     )?;

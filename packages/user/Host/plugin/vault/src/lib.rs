@@ -7,6 +7,8 @@
 //! name its own keys: the vault makes each key from the calling service's
 //! name, which Supervisor supplies and the caller cannot.
 
+use psibase_plugin_workspace_hack as _;
+
 #[allow(warnings)]
 mod bindings;
 mod errors;

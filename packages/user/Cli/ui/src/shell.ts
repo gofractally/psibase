@@ -12,7 +12,8 @@ export type Outcome = { ansi: string; cmds: Cmd[]; log: string[] };
 /** Every member of an input, as the shell reads it (those that do not apply: empty or zero). */
 const BLANK = {
     t: "", app: "", id: 0, ok: false, text: "", name: "", code: "", ctrl: false, alt: false, kind: "",
-    x: 0, y: 0, cols: 0, rows: 0, member: 0, user: "", network: "", chain: "", apps: [] as string[], accounts: [] as string[],
+    x: 0, y: 0, cols: 0, rows: 0, member: 0, contract: 0, block: 0, pending: false, followed: false,
+    user: "", network: "", chain: "", apps: [] as string[], accounts: [] as string[],
 };
 export type Input = Partial<typeof BLANK> & { t: string };
 

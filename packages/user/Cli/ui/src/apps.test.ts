@@ -4,8 +4,8 @@ import { describe, expect, it } from "vitest";
 import { ASKED_AT_MOST, CANDIDATES } from "./apps";
 
 describe("the apps the terminal asks about", () => {
-    it("include every app that serves a text screen today: the bridge among them", () => {
-        for (const app of ["tokens", "bridge"]) expect(CANDIDATES).toContain(app);
+    it("include every app that serves a text screen today: the bridge among them, and those whose screen is of contract 2", () => {
+        for (const app of ["tokens", "bridge", "profiles", "contacts", "psi", "accounts"]) expect(CANDIDATES).toContain(app);
     });
     it("are each named once, as an account is named, and never the terminal itself", () => {
         expect(new Set(CANDIDATES).size).toBe(CANDIDATES.length);

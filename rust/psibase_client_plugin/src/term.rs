@@ -365,12 +365,41 @@ pub mod screen {
             fn apps() -> Vec<AppEntry>;
             /// Brings an app's view to the front (starting it if need be).
             /// What is in front stays live behind it.
+            ///
+            /// WHO IS HEARD, for this call and for `sign_in`: the client
+            /// acts only for the view the person is in, and only as what
+            /// follows a key the person gave that view (a press on a
+            /// region the view declared is that key; a [`TICK`] the view
+            /// asked for at that key still follows it, until the person
+            /// does anything else). Not heard: a view that is not in
+            /// front; a view under a screen of the client's own (its
+            /// sign-in screen, a question it asks the person); a view
+            /// that asks of itself, at its start, on a clock or in a
+            /// loop. And a view brought up for another app's decision is
+            /// never the view in front for these calls, whatever key it
+            /// is given. What a view asks while it is not heard is
+            /// DROPPED, not kept for later. The view is told nothing
+            /// either way: the answer is the same whether the client
+            /// acted or not.
+            ///
+            /// So `open` with no key of the person's is dropped. (A
+            /// browser's dock asks the person, on its own bar, before an
+            /// open by code. A terminal client has no such question yet:
+            /// that is left.)
             fn open(app: String);
             /// The client's own sign-in screen: signing in is the
             /// client's, never a view's (a view cannot draw it, and never
             /// sees a key or a passphrase). `then`: an app to open once
             /// signed in, or empty. On success the session ends and
             /// another begins, as with `switch_to`.
+            ///
+            /// Heard as `open` is, and from no other view. It is ONE
+            /// screen however often it is asked for: while it is shown
+            /// another ask changes nothing (what the person typed there
+            /// stays), and once the person has left it only a key of
+            /// theirs brings another. The view learns nothing by it: not
+            /// that the screen came up, not what was typed there, not
+            /// that it was left.
             fn sign_in(then: String);
             /// A TRANSFER SENT TO ANOTHER NETWORK IS FINISHED THERE, by the
             /// client itself (gofractally/psibase#2449): the bridge's view

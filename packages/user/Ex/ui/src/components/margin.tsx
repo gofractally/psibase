@@ -48,7 +48,7 @@ import { useKept, useLive, useNarrow, useShort } from "../lib/use";
 import { CHECKING, NOT_AVAILABLE, type Pending, type Refused, WHILE_ANY_DEVICE, WHILE_THIS_DEVICE, expiryWords, namedIn, noBalances, prices, refusalSays, stopWords, tokenLabel, usePage, words } from "../view";
 import { Answer, type Answered, Mark, calmly, useUnread } from "./answer";
 import { Figure } from "./figure";
-import { EXPIRIES, FeeLines, FoldPress, FoldSet, PriceLabel, dateTyped, expiryTime, useFoldInRow, useHeldLines, useKeptBox, useMarketTotal, useShown } from "./form";
+import { EXPIRIES, FeeLines, FoldPress, FoldSet, PriceLabel, dateTyped, expiryTime, outsideSays, useFoldInRow, useGridPrice, useHeldLines, useKeptBox, useMarketTotal, useShown } from "./form";
 import { Of, Pair, Tok } from "./token";
 
 import "../margin.css";
@@ -352,8 +352,10 @@ function useRefusal(m: Market | undefined, counted: TokenInfo | undefined) {
  * fits. So, with no surcharge, room for one line shows the liq. price, for two the liq. price and the fee, for three
  * the liq. price, what is paid and the fee; with a surcharge, room for two shows the liq. price and what is paid, for
  * three the liq. price, the fee and its surcharge, for four all four. Shown in the list's own order.
+ * AFTER THEM, WHERE THE ORDER RESTS: on the list only while a figure off the grid is typed (form.tsx `useGridPrice`),
+ * and then the line that says why what is paid or got is not the amount at the figure in the field.
  */
-const KEEPS = [["r-liq"], ["r-fee", "r-surcharge"], ["r-est"]];
+const KEEPS = [["r-liq"], ["r-fee", "r-surcharge"], ["r-est"], ["r-rests"]];
 
 export function MarginForm(props: {
     market: Market; book: Level[]; position: Position | undefined; margin: MarginMarket | null; orders: Order[];
@@ -428,6 +430,19 @@ export function MarginForm(props: {
     // (a total is written with the places it needs, never 0 of what is not nought, never rounded up: `lib/num.ts`, as the spot form's)
     const totalPlaces = Math.max(px.decimals, 2);
     const totalField = (amount: number, at: number) => totalOf(amount, at, px.qp, totalPlaces);
+    /** The amount at a grid price the form keeps: at THAT price exactly, cut at the token's unit; never the amount at the rounded figure the field writes the price with (as the spot form's). */
+    const totalAt = (amountTyped: string, at: Price) => totalText(quoteFloor(parseAmount(amountTyped, px.bp), at), px.qp, totalPlaces);
+    // THE PRICE THE ORDER RESTS AT (form.tsx `useGridPrice`): what the plugin reads of the figure typed, or the grid
+    // price the form keeps beside the field's text (`atGrid`); and what the field does when it is left. A price the
+    // address gave is a figure nobody is typing: the field takes its grid price as soon as the plugin has read it.
+    // (a limit order's figure outside the grid has no price there: the button says where it is, form.tsx; null: inside)
+    const outside = type === "limit" ? outsideSays(price, px.bp, px.qp) : null;
+    const grid = useGridPrice({
+        hooks, market: market.id, side, name: "mg-pp", asks: type !== "market", limit: type === "limit", outside: outside !== null, price, setPrice, left: price !== "",
+        write: (at) => priceField(px.num(at)),
+        follow: (at) => { if (Number(amountText)) setTotal(totalAt(amountText, at)); },
+    }); // prettier-ignore
+    const atGrid = grid.exact;
     /** The person has typed a price (or the address gave one): it is theirs, and is not replaced. */
     const typed = useRef(price !== "");
 
@@ -441,24 +456,26 @@ export function MarginForm(props: {
     }, [market.id]);
     useEffect(() => {
         if (typed.current || type === "stop") return;
+        // (a price of the book is a grid price, kept as it is; with no order to begin from, the last trade's price, which the field then takes to the grid)
         const p = bestOf(buy ? "BUY" : "SELL");
-        setPrice(p ? priceField(px.num(p)) : priceField(px.last));
+        if (p) grid.take(p);
+        else grid.given(priceField(px.last));
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [market.id, known, buy, type === "stop"]);
+    // (a price pressed in the book is the order's price for either side: the form keeps it, form.tsx)
     useEffect(() => {
         if (!props.picked) return;
-        const v = px.num(props.picked.price);
         if (type === "market") setType("limit");
         typed.current = true;
-        setPrice(priceField(v));
-        const a = Number(amountText) || 0;
-        if (a) setTotal(totalField(a, v));
+        grid.take(props.picked.price);
+        if (Number(amountText)) setTotal(totalAt(amountText, props.picked.price));
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [props.picked?.n]);
 
     // ---- what was typed, as the plugin reads it
     const amount = parseAmount(amountText, px.bp);
-    const parsedAsked = useLive(`mg-pp:${market.id}:${side}:${price}`, type !== "market" && price ? () => hooks.parse_price(market.id, side, price) : null);
+    // (a limit order's reading is of the order AT THE GRID PRICE it rests at, from the first key; of a price the form keeps it is the form's own: form.tsx `useGridPrice`)
+    const parsedAsked = grid.parsedAsked;
     const trigger = type === "stop" ? Number(price) || 0 : 0;
     // a market order's worst price: from what is offered now; a stop's: from its trigger. Unless the person typed one.
     const autoWorst = useMemo(() => {
@@ -508,20 +525,34 @@ export function MarginForm(props: {
     const does = q && amount > 0n ? q.margin : null;
 
     // ---- the fields
-    const refPrice = () => (type === "market" ? bestNumber(buy ? "SELL" : "BUY") || px.last : Number(price) || 0);
+    const refPrice = () => (type === "market" ? bestNumber(buy ? "SELL" : "BUY") || px.last : atGrid ? px.num(atGrid) : Number(price) || 0);
+    /** A limit order's Total of an amount: at the grid price the form keeps, exactly; else the amount at the figure in the field. */
+    const totalNow = (amountTyped: string) => (atGrid ? totalAt(amountTyped, atGrid) : totalField(Number(amountTyped) || 0, refPrice()));
     const typePrice = (text: string) => {
         const v = clean(text, px.typed);
         typed.current = true;
-        setPrice(v); setMsg(""); // prettier-ignore
+        setMsg("");
+        // (a key that leaves the figure as it was changes nothing: not what the form keeps for it, and not the Total)
+        if (v === price) return;
+        // ANY CHANGE OF THE TEXT BY THE PERSON (a key, a paste, a cut, a drop) makes the figure theirs: the form keeps no price for it.
+        grid.typed();
+        setPrice(v);
         const a = Number(amountText) || 0;
         if (a && type !== "stop") setTotal(totalField(a, Number(v) || 0));
+    };
+    /** A price a refusal offers goes into the field: a grid price, kept as one pressed in the book is. */
+    const offerPrice = (at: Price) => {
+        typed.current = true;
+        grid.take(at);
+        setMsg("");
+        if (Number(amountText) && type !== "stop") setTotal(totalAt(amountText, at));
     };
     // (a market order's total is its quote's, `useMarketTotal`: the page works none out at the best offer's price)
     const typeAmount = (text: string) => {
         const v = clean(text, px.bp);
         last.current = "amount";
         setAmount(v); setMsg(""); // prettier-ignore
-        if (type !== "market") setTotal(totalField(Number(v) || 0, refPrice()));
+        if (type !== "market") setTotal(totalNow(v));
         else if (!(Number(v) > 0)) setTotal("");
     };
     const typeTotal = (text: string) => {
@@ -537,7 +568,7 @@ export function MarginForm(props: {
         const text = v > 0n ? fieldText(v, px.bp) : "";
         last.current = "amount";
         setAmount(text); setMsg(""); // prettier-ignore
-        if (type !== "market" || !text) setTotal(totalField(Number(text) || 0, refPrice()));
+        if (type !== "market" || !text) setTotal(totalNow(text));
     };
     const typeWas = useRef(type);
     useEffect(() => {
@@ -546,7 +577,7 @@ export function MarginForm(props: {
         const a = Number(amountText) || 0;
         if (!a || type === "stop") return;
         last.current = "amount";
-        if (type === "limit") setTotal(totalField(a, Number(price) || 0));
+        if (type === "limit") setTotal(totalNow(amountText));
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [type]);
     // (the quote in hand changes only to one of the order as typed: `reading`)
@@ -565,7 +596,6 @@ export function MarginForm(props: {
      * (The sample answers at once, before the question's stop is in hand: `done` then closes it as soon as it is.)
      * THE STOP TAB (the mock-up's) asks nothing: its most is the position, or what the account holds to sell.
      */
-    const typedPrice = Number(price) || 0;
     const short = owes?.token === market.base.id;
     const stopMost: Quantity = type === "stop" ? (buy ? (short ? (owes?.amount ?? 0n) : 0n) : (held.base * 1_000_000n) / BigInt(1_000_000 + 2 * market.fee_ppm)) : 0n;
     const mostOpen = useRef<{ stop: (() => void) | null; done: boolean } | null>(null);
@@ -621,7 +651,7 @@ export function MarginForm(props: {
     useEffect(() => {
         if (!given.current || !known || type === "stop" || !refPrice()) return;
         given.current = false;
-        if (type !== "market") setTotal(totalField(Number(amountText) || 0, refPrice()));
+        if (type !== "market") setTotal(totalNow(amountText));
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [known, price]);
     // (`?amount=max`: the address presses Max once the account and the book are known and the press can be answered)
@@ -663,9 +693,11 @@ export function MarginForm(props: {
     };
     // (undefined: the page does not know what the order as typed does: no reading of it has come. A market order's price is its worst price, which is inside the fold; a stop has no fold.)
     const asksPrice: [Refused, boolean] = [{ says: noPrice, most: null, borrows: null, below: null, above: null, none_passes: false }, type === "market"];
+    // (no price read: of a limit order's figure outside the grid the words that say where it is, `outside`)
+    const noRead: [Refused, boolean] = outside !== null ? [{ ...asksPrice[0], says: outside }, false] : asksPrice;
     /** Of the reading in hand, whatever was typed since. */
     const inHand: [Refused | null, boolean] | undefined =
-        !reading || readPrice === undefined ? undefined : readPrice === null ? asksPrice : type === "stop" ? [worstParsed === null ? { ...asksPrice[0], says: "Enter a worst price" } : null, false] : !q ? undefined : whyNot(q); // prettier-ignore
+        !reading || readPrice === undefined ? undefined : readPrice === null ? noRead : type === "stop" ? [worstParsed === null ? { ...asksPrice[0], says: "Enter a worst price" } : null, false] : !q ? undefined : whyNot(q); // prettier-ignore
     const says = settled ? inHand : undefined;
     const scope = `${page.user}:${market.id}:${side}:${type}:${kind}:${amount === 0n}`;
     // THE VERDICT IS THE READING'S. While the market moves it is the one in hand (never none in between: the button is
@@ -779,6 +811,15 @@ export function MarginForm(props: {
     const repaid = !!does && does.repays > 0n, borrowed = !!does && does.borrows > 0n; // prettier-ignore
     // (a limit order: something of it trades now; something of it waits, or it is not known yet that nothing does)
     const fills = type === "limit" && amount > 0n && !!q && q.base > 0n, rests = type === "limit" && !!parsed && (!q || q.rests > 0n || amount === 0n); // prettier-ignore
+    // "FILLS TO" SAYS THE PRICE THE ORDER IS AT, the grid price of the reading in hand, never a figure typed that is
+    // no grid price (the page's rule, form.tsx): the order takes the market that far and no further.
+    const fillsSays = !parsed ? "—" : parsed.off ? px.rests(parsed.shown) : px.grid(parsed.rests_at);
+    // "RESTS AT" IS SAID ONLY WHILE A FIGURE THAT IS NOT A GRID PRICE IS TYPED (the page's rule, form.tsx): with a grid
+    // price in the field the line would say the field's own figure a second time. Its place is then kept EMPTY AT THE
+    // FOOT of the lines (`.blank`), so that the button stands where it stood when the field takes its grid price.
+    const restsSaid = type === "limit" && !atGrid && !!price && (parsedAsked === undefined || !!parsedAsked?.off);
+    const restsDrawn = restsSaid && (!fills || rests), restsSays = parsed?.off && rests ? px.rests(parsed.shown) : null; // prettier-ignore
+    const spare = type === "limit" && !fills && !restsDrawn;
     const coin = (v: Quantity, t: TokenInfo) => <>{read(v, t)} <Tok t={t} m={market} /></>; // prettier-ignore
     // (what the part of a sale that waits would bring at its price, ROUNDED DOWN: never more than the person receives)
     const restsQuote = q?.rests_at && q.rests > 0n ? quoteFloor(q.rests, q.rests_at) : 0n;
@@ -843,7 +884,7 @@ export function MarginForm(props: {
             {type !== "market" && (
                 <label className="fld" id="f-price">
                     {!narrow && <PriceLabel says={type === "stop" ? "When the price reaches" : "Price"} />}
-                    <div className="inp">{narrow && <PriceLabel says={type === "stop" ? "When the price reaches" : "Price"} />}<Figure id="price" placeholder="0" value={price} set={typePrice} places={px.typed} /><em><Tok t={market.quote} m={market} /></em></div>
+                    <div className="inp">{narrow && <PriceLabel says={type === "stop" ? "When the price reaches" : "Price"} />}<Figure id="price" placeholder="0" value={price} set={typePrice} places={px.typed} {...grid.field} /><em><Tok t={market.quote} m={market} /></em></div>
                 </label>
             )}
             <label className={halves ? "fld half" : "fld"} id="f-amount">
@@ -944,8 +985,8 @@ export function MarginForm(props: {
                         <div id="r-after"><span>Margin level after</span>{(does && (features.margin_level ? does.level_after != null : !does.holds_after) ? level(does.level_after, does.holds_after, "mafter") : null) ?? <NoFigure />}</div>
                         <div id="r-liq"><span>Liq. price</span>{does?.at_after ? <b id="mliq">≈ {px.text(px.ratio(does.at_after))}</b> : <NoFigure />}</div>
                         {/* (a limit order: where it fills to, or where it rests: the one place of the two; an order that does both, seldom, and where it rests is a line more) */}
-                        {fills && <div id="r-fills"><span>Fills to</span><b id="fills">{px.text(typedPrice)}</b></div>}
-                        {type === "limit" && (!fills || rests) && <div id="r-rests" data-extra={fills ? "" : undefined}><span>Rests at</span>{parsed && rests ? <b id="rests" className="rest">{px.rests(parsed.shown)}</b> : <NoFigure />}</div>}
+                        {fills && <div id="r-fills"><span>Fills to</span><b id="fills">{fillsSays}</b></div>}
+                        {restsDrawn && <div id="r-rests" data-extra={fills ? "" : undefined}><span>Rests at</span>{restsSays !== null ? <b id="rests" className="rest">{restsSays}</b> : <NoFigure />}</div>}
                         {/* (an order the market fills only in part, the rest neither waiting nor borrowed: how much of it trades and how much comes back, the quote's own two figures) */}
                         {q && q.base > 0n && q.returned > 0n && (
                             <>
@@ -956,6 +997,8 @@ export function MarginForm(props: {
                         {type === "market" && <div id="r-avg"><span>Avg. price</span>{q && q.base > 0n ? <b id="avg">{px.text(px.ratio(q))}</b> : <NoFigure id="avg" />}</div>}
                         <div id="r-est"><span id="l-est">{buy ? "You pay" : "You get"}</span>{amount && q && sum > 0n ? <b id="est">{type === "market" ? "≈ " : ""}{px.quote(sum, px.qp)} <Tok t={market.quote} m={market} /></b> : <NoFigure id="est" />}</div>
                         <FeeLines q={amount ? q : null} rate={market.fee_ppm} write={charged} dash none={<NoFigure />} />
+                        {/* (a limit order with a grid price in its field, of which nothing trades now: the place of where it goes, kept empty) */}
+                        {spare && <div className="blank" aria-hidden="true" />}
                     </>
                 )}
             </div>
@@ -975,8 +1018,8 @@ export function MarginForm(props: {
                         <div className="offers" id="offers">
                             {offers.most !== null && <button className="mini" id="o-most" onClick={() => fillAmount(offers.most ?? 0n)}>Max {upTo(offers.most, market.base)} <Tok t={market.base} m={market} /></button>}
                             {offers.most !== null && offers.borrows !== null && offers.borrows > 0n && <span id="o-borrows">borrows {coin(offers.borrows, paid)}</span>}
-                            {offers.below && <button className="mini" id="o-below" onClick={() => typePrice(priceField(px.num(offers.below!)))}>{px.grid(offers.below)}</button>}
-                            {offers.above && <button className="mini" id="o-above" onClick={() => typePrice(priceField(px.num(offers.above!)))}>{px.grid(offers.above)}</button>}
+                            {offers.below && <button className="mini" id="o-below" onClick={() => offerPrice(offers.below!)}>{px.grid(offers.below)}</button>}
+                            {offers.above && <button className="mini" id="o-above" onClick={() => offerPrice(offers.above!)}>{px.grid(offers.above)}</button>}
                         </div>
                     )}
                     <div id="msg" role="status" className={calmly(answered) ? "calm" : undefined}><Answer answer={answered} /></div>

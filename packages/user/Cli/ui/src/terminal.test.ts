@@ -94,7 +94,7 @@ const landing = async (user: string, apps: string[], cards: unknown[] = []) => {
     expect(t.screen.text()).toContain("starting…");
     const view = await startModule("www/view", file("Www/client-plugin/dist/cli/cli.wasm"), (line) => void t.logged.push(line));
     const plugin = await startModule("www", file("Www/client-plugin/dist/client/client-plugin.wasm"), () => undefined);
-    t.take(t.shell.input({ t: "loaded", app: "www", member: t.shell.add(view), text: toHex(plugin.schema()) }));
+    t.take(t.shell.input({ t: "loaded", app: "www", member: t.shell.add(view), contract: view.contract, text: toHex(plugin.schema()) }));
     // What the view asks of its plugin, in its order, each answered as JSON.
     expect(t.answer("network", { user, chain: "c0ffee", block: 1234, live: true }).args).toBe("{}");
     t.answer("watch", null);
