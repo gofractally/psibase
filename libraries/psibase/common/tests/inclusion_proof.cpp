@@ -11,7 +11,10 @@
 // text and requires the file to be that text
 // (PSIBASE_WRITE_INCLUSION_PROOF_VECTORS=1 writes it again).
 
+#include <services/system/BlockProofRow.hpp>
 #include <services/system/InclusionProof.hpp>
+
+#include <psibase/blockStore.hpp>
 
 #include <catch2/catch_all.hpp>
 
@@ -692,6 +695,178 @@ TEST_CASE("Parts that are not a block's give no proof, and nothing aborts", "[in
    for (std::size_t n = 0; n < header.size(); ++n)
       CHECK(!make(std::span{header}.first(n), transactions, subjective, failed, commits,
                   block.proofHash));
+}
+
+namespace
+{
+   // A row in memory, read as the node's block log is read: by offset.
+   // It counts the bytes it hands out.
+   struct RowReader
+   {
+      const std::vector<char>* row;
+      std::size_t              bytes = 0;
+      std::uint32_t operator()(std::uint32_t offset, std::span<char> dest)
+      {
+         if (!row)
+            return SystemService::noBlockLogRow;
+         if (offset < row->size())
+         {
+            const auto n = std::min<std::size_t>(dest.size(), row->size() - offset);
+            std::memcpy(dest.data(), row->data() + offset, n);
+            bytes += n;
+         }
+         return static_cast<std::uint32_t>(row->size());
+      }
+   };
+}  // namespace
+
+TEST_CASE("From a block's row of the block log: its proofs, the signatures never read",
+          "[inclusion-proof]")
+{
+   using SystemService::blockLogRowHeader;
+   using SystemService::blockLogRowProofs;
+   for (std::uint32_t count : {1u, 2u, 3u, 5u, 9u, 200u})
+      for (int shape = 0; shape < 8; ++shape)
+      {
+         auto block = blockOf(count, shape & 1, shape & 2);
+         if (shape & 4)
+         {
+            // The signatures: more bytes than the rest of the block
+            block.proofs.emplace();
+            for (std::uint32_t i = 0; i < count; ++i)
+               block.proofs->push_back({std::vector<char>(1500, static_cast<char>(i))});
+         }
+         const auto blockId = BlockInfo{block.header}.blockId;
+         // As this library stores it (parts deflated where that is
+         // shorter), at the strongest level, and with every part as it is
+         for (int form = 0; form < 3; ++form)
+         {
+            INFO(count << " transactions, shape " << shape << ", form " << form);
+            const auto row = form == 0   ? toStored(block)
+                             : form == 1 ? toStored(block, 9)
+                                         : toStored(block, std::nullopt);
+            if (count == 200 && form < 2)
+               REQUIRE(storedParts(row)[0].kind == storedPartDeflate);
+            if (form == 2)
+               REQUIRE(storedParts(row)[0].kind == storedPartPlain);
+            RowReader  reader{&row};
+            const auto proofs = blockLogRowProofs(reader);
+            REQUIRE(proofs.has_value());
+            CHECK(proofs->blockId() == blockId);
+            if (shape & 4)
+            {
+               // (1500 bytes of signature a transaction, none of them read)
+               CHECK(reader.bytes + 1500 * count <= row.size());
+            }
+            for (std::uint32_t i = 0; i < count; ++i)
+            {
+               const auto& trx = block.transactions[i];
+               const auto  id  = sha256(trx.data(), trx.size());
+               REQUIRE(proofs->placeOf(id) == i);
+               CHECK(checkInclusionProof(id, proofs->proof(i), blockId));
+            }
+            // The header alone: the row's own bytes of it, and little read
+            RowReader  headerReader{&row};
+            const auto header = blockLogRowHeader(headerReader);
+            REQUIRE(header.has_value());
+            CHECK(*header == psio::to_pssz(block.header));
+            CHECK(headerReader.bytes == 5 + header->size());
+            RowReader held{&row};
+            CHECK(SystemService::blockLogRowHeld(held));
+         }
+      }
+   // No row
+   {
+      RowReader reader{nullptr};
+      CHECK(!blockLogRowProofs(reader).has_value());
+      CHECK(!blockLogRowHeader(reader).has_value());
+      CHECK(!SystemService::blockLogRowHeld(reader));
+   }
+}
+
+TEST_CASE("A row that is not a stored block gives no proof, and nothing aborts",
+          "[inclusion-proof]")
+{
+   using SystemService::blockLogRowProofs;
+   auto block = blockOf(9, true, false);
+   block.proofs.emplace();
+   for (std::uint32_t i = 0; i < 9; ++i)
+      block.proofs->push_back({std::vector<char>(40, static_cast<char>(i))});
+   const auto blockId = BlockInfo{block.header}.blockId;
+   for (int form = 0; form < 2; ++form)
+   {
+      const auto row   = form == 0 ? toStored(block, 9) : toStored(block, std::nullopt);
+      const auto parts = storedParts(row);
+      // (the test's own knowledge of where the signatures lie: after the
+      // header, the hash and the two parts before them)
+      RowReader  whole{&row};
+      const auto unchanged = blockLogRowProofs(whole);
+      REQUIRE(unchanged.has_value());
+      // Cut short anywhere: nothing
+      for (std::size_t n = 0; n < row.size(); ++n)
+      {
+         const std::vector<char> cut(row.begin(), row.begin() + n);
+         RowReader               reader{&cut};
+         INFO("form " << form << ", the first " << n << " bytes");
+         CHECK(!blockLogRowProofs(reader).has_value());
+      }
+      // Bytes after its end: nothing
+      {
+         auto longer = row;
+         longer.push_back(0);
+         RowReader reader{&longer};
+         CHECK(!blockLogRowProofs(reader).has_value());
+      }
+      // One bit of any byte: nothing, or the proofs of this very block
+      // (a bit inside the signatures, which no proof reads) or of the
+      // block with another header over the same tree, whose id is another
+      std::size_t same = 0, other = 0;
+      for (std::size_t i = 0; i < row.size(); ++i)
+      {
+         auto changed = row;
+         changed[i] ^= 0x20;
+         RowReader  reader{&changed};
+         const auto proofs = blockLogRowProofs(reader);
+         if (!proofs)
+            continue;
+         if (proofs->blockId() == blockId)
+            ++same;
+         else
+            ++other;
+         for (std::uint32_t t = 0; t < 9; ++t)
+         {
+            const auto& trx = block.transactions[t];
+            const auto  id  = sha256(trx.data(), trx.size());
+            REQUIRE(proofs->placeOf(id) == t);
+            // What it gives is a proof of the block it names, and of
+            // this block the proof the unchanged row gives
+            CHECK(checkInclusionProof(id, proofs->proof(t), proofs->blockId()));
+            if (proofs->blockId() == blockId)
+               CHECK(proofs->proof(t) == unchanged->proof(t));
+         }
+      }
+      // (the bytes inside the signatures leave the block's own proofs
+      // standing: 9 signatures of 40 bytes. With every part as it is, no
+      // byte outside the signatures part does; a deflated part may have a
+      // bit that changes nothing of what it inflates to.)
+      INFO("form " << form << ": " << same << " leave the block's proofs, " << other
+                   << " give another block's");
+      CHECK(same >= 9 * 40);
+      if (form == 1)
+         CHECK(same <= parts[2].size);
+      // A part said to be longer than the limit is not read at all
+      {
+         // 01, le32(header), header, 32 of hash, then the transactions'
+         // kind and its length
+         const std::size_t at = 5 + psio::to_pssz(block.header).size() + 32 + 1;
+         auto              changed = row;
+         const std::uint32_t big   = SystemService::maxProofRowPart + 1;
+         std::memcpy(changed.data() + at, &big, 4);
+         RowReader reader{&changed};
+         CHECK(!blockLogRowProofs(reader).has_value());
+         CHECK(reader.bytes < 5 + psio::to_pssz(block.header).size() + 32 + 16);
+      }
+   }
 }
 
 TEST_CASE("The vector file of inclusion proofs is what this test writes", "[inclusion-proof]")

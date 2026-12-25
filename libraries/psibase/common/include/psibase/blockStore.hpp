@@ -112,6 +112,14 @@ namespace psibase
    /// node needs them to execute the block). Nothing is inflated.
    std::vector<char> storedWithoutProofs(std::span<const char> row);
 
+   /// The `size` bytes a deflated part of a stored block holds, from the
+   /// part's own bytes (what follows its kind and its two lengths), or
+   /// nothing: the stream does not end where the bytes end, or holds
+   /// other than `size` bytes. Never aborts: for a reader that must not
+   /// (a service in a block callback).
+   std::optional<std::vector<char>> inflatedStoredPart(std::span<const char> deflated,
+                                                       std::size_t           size);
+
    /// The block of a row of the block log. The row is all of one stored
    /// block or it is refused (S5); a block as it was stored before, its
    /// PSSZ, is refused (S1). The header's bytes and each part as it is
