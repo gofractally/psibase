@@ -374,8 +374,9 @@ TEST_CASE("methods: a call packed in place has the bytes of the two-step encodin
       at.action            = Action{alice, bob, MethodNumber{"move"}, {'\x01', '\xfe', '\x00'}};
       at.rawRetval         = {'\x7f'};
       at.totalTime         = std::chrono::nanoseconds{1234567};
-      at.innerTraces.push_back({ConsoleTrace{"line \"one\"\n"}});
-      at.innerTraces.push_back({ActionTrace{.action = Action{bob, alice, MethodNumber{"look"}, {}}}});
+      at.innerTraces.emplace_back(ConsoleTrace{"line \"one\"\n"});
+      at.innerTraces.emplace_back(
+          ActionTrace{.action = Action{bob, alice, MethodNumber{"look"}, {}}});
       trace.error = "failed: \\ \u00e9";
 
       const auto text = psio::to_ijson(trace);

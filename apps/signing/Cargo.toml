@@ -25,7 +25,6 @@ psibase = "0.29.0"
 psibase_macros = "0.29.0"
 psibase_service = "0.29.0"
 psio = "0.1.0"
-async-graphql = "=7.0.17"
 serde = { version = "1.0.208", features = ["derive"] }
 serde_json = "1.0.120"
 

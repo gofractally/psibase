@@ -55,13 +55,14 @@ namespace psibase
    //
    // The tree has the minimum depth for a given number of elements, and left
    // subtrees are filled first.
-   //
-   //  /\       /\     / \         /\
-   // 1  2     /\ 3   /   \       /  5
-   //         1 2    /\   /\     / \
-   //               1  2 3  4   /   \
-   //                          /\   /\
-   //                         1  2 3  4
+   /*
+       /\       /\     / \         /\
+      1  2     /\ 3   /   \       /  5
+              1 2    /\   /\     / \
+                    1  2 3  4   /   \
+                               /\   /\
+                              1  2 3  4
+   */
    struct Merkle
    {
       std::uint64_t            i = 0;

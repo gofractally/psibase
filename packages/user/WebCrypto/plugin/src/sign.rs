@@ -143,7 +143,6 @@ mod tests {
 
     #[test]
     fn a_forgotten_key_is_gone_whichever_encoding_names_it() {
-        use k256::elliptic_curve::sec1::ToEncodedPoint;
         use k256::pkcs8::EncodePrivateKey;
         let store = MemoryStore::default();
         let key = k256::ecdsa::SigningKey::from_slice(&[7; 32]).unwrap();

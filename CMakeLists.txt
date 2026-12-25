@@ -31,6 +31,18 @@ if (${FORCE_COLORED_OUTPUT})
     endif ()
 endif ()
 
+# Warnings fail the build: C and C++ here and in the wasm project (CMake 3.24
+# and later), and Rust wherever cargo is started in the build directory, which
+# is where cargo looks for this file. Cargo applies it to path crates only, not
+# to registry or git dependencies, and builds nothing again because of it.
+option(PSIBASE_WARNINGS_AS_ERRORS "Treat C, C++ and Rust warnings as errors" ON)
+set(CMAKE_COMPILE_WARNING_AS_ERROR ${PSIBASE_WARNINGS_AS_ERRORS})
+if(PSIBASE_WARNINGS_AS_ERRORS)
+    file(WRITE ${CMAKE_BINARY_DIR}/.cargo/config.toml "[build]\nwarnings = \"deny\"\n")
+else()
+    file(REMOVE ${CMAKE_BINARY_DIR}/.cargo/config.toml)
+endif()
+
 file(WRITE ${CMAKE_BINARY_DIR}/CTestTestfile.cmake)
 
 option(BUILD_STATIC "Build static binaries" OFF)
@@ -543,6 +555,7 @@ if(DEFINED WASI_SDK_PREFIX)
             -DWASM_CLANG_SUFFIX=${WASM_CLANG_SUFFIX}
             -DCMAKE_SYSROOT=${WASI_SDK_PREFIX}/share/wasi-sysroot
             -DFORCE_COLORED_OUTPUT=${FORCE_COLORED_OUTPUT}
+            -DCMAKE_COMPILE_WARNING_AS_ERROR=${PSIBASE_WARNINGS_AS_ERRORS}
             -DCMAKE_C_COMPILER_LAUNCHER=${CMAKE_C_COMPILER_LAUNCHER}
             -DCMAKE_CXX_COMPILER_LAUNCHER=${CMAKE_CXX_COMPILER_LAUNCHER}
             -DCMAKE_FIND_ROOT_PATH=${CMAKE_CURRENT_BINARY_DIR}/wasm/deps
@@ -1338,6 +1351,51 @@ cargo_psibase_package(
     PATH packages/user/Tokens/test-issuers
     TARGET_DIR ${USER_WORKSPACE_TARGET}
 )
+
+# Ex, the new exchange (stage 1): the service `ex`, its query service `ex+1`
+# and its index service `ex+2`. In the package index, so `psibase install Ex`
+# finds it; in none of the default packages a chain boots with.
+#
+# Its site (in Files) is the page, the client plugin and the terminal view.
+# What they are built from is declared HERE, beside the package, and not in
+# the lists further up (CLIENT_PLUGIN_APPS, CLI_VIEW_APPS, web-apps.cmake's
+# UI_PROJECTS), whose steps these follow:
+# - the page, a yarn workspace built as every page of UI_PROJECTS is;
+# - `/client/client-plugin.wasm` (wasm32-wasip1: it packs the service's
+#   actions with the `psibase` crate) and `/cli/cli.wasm`
+#   (wasm32-unknown-unknown), two crates of packages/user's workspace, put
+#   where the package takes its site's files from, Ex/client-plugin/dist.
+set(EX_DIR ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Ex)
+add_page_build(Ex_js ${EX_DIR}/ui
+    BYPRODUCTS ${EX_DIR}/ui/dist/index.html
+    DEPENDS ${YARN_INSTALL_STAMP} CommonApiCommonLib_js
+    COMMAND yarn build
+)
+set(Ex_js_DEP Ex_js ${EX_DIR}/ui/dist/index.html)
+set(EX_CLIENT_PLUGIN_FILE ${EX_DIR}/client-plugin/dist/client/client-plugin.wasm)
+set(EX_CLI_VIEW_FILE ${EX_DIR}/client-plugin/dist/cli/cli.wasm)
+ExternalProject_Add(ExClientPlugin
+    SOURCE_DIR          ${CMAKE_CURRENT_SOURCE_DIR}/packages/user
+    CONFIGURE_COMMAND   ""
+    BUILD_COMMAND       cargo build -r --target wasm32-wasip1 --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET} -p ex-client-plugin
+    COMMAND             cargo build -r --target wasm32-unknown-unknown --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET} -p ex-cli-view
+    COMMAND             ${CMAKE_COMMAND} -E make_directory ${EX_DIR}/client-plugin/dist/client ${EX_DIR}/client-plugin/dist/cli
+    COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${USER_WORKSPACE_TARGET}/wasm32-wasip1/release/ex_client_plugin.wasm ${EX_CLIENT_PLUGIN_FILE}
+    COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${USER_WORKSPACE_TARGET}/wasm32-unknown-unknown/release/ex_cli_view.wasm ${EX_CLI_VIEW_FILE}
+    BUILD_BYPRODUCTS    ${EX_CLIENT_PLUGIN_FILE} ${EX_CLI_VIEW_FILE}
+    BUILD_ALWAYS        1
+    INSTALL_COMMAND     ""
+)
+cargo_psibase_package(
+    OUTPUT ${SERVICE_DIR}/Ex.psi
+    PATH packages/user/Ex
+    TARGET_DIR ${USER_WORKSPACE_TARGET}
+    DEPENDS ${Ex_js_DEP} ExClientPlugin
+)
+# As for Bridge above: the package takes the two modules from
+# Ex/client-plugin/dist, so it is packed after they are built.
+add_dependencies(Ex_ext ExClientPlugin)
+
 
 cargo_psibase_package(
     OUTPUT ${SERVICE_DIR}/Genesis.psi
@@ -2655,7 +2713,7 @@ endfunction()
 
 write_package_index(package-index ${SERVICE_DIR} 1
     Accounts AccountsService Aes AuthAny AuthNone AuthDyn AuthDelegate AuthDelegateService AuthRecover AuthSig AuthSigService Base64 Branding BrotliCodec BrotliSvc ClientData CommonApi Contacts CpuLimit Credentials Db DevDefault ProdDefault PrivDefault
-    Docs DiffAdjust DynLd Events EventsService Evaluations Favor Forum Chat Teams Mail KeyRoots KeyNotes Genesis Explorer Host HostLoginPrompt Identity Invite InviteService Ipfs Kdf Kvtests Merkle MultiAuth Nft Nop Minimal Packages Permissions Producers Profiles Psi Hosts Mailbox Relay RelayTest SingleProd TestDefault HttpServer Registry Roles
+    Docs DiffAdjust DynLd Events EventsService Evaluations Ex Favor Forum Chat Teams Mail KeyRoots KeyNotes Genesis Explorer Host HostLoginPrompt Identity Invite InviteService Ipfs Kdf Kvtests Merkle MultiAuth Nft Nop Minimal Packages Permissions Producers Profiles Psi Hosts Mailbox Relay RelayTest SingleProd TestDefault HttpServer Registry Roles
     Sites SetCode StagedTx Subgroups Supervisor TestUsers Tokens TestIssuers TestStorage TestDefiner UnionVote Escrow AppStore Mining Bridge Transact TransactService VerifyBls VerifyBr1 VerifyK1 VerifyP384 VerifyP384Listing VerifyR1 VirtualServer WebCrypto Workshop Home WsAuth Www Cli Activity Vault Config
     XAdmin XCommonApi XDb XDefault XEvents XIndex XIntro XHttp XIpfs XKeys XPackages XPeers XProxy XRun XSignup XSites XTimer XTransact XUsage)
 
@@ -2692,6 +2750,7 @@ install(
           ${SERVICE_DIR}/Events.psi
           ${SERVICE_DIR}/EventsService.psi
           ${SERVICE_DIR}/Evaluations.psi
+          ${SERVICE_DIR}/Ex.psi
           ${SERVICE_DIR}/Explorer.psi
           ${SERVICE_DIR}/Tokens.psi
           ${SERVICE_DIR}/Ipfs.psi

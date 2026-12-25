@@ -1,0 +1,1 @@
+query($market: Int!, $interval: Int!, $last: Int, $before: Int) { candles(market: $market, interval: $interval, last: $last, before: $before) { start open { m x } high { m x } low { m x } close { m x } base quote } }

@@ -1,0 +1,73 @@
+[package]
+name = "ex"
+description = "The exchange on chain (ex stage 1): pool, pooled price levels, custody in the token service's rows"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[package.metadata.psibase]
+server = "r-ex"
+# THE APP'S SITE is the folder `site` of the `ex` account's files in Files
+# (`ipfs`), served by the query service (`serve_site`): the page, the client
+# plugin (`/client/client-plugin.wasm`) and the terminal view
+# (`/cli/cli.wasm`). The three are BUILT BEFORE THE PACKAGE IS (../site.sh,
+# or the cmake targets Ex_js and ClientPlugins): a folder that is not there
+# stops the packaging ("package data source does not exist").
+site-store = "files"
+data = [
+    { src = "../ui/dist", dst = "/" },
+    { src = "../client-plugin/dist", dst = "/" },
+    # The site's settings, which are files of the folder (Ipfs/SITES.md):
+    # `_csp`, the page's content policy (shown in Home's frame; it asks
+    # nothing but its own host and frames only the supervisor).
+    { src = "../site-settings", dst = "/" },
+    # The store's listing (../listing: `profile.json` and `appstore/`) rides in the site.
+    { src = "../listing", dst = "/" },
+]
+# THE STORE: the package lists itself (packages/user/AppStore/STORE.md, "A package that lists itself") with the
+# store's `listIfReady`, the words of ../listing/profile.json, in BOTH scripts: `psibase install` names the site
+# before the postinstall and lists there; a boot stores every site after every postinstall and lists in the
+# postboot. Without it nobody finds the app in Home's store (H3 2026-12-18: met by the first walk on a node).
+# NOT A PUBLIC HOST (H3 2026-12-18; `http.setPublic` was set here before). On a node that asks every visitor to
+# sign in, a public host's page is served to nobody with no way in: the supervisor under it never starts for a
+# visitor who has not entered this host, and the page, which shows nothing but what the plugin says, stayed blank
+# at the app's own address (met by the first walk on a node). As the default is, and as the wallet's host does, a
+# page load without a session is sent to the network's sign-in page and comes back as the person. The query
+# service still answers its public fields to anybody the node lets through, and refuses the personal ones itself.
+postinstall = [
+    { sender = "ex", service = "appstore", method = "listIfReady", data = { folder = "/site", name = "Exchange", line = "Buy and sell tokens, at the market's price or your own.", category = "money" } },
+]
+postboot = [
+    { sender = "ex", service = "appstore", method = "listIfReady", data = { folder = "/site", name = "Exchange", line = "Buy and sell tokens, at the market's price or your own.", category = "money" } },
+]
+
+[dependencies]
+event-wire = { path = "../../EventWire", version = "0.29.0" }
+# The one function that takes a pool's price down to a Px (list 14), shared
+# with the model and the plugin. Without its default features the crate has
+# no dependency.
+ex-model = { path = "../model", version = "0.29.0", default-features = false }
+psio = { workspace = true, features = ["pjson"] }
+psibase.workspace = true
+psibase_service.workspace = true
+psibase_macros.workspace = true
+async-graphql.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+psibase-user-workspace-hack.workspace = true
+
+[dev-dependencies]
+ex-pkg = { path = "..", version = "0.29.0" }
+# THE JOIN (tests/src/join): the client plugin and the terminal view's model
+# linked into the chain tests and played against the real `ex`, `ex+1` and
+# `ex+2`, beside the mock the plugin's own tests use. `test-host` is the
+# runtime's test host on wasm32: for tests only.
+ex-client-plugin = { path = "../client-plugin", version = "0.29.0" }
+ex-cli-view = { path = "../cli-view", version = "0.29.0", default-features = false }
+ex-mock-backends = { path = "../mock-backends", version = "0.29.0" }
+psibase_client_plugin = { path = "../../../../rust/psibase_client_plugin", features = ["test-host"] }
+tokens-client-api = { path = "../../Tokens/client-plugin/api", version = "0.29.0" }
+# The token service's own range read of a party's transfers, asked as `ex`
+# (tests/src/join/wire.rs: its log against the mock's).
+r-tokens = { path = "../../Tokens/query-service", version = "0.29.0" }

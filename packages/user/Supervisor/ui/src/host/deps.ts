@@ -18,6 +18,7 @@ import { idbBackground, memoryBackground } from "./background-store";
 import type { OutsideRequest, OutsideResponse } from "./outside";
 import type { AppKeyRequest, AppKeySaid } from "./app-keys";
 import type { Channel } from "./host";
+import { PLUGIN_PATH } from "./site-changed";
 import { compileResponse } from "./wasm-module";
 
 export type Environment = {
@@ -126,6 +127,12 @@ export const makeDeps = async (env: Environment): Promise<HostDeps> => {
         },
     });
     const post = pql.post;
+    /** Why an app's client plugin file was not had, for every answer that is neither the file nor "not there". */
+    const notGiven = (app: string, status: number) => {
+        if (status !== 401 && status !== 403) return new Error(failure("refused", `the node did not give ${app}'s client plugin (${status})`));
+        env.refused?.();
+        return new Error(failure("not-signed-in", "the network no longer takes this sign-in"));
+    };
     return {
         user,
         ...(env.told ? { told: env.told } : {}),
@@ -137,20 +144,35 @@ export const makeDeps = async (env: Environment): Promise<HostDeps> => {
         loadPlugin: async (app) => {
             // A network that lets nobody in unidentified asks who this is
             // for an app's files too.
-            const res = await fetch(env.sibling(app, "/client/client-plugin.wasm"), { headers: authorized() });
+            const res = await fetch(env.sibling(app, PLUGIN_PATH), { headers: authorized() });
             if (res.ok) return res;
-            // ONLY "not there" says the app has no client plugin (the host keeps that answer for as
-            // long as it lives). A token the node no longer takes (the user signed out of an app a
-            // moment ago: the token was retired, and this host has not been told the new one yet)
-            // is a REFUSAL, as for a query: the frames are asked for the token again, and this load
-            // FAILS, so that the next page that asks tries again. So does any other answer (the
-            // node is busy, or cannot say): what could not be asked is not "there is none".
+            // ONLY "not there" says the app has no client plugin (the host keeps that answer until
+            // it asks again: host.ts `fresh`). A token the node no longer takes (the user signed out
+            // of an app a moment ago: the token was retired, and this host has not been told the new
+            // one yet) is a REFUSAL, as for a query: the frames are asked for the token again, and
+            // this load FAILS, so that the next page that asks tries again. So does any other answer
+            // (the node is busy, or cannot say): what could not be asked is not "there is none".
             if (res.status === 404) return undefined;
-            if (res.status === 401 || res.status === 403) {
-                env.refused?.();
-                throw new Error(failure("not-signed-in", "the network no longer takes this sign-in"));
+            throw notGiven(app, res.status);
+        },
+        pluginAgain: async (app, tag, atLeast) => {
+            // CONDITIONALLY: "not if it is still the file of this content id". A request that states
+            // its own condition goes to the node whatever the browser's cache holds, and the node's
+            // "not modified" comes back as it is. The block is a request to wait, as for a query.
+            const res = await fetch(env.sibling(app, PLUGIN_PATH), {
+                headers: { ...authorized(), ...(tag === undefined ? {} : { "If-None-Match": tag }), ...floor(atLeast) },
+            });
+            // (The node stamps no 304: it stands for an answer that may be of long before.)
+            const block = blockNumber(Number(res.headers.get("Psibase-Block") ?? 0));
+            if (res.status === 304) return { file: "same", block };
+            if (res.ok) {
+                // A node that answers a conditional request with the whole file: the content id says whether it is the same.
+                if (tag === undefined || res.headers.get("ETag") !== tag) return { file: res, block };
+                void res.body?.cancel().catch(() => undefined);
+                return { file: "same", block };
             }
-            throw new Error(failure("refused", `the node did not give ${app}'s client plugin (${res.status})`));
+            if (res.status === 404) return { file: "none", block };
+            throw notGiven(app, res.status);
         },
         loadView: async (app) => {
             // The app's terminal view, for the network's terminal page: the app's own site's file, asked

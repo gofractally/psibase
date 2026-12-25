@@ -6,7 +6,7 @@ screens. Issue: gofractally/psibase#2439. Branch: `claude/cli-web-terminal`.
 
 ## Try it
 
-- Address: **https://cli.cliweb.lvh.me:8771/** (the chain is running; see "The node" below).
+- Address: **https://cli.<name>.lvh.me:<port>/** on a chain made as "The node" below says.
 - Nobody signed in: you see the network's landing screen as clpsi shows it.
   Press **Enter** on "Sign in" (or `s`). The browser's own sign-in page
   opens: choose "New here?" → the development sign-in → a name → your
@@ -28,7 +28,7 @@ screens. Issue: gofractally/psibase#2439. Branch: `claude/cli-web-terminal`.
   terminal while the question is open) → Enter uploads. `x` then `u`
   unpins. `d` keeps a file: the browser saves it as a download.
 - The pointer works: cards, tabs, rows, and the bar's `clpsi` and account.
-- `https://cli.cliweb.lvh.me:8771/?open=tokens` starts in an app.
+- `https://cli.<name>.lvh.me:<port>/?open=tokens` starts in an app.
 
 ## What was verified, and by what
 
@@ -97,32 +97,21 @@ app is first opened (the wallet's: 832,386 bytes; the others 280 to 410 KB).
 
 ## The node
 
-- Running: `https://cliweb.lvh.me:8771` (the terminal: `https://cli.cliweb.lvh.me:8771/`),
-  PID **56516** (also in `/tmp/cli-web/chain2/psinode.pid`). Certificates are
-  the lvh.me developer CA's (`~/.psibase-dev-ca-lvh`).
-- Node: the Rust node, `/Users/dlarimer/agents/app/cli-web-build/rust-node-target-2/release/psinode-rs`;
-  node and packages are of one tree (this branch, which has
-  `bytemaster/head` 59c7205d1 merged through `claude/apps-on-www-2438`).
-- Data: `/tmp/cli-web/chain2`; log: `/tmp/cli-web/chain2/node.log`; the
-  admin's one-time password: `/tmp/cli-web/chain2/admin-enroll-password.txt`.
+There is no standing demo node. A chain for the demo is made with
+
+```sh
+PSIBASE_HOST=<name>.lvh.me PSIBASE_CA=<the developer CA's folder> \
+packages/user/Cli/live/demo-chain.sh <build-dir> <port> <new chain dir>
+```
+
+- It is the Rust node with the packages of the same tree, https only; the
+  certificates are that developer CA's.
 - There is no account made beforehand: an account's key is a passkey of
   the browser that makes it, so the demo account is the one you make at
   the first sign-in (the development sign-in asks for a name and nothing
-  else). The test's own accounts (`term…`, `bh…`) are on the chain.
-- Stop: `kill $(cat /tmp/cli-web/chain2/psinode.pid)`
-- Start again (the same chain):
-
-  ```sh
-  cd /Users/dlarimer/agents/app/cli-web-build
-  PSINODE_RS_PREFIX=$PWD PSIBASE_ADMIN_ENROLL_PASSWORD=$(cat /tmp/cli-web/chain2/admin-enroll-password.txt) \
-  nohup ./rust-node-target-2/release/psinode-rs /tmp/cli-web/chain2 --producer prod --host cliweb.lvh.me \
-      --listen https://127.0.0.1:8771 --listen /tmp/cli-web/chain2/socket \
-      --tls-cert ~/.psibase-dev-ca-lvh/cliweb.lvh.me.pem --tls-key ~/.psibase-dev-ca-lvh/cliweb.lvh.me.key \
-      >> /tmp/cli-web/chain2/node.log 2>&1 &
-  echo $! > /tmp/cli-web/chain2/psinode.pid
-  ```
-- A new chain: `PSIBASE_HOST=<name>.lvh.me PSIBASE_CA=$HOME/.psibase-dev-ca-lvh
-  packages/user/Cli/live/demo-chain.sh <build-dir> <port> <new chain dir>`.
+  else).
+- The script prints the terminal's address and how to stop the node; the
+  node's pid is in `<new chain dir>/psinode.pid`.
 
 ## Run the tests
 
@@ -138,11 +127,11 @@ cd packages/user/Supervisor/ui && yarn vitest run src/host/shell.test.ts
 PLAYWRIGHT_CORE=<dir> node packages/user/Cli/ui/e2e/page.mjs
 # a browser against the chain (from a directory with node_modules/playwright-core
 # and Supervisor/ui/e2e/signin-lib.mjs beside the script)
-PSIBASE_HOST=cliweb.lvh.me NODE_EXTRA_CA_CERTS=~/.psibase-dev-ca-lvh/ca.pem \
-PACKAGES=<build>/share/psibase/packages node terminal.mjs 8771
+PSIBASE_HOST=<name>.lvh.me NODE_EXTRA_CA_CERTS=<the developer CA's folder>/ca.pem \
+PACKAGES=<build>/share/psibase/packages node terminal.mjs <port>
 # the same view files in clpsi, on the same chain
-PSIBASE_HOST=cliweb.lvh.me PSIBASE_CA=~/.psibase-dev-ca-lvh \
-packages/user/Cli/live/both-hosts.sh <build> 8771 /tmp/cli-web/chain2 <clpsi>
+PSIBASE_HOST=<name>.lvh.me PSIBASE_CA=<the developer CA's folder> \
+packages/user/Cli/live/both-hosts.sh <build> <port> <chain dir> <clpsi>
 ```
 
 ## What it is made of
