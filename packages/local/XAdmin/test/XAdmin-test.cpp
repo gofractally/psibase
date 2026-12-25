@@ -396,6 +396,15 @@ namespace
       }
    };
 
+   // The admin's row as it was before an admin could be a secret key
+   struct AdminRowBefore
+   {
+      std::vector<char> credentialId;
+      std::vector<char> publicKey;
+      std::int64_t      created = 0;
+      PSIO_REFLECT(AdminRowBefore, credentialId, publicKey, created)
+   };
+
    // What a key's `begin` answers
    struct KeyChallenge
    {
@@ -4455,6 +4464,34 @@ TEST_CASE("x-admin key: what this test makes from a secret key is the one defini
                                              vectorText(p, "challenge"), box)))));
    }
    CHECK(valid == 1);
+}
+
+TEST_CASE("x-admin key: a passkey admin's row is the row it was before an admin could be a key")
+{
+   // A node whose admin was enrolled before this has that row in its
+   // database, and reads it with this code. (The fault: a member that
+   // every row must have, which makes the row of before one that is no
+   // longer read, and the node one that nobody signs in to.)
+   const std::vector<char> id{'i', 'd'};
+   const std::vector<char> spki(91, '\x04');
+   auto                    before = psio::to_pssz(AdminRowBefore{id, spki, 7});
+   auto now = psio::to_pssz(AdminPasskeyRow{.credentialId = id, .publicKey = spki, .created = 7});
+   CHECK(hex(std::string_view{now.data(), now.size()}) ==
+         hex(std::string_view{before.data(), before.size()}));
+   auto read =
+       psio::from_pssz<AdminPasskeyRow>(std::span<const char>{before.data(), before.size()});
+   CHECK(read.credentialId == id);
+   CHECK(read.publicKey == spki);
+   CHECK(read.created == 7);
+   // ... and it is a passkey's: it has no kind
+   CHECK(!read.kind.has_value());
+   // A key admin's row says so, and is read back as one
+   auto ofKey  = psio::to_pssz(AdminPasskeyRow{
+       .credentialId = id, .publicKey = spki, .created = 7, .kind = AdminPasskeyRow::key});
+   auto readKey =
+       psio::from_pssz<AdminPasskeyRow>(std::span<const char>{ofKey.data(), ofKey.size()});
+   CHECK(readKey.kind == std::optional<std::uint8_t>{AdminPasskeyRow::key});
+   CHECK(ofKey.size() > before.size());
 }
 
 TEST_CASE("x-admin key: the admin is set up as a secret key behind the one-time password, whose wrong tries count with the passkey's")
