@@ -2,7 +2,9 @@
 // mine in their browser from its own balance of the network's token. This
 // block shows what that balance is and how many windows it pays, and lets
 // the operator pay more into it from the producer's account, with one
-// touch of the passkey. Shown only on a network that has mining started.
+// touch of the admin's: their passkey or, on a node whose admin is a secret
+// key, the key, asked for once. Shown only on a network that has mining
+// started.
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
@@ -10,6 +12,7 @@ import { Button } from "@shared/shadcn/ui/button";
 import { Input } from "@shared/shadcn/ui/input";
 import { Label } from "@shared/shadcn/ui/label";
 
+import { useVaultTouch } from "../admin-login/use-vault-touch";
 import { useConfig } from "../hooks/use-config";
 import { useProducerStanding } from "../hooks/use-producer-standing";
 import { wasCancelled } from "../lib/admin-login";
@@ -26,6 +29,8 @@ const words = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 export const MinerPotContent = () => {
     const client = useQueryClient();
+    // How the payment is proven on this node: the admin's passkey, or the box that asks for the admin's secret key.
+    const vaultTouch = useVaultTouch();
     const { data: pot } = useQuery({
         queryKey: minerPotKey,
         queryFn: async () => (await readMinerPot()) ?? null,
@@ -51,11 +56,12 @@ export const MinerPotContent = () => {
             await payMinerPot({
                 producer: nodeConfig!.producer,
                 amount,
-                passkeys: navigator.credentials,
+                admin: vaultTouch,
                 development: contents!.development,
                 progress: setSaid,
             }).catch((e) => {
-                if (wasCancelled(e)) throw new Error("The passkey was not touched: nothing was sent.");
+                if (wasCancelled(e))
+                    throw new Error(vaultTouch.byKey ? "The secret key was not given: nothing was sent." : "The passkey was not touched: nothing was sent.");
                 throw e;
             });
             setSaid("The pot is paid.");
@@ -90,8 +96,8 @@ export const MinerPotContent = () => {
                     <p className="text-muted-foreground text-xs">
                         Sent as your producer account
                         {nodeConfig?.producer ? ` (${nodeConfig.producer})` : ""},
-                        which pays. The node&apos;s vault signs for that account
-                        after you touch your passkey, once.
+                        which pays. The node&apos;s vault signs for that account{" "}
+                        {vaultTouch.byKey ? "after you give your secret key, once." : "after you touch your passkey, once."}
                     </p>
                     <div className="grid gap-1">
                         <Label htmlFor="miner-pot-amount">

@@ -3,8 +3,9 @@
 // fills that balance but a payment to the service. The operator makes one
 // here: an ordinary transfer from the producer's account to `mining`, sent
 // as the producer's account and signed by the node's vault after one touch
-// of the admin's passkey (the path of open-signup.ts, and the same builder
-// of the page's wasm, `transactions.pay`).
+// of the admin's: their passkey, or their secret key asked for once (the
+// path of open-signup.ts, and the same builder of the page's wasm,
+// `transactions.pay`).
 import { transactions } from "wasm-transpiled";
 
 import { adminGraphql } from "./admin-graphql";

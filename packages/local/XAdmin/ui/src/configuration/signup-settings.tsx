@@ -12,6 +12,7 @@ import { Input } from "@shared/shadcn/ui/input";
 import { Label } from "@shared/shadcn/ui/label";
 import { Switch } from "@shared/shadcn/ui/switch";
 
+import { useVaultTouch } from "../admin-login/use-vault-touch";
 import { useConfig } from "../hooks/use-config";
 import { useProducerStanding } from "../hooks/use-producer-standing";
 import { wasCancelled } from "../lib/admin-login";
@@ -52,6 +53,8 @@ export const SignupSettingsContent = ({
     onServiceSecrets?: () => void;
 }) => {
     const client = useQueryClient();
+    // How a send as the producer account is proven on this node: the admin's passkey, or the box that asks for the admin's secret key.
+    const vaultTouch = useVaultTouch();
     const { data: view, error } = useQuery({
         queryKey: signupConfigKey,
         queryFn: () => signup.config(),
@@ -168,8 +171,11 @@ export const SignupSettingsContent = ({
                 )}
                 <p className="text-muted-foreground text-xs">
                     The public half. The private half is in the node&apos;s
-                    vault: it is unlocked by an admin&apos;s passkey and is
-                    in no file.
+                    vault: it is unlocked by{" "}
+                    {vaultTouch.byKey
+                        ? "the admin's secret key"
+                        : "an admin's passkey"}{" "}
+                    and is in no file.
                 </p>
                 {standing && (
                     <p
@@ -211,7 +217,10 @@ export const SignupSettingsContent = ({
                                     ? ` (${nodeConfig.producer})`
                                     : ""}
                                 , which pays. The node&apos;s vault signs for
-                                that account after you touch your passkey:
+                                that account after you{" "}
+                                {vaultTouch.byKey
+                                    ? "give your secret key:"
+                                    : "touch your passkey:"}{" "}
                                 once to make the account and give it fuel,
                                 once to pay it.
                             </p>
@@ -256,15 +265,16 @@ export const SignupSettingsContent = ({
                                                         nodeConfig!.producer,
                                                     fuel,
                                                     balance,
-                                                    passkeys:
-                                                        navigator.credentials,
+                                                    admin: vaultTouch,
                                                     development:
                                                         contents!.development,
                                                     progress: setSaid,
                                                 }).catch((e) => {
                                                     if (wasCancelled(e))
                                                         throw new Error(
-                                                            "The passkey was not touched: nothing more was sent.",
+                                                            vaultTouch.byKey
+                                                                ? "The secret key was not given: nothing more was sent."
+                                                                : "The passkey was not touched: nothing more was sent.",
                                                         );
                                                     throw e;
                                                 }),
