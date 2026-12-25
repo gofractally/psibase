@@ -9,7 +9,7 @@ import {
     UserCircle2,
     X,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { Events } from "./events";
 import { type DeskData, deskQuery } from "./generated/desk.pql";
@@ -35,7 +35,7 @@ function Header({
     signIn: () => void;
 }) {
     return (
-        <header>
+        <header data-docked={window.parent !== window || undefined}>
             <div className="wrap">
                 <a className="brand" href="#events">
                     <img
@@ -91,7 +91,7 @@ export function Page({
     const [busy, setBusy] = useState(false);
     const [notice, say] = useState<{ text: string; error?: boolean }>();
     const active = useRef(false);
-    useEffect(() => {
+    useLayoutEffect(() => {
         const change = () => {
             select(path());
             window.scrollTo(0, 0);

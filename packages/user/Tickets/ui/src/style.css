@@ -737,3 +737,20 @@ video {
         padding-block: 14px;
     }
 }
+
+/* Home supplies the app title and the account switcher above the page. */
+header[data-docked] :is(.brand, .user) {
+    display: none;
+}
+header[data-docked] .wrap {
+    justify-content: center;
+    height: 62px;
+}
+@media (max-width: 850px) {
+    header[data-docked] {
+        border: none;
+    }
+    header[data-docked] .wrap {
+        height: 0;
+    }
+}

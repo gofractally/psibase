@@ -12,6 +12,10 @@ SELECTED = {
     "Tokens": ["tokens", "terms"], "Nft": ["nft"], "VerifyR1": ["verify-r1"],
     "AccountsService": ["accounts"],
 }
+LIVE = {
+    "HttpServer": ["http"], "Tokens": ["tokens+1"], "Nft": ["nft+1"],
+    "AccountsService": ["accounts+1"],
+}
 TYPED = {"tickets", "tokens", "terms", "nft", "accounts"}
 
 
@@ -19,17 +23,17 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def stage(registry):
+def stage(registry, selected=SELECTED):
     packages = json.loads((registry / "index.json").read_bytes())
     manifest = {"format": 1, "services": []}
     objects = {}
-    for package in sorted(SELECTED):
+    for package in sorted(selected):
         rec, = [p for p in packages if p["name"] == package]
         path = (registry / rec["file"]).resolve()
         if path.parent != registry.resolve() or sha(path.read_bytes()) != rec["sha256"]:
             raise ValueError(f"{package} does not match the selected registry")
         with zipfile.ZipFile(path) as pkg:
-            for name in SELECTED[package]:
+            for name in selected[package]:
                 stem = "service/" + name.replace("+", "/")
                 code = pkg.read(stem + ".wasm")
                 item = dict(account=name, package=package, version=rec["version"],
@@ -47,10 +51,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("registry", type=Path)
     parser.add_argument("--update", action="store_true", help="Intentionally re-pin code; regenerate the native scenario before distributing.")
+    parser.add_argument("--live", action="store_true", help="Check or repin the browser session RPC extension")
     args = parser.parse_args()
     dest = Path(__file__).resolve().parent / "kit"
-    lock = dest / "services.json"
-    manifest, objects = stage(args.registry)
+    lock = dest / ("live.json" if args.live else "services.json")
+    manifest, objects = stage(args.registry, LIVE if args.live else SELECTED)
     dest.mkdir(exist_ok=True)
     if not args.update and json.loads(lock.read_text()) != manifest:
         raise ValueError("Kit changed. Select the pinned registry or explicitly refresh with --update")
@@ -65,4 +70,4 @@ if __name__ == "__main__":
                 raise ValueError(f"{name} no longer matches its locked package")
     if args.update:
         lock.write_text(json.dumps(manifest, indent=2) + "\n")
-    print(len(manifest["services"]), "verified service modules and", len(TYPED), "action schemas")
+    print(len(manifest["services"]), "verified service modules and", sum("schema" in x for x in manifest["services"]), "action schemas")

@@ -1,0 +1,149 @@
+//! External live protocol, including the same challenge/proof as the native run.
+use super::*;
+use psio::graphql::service::Published;
+
+fn request(session: &mut Option<Session>, message: Value) -> Value {
+    run(session, &serde_json::to_vec(&message).unwrap()).unwrap()
+}
+fn read(session: &mut Option<Session>, user: &str, service: &str, query: &str) -> Value {
+    let now = session.as_ref().unwrap().state.clock;
+    let res = request(
+        session,
+        json!({"op":"query","user":user,"service":service,"now":now,"path":"/graphql","body":hx(query.as_bytes())}),
+    );
+    assert_eq!(res["status"], 200, "{res}");
+    let data: Value = serde_json::from_slice(&hex(res["body"].as_str().unwrap()).unwrap()).unwrap();
+    assert!(data.get("errors").is_none(), "{data}");
+    data["data"].clone()
+}
+fn native_step(s: &mut Option<Session>, reference: &Reference, index: usize) -> Value {
+    let step = &reference.steps[index];
+    let tx: Transaction = psio::from_pssz(&hex(&step.transaction).unwrap()).unwrap();
+    let calls=tx.actions.iter().map(|a|json!({"service":a.service.to_string(),"method":a.method.to_string(),"bytes":hx(&a.rawData)})).collect::<Vec<_>>();
+    let proofs = tx
+        .claims
+        .iter()
+        .zip(&step.proofs)
+        .map(|(c, p)| json!({"service":c.service.to_string(),"claim":hx(&c.rawData),"proof":p}))
+        .collect::<Vec<_>>();
+    let now = s.as_ref().unwrap().state.clock;
+    let out = request(
+        s,
+        json!({"op":"submit","now":now,"user":step.actor,"actions":calls,"evidence":proofs}),
+    );
+    if let Some(expected) = &step.error {
+        assert_eq!(out["ok"], false, "{}", step.name);
+        assert!(
+            out["error"].as_str().unwrap().contains(expected),
+            "{}: {out}",
+            step.name
+        );
+        assert!(out.get("events").is_none());
+    } else {
+        assert_eq!(out["ok"], true, "{}: {out}", step.name);
+    }
+    out
+}
+#[test]
+fn live_transfer_admission_and_rollback() {
+    let reference: Reference = serde_json::from_slice(kit::FIXTURE).unwrap();
+    let mut s = None;
+    let init = request(
+        &mut s,
+        json!({"op":"boot","now":reference.clock,"seed":true}),
+    );
+    assert_eq!(init["accounts"].as_object().unwrap().len(), 5);
+    assert_eq!(init["services"].as_array().unwrap().len(), 15);
+    let desk = "{desk{tickets{id} events{id issued}}}";
+    let empty = read(&mut s, "bob", "tickets", desk);
+    for index in [2, 3, 4] {
+        let denied = native_step(&mut s, &reference, index);
+        assert_eq!(denied["block"], init["block"]);
+        assert_eq!(read(&mut s, "bob", "tickets", desk), empty);
+    }
+    let sale = native_step(&mut s, &reference, 5);
+    assert_eq!(sale["block"], reference.block + 1);
+    let mut private = false;
+    let mut public = false;
+    for event in sale["events"].as_array().unwrap() {
+        let bytes = hex(event["bytes"].as_str().unwrap()).unwrap();
+        let service = Account::from_exact(event["service"].as_str().unwrap()).unwrap();
+        assert_eq!(bytes[0..2], 18u16.to_le_bytes());
+        assert_eq!(bytes[2..10], service.value.to_le_bytes());
+        if service == account!("tickets") {
+            private |= event["readers"] == json!(["bob"]);
+            public |= event["readers"].is_null();
+        }
+    }
+    assert!(private && public);
+    for user in ["", "alice", "carol", "door", "other", "bob"] {
+        let view = read(&mut s, user, "tickets", desk);
+        assert_eq!(view["desk"]["events"][0]["issued"], 1);
+        assert_eq!(
+            view["desk"]["tickets"].as_array().unwrap().len(),
+            usize::from(user == "bob"),
+            "{user}"
+        );
+    }
+    for index in 7..19 {
+        native_step(&mut s, &reference, index);
+    }
+    let win = native_step(&mut s, &reference, 19);
+    assert!(win["trace"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("verify-r1.verifysys")));
+    let receipt = read(
+        &mut s,
+        "door",
+        "tickets",
+        "{receipt(event:1,id:98655463){block}}",
+    );
+    assert_eq!(receipt["receipt"]["block"], win["block"]);
+    for index in 20..22 {
+        let denied = native_step(&mut s, &reference, index);
+        assert_eq!(denied["block"], win["block"]);
+    }
+}
+#[test]
+fn live_node_rpc_and_reset() {
+    let now = 1_800_000_000u32;
+    let mut s = None;
+    let init = request(&mut s, json!({"op":"boot","now":now,"seed":true}));
+    assert_eq!(init["clock"], now);
+    for service in ["tokens", "nft", "tickets"] {
+        let response = request(
+            &mut s,
+            json!({"op":"query","now":now,"user":"bob","service":service,"path":"/pql-schema"}),
+        );
+        let raw = hex(response["body"].as_str().unwrap()).unwrap();
+        Published::from_bytes(&raw).unwrap();
+    }
+    let tokens = read(&mut s, "bob", "tokens", "{tokens(ids:[1]){id precision}}");
+    assert_eq!(tokens["tokens"][0]["precision"], 2);
+    let nft = read(
+        &mut s,
+        "bob",
+        "nft",
+        "{nftDetails(nftId:98655463){owner{account}}}",
+    );
+    assert_eq!(nft["nftDetails"], Value::Null);
+    let account = read(
+        &mut s,
+        "bob",
+        "accounts",
+        r#"{getAccount(accountName:"carol"){accountNum}}"#,
+    );
+    assert_eq!(account["getAccount"]["accountNum"], "carol");
+    let event = read(&mut s, "", "tickets", "{desk{events{starts}}}");
+    assert_eq!(event["desk"]["events"][0]["starts"], now);
+    request(&mut s, json!({"op":"boot","now":now}));
+    let empty = read(&mut s, "bob", "tickets", "{desk{events{id}}}");
+    assert_eq!(empty["desk"]["events"], json!([]));
+    for user in ["", "mint", "tickets", "unknown"] {
+        let msg = json!({"op":"submit","now":now,"user":user,"actions":[{"service":"tickets","method":"consume","bytes":""}]});
+        assert!(run(&mut s, &serde_json::to_vec(&msg).unwrap())
+            .unwrap_err()
+            .contains("test account"));
+    }
+}

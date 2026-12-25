@@ -10,7 +10,17 @@ Every transaction receives fresh instances, including a single reentrant instanc
 
 For matching steps the runner checks Tickets, Tokens and NFT mutations against the reference. It compares exactly packed answers and the final application event log. The full native-match flag requires the original transactions in order, the pinned kit, unchanged expected outcomes and no extra modules. Additional custom steps can assert return bytes or arbitrary Tickets PQL answers. A service refusal can satisfy an expected rejection. A host failure cannot.
 
-This is a scoped test environment. The genesis procedure, peer networking, block production, economic metering, live wallet login and continuous client plugin subscriptions are outside the runner. The fixture uses AuthAny test accounts and has monitoring disabled. Storage usage counters read zero. A time jump changes the pending block time and leaves the committed head in place. Custom action modules must use the supported host ABI. Deployments are in-memory service registrations and never update a live CodeRow. A kit refresh is an explicit maintainer action.
+The scripted runner is a scoped test environment. Genesis, peer networking, consensus, economic metering and live wallet login are outside its scope. The fixture uses AuthAny test accounts and has monitoring disabled. Storage usage counters read zero. A time jump changes the pending block time and leaves the committed head in place. Custom action modules must use the supported host ABI. Deployments are in-memory service registrations and never update a live CodeRow. A kit refresh is an explicit maintainer action.
+
+## Interactive browser sessions
+
+Build the browser library with `--features live`. Its `chain_live` entry point shares the JSON input buffer and result encoding with `chain_test`. The worker owns the ledger and the fixed test identity at each call. Switching account replaces the client session and its subscriptions while keeping the same worker ledger. Booting again creates a clean ledger. Closing the worker discards it.
+
+- `boot` takes Unix seconds in `now` and an optional boolean `seed`. Alice, Bob, Carol, Door and Other each start with 100.00 of token #1. The optional sample is an open 24-seat event organized by Alice with Door assigned.
+- `query` takes `now`, `user` (empty for anonymous), `service`, `path` and a hex `body`. Tickets, NFT and Tokens use their own pinned PQL servers. The mirrored Accounts module supports legacy GraphQL text. Each read runs in an isolated fork. The HTTP service uses a fixed local root host and RPCs can read write-only history. This snapshot includes balances and omits pre-boot transfer history.
+- `submit` takes `now`, `user`, packed `actions` and optional `evidence`. The worker supplies the sender to every action. Accepted submissions advance a synthetic local header and run Transact's startBlock for the next TAPoS reference. Failed submissions commit neither ledger changes nor events. The broker filters UI events by service and audience before delivery. Each body contains the stamped service, type and data. The host clock can move forward while different submissions in the same second keep distinct blocks.
+
+The extra hashes in `kit/live.json` cover the network's HTTP service and the three additional query modules. Verify them with `python3 packages/user/PsiDE/test-chain/prepare.py "$PSIBASE_PACKAGE_DIR" --live`. The original scenario lock and CLI report remain independent of these browser RPC inputs.
 
 ## Rebuilding
 
@@ -22,8 +32,8 @@ mkdir -p "$CARGO_TARGET_DIR"
 export CARGO_TARGET_WASM32_WASIP1_RUNNER=wasmtime
 cargo run --locked --manifest-path packages/user/Cargo.toml --release --target wasm32-wasip1 -p pside-test-chain --bin pside-test-chain > "$CARGO_TARGET_DIR/chain.json"
 cmp "$CARGO_TARGET_DIR/chain.json" packages/user/PsiDE/test-chain/kit/chain.json
-cargo test --locked --manifest-path packages/user/Cargo.toml --release --target wasm32-wasip1 -p pside-test-chain --lib
-cargo build --locked --manifest-path packages/user/Cargo.toml --release --target wasm32-wasip1 -p pside-test-chain --lib
+cargo test --locked --manifest-path packages/user/Cargo.toml --release --target wasm32-wasip1 -p pside-test-chain --lib --features live
+cargo build --locked --manifest-path packages/user/Cargo.toml --release --target wasm32-wasip1 -p pside-test-chain --lib --features live
 cargo build --locked --manifest-path packages/user/Cargo.toml --release --target wasm32-wasip1 -p pside-client-plugin -p pside-cli-view
 cp "$CARGO_TARGET_DIR/wasm32-wasip1/release/pside_test_chain.wasm" "$PSIDE_DIR/sdk/test-chain.wasm"
 cp "$CARGO_TARGET_DIR/wasm32-wasip1/release/pside_client_plugin.wasm" "$PSIDE_DIR/client/client-plugin.wasm"

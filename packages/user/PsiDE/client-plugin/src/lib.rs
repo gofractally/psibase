@@ -17,6 +17,8 @@ interface! {
         fn cmd_new(name: String, template: Option<String>) -> Progress;
         /// Run the pinned Tickets tests, or a JSON test file supplied by the caller.
         fn cmd_test(suite: String, report: Option<String>) -> Progress;
+        /// Verification runs only in a local host with an explicit trusted SDK.
+        fn cmd_verify(sdk: Option<String>, report: Option<String>) -> Progress;
         fn cmd_help() -> Progress;
         /// Store one assembled file, relative to the release root. Total is
         /// the byte count for the complete build. Stage the files in sequence.
@@ -186,9 +188,17 @@ impl ApiHandler for PsiDE {
         testing::test(suite, report).await
     }
 
+    async fn cmd_verify(&self, _sdk: Option<String>, _report: Option<String>) -> Result<Progress> {
+        own_view()?;
+        // A plugin cannot invoke a compiler or attest to its own package.
+        // An older host must never pass an archive through as verified.
+        Err(Error::new("Use a clpsi with local PsiDE verification and run clpsi pside verify BUNDLE --sdk /path/to/trusted/PsiDE, or use Verify in the local PsiDE editor."))
+    }
+
     async fn cmd_help(&self) -> Result<Progress> {
         Ok(Progress::done(vec![
             "clpsi pside templates".into(),
+            "clpsi pside verify BUNDLE --sdk /path/to/trusted/PsiDE [--report json]".into(),
             "clpsi pside test tickets [--report json]".into(),
             "clpsi pside test file test/chain.json [--report json]".into(),
             "clpsi pside new myapp [--template react|rust|cpp] -o myapp.zip".into(),

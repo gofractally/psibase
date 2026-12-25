@@ -1,5 +1,12 @@
 {
   "name": "__ACCOUNT__",
   "entry": "src/main.tsx",
-  "rust": "src/check.rs"
+  "rust": "src/check.rs",
+  "artifacts": [
+    {
+      "kind": "rust",
+      "source": "src/check.rs",
+      "path": "site/tables.wasm"
+    }
+  ]
 }

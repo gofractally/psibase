@@ -27,7 +27,6 @@ fn assets_schema() -> [(&'static str, &'static [u8]); 5] {
 }
 
 pub fn load(engine: &Engine) -> Result<Modules, String> {
-    let manifest: Manifest = serde_json::from_str(MANIFEST).map_err(|e| e.to_string())?;
     let mut modules = Modules::new();
     macro_rules! assets {($($name:literal),*)=>{[$(($name,&include_bytes!(concat!("../kit/",$name,".z"))[..])),*]}}
     let files = assets!(
@@ -43,6 +42,31 @@ pub fn load(engine: &Engine) -> Result<Modules, String> {
         "verify-tkt",
         "verify-r1"
     );
+    insert(engine, &mut modules, &files, MANIFEST)?;
+    Ok(modules)
+}
+
+#[cfg(feature = "live")]
+pub const LIVE: &str = include_str!("../kit/live.json");
+
+#[cfg(feature = "live")]
+pub fn extend(engine: &Engine, modules: &mut Modules) -> Result<(), String> {
+    macro_rules! assets {($($name:literal),*)=>{[$(($name,&include_bytes!(concat!("../kit/",$name,".z"))[..])),*]}}
+    insert(
+        engine,
+        modules,
+        &assets!("tokens+1", "nft+1", "http", "accounts+1"),
+        LIVE,
+    )
+}
+
+fn insert(
+    engine: &Engine,
+    modules: &mut Modules,
+    files: &[(&str, &[u8])],
+    manifest: &str,
+) -> Result<(), String> {
+    let manifest: Manifest = serde_json::from_str(manifest).map_err(|e| e.to_string())?;
     if files.len() != manifest.services.len() {
         return Err("Incomplete test kit".into());
     }
@@ -75,7 +99,7 @@ pub fn load(engine: &Engine) -> Result<Modules, String> {
             return Err("Duplicate service".into());
         }
     }
-    Ok(modules)
+    Ok(())
 }
 
 fn leb(data: &[u8], ptr: &mut usize) -> Result<usize, String> {

@@ -36,11 +36,13 @@ node --test test/*.test.mjs
 pside build . --out ../preview
 ```
 
-Verify the preview first. Use this directory as its own Git repository. Review and commit the source, listing, screenshots, tests and `pside.lock`. Keep ordinary files with their original bytes. Avoid symlinks, executable bits, hidden source files and generated output here. With the working tree matching a commit, run the release checks.
+Every release includes **all project files** under `source/`. Check the listing, screenshots, tests and SDK lock. Remove secrets before sharing or publishing. In PsiDE, choose **Verify** and check the files in the rebuild report. In the terminal, run the following.
 
 ```sh
 pside build . --release --out ../release-build
-pside verify . --record ../release-build.pside.json
+pside verify ../release-build
 ```
 
-Keep the build record beside the output. It ties the Git commit and tree to the SDK digest and release fingerprint. Anyone checking the record needs the matching source and SDK. Stage the reviewed folder through Files, then approve the exact release in the App Store. Creating a first listing is a separate action.
+The `artifacts` recipe in `pside.json` also emits `site/tables.wasm` for independent byte comparison. Update that recipe when you change the module name or entry path.
+
+Version history is optional. For a clean Git checkout with a matching SDK lock, `--release` also creates a detached build record. Use `pside verify . --record ../release-build.pside.json` to check the record. Stage the reviewed folder through Files, then approve the exact release in the App Store. Creating a first listing is a separate action.

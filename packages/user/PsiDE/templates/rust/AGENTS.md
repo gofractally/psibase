@@ -15,4 +15,4 @@ Keep the app independently buildable. Read `README.md`, `pside.json`, `pside.loc
 
 ## Prepare a release
 
-Check the listing, public assets, terms and account against what the build actually does. Capture real screenshots after UI changes. Use an actual repository link only when available. Commit all intended source files and the lock, build from that clean revision and verify the detached build record before requesting publication. Do not edit generated output or embed a commit's own ID in its source tree. Ask the owner to review the target, release contents and requested permissions before replacing a live app.
+Check the listing, public assets, terms and account against what the build actually does. Capture real screenshots after UI changes. Use an actual repository link only when available. Review every file in the public source snapshot for private data. Verify the full release from that snapshot. Where the developer uses Git, keep the source and SDK lock together in history. Do not edit generated output or embed a commit's own ID in its source tree. Ask the owner to review the target, release contents and requested permissions before replacing a live app.

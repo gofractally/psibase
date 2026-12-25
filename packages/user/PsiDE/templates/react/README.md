@@ -9,7 +9,7 @@ Open this folder in PsiDE and choose Build. Try the checklist, then change the s
 1. Edit `src/main.tsx`, `src/style.css` and the page title in `index.html`.
 2. Set the target account in `release/psibase.json`. Keep the policy there in sync with `release/site/_csp`.
 3. Replace the example profile, listing, icon and terms under `release/`. Include screenshots of your actual app before submitting it.
-4. Check the project with `node --test test/project.test.mjs`. Commit the source and build that exact revision before publishing.
+4. Check the project with `node --test test/project.test.mjs`. Verify the final release from its source snapshot.
 
 PsiDE reads `pside.json` to find the entry point. Everything under `release/` is public in a deployed build. Keep credentials outside this project.
 
@@ -37,11 +37,11 @@ node --test test/*.test.mjs
 pside build . --out ../preview
 ```
 
-Verify the preview first. Use this directory as its own Git repository. Review and commit the source, listing, screenshots, tests and `pside.lock`. Keep ordinary files with their original bytes. Avoid symlinks, executable bits, hidden source files and generated output here. With the working tree matching a commit, run the release checks.
+Every release includes **all project files** under `source/`. Check the listing, screenshots, tests and SDK lock. Remove secrets before sharing or publishing. In PsiDE, choose **Verify** and check the files in the rebuild report. In the terminal, run the following.
 
 ```sh
 pside build . --release --out ../release-build
-pside verify . --record ../release-build.pside.json
+pside verify ../release-build
 ```
 
-Keep the build record beside the output. It ties the Git commit and tree to the SDK digest and release fingerprint. Anyone checking the record needs the matching source and SDK. Stage the reviewed folder through Files, then approve the exact release in the App Store. Creating a first listing is a separate action.
+Version history is optional. For a clean Git checkout with a matching SDK lock, `--release` also creates a detached build record. Use `pside verify . --record ../release-build.pside.json` to check the record. Stage the reviewed folder through Files, then approve the exact release in the App Store. Creating a first listing is a separate action.

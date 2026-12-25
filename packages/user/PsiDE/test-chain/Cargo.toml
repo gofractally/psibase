@@ -20,3 +20,7 @@ psibase_client_plugin = { path = "../../../../rust/psibase_client_plugin" }
 tickets-core = { path = "../../Tickets/core", version = "0.29.0" }
 p256 = { version = "0.13", default-features = false, features = ["ecdsa"] }
 ecdsa = { version = "0.16", default-features = false, features = ["verifying"] }
+
+[features]
+# Browser session runtime. The clpsi scenario runner only needs the base kit.
+live = []

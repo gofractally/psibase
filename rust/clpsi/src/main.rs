@@ -32,6 +32,8 @@ mod networks;
 mod node;
 mod outside;
 mod pql;
+mod pside_ui;
+mod pside_verify;
 mod reflect;
 mod refusal;
 mod screen;
@@ -1201,6 +1203,14 @@ async fn run(cli: Cli) -> Result<()> {
         }
         Command::Open(args) => open(&cli.node, args).await,
         Command::App(words) => {
+            // Verification must never rely on the app publisher or an
+            // untrusted network plugin. Select the local SDK first.
+            if matches!(&words[..], [app, cmd, ..] if app == "pside" && cmd == "verify") {
+                return pside_verify::run(&words[2..]);
+            }
+            if matches!(&words[..], [app, cmd, ..] if app == "pside" && cmd == "test-ui") {
+                return pside_ui::run(&words[2..]);
+            }
             let Some(app) = words.first() else {
                 bail!("which app?")
             };

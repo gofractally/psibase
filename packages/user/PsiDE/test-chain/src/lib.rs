@@ -3,6 +3,8 @@
 mod actions;
 mod db;
 mod kit;
+#[cfg(feature = "live")]
+mod live;
 #[path = "../../../Tickets/client-plugin/src/pass.rs"]
 mod pass;
 mod query;
@@ -94,8 +96,10 @@ fn delta(before: &db::Rows, after: &db::Rows, locals: &BTreeSet<u64>) -> Vec<Del
         .map(|k| (k.0, hx(&k.1), after.get(k).map(hx)))
         .collect()
 }
-fn record(id: u64, kind: u32, mut bytes: Vec<u8>) -> R<Value> {
-    let ev = psibase::unpack_event(&bytes).ok_or("invalid event")?;
+// Node stamps service identity and flags. Live readers receive only the body;
+// the regression trace compares the full wire including the audience.
+fn stamp_event(id: u64, kind: u32, bytes: &mut [u8]) -> R<(usize, Option<Vec<Account>>)> {
+    let ev = psibase::unpack_event(bytes).ok_or("invalid event")?;
     let bit = ev.r#type & psibase::UI_EVENT_TYPE_BITS;
     if kind > 1 || bit.count_ones() != 1 {
         return Err("incorrect event kind".into());
@@ -110,21 +114,15 @@ fn record(id: u64, kind: u32, mut bytes: Vec<u8>) -> R<Value> {
     bytes[start..start + 8].copy_from_slice(&id.to_le_bytes());
     bytes[start + 8..start + 16]
         .copy_from_slice(&(bit | (1u64 << (56 + kind)) | mark).to_le_bytes());
+    Ok((start - 2, ev.readers))
+}
+fn record(id: u64, kind: u32, mut bytes: Vec<u8>) -> R<Value> {
+    stamp_event(id, kind, &mut bytes)?;
     Ok(json!({"service":Account::new(id).to_string(),"kind":kind,"bytes":hx(bytes)}))
 }
-pub const SCRIPT: &str = include_str!("../kit/chain.json");
-pub const MAX_SCRIPT: usize = 2 * 1024 * 1024;
-pub fn run(script: &str) -> R<Value> {
-    if script.len() > MAX_SCRIPT {
-        return Err("Script exceeds 2 MiB".into());
-    }
-    let script: Script = serde_json::from_str(script).map_err(err)?;
-    if script.suite != "tickets" || script.steps.is_empty() || script.steps.len() > 64 {
-        return Err("Use the tickets suite with 1 to 64 steps.".into());
-    }
-    let reference: Reference = serde_json::from_slice(kit::FIXTURE).map_err(err)?;
-    let mut manifest: Value = serde_json::from_str(kit::MANIFEST).map_err(err)?;
-    let kit = kit_hash();
+fn baseline() -> R<(Reference, Value, Chain)> {
+    let mut reference: Reference = serde_json::from_slice(kit::FIXTURE).map_err(err)?;
+    let manifest: Value = serde_json::from_str(kit::MANIFEST).map_err(err)?;
     for entry in manifest["services"]
         .as_array()
         .ok_or("Missing service lock")?
@@ -142,11 +140,78 @@ pub fn run(script: &str) -> R<Value> {
         clock: reference.clock,
         ..Default::default()
     };
-    for (d, k, v) in reference.seed {
+    for (d, k, v) in std::mem::take(&mut reference.seed) {
         state
             .rows
             .insert((d, hex(&k).map_err(err)?), hex(&v).map_err(err)?);
     }
+    Ok((reference, manifest, state))
+}
+
+fn check_size(state: &Chain) -> R<()> {
+    if state.rows.len() > 20000
+        || state
+            .rows
+            .iter()
+            .map(|((_, k), v)| k.len() + v.len())
+            .sum::<usize>()
+            > 8 << 20
+    {
+        return Err("Sandbox state limit".into());
+    }
+    Ok(())
+}
+
+// Verify each proof in the same isolated execution as the transaction.
+// This also keeps sender and proof checks identical on both test paths.
+fn transaction(tx: &Transaction, proofs: &[Vec<u8>]) -> R<([u8; 32], Vec<Action>)> {
+    if tx.claims.len() != proofs.len() {
+        return Err("Missing proof".into());
+    }
+    let digest = sha256(&to_pssz(tx));
+    let mut actions = Vec::with_capacity(proofs.len() + 1);
+    for (claim, proof) in tx.claims.iter().zip(proofs) {
+        if claim.service != account!("verify-tkt") {
+            return Err("Unrecognized proof verifier".into());
+        }
+        actions.push(psibase::make_verify(&digest, claim, proof));
+    }
+    let body = ProcessTransactionArgs {
+        transaction: psio::pssz::Nested::new(tx).map_err(err)?,
+    };
+    actions.push(Action {
+        sender: Account::default(),
+        service: account!("transact"),
+        method: Default::default(),
+        rawData: to_pssz(&body),
+    });
+    Ok((digest, actions))
+}
+
+fn return_values(rets: &[Vec<u8>], action_count: usize) -> R<Vec<String>> {
+    let raw = rets.last().ok_or("Missing action results")?;
+    if raw.is_empty() {
+        return Ok(vec![String::new(); action_count]);
+    }
+    let values = psio::from_pssz::<Vec<Vec<u8>>>(raw).map_err(err)?;
+    if values.len() != action_count {
+        return Err("Wrong result count".into());
+    }
+    Ok(values.iter().map(hx).collect())
+}
+
+pub const SCRIPT: &str = include_str!("../kit/chain.json");
+pub const MAX_SCRIPT: usize = 2 * 1024 * 1024;
+pub fn run(script: &str) -> R<Value> {
+    if script.len() > MAX_SCRIPT {
+        return Err("Script exceeds 2 MiB".into());
+    }
+    let script: Script = serde_json::from_str(script).map_err(err)?;
+    if script.suite != "tickets" || script.steps.is_empty() || script.steps.len() > 64 {
+        return Err("Use the tickets suite with 1 to 64 steps.".into());
+    }
+    let (reference, mut manifest, mut state) = baseline()?;
+    let kit = kit_hash();
     if script.kit.as_ref().is_some_and(|k| k != &kit) {
         return Err("Scenario requires a different network kit.".into());
     }
@@ -237,7 +302,6 @@ pub fn run(script: &str) -> R<Value> {
             && expect == ex.error.as_deref().unwrap_or("ok")
             && hx(to_pssz(&tx)) == ex.transaction;
         full = full && index == which && exact;
-        let mut actions = Vec::new();
         let mut scan_trace = Vec::new();
         let scan = if exact && ex.name == "Admit once with the 72-byte pass" {
             Some(query::evidence(
@@ -250,34 +314,21 @@ pub fn run(script: &str) -> R<Value> {
         } else {
             None
         };
-        let digest = sha256(&to_pssz(&tx));
-        if tx.claims.len() != ex.proofs.len() {
-            return Err("Missing proof".into());
-        }
-        for (claim, proof) in tx.claims.iter().zip(&ex.proofs) {
-            if claim.service != account!("verify-tkt") {
-                return Err("Unrecognized proof verifier".into());
+        let proofs = ex
+            .proofs
+            .iter()
+            .map(|p| hex(p).map_err(err))
+            .collect::<R<Vec<_>>>()?;
+        if let Some(evidence) = &scan {
+            if tx.claims.len() != 1
+                || tx.claims[0].rawData != evidence.claim
+                || proofs.len() != 1
+                || proofs[0] != evidence.proof
+            {
+                return Err("The 72-byte pass did not produce the native evidence".into());
             }
-            let proof = hex(proof).map_err(err)?;
-            let supplied = if let Some(evidence) = &scan {
-                if evidence.claim != claim.rawData || evidence.proof != proof {
-                    return Err("The 72-byte pass did not produce the native evidence".into());
-                }
-                &evidence.proof
-            } else {
-                &proof
-            };
-            actions.push(psibase::make_verify(&digest, claim, supplied));
         }
-        let body = ProcessTransactionArgs {
-            transaction: psio::pssz::Nested::new(&tx).map_err(err)?,
-        };
-        actions.push(Action {
-            sender: Account::default(),
-            service: account!("transact"),
-            method: Default::default(),
-            rawData: to_pssz(&body),
-        });
+        let (_, actions) = transaction(&tx, &proofs)?;
         let before = state.rows.clone();
         let mut exec = vm
             .transact(&mut state, &actions)
@@ -359,16 +410,7 @@ pub fn run(script: &str) -> R<Value> {
         }
         let mut report = json!({"name":title,"actor":actor,"trace":exec.trace,"events":events.len()-prev,"changes":changes.len(),"queries":queries,"ok":issue.is_none()});
         if run.is_none() && exec.rejected.is_none() {
-            let raw = exec.rets.last().ok_or("Missing action results")?;
-            let values = if raw.is_empty() {
-                vec![String::new(); tx.actions.len()]
-            } else {
-                psio::from_pssz::<Vec<Vec<u8>>>(raw)
-                    .map_err(err)?
-                    .iter()
-                    .map(hx)
-                    .collect::<Vec<String>>()
-            };
+            let values = return_values(&exec.rets, tx.actions.len())?;
             if returns.as_ref().is_some_and(|expected| expected != &values) {
                 issue = Some(format!("Unexpected return values {values:?}"));
                 report["ok"] = json!(false)
@@ -388,16 +430,7 @@ pub fn run(script: &str) -> R<Value> {
             failed = issue;
             break;
         }
-        if state.rows.len() > 20000
-            || state
-                .rows
-                .iter()
-                .map(|((_, k), v)| k.len() + v.len())
-                .sum::<usize>()
-                > 8 << 20
-        {
-            return Err("Sandbox state limit".into());
-        }
+        check_size(&state)?;
     }
     let rows: Vec<_> = state.rows.into_iter().collect();
     let digest = hx(sha256(
@@ -425,6 +458,19 @@ mod wasm {
             let mut data = buf.borrow_mut();
             data.resize(n as usize, 0);
             data.as_mut_ptr() as u32
+        })
+    }
+    #[cfg(feature = "live")]
+    #[no_mangle]
+    pub extern "C" fn chain_live() -> u64 {
+        thread_local! {static SESSION: RefCell<Option<live::Session>>=const {RefCell::new(None)};}
+        IO.with(|buf| {
+            let mut data = buf.borrow_mut();
+            let report = SESSION
+                .with(|session| live::run(&mut session.borrow_mut(), &data))
+                .unwrap_or_else(|e| json!({"ok":false,"error":e}));
+            *data = serde_json::to_vec(&report).unwrap();
+            ((data.len() as u64) << 32) | (data.as_ptr() as u64)
         })
     }
     #[no_mangle]

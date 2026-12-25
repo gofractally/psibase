@@ -49,6 +49,7 @@ struct Host {
     sequence_taken: u32,
     traffic: usize,
     execution: Execution,
+    rpc: bool,
 }
 #[derive(Default)]
 pub struct Execution {
@@ -89,6 +90,14 @@ impl Runtime {
             linker,
         }))
     }
+    #[cfg(feature = "live")]
+    pub fn live() -> Result<Rc<Self>, String> {
+        let mut runtime = Self::new(&[])?;
+        let vm = Rc::get_mut(&mut runtime).ok_or("Runtime already shared")?;
+        kit::extend(&vm.engine, &mut vm.modules)?;
+        Ok(runtime)
+    }
+
     pub fn transact(
         self: &Rc<Self>,
         chain: &mut Chain,
@@ -110,6 +119,10 @@ impl Runtime {
             depth: 0,
             in_alloc: false,
             execution: Default::default(),
+            rpc: cfg!(feature = "live")
+                && actions.len() == 1
+                && actions[0].sender == account!("http")
+                && actions[0].method == Method::from_name("serveSys"),
         };
         let mut s = Store::new(&self.engine, host);
         s.limiter(|h| &mut h.limits);
@@ -158,6 +171,23 @@ fn invoke(
         } else {
             format!("{name}.{method_name}")
         });
+    // The on-chain HTTP service calls the node-local XHttp service to
+    // discover the root configured on this node. Only that call is hosted.
+    #[cfg(feature = "live")]
+    if sender == account!("http").value
+        && id == account!("x-http").value
+        && method_name == Method::from_name("rootHost")
+        && s.data().current.service == sender
+        && s.data()
+            .vm
+            .modules
+            .contains_key(&account!("tokens+1").value)
+    {
+        return Ok(Frame {
+            value: psio::to_pssz(&"psibase.io".to_string()),
+            ..Frame::default()
+        });
+    }
     let old = std::mem::replace(
         &mut s.data_mut().current,
         Frame {
@@ -283,6 +313,16 @@ fn linker(engine: &Engine) -> R<Linker<Host>> {
             l.func_wrap("env", $name, $f).map_err(bad)?
         };
     }
+    // HTTP imports these for session mutation. RPCs must never enter
+    // a subjective transaction in the browser chain.
+    #[cfg(feature = "live")]
+    abi!("checkoutSubjective", || -> R<()> {
+        Err(bad("No subjective transactions"))
+    });
+    #[cfg(feature = "live")]
+    abi!("commitSubjective", || -> R<i32> {
+        Err(bad("No subjective transactions"))
+    });
     abi!("abortMessage", |mut c: C, p: u32, n: u32| -> R<()> {
         if n > 4096 {
             return Err(bad("oversized abort"));
@@ -338,7 +378,9 @@ fn linker(engine: &Engine) -> R<Linker<Host>> {
                     m: u32|
      -> R<u32> {
         if !(c.data().current.service == account!("db").value
-            && (db == 0 || db == 1 && m == 2 || db == 2 && m == 1))
+            && (db == 0
+                || db == 1 && if c.data().rpc { m == 1 } else { m == 2 }
+                || db == 2 && m == 1))
         {
             return Err(bad(format!("forbidden kvOpen {db} mode {m}")));
         }

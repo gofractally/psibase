@@ -490,3 +490,16 @@ fn foreign_requests_invalid_project_names_and_unknown_templates_never_prompt() {
     assert!(result.done && result.lines[0].contains("Cancelled"));
     assert!(!h.finished && h.saved.is_empty());
 }
+
+#[test]
+fn unpatched_hosts_cannot_claim_verification_or_open_the_bundle() {
+    let mut h = Host::new();
+    let opts = to_pssz(&(Some("/trusted".to_string()), Some("json".to_string())));
+    let message = h
+        .call(VIEW, "pside", "cmd_verify", opts.clone())
+        .unwrap_err();
+    assert!(message.contains("local PsiDE verification"));
+    assert!(h.call("other/view", "other", "cmd_verify", opts).is_err());
+    assert_eq!(h.opened, 0);
+    assert!(h.suggested.is_empty() && h.writes.is_empty());
+}
