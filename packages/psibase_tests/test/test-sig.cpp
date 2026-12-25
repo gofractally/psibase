@@ -83,12 +83,11 @@ TEST_CASE("ec")
    CHECK(TraceResult(t.pushTransaction(signedTrx)).failed("proofs and claims must have same size"));
    t.startBlock(0);
 
-   auto              packed_ec_trx = psio::to_pssz(ec_trx);
-   auto              data = sign(priv_key2, sha256(packed_ec_trx.data(), packed_ec_trx.size()));
-   SignedTransaction ec_signed = {
-       .transaction = psio::shared_pssz<Transaction>{ec_trx},
-       .proofs      = {{data.begin(), data.end()}},
-   };
+   // Signed as a key signs (the hash over the transaction's id and the id
+   // of the block it names), by a key that is not the claim's
+   auto ec_signed   = t.signTransaction(ec_trx);
+   auto data        = sign(priv_key2, t.hashToSign(ec_signed));
+   ec_signed.proofs = {{data.begin(), data.end()}};
 
    CHECK(TraceResult(t.pushTransaction(ec_signed)).failed("signature invalid"));
    t.startBlock(0);

@@ -276,6 +276,12 @@ fn check_native_row(name: &str, db: DbId, row: &Row) -> u16 {
             key_round_trip::<(u16, u8)>(&what, k);
             assert_eq!(psio::to_key(&r.key()), *k, "{}", what);
         }
+        // The record of recent blocks: one row for each slot written
+        (DbId::Native, RECENT_BLOCK_TABLE) => {
+            let r: RecentBlockRow = round_trip(&what, v);
+            key_round_trip::<(u16, u8, u8)>(&what, k);
+            assert_eq!(psio::to_key(&r.key()), *k, "{}", what);
+        }
         (DbId::Native, NOTIFY_TABLE) => {
             let r: NotifyRow = round_trip(&what, v);
             key_round_trip::<(u16, u8, u32)>(&what, k);
