@@ -101,6 +101,59 @@ the passkey can give.
    three in a row the vault makes the next try wait (1 s, doubling to
    64 s), whoever asks.
 
+### A secret key in a passkey's place (gofractally/psibase#3019)
+
+The node's admin can be a **secret key** instead of a passkey: 32 random
+bytes, which the admin page makes or the person brings, read and written
+as a WIF key and never as hex. The page uses them when they are typed and
+keeps nothing of them; they are asked for again at every sign-in and
+every change to the vault. It is a second choice on the page ("Other
+options"); the passkey stays the first.
+
+- The 32 bytes stand exactly where `prf` stands in step 2:
+  `U = HKDF-SHA256(key, salt empty, info "psibase node vault unlock v1")`.
+  Steps 3 to 7 are unchanged. The vault is shown the same `U` in the same
+  box and cannot tell a secret key from a passkey; a touch (step 6) is
+  the key typed again.
+- A passkey also signs its admin in, and a secret key has to do that too.
+  The page makes a **sign-in key** from the same 32 bytes: the P-256
+  private key derived as section 3 derives one, from the 32 bytes with
+  info "psibase node admin key sign-in v1". x-admin keeps its public half
+  (DER SubjectPublicKeyInfo) where it keeps a passkey's public key, and
+  the SHA-256 of that public half is the admin's identifier: it stands
+  wherever a passkey's credential id does, in x-admin's session and as
+  the vault's credential id.
+- `U` and the sign-in key are each derived from the 32 bytes under its
+  own label. Neither is the 32 bytes themselves, neither is derived from
+  the other, and the 32 bytes never leave the page. So what x-admin keeps
+  opens nothing in the vault, and `U`, which the node holds for the
+  moment of a touch, signs nobody in.
+- The proof, at a sign-in and when the admin is first set up (behind the
+  same one-time password as a passkey's enrolment, with one count of
+  wrong tries for both), is the sign-in key's signature (ECDSA with
+  SHA-256, r then s) over: "psibase node admin key proof v1", the purpose
+  ("enroll" or "sign-in"), the admin host and the one-time challenge as
+  text, each followed by a zero byte, then the SHA-256 of the box sent in
+  the same request (of nothing, if there is none). It is good for that
+  one challenge, that purpose, that host and that box. x-admin checks it
+  before the vault is asked anything, so a request without the key uses
+  up none of the vault's wrong tries (step 7).
+- x-admin keeps one admin, of one kind. Its state says which, and the
+  routes of the other kind refuse in words.
+- Nothing made from the key is told to anybody who is not signed in with
+  it: not the public half of the sign-in key, and not the identifier. A
+  key a person chose can be well formed and still be guessed, and either
+  value lets a guess be tested without asking the node.
+- What a copy of the node's disk gives: the vault file has, for each
+  admin, a public key made from `U` (section 3), and x-admin's database
+  has the sign-in key's public half. Each lets a guess at the 32 bytes be
+  tested without the node. Against 32 random bytes that is no use;
+  against a key made from a phrase it is. The page says so where a
+  person gives a key of their own.
+- The numbers are in `rust/node/psinode-vault/admin-key-vectors.json`,
+  written by the crate's test `admin_key_vectors` and read by the admin
+  page's test, x-admin's and the node's.
+
 ## 3. The master key and the admins (the node's half)
 
 - One master key `M`, 32 random bytes, drawn when the vault is made (the

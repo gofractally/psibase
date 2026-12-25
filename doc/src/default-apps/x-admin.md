@@ -5,12 +5,24 @@ The adminstrator service provides tools for monitoring and controlling the serve
 ## Authentication
 
 Access to `x-admin` is allowed only if
-- The request carries the session of the node's admin passkey (signed in at the admin page), or the short-lived token that page is given for the node's other local services, or
+- The request carries the session of the node's admin (signed in at the admin page with the admin's passkey, or with the admin's secret key on a node whose admin is one), or the short-lived token that page is given for the node's other local services, or
 - The user is logged in as a chain account that an admin has appointed.
 
 The first passkey is enrolled at the admin page with a one-time password taken from the environment variable `PSIBASE_ADMIN_ENROLL_PASSWORD` when the node starts. Signing in with the passkey also unlocks the node's vault.
 
 No network address makes a request an admin's (the loopback interface included).
+
+### An admin without a passkey
+
+The passkey is the first way and stays so. Under "Other options" on the same page, the node's admin can be a secret key instead: 32 random bytes, written as a WIF key. The page makes one and shows it once, to be kept in a password manager, or takes one the person brings. Use a key that was made at random: a key made from a phrase can be guessed by someone who copies the node's disk.
+
+- It is set up behind the same one-time password as a passkey. Five wrong passwords in all close both ways of setting the admin up until the node starts again.
+- The key is typed or pasted at every sign-in, and again at every change to the node's vault, where a passkey would be touched. The page keeps nothing of it once it is used: not in storage, in the address or in a log.
+- The key never leaves the page. Two things are made from it there, each under its own label: the secret that unlocks the node's vault, exactly as a passkey's answer gives one, and a key that signs the admin in. The node keeps only the public half of that sign-in key, which opens nothing in the vault, and tells it to nobody.
+- A node has one admin: a passkey or a secret key. The page shows the sign-in that fits, and the node refuses the other in words.
+- Whoever has the key is the node's admin. The node keeps no copy of it and cannot give a lost key back; without it, what the node's vault holds cannot be opened.
+
+What is made from the key and how a sign-in is proved is in `rust/node/psinode/VAULT.md`, section 2.
 
 ### Local test nodes
 
