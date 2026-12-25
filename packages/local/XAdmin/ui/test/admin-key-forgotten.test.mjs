@@ -305,8 +305,10 @@ test("the files that handle a key have nothing at module level that can change, 
     }
     assert.doesNotMatch(source("admin-key.ts"), /^\s*import\b/m, "admin-key.ts imports nothing: only the browser's own");
     for (const [, from] of source("admin-key-setup.ts").matchAll(/from\s+"([^"]+)"/g)) assert.match(from, /^\.\/(admin-key|admin-login)\.ts$/);
-    // What makes the proof and what sends it bring in nothing but the page's own files beside them: no package.
-    for (const file of ["admin-key-proof.ts", "admin-key-route.ts"]) for (const [, from] of source(file).matchAll(/from\s+"([^"]+)"/g)) assert.match(from, /^\.\/(admin-key-proof|admin-login|vault-box)\.ts$/, file);
+    // What makes the proof imports nothing either; what sends it, only the proof and the sign-in's file: no package.
+    assert.doesNotMatch(source("admin-key-proof.ts"), /^\s*import\b/m, "admin-key-proof.ts imports nothing: only the browser's own");
+    assert.ok([...source("admin-key-route.ts").matchAll(/from\s+"([^"]+)"/g)].length === 2);
+    for (const [, from] of source("admin-key-route.ts").matchAll(/from\s+"([^"]+)"/g)) assert.match(from, /^\.\/(admin-key-proof|admin-login)\.ts$/);
     // The two older files a key passes through have no variable at module level either.
     for (const file of ["vault-admin.ts", "vault-box.ts", "admin-login.ts"])
         for (const line of source(file).split("\n")) assert.doesNotMatch(line, /^(export\s+)?(let|var)\b/, `${file}: ${line}`);

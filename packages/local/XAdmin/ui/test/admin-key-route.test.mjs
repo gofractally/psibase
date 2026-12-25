@@ -347,6 +347,7 @@ test("set-up by key: the one-time password is checked without being spent, then 
     assert.deepEqual(b.sent.map((r) => r.path), ["/admin-login/key/enroll/begin"]);
     // The right one: the node says so, spends nothing, and has no admin yet.
     await keys.keyPassword(PASSWORD);
+    assert.equal(b.sent.length, 2, "the password is asked about once");
     assert.deepEqual(b.sent.at(-1).body, { password: PASSWORD });
     let state = await client.state();
     assert.deepEqual([state.enrolled, state.armed, state.keyAdmin, state.signedIn], [false, true, false, false]);
@@ -439,6 +440,13 @@ test("a node whose admin is a passkey, or that has none, refuses a key in words;
     const key = await readKey(KEY_TEXT);
     await assert.rejects(keys.signInKey(key), (e) => e.status === 409 && e.message === "This node's admin signs in with a passkey");
     assert.equal(hex(key), "00".repeat(32));
+    // What is not a key's 32 bytes is not sent for: said, and the node is asked nothing.
+    const fresh = armed();
+    for (const not of [new Uint8Array(31), new Uint8Array(33), KEY_TEXT, undefined]) {
+        await assert.rejects(fresh.keys.signInKey(not), /The secret key was not read: nothing was sent\./);
+        await assert.rejects(fresh.keys.enrollKey(PASSWORD, not), /The secret key was not read: nothing was sent\./);
+    }
+    assert.equal(fresh.b.sent.length, 0);
     // No vault to make a box for (a node without one): the set-up stands, and says nothing of a vault.
     const bare = armed();
     bare.standIn.state.vaultSilent = true;
