@@ -195,7 +195,7 @@ state; nothing here waits for it.
 | What `proof` signs | 60 bytes: the 16 bytes `psibase.dcommit` and one zero byte, the producer's number le64, `through` le32, `commit`. The verify service of the producer's claim is given the sha256 of these, as it is for a block's signature. A claim that names no service has the empty proof |
 | `BlockHeader.deltaSet` | The last optional member, after `previousDelta`: the fourth place after the fixed members. Absent, the header has the bytes it had. Present with `previousDelta` absent, `previousDelta` is a place that holds the byte `00` (PSSZ). The block id covers it (`header_without_auth_code` keeps every place after `authCode`) |
 | `Block.deltaCommits` | The last optional member, after `failedEvents`: `optional<vector<DeltaCommit>>`. Present exactly when the block includes a commit; an empty list is refused |
-| The execution hash | After the transactions and, where there is one, the record of failed events (`ff ff ff ff`, le32(length), the record): `fe ff ff ff`, le32(length of P), P, where P is the PSSZ of the list of commits. A block without commits feeds nothing. So `trxHash` covers the commits, and a block without its proofs is still held to them |
+| The tree under `trxHash` (`block-sections.md`, section 2) | The last leaf, after those of the transactions and, where there is one, of the record of failed events: `SHA-256( 03 ‖ P )`, where P is the PSSZ of the list of commits. A block without commits has no such leaf. So `trxHash` covers the commits, and a block without its proofs is still held to them |
 | Message 48, `DeltaCommitMessage` | `{commit: DeltaCommit}`, unsigned as a message, in a routing envelope to each producer |
 | Message 49, `DeltaRevealMessage` | `{through: u32, id: Checksum256}`, unsigned (C7), the same way |
 
@@ -440,9 +440,9 @@ first:
    tables 25 and 26 and the two rows (it ends at 23; 24 is missing
    too). `NativeFunctions.cpp`, `verifyWriteConstrained`: no branch
    for them (a service must not write them).
-4. **Anything that recomputes `trxHash` or the execution hash from a
-   block's body** (Merkle, Relay, the bridge's tests): the `fe ff ff
-   ff` section after the failed events.
+4. **Anything that recomputes `trxHash` or the root of its tree from a
+   block's body** (Merkle, Relay, the bridge's tests): the leaf of the
+   commits, after that of the failed events.
 5. **Explorer** may show a block's commits and a header's `deltaSet`;
    nothing depends on it.
 

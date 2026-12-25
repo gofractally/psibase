@@ -1,15 +1,18 @@
 # Block sections: what a block's body is and how its header names it
 
-A block's header no longer holds a Merkle root of its transactions. It holds
-`trxHash`, one hash made of two: one over what a node needs to compute the
-state, one over the proofs that the transactions were authorized. The body
-is three parallel sections, and the proofs section can be left off a block
-without changing the block. This file is the definition both nodes
-implement. The vectors are in `vectors/block-sections.json`.
+A block's header holds `trxHash`, one hash made of two things: the root of
+a tree over what a node needs to compute the state, and a hash over the
+proofs that the transactions were authorized. The tree has a leaf for each
+transaction, so one transaction can be shown to be in a block without the
+block's body. The body is three parallel sections, and the proofs section
+can be left off a block without changing the block. This file is the
+definition both nodes implement. The vectors are in
+`vectors/block-sections.json` and, for the tree alone,
+`vectors/transaction-tree.json`.
 
 A block can have a fourth section, `failedEvents` (the record of failed
 index events), after `proofs`. `header-v2.md`, section 10, defines it:
-its place in `Block`, in `executionHash` (section 2 here), in the stored
+its place in `Block`, in the tree (section 2 here), in the stored
 block (section 11) and in `BlockPartsMessage` (section 12). A block
 without it is, to the byte, the block this file describes.
 
@@ -88,8 +91,8 @@ does not have it.
 What a client pushes does not change: a `SignedTransaction` with its
 `proofs` and without `subjectiveData`. Nor does a transaction's id, the
 SHA-256 of its packed bytes, which a node computes where it needs it (for
-duplicates, for the verify services, for traces). No hash of one
-transaction is part of the header's hash.
+duplicates, for the verify services, for traces). The transaction's leaf
+of the tree is built on that id (section 2).
 
 All of a transaction's subjective data is needed to compute the state. An
 item is the value a subjective call returned to the transaction when the
@@ -110,7 +113,8 @@ a block leads to does not depend on the proofs section.
 ## 2. The hashes
 
 `le32(n)` is the four bytes of the 32-bit number `n`, least significant
-first. For a list of byte strings `v`:
+first. `‖` puts byte strings one after another. For a list of byte strings
+`v`:
 
 ```
 list(v) = le32(number of items of v)
@@ -122,27 +126,164 @@ For a block with transactions `0 .. n-1`, with `T[i]` the bytes of entry
 `i` of `proofs`:
 
 ```
-executionHash = SHA-256( for i in 0 .. n-1:  le32(length of T[i])  T[i]  list(S[i]) )
+leaf(i)       = SHA-256( 00 ‖ id of transaction i ‖ SHA-256( list(S[i]) ) )     32 bytes
+node          = the first 16 bytes of
+                SHA-256( 01 ‖ previous ‖ le32(level) ‖ le32(index) ‖ left ‖ right )
+executionRoot = the root of the tree over the block's leaves
 proofHash     = SHA-256( for i in 0 .. n-1:  list(P[i]) )
-trxHash       = SHA-256( executionHash  proofHash )          // 64 bytes
+trxHash       = SHA-256( executionRoot ‖ proofHash )
 ```
 
-- A block without transactions hashes nothing twice: `executionHash` and
-  `proofHash` are both the SHA-256 of the empty string, and `trxHash` is the
-  SHA-256 of those 64 bytes. There is no special case.
-- Each hash is over a sequence of items that each say how long they are, so
-  no two bodies give the same bytes to hash, and no item of one transaction
-  can be read as part of another.
-- Each hash can be fed one transaction at a time, in the order the
-  transactions are applied. A producer feeds a transaction to both hashes
-  at the moment the transaction joins the block it is building; a
-  transaction that failed, was deferred or was undone was never fed.
-  Finishing a block hashes 64 bytes.
-- `executionHash` is not stored anywhere. `proofHash` is a member of
+The id of transaction `i` is `SHA-256( T[i] )`, as everywhere. `previous`
+is the header's member: the id of the block before, and 32 zero bytes in a
+chain's first block.
+
+### The leaves
+
+A block's leaves, in this order:
+
+1. One for each transaction, in the order the transactions were applied:
+   `leaf(i)`, the hash of 65 bytes. The subjective data is hashed as its
+   list, by itself. A transaction without subjective data has the hash of
+   `00 00 00 00` there.
+2. Then, if the block has a record of failed events (`failedEvents`;
+   `header-v2.md`, section 10): `SHA-256( 02 ‖ F )`, with `F` the bytes of
+   the record.
+3. Then, if the block has commits to delta sets (`deltaCommits`;
+   `delta-set-attestation.md`, section 9): `SHA-256( 03 ‖ P )`, with `P`
+   the PSSZ of the list of commits.
+
+A block without a section has no leaf for it. A section that is there has
+its leaf, even if it holds no bytes. The first byte says what a hash is
+of: `00` a transaction, `01` a node, `02` the failed events, `03` the
+commits. So no leaf can be taken for a node, and no section for a
+transaction.
+
+The sections' leaves come after the transactions', so a transaction's
+leaf and its place (its number among the block's transactions, from 0)
+are the same whether or not the block has the sections. The tree above
+the leaves is not: a section adds a leaf, and with it the nodes and a
+transaction's path (below) can change.
+
+### The tree
+
+The tree over the leaves `[a, b)` (from leaf `a` up to, and without, leaf
+`b`):
+
+- one leaf (`b - a = 1`): the tree is that leaf, 32 bytes. No node is
+  made.
+- more: `k` is the largest power of two smaller than `b - a`. `left` is
+  the tree over `[a, a+k)`, `right` the tree over `[a+k, b)`, and the tree
+  is the node with `level = log2(k) + 1` and `index = a / 2^level`.
+
+`a` is always a multiple of `2^level`, so `index` is a whole number, and
+the node at `(level, index)` covers leaves from `index × 2^level` on.
+`left` is 32 bytes when `level` is 1 and 16 bytes otherwise. `right` is 32
+bytes when it is a single leaf and 16 bytes otherwise. So what a node
+hashes after `index` is 64 bytes long (two leaves), 32 (two nodes) or 48
+(a node and a lone leaf).
+
+| Leaves | Nodes, bottom up, as `(level, index)` over `[a, b)` |
+|---|---|
+| 2 | `(1,0)` over `[0,2)`, the top |
+| 3 | `(1,0)` over `[0,2)`; the top `(2,0)` over `[0,3)`, its right the leaf 2 |
+| 5 | `(1,0)`, `(1,1)`, `(2,0)`; the top `(3,0)` over `[0,5)`, its right the leaf 4 |
+| 6 | `(1,0)`, `(1,1)`, `(1,2)`, `(2,0)`; the top `(3,0)` over `[0,6)`, its right the node `(1,2)` |
+| 7 | `(1,0)`, `(1,1)`, `(1,2)`, `(2,0)`; `(2,1)` over `[4,7)`, its right the leaf 6; the top `(3,0)` |
+
+`executionRoot` is the tree over all the leaves:
+
+| Leaves | `executionRoot` | What `trxHash` hashes |
+|---|---|---|
+| none | no bytes | 32 bytes: `proofHash` |
+| one | the leaf, 32 bytes | 64 bytes |
+| more | the top node, 16 bytes | 48 bytes |
+
+No two of the three give the same bytes to hash.
+
+- The shape is the Merkle service's (RFC 6962), so the tree can be fed
+  one leaf at a time, in the order the transactions are applied. A
+  producer keeps one hash for each bit set in the number of leaves so
+  far, 32 at most. It feeds a transaction's leaf at the moment the
+  transaction joins the block it is building; a transaction that failed,
+  was deferred or was undone was never fed. It feeds each section's leaf
+  once, after the last transaction. Finishing a block hashes the nodes
+  from the last leaf to the top, and then the root with `proofHash`.
+- A node is 16 bytes and a leaf 32. What that is enough for, and what it
+  is not, is the rule of "What a path is for" below.
+- `proofHash` is fed one transaction at a time too. It needs nothing of
+  the tree and nothing of the header.
+- `executionRoot` is not stored anywhere. `proofHash` is a member of
   `Block`. `trxHash` is in the header and so in the block id.
+- Each leaf and each node hashes items of fixed lengths or one item that
+  runs to the end, after a first byte that says which it is, so no two
+  bodies give the same bytes to hash.
 
 The hashes do not depend on execution: a node can check them before it
 executes anything.
+
+### What a path is for: the sender, and nobody else
+
+The tree's inner nodes are 16 bytes on purpose: they keep a proof small
+(`TREE_NODE_LENGTH` in `rust/psibase/src/transaction_tree.rs`). Every node
+hashes the id of the block before, its level and its index, so nothing can
+be searched for before the block before is known.
+
+What that leaves: the producer of a block could, with about 2^64 hashes
+done within its own unbroken turn of blocks, make one block id stand over
+two different sets of transactions. Nobody else can.
+
+Therefore the proof of a transaction under this tree is for the sender of
+the transaction, about the sender's own transaction, and is not to be
+presented to a third party. Nothing that pays or releases anything to
+another party, and no other chain, may rely on it. Proofs for another
+party or another chain are the Merkle service's events, whose hashes are
+32 bytes.
+
+The leaves are 32 bytes: a leaf is built on the transaction's own id.
+
+### A path: one transaction without the body
+
+The **path** of a leaf is the other side of every node between the leaf
+and the root, from the leaf up. A hash of a path is 32 bytes where that
+other side is a lone leaf, and 16 bytes where it is a node. Beside the
+path go the leaf's **place** (its number among the block's leaves, from 0)
+and the **number of leaves** of the block, each a 32-bit number. A tree
+of one leaf has the empty path.
+
+The form of a path follows from the place and the number of leaves alone:
+for each step, the level and the index of the node it makes, the side the
+path comes up on, and whether the other side is 32 or 16 bytes. **Folding**
+a path makes those nodes in order, from the leaf, each from what was
+folded so far and the next hash of the path. What is left at the end is
+the root. Folding gives no root at all when the place is not below the
+number of leaves, when the path has another number of hashes than its
+form, or when one of them has another length than its form gives.
+
+A path that folds to a block's `executionRoot` shows that the leaf is in
+that block, at that place: every node commits its own level and index,
+and the first node of a path fixes the place of the leaf. A reader who
+has a header checks the root with the block's `proofHash`:
+`SHA-256( root ‖ proofHash )` is the header's `trxHash`. Only a
+transaction that was applied is in a block, so the path of a transaction
+shows that it ran, and the subjective data in its leaf says what it was
+billed.
+
+The number of leaves is not committed beside the root, and a path holds
+it only as far as it changes the form of the path. Leaf 0 of 6 and leaf 0
+of 7 have paths of one form, so that path folds to the root under either
+number. Leaf 0 of 5 and leaf 0 of 6 differ (the last other side is a lone
+leaf under 5 and a node under 6), and so do leaf 4 of 6 and leaf 4 of 7.
+Nothing here needs the number proven. A block with one leaf has no node:
+its root is the leaf, whatever the block before.
+
+The Rust functions are in `rust/psibase/src/transaction_tree.rs`
+(`TransactionTree`, `transaction_tree_path`,
+`fold_transaction_tree_path`) and `block_id.rs` (`BlockHashes`,
+`execution_root`, `trx_hash`). `vectors/transaction-tree.json` has trees
+of 0 to 11 leaves and of 812 to 814 with every leaf's inputs, the nodes,
+the roots, paths, and what folding gives for paths that are and are not a
+leaf's own (`vectors/README.md` describes its members).
 
 ## 3. What a node checks
 
@@ -151,8 +292,9 @@ A node that has a block with its three sections:
 1. computes `proofHash` from the proofs section and refuses the block if it
    is not the block's `proofHash` (`proofHash is not the hash of the proofs
    section`);
-2. computes `executionHash` from the other two sections, and `trxHash` from
-   the two hashes;
+2. computes `executionRoot` from the other two sections, the sections
+   after the proofs where the block has them, and the header's `previous`;
+   and `trxHash` from the root and `proofHash`;
 3. requires the id of the header it has built, with that `trxHash`, to be
    the block's id.
 
@@ -371,9 +513,10 @@ hex; `time` is decimal text, in seconds.
 | Member | |
 |---|---|
 | `transactions` | for each: `transaction` (the packed bytes), `id`, `subjectiveData` and `proofs` (the items) |
-| `executionPreimage`, `executionHash` | what section 2 hashes for the first two sections, and its SHA-256 |
-| `proofPreimage`, `proofHash` | the same for the proofs section |
-| `trxHash` | the SHA-256 of the two hashes |
+| `leaves` | the block's leaves in order (section 2), each 32 bytes: here one for each transaction |
+| `executionRoot` | the root of the tree over them: the empty string for the block without transactions, 32 bytes for the block of one, 16 bytes otherwise |
+| `proofPreimage`, `proofHash` | what section 2 hashes for the proofs section, and its SHA-256 |
+| `trxHash` | the SHA-256 of the root and the proof hash |
 | `previous`, `blockNum`, `time`, `producer`, `term`, `commitNum`, `consensusState` | the header's other members (`eventMerkleRoot` zero, the optional ones absent) |
 | `header` | the PSSZ of the header |
 | `blockId` | the id |
@@ -387,9 +530,10 @@ and false: `version`, `proofs`, `compressed`, `frame` (the type byte, then
 the PSSZ) and `log`.
 
 A reader builds each block from `transactions` and the header's members,
-finds the two preimages, the three hashes, the header, the id and the four
-encodings, decodes each encoding and encodes it back to the same bytes, and
-finds that the block without its proofs section has the same id.
+finds the leaves, the root, the proof preimage, the two hashes, the header,
+the id and the four encodings, decodes each encoding and encodes it back to
+the same bytes, and finds that the block without its proofs section has the
+same id.
 
 `initBefore`: the frames of the `InitMessage` as it was before
 (`01 04 00 00 00 00`, version 0; `01 05 01 00 00 00 01` and `... 00`,
@@ -399,8 +543,9 @@ version 1). A reader finds that none of them decodes.
 
 `failedEvents`: one block with its section of failed events
 (`header-v2.md`, section 10). `of` names the block of `blocks` it is made
-from; `failedEvents` is the record; `executionPreimage`, `executionHash`,
-`trxHash`, `header`, `blockId` are the block's with the section, and
+from; `failedEvents` is the record; `leaves` (the transactions' leaves
+and, last, the record's), `executionRoot`, `trxHash`, `header`, `blockId`
+are the block's with the section, and
 `blockIdWithoutTheSection` is the id of the block of `blocks`. `block`,
 `blockWithoutProofs`, `signedBlock`, `signedBlockWithoutProofs`,
 `storedPlain`, `storedPlainWithoutProofs`, `frame` and
@@ -437,10 +582,10 @@ V: `header`, `blockId`, `signedBytes`; `signedBlock` and
 a list.** `Block.subjectiveData` is `vector<vector<bytes>>`, not a vector
 of optionals: "absent" cannot be written in a block. A transaction that
 made no subjective call has the empty list, which is encoded as a list of
-no items and fed to `executionHash` as `00 00 00 00` after the
-transaction's bytes. An item of no bytes is fed as `00 00 00 00` in its
-place in the list (a count of one more, then a length of zero): a call
-that returned nothing is not the same as no call.
+no items and hashed for the transaction's leaf as `00 00 00 00`. An item
+of no bytes is hashed as `00 00 00 00` in its place in the list (a count
+of one more, then a length of zero): a call that returned nothing is not
+the same as no call.
 
 - In a `SignedTransaction` (what a client pushes, what a service is called
   with) `subjectiveData` is still optional. A pushed transaction has it
@@ -452,12 +597,13 @@ that returned nothing is not the same as no call.
   for a transaction of a block; what can is `block sections differ in
   length` (R6).
 
-V: block 3, transaction 1 (no subjective data: its part of
-`executionPreimage` ends `00000000`); block 3, transaction 3 (an item of no
-bytes); every transaction of block 4.
+V: block 3, transaction 1 (no subjective data: its leaf is over the
+SHA-256 of `00000000`); block 3, transaction 3 (an item of no bytes);
+every transaction of block 4.
 
 **R3. The first block has no special case.** The block that boots a chain
-(block 2, `previous` zero) has the same three sections and the same hashes.
+(block 2, `previous` zero) has the same three sections and the same hashes:
+the nodes of its tree are mixed with the 32 zero bytes of its `previous`.
 Its transactions have no claims (`Genesis block may not have proofs`, as
 before), so each entry of `proofs` is the empty list and `proofHash` is the
 SHA-256 of `00 00 00 00` for each transaction; the section is there (a list
@@ -551,10 +697,11 @@ block a node is given by a peer (`BlockMessage`), in this order:
 2. a node that verifies proofs refuses a block without its proofs section
    (`block has no proofs section`, section 4);
 3. **the body check**: the three sections have one length (R6);
-   `executionHash` is computed from `transactions` and `subjectiveData`;
+   `executionRoot` is computed from `transactions`, `subjectiveData`, the
+   sections after the proofs and the header's `previous` (section 2);
    `proofHash` is computed from `proofs` if the section is there and must
    equal the block's `proofHash` member, else the member is taken as it
-   came; and `SHA-256(executionHash proofHash)` must equal the header's
+   came; and `SHA-256(executionRoot ‖ proofHash)` must equal the header's
    `trxHash`. A block that fails any of these is refused with the one
    message `block body does not match trxHash` (after the block's number
    and id, as the node's other messages of a block);
@@ -569,16 +716,21 @@ not passed on, and the connection to the peer that sent it is closed.
 The check is before the signature because it costs less than a signature
 and needs nothing but the block.
 
-The check is the same hashing as section 2, once over the sections: on the
-bench chain (section 10) it took as long as feeding the two hashes during
-execution, within 1 % (about 0.7 us a transfer, 900 us for a block of
-1,300, on a quiet machine). A node does not hash a body twice: a block
-that passed the check is executed without feeding the hashes again, and
+The check is the same hashing as section 2, once over the sections. (When
+the body was hashed in a row, before the tree, the check took as long on
+the bench chain of section 10 as feeding the two hashes during execution,
+within 1 %: about 0.7 us a transfer, 900 us for a block of 1,300, on a
+quiet machine. The tree hashes each transaction's bytes once, as that
+did, and adds three short hashes a transaction: of its subjective data,
+its leaf, and about one node. It has not been measured on that chain.) A
+node does not make the tree of a body twice: a block
+that passed the check is executed without feeding the tree again, and
 the header it writes has the `trxHash` and the block the `proofHash` that
 were checked. That is safe because execution runs every transaction of
 exactly those sections, in order, or fails the block. A block that did
 not come through this check (one read back from the block log, one a
-producer builds) is hashed as it is executed or built.
+producer builds) is hashed as it is executed or built, each transaction's
+leaf from the id its execution computed.
 V: any block of `blocks`, altered in one byte of `transactions`, of
 `subjectiveData` or of `proofs`, or in its `proofHash` member, or with a
 section one entry short, fails the check with the same header and id; the
@@ -611,7 +763,9 @@ is in the lock files, for package sites), so none was linked. The machine
 is shared and was busy: sizes are exact, speeds moved by a factor of two
 between runs and are for comparing rows, not for quoting. The last two
 columns are for a block of 1,300 transfers; the hashes of section 2 cost
-about 900 us for such a block.
+about 900 us for such a block (measured when the body was hashed in a
+row; the tree adds three short hashes a transaction and was not measured
+on this chain).
 
 **The bench repeats itself more than a chain would**: its transfers are
 among few accounts with few keys, and a transfer differs from another in a
