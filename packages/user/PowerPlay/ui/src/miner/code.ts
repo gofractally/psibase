@@ -15,7 +15,7 @@
 
 const PIECE = 1 << 16;
 
-export function codeNotCompressed(module: Uint8Array): Uint8Array {
+export function codeNotCompressed(module: Uint8Array): Uint8Array<ArrayBuffer> {
     if (module.length === 0) return Uint8Array.of(0x06);
     const code = new Uint8Array(module.length + 3 * Math.ceil(module.length / PIECE) + 1);
     let at = 0;

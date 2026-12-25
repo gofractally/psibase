@@ -353,12 +353,17 @@ carries and the producers' signatures on it, which need only the lower of the ch
 thresholds (`vectors/snapshot-signature-threshold.json`). A code row in a signed state that
 no block could have written is therefore possible only if that many producers signed it.
 
-**Code a node is about to compile.** Every run of a service first checks that the code's
-row IS THERE, whether the node holds the code's compiled form or not (`service code record
-is missing` where it is not: a node that holds the compiled form and one that does not give
-the same answer). A node that holds the compiled form (in memory, or in its store of
-compiled modules, under the code's hash, its version and the limits it was compiled with)
-then runs it and does not read the row. Otherwise it reads the code's row, holds it to
+**Code a node is about to compile.** The first time a transaction uses a service, the node
+checks that the code's row IS THERE, whether it holds the code's compiled form or not
+(`service code record is missing` where it is not: a node that holds the compiled form and
+one that does not give the same answer). It is checked once for a service in a transaction:
+what the node made at the first use is kept to the transaction's end, so a service that was
+already used keeps running in that transaction after its code's row is removed in it. (A
+service the transaction also calls in a changed run mode, as a callback or a subjective
+call, is made once more for that mode, with the same check.) A node that holds the compiled
+form (in memory, or in its store of compiled modules, under the code's hash, its version
+and the limits it was compiled with) then runs it and does not read the row. Otherwise it
+reads the code's row, holds it to
 checks 5 and 6 again, and admits the module again before it compiles it: with the chain's
 limits as they are now, which may have changed since the row was written, and by the rule
 that also lets through what a node's own services import. The chain's own rule for imports
@@ -402,16 +407,17 @@ it is (nothing is written and nothing is told). Otherwise, in this order:
 
 - the account lets go of the code it ran (`Missing reference count` where `setcode` holds
   no count for that code, which happens only before `init`, below);
-- where the account is a verify service and a change of the producers is pending, the
-  action aborts: `Cannot update verify services while a consensus update is pending`;
+- where the account is a verify service and a change of the producers is pending that was
+  not made in this same block, the action aborts: `Cannot update verify services while a
+  consensus update is pending`;
 - the account's row is written, or removed where the account then has neither code nor
   flags, and the change is told;
 - the new code gains a holder (`Integer overflow` where the count would wrap), and the
   code's row is written only where the code had no holder.
 
-An account with no row whose code is removed is not "left as it is": the version asked for
-is the chain's default and the missing row's is 0, so the change is told, and no row is
-written.
+An account with no row whose code is removed is not "left as it is" unless the version
+comes to 0: the version is the one named, or the chain's default where 0 is named, and the
+missing row's is 0. So with the default at 1 the change is told, and no row is written.
 
 - An action that names code already stored by its hash (`setCodeStaged`) is given no bytes
   and states no size. A staged code counts as a holder. When the account takes it, the
@@ -429,13 +435,18 @@ written.
   - an upload or a staging of the same bytes finds no count: the same row is written again
     (checked again, counted nothing more), and one holder is counted where the first
     block's services hold the code too;
+  - whoever uploaded or staged those bytes and then lets go of them (its own `setCode` to
+    other code or to none, or `unstageCode`) takes that count to 0, and the code's row is
+    removed from under the first block's services. No first-block account has to act;
   - a first-block account that changes or removes its code aborts with `Missing reference
     count` where nobody has uploaded or staged the same bytes since. Where somebody has, it
     takes one from THAT count, and at 0 the code's row is removed from under whoever still
     runs it;
-  - a first-block account that takes staged code equal to the code it runs gives back the
-    staged row's hold, the only one counted: the count comes to 0 and the row of the code
-    it runs is removed.
+  - a first-block account that takes staged code which is the code it runs, under the same
+    type and version, gives back the staged row's hold: where that was the only one
+    counted, the count comes to 0 and the row of the code it runs is removed. (The first
+    block stores a version as it was given; staged code is under the resolved one. Where
+    the two differ the account does not "run it already", and the bullet before applies.)
 
   None of this can happen once `init` has run: it counts every account's row and every
   staged row. The system's own package marks `setcode` to be initialised, so its boot runs
