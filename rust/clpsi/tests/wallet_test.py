@@ -387,8 +387,9 @@ class User:
 
     def call(self, service, method, args=None, yes=False, at_least=0):
         """`at_least`: read no earlier than that block (a block a call
-        before said its transaction was applied in): clpsi asks again
-        until the node's answer is of that block."""
+        before said its transaction was applied in): where the node's
+        answer is of an earlier one, clpsi asks once more when the node
+        says that block."""
         out = self.clpsi('call', service, method, json.dumps(args or {}), *(['--yes'] if yes else []),
                          *(['--at-least-block', str(at_least)] if at_least else []))
         return json.loads(out)
@@ -1617,14 +1618,15 @@ def c7_refused(alice):
 
 
 def c8_module_changed(alice):
-    print('C8: a running instance learns that its module changed, and is started again')
+    print('C8: a plugin whose file changed is started again when its view is entered again, and not before')
     work = tempfile.mkdtemp(prefix='clpsi-module-')
     # (An app's modules are at client/client-plugin.wasm and cli/cli.wasm of its directory.)
     for name in ('client/client-plugin.wasm', 'cli/cli.wasm'):
         os.makedirs(os.path.dirname(work + '/' + name), exist_ok=True)
         shutil.copy(DEV + '/' + name, work + '/' + name)
-    env, dev = alice.env, alice.dev
-    alice.env = dict(env, CLPSI_MODULE_CHECK_MS='1000')
+    dev = alice.dev
+    # (A file of a `--dev` directory: nothing tells of a file on disk, so it is read again whenever a view
+    # is opened or entered. A site's file is asked for there when the node told that the site changed.)
     alice.dev = dev + ['--dev', 'tokens=' + work]
 
     def change(tag):
@@ -1638,24 +1640,19 @@ def c8_module_changed(alice):
         change(b'one')
     try:
         threading.Thread(target=later, daemon=True).start()
-        screen = alice.headless(n('until:PSI dump until:was_updated_on_the_network until:PSI dump'), size='130x30')
+        # The wallet from the list; the file changes while its view is in front (the wait); then home and back.
+        screen = alice.headless(n('until:Your_apps 1 until:PSI dump wait:9000 dump F1 until:Your_apps F1 '
+                                  'until:was_updated_on_the_network until:PSI dump'), app=None, size='130x30')
         parts = screen.split('----\n')
-        check('was updated' not in parts[0] and 'tokens was updated on the network' in parts[1].splitlines()[0],
-              'the terminal says on its frame that the wallet was updated and started again')
-        check(shows_net(parts[1]) and 'Live · head block' in parts[1], 'and the new instance rebuilt what it shows from the node')
-        check('tokens: its client plugin changed on the network: it is started again' in log_of(alice), 'clpsi compared the module with what it started (every second here)')
-        s = alice.session('tokens')
-        s.call('send', {'token': 1, 'to': 'bob', 'amount': '0.0001', 'memo': 'before', 'require_ack': False})
-        check(len(s.call('requests', PAGE)['edges']) == 1, 'a session: one command on the instance\'s record (a transient table)')
-        change(b'two')
-        deadline = time.time() + 20
-        while time.time() < deadline and len(s.call('requests', PAGE)['edges']) != 0:
-            time.sleep(0.5)
-        check(s.call('requests', PAGE)['edges'] == [] and s.call('summary')['status'] == 'live',
-              'the module changed again: a new instance (its transient tables are new), live')
-        s.close()
+        check('was updated' not in parts[0] and 'was updated' not in parts[1],
+              'the view that stays in front keeps its plugin: nothing is started again while it is looked at')
+        check('tokens was updated on the network' in parts[2].splitlines()[0],
+              'come back to, the terminal says on its frame that the wallet was updated and started again')
+        check(shows_net(parts[2]) and 'Live · head block' in parts[2], 'and the new instance rebuilt what it shows from the node')
+        check(log_of(alice).count('tokens: its client plugin changed on the network: it is started again') == 1,
+              'clpsi read the plugin\'s file again when the view was entered again, and started it once')
     finally:
-        alice.env, alice.dev = env, dev
+        alice.dev = dev
 
 
 LANDING = os.environ.get('CLPSI_LANDING_SCREENS', CHAIN + '-landing-screens.txt')
@@ -2672,19 +2669,20 @@ def c19_broker_process(bob):
           'the wallet\'s view of that terminal was started by the process for terminal 2, not in the broker: %s' % (ran[-1:] or 'no such line'))
     # A terminal that comes with other settings while nobody is attached: that process ends, and one with the newcomer's settings starts.
     env = bob.env
-    bob.env = dict(env, CLPSI_MODULE_CHECK_MS='59000')
+    # (`vserver` is what the fuel app is without the variable: the setting is another, what it does is not.)
+    bob.env = dict(env, CLPSI_FUEL_APP='vserver')
     try:
         other = bob.headless(n('until:PSI dump'), size='110x24')
     finally:
         bob.env = env
-    check(shows_net(other) and 'a terminal came with another `$CLPSI_MODULE_CHECK_MS`' in log() and log().count('the broker process of bob runs') == started + 2,
+    check(shows_net(other) and 'a terminal came with another `$CLPSI_FUEL_APP`' in log() and log().count('the broker process of bob runs') == started + 2,
           'a terminal with another setting, nobody attached: the process ends (it names the setting) and a new one starts')
     # With a terminal attached, another with other settings is refused in words that name the setting.
     held = subprocess.Popen([CLPSI, *bob.node, *bob.dev, 'open', '--headless', '--size', '110x24', '--keys', 'until:Your_apps wait:8000'],
-                            env=dict(env, CLPSI_MODULE_CHECK_MS='59000'), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                            env=dict(env, CLPSI_FUEL_APP='vserver'), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     time.sleep(3)
     refused = bob.clpsi('open', 'tokens', '--headless', '--keys', 'dump', ok=False)
-    check(refused.returncode != 0 and 'another `$CLPSI_MODULE_CHECK_MS`' in refused.stderr and '--private' in refused.stderr,
+    check(refused.returncode != 0 and 'another `$CLPSI_FUEL_APP`' in refused.stderr and '--private' in refused.stderr,
           'with a terminal attached, one that comes with another setting is refused in words: ' + refused.stderr.strip()[-150:])
     # --private: a broker of the process's own, whatever runs; it is a second view while the broker process has the lock.
     private = bob.clpsi('open', '--headless', '--private', '--size', '110x24', '--keys', 'until:Your_apps dump')

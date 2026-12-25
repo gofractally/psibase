@@ -222,11 +222,31 @@ pub enum Msg {
     },
     /// A subscription that was held back is due.
     Subscribe(events::Command),
+    /// A read's answer came under the block it was asked for and waits
+    /// for the event socket to say that block ([`answer_at_least`]): the
+    /// socket is opened if there is none.
+    BlockAwaited,
+    /// The block the answer to a read of `app`'s plugin was given with
+    /// (none: the node said no block), and the block it was asked for
+    /// ([`Driver::judged`]).
+    Judged {
+        app: String,
+        asked: u32,
+        answered: Option<u32>,
+    },
     /// A plugin's call that waited to learn how its service takes a
     /// query ([`crate::pql`]): that is known now.
     DoorKnown(HostCall),
-    /// The modules that are no longer what their app has: (service, file).
-    Modules(Vec<(String, String)>),
+    /// What asking for `app`'s client plugin file again came to
+    /// ([`Driver::entered`]). `seen`: the highest block the node had told
+    /// of when it was asked (`Driver::sites_seen`); `forks`: how often the
+    /// chain had switched forks by then.
+    Asked {
+        app: String,
+        seen: u32,
+        forks: u64,
+        answer: Result<crate::apps::Again>,
+    },
     /// A transaction of this session was applied: what its reply said.
     AppliedAt(LastApplied),
     /// Whether the node still takes this client's key for the signed-in
@@ -937,49 +957,159 @@ pub fn retry_after(failures: u32) -> Duration {
     }
 }
 
-/// How often an answer of too early a block is asked for again, and how
-/// long apart: about 10 s in all. Then the answer is given as it is.
-const ASK_AGAIN: (u32, Duration) = (34, Duration::from_millis(300));
+/// WHAT THE EVENT SOCKET LAST SAID OF THE NODE'S BLOCKS, for a read that
+/// waits for one ([`answer_at_least`]). It is told on a watch channel
+/// ([`Driver::waits`]): whoever waits is woken when the socket speaks,
+/// and by nothing else.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Says {
+    /// The head it said last, on the connection it has (0: none yet).
+    pub(crate) head: u32,
+    /// It says nothing now: the connection is gone, or the node has no
+    /// place for it. (Not so while it is being opened.)
+    pub(crate) down: bool,
+    /// How many heads it has said in all, on whichever connection: what
+    /// a wait that is bounded in blocks counts ([`BLOCKS_WAITED`]).
+    pub(crate) blocks: u64,
+}
+
+/// HOW MANY BLOCKS AN EARLY ANSWER WAITS FOR ITS OWN, AT MOST: counted as
+/// the event socket says them, never in time. It is the 3 blocks beyond
+/// which the node itself does not wait for a block (`MAX_AHEAD` in
+/// rust/node/psinode-http/src/parking.rs; this client's library has the
+/// number as `NEAR_BLOCKS`).
+///   - An answer that is further short than this when it comes (by the
+///     socket's head; where the socket has said none, by the answer's
+///     own block) waits for none: it is given as it is, at once.
+///   - One that waits is given as it is when the socket has said this
+///     many blocks and none was its own.
+/// So nobody is left waiting on a node that lags, and nobody is handed
+/// an answer by a clock.
+const BLOCKS_WAITED: u32 = psibase_client_plugin::stamp::NEAR_BLOCKS;
+
+/// What a read is given to wait with, should its answer be of too early
+/// a block ([`Driver::waits`]).
+pub(crate) struct Waits {
+    /// The app whose plugin asked: whose answer it is ([`Msg::Judged`]).
+    app: String,
+    tx: mpsc::UnboundedSender<Msg>,
+    says: tokio::sync::watch::Receiver<Says>,
+}
+
+/// AN ANSWER THAT AN APP'S PLUGIN WAS GIVEN UNDER THE BLOCK IT WAS ASKED
+/// FOR ([`Driver::behind`]): what the app shows may be without what its
+/// person did last.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Behind {
+    /// The block the read was made for.
+    pub asked: u32,
+    /// The block the answer that was given is of.
+    pub answered: u32,
+}
+
+/// The block `answer` says it is of, where that is below `at_least`.
+fn under(answer: &psibase_client_plugin::stamp::Stamped, at_least: u32) -> Option<u32> {
+    answer
+        .block
+        .as_ref()
+        .map(|block| block.number)
+        .filter(|number| *number < at_least)
+}
 
 /// A query's answer, of block `at_least` or later where one is asked for
-/// (`--at-least-block`): an answer the node stamps with an earlier block
-/// is asked for again. An answer with no stamp is taken as it is.
+/// (the session's own last transaction, `--at-least-block`, a plugin's
+/// `read_at`). An answer with no stamp is taken as it is.
 async fn read_at_least(
     node: &Node,
     service: &str,
     request: &host::Query,
     at_least: u32,
     why: &str,
+    waits: Waits,
 ) -> Result<psibase_client_plugin::stamp::Stamped> {
-    answer_at_least(service, at_least, why, || {
-        node.read(service, &request.content_type, request.body.clone())
+    answer_at_least(service, at_least, why, waits, |block| {
+        node.read(service, &request.content_type, request.body.clone(), block)
     })
     .await
 }
 
-/// [`read_at_least`], whichever way the node is asked (`read`).
+/// [`read_at_least`], whichever way the node is asked (`read`, which is
+/// given the block to ask for).
+///
+/// EVERY ASK NAMES THE BLOCK TO THE NODE (`Psibase-At-Least-Block`, as
+/// the browser's host sends it: [`Node::read`]). A node that honours it
+/// waits for the block itself and answers with it: then there is no
+/// early answer, and nothing of what follows happens. What follows is
+/// for the answer a node did not wait for, or waited for in vain.
+///
+/// AN ANSWER THE NODE STAMPS WITH A BLOCK BELOW `at_least` IS ASKED FOR
+/// ONCE MORE, AND ON NO CLOCK. The node says its blocks on the event
+/// socket: the answer waits until the socket has said a head of
+/// `at_least` or later ([`Says`]; the driver opens the socket if there is
+/// none, [`Msg::BlockAwaited`]), and then the node is asked once more.
+///   - THAT ONE MORE ANSWER IS GIVEN AS IT IS, whatever block it is of.
+///     Nothing asks a third time: the plugin's next read is a new ask.
+///   - THE WAIT IS BOUNDED IN BLOCKS ([`BLOCKS_WAITED`]): an answer too
+///     far below `at_least` waits for nothing, and one that waits is
+///     given as it is when the socket has said that many blocks and none
+///     was its own. Neither is asked for once more.
+///   - WHILE THE SOCKET IS DOWN (it could not be opened, its connection
+///     is gone, the node has no place for it) nothing says a block, so
+///     nothing is waited for: the answer that came is given as it is, at
+///     once.
+///   - The block the answer was given with is told to the driver
+///     ([`Msg::Judged`]), which says to the person what was given under
+///     the block asked for.
 async fn answer_at_least<Read, Answer>(
     service: &str,
     at_least: u32,
     why: &str,
+    mut waits: Waits,
     read: Read,
 ) -> Result<psibase_client_plugin::stamp::Stamped>
 where
-    Read: Fn() -> Answer,
+    Read: Fn(u32) -> Answer,
     Answer: std::future::Future<Output = Result<psibase_client_plugin::stamp::Stamped>>,
 {
-    let mut answer = read().await?;
-    for _ in 0..ASK_AGAIN.0 {
-        match &answer.block {
-            Some(block) if block.number < at_least => {
-                // (Said for whoever looks: a read made for a block was
-                // answered as of an earlier one.)
-                crate::dev_log(&format!("{service}: a read for block {at_least} ({why}) was answered as of block {}: asked again", block.number));
-                tokio::time::sleep(ASK_AGAIN.1).await;
-                answer = read().await?;
+    let mut answer = read(at_least).await?;
+    if let Some(block) = under(&answer, at_least) {
+        // What the socket had said when this answer came: the blocks it
+        // says from here on are the ones counted.
+        let heard = *waits.says.borrow();
+        // The node's head as far as it is known here: the socket's word,
+        // and where it has said none (on this connection, or there is
+        // no socket yet) the answer's own block.
+        let head = match heard.head {
+            0 => block,
+            head => head,
+        };
+        let near = at_least.saturating_sub(head) <= BLOCKS_WAITED;
+        // (Said for whoever looks: a read made for a block was answered
+        // as of an earlier one.)
+        let then = match near {
+            true => "asked once more when the node says that block",
+            false => "too far to wait for, given as it is",
+        };
+        crate::dev_log(&format!("{service}: a read for block {at_least} ({why}) was answered as of block {block}, the node's head being block {head}: {then}"));
+        if near {
+            let _ = waits.tx.send(Msg::BlockAwaited);
+            let last = heard.blocks + u64::from(BLOCKS_WAITED);
+            let said = waits
+                .says
+                .wait_for(|says| says.down || says.head >= at_least || says.blocks >= last)
+                .await
+                .is_ok_and(|says| !says.down && says.head >= at_least);
+            if said {
+                answer = read(at_least).await?;
             }
-            _ => break,
         }
+    }
+    if at_least != 0 {
+        let _ = waits.tx.send(Msg::Judged {
+            app: waits.app,
+            asked: at_least,
+            answered: answer.block.as_ref().map(|block| block.number),
+        });
     }
     Ok(answer)
 }
@@ -1172,13 +1302,31 @@ pub enum Answer {
 /// again for a terminal that is there, is asked there.
 pub use psibase_client_plugin::no_terminal;
 
+/// What a subscription whose answer was of too early a block waits for
+/// the event socket to say ([`Sub::waits_for`]).
+#[derive(Debug, Clone, Copy)]
+struct Awaited {
+    /// Its block: when the socket says it, or a later one, the
+    /// subscription is asked for once more.
+    block: u32,
+    /// How many heads below that block the socket may still say: with
+    /// the last of them it is asked for once more all the same
+    /// ([`BLOCKS_WAITED`]).
+    heads: u32,
+}
+
 struct Sub {
     call: u64,
     app: String,
-    /// What was asked, to ask it again where its answer is of too early a
-    /// block (`--at-least-block`), and how often that was done.
+    /// What was asked, to ask it once more where its answer is of too
+    /// early a block (the session's own last transaction,
+    /// `--at-least-block`), and whether that was done.
     command: Option<events::Command>,
-    asked_again: u32,
+    asked_again: bool,
+    /// What the event socket is to say before it is asked for that once
+    /// more: its answer was of too early a block, and the node is not
+    /// subscribed to meanwhile.
+    waits_for: Option<Awaited>,
     /// The block its query was answered at, once it was.
     answered: Option<u32>,
     answered_at: Option<Instant>,
@@ -1254,10 +1402,10 @@ pub struct Terminal {
     /// until the terminal acts on them.
     pub presentations: VecDeque<Presentation>,
     pub dismissed: VecDeque<Presentation>,
-    /// Apps whose client plugin was started again because it changed
-    /// (`true`), or whose view is to be (`false`): until the terminal
-    /// acts on it (each terminal starts its own view again).
-    pub restarted: VecDeque<(String, bool)>,
+    /// Apps whose client plugin was started again because it changed:
+    /// until the terminal acts on it (each terminal starts its own view
+    /// of the app again).
+    pub restarted: VecDeque<String>,
     /// The network no longer takes this client's key for the signed-in
     /// account (it was replaced): until the terminal acts on it.
     pub key_replaced: bool,
@@ -1300,9 +1448,9 @@ pub struct Terminal {
     /// another terminal's sign-in screen. (Every terminal of this user on
     /// this home lends from the same store, so each has it of its own.)
     pub kept: crate::keep::Kept,
-    /// Read no earlier than this block (`--at-least-block`): an answer of
-    /// an earlier block is asked for again, a bounded number of times.
-    /// The client asks again; the node holds nothing.
+    /// Read no earlier than this block (`--at-least-block`): the node is
+    /// told the block, and an answer of an earlier one is asked for once
+    /// more, within a bound of blocks ([`answer_at_least`]).
     pub at_least: u32,
     /// Whether a view can be brought to the front here (a screen is
     /// open): otherwise a plugin's `present` is answered "not now".
@@ -1347,12 +1495,6 @@ pub struct Driver {
     /// By app: how many of its subscriptions in a row came to nothing, and
     /// when the last did. See [`retry_after`].
     failed_subs: HashMap<String, (u32, Instant)>,
-    /// How often the running modules are compared with what their apps
-    /// have now (`CLPSI_MODULE_CHECK_MS`; default a minute), when that was
-    /// last done, and whether it is being done.
-    module_check: Duration,
-    last_module_check: Instant,
-    checking_modules: bool,
     /// The network no longer takes this client's key for the signed-in
     /// account (it was replaced): every terminal there is was told
     /// (`Terminal::key_replaced`), and one that comes later is.
@@ -1380,6 +1522,22 @@ pub struct Driver {
     /// The highest block the node told this client of on the event
     /// socket: see `push_after`.
     told_of: u32,
+    /// FROM WHICH BLOCK ON EACH SERVICE THAT TELLS OF CHANGED SITES IS
+    /// HEARD ([`crate::site_changed`], `events::Event::Heard`); a service
+    /// that is not heard now has no entry. See `heard_from`.
+    sites_heard: HashMap<AccountNumber, u32>,
+    /// The block of the last change of its site that the node told, for
+    /// each app whose client plugin runs here (`site_changed`).
+    sites_changed: HashMap<String, u32>,
+    /// The apps whose client plugin file is being asked for again
+    /// (`entered`).
+    asking: std::collections::HashSet<String>,
+    /// How often the chain switched forks or the event connection was
+    /// lost (`sites_of_another_branch`).
+    forks: u64,
+    /// The highest block the node told of on the event socket since then:
+    /// an answer the node gives now is of that block at least.
+    sites_seen: u32,
     /// For tests (`CLPSI_BREAK_QUERY=<service>:<n>`): the next `n`
     /// subscriptions of that service are sent with a query its service
     /// does not answer.
@@ -1391,6 +1549,12 @@ pub struct Driver {
     break_compiled: bool,
     pub connection: Connection,
     pub head: Option<Head>,
+    /// What the event socket last said of the node's blocks, for the
+    /// reads that wait for one ([`Says`], [`Driver::waits`]).
+    says: tokio::sync::watch::Sender<Says>,
+    /// THE APPS THAT WERE GIVEN AN ANSWER OF TOO EARLY A BLOCK, and have
+    /// had none since that is of the block asked for ([`Driver::judged`]).
+    pub behind: HashMap<String, Behind>,
     tables: HashMap<String, Tables>,
     /// The files the user chose, by app: what a plugin may read or write
     /// ([`crate::files`]). The session's: gone with it.
@@ -2156,15 +2320,6 @@ impl Driver {
             subs: HashMap::new(),
             next_sub: 0,
             failed_subs: HashMap::new(),
-            module_check: Duration::from_millis(
-                std::env::var("CLPSI_MODULE_CHECK_MS")
-                    .ok()
-                    .and_then(|ms| ms.parse().ok())
-                    .unwrap_or(60_000u64)
-                    .max(200),
-            ),
-            last_module_check: Instant::now(),
-            checking_modules: false,
             key_was_replaced: false,
             second_view: false,
             broker_lock: None,
@@ -2173,6 +2328,11 @@ impl Driver {
             session_over_said: false,
             last_applied: None,
             told_of: 0,
+            sites_heard: HashMap::new(),
+            sites_changed: HashMap::new(),
+            asking: std::collections::HashSet::new(),
+            forks: 0,
+            sites_seen: 0,
             break_queries: std::env::var("CLPSI_BREAK_QUERY")
                 .ok()
                 .and_then(|text| {
@@ -2187,6 +2347,8 @@ impl Driver {
             // `Connecting` itself when the first subscription opens it.
             connection: Connection::Quiet,
             head: None,
+            says: tokio::sync::watch::channel(Says::default()).0,
+            behind: HashMap::new(),
             tables: HashMap::new(),
             grants: crate::files::Grants::default(),
             waiting: HashMap::new(),
@@ -2555,23 +2717,6 @@ impl Driver {
     /// timeout), at most `limit`, and handles it. `false`: the time passed.
     pub async fn step(&mut self, limit: Duration) -> bool {
         self.settle();
-        // From time to time: is each running module still what its app
-        // has? Asked on a thread of its own; the answer comes as a message.
-        if !self.checking_modules && self.last_module_check.elapsed() >= self.module_check {
-            self.checking_modules = true;
-            let (apps, tx) = (self.apps.clone(), self.tx.clone());
-            std::thread::spawn(move || {
-                let _ = tx.send(Msg::Modules(apps.changed()));
-            });
-        }
-        let limit = match self.checking_modules {
-            true => limit,
-            false => limit.min(
-                self.module_check
-                    .saturating_sub(self.last_module_check.elapsed())
-                    + Duration::from_millis(1),
-            ),
-        };
         let now = self.now();
         // THE NEXT DEADLINE IS WAITED FOR, whatever limit the caller gave,
         // and also while a question is open. A wait has no end then: it
@@ -2740,14 +2885,24 @@ impl Driver {
                 }
             }
             Msg::Socket(event) => self.socket_event(event),
-            Msg::Modules(changed) => {
-                self.checking_modules = false;
-                self.last_module_check = Instant::now();
-                for (app, file) in changed {
-                    self.module_changed(&app, &file);
-                }
-            }
+            Msg::Asked {
+                app,
+                seen,
+                forks,
+                answer,
+            } => self.asked(&app, seen, forks, answer),
             Msg::DoorKnown(call) => self.host_call(call),
+            // ONE SOCKET FOR THE DRIVER, opened by whoever needs it first
+            // (a subscription, or this) and left open as a subscription's
+            // is: not one for each read that waits.
+            Msg::BlockAwaited => {
+                self.events_socket();
+            }
+            Msg::Judged {
+                app,
+                asked,
+                answered,
+            } => self.judged(app, asked, answered),
             Msg::Subscribe(command) => {
                 // Still wanted (its asker may have ended meanwhile)?
                 let wanted = match &command {
@@ -2771,7 +2926,32 @@ impl Driver {
             events::Event::State(state) => {
                 if let Connection::Reconnecting(why) | Connection::NotLive(why) = &state {
                     crate::dev_log(&format!("the event socket: {why}"));
+                    // A subscription that waits for the socket to say a
+                    // block is over as every other is when the connection
+                    // goes (the socket itself knows of none to end: it is
+                    // not subscribed to meanwhile): with the reason, and
+                    // its plugin asks again.
+                    let waited: Vec<u32> = self
+                        .subs
+                        .iter()
+                        .filter(|(_, sub)| sub.waits_for.is_some())
+                        .map(|(sub, _)| *sub)
+                        .collect();
+                    for sub in waited {
+                        if let Some(entry) = self.subs.remove(&sub) {
+                            self.broker.host_fail(entry.call, why);
+                        }
+                    }
                 }
+                // For the reads that wait for a block: a connection has
+                // said none yet, and one that is down will say none (a
+                // read does not wait for it).
+                let blocks = self.says.borrow().blocks;
+                self.says.send_replace(Says {
+                    head: 0,
+                    down: matches!(state, Connection::Reconnecting(_) | Connection::NotLive(_)),
+                    blocks,
+                });
                 if state != Connection::Live {
                     self.head = None;
                     // What the node said on a socket that is gone is not
@@ -2781,12 +2961,61 @@ impl Driver {
                     // And an account's row may not be there on another
                     // branch: the spellings are read again, for every app.
                     self.names.forget();
+                    // What the node tells of changed sites from here on is
+                    // not heard, until a connection says from which block
+                    // it is; and the next connection may be to another
+                    // branch.
+                    self.sites_heard.clear();
+                    self.sites_of_another_branch();
                 }
                 self.connection = state;
             }
+            events::Event::Heard { service, from } => match from {
+                Some(block) => {
+                    self.sites_seen = self.sites_seen.max(block);
+                    self.sites_heard.insert(service, block);
+                }
+                None => {
+                    self.sites_heard.remove(&service);
+                }
+            },
+            events::Event::Listened { block, body } => {
+                self.sites_seen = self.sites_seen.max(block);
+                self.site_changed(block, &body);
+            }
+            events::Event::Reset => self.sites_of_another_branch(),
             events::Event::Head(head) => {
                 self.told_of = self.told_of.max(head.block);
+                self.sites_seen = self.sites_seen.max(head.block);
                 self.head = Some(head);
+                let blocks = self.says.borrow().blocks + 1;
+                self.says.send_replace(Says {
+                    head: head.block,
+                    down: false,
+                    blocks,
+                });
+                // A subscription that waits for this block (its answer was
+                // of an earlier one) is asked for once more. So is one
+                // that the socket has now said [`BLOCKS_WAITED`] heads to
+                // and none was its block: the one more answer is its own
+                // whatever block it is of, and it waits no longer on a
+                // node that lags.
+                let due: Vec<events::Command> = self
+                    .subs
+                    .values_mut()
+                    .filter_map(|sub| {
+                        let awaited = sub.waits_for.as_mut()?;
+                        awaited.heads = awaited.heads.saturating_sub(1);
+                        if head.block < awaited.block && awaited.heads != 0 {
+                            return None;
+                        }
+                        sub.waits_for = None;
+                        sub.command.clone()
+                    })
+                    .collect();
+                for command in due {
+                    self.handle(Msg::Subscribe(command));
+                }
                 // A subscription that has lived a while is a good one.
                 let proven: Vec<String> = self
                     .subs
@@ -2849,20 +3078,50 @@ impl Driver {
                     );
                     return;
                 }
-                // Of too early a block (`--at-least-block`): asked again.
-                if block < floor && entry.asked_again < ASK_AGAIN.0 {
+                // OF TOO EARLY A BLOCK (the session's own last transaction,
+                // `--at-least-block`): asked for ONCE more, and on no
+                // clock: when the socket has said a head of that block
+                // (`Head`, above). Until then the plugin's call stays open
+                // and nothing of this answer is given. The one more answer
+                // is the subscription's whatever block it is of: the node
+                // sends what comes after it, so what the plugin holds
+                // moves on with the chain by itself.
+                // THE WAIT IS BOUNDED IN BLOCKS, as a read's is
+                // ([`BLOCKS_WAITED`]): an answer too far below its block
+                // (by the socket's head; where it has said none, by the
+                // answer's own block) waits for nothing and is given as
+                // it is; and one that waits is asked for once more when
+                // the socket has said that many heads (`Head`, above).
+                let head = self.head.map_or(block, |head| head.block);
+                let near = floor.saturating_sub(head) <= BLOCKS_WAITED;
+                if block < floor && !entry.asked_again && near {
                     if let Some(command) = entry.command.clone() {
-                        entry.asked_again += 1;
+                        entry.asked_again = true;
                         if let Some(socket) = &self.socket {
                             let _ = socket.send(events::Command::Unsubscribe { sub });
                         }
-                        let tx = self.tx.clone();
-                        tokio::spawn(async move {
-                            tokio::time::sleep(ASK_AGAIN.1).await;
-                            let _ = tx.send(Msg::Subscribe(command));
-                        });
+                        crate::dev_log(&format!("{}: a subscription for block {floor} was answered as of block {block}: asked once more when the node says that block", entry.app));
+                        match self.head.is_some_and(|head| head.block >= floor) {
+                            // (It said that block already: at once.)
+                            true => {
+                                let _ = self.tx.send(Msg::Subscribe(command));
+                            }
+                            false => {
+                                entry.waits_for = Some(Awaited {
+                                    block: floor,
+                                    heads: BLOCKS_WAITED,
+                                })
+                            }
+                        }
                         return;
                     }
+                }
+                if block < floor {
+                    let how = match entry.asked_again {
+                        true => "once more",
+                        false => "too far below it to wait",
+                    };
+                    crate::dev_log(&format!("{}: its subscription for block {floor} was answered as of block {block}, {how}: given as it is", entry.app));
                 }
                 // The answer to a query this host compiled, as the GraphQL
                 // answer the plugin asked for.
@@ -3090,11 +3349,12 @@ impl Driver {
         match call.method.as_str() {
             "query" => {
                 let a: args::query = psio::from_pssz(&call.body).map_err(bad)?;
-                let (node, tx, service, at_least) = (
+                let (node, tx, service, at_least, waits) = (
                     self.node.clone(),
                     self.tx.clone(),
                     call.app.clone(),
                     self.floor(self.whose(call.root)),
+                    self.waits(&call.app),
                 );
                 tokio::spawn(async move {
                     let result = read_at_least(
@@ -3103,6 +3363,7 @@ impl Driver {
                         &a.request,
                         at_least,
                         "the session's own last transaction, or --at-least-block",
+                        waits,
                     )
                     .await
                     .map(|answer| psio::to_pssz(&answer.body));
@@ -3112,11 +3373,12 @@ impl Driver {
             // The same with the block the answer was read at.
             "read" => {
                 let a: args::read = psio::from_pssz(&call.body).map_err(bad)?;
-                let (node, tx, service, at_least) = (
+                let (node, tx, service, at_least, waits) = (
                     self.node.clone(),
                     self.tx.clone(),
                     call.app.clone(),
                     self.floor(self.whose(call.root)),
+                    self.waits(&call.app),
                 );
                 tokio::spawn(async move {
                     let result = read_at_least(
@@ -3125,22 +3387,24 @@ impl Driver {
                         &a.request,
                         at_least,
                         "the session's own last transaction, or --at-least-block",
+                        waits,
                     )
                     .await
                     .map(|answer| psio::to_pssz(&answer));
                     let _ = tx.send(Msg::Done { id, result });
                 });
             }
-            // A read of a block or later: asked again while the node's
-            // answer is of an earlier one.
+            // A read of a block or later: asked once more, when the node
+            // says that block, where its answer is of an earlier one.
             "read_at" => {
                 let a: args::read_at = psio::from_pssz(&call.body).map_err(bad)?;
                 let floor = self.floor(self.whose(call.root));
-                let (node, tx, service, at_least) = (
+                let (node, tx, service, at_least, waits) = (
                     self.node.clone(),
                     self.tx.clone(),
                     call.app.clone(),
                     a.at_least.max(floor),
+                    self.waits(&call.app),
                 );
                 // Which asked for the block: the plugin (an event or a
                 // write of that block), or this session's own floor.
@@ -3150,7 +3414,7 @@ impl Driver {
                     "the session's own last transaction"
                 };
                 tokio::spawn(async move {
-                    let result = read_at_least(&node, &service, &a.request, at_least, why)
+                    let result = read_at_least(&node, &service, &a.request, at_least, why, waits)
                         .await
                         .map(|answer| psio::to_pssz(&answer));
                     let _ = tx.send(Msg::Done { id, result });
@@ -3190,7 +3454,8 @@ impl Driver {
                             answered: Some(block),
                             answered_at: Some(Instant::now()),
                             command: None,
-                            asked_again: 0,
+                            asked_again: false,
+                            waits_for: None,
                             at_least: 0,
                             told: block,
                             compiled: None,
@@ -3270,7 +3535,8 @@ impl Driver {
                         answered: None,
                         answered_at: None,
                         command: None,
-                        asked_again: 0,
+                        asked_again: false,
+                        waits_for: None,
                         at_least: self.at_least_of(self.whose(call.root)),
                         told: 0,
                         compiled,
@@ -3895,13 +4161,15 @@ impl Driver {
     fn read_names(&mut self, id: u64, naming: Naming) {
         let (node, tx) = (self.node.clone(), self.tx.clone());
         let (query, at_least) = (names::names_query(&naming.numbers), naming.at_least);
+        let waits = self.waits(&naming.app);
         self.naming.insert(id, naming);
         tokio::spawn(async move {
             let said = answer_at_least(
                 names::ACCOUNTS,
                 at_least,
                 "the session's own last transaction, or --at-least-block",
-                || node.read_text_as_is(names::ACCOUNTS, &query),
+                waits,
+                |block| node.read_text_as_is(names::ACCOUNTS, &query, block),
             )
             .await
             .and_then(|answer| names_said(&answer.body));
@@ -3925,31 +4193,20 @@ impl Driver {
         .map_err(|why| anyhow!("{why}"))
     }
 
-    /// A running module is no longer what its app has. A client plugin is
-    /// started again from the new bytes: a new instance, which gets its
-    /// `login` and rebuilds what it holds from the node (linear memory is
-    /// a cache; its persistent tables are the host's and stay). What the
-    /// old instance was asked fails with `instance-ended`; what it had
-    /// asked for is forgotten, and its subscriptions are ended at the
-    /// node. The terminal is told, and starts the app's view again so
-    /// that it reads everything anew. A view that changed is started again
-    /// by the terminal.
-    fn module_changed(&mut self, app: &str, file: &str) {
-        if file != crate::apps::PLUGIN_FILE {
-            crate::dev_log(&format!(
-                "{app}: its view changed on the network: it is started again"
-            ));
-            for terminal in self.terminals.values_mut() {
-                terminal.restarted.push_back((app.to_string(), false));
-            }
-            return;
-        }
-        if !self.broker.has(app) {
-            return;
-        }
+    /// `app`'s client plugin is another file on the network, and a plugin
+    /// was started from it (`started`): a new instance, which takes the
+    /// place of the one that runs. It gets its `login` and rebuilds what
+    /// it holds from the node (linear memory is a cache; its persistent
+    /// tables are the host's and stay). What the old instance was asked
+    /// fails with `instance-ended`; what it had asked for is forgotten,
+    /// and its subscriptions are ended at the node. Every terminal is
+    /// told, and starts its view of the app again so that it reads
+    /// everything anew (the view's file is fetched again there, so a new
+    /// view comes with a new plugin). One that did not start changes
+    /// nothing: what runs keeps running.
+    fn plugin_started_again(&mut self, app: &str, started: Result<crate::wasm::Running>) {
         // Another module: what the chain says of the app's package is read again.
         self.broker.forget_allowed_verifiers(app);
-        let started = self.apps.plugin(app).and_then(|code| code.start());
         match started {
             Ok(module) => {
                 crate::dev_log(&format!(
@@ -3969,12 +4226,203 @@ impl Driver {
                     }
                 }
                 for terminal in self.terminals.values_mut() {
-                    terminal.restarted.push_back((app.to_string(), true));
+                    terminal.restarted.push_back(app.to_string());
                 }
             }
-            // What runs keeps running; asked again at the next check.
+            // What runs keeps running; the next view that is entered asks.
             Err(error) => crate::dev_log(&format!(
                 "{app}: its client plugin changed, and the new one does not start: {error:#}"
+            )),
+        }
+    }
+
+    // -----------------------------------------------------------------
+    // A plugin that was upgraded on the network (issue 2717). This is the
+    // browser host's `packages/user/Supervisor/ui/src/host/host.ts`
+    // (`siteChanged`, `mayHaveChanged`, `fresh`, `askAgain`), for a terminal.
+
+    /// WHAT THE TERMINAL ITSELF LISTENS FOR on its event socket: that an
+    /// account's site changed ([`crate::site_changed`]). Only with an
+    /// account's session: the node tells a guest of blocks only, and
+    /// closes the socket of one that asks for more.
+    fn own_listeners(&self) -> Vec<events::Listener> {
+        match self.node.has_session() && !self.user.is_empty() {
+            true => crate::site_changed::LISTENERS.to_vec(),
+            false => Vec::new(),
+        }
+    }
+
+    /// THE CHAIN SWITCHED FORKS, or the connection the node spoke on is
+    /// gone: the block each app's file was known to be of, and what was
+    /// told of its site, were of a branch that may not be the chain's any
+    /// more. Nothing is known of any file then, so each is asked for when
+    /// a view is next entered (`may_have_changed`); and an answer that
+    /// was asked for before settles nothing (`asked`).
+    fn sites_of_another_branch(&mut self) {
+        self.forks += 1;
+        self.sites_seen = 0;
+        self.apps.forget_blocks();
+        self.sites_changed.clear();
+    }
+
+    /// FROM WHICH BLOCK ON THIS TERMINAL HEARS OF CHANGED SITES: what the
+    /// node tells of a later block reaches it. None: it hears of none now
+    /// (it has no event connection, which a terminal has once a plugin
+    /// subscribed; or that has not spoken yet; or it dropped; or the node
+    /// stopped sending for one of the services). IT HEARS ONLY WHILE EVERY
+    /// SERVICE THAT TELLS OF THEM IS HEARD: an app's plugin is served by
+    /// either store, and what one of them could not tell is not assumed
+    /// because the other is heard.
+    fn heard_from(&self) -> Option<u32> {
+        let mut from = 0;
+        for listener in &crate::site_changed::LISTENERS {
+            from = from.max(*self.sites_heard.get(&listener.service)?);
+        }
+        Some(from)
+    }
+
+    /// The block an answer about `app`'s plugin file must be of, at
+    /// least, for everything the node told (or could not tell this
+    /// terminal) to be in it.
+    fn need(&self, app: &str) -> u32 {
+        let told = self.sites_changed.get(app).copied().unwrap_or(0);
+        self.heard_from().unwrap_or(0).max(told)
+    }
+
+    /// WHETHER THE NODE MAY GIVE ANOTHER FILE for `app`'s client plugin
+    /// than the one that runs here. It may where the node TOLD that the
+    /// app's site changed in a block after the one the file is known to
+    /// be of. And WHAT THIS TERMINAL COULD NOT HEAR IT DOES NOT ASSUME: it
+    /// may while the terminal hears of no changed site at all
+    /// (`heard_from`), and for a file of a block before the one the
+    /// terminal hears from. A file of a `--dev` directory always may:
+    /// nothing tells of a file on disk. Not for an app no plugin of which
+    /// was started here.
+    fn may_have_changed(&self, app: &str) -> bool {
+        if !self.broker.has(app) {
+            return false;
+        }
+        let Some(running) = self.apps.running(app) else {
+            return false;
+        };
+        self.apps.dev.contains_key(app)
+            || self.heard_from().is_none()
+            || running.as_of < self.need(app)
+    }
+
+    /// THE NODE TOLD OF A CHANGED SITE ([`crate::site_changed`]). FOR AN
+    /// APP WHOSE PLUGIN DOES NOT RUN HERE, NOTHING: the event is read and
+    /// nothing is kept (every terminal that listens is told of every such
+    /// change on the network, and anybody can cause one by writing to
+    /// their own site). For one that runs, nothing is fetched and nothing
+    /// is started again either: the block is noted, so that the app's
+    /// file is asked for again when a view is next opened or entered
+    /// (`entered`).
+    fn site_changed(&mut self, block: u32, body: &[u8]) {
+        let Some(account) = crate::site_changed::plugin_may_have_changed(body) else {
+            return;
+        };
+        let runs = |app: &String| AccountNumber::from_exact(app).ok() == Some(account);
+        let Some(app) = self.apps.with_plugin().into_iter().find(runs) else {
+            return;
+        };
+        if !self.broker.has(&app) {
+            return;
+        }
+        let told = self.sites_changed.entry(app).or_insert(0);
+        *told = (*told).max(block);
+    }
+
+    /// Whether a view of `app` is open on a terminal (or this run stands
+    /// in for one).
+    fn has_view(&self, app: &str) -> bool {
+        self.stands_in.contains(app)
+            || self
+                .terminals
+                .values()
+                .any(|terminal| terminal.open_apps.iter().any(|open| open == app))
+    }
+
+    /// A VIEW OF `app` IS OPENED OR ENTERED on a terminal
+    /// (`tui::App::open`): THE ONLY MOMENT A PLUGIN IS ASKED FOR AGAIN.
+    /// Never because an event came, and never on a clock. Where the node
+    /// may give another file than the one that runs (`may_have_changed`),
+    /// the file is asked for, once and conditionally (`Apps::plugin_again`,
+    /// with the block the answer must be of: `need`):
+    ///   - for THE APP ITSELF;
+    ///   - for every app whose plugin runs here WITH NO VIEW OF ITS OWN on
+    ///     any terminal: one that another app's plugin addressed, the fuel
+    ///     app's. It has no view that could be entered, so any view's
+    ///     entry is its moment. A plugin that has a view is left to that
+    ///     view's entry.
+    /// The terminal does not wait for the node: the request is made on a
+    /// thread of its own and its answer comes as a message (`asked`). A
+    /// file that is being asked for is not asked for again meanwhile.
+    pub fn entered(&mut self, app: &str) {
+        let mut apps = vec![app.to_string()];
+        let others = self.apps.with_plugin().into_iter();
+        apps.extend(others.filter(|other| other != app && !self.has_view(other)));
+        for app in apps {
+            if !self.may_have_changed(&app) || !self.asking.insert(app.clone()) {
+                continue;
+            }
+            let (loader, tx) = (self.apps.clone(), self.tx.clone());
+            let (need, seen, forks) = (self.need(&app), self.sites_seen, self.forks);
+            std::thread::spawn(move || {
+                let answer = loader.plugin_again(&app, need);
+                let _ = tx.send(Msg::Asked {
+                    app,
+                    seen,
+                    forks,
+                    answer,
+                });
+            });
+        }
+    }
+
+    /// THE NODE ANSWERED about `app`'s client plugin file (`entered`), or
+    /// could not be asked:
+    ///   - THE SAME FILE: nothing is started again and nothing a plugin
+    ///     holds is touched; the file is only known to be of a later block
+    ///     now, and under the tag the answer names (the same bytes may
+    ///     have come under a new one: that one is sent from now on). (A
+    ///     "not modified" comes without a block: it counts as of the block
+    ///     the node had told of when it was asked, `seen`. An answer asked
+    ///     for before a fork switch settles nothing: the next view that is
+    ///     entered asks.)
+    ///   - ANOTHER FILE: a plugin is started from it in the place of the
+    ///     one that runs (`plugin_started_again`). If it does not start,
+    ///     the one that runs keeps running.
+    ///   - THE NODE COULD NOT BE ASKED: nothing is known, so nothing
+    ///     changes, and the next view that is entered asks.
+    fn asked(&mut self, app: &str, seen: u32, forks: u64, answer: Result<crate::apps::Again>) {
+        self.asking.remove(app);
+        let same_branch = forks == self.forks;
+        let as_of = |block: u32| match (same_branch, block) {
+            (false, _) => 0,
+            (true, 0) => seen,
+            (true, block) => block,
+        };
+        match answer {
+            Ok(crate::apps::Again::Same { etag, block }) => {
+                self.apps.same_as_of(app, etag, as_of(block))
+            }
+            Ok(crate::apps::Again::Other { bytes, mut running }) => {
+                if !self.broker.has(app) {
+                    return;
+                }
+                running.as_of = as_of(running.as_of);
+                let started = self
+                    .apps
+                    .plugin_of(app, &bytes)
+                    .and_then(|code| code.start());
+                if started.is_ok() {
+                    self.apps.runs(app, running);
+                }
+                self.plugin_started_again(app, started);
+            }
+            Err(error) => crate::dev_log(&format!(
+                "{app}: its client plugin could not be asked for again: {error:#}"
             )),
         }
     }
@@ -3984,7 +4432,8 @@ impl Driver {
     /// last applied transaction (where the node named none: the block its
     /// reply was of). A client reads its own writes: an answer
     /// the node gives as of an earlier block (another node's, or one that
-    /// was on its way) is asked for again, whichever plugin reads.
+    /// was on its way) is asked for once more when the node says that
+    /// block ([`answer_at_least`]), whichever plugin reads.
     /// `seat`: whose read it is (`--at-least-block` is a terminal's).
     fn floor(&self, seat: Option<SeatId>) -> u32 {
         self.at_least_of(seat).max(
@@ -4021,6 +4470,56 @@ impl Driver {
         )
     }
 
+    /// What a read for `app`'s plugin waits with, should the node answer
+    /// it as of too early a block ([`answer_at_least`]).
+    fn waits(&self, app: &str) -> Waits {
+        Waits {
+            app: app.to_string(),
+            tx: self.tx.clone(),
+            says: self.says.subscribe(),
+        }
+    }
+
+    /// A READ FOR `app`'s PLUGIN WAS ANSWERED as of block `answered`, and
+    /// had been made for block `asked` or later ([`answer_at_least`]).
+    ///   - UNDER IT (the node answered under it twice, or the event socket
+    ///     is down and says no block): the plugin has the answer as it is,
+    ///     and THE PERSON IS TOLD that what the app shows may be without
+    ///     the last change. The app is marked (`behind`), for a terminal
+    ///     with a screen to say so; a terminal with no screen (a command's
+    ///     run) has one line on its error stream, at once.
+    ///   - AT OR ABOVE the block the app's mark asked for: the mark goes.
+    ///     (An answer of a block below that, or one that says no block,
+    ///     leaves it: nothing is known from it of what was missing.)
+    /// The host asks nothing more by itself: the next ask is the plugin's
+    /// own next read, which is the person's next action.
+    fn judged(&mut self, app: String, asked: u32, answered: Option<u32>) {
+        match answered {
+            Some(answered) if answered < asked => {
+                let line = format!("{app}: the network answered as of block {answered}, before block {asked} that was asked for: what is shown may be without the last change");
+                crate::dev_log(&line);
+                if self
+                    .seats()
+                    .into_iter()
+                    .any(|seat| !self.term(seat).can_present)
+                {
+                    (self.to_error_stream)(&line);
+                }
+                self.behind.insert(app, Behind { asked, answered });
+            }
+            Some(answered) => {
+                if self
+                    .behind
+                    .get(&app)
+                    .is_some_and(|mark| answered >= mark.asked)
+                {
+                    self.behind.remove(&app);
+                }
+            }
+            None => {}
+        }
+    }
+
     /// A subscription of `app`'s came to nothing: the next is held back.
     fn sub_failed(&mut self, app: &str) {
         let failures = self.failed_subs.get(app).map_or(0, |(n, _)| *n) + 1;
@@ -4032,7 +4531,12 @@ impl Driver {
         if self.socket.is_none() {
             let (commands, receiver) = mpsc::unbounded_channel();
             let (events_tx, mut events_rx) = mpsc::unbounded_channel();
-            tokio::spawn(events::run(self.node.clone(), receiver, events_tx));
+            tokio::spawn(events::run(
+                self.node.clone(),
+                self.own_listeners(),
+                receiver,
+                events_tx,
+            ));
             let tx = self.tx.clone();
             tokio::spawn(async move {
                 while let Some(event) = events_rx.recv().await {
@@ -4797,7 +5301,8 @@ pub(crate) mod tests {
             call: 1,
             app: "tokens".into(),
             command: None,
-            asked_again: 0,
+            asked_again: false,
+            waits_for: None,
             answered: Some(1332),
             answered_at: None,
             at_least: 0,
@@ -5707,6 +6212,7 @@ pub(crate) mod tests {
     // -----------------------------------------------------------------
     // Several terminals on one driver (a broker process)
 
+    use crate::apps::tests::Sites;
     use crate::events::Head;
     use crate::views::tests::Fake;
     use psibase_broker::broker::{Asker, Joined};
@@ -5783,18 +6289,30 @@ pub(crate) mod tests {
 
     /// The same for `user`, with the plugin of `app`.
     fn a_driver_of(name: &str, outside: bool, user: &str, app: &str) -> (Driver, Fake, OwnHome) {
+        a_driver_at(name, outside, user, app, Sites::default())
+    }
+
+    /// The same, with `sites` as the node that answers for the apps' sites.
+    pub(crate) fn a_driver_at(
+        name: &str,
+        outside: bool,
+        user: &str,
+        app: &str,
+        sites: Sites,
+    ) -> (Driver, Fake, OwnHome) {
         let dir =
             std::env::temp_dir().join(format!("clpsi-driver-test-{}-{name}", std::process::id()));
-        a_driver_at(dir, outside, user, app)
+        a_driver_in(dir, outside, user, app, sites)
     }
 
     /// The same on the home `dir` (for a test that binds a socket in it:
     /// a socket's path has a small bound, and the test gives a short one).
-    pub(crate) fn a_driver_at(
+    pub(crate) fn a_driver_in(
         dir: PathBuf,
         outside: bool,
         user: &str,
         app: &str,
+        sites: Sites,
     ) -> (Driver, Fake, OwnHome) {
         std::fs::create_dir_all(&dir).unwrap();
         let home = Home(dir.clone());
@@ -5802,6 +6320,7 @@ pub(crate) mod tests {
         let apps = Apps {
             engine: crate::wasm::engine().unwrap(),
             dev: HashMap::new(),
+            site: std::sync::Arc::new(sites),
             node: crate::apps::NodeArgs {
                 api: api.to_string(),
                 proxy: None,
@@ -10391,5 +10910,1212 @@ pub(crate) mod tests {
             );
             assert!(why.contains(says), "{answer}: {why}");
         }
+    }
+
+    // -----------------------------------------------------------------
+    // An answer of too early a block (issue 2776: nothing is asked on a
+    // clock). The node and the event socket are played: nothing here
+    // reaches a node.
+
+    use psibase_client_plugin::stamp::{Stamp, Stamped};
+
+    /// A NODE THAT IS PLAYED: it answers every read as of the block it is
+    /// at, counts how often it was asked, and keeps the block each ask
+    /// named (0: none). (It fails the read that comes after forty: no
+    /// test waits for a client that goes on asking.)
+    #[derive(Clone, Default)]
+    struct PlayedNode {
+        at: std::rc::Rc<std::cell::Cell<u32>>,
+        asks: std::rc::Rc<std::cell::Cell<u32>>,
+        named: std::rc::Rc<std::cell::RefCell<Vec<u32>>>,
+    }
+
+    impl PlayedNode {
+        fn at(block: u32) -> PlayedNode {
+            let node = PlayedNode::default();
+            node.at.set(block);
+            node
+        }
+
+        async fn read(&self, at_least: u32) -> Result<Stamped> {
+            self.asks.set(self.asks.get() + 1);
+            self.named.borrow_mut().push(at_least);
+            if self.asks.get() > 40 {
+                return Err(anyhow!("the node was asked {} times", self.asks.get()));
+            }
+            Ok(Stamped {
+                body: format!("as of block {}", self.at.get()).into_bytes(),
+                block: Some(Stamp {
+                    number: self.at.get(),
+                    id: String::new(),
+                }),
+            })
+        }
+    }
+
+    /// The event socket says that `block` became the head.
+    fn the_head_is(block: u32) -> events::Event {
+        events::Event::Head(Head {
+            block,
+            time: 1_800_000_000,
+            ref_block_suffix: 0,
+            ref_block_index: 0,
+        })
+    }
+
+    /// The event socket's connection is lost.
+    fn the_socket_is_lost() -> events::Event {
+        events::Event::State(Connection::Reconnecting(failure(
+            kind::LOST,
+            "the connection dropped",
+        )))
+    }
+
+    /// A driver whose event socket is live and has said `head`.
+    fn a_driver_that_heard(name: &str, head: u32) -> (Driver, OwnHome) {
+        let (mut driver, _plugin, home) = a_driver(name, false);
+        driver.socket_event(events::Event::State(Connection::Live));
+        driver.socket_event(the_head_is(head));
+        (driver, home)
+    }
+
+    /// `read` to its end, which a test waits for only so long.
+    async fn ended(read: impl std::future::Future<Output = Result<Stamped>>) -> Stamped {
+        tokio::time::timeout(Duration::from_secs(10), read)
+            .await
+            .expect("the read did not end")
+            .expect("the node could not be read")
+    }
+
+    /// WHAT THE READS TOLD THE DRIVER, taken from its channel: how often
+    /// that one waits for the socket's blocks, and each answer's block as
+    /// (the app, the block asked for, the block answered). What was
+    /// judged is handled as the loop would handle it. (That one waits is
+    /// not: it opens the event socket, and a test has no node.)
+    fn the_reads_told(driver: &mut Driver) -> (usize, Vec<(String, u32, Option<u32>)>) {
+        let (mut waits, mut judged) = (0, Vec::new());
+        while let Ok(msg) = driver.rx.try_recv() {
+            match msg {
+                Msg::BlockAwaited => waits += 1,
+                Msg::Judged {
+                    app,
+                    asked,
+                    answered,
+                } => {
+                    judged.push((app.clone(), asked, answered));
+                    driver.handle(Msg::Judged {
+                        app,
+                        asked,
+                        answered,
+                    });
+                }
+                _ => panic!("a read told the driver something else"),
+            }
+        }
+        (waits, judged)
+    }
+
+    /// THE LOOP THIS REPLACED, as it was: the node asked again every
+    /// 300 ms, up to 34 times. Kept here to be measured against.
+    async fn the_loop_before(node: &PlayedNode, at_least: u32) -> Result<Stamped> {
+        let mut answer = node.read(0).await?;
+        for _ in 0..34 {
+            if under(&answer, at_least).is_none() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            answer = node.read(0).await?;
+        }
+        Ok(answer)
+    }
+
+    /// THE ORDINARY CASE: the session's transaction is in block 77, the
+    /// node still answers as of block 76, and a little later block 77 is
+    /// its head, which the socket says. The node is asked ONCE more, at
+    /// that moment, and the person has the answer no later than with the
+    /// loop before. `after`: how long after the early answer the block
+    /// comes. (That is the played time of the block, which the test
+    /// lets pass: it is not a wait for something to happen.) The figures
+    /// are printed.
+    ///
+    /// FAULTS CAUGHT: the loop before back in its place (four asks where
+    /// two are due, when the block comes after 700 ms); no ask when the
+    /// block is said; the socket's head not told to who waits; the answer's
+    /// block not told to the driver, or told for a read made for no block;
+    /// that the read waits not told.
+    #[tokio::test]
+    async fn an_answer_one_block_early_is_asked_for_once_more_when_the_socket_says_its_block() {
+        for after in [Duration::from_millis(120), Duration::from_millis(700)] {
+            let node = PlayedNode::at(76);
+            let start = Instant::now();
+            let (answer, _) = tokio::join!(the_loop_before(&node, 77), async {
+                tokio::time::sleep(after).await;
+                node.at.set(77);
+            });
+            let (before, asks_before) = (start.elapsed(), node.asks.get());
+            assert_eq!(answer.unwrap().block.unwrap().number, 77);
+
+            let (mut driver, _home) = a_driver_that_heard("early-once", 76);
+            let node = PlayedNode::at(76);
+            let waits = driver.waits("shop");
+            let start = Instant::now();
+            let read = answer_at_least("shop", 77, "a test", waits, |block| node.read(block));
+            let (answer, _) = tokio::join!(ended(read), async {
+                tokio::time::sleep(after).await;
+                node.at.set(77);
+                driver.socket_event(the_head_is(77));
+            });
+            let (now, asks_now) = (start.elapsed(), node.asks.get());
+            eprintln!("the block came {after:?} after the early answer: the answer of that block after {now:?} with {asks_now} asks; with the 300 ms loop before after {before:?} with {asks_before} asks");
+            assert_eq!(answer.block.unwrap().number, 77, "of the block asked for");
+            assert_eq!(
+                asks_now, 2,
+                "asked once, and once more when the socket said the block ({after:?} later)"
+            );
+            assert!(
+                now >= after && now <= before,
+                "the block came after {after:?}: answered after {now:?}, with the loop before after {before:?}"
+            );
+            assert_eq!(
+                the_reads_told(&mut driver),
+                (1, vec![("shop".to_string(), 77, Some(77))])
+            );
+            assert!(driver.behind.is_empty());
+        }
+        // A read made for no block waits for none and tells nothing.
+        let (mut driver, _home) = a_driver_that_heard("early-none", 76);
+        let node = PlayedNode::at(76);
+        let waits = driver.waits("shop");
+        ended(answer_at_least("shop", 0, "a test", waits, |block| {
+            node.read(block)
+        }))
+        .await;
+        assert_eq!(node.asks.get(), 1);
+        assert_eq!(the_reads_told(&mut driver), (0, vec![]));
+    }
+
+    /// EVERY ASK OF A READ MADE FOR A BLOCK NAMES THAT BLOCK TO THE NODE:
+    /// the first, and the one more. A read made for no block names none.
+    ///
+    /// FAULTS CAUGHT: the first ask, or the one more, names no block.
+    #[tokio::test]
+    async fn every_ask_of_a_read_made_for_a_block_names_the_block_to_the_node() {
+        let (driver, _home) = a_driver_that_heard("early-named", 77);
+        let node = PlayedNode::at(76);
+        let waits = driver.waits("shop");
+        ended(answer_at_least("shop", 77, "a test", waits, |block| {
+            node.read(block)
+        }))
+        .await;
+        assert_eq!(*node.named.borrow(), [77, 77], "asked, and once more");
+        let node = PlayedNode::at(76);
+        let waits = driver.waits("shop");
+        ended(answer_at_least("shop", 0, "a test", waits, |block| {
+            node.read(block)
+        }))
+        .await;
+        assert_eq!(*node.named.borrow(), [0]);
+    }
+
+    /// The one more answer is of too early a block too (the socket said
+    /// block 77; the node that answers reads is at 76 and stays there):
+    /// IT IS GIVEN AS IT IS, NOTHING ASKS A THIRD TIME, AND THE PERSON IS
+    /// TOLD. The app is marked for a terminal with a screen; a command's
+    /// run has a line on its error stream. The mark goes with an answer
+    /// for that app of the block it asked for, and with no other.
+    ///
+    /// FAULTS CAUGHT: the node asked for as long as its answer is early;
+    /// no mark; no line, or a line for a terminal that has a screen; a
+    /// mark that never goes, or that goes with any answer.
+    #[tokio::test]
+    async fn an_answer_that_is_early_twice_is_given_as_it_is_and_the_person_is_told() {
+        let (mut driver, _home) = a_driver_that_heard("early-twice", 77);
+        let lines = error_stream(&mut driver);
+        let node = PlayedNode::at(76);
+        let waits = driver.waits("shop");
+        let answer = ended(answer_at_least("shop", 77, "a test", waits, |block| {
+            node.read(block)
+        }))
+        .await;
+        assert_eq!(answer.block.unwrap().number, 76, "given as it is");
+        assert_eq!(node.asks.get(), 2, "asked once more, and no third time");
+        assert_eq!(
+            the_reads_told(&mut driver),
+            (1, vec![("shop".to_string(), 77, Some(76))])
+        );
+        let mark = Behind {
+            asked: 77,
+            answered: 76,
+        };
+        assert_eq!(driver.behind.get("shop"), Some(&mark));
+        let said = lines.lock().unwrap().clone();
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(
+            said[0].starts_with("shop: ")
+                && said[0].contains("block 76")
+                && said[0].contains("block 77"),
+            "{said:?}"
+        );
+        // A terminal with a screen says it on its screen: no line.
+        driver.terminal(0).can_present = true;
+        let judged = |driver: &mut Driver, app: &str, asked: u32, answered: Option<u32>| {
+            driver.handle(Msg::Judged {
+                app: app.to_string(),
+                asked,
+                answered,
+            });
+        };
+        judged(&mut driver, "mall", 77, Some(75));
+        assert_eq!(lines.lock().unwrap().len(), 1);
+        assert_eq!(driver.behind.len(), 2);
+        // What leaves shop's mark: an answer with no block, one of a block
+        // below the one the mark asked for, and another app's.
+        judged(&mut driver, "shop", 77, None);
+        judged(&mut driver, "shop", 70, Some(76));
+        judged(&mut driver, "mall", 77, Some(77));
+        assert_eq!(driver.behind.get("shop"), Some(&mark));
+        assert!(!driver.behind.contains_key("mall"));
+        // What takes it: an answer for shop of that block, or a later one.
+        judged(&mut driver, "shop", 77, Some(78));
+        assert!(driver.behind.is_empty());
+    }
+
+    /// WHILE THE SOCKET IS DOWN nothing says a block, so nothing is waited
+    /// for: an early answer is given as it is, at once, and the node is
+    /// asked no second time. So is one that waits when the socket goes
+    /// down. A socket that is being opened is not down: the answer waits
+    /// for what it will say.
+    ///
+    /// FAULTS CAUGHT: a wait for a socket that is down; a second ask
+    /// when it is down; a socket that is being opened taken as down.
+    #[tokio::test]
+    async fn while_the_socket_is_down_an_early_answer_is_given_as_it_is_at_once() {
+        let full = || {
+            events::Event::State(Connection::NotLive(failure(
+                kind::NO_PLACE,
+                "the node is busy",
+            )))
+        };
+        let early = |driver: &mut Driver| {
+            assert_eq!(
+                the_reads_told(driver),
+                (1, vec![("shop".to_string(), 77, Some(76))])
+            );
+        };
+        // Down when the answer comes.
+        for down in [the_socket_is_lost(), full()] {
+            let (mut driver, _home) = a_driver_that_heard("early-down", 76);
+            driver.socket_event(down);
+            let node = PlayedNode::at(76);
+            let waits = driver.waits("shop");
+            let answer = ended(answer_at_least("shop", 77, "a test", waits, |block| {
+                node.read(block)
+            }))
+            .await;
+            assert_eq!((answer.block.unwrap().number, node.asks.get()), (76, 1));
+            early(&mut driver);
+        }
+        // It goes down while the answer waits. (The read is polled first:
+        // it has asked and waits when the socket is said to be lost.)
+        let (mut driver, _home) = a_driver_that_heard("early-lost", 76);
+        let node = PlayedNode::at(76);
+        let waits = driver.waits("shop");
+        let read = answer_at_least("shop", 77, "a test", waits, |block| node.read(block));
+        let (answer, _) = tokio::join!(ended(read), async {
+            assert_eq!(node.asks.get(), 1);
+            node.at.set(77);
+            driver.socket_event(the_socket_is_lost());
+        });
+        assert_eq!((answer.block.unwrap().number, node.asks.get()), (76, 1));
+        early(&mut driver);
+        // Being opened: the answer waits, and is asked for once more when
+        // the connection that comes says the block.
+        let (mut driver, _plugin, _home) = a_driver("early-opening", false);
+        driver.socket_event(events::Event::State(Connection::Connecting));
+        let node = PlayedNode::at(76);
+        let waits = driver.waits("shop");
+        let read = answer_at_least("shop", 77, "a test", waits, |block| node.read(block));
+        let (answer, _) = tokio::join!(ended(read), async {
+            assert_eq!(node.asks.get(), 1);
+            driver.socket_event(events::Event::State(Connection::Live));
+            tokio::task::yield_now().await;
+            assert_eq!(node.asks.get(), 1, "a connection that said no block yet");
+            node.at.set(77);
+            driver.socket_event(the_head_is(77));
+        });
+        assert_eq!((answer.block.unwrap().number, node.asks.get()), (77, 2));
+    }
+
+    /// AN ANSWER THAT WAITS FOR ITS BLOCK IS WOKEN BY THE SOCKET'S WORD AND
+    /// BY NOTHING ELSE: the read runs as a task of its own, whose polls
+    /// are counted. While the socket says nothing: not once in a second
+    /// and a half, and the node is not asked. A head below its block: it
+    /// looks, and asks nothing. Its block: asked once more.
+    ///
+    /// FAULT CAUGHT: the loop before back in its place.
+    #[tokio::test]
+    async fn an_answer_that_waits_for_its_block_is_woken_by_the_socket_and_by_nothing_else() {
+        let (mut driver, _home) = a_driver_that_heard("early-rest", 75);
+        let node = PlayedNode::at(76);
+        let (read, polls) = Polled::of({
+            let (node, waits) = (node.clone(), driver.waits("shop"));
+            async move { answer_at_least("shop", 77, "a test", waits, |block| node.read(block)).await }
+        });
+        let outside = async {
+            let read = tokio::task::spawn_local(read);
+            assert!(
+                at_rest(&polls).await,
+                "the read is woken while the socket says nothing"
+            );
+            assert_eq!(node.asks.get(), 1, "asked while its block was not said");
+            driver.socket_event(the_head_is(76));
+            assert!(at_rest(&polls).await);
+            assert_eq!(node.asks.get(), 1, "asked for a block below its own");
+            assert!(!read.is_finished());
+            node.at.set(77);
+            driver.socket_event(the_head_is(77));
+            let answer = ended(async { read.await.unwrap() }).await;
+            assert_eq!((answer.block.unwrap().number, node.asks.get()), (77, 2));
+        };
+        tokio::task::LocalSet::new().run_until(outside).await;
+    }
+
+    /// A READ THAT WAITS FOR A BLOCK HAS THE EVENT SOCKET OPENED (an app
+    /// that only reads has none), and ONE socket serves the driver: the
+    /// next read that waits and a subscription use the same. What the
+    /// socket says is told to who waits: the head of the connection it
+    /// has, that it is down (not so while it is being opened), and how
+    /// many blocks it has said in all.
+    ///
+    /// FAULTS CAUGHT: the socket not opened; the head, or that the socket
+    /// is down, not told; a new connection that keeps the old one's head;
+    /// the blocks not counted, or counted anew with each connection.
+    #[test]
+    fn a_read_that_waits_for_a_block_has_the_one_event_socket_opened_and_hears_what_it_says() {
+        let runtime = never_run();
+        let _entered = runtime.enter();
+        let (mut driver, _plugin, _home) = a_driver("early-socket", false);
+        assert!(driver.socket.is_none(), "an app that only reads has none");
+        driver.handle(Msg::BlockAwaited);
+        let socket = driver.socket.clone().expect("the socket was not opened");
+        driver.handle(Msg::BlockAwaited);
+        assert!(driver.socket.as_ref().unwrap().same_channel(&socket));
+        assert!(driver.events_socket().same_channel(&socket));
+
+        let waits = driver.waits("shop");
+        let says = |head: u32, down: bool, blocks: u64| Says { head, down, blocks };
+        assert_eq!(*waits.says.borrow(), says(0, false, 0));
+        let full = events::Event::State(Connection::NotLive(failure(
+            kind::NO_PLACE,
+            "the node is busy",
+        )));
+        for (event, said) in [
+            (
+                events::Event::State(Connection::Connecting),
+                says(0, false, 0),
+            ),
+            (events::Event::State(Connection::Live), says(0, false, 0)),
+            (the_head_is(76), says(76, false, 1)),
+            (the_head_is(77), says(77, false, 2)),
+            (the_socket_is_lost(), says(0, true, 2)),
+            (events::Event::State(Connection::Live), says(0, false, 2)),
+            (the_head_is(75), says(75, false, 3)),
+            (full, says(0, true, 3)),
+        ] {
+            let what = format!("{event:?}");
+            driver.socket_event(event);
+            assert_eq!(*waits.says.borrow(), said, "after {what}");
+        }
+    }
+
+    /// The loop turns a few times: a task that was woken has run.
+    async fn turns() {
+        for _ in 0..8 {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    /// THE WAIT IS BOUNDED IN BLOCKS, AND ON NO CLOCK. The node that
+    /// answers is one block short of block 77 and stays there; the
+    /// socket is live, and what it says are the blocks of a node that
+    /// lags: 70, 71, 72. With the THIRD the answer is given as it is: not
+    /// with the second, not later, and not for time that passed. It is
+    /// not asked for once more, and the person is told as for every
+    /// answer given under its block.
+    ///
+    /// FAULTS CAUGHT: the bound one block short, or one block long; the
+    /// bound counted in time; the blocks counted from the socket's first
+    /// and not from the answer.
+    #[tokio::test]
+    async fn an_answer_that_waits_is_given_as_it_is_when_the_socket_has_said_three_blocks_and_none_was_its_own(
+    ) {
+        let (mut driver, _plugin, _home) = a_driver("bound-three", false);
+        driver.socket_event(events::Event::State(Connection::Live));
+        // (A block said before the read does not count for it, and the
+        // connection that is there now has said none.)
+        driver.socket_event(the_head_is(68));
+        driver.socket_event(events::Event::State(Connection::Connecting));
+        driver.socket_event(events::Event::State(Connection::Live));
+        let node = PlayedNode::at(76);
+        let (read, polls) = Polled::of({
+            let (node, waits) = (node.clone(), driver.waits("shop"));
+            async move { answer_at_least("shop", 77, "a test", waits, |block| node.read(block)).await }
+        });
+        let outside = async {
+            let read = tokio::task::spawn_local(read);
+            turns().await;
+            assert_eq!(node.asks.get(), 1, "the read has asked, and waits");
+            for (said, head) in [(1, 70), (2, 71)] {
+                driver.socket_event(the_head_is(head));
+                turns().await;
+                assert!(!read.is_finished(), "given after {said} blocks");
+            }
+            assert!(
+                at_rest(&polls).await,
+                "the read is woken while the socket says nothing"
+            );
+            assert!(!read.is_finished(), "given for the time that passed");
+            driver.socket_event(the_head_is(72));
+            turns().await;
+            assert!(read.is_finished(), "not given with the third block");
+            let answer = read.await.unwrap().unwrap();
+            assert_eq!(
+                (answer.block.unwrap().number, node.asks.get()),
+                (76, 1),
+                "given as it is, and not asked for once more"
+            );
+        };
+        tokio::task::LocalSet::new().run_until(outside).await;
+        assert_eq!(
+            the_reads_told(&mut driver),
+            (1, vec![("shop".to_string(), 77, Some(76))])
+        );
+        let mark = Behind {
+            asked: 77,
+            answered: 76,
+        };
+        assert_eq!(driver.behind.get("shop"), Some(&mark));
+    }
+
+    /// AN ANSWER TOO FAR BELOW ITS BLOCK WAITS FOR NOTHING (a block far
+    /// ahead was asked for, `--at-least-block`; or the node lags): more
+    /// than 3 blocks, by the socket's head, and where the socket has said
+    /// none by the answer's own block. It is given as it is at once, the
+    /// socket is not asked for, the node is not asked once more, and the
+    /// person is told. Exactly 3 below is not too far: that answer
+    /// waits, and is asked for once more with the third block, which is
+    /// its own.
+    ///
+    /// FAULTS CAUGHT: the far answer held; too far at 3 blocks, or only at
+    /// 5; an answer with no socket's word never too far, or always.
+    #[tokio::test]
+    async fn an_early_answer_more_than_three_blocks_short_is_given_as_it_is_at_once() {
+        let mark = |answered: u32| Behind {
+            asked: 77,
+            answered,
+        };
+        // By the socket's head, 4 below (the node that answers is nearer).
+        let (mut driver, _home) = a_driver_that_heard("far-socket", 73);
+        let node = PlayedNode::at(76);
+        let waits = driver.waits("shop");
+        let answer = ended(answer_at_least("shop", 77, "a test", waits, |block| {
+            node.read(block)
+        }))
+        .await;
+        assert_eq!((answer.block.unwrap().number, node.asks.get()), (76, 1));
+        assert_eq!(
+            the_reads_told(&mut driver),
+            (0, vec![("shop".to_string(), 77, Some(76))])
+        );
+        assert_eq!(driver.behind.get("shop"), Some(&mark(76)));
+        // No socket, so no word of it: by the answer's own block, 4 below.
+        let (mut driver, _plugin, _home) = a_driver("far-stamp", false);
+        let node = PlayedNode::at(73);
+        let waits = driver.waits("shop");
+        let answer = ended(answer_at_least("shop", 77, "a test", waits, |block| {
+            node.read(block)
+        }))
+        .await;
+        assert_eq!((answer.block.unwrap().number, node.asks.get()), (73, 1));
+        assert_eq!(
+            the_reads_told(&mut driver),
+            (0, vec![("shop".to_string(), 77, Some(73))])
+        );
+        assert_eq!(driver.behind.get("shop"), Some(&mark(73)));
+        // 3 below: it waits, through two blocks, and the third is its own.
+        let (mut driver, _home) = a_driver_that_heard("far-not", 74);
+        let node = PlayedNode::at(74);
+        let waits = driver.waits("shop");
+        let read = answer_at_least("shop", 77, "a test", waits, |block| node.read(block));
+        let (answer, _) = tokio::join!(ended(read), async {
+            assert_eq!(node.asks.get(), 1);
+            driver.socket_event(the_head_is(75));
+            driver.socket_event(the_head_is(76));
+            turns().await;
+            assert_eq!(node.asks.get(), 1, "asked for a block below its own");
+            node.at.set(77);
+            driver.socket_event(the_head_is(77));
+        });
+        assert_eq!((answer.block.unwrap().number, node.asks.get()), (77, 2));
+        assert_eq!(
+            the_reads_told(&mut driver),
+            (1, vec![("shop".to_string(), 77, Some(77))])
+        );
+        assert!(driver.behind.is_empty());
+    }
+
+    /// The driver's event socket is the test's from here on: what the
+    /// driver sends on it, the test receives.
+    fn a_played_socket(driver: &mut Driver) -> mpsc::UnboundedReceiver<events::Command> {
+        let (commands, sent) = mpsc::unbounded_channel();
+        driver.socket = Some(commands);
+        sent
+    }
+
+    /// What the driver sent on the played socket since it was last asked.
+    fn sent_on(socket: &mut mpsc::UnboundedReceiver<events::Command>) -> Vec<String> {
+        let mut sent = Vec::new();
+        while let Ok(command) = socket.try_recv() {
+            sent.push(match command {
+                events::Command::Subscribe { sub, .. } => format!("subscribe {sub}"),
+                events::Command::Unsubscribe { sub } => format!("unsubscribe {sub}"),
+            });
+        }
+        sent
+    }
+
+    /// The node's answer to the subscription `sub`, as of `block`.
+    fn answered_as_of(sub: u32, block: u32) -> events::Event {
+        events::Event::Answer {
+            sub,
+            block,
+            status: 200,
+            body: b"what the service answered".to_vec(),
+        }
+    }
+
+    /// A driver whose session's last transaction is in block 77, whose
+    /// event socket is played and has said `head`, and whose plugin has
+    /// subscribed (its request 1, the socket's subscription 1).
+    fn a_subscriber_after_block_77(
+        name: &str,
+        head: u32,
+    ) -> (
+        Driver,
+        Fake,
+        mpsc::UnboundedReceiver<events::Command>,
+        OwnHome,
+    ) {
+        let (mut driver, plugin, home) = a_driver(name, false);
+        let mut socket = a_played_socket(&mut driver);
+        driver.last_applied = Some(LastApplied {
+            block: Stamp {
+                number: 77,
+                id: String::new(),
+            },
+        });
+        driver.socket_event(events::Event::State(Connection::Live));
+        driver.socket_event(the_head_is(head));
+        let query = (host::Query::pql(vec![1, 2, 3]),);
+        asks_host(&mut driver, &plugin, "shop", None, 1, "subscribe", &query);
+        assert_eq!(sent_on(&mut socket), ["subscribe 1"]);
+        (driver, plugin, socket, home)
+    }
+
+    /// The blocks of the updates the plugin was sent for its request 1.
+    fn updates_of(plugin: &Fake) -> Vec<u32> {
+        plugin
+            .replies(1)
+            .iter()
+            .map(|(method, body)| {
+                assert_eq!(method, NEXT);
+                psio::from_pssz::<host::Update>(body).unwrap().block
+            })
+            .collect()
+    }
+
+    /// THE ORDINARY CASE FOR A SUBSCRIPTION: the session's transaction is
+    /// in block 77 and the node answers the subscription as of block 76.
+    /// Nothing of that answer is given; the node is let go of; and the
+    /// subscription is asked for ONCE more when the socket says block 77
+    /// (not for a head below it, and not again for a later one). That
+    /// answer is the plugin's.
+    ///
+    /// FAULTS CAUGHT: asked again on a clock and not for the block (in a
+    /// runtime that is never run a clock never comes, and then the head
+    /// asks nothing); not asked when the block is said; asked for any
+    /// head; asked again with every later head; the node not let go of.
+    #[test]
+    fn a_subscription_answered_one_block_early_is_asked_for_once_more_when_the_socket_says_its_block(
+    ) {
+        let runtime = never_run();
+        let _entered = runtime.enter();
+        let (mut driver, plugin, mut socket, _home) = a_subscriber_after_block_77("early-sub", 76);
+        driver.socket_event(answered_as_of(1, 76));
+        driver.settle();
+        assert_eq!(sent_on(&mut socket), ["unsubscribe 1"]);
+        assert!(updates_of(&plugin).is_empty(), "the early answer was given");
+        assert!(driver.rx.try_recv().is_err(), "something is due already");
+        driver.socket_event(the_head_is(76));
+        assert!(sent_on(&mut socket).is_empty(), "asked for a head below");
+        driver.socket_event(the_head_is(77));
+        assert_eq!(sent_on(&mut socket), ["subscribe 1"]);
+        driver.socket_event(the_head_is(78));
+        assert!(sent_on(&mut socket).is_empty(), "asked a third time");
+        driver.socket_event(answered_as_of(1, 78));
+        driver.settle();
+        assert_eq!(updates_of(&plugin), [78]);
+        assert!(sent_on(&mut socket).is_empty());
+    }
+
+    /// The socket said block 77 before the answer of block 76 came: the
+    /// subscription is asked for once more at once.
+    ///
+    /// FAULT CAUGHT: it waits for a head that was said already.
+    #[test]
+    fn a_subscription_answered_early_after_its_block_was_said_is_asked_for_once_more_at_once() {
+        let runtime = never_run();
+        let _entered = runtime.enter();
+        let (mut driver, plugin, mut socket, _home) = a_subscriber_after_block_77("early-said", 77);
+        driver.socket_event(answered_as_of(1, 76));
+        assert_eq!(sent_on(&mut socket), ["unsubscribe 1"]);
+        let due = driver.rx.try_recv().ok().expect("nothing is due");
+        assert!(matches!(due, Msg::Subscribe(_)));
+        driver.handle(due);
+        assert_eq!(sent_on(&mut socket), ["subscribe 1"]);
+        assert!(updates_of(&plugin).is_empty());
+    }
+
+    /// NOTHING IS ASKED ON A CLOCK, AND NOTHING A THIRD TIME. In a second
+    /// and a fifth after the early answer the driver's step is ended by
+    /// nothing and the node is asked nothing. (Time has to pass to see
+    /// that nothing happens in it.) The one more answer is early too: it
+    /// is given as it is, the subscription stays, and no later head asks
+    /// again.
+    ///
+    /// FAULTS CAUGHT: the 300 ms timer back in its place; asked for as
+    /// long as the answer is early.
+    #[tokio::test]
+    async fn a_subscription_answered_early_is_asked_for_on_no_clock_and_no_third_time() {
+        let (mut driver, plugin, mut socket, _home) =
+            a_subscriber_after_block_77("early-clock", 76);
+        driver.socket_event(answered_as_of(1, 76));
+        assert_eq!(sent_on(&mut socket), ["unsubscribe 1"]);
+        let came = driver.step(Duration::from_millis(1200)).await;
+        assert!(
+            !came,
+            "something came for the driver while the socket said nothing"
+        );
+        assert!(sent_on(&mut socket).is_empty(), "asked again on a clock");
+        driver.socket_event(the_head_is(77));
+        assert_eq!(sent_on(&mut socket), ["subscribe 1"]);
+        driver.socket_event(answered_as_of(1, 76));
+        driver.settle();
+        assert_eq!(updates_of(&plugin), [76], "given as it is");
+        assert!(sent_on(&mut socket).is_empty(), "a third ask, or let go of");
+        driver.socket_event(the_head_is(78));
+        assert!(sent_on(&mut socket).is_empty());
+    }
+
+    /// THE SOCKET IS LOST WHILE A SUBSCRIPTION WAITS FOR ITS BLOCK: it is
+    /// over as every other is, with the reason (the plugin asks again),
+    /// and the connection that comes asks nothing for it.
+    ///
+    /// FAULT CAUGHT: it is kept, waiting, and its plugin never hears.
+    #[test]
+    fn a_subscription_that_waits_for_its_block_ends_with_the_socket() {
+        let runtime = never_run();
+        let _entered = runtime.enter();
+        let (mut driver, plugin, mut socket, _home) = a_subscriber_after_block_77("early-gone", 76);
+        driver.socket_event(answered_as_of(1, 76));
+        assert_eq!(sent_on(&mut socket), ["unsubscribe 1"]);
+        driver.socket_event(the_socket_is_lost());
+        driver.settle();
+        assert!(driver.subs.is_empty());
+        let why = refusal(&plugin, 1);
+        assert_eq!(psibase_client_plugin::failure_parts(&why).0, kind::LOST);
+        assert!(why.contains("the connection dropped"), "{why}");
+        driver.socket_event(events::Event::State(Connection::Live));
+        driver.socket_event(the_head_is(77));
+        assert!(sent_on(&mut socket).is_empty());
+    }
+
+    /// A SUBSCRIPTION'S WAIT IS BOUNDED IN BLOCKS TOO. Its answer was of
+    /// block 76 where 77 is due, and the socket, at block 74, says three
+    /// blocks of which none is 77 (75, 76, and 76 again: another
+    /// branch's). With the THIRD the subscription is asked for once more,
+    /// not before and on no clock; that answer is the plugin's, early as
+    /// it is; and nothing is asked after it.
+    ///
+    /// FAULTS CAUGHT: the bound one block short, or one block long.
+    #[test]
+    fn a_subscription_that_waits_is_asked_for_once_more_when_the_socket_has_said_three_blocks() {
+        let runtime = never_run();
+        let _entered = runtime.enter();
+        let (mut driver, plugin, mut socket, _home) = a_subscriber_after_block_77("bound-sub", 74);
+        driver.socket_event(answered_as_of(1, 76));
+        driver.settle();
+        assert_eq!(sent_on(&mut socket), ["unsubscribe 1"]);
+        for (said, head) in [(1, 75), (2, 76)] {
+            driver.socket_event(the_head_is(head));
+            assert!(
+                sent_on(&mut socket).is_empty(),
+                "asked for after {said} blocks"
+            );
+        }
+        driver.socket_event(the_head_is(76));
+        assert_eq!(
+            sent_on(&mut socket),
+            ["subscribe 1"],
+            "with the third block"
+        );
+        driver.socket_event(answered_as_of(1, 76));
+        driver.settle();
+        assert_eq!(updates_of(&plugin), [76], "given as it is");
+        driver.socket_event(the_head_is(76));
+        driver.socket_event(the_head_is(77));
+        assert!(sent_on(&mut socket).is_empty(), "asked a third time");
+    }
+
+    /// A SUBSCRIPTION'S ANSWER TOO FAR BELOW ITS BLOCK IS GIVEN AS IT IS,
+    /// at once: the node is not let go of and nothing waits. Too far is
+    /// more than 3 blocks, by the socket's head, and where the socket has
+    /// said none on its connection by the answer's own block.
+    ///
+    /// FAULTS CAUGHT: the far answer held back; an answer with no word
+    /// of the socket never too far.
+    #[test]
+    fn a_subscription_answered_more_than_three_blocks_short_is_given_that_answer_at_once() {
+        let runtime = never_run();
+        let _entered = runtime.enter();
+        // By the socket's head, 4 below.
+        let (mut driver, plugin, mut socket, _home) = a_subscriber_after_block_77("far-sub", 73);
+        driver.socket_event(answered_as_of(1, 76));
+        driver.settle();
+        assert!(sent_on(&mut socket).is_empty(), "let go of, or asked again");
+        assert_eq!(updates_of(&plugin), [76], "given as it is");
+        // A connection that has said no block: by the answer's own.
+        let (mut driver, plugin, mut socket, _home) =
+            a_subscriber_after_block_77("far-sub-stamp", 76);
+        driver.socket_event(events::Event::State(Connection::Connecting));
+        driver.socket_event(events::Event::State(Connection::Live));
+        driver.socket_event(answered_as_of(1, 73));
+        driver.settle();
+        assert!(sent_on(&mut socket).is_empty(), "let go of, or asked again");
+        assert_eq!(updates_of(&plugin), [73], "given as it is");
+    }
+
+    // -----------------------------------------------------------------
+    // A plugin that was upgraded on the network (issue 2717)
+
+    use crate::apps::tests::{plugin_asked, Ask};
+    use crate::site_changed::tests::{files_say, sites_say};
+
+    const PLUGIN: &str = "/client/client-plugin.wasm";
+
+    /// One of the files an app's site may have for a module: 1 and 2
+    /// start, 3 is of a contract this client does not run.
+    pub(crate) fn file(version: u8) -> Vec<u8> {
+        crate::wasm::tests::module(Some(version))
+    }
+
+    /// alice's driver with terminal 1, on which `shop`'s view is open.
+    /// `shop`'s client plugin was started from the file its site has
+    /// under the tag "v1", which came in an answer of block 40. With it:
+    /// the node, for the apps' sites. (No event connection yet:
+    /// `hears_from`.)
+    pub(crate) fn shop_runs(name: &str) -> (Driver, Sites, OwnHome) {
+        let sites = Sites::default();
+        sites.has("shop", PLUGIN, &file(1), Some("v1"));
+        sites.has("shop", "/cli/cli.wasm", &file(1), Some("view"));
+        sites.at(40);
+        let (mut driver, _plugin, home) = a_driver_at(name, true, "alice", "shop", sites.clone());
+        driver.apps.plugin("shop").unwrap();
+        assert_eq!(sites.asked(), [plugin_asked("shop", None, 0)]);
+        driver.attach(1, None, None, crate::keep::Kept::Nothing, 0);
+        driver.open_view(1, "shop", Box::new(Fake::default()));
+        driver.terminal(1).open_apps = vec!["shop".to_string()];
+        driver.settle();
+        (driver, sites, home)
+    }
+
+    /// The event socket answered its first request on a connection: both
+    /// services that tell of changed sites are heard from `block` on.
+    pub(crate) fn hears_from(driver: &mut Driver, block: u32) {
+        driver.socket_event(events::Event::State(Connection::Live));
+        for listener in &crate::site_changed::LISTENERS {
+            driver.socket_event(events::Event::Heard {
+                service: listener.service,
+                from: Some(block),
+            });
+        }
+    }
+
+    /// The node told, in `block`, the event `body`.
+    pub(crate) fn node_told(driver: &mut Driver, block: u32, body: Vec<u8>) {
+        driver.socket_event(events::Event::Listened { block, body });
+    }
+
+    /// Hands the driver what its requests for the apps' files came to
+    /// (they are made on threads of their own), until none is open.
+    pub(crate) fn files_answered(driver: &mut Driver) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !driver.asking.is_empty() {
+            match driver.rx.try_recv() {
+                Ok(msg) => driver.handle(msg),
+                Err(_) => {
+                    assert!(Instant::now() < deadline, "no answer came");
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            }
+        }
+        driver.settle();
+    }
+
+    /// A view of `app` is entered: what the node was asked for it, in
+    /// the order of the apps' names.
+    fn entering(driver: &mut Driver, sites: &Sites, app: &str) -> Vec<Ask> {
+        driver.entered(app);
+        files_answered(driver);
+        let mut asked = sites.asked();
+        asked.sort();
+        asked
+    }
+
+    /// AN EVENT FOR AN APP THAT DOES NOT RUN HERE IS READ AND DROPPED:
+    /// every terminal that listens is told of every changed site on the
+    /// network, and anybody can cause such an event. So is one for a file
+    /// that is not the plugin's, and bytes that are no event. Nothing is
+    /// kept, and nothing is asked when a view is entered.
+    #[test]
+    fn an_event_for_an_app_that_does_not_run_here_or_for_another_file_marks_nothing() {
+        let (mut driver, sites, _home) = shop_runs("site-not-mine");
+        hears_from(&mut driver, 30);
+        let events = [
+            files_say("mall"),
+            sites_say("mall", PLUGIN),
+            sites_say("mall", ""),
+            sites_say("shop", "/index.html"),
+            sites_say("shop", "/cli/cli.wasm"),
+            b"no event".to_vec(),
+        ];
+        for body in events {
+            node_told(&mut driver, 57, body);
+        }
+        assert!(driver.sites_changed.is_empty());
+        driver.entered("shop");
+        assert!(driver.asking.is_empty());
+        assert_eq!(sites.asked(), []);
+    }
+
+    /// AN EVENT FOR AN APP THAT RUNS HERE ONLY MARKS IT: nothing is
+    /// fetched on an event. WHEN A VIEW OF IT IS NEXT ENTERED its plugin
+    /// file is asked for ONCE, with the tag of the file that runs and the
+    /// block of the last event. THE SAME FILE: the plugin that runs keeps
+    /// running, no view is started again, and the mark is gone.
+    #[test]
+    fn an_event_for_a_running_app_asks_nothing_until_a_view_is_entered_and_then_once() {
+        let (mut driver, sites, _home) = shop_runs("site-marked");
+        hears_from(&mut driver, 30);
+        let instance = driver.broker.instance_of("shop");
+        node_told(&mut driver, 57, files_say("shop"));
+        node_told(&mut driver, 55, sites_say("shop", ""));
+        driver.settle();
+        assert!(driver.asking.is_empty(), "nothing is fetched on an event");
+        assert_eq!(sites.asked(), []);
+
+        // Entered, and entered again before the node answered.
+        driver.entered("shop");
+        driver.entered("shop");
+        files_answered(&mut driver);
+        // (A second request would have been made by now.)
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(sites.asked(), [plugin_asked("shop", Some("v1"), 57)]);
+        assert!(driver.rx.try_recv().is_err());
+
+        assert_eq!(driver.broker.instance_of("shop"), instance);
+        assert!(driver.term(1).restarted.is_empty());
+        assert_eq!(entering(&mut driver, &sites, "shop"), []);
+        // An event it has had already (the node may give one twice)
+        // marks nothing; a later one does.
+        node_told(&mut driver, 57, files_say("shop"));
+        assert_eq!(entering(&mut driver, &sites, "shop"), []);
+        node_told(&mut driver, 61, sites_say("shop", PLUGIN));
+        assert_eq!(
+            entering(&mut driver, &sites, "shop"),
+            [plugin_asked("shop", Some("v1"), 61)]
+        );
+    }
+
+    /// THE SAME BYTES UNDER A NEW TAG (the app's site was stored again
+    /// with the file it had): the whole file comes, it is still the file
+    /// that runs, and nothing is started again. THE TAG HELD IS REPLACED:
+    /// the next ask names the new one, and the node says "not modified"
+    /// to it again. (With the old tag held, every ask from then on would
+    /// be answered with the whole file.)
+    #[test]
+    fn the_same_bytes_under_a_new_tag_start_nothing_and_the_new_tag_is_asked_with_from_then_on() {
+        let (mut driver, sites, _home) = shop_runs("site-new-tag");
+        hears_from(&mut driver, 30);
+        let instance = driver.broker.instance_of("shop");
+        let held = |driver: &Driver| {
+            let running = driver.apps.running("shop").unwrap();
+            (running.etag, running.as_of)
+        };
+        sites.has("shop", PLUGIN, &file(1), Some("v1b"));
+        sites.at(58);
+        node_told(&mut driver, 57, sites_say("shop", PLUGIN));
+        assert_eq!(
+            entering(&mut driver, &sites, "shop"),
+            [plugin_asked("shop", Some("v1"), 57)]
+        );
+        assert_eq!(driver.broker.instance_of("shop"), instance);
+        assert!(driver.term(1).restarted.is_empty());
+        assert_eq!(held(&driver), (Some("v1b".to_string()), 58));
+        assert_eq!(entering(&mut driver, &sites, "shop"), []);
+
+        // The next event marks it, and it is asked for under the new tag.
+        // The node says "not modified": such an answer names no block, so
+        // the file is known as of the event's block (63) and not as of
+        // the block a whole file would have come with (70).
+        sites.at(70);
+        node_told(&mut driver, 63, files_say("shop"));
+        assert_eq!(
+            entering(&mut driver, &sites, "shop"),
+            [plugin_asked("shop", Some("v1b"), 63)]
+        );
+        assert_eq!(held(&driver), (Some("v1b".to_string()), 63));
+        assert_eq!(driver.broker.instance_of("shop"), instance);
+        assert!(driver.term(1).restarted.is_empty());
+    }
+
+    /// ANOTHER FILE: a plugin is started from it in the place of the one
+    /// that runs, the views of the app are to be started again, and what
+    /// is asked about from then on is the new file.
+    #[test]
+    fn another_file_is_started_in_the_place_of_the_plugin_that_runs_and_its_views_again() {
+        let (mut driver, sites, _home) = shop_runs("site-another");
+        hears_from(&mut driver, 30);
+        let instance = driver.broker.instance_of("shop");
+        sites.has("shop", PLUGIN, &file(2), Some("v2"));
+        sites.at(58);
+        node_told(&mut driver, 57, sites_say("shop", PLUGIN));
+        assert_eq!(
+            entering(&mut driver, &sites, "shop"),
+            [plugin_asked("shop", Some("v1"), 57)]
+        );
+        assert_ne!(driver.broker.instance_of("shop"), instance);
+        assert_eq!(driver.term(1).restarted, ["shop".to_string()]);
+        assert_eq!(entering(&mut driver, &sites, "shop"), []);
+        node_told(&mut driver, 63, files_say("shop"));
+        assert_eq!(
+            entering(&mut driver, &sites, "shop"),
+            [plugin_asked("shop", Some("v2"), 63)]
+        );
+    }
+
+    /// WHAT THE TERMINAL COULD NOT HEAR IT DOES NOT ASSUME: with no event
+    /// connection, after a connection dropped, after a gap in what the
+    /// node sent and after a fork switch, every plugin that runs counts
+    /// as marked.
+    #[test]
+    fn what_the_terminal_could_not_hear_marks_every_running_app() {
+        let (mut driver, sites, _home) = shop_runs("site-unheard");
+        let v1 = |at_least: u32| [plugin_asked("shop", Some("v1"), at_least)];
+        // NO EVENT CONNECTION (no plugin subscribed yet): asked at every
+        // entry, for nothing would tell.
+        assert_eq!(entering(&mut driver, &sites, "shop"), v1(0));
+        assert_eq!(entering(&mut driver, &sites, "shop"), v1(0));
+        // A connection, which hears from block 45: the file was of block
+        // 40. Asked once, of block 45 at least; then it is known.
+        hears_from(&mut driver, 45);
+        assert_eq!(entering(&mut driver, &sites, "shop"), v1(45));
+        assert_eq!(entering(&mut driver, &sites, "shop"), []);
+
+        // THE CONNECTION DROPPED: as with none.
+        let dropped = Connection::Reconnecting("the connection dropped".to_string());
+        driver.socket_event(events::Event::State(dropped.clone()));
+        assert_eq!(entering(&mut driver, &sites, "shop"), v1(0));
+        assert_eq!(entering(&mut driver, &sites, "shop"), v1(0));
+        // The next one is to a node that is at an earlier block (another
+        // branch, or a node behind): what was known of block 45 is not
+        // known of this one.
+        hears_from(&mut driver, 39);
+        assert_eq!(entering(&mut driver, &sites, "shop"), v1(39));
+        assert_eq!(entering(&mut driver, &sites, "shop"), []);
+
+        // A GAP: the node stopped sending for one of the two services.
+        driver.socket_event(events::Event::Heard {
+            service: psibase::services::sites::SERVICE,
+            from: None,
+        });
+        assert_eq!(entering(&mut driver, &sites, "shop"), v1(0));
+        assert_eq!(entering(&mut driver, &sites, "shop"), v1(0));
+        driver.socket_event(events::Event::State(dropped));
+        hears_from(&mut driver, 70);
+        assert_eq!(entering(&mut driver, &sites, "shop"), v1(70));
+        assert_eq!(entering(&mut driver, &sites, "shop"), []);
+
+        // A FORK SWITCH, to a branch whose head is an earlier block: the
+        // file was known as of a block of the branch that is gone.
+        driver.socket_event(events::Event::Reset);
+        for listener in &crate::site_changed::LISTENERS {
+            driver.socket_event(events::Event::Heard {
+                service: listener.service,
+                from: Some(66),
+            });
+        }
+        assert_eq!(entering(&mut driver, &sites, "shop"), v1(66));
+        assert_eq!(entering(&mut driver, &sites, "shop"), []);
+    }
+
+    /// WHOSE ENTRY ASKS FOR WHICH PLUGIN. The app's own, at the entry of
+    /// its view. A plugin with NO VIEW on any terminal (one another app's
+    /// plugin addressed) at the entry of any view: it has none of its
+    /// own to be entered. One whose view is open on some terminal is left
+    /// to that view's entry.
+    #[test]
+    fn a_plugin_with_no_view_is_asked_for_at_any_entry_and_one_with_a_view_at_its_own() {
+        let (mut driver, sites, _home) = shop_runs("site-whose");
+        for app in ["mall", "bank"] {
+            sites.has(app, PLUGIN, &file(1), Some(app));
+            assert!(driver.broker.add_plugin(app, Box::new(Fake::default())));
+            driver.apps.plugin(app).unwrap();
+        }
+        sites.asked();
+        driver.attach(2, None, None, crate::keep::Kept::Nothing, 0);
+        driver.open_view(2, "bank", Box::new(Fake::default()));
+        driver.terminal(2).open_apps = vec!["bank".to_string()];
+        hears_from(&mut driver, 30);
+        for app in ["shop", "mall", "bank"] {
+            node_told(&mut driver, 57, files_say(app));
+        }
+        assert_eq!(
+            entering(&mut driver, &sites, "shop"),
+            [
+                plugin_asked("mall", Some("mall"), 57),
+                plugin_asked("shop", Some("v1"), 57)
+            ]
+        );
+        assert_eq!(
+            entering(&mut driver, &sites, "bank"),
+            [plugin_asked("bank", Some("bank"), 57)]
+        );
+        assert_eq!(entering(&mut driver, &sites, "shop"), []);
+    }
+
+    /// WHAT SETTLES NOTHING: an answer that was asked for before a fork
+    /// switch (it was of the branch that is gone), a node that could not
+    /// be asked, and another file that does not start. The plugin that
+    /// runs keeps running, and the next view that is entered asks again.
+    #[test]
+    fn an_answer_from_before_a_fork_switch_and_no_answer_and_a_file_that_does_not_start_settle_nothing(
+    ) {
+        let (mut driver, sites, _home) = shop_runs("site-unsettled");
+        hears_from(&mut driver, 30);
+        let instance = driver.broker.instance_of("shop");
+        let v1 = |at_least: u32| [plugin_asked("shop", Some("v1"), at_least)];
+
+        // Asked as of block 57; the chain switches to a branch at block
+        // 50 before the answer ("the same file") is handled.
+        node_told(&mut driver, 57, files_say("shop"));
+        driver.entered("shop");
+        driver.socket_event(events::Event::Reset);
+        for listener in &crate::site_changed::LISTENERS {
+            driver.socket_event(events::Event::Heard {
+                service: listener.service,
+                from: Some(50),
+            });
+        }
+        files_answered(&mut driver);
+        assert_eq!(sites.asked(), v1(57));
+        assert_eq!(entering(&mut driver, &sites, "shop"), v1(50));
+        assert_eq!(entering(&mut driver, &sites, "shop"), []);
+        // (And "the same file" was said of this branch's block 50, not of
+        // the 57 the other had reached: a change in its block 53 counts.)
+        node_told(&mut driver, 53, files_say("shop"));
+        assert_eq!(entering(&mut driver, &sites, "shop"), v1(53));
+
+        // The node cannot be reached.
+        sites.down(true);
+        node_told(&mut driver, 61, files_say("shop"));
+        assert_eq!(entering(&mut driver, &sites, "shop"), v1(61));
+        assert_eq!(entering(&mut driver, &sites, "shop"), v1(61));
+        sites.down(false);
+
+        // Another file, of a contract this client does not run.
+        sites.has("shop", PLUGIN, &file(3), Some("v3"));
+        assert_eq!(entering(&mut driver, &sites, "shop"), v1(61));
+        assert_eq!(entering(&mut driver, &sites, "shop"), v1(61));
+
+        assert_eq!(driver.broker.instance_of("shop"), instance);
+        assert!(driver.term(1).restarted.is_empty());
+    }
+
+    /// A PLUGIN OF A `--dev` DIRECTORY is a file on disk, and nothing
+    /// tells of one: it is read again at every entry, and the node is
+    /// asked nothing for it.
+    #[test]
+    fn a_dev_directorys_plugin_is_read_again_at_every_entry_and_the_node_is_asked_nothing() {
+        let sites = Sites::default();
+        let (mut driver, _plugin, home) =
+            a_driver_at("site-dev", true, "alice", "shop", sites.clone());
+        let dir = home.0.join("dev-shop");
+        std::fs::create_dir_all(dir.join("client")).unwrap();
+        let on_disk = dir.join(crate::apps::PLUGIN_FILE);
+        std::fs::write(&on_disk, file(1)).unwrap();
+        driver.apps.dev.insert("shop".to_string(), dir);
+        driver.apps.plugin("shop").unwrap();
+        driver.attach(1, None, None, crate::keep::Kept::Nothing, 0);
+        driver.open_view(1, "shop", Box::new(Fake::default()));
+        driver.terminal(1).open_apps = vec!["shop".to_string()];
+        hears_from(&mut driver, 30);
+        let instance = driver.broker.instance_of("shop");
+
+        assert_eq!(entering(&mut driver, &sites, "shop"), []);
+        assert_eq!(driver.broker.instance_of("shop"), instance);
+        std::fs::write(&on_disk, file(2)).unwrap();
+        assert_eq!(entering(&mut driver, &sites, "shop"), []);
+        assert_ne!(driver.broker.instance_of("shop"), instance);
+        assert_eq!(driver.term(1).restarted, ["shop".to_string()]);
+    }
+
+    /// NOTHING IS ASKED ON A CLOCK. With nothing marked the node is asked
+    /// nothing, however long the driver runs; and a mark asks nothing
+    /// either until a view is entered. (The check that was made from time
+    /// to time, `$CLPSI_MODULE_CHECK_MS`, is gone.)
+    #[tokio::test]
+    async fn as_time_passes_the_node_is_asked_for_no_file_marked_or_not() {
+        let (mut driver, sites, _home) = shop_runs("site-quiet");
+        hears_from(&mut driver, 30);
+        async fn runs_for(driver: &mut Driver, ms: u64) {
+            let until = Instant::now() + Duration::from_millis(ms);
+            while Instant::now() < until {
+                driver.step(Duration::from_millis(40)).await;
+            }
+        }
+        runs_for(&mut driver, 700).await;
+        assert_eq!(sites.asked(), []);
+        node_told(&mut driver, 57, files_say("shop"));
+        runs_for(&mut driver, 300).await;
+        assert_eq!(sites.asked(), []);
+        // (The mark is there: the entry asks.)
+        assert_eq!(
+            entering(&mut driver, &sites, "shop"),
+            [plugin_asked("shop", Some("v1"), 57)]
+        );
+    }
+
+    /// ONLY AN ACCOUNT'S SESSION LISTENS FOR CHANGED SITES: a node that
+    /// asks who is asking closes the socket of a guest that asks for a
+    /// service's events.
+    #[test]
+    fn only_an_accounts_session_listens_for_changed_sites() {
+        let (mut driver, _sites, _home) = shop_runs("site-guest");
+        assert_eq!(driver.own_listeners(), []);
+        driver.node.token = Some("a-token".to_string());
+        assert_eq!(driver.own_listeners(), crate::site_changed::LISTENERS);
+        driver.user = String::new();
+        assert_eq!(driver.own_listeners(), []);
     }
 }

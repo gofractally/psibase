@@ -104,11 +104,33 @@ import` / `export [--pem|--wif]`. Signing in is signed through the broker like e
   app's next one by its schedule, whatever that asks.
   A stream a plugin lets go of is cancelled at the node (`cancel`).
 
-- A running instance learns that its module changed: clpsi compares what it started with what
-  the app has now (the site's ETag makes that a request without a body when nothing changed;
-  the SHA-256 of the bytes decides), every minute; a changed client plugin is started again
-  as a new instance that rebuilds from the node, its view is started again, and the frame
-  says so. The chain does not yet announce changes to a site's files.
+- A running client plugin learns that its app's file changed (issue 2717; a candidate on
+  `claude/clpsi-site-changed`, not on head when this was written; see
+  [When an app's client plugin changes on the network](modules.md#when-an-apps-client-plugin-changes-on-the-network)).
+  The terminal's own listeners on its event socket
+  (`rust/clpsi/src/events.rs`: one filter a service, the block event's reader the first of
+  them; `rust/clpsi/src/site_changed.rs`: the two events, decoded with psio's records); an
+  event marks an app whose plugin runs and nothing else (`Driver::site_changed`); the file is
+  asked for when a view is opened or entered (`tui::App::open` calls `Driver::entered`;
+  `Apps::plugin_again`: the site's ETag makes that a request without a body when nothing
+  changed, the block the answer is to be of goes with it, and the SHA-256 of the bytes
+  decides); a changed client plugin is started again as a new instance that rebuilds from
+  the node, its views are started again, and the frame says so. Nothing is compared on a
+  clock any more: `$CLPSI_MODULE_CHECK_MS` is gone. Tests, none of which opens a port: the
+  socket's messages and the node's answers for the apps' files are played
+  (`events::tests`, `site_changed::tests`, `apps::tests`, the `driver::tests` under "A
+  plugin that was upgraded on the network", `tui::tests`); `tests/wallet_test.py` C8 walks a
+  `--dev` file that changes while its view is in front, and was not run for this change.
+  The browser host's side is PR 2715 (issue 2705): `Supervisor/ui/src/host/events.ts` (the
+  listener registry), `site-changed.ts`, and in `host.ts` `siteChanged`, `mayHaveChanged`,
+  `fresh`, `askAgain` and the message `app-updated`.
+  A plugin's change is told by the chain (the two site events) and asked for when a view is
+  opened or entered. What that leaves: a view that stays in front is told nothing while its
+  app's site changes (the browser's pages get `app-updated`; the terminal has no such notice
+  yet); a view's own file is not compared by itself, a view is started again with its
+  plugin; a `clpsi session` keeps the plugin it started; and a terminal with no event
+  connection (no plugin of it subscribed, or a guest) asks at every entry, a request with no
+  body when nothing changed.
 
 - A transaction is pushed at the level `block` and its outcome told at once (a failure within
   seconds, not when it expires). The node trial-runs a transaction against its last head,
@@ -131,8 +153,10 @@ import` / `export [--pem|--wif]`. Signing in is signed through the broker like e
   they move onto the event socket with the protocol revision that adds the pql body
   (gofractally/psibase#2311). No refused transaction is re-sent: a push names the block it is
   to be tried at or after, and the node holds it until then (#2368). `host.read_at(query, block)`
-  is a read of that block or later (the client asks again while the node answers below
-  it); a session never reads below the block of its own last applied transaction. No timed
+  is a read of that block or later (it names the block to the node, which waits for it; the
+  client asks once more where the node answers below it all the same, when the node's blocks
+  say that block); a session never reads below the block of its
+  own last applied transaction. No timed
   re-read remains in the wallet: its owned tokens follow the service's `OwnedSet` event (a
   token new to the list is read with `read_at` for the event's block), its list pages past
   the tables and its history take their block from `host.read`'s stamp, and a receipt says

@@ -24,10 +24,29 @@
 //! in is what the supervisor's frame says, and a transaction is signed
 //! where every page's is.
 
-/// The two types of clpsi's that its screen draws from. clpsi's own are in
-/// its native driver and its event socket; these have the same names and
-/// the members the screen reads, so that `screen.rs` compiles here as it is.
+/// The types of clpsi's that its screen draws from. clpsi's own are in its
+/// native driver and its event socket; these have the same names and the
+/// members the screen reads, so that `screen.rs` compiles here as it is.
 pub mod driver {
+    /// AN ANSWER THAT AN APP'S PLUGIN WAS GIVEN UNDER THE BLOCK IT WAS ASKED
+    /// FOR, which clpsi's title bar says as "not live" with the block the
+    /// answer is of. clpsi's driver makes every read of a plugin itself
+    /// and judges its answer (`rust/clpsi/src/driver.rs`, `judged`). THIS
+    /// SHELL MAKES NO READ AND IS TOLD OF NO ANSWER'S BLOCK: under a page
+    /// the supervisor's frame reads for the plugins, judges the answers
+    /// itself, and tells the page one thing of each plugin, how its
+    /// connection stands (`Shell::state`). So none is ever made here (the
+    /// shell's bar says of a connection what that frame said, and nothing
+    /// it was not told: `Shell::connection`); the type is what the
+    /// screen's code is written against.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct Behind {
+        /// The block the read was made for.
+        pub asked: u32,
+        /// The block the answer that was given is of.
+        pub answered: u32,
+    }
+
     /// A question only the client asks. The web terminal asks none yet
     /// (the browser's host declines what would need one), so none is ever
     /// made here; the type is what the screen's code is written against.

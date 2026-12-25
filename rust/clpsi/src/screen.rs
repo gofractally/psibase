@@ -311,6 +311,13 @@ pub struct Chrome<'a> {
     pub network: &'a str,
     pub connection: &'a Connection,
     pub block: Option<u32>,
+    /// THE APP IN FRONT WAS GIVEN AN ANSWER OF TOO EARLY A BLOCK and has
+    /// had none since of the block it asked for
+    /// ([`crate::driver::Behind`]): what it shows may be without what its
+    /// person did last. The title bar says "not live" then, with the
+    /// block that answer is of, whatever the connection's state is; and
+    /// the status bar says why, where the view has no hint of its own.
+    pub behind: Option<crate::driver::Behind>,
     pub hint: &'a str,
     /// What an app in the background said: shown on the title bar.
     pub notice: &'a str,
@@ -423,13 +430,15 @@ pub fn compose(cols: u16, rows: u16, chrome: &Chrome, view: Option<&Frame>) -> G
         0,
     );
     let (symbol, state, colour) = match chrome.connection {
+        _ if chrome.behind.is_some() => ("◍", "not live".to_string(), 10),
         Connection::Live => ("●", "live".to_string(), 11),
         Connection::Quiet => ("", String::new(), 12),
         Connection::Connecting => ("○", "connecting".to_string(), 12),
         Connection::Reconnecting(_) => ("◌", "reconnecting".to_string(), 12),
         Connection::NotLive(_) => ("◍", "not live".to_string(), 10),
     };
-    let block = chrome.block.map(|b| format!(" #{b}")).unwrap_or_default();
+    let block = chrome.behind.map(|mark| mark.answered).or(chrome.block);
+    let block = block.map(|b| format!(" #{b}")).unwrap_or_default();
     let right = format!("{symbol} {state}{block} ");
     let start = cols.saturating_sub(right.chars().count() as u16);
     grid.text(start, 0, cols, &right, colour, BAR_BG, 0);
@@ -521,8 +530,15 @@ fn finish(mut grid: Grid, chrome: &Chrome, cols: u16, rows: u16) -> Grid {
         }
         None => {
             grid.fill(0, last, cols, last + 1, BAR_FG, BAR_BG);
-            let hint = match chrome.connection {
-                Connection::Reconnecting(why) | Connection::NotLive(why)
+            let behind = chrome.behind.map(|mark| {
+                format!(
+                    "shown as of block {}: block {} was asked for and the network answered below it",
+                    mark.answered, mark.asked
+                )
+            });
+            let hint = match (chrome.connection, &behind) {
+                (_, Some(behind)) if chrome.hint.is_empty() => behind.as_str(),
+                (Connection::Reconnecting(why) | Connection::NotLive(why), _)
                     if chrome.hint.is_empty() =>
                 {
                     why.as_str()
@@ -749,6 +765,7 @@ mod tests {
             presenting: None,
             leave: "Ctrl-C leaves",
             block: Some(42),
+            behind: None,
             hint: "q quit",
             question,
             selected: 0,
@@ -799,6 +816,51 @@ mod tests {
         assert!(compose(80, 10, &chrome(&connecting, None), None)
             .to_text()
             .contains("connecting"));
+    }
+
+    /// THE APP IN FRONT WAS GIVEN AN ANSWER OF TOO EARLY A BLOCK: the
+    /// title bar says "not live" and the block that answer is of, also
+    /// while the event socket is live or there is none; and the status
+    /// bar says why where the view has no hint (the view's hint stays).
+    ///
+    /// FAULTS CAUGHT: the bar says what the connection is; the block
+    /// shown is the head; no reason on the status bar.
+    #[test]
+    fn an_app_given_an_answer_of_too_early_a_block_is_said_not_to_be_live() {
+        let bars = |connection: &Connection, behind, hint| {
+            let chrome = Chrome {
+                behind,
+                hint,
+                ..chrome(connection, None)
+            };
+            let text = compose(100, 10, &chrome, None).to_text();
+            let (first, last) = (text.lines().next().unwrap(), text.lines().last().unwrap());
+            (first.to_string(), last.to_string())
+        };
+        let mark = Some(crate::driver::Behind {
+            asked: 77,
+            answered: 76,
+        });
+        let (live, quiet) = (Connection::Live, Connection::Quiet);
+        let (title, status) = bars(&live, None, "q quit");
+        assert!(title.ends_with("● live #42"), "{title}");
+        assert!(status.contains("q quit"), "{status}");
+        for connection in [&live, &quiet] {
+            let (title, status) = bars(connection, mark, "q quit");
+            assert!(title.ends_with("◍ not live #76"), "{title}");
+            assert!(
+                status.contains("q quit") && !status.contains("block"),
+                "{status}"
+            );
+            let (_, status) = bars(connection, mark, "");
+            assert!(
+                status.contains("shown as of block 76")
+                    && status.contains("block 77 was asked for"),
+                "{status}"
+            );
+        }
+        let (_, status) = bars(&live, None, "");
+        assert!(!status.contains("block"), "{status}");
     }
 
     #[test]

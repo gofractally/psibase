@@ -73,8 +73,23 @@
   state a client shows emits a UI event when it changes.
 - **Reading one's own write from another process** (`clpsi call` after `clpsi call`): the
   first says the block its transaction was applied in, the second passes it
-  (`--at-least-block N`) and the CLIENT asks again until the node's answer is of that block.
-  The node holds nothing.
+  (`--at-least-block N`). Every read made for a block names it to the node
+  (`Psibase-At-Least-Block: N`, issue 2425, as the browser's host does): a node that honours
+  the header waits for block N itself, for a bounded time, and answers with it. (A query
+  this client compiles goes to `/pql`, which no node waits with yet: issue 2791.) Where the
+  answer is of an earlier block all the same, the CLIENT asks once more: when the node's
+  event socket has said block N as its head, and on no clock (issue 2776). That wait is
+  bounded in blocks, never in time: an answer more than 3 blocks short of N when it comes
+  (by the socket's head; by the answer's own block where the socket has said none) waits for
+  nothing, and one that waits is given as it is when the socket has said 3 blocks and none
+  was N (3: the blocks beyond which the node itself does not wait for one). An app that only
+  reads has the socket opened for this. It costs the node one socket for a terminal that
+  ever met an early answer, and its block event on that socket each block from then on; the
+  socket closes when the terminal ends, as a subscription's does, and not sooner. An answer
+  that is early again is given as it is and the terminal says that it is ("not live" on its
+  title bar, a line on a command's error stream); so is the first answer while the socket is
+  down.
+  The node keeps nothing of it but the request it waits with.
 - **A transaction is trial-run against the node's last head**, always, in parallel with
   others; that head can be older than the block whose events this client already has. What a
   trial says is speculative: nothing is shown to the user from it but "not applied", with the
