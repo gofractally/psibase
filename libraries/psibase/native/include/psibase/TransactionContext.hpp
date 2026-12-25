@@ -140,8 +140,12 @@ namespace psibase
 
       // Caution: each call to exec*(), except execCalledAction(),
       //          must be in a fresh TransactionContext instance.
+      // Claim `i` of the transaction: its verify code is handed the hash
+      // the transaction's keys signed (BlockContext::signedHashOf)
       void execVerifyProof(size_t i);
 
+      // A claim that is not a transaction's (a block's signature, a signed
+      // message): its verify code is handed `id` as it is
       void execVerifyProof(const Checksum256& id, Claim claim, std::vector<char> proof);
       void execTransaction();
 

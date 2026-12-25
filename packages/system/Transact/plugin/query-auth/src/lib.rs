@@ -8,6 +8,9 @@ use bindings::*;
 
 mod errors;
 use errors::ErrorType::*;
+mod sign_in;
+#[path = "../../shared/signing_head.rs"]
+mod signing_head;
 #[path = "../../shared/user_auth.rs"]
 mod user_auth;
 
@@ -19,9 +22,8 @@ use transact::query_auth::hook_handlers::{on_user_auth_claim, on_user_auth_proof
 
 use exports::transact::query_auth::api::Guest as Api;
 
-use psibase::{SignedTransaction, Tapos, TimePointSec, Transaction};
+use psibase::{SignedTransaction, TimePointSec};
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
 
 struct TransactQueryAuth;
 
@@ -97,12 +99,7 @@ impl Api for TransactQueryAuth {
 
         let root_host: String = serde_json::from_str(&Server::get_json("/common/rootdomain")?)
             .map_err(|_| BadResponse("Failed to deserialize rootdomain"))?;
-        let actions = vec![psibase::Action {
-            sender: action_account(&user)?,
-            service: action_account(&app)?,
-            method: psibase::method!("loginSys"),
-            rawData: psio::to_pssz(&(root_host,)).into(),
-        }];
+        let (sender, service) = (action_account(&user)?, action_account(&app)?);
 
         let user_auth = user_auth::UserAuth::of(&mut Chain, &user)?;
         let claims: Vec<psibase::Claim> = user_auth
@@ -121,27 +118,30 @@ impl Api for TransactQueryAuth {
         // were the same bytes, and the second was refused as a replay of the
         // first (seen where two frames of the supervisor each ask for a token:
         // a browser that keeps a frame's storage apart under each site). The
-        // millisecond the login is made in goes into a field of the reference
-        // block, which a login that is never broadcast has no other use for,
-        // so each login is its own. (The clock, not a random number: while a
-        // call waits for the vault's signature it is run again from the start
-        // and must build the same bytes that were signed; the supervisor holds
-        // the plugins' clock still for that.)
+        // millisecond the login is made in goes into the action's data,
+        // beside the host, so each login is its own. (The clock, not a
+        // random number: while a call waits for the vault's signature it is
+        // run again from the start and must build the same bytes that were
+        // signed; the supervisor holds the plugins' clock still for that.)
         let made_at = (now.timestamp_millis() as u64 & 0xffff_ffff) as u32;
-        let tapos = Tapos {
-            expiration,
-            refBlockSuffix: made_at,
-            flags: Tapos::DO_NOT_BROADCAST_FLAG,
-            refBlockIndex: 0,
-        };
 
-        let tx = Transaction {
-            tapos,
-            actions,
-            claims,
-        };
+        // The budget for the claim's proof is counted under the pair of the
+        // node's signing head, asked for only where there is a claim. No
+        // head, or a limit that does not cover the signature: no sign-in is
+        // made and nothing is signed. No pair is assumed here.
+        let budget = sign_in::budget(claims.len(), || {
+            signing_head::head_of(&Server::get_bytes(signing_head::ENDPOINT)?)
+                .map_err(|why| Error::from(NoHead(why)))
+        })?
+        .ok_or_else(|| ProofLimit(signing_head::limit_does_not_cover(claims.len())))?;
+
+        let tx = sign_in::transaction(
+            sender, service, &root_host, made_at, expiration, claims, budget,
+        );
+        // (What a key signs for a transaction that names no block; not the
+        // transaction's id.)
         let proofs: Vec<Vec<u8>> = user_auth
-            .proof(&mut Chain, &Sha256::digest(&psio::to_pssz(&tx)).into())?
+            .proof(&mut Chain, &sign_in::proof_input(&tx))?
             .into_iter()
             .map(|proof| proof.signature)
             .collect();

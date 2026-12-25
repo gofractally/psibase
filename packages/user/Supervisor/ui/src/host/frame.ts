@@ -106,8 +106,9 @@ export type Legacy = {
      * (consent.ts) itself, on what it is about to sign.
      */
     /** Resolves when applied, with the block the transaction is in (0: the node did not say) and the block the session then reads from. */
+    /** `answers`: what each action of THAT transaction answered in the block, in its order, where the node's reply said (./answers.ts); absent: not said, or what went out was not this transaction. */
     /** `told`: the role account the plugin that made the transaction was told it runs as; absent: none; null: the app is the auth service of an account on the stack (it acts for the person). */
-    submit(origin: string, user: string, transaction: HostTransaction, told?: string | null): Promise<{ block: number; floor: number }>;
+    submit(origin: string, user: string, transaction: HostTransaction, told?: string | null): Promise<{ block: number; floor: number; answers?: Uint8Array[] }>;
     /** Takes up, for `origin`'s app, a sign-in that this frame's own storage does not record yet (see `seeded`). Optional. */
     /** `again`: although it was taken up for this origin before (the app has just been entered as another account: `reread`). */
     /** `behind`: the key store's record of who the app is entered as is behind the sign-in pages' (./entered-as.ts `behind`). */
@@ -290,13 +291,14 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         // (null: the page's app is the auth service of an account on the stack; it acts for the person, and nobody is asked.)
         const asked = [...pages.values()].find((p) => p.channel === request.channel && p.origin === origin);
         const told = asked?.told ?? (asked && acting && acting.person === user && asked.channel.shell === DOCK_APP && acting.auth.includes(asked.channel.app) ? null : undefined);
-        const { block, floor } = await legacy.submit(origin, user, transaction, told);
+        const { block, floor, answers } = await legacy.submit(origin, user, transaction, told);
         // The receipt's block is written down for a host that starts in the next moment (this tab
         // reloaded: the host that holds the floor ends with it). A block number and a time, at this
         // origin: no credential, nothing of the page or of the transaction (floor-record.ts).
         recordFloor(storage(), await chainIdPromise, user, { block, floor }, Date.now());
-        // The key store does not say the transaction's id; the node said its block.
-        return { id: "", block, floor };
+        // The key store does not say the transaction's id; the node said its block, and what the transaction's actions
+        // answered in it where its reply did (for the host alone: it hands a plugin its own actions' answers).
+        return { id: "", block, floor, answers };
     };
     /** This origin's localStorage, where there is one. */
     const storage = () => {
@@ -519,6 +521,8 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         if (page.closed) return hosts.leave(page);
         page.host = host;
         page.user = as;
+        // (Entered as an account: what this document asks a node for proofs of is that account's, from here.)
+        if (as) enteredFor(as);
         if (told) page.told = told;
         else delete page.told;
         host.attach(page.channel);
@@ -893,6 +897,27 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
             const rows = await import("./signed-rows");
             return rows.foldNoted({ chain: () => chainIdPromise, store: rows.browserSigned() });
         },
+    };
+    /**
+     * THIS DOCUMENT ASKS A NODE FOR THE PROOFS OF WHAT ITS ACCOUNT SENT (./signed-page.ts), ITSELF: as the account a
+     * page of this frame is entered as, with that account's token (`tokenOf`), at the `transact` host's `/tx_proof`.
+     * Made ONCE for the document, when a page is first entered as an account (before that nobody is signed in here
+     * and nothing could be asked; a guest's document loads none of it), and told of each such entering (`enter`).
+     * NO MESSAGE OF A PAGE REACHES IT: a reading of the log (`signed`) starts no pass and names nothing to ask about.
+     */
+    let proofs: Promise<(account: string) => void> | undefined;
+    const enteredFor = (account: string) => {
+        proofs ??= (async () => {
+            const [made, rows] = await Promise.all([import("./signed-page"), import("./signed-rows")]);
+            return made.documentProofs({
+                pages: () => pages.values(),
+                chain: signedDeps.chain,
+                store: rows.browserSigned(),
+                token: (origin, user) => tokenOf(origin, user)(),
+                url: siblingUrl(null, "transact", "/tx_proof"),
+            });
+        })();
+        void proofs.then((entered) => entered(account));
     };
     /** A page of an app that the dock carries to this frame (not one of the dock's own channels, `dock` and `dock/<app>`). */
     const carriedPage = (page: Page): boolean => {

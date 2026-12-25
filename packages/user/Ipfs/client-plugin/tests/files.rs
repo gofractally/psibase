@@ -554,6 +554,7 @@ impl Host {
                                     number: self.block,
                                     id: String::new(),
                                 }),
+                                answers: None,
                             }),
                             Err(refusal) => {
                                 broker::reply(

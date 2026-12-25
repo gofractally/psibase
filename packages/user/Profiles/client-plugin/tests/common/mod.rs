@@ -232,6 +232,7 @@ impl Host {
                         psio::to_pssz(&Applied {
                             id: "cd".repeat(32),
                             block: self.stamp(),
+                            answers: None,
                         })
                     }
                     "pick_files" => {
@@ -335,6 +336,7 @@ impl Host {
             let body = psio::to_pssz(&Applied {
                 id: "cd".repeat(32),
                 block: self.stamp(),
+                answers: None,
             });
             broker::reply(plugin, request, OK, body);
         }

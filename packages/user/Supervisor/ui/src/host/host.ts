@@ -35,6 +35,7 @@
 //     says of a block (a query's answer at a block, a block's events).
 //   - Nothing here blocks: a plugin never waits inside a call, the host
 //     never makes a synchronous request.
+import { ownAnswers } from "./answers";
 import { type Beside, CALL_BYTES_MAX, isBeside } from "./beside";
 import { appNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
 import { Broker, type HostCall, type Outcome } from "./broker";
@@ -261,6 +262,12 @@ export type Submitted = {
      * node named none).
      */
     floor?: number;
+    /**
+     * What EVERY action of the pushed transaction answered in that block, in the transaction's order, as the node's
+     * reply to the push said it (./answers.ts); absent: it did not say. For this host only: a plugin is handed the
+     * entries of its own actions and nothing of the rest (`ownAnswers`).
+     */
+    answers?: Uint8Array[];
 };
 /**
  * How often the node's HEAD is asked for before a transaction is sent, while it is below the block of the
@@ -1785,6 +1792,10 @@ export class ClientHost {
                     method: a.method,
                     data: typeof a.data === "string" ? fromHex(a.data) : Uint8Array.from(a.data),
                 }));
+                // HOW MANY ACTIONS THE BROKER HANDED OVER, before this host adds its own (the publication suffix, below).
+                // The host adds AFTER them and nowhere else, so place i of the broker's list is place i of the transaction
+                // that is pushed: the places the broker names (`Submit.own`) need no shifting (./answers.ts `ownAnswers`).
+                const handed = actions.length;
                 // The evidence, if the plugin's `submit_with` carries any: the broker's record again, in its order.
                 let evidence: Evidence[] | undefined;
                 if (args.evidence !== undefined && args.evidence !== null) {
@@ -1870,7 +1881,7 @@ export class ClientHost {
                                 throw e;
                             },
                         )
-                        .then(({ id, block, floor }) => {
+                        .then(({ id, block, floor, answers }) => {
                             // The session's floor: nothing is read below the block of its own last applied transaction.
                             // THIS BLOCK IS OF A FIRST PUSH, ALWAYS: the node names a LATER block when a transaction
                             // already applied is pushed again (gofractally/psibase#2368, item 2), and a receipt's
@@ -1887,8 +1898,16 @@ export class ClientHost {
                             this.pushedIn(from);
                             // (A reply that names no block gave its own stamp: the node's head was there.)
                             if (!number) this.saw(from);
-                            // `Applied { id, block }`: the block is published; its number is what `submit` hands on (the reply's block id is not carried here).
-                            return { id, block: number ? { number, id: "" } : null };
+                            // WHAT THE SUBMITTING PLUGIN'S OWN ACTIONS ANSWERED (`Applied.answers`): the entries at the places
+                            // the BROKER says that plugin added (`Submit.own`), in the order it added them, as hex text. Every
+                            // one of them or none: a broker that does not say, a reply that did not, a list that is
+                            // not the pushed transaction's, a place outside what the broker handed. Nothing of an action
+                            // another app's plugin added, nor of one this host or the broker added, is in it.
+                            const own = ownAnswers(answers, args.own, handed, actions.length);
+                            // `Applied { id, block, answers }`: the block is published; its number is what `submit` hands on (the reply's block id is not carried here).
+                            // `answers` is LEFT OUT where none are handed (the broker reads a member that is not there as none):
+                            // the answer to a broker that does not say `own` is what it was before the member existed.
+                            return { id, block: number ? { number, id: "" } : null, ...(own ? { answers: own.map(toHex) } : {}) };
                         }),
                 );
             }
@@ -2986,6 +3005,7 @@ export class ClientHost {
                     if (state.status === "stale" || state.status === "not live") this.wasLost = true;
                     else if (state.status === "live" && this.wasLost) {
                         this.wasLost = false;
+                        void import("./signed-proofs").then((proofs) => proofs.forkNoticed(0));
                         void this.deps.headStamp((id) => this.chainIs(id)).then(
                             (block) => this.saw(block),
                             () => undefined,
@@ -3067,10 +3087,11 @@ export class ClientHost {
                 },
                 // The chain switched forks: what was held of the other branch is no floor (the socket ends the subscriptions itself),
                 // and what each app's file was known to be of, and what was told of its site, were of that branch.
-                reset: () => {
+                reset: (block) => {
                     this.dropFloors("the chain switched forks", false);
                     for (const file of this.files.values()) file.asOf = 0;
                     this.changed.clear();
+                    void import("./signed-proofs").then((proofs) => proofs.forkNoticed(block));
                 },
                 ended: (number, reason) => {
                     const sub = this.subs.get(number);

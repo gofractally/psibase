@@ -18,12 +18,12 @@
 // one of each, in that order), signs with the account's active key and
 // hands the signed bytes back for the opener to send. A window that is not
 // the invite service's gets nothing and is told nothing.
-import { sha256 } from "@noble/hashes/sha256";
-
-// (This one module of the shared library, from its source, as common-lib.ts takes the key format: it imports nothing.)
-import { fetchHead, sequencedTapos } from "../../../../CommonApi/common/packages/common-lib/src/tapos";
+// (The methods' numbers from psio's own codec, and this one module of the shared library, from their sources: neither imports anything of a page.)
+import { methodToNumber } from "../../../../../../external/psio/js/src/compress-name";
+import { SEQUENCED_FLAG, packSignedTransaction, packTransaction, whatAKeySigns } from "../../../../CommonApi/common/packages/common-lib/src/transaction-bytes";
 import { toB64Url } from "../enter/transport";
-import { signDigest } from "./account-keys";
+import { VERIFIER, accountNumber, hexToBytes, signDigest } from "./account-keys";
+import { type AskHead, accountOf, oneSignatureBudget, verifierOf } from "./signing";
 import type { FinaliseCode, Outcome } from "./signup";
 
 /** The invite service's host label: the one opener this page speaks to. */
@@ -121,16 +121,21 @@ export const openChannel = (origin: string, opener: Window | null = window.opene
     };
 };
 
-const postForBytes = async (path: string, json: unknown): Promise<Uint8Array> => {
-    const reply = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(json), cache: "no-store" });
-    if (!reply.ok) throw new Error(`the network would not pack the transaction (${reply.status})`);
-    return new Uint8Array(await reply.arrayBuffer());
-};
+const TOKENS = accountNumber("tokens");
+/** The two methods a claim is made of (`readClaim` lets no other through), by their numbers. */
+const METHOD: { [method: string]: bigint } = { accept: methodToNumber("accept"), transfer: methodToNumber("transfer") };
 
 /**
  * `account`'s first transaction: it accepts the token of its gift and takes
- * the gift, signed with its active key. Packed, in base64url. The node's
- * own routes on this host do the packing; the digest is signed here.
+ * the gift, signed with its active key. Packed, in base64url.
+ *
+ * IT IS PACKED AND SIGNED HERE (doc/consensus/claims.md, sections 2, 3 and
+ * 8): the node packs nothing of it. The one thing asked of the node is its
+ * signing head (`head`: signing.ts), once: the block to name, the head's
+ * time, and the pair the budget for the one signature is counted in. The key
+ * signs `signedHash`: the transaction's id together with the WHOLE id of the
+ * block it names, and the signing is handed that same head, so a header
+ * built from one head is never signed with another's block.
  *
  * IT IS SEQUENCED (gofractally/psibase#2512). Its first action's sender is
  * the NEW ACCOUNT, which exists by now (the opener created it and said so
@@ -141,18 +146,17 @@ const postForBytes = async (path: string, json: unknown): Promise<Uint8Array> =>
  * asked of the person here (the passkey was used before; the active key is
  * in hand), but the signed bytes are not sent from here: they go back to
  * the opener's window, which sends them when it gets to it. A sequenced
- * transaction is good for 120 blocks after the head it was made against,
- * so that hand-over cannot outlast it, as the ten seconds of the other
- * mode could.
+ * transaction is good for 120 blocks after the block it names, so that
+ * hand-over cannot outlast it, as the ten seconds of the other mode could.
  */
-export const signedClaim = async (account: string, actions: ClaimAction[], activePublicHex: string, activeSecret: Uint8Array): Promise<string> => {
-    const { sequence: _sequence, ...tapos } = sequencedTapos(await fetchHead(), account);
-    const transaction = {
-        tapos,
-        actions: actions.map(({ method, rawData }) => ({ sender: account, service: "tokens", method, rawData })),
-        claims: [{ service: "verify-k1", rawData: activePublicHex }],
-    };
-    const packed = await postForBytes("/common/pack/Transaction", transaction);
-    const proof = signDigest(sha256(packed), activeSecret);
-    return toB64Url(await postForBytes("/common/pack/SignedTransaction", { transaction, proofs: [proof] }));
+export const signedClaim = async (account: string, actions: ClaimAction[], activePublicHex: string, activeSecret: Uint8Array, head: AskHead): Promise<string> => {
+    const sender = accountOf(account);
+    const at = await head();
+    const packed = packTransaction({
+        tapos: { expiration: at.headTime, flags: SEQUENCED_FLAG, refBlockIndex: at.refBlockIndex, claimBudget: oneSignatureBudget(at) },
+        actions: actions.map(({ method, rawData }) => ({ sender, service: TOKENS, method: METHOD[method], rawData: hexToBytes(rawData) })),
+        claims: [{ verifier: verifierOf(VERIFIER.k1), rawData: hexToBytes(activePublicHex) }],
+    });
+    const { signedHash } = await whatAKeySigns(packed, at);
+    return toB64Url(packSignedTransaction(packed, [hexToBytes(signDigest(signedHash, activeSecret))]));
 };

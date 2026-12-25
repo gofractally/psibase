@@ -97,6 +97,89 @@ pub struct PushReply {
     pub refusal: Option<psibase::PushRefusal>,
 }
 
+impl PushReply {
+    /// WHAT THE ACTIONS AT `own` ANSWERED (gofractally/psibase#3303): for a
+    /// transaction this host pushed with `actions` actions, the answer of
+    /// the action at each position in `own`, in `own`'s order, as its
+    /// service packed it; empty for an action that returns nothing. EVERY
+    /// ONE OF THEM OR `None`: never a part of the list, never one moved.
+    ///
+    /// WHICH EXECUTION: only a reply at the level `block` or `final` whose
+    /// outcome is `ok`. Its trace is the block's own execution; a trial's
+    /// (`speculative`) is not what was applied.
+    ///
+    /// WHERE: the transaction's actions are INNER traces of one root, and
+    /// are never walked for answers. The root is Transact's own run of the
+    /// transaction: among the trace's top-level action traces, the one
+    /// whose action has NO sender and the service `transact` (its method
+    /// is not looked at). None such, or more than one: `None`. So a trace
+    /// that was replaced by a reduced one (one root in the push service's
+    /// name, or in nobody's) gives `None`. The answers are that root's own
+    /// return value: a packed list, one entry for each action of the
+    /// transaction in order. THE ROOT RETURNS NOTHING AT ALL when no action
+    /// returned anything: then every entry is empty, which is an answer
+    /// for each of `own`, not `None`.
+    ///
+    /// A list that is not as long as the transaction that was pushed, or
+    /// cannot be read, or a position in `own` that is outside it: `None`.
+    pub fn answers(&self, actions: usize, own: &[u32]) -> Option<Vec<Vec<u8>>> {
+        if self.outcome != "ok" || !matches!(self.level.as_str(), "block" | "final") {
+            return None;
+        }
+        let mut roots = self.trace.as_ref()?.action_traces.iter().filter(|root| {
+            root.action.sender == AccountNumber::default()
+                && root.action.service == psibase::TRANSACTION_SERVICE
+        });
+        let (Some(root), None) = (roots.next(), roots.next()) else {
+            return None;
+        };
+        let all: Vec<Vec<u8>> = match root.raw_retval.is_empty() {
+            true => vec![Vec::new(); actions],
+            false => psio::from_pssz(&root.raw_retval).ok()?,
+        };
+        if all.len() != actions {
+            return None;
+        }
+        own.iter()
+            .map(|at| all.get(*at as usize).cloned())
+            .collect()
+    }
+
+    /// THE FORM OF THIS REPLY, in words for whoever develops, where no
+    /// answers could be read from it ([`PushReply::answers`]): its level
+    /// and its outcome, and each top-level action trace of its trace by
+    /// who sent the action to which service, how many bytes it returned
+    /// and how many traces are under it. Names and lengths only: nothing
+    /// an action returned.
+    pub fn form(&self) -> String {
+        let traces = match &self.trace {
+            None => "no trace".to_string(),
+            Some(trace) if trace.action_traces.is_empty() => {
+                "a trace with no action trace".to_string()
+            }
+            Some(trace) => format!(
+                "top-level action traces: {}",
+                trace
+                    .action_traces
+                    .iter()
+                    .map(|root| format!(
+                        "`{}` to `{}` returned {} bytes and has {} inner traces",
+                        root.action.sender,
+                        root.action.service,
+                        root.raw_retval.len(),
+                        root.inner_traces.len()
+                    ))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            ),
+        };
+        format!(
+            "level `{}`, outcome `{}`, {traces}",
+            self.level, self.outcome
+        )
+    }
+}
+
 /// The level this client pushes at: answered when a block containing the
 /// transaction is published, with that block's number and id, or at once
 /// with why not (a failed trial ends the wait under every level).
@@ -183,27 +266,17 @@ struct LoginReply {
     access_token: String,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TaposHead {
-    pub ref_block_suffix: u32,
-    pub ref_block_index: u8,
-    /// The head block's number and time, of the same block as the
-    /// reference (gofractally/psibase#2512). A node that does not say them
-    /// gives no head: there is no other source of the chain's time.
-    pub block_num: u32,
-    pub time: psibase::BlockTime,
-}
+/// What a signing is told where the node has no head to give (its answer
+/// to `GET /common/tapos/head` is 404): the chain has no block yet.
+pub const NO_HEAD_YET: &str = "the network has no block yet: there is nothing to sign for";
 
-impl TaposHead {
-    pub fn head(&self) -> psibase::HeadTapos {
-        psibase::HeadTapos {
-            block_num: self.block_num,
-            time: psibase::seconds_of(self.time),
-            ref_block_suffix: self.ref_block_suffix,
-            ref_block_index: self.ref_block_index,
-        }
-    }
+/// The node's own words where the library's reading of
+/// `/common/tapos/head` failed on a 404 (`... (HTTP 404: <words>)`, as
+/// `psibase::get_signing_head` says it); none for any other failure.
+fn not_found_words(error: &str) -> Option<&str> {
+    const MARK: &str = "(HTTP 404: ";
+    let words = &error[error.find(MARK)? + MARK.len()..];
+    Some(words.strip_suffix(')').unwrap_or(words))
 }
 
 /// How the error of a sign-in begins when the node says the key is not the
@@ -244,11 +317,14 @@ pub fn refusal(reply: &str) -> Refusal {
     }
 }
 
-/// The login of `user` at `host`, made at `now`. Its expiry is a whole
-/// second, so the millisecond it is made in goes into a field of the
-/// reference block, which a login that is never broadcast has no other use
-/// for: two logins of one account in one second are not the same bytes
-/// (as the browser's plugin does, packages/system/Transact/plugin/transact).
+/// The login of `user` at `host`, made at `now`, before it is signed
+/// (`doc/consensus/claims.md`, section 3). It is never put in a block and
+/// names none: its index is 0, and it carries "do not broadcast", without
+/// which a node refuses it. Its expiry is a whole second and a login is
+/// accepted once, so the fraction of the second it is made in (in
+/// nanoseconds, which fit the 32 bits) is the `nonce` of its one action:
+/// two logins of one account made in one second are not the same bytes.
+/// Its budget is stated when it is signed ([`crate::vaultd::to_sign`]).
 pub fn login_transaction(
     user: AccountNumber,
     host: &str,
@@ -256,18 +332,18 @@ pub fn login_transaction(
 ) -> Result<Transaction> {
     let expiration = TimePointSec::from_chrono_floor(now + chrono::Duration::seconds(10))
         .ok_or_else(|| anyhow!("the clock is out of range"))?;
-    let made_at = (now.timestamp_millis() as u64 & 0xffff_ffff) as u32;
     Ok(Transaction {
         tapos: Tapos {
             expiration,
-            refBlockSuffix: made_at,
             flags: Tapos::DO_NOT_BROADCAST_FLAG,
             refBlockIndex: 0,
+            claimBudget: 0,
         },
         actions: vec![psibase::login_action(
             user,
             psibase::services::transact::SERVICE,
             host,
+            now.timestamp_subsec_nanos(),
         )],
         claims: vec![],
     })
@@ -392,16 +468,25 @@ impl Node {
         Ok(reply.json::<String>().await?.to_ascii_lowercase())
     }
 
-    pub async fn tapos_head(&self) -> Result<TaposHead> {
-        let reply = self
-            .client
-            .get(self.url("transact", "/common/tapos/head")?)
-            .send()
-            .await?
-            .error_for_status()?;
-        reply.json().await.map_err(|e| {
-            anyhow::anyhow!("the node's /common/tapos/head does not give the head's time ({e})")
-        })
+    /// What a signer reads from the node just before it signs
+    /// (`doc/consensus/claims.md`, section 8): the block to name with its
+    /// whole id, the head's time, and the pair the budget is counted in,
+    /// all of one answer and so of one state. ONE request, made as every
+    /// other request of this client is; the reply is read by the library
+    /// ([`psibase::get_signing_head`]), which takes the packed record and
+    /// nothing else: a node that does not give it is an error, never a
+    /// reason to sign for no block.
+    ///
+    /// A chain that has no block yet has no head, and the node answers 404
+    /// there: that is an outcome of its own ([`NO_HEAD_YET`]), said as
+    /// that with the node's words, not as a reply that could not be read.
+    pub async fn signing_head(&self) -> Result<psibase::SigningHead> {
+        psibase::get_signing_head(&self.url("transact", "/")?, self.client.clone())
+            .await
+            .map_err(|error| match not_found_words(&format!("{error:#}")) {
+                Some(said) => anyhow!("{NO_HEAD_YET} (the node: {said})"),
+                None => error,
+            })
     }
 
     /// A GraphQL query of a service, as the signed-in user. The answer's text.
@@ -746,11 +831,18 @@ impl Node {
     /// the key: a new login is made and sent, once. Only `Login failed`
     /// says the key is not the account's ([`KEY_REFUSED`] begins that
     /// error and no other); any other refusal is the reply's own text.
+    ///
+    /// A login names no block, and its budget is counted in the chain's
+    /// current pair: the head is asked for ONCE, before anything is
+    /// signed, and only the pair is taken of it
+    /// ([`crate::vaultd::SignFor::sign_in`]). `sign` is handed each login
+    /// with what it is signed for.
     pub async fn login(
         &self,
         user: AccountNumber,
-        mut sign: impl FnMut(Transaction) -> Result<Vec<u8>>,
+        mut sign: impl FnMut(Transaction, &crate::vaultd::SignFor) -> Result<Vec<u8>>,
     ) -> Result<String> {
+        let sign_for = crate::vaultd::SignFor::sign_in(self.signing_head().await?.pair());
         let mut again = true;
         loop {
             let transaction = login_transaction(user, self.root_host(), chrono::Utc::now())?;
@@ -759,7 +851,7 @@ impl Node {
                 .post(self.url("transact", "/login")?)
                 .header("Content-Type", "application/octet-stream")
                 .header("Accept", "application/json")
-                .body(sign(transaction)?)
+                .body(sign(transaction, &sign_for)?)
                 .send()
                 .await?;
             let status = reply.status();
@@ -775,7 +867,7 @@ impl Node {
             match refusal(&text) {
                 Refusal::AlreadyUsed if again => {
                     again = false;
-                    // (The next login is of another millisecond: other bytes.)
+                    // (The next login is made at another instant: another nonce, other bytes.)
                     tokio::time::sleep(std::time::Duration::from_millis(2)).await;
                 }
                 Refusal::NotTheKey => bail!("{KEY_REFUSED} ({status}): {text}"),
@@ -958,7 +1050,7 @@ fn stamp_of(headers: &reqwest::header::HeaderMap) -> Option<psibase_client_plugi
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 
@@ -1154,6 +1246,227 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
         );
     }
 
+    // ---- what a transaction's actions answered (`PushReply::answers`) ----
+    //
+    // EVERY REPLY HERE IS MADE BY HAND, from the library's own trace types:
+    // no reply of a node is kept in this tree. Its form is what the node
+    // and the Transact service were read to write (the root: psinode's
+    // `exec_process_transaction`; its return value: `processTransaction`
+    // of Transact, in both languages; the reduced trace: RTransact's
+    // `reducedTrace`), not what a node was seen to send.
+
+    /// The trace of one action: who sent it to whom, what it returned,
+    /// and what it called.
+    fn a_trace(
+        sender: &str,
+        service: &str,
+        returned: Vec<u8>,
+        inner: Vec<psibase::ActionTrace>,
+    ) -> psibase::ActionTrace {
+        psibase::ActionTrace {
+            // (An account by its name; the empty name is nobody.)
+            action: psibase::Action {
+                sender: AccountNumber::from_exact(sender).unwrap(),
+                service: AccountNumber::from_exact(service).unwrap(),
+                ..Default::default()
+            },
+            raw_retval: returned,
+            inner_traces: inner
+                .into_iter()
+                .map(|trace| psibase::InnerTrace {
+                    inner: psibase::InnerTraceEnum::ActionTrace(trace),
+                })
+                .collect(),
+            total_time: psio::time::Duration::from_ticks(0),
+            error: None,
+        }
+    }
+
+    /// The root of an applied transaction's trace: Transact's own run of
+    /// it, sent by nobody. Under it, for each action, Transact's call of
+    /// the sender's auth service and then the action itself, which
+    /// returned the entry of `returned` (so the n-th inner trace is not
+    /// the n-th action). The root's own return value is the packed list
+    /// of them all, or NOTHING where every entry is empty: as Transact
+    /// writes it.
+    pub(crate) fn a_root(returned: &[&[u8]]) -> psibase::ActionTrace {
+        let inner = returned
+            .iter()
+            .flat_map(|entry| {
+                [
+                    a_trace("transact", "auth-sig", Vec::new(), Vec::new()),
+                    a_trace("alice", "tokens", entry.to_vec(), Vec::new()),
+                ]
+            })
+            .collect();
+        let all: Vec<Vec<u8>> = returned.iter().map(|entry| entry.to_vec()).collect();
+        let packed = match all.iter().all(|entry| entry.is_empty()) {
+            true => Vec::new(),
+            false => psio::to_pssz(&all),
+        };
+        a_trace("", "transact", packed, inner)
+    }
+
+    /// The node's reply to a push, `outcome` at `level`, naming block 70,
+    /// whose trace has `roots` as its top-level action traces.
+    fn a_reply_with(
+        level: &str,
+        outcome: &str,
+        roots: Vec<psibase::ActionTrace>,
+    ) -> PushReply {
+        PushReply {
+            level: level.to_string(),
+            outcome: outcome.to_string(),
+            id: "ab".repeat(32),
+            head: None,
+            block: Some(PushBlock {
+                number: 70,
+                id: "7a".repeat(32),
+            }),
+            trace: Some(TransactionTrace {
+                action_traces: roots,
+                error: None,
+                cause: None,
+            }),
+            error: None,
+            refusal: None,
+        }
+    }
+
+    /// Applied in a block, its trace the block's: one root.
+    pub(crate) fn applied_with(root: psibase::ActionTrace) -> PushReply {
+        a_reply_with("block", "ok", vec![root])
+    }
+
+    fn entries(of: &[&[u8]]) -> Option<Vec<Vec<u8>>> {
+        Some(of.iter().map(|entry| entry.to_vec()).collect())
+    }
+
+    /// The answers handed on are those of the actions at the positions
+    /// given, in the order given: with another's action between two of
+    /// them, and with an action in front of them all (as what leads for
+    /// fuel is), each is still the answer of ITS position.
+    #[test]
+    fn the_answers_are_those_of_the_actions_at_the_positions_given_and_no_other() {
+        let reply = applied_with(a_root(&[b"zero", b"one", b"two"]));
+        assert_eq!(
+            [reply.answers(3, &[0, 2]), reply.answers(3, &[1, 2])],
+            [entries(&[b"zero", b"two"]), entries(&[b"one", b"two"])]
+        );
+    }
+
+    /// No action returned anything: the root has no return value at all,
+    /// and that is an empty answer for each action asked for, not "no
+    /// answers".
+    #[test]
+    fn a_root_that_returned_nothing_means_every_action_answered_nothing() {
+        let reply = applied_with(a_root(&[b"", b""]));
+        assert_eq!(reply.answers(2, &[0, 1]), entries(&[b"", b""]));
+    }
+
+    /// Only the second of three actions returned something: the first and
+    /// the third are there, empty, each in its place.
+    #[test]
+    fn an_action_that_returned_nothing_has_an_empty_answer_in_its_place() {
+        let reply = applied_with(a_root(&[b"", b"one", b""]));
+        assert_eq!(reply.answers(3, &[0, 1, 2]), entries(&[b"", b"one", b""]));
+    }
+
+    /// A trace too large or too deep to keep is replaced by the push
+    /// service with one root in its OWN name (sender and service
+    /// `transact+1`), which returned nothing: that is not the run of the
+    /// transaction, and no answers are read from it.
+    #[test]
+    fn a_trace_reduced_by_the_push_service_gives_no_answers() {
+        let reply = applied_with(a_trace("transact+1", "transact+1", Vec::new(), Vec::new()));
+        assert_eq!(reply.answers(2, &[0, 1]), None);
+    }
+
+    /// The same for the library's own cut trace (`TransactionTrace::cut`):
+    /// one root in nobody's name.
+    #[test]
+    fn a_trace_cut_by_the_library_gives_no_answers() {
+        let mut reply = applied_with(a_root(&[b"zero", b"one"]));
+        reply.trace = reply.trace.map(|trace| trace.cut("is too large"));
+        assert_eq!(reply.answers(2, &[0, 1]), None);
+    }
+
+    /// The root is in NOBODY's name: a top-level trace of an action that
+    /// somebody sent to `transact` is not the run of the transaction,
+    /// whatever it returned.
+    #[test]
+    fn an_action_somebody_sent_to_transact_is_not_the_run_of_the_transaction() {
+        let mut root = a_root(&[b"zero", b"one"]);
+        root.action.sender = AccountNumber::from_exact("alice").unwrap();
+        assert_eq!(applied_with(root).answers(2, &[0, 1]), None);
+    }
+
+    /// Two top-level traces that both look like Transact's run: which of
+    /// them is the transaction's cannot be said, and none is taken.
+    #[test]
+    fn two_roots_that_both_look_like_the_transactions_give_no_answers() {
+        let reply = a_reply_with(
+            "block",
+            "ok",
+            vec![a_root(&[b"zero", b"one"]), a_root(&[b"nil", b"uno"])],
+        );
+        assert_eq!(reply.answers(2, &[0, 1]), None);
+    }
+
+    /// A list that is not as long as the transaction that was pushed
+    /// (shorter, or longer) is not this transaction's: none of it is
+    /// handed on.
+    #[test]
+    fn a_list_that_is_not_as_long_as_the_transaction_gives_no_answers() {
+        let two = applied_with(a_root(&[b"zero", b"one"]));
+        let three = applied_with(a_root(&[b"zero", b"one", b"two"]));
+        assert_eq!(
+            [two.answers(3, &[0, 1]), three.answers(2, &[0, 1])],
+            [None, None]
+        );
+    }
+
+    /// A position outside the transaction: the whole of it is none, never
+    /// the part that could be read.
+    #[test]
+    fn a_position_outside_the_transaction_gives_no_answers_at_all() {
+        let reply = applied_with(a_root(&[b"zero"]));
+        assert_eq!(reply.answers(1, &[0, 1]), None);
+    }
+
+    /// A return value of the root that is not a packed list.
+    #[test]
+    fn a_return_value_that_cannot_be_read_gives_no_answers() {
+        let mut root = a_root(&[b"zero", b"one"]);
+        root.raw_retval = vec![9, 0, 0, 0, 1];
+        assert_eq!(applied_with(root).answers(2, &[0, 1]), None);
+    }
+
+    /// Only the block's own execution is read: a reply at the level
+    /// `block` or `final`. A trial's trace (`speculative`) has the same
+    /// form and is not what was applied.
+    #[test]
+    fn only_a_reply_at_block_or_final_gives_answers() {
+        let has = |level: &str| {
+            a_reply_with(level, "ok", vec![a_root(&[b"zero"])])
+                .answers(1, &[0])
+                .is_some()
+        };
+        assert_eq!(
+            ["none", "speculative", "block", "final"].map(has),
+            [false, false, true, true]
+        );
+    }
+
+    /// A transaction that failed when a block applied it has the block's
+    /// trace too, and its level is `block`: its outcome is not `ok`, and
+    /// nothing was applied to answer for.
+    #[test]
+    fn a_reply_whose_outcome_is_not_ok_gives_no_answers() {
+        let reply = a_reply_with("block", "failed", vec![a_root(&[b"zero"])]);
+        assert_eq!(reply.answers(1, &[0]), None);
+    }
+
     #[test]
     fn what_the_node_says_when_it_ends_the_wait_itself_is_read_and_nothing_else_is() {
         assert_eq!(
@@ -1296,6 +1609,51 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
         node_playing(move |_, _| (status, head.to_string(), body.as_bytes().to_vec())).await
     }
 
+    /// How a signer asks a node for the head it signs against.
+    pub(crate) const HEAD_LINE: &str = "GET /common/tapos/head HTTP/1.1";
+
+    /// The head a test's node gives a signer: the newest final block,
+    /// 387, three blocks behind its head, under the pair a chain boots
+    /// with.
+    pub(crate) fn a_signing_head() -> psibase::SigningHead {
+        let mut id = [0x5a; 32];
+        id[..4].copy_from_slice(&387u32.to_be_bytes());
+        psibase::SigningHead {
+            headNum: 390,
+            headTime: TimePointSec::from_ticks(1_800_000_000),
+            refBlockIndex: 3,
+            refBlockNum: 387,
+            refBlockId: id,
+            isFinal: true,
+            claimGasLimit: psibase::claim_gas::DEFAULT_LIMIT,
+            claimGasSetup: psibase::claim_gas::DEFAULT_SETUP,
+        }
+    }
+
+    /// What a node answers [`HEAD_LINE`] with: `head`, packed, as bytes.
+    pub(crate) fn head_answer(head: &psibase::SigningHead) -> (&'static str, String, Vec<u8>) {
+        (
+            "200 OK",
+            "Content-Type: application/octet-stream\r\n".to_string(),
+            psio::to_pssz(head),
+        )
+    }
+
+    /// A node that gives a signer its head ([`a_signing_head`]) and
+    /// answers every other request with `status` and `body`; it keeps the
+    /// request line of each.
+    async fn node_with_a_head_answering(
+        status: &'static str,
+        body: &'static str,
+    ) -> (Node, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        let (node, seen, _) = node_playing(move |line, _| match line {
+            HEAD_LINE => head_answer(&a_signing_head()),
+            _ => (status, String::new(), body.as_bytes().to_vec()),
+        })
+        .await;
+        (node, seen)
+    }
+
     /// A node that answers each request with what `play` says for it
     /// (given its request line and the whole of it): a status, header
     /// lines (each ended) and a body.
@@ -1347,7 +1705,12 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
                 let (status, head, body) = play(&line, &request);
                 lines.lock().unwrap().push(line);
                 requests.lock().unwrap().push(request);
-                let reply = format!("HTTP/1.1 {status}\r\nContent-Type: text/plain\r\n{head}Content-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                // (Text, unless the play says what its body is.)
+                let ty = match head.to_ascii_lowercase().contains("content-type:") {
+                    true => "",
+                    false => "Content-Type: text/plain\r\n",
+                };
+                let reply = format!("HTTP/1.1 {status}\r\n{ty}{head}Content-Length: {}\r\nConnection: close\r\n\r\n", body.len());
                 let _ = socket.write_all(reply.as_bytes()).await;
                 let _ = socket.write_all(&body).await;
                 let _ = socket.shutdown().await;
@@ -1434,7 +1797,7 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
     }
 
     /// The body of a request the test node kept.
-    fn body_of(request: &[u8]) -> Vec<u8> {
+    pub(crate) fn body_of(request: &[u8]) -> Vec<u8> {
         let end = request
             .windows(4)
             .position(|w| w == b"\r\n\r\n")
@@ -1834,8 +2197,8 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
         let user = AccountNumber::from_exact("alice").unwrap();
         // The key is not the account's: the object, and an older node's words.
         for body in [LOGIN_FAILED, "Login failed"] {
-            let (node, _) = node_answering("500 Internal Server Error", body).await;
-            let error = node.login(user, |_| Ok(vec![1])).await.unwrap_err();
+            let (node, _) = node_with_a_head_answering("500 Internal Server Error", body).await;
+            let error = node.login(user, |_, _| Ok(vec![1])).await.unwrap_err();
             assert_eq!(
                 error.to_string(),
                 format!("{KEY_REFUSED} (500 Internal Server Error): Login failed")
@@ -1848,21 +2211,137 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
                 .replace("4c6f67696e206661696c6564", "00")
                 .into_boxed_str(),
         );
-        let (node, seen) = node_answering("500 Internal Server Error", used).await;
-        let error = node.login(user, |_| Ok(vec![1])).await.unwrap_err();
+        let (node, seen) = node_with_a_head_answering("500 Internal Server Error", used).await;
+        let error = node.login(user, |_, _| Ok(vec![1])).await.unwrap_err();
         assert_eq!(
             error.to_string(),
             "the network did not sign in (500 Internal Server Error): Login already used"
         );
-        assert_eq!(seen.lock().unwrap().len(), 2);
+        // (The head is asked for once, before the first; not again for the second.)
+        const LOGIN_LINE: &str = "POST /login HTTP/1.1";
+        assert_eq!(*seen.lock().unwrap(), [HEAD_LINE, LOGIN_LINE, LOGIN_LINE]);
         // The service's own answer under its own status is passed as it is.
-        let (node, _) = node_answering("401 Unauthorized", "sign-in required").await;
+        let (node, _) = node_with_a_head_answering("401 Unauthorized", "sign-in required").await;
         assert_eq!(
-            node.login(user, |_| Ok(vec![1]))
+            node.login(user, |_, _| Ok(vec![1]))
                 .await
                 .unwrap_err()
                 .to_string(),
             "the network did not sign in (401 Unauthorized): sign-in required"
+        );
+    }
+
+    /// A sign-in in the new form (`doc/consensus/claims.md`, sections 3
+    /// and 8): the node is asked for the head once, before anything is
+    /// signed; what is handed to be signed is signed for no block (index
+    /// 0, the 32 zero bytes) under the pair that head gave; what the
+    /// signer returns is what is posted.
+    #[tokio::test]
+    async fn a_login_asks_for_the_head_once_and_is_signed_for_no_block_under_the_heads_pair() {
+        let user = AccountNumber::from_exact("alice").unwrap();
+        let head = psibase::SigningHead {
+            claimGasLimit: 9_000_000_000,
+            claimGasSetup: 70_000,
+            ..a_signing_head()
+        };
+        let (node, seen, whole) = node_playing(move |line, _| match line {
+            HEAD_LINE => head_answer(&head),
+            "POST /login HTTP/1.1" => (
+                "200 OK",
+                "Content-Type: application/json\r\n".to_string(),
+                br#"{"access_token":"t0ken","token_type":"bearer"}"#.to_vec(),
+            ),
+            _ => ("404 Not Found", String::new(), Vec::new()),
+        })
+        .await;
+        let mut handed = Vec::new();
+        node.login(user, |_, sign_for| {
+            handed.push(*sign_for);
+            Ok(b"what the signer made".to_vec())
+        })
+        .await
+        .unwrap();
+        assert_eq!(*seen.lock().unwrap(), [HEAD_LINE, "POST /login HTTP/1.1"]);
+        // What each login (here: the one) was handed to be signed for.
+        assert_eq!(
+            handed,
+            [crate::vaultd::SignFor {
+                ref_block_index: 0,
+                block_id: [0; 32],
+                pair: psibase::claim_gas::Pair {
+                    limit: 9_000_000_000,
+                    setup: 70_000
+                },
+            }]
+        );
+        assert_eq!(
+            body_of(&whole.lock().unwrap()[1]),
+            b"what the signer made".to_vec()
+        );
+    }
+
+    /// A node that does not give the packed head (an older node answers
+    /// JSON there) signs nobody in, and nothing is signed for it: there is
+    /// no pair to count a budget in, and none is guessed.
+    #[tokio::test]
+    async fn a_node_that_gives_no_signing_head_signs_nobody_in_and_nothing_is_signed() {
+        let user = AccountNumber::from_exact("alice").unwrap();
+        let (node, seen, _) = node_playing(|line, _| match line {
+            HEAD_LINE => (
+                "200 OK",
+                "Content-Type: application/json\r\n".to_string(),
+                br#"{"refBlockIndex":3,"refBlockSuffix":7,"blockNum":387,"time":"2027-01-15T08:00:00Z"}"#.to_vec(),
+            ),
+            _ => ("200 OK", String::new(), br#"{"access_token":"t0ken"}"#.to_vec()),
+        })
+        .await;
+        let mut signed = 0;
+        let attempt = node
+            .login(user, |_, _| {
+                signed += 1;
+                Ok(vec![1])
+            })
+            .await;
+        // Refused in the library's words for such a reply; nothing was
+        // signed; and the node was asked nothing after the head.
+        let refused = match &attempt {
+            Ok(token) => format!("signed in, with the token {token}"),
+            Err(error) => format!("{error:#}"),
+        };
+        assert_eq!(
+            (
+                refused.contains(
+                    "the node's /common/tapos/head does not give the head a signer needs (its reply is application/json"
+                ),
+                signed,
+                seen.lock().unwrap().clone()
+            ),
+            (true, 0, vec![HEAD_LINE.to_string()]),
+            "{refused}"
+        );
+    }
+
+    /// The head is asked for with one request and read as the node packs
+    /// it. A chain that has no block yet has none (the node's 404): said
+    /// as that, with the node's words. Any other failure is the library's
+    /// own account of the reply.
+    #[tokio::test]
+    async fn the_head_is_one_request_and_a_chain_with_no_block_yet_is_said_to_have_none() {
+        let (node, seen) = node_with_a_head_answering("404 Not Found", "").await;
+        let head = node.signing_head().await.unwrap();
+        assert_eq!(
+            (head, seen.lock().unwrap().clone()),
+            (a_signing_head(), vec![HEAD_LINE.to_string()])
+        );
+        let (node, _) = node_answering("404 Not Found", "The chain has no block yet\n").await;
+        assert_eq!(
+            format!("{:#}", node.signing_head().await.unwrap_err()),
+            "the network has no block yet: there is nothing to sign for (the node: The chain has no block yet)"
+        );
+        let (node, _) = node_answering("500 Internal Server Error", "service unavailable").await;
+        assert_eq!(
+            format!("{:#}", node.signing_head().await.unwrap_err()),
+            "Failed to read the head to sign for: the node's /common/tapos/head does not give the head a signer needs (HTTP 500: service unavailable)"
         );
     }
 
@@ -1954,10 +2433,28 @@ mod login_tests {
             psio::to_pssz(&later.tapos.expiration),
             "the same second"
         );
-        assert_ne!(first.tapos.refBlockSuffix, later.tapos.refBlockSuffix);
+        // The header is the same 13 bytes: what differs is the action's own
+        // number, the nanoseconds of the second each was made in.
+        let said = |login: &Transaction| {
+            psio::from_pssz::<(String, u32)>(&login.actions[0].rawData).unwrap()
+        };
+        assert_eq!(
+            (
+                psio::to_pssz(&first.tapos) == psio::to_pssz(&later.tapos),
+                said(&first),
+                said(&later)
+            ),
+            (
+                true,
+                ("net.example".to_string(), 3_000_000),
+                ("net.example".to_string(), 4_000_000)
+            )
+        );
         assert_ne!(psio::to_pssz(&first), psio::to_pssz(&later));
         // Made at the same instant it is the same login: what was signed is what is sent.
         assert_eq!(psio::to_pssz(&at(3)), psio::to_pssz(&first));
+        // It is never broadcast and names no block; its budget is stated when it is signed.
         assert_eq!(first.tapos.flags, Tapos::DO_NOT_BROADCAST_FLAG);
+        assert_eq!((first.tapos.refBlockIndex, first.tapos.claimBudget), (0, 0));
     }
 }

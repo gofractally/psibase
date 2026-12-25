@@ -55,11 +55,12 @@ namespace
    {
       bool        enrolled;
       bool        armed;
+      bool        devPassword;
       bool        signedIn;
       bool        authorized;
       std::string rpId;
       std::string rootHost;
-      PSIO_REFLECT(State, enrolled, armed, signedIn, authorized, rpId, rootHost)
+      PSIO_REFLECT(State, enrolled, armed, devPassword, signedIn, authorized, rpId, rootHost)
    };
    struct Challenge
    {

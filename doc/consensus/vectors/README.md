@@ -421,7 +421,10 @@ current account coding): one frame of each kind, the first in the order of
 the recordings, and for `log` the line the node itself logged for it
 (`messages-logged.txt` beside the recordings holds each). The capture of
 9 December, of the account coding before, and the two test tables that kept
-its numbers are gone. Never rewrite a signed frame to make its text match:
+its numbers are gone. The `BlockMessage` frame is of the capture of
+2026-12-25 (the first of the `single` recordings, `tap-a`): its
+transaction has the header of 13 bytes, which the frame of 18 December
+did not. Never rewrite a signed frame to make its text match:
 replace it by another captured one.
 
 Without the variable the same test fails when the file is not what it would

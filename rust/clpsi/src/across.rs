@@ -273,13 +273,13 @@ async fn renewed(setup: &Setup, place: &Place) -> Place {
     let vault = crate::vaultd::VaultClient::new(&setup.home);
     let mut broker = psibase_broker::broker::Broker::new(place.user(), &chain);
     let token = node
-        .login(user, |transaction| {
-            let (packed, digest) = vault.prepare(&key, transaction)?;
+        .login(user, |transaction, sign_for| {
+            let signing = vault.prepare(&key, transaction, sign_for)?;
             let call = broker
-                .sign_in(digest.to_vec())
+                .sign_in(signing.signed_hash.to_vec())
                 .map_err(|why| anyhow!("{why}"))?;
             Ok(crate::vaultd::VaultClient::assemble(
-                packed,
+                signing.packed,
                 vault.sign_digest(&key, &call.digest)?,
             ))
         })
