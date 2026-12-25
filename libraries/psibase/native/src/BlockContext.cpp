@@ -1476,6 +1476,15 @@ namespace psibase
       deltaRef.size = ref.size;
    }
 
+   Checksum256 BlockContext::signedHashOf(const SignedTransaction& trx, const Checksum256& id)
+   {
+      const std::uint8_t slot = trx.transaction->tapos().refBlockIndex();
+      auto row = db.kvGet<RecentBlockRow>(RecentBlockRow::db, recentBlockKey(slot));
+      if (!row)
+         throw std::runtime_error(std::string{namesNoBlock});
+      return signedHash(row->blockId, id);
+   }
+
    void BlockContext::verifyProof(const SignedTransaction&                 trx,
                                   TransactionTrace&                        trace,
                                   size_t                                   i,
@@ -1488,7 +1497,7 @@ namespace psibase
       try
       {
          checkActive();
-         auto act = makeVerify(trx, id, i);
+         auto act = makeVerify(trx, signedHashOf(trx, id), i);
          if (token != Checksum256{})
          {
             auto expectedToken =

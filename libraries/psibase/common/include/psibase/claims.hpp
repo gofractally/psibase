@@ -55,6 +55,11 @@ namespace psibase
       return sha256(bytes.data(), bytes.size());
    }
 
+   /// What a node refuses a transaction with whose `refBlockIndex` names a
+   /// slot of the record of recent blocks that was never written.
+   inline constexpr std::string_view namesNoBlock =
+       "the transaction names a block this chain does not hold";
+
    /// The number of a chain's first block.
    inline constexpr std::uint32_t firstBlock = 2;
 
