@@ -158,17 +158,17 @@ namespace psibase
 
    std::optional<std::vector<TreeHash>> transactionTreePath(const Checksum256&           previous,
                                                             std::span<const Checksum256> leaves,
-                                                            std::uint32_t                index)
+                                                            std::uint32_t                place)
    {
       std::vector<TreeHash> path;
       std::uint32_t         a = 0, b = static_cast<std::uint32_t>(leaves.size());
-      if (index >= b)
+      if (place >= b)
          return std::nullopt;
       // From the top down; the path is from the leaf up
       while (b - a > 1)
       {
          const auto k = std::uint32_t{1} << splitOf(b - a);
-         if (index < a + k)
+         if (place < a + k)
          {
             path.push_back(treeOver(previous, leaves, a + k, b));
             b = a + k;
@@ -184,11 +184,11 @@ namespace psibase
 
    std::optional<TreeHash> foldTransactionTreePath(const Checksum256&        previous,
                                                    const Checksum256&        leaf,
-                                                   std::uint32_t             index,
-                                                   std::uint32_t             count,
+                                                   std::uint32_t             place,
+                                                   std::uint32_t             numberOfLeaves,
                                                    std::span<const TreeHash> path)
    {
-      if (index >= count)
+      if (place >= numberOfLeaves)
          return std::nullopt;
       // The nodes over the leaf, from the top down: where each is, and
       // on which side of it the leaf lies
@@ -200,12 +200,12 @@ namespace psibase
          std::uint8_t  other;  // the length of the other side
       };
       std::vector<Step> steps;
-      std::uint32_t     a = 0, b = count;
+      std::uint32_t     a = 0, b = numberOfLeaves;
       while (b - a > 1)
       {
          const auto log  = splitOf(b - a);
          const auto k    = std::uint32_t{1} << log;
-         const bool left = index < a + k;
+         const bool left = place < a + k;
          steps.push_back(
              {log + 1, indexAt(a, log + 1), left, left ? lengthOf(b - (a + k)) : lengthOf(k)});
          if (left)
