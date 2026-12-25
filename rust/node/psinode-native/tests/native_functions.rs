@@ -437,10 +437,20 @@ fn a_code_row_is_held_to_the_size_stated_for_it() {
     const ABOVE: &str = "the code states a size above the limit for a module";
     const OTHER_SIZE: &str = "the code does not inflate to the size stated for it";
     const NOT_A_STREAM: &str = "the code is not one complete Brotli stream";
+    const AFTER_THE_END: &str = "bytes follow the end of the code's Brotli stream";
     let file: serde_json::Value = serde_json::from_str(include_str!(
         "../../../../doc/consensus/vectors/stored-code.json"
     ))
     .unwrap();
+    // The limit: the file's, the library's, and the ceiling of the
+    // engine's own limit for a module are one number.
+    let ceiling = psizam::admission::VmOptions::MEMBERS
+        .iter()
+        .find(|member| member.name == "max_module_bytes")
+        .unwrap()
+        .ceiling;
+    assert_eq!(psibase::MAX_INFLATED_CODE, ceiling);
+    assert_eq!(file["limit"].as_u64(), Some(u64::from(ceiling)));
     let mut chain = Chain::new("stored-code");
     chain.set_privileged(true);
     let row_of = |code: &[u8], stated: u32, vm_type: u8| {
@@ -481,7 +491,65 @@ fn a_code_row_is_held_to_the_size_stated_for_it() {
             other => panic!("{name}: outcome {other}"),
         }
     }
-    assert!(taken >= 3 && refused >= 10, "{taken} accepted, {refused} refused");
+    assert!(taken >= 4 && refused >= 11, "{taken} accepted, {refused} refused");
+
+    // The file's streams, good and damaged, as such rows: a stream that is
+    // code is taken at its size, and one that is not is taken at no size
+    // (the sizes tried: nothing, those of the file's two small modules,
+    // the stream's own length).
+    let (mut taken, mut refused) = (0, 0);
+    for case in file["streams"].as_array().unwrap() {
+        let name = case["name"].as_str().unwrap();
+        let code = unhex(case["code"].as_str().unwrap());
+        match case["outcome"].as_str().unwrap() {
+            "accepted" => {
+                let size = u32::try_from(case["inflatedSize"].as_u64().unwrap()).unwrap();
+                assert_eq!(chain.run(row_of(&code, size, 1)).error_text(), None, "{name}");
+                taken += 1;
+            }
+            "refused" => {
+                for stated in [0, 16, 41, code.len() as u32] {
+                    let error = chain.run(row_of(&code, stated, 1)).error_text();
+                    assert!(
+                        matches!(error.as_deref(), Some(OTHER_SIZE | NOT_A_STREAM | AFTER_THE_END)),
+                        "{name}, stated {stated}: {error:?}"
+                    );
+                }
+                refused += 1;
+            }
+            other => panic!("{name}: outcome {other}"),
+        }
+    }
+    assert!(taken >= 9 && refused >= 12, "{taken} accepted, {refused} refused");
+
+    // The limit itself may be stated (the stream is then held to it), and
+    // one byte above it is refused before anything is inflated.
+    let empty = unhex("06");
+    assert_eq!(
+        chain
+            .run(row_of(&empty, psibase::MAX_INFLATED_CODE, 1))
+            .error_text()
+            .as_deref(),
+        Some(OTHER_SIZE)
+    );
+    assert_eq!(
+        chain
+            .run(row_of(&empty, psibase::MAX_INFLATED_CODE + 1, 1))
+            .error_text()
+            .as_deref(),
+        Some(ABOVE)
+    );
+
+    // The file's row: code the chain runs, under version 1. The node
+    // takes exactly that key and value.
+    let (key, value) = (
+        unhex(file["row"]["key"].as_str().unwrap()),
+        unhex(file["row"]["value"].as_str().unwrap()),
+    );
+    assert_eq!(chain.run(native_put(&key, &value)).error_text(), None);
+    let stored: psibase::CodeByHashRow = psio::from_pssz(&value).unwrap();
+    assert_eq!((stored.vmType, stored.vmVersion), (0, 1));
+    assert_eq!(psio::to_key(&stored.key()), key);
 
     // A module the chain runs: the same, and then the admission rule.
     let module = CONFORMANCE_WASM;
@@ -566,9 +634,11 @@ fn native_remove(key: &[u8]) -> Vec<u8> {
 }
 
 /// Storage billing of stored code (doc/consensus/claims.md, section 5;
-/// storage-billing.md): a code row is counted as its key and 4 times the
-/// size its code inflates to, whatever the compressed bytes come to, when
-/// it is written, and the same is taken off when it is removed.
+/// storage-billing.md): a code row is counted as its key and the larger of
+/// its value's length and 4 times the size its code inflates to, when it
+/// is written, and the same is taken off when it is removed. A stream that
+/// carries bytes which give no output is counted by its length: nothing is
+/// stored for less than its bytes.
 #[test]
 fn a_code_row_is_counted_as_four_times_what_it_inflates_to() {
     let mut chain = Chain::new("stored-code-counted");
@@ -586,19 +656,39 @@ fn a_code_row_is_counted_as_four_times_what_it_inflates_to() {
     ))
     .unwrap();
     let cases = file["counted"].as_array().unwrap();
-    assert!(cases.len() >= 9);
+    assert!(cases.len() >= 11);
+    let (mut by_value, mut by_size) = (0, 0);
     for case in cases {
+        let name = case["name"].as_str().unwrap();
         let size = case["inflatedSize"].as_u64().unwrap() as usize;
         // (a kind of code the chain does not run: no admission rule)
-        let stored = psibase::CodeByHashRow::of_module(&vec![7u8; size], 1, 1);
+        let stored = match case["code"].as_str() {
+            // the stream is the file's
+            Some(code) => psibase::CodeByHashRow::of_code(unhex(code), size as u32, 1, 1),
+            // a larger module: any stream that is not longer than 4 times it
+            None => psibase::CodeByHashRow::of_module(&vec![7u8; size], 1, 1),
+        };
         let key = psio::to_key(&stored.key());
         let value = psio::to_pssz(&stored);
-        assert_eq!(case["keyLen"].as_u64(), Some(key.len() as u64), "{size}");
+        assert_eq!(case["keyLen"].as_u64(), Some(key.len() as u64), "{name}");
+        match case["valueLen"].as_u64() {
+            Some(len) => assert_eq!(len, value.len() as u64, "{name}"),
+            None => assert!(value.len() <= 4 * size, "{name}"),
+        }
+        if value.len() >= 4 * size {
+            by_value += 1;
+        } else {
+            by_size += 1;
+        }
+        let by_its_size = value.len() < 4 * size;
+        let size = name;
         let counted = case["counted"].as_u64().unwrap();
-        assert_ne!(
-            counted,
-            psibase::storage_cost(key.len() as u64, value.len() as u64),
-            "{size}: the row's own length would count the same"
+        // (where 4 times the size is the larger, the row's own length
+        // would count less)
+        assert_eq!(
+            counted != psibase::storage_cost(key.len() as u64, value.len() as u64),
+            by_its_size,
+            "{size}"
         );
         let (trace, usage) = chain.run_usage(native_put(&key, &value));
         assert_eq!(trace.error_text(), None, "{size}");
@@ -625,6 +715,8 @@ fn a_code_row_is_counted_as_four_times_what_it_inflates_to() {
             "{size}: removed"
         );
     }
+    // Both sides of the rule were among the cases.
+    assert!(by_value >= 4 && by_size >= 6, "{by_value} by value, {by_size} by size");
 }
 
 /// What the C++ answers do not cover, because a chain service cannot reach

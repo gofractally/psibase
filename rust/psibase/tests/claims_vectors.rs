@@ -573,6 +573,7 @@ fn the_id_of_code_and_its_binding_are_as_the_vectors_say() {
 fn code_is_one_brotli_stream_as_the_vectors_say() {
     let file = vectors("stored-code.json");
     let (mut taken, mut refused) = (0, 0);
+    let mut wrongly_taken = Vec::new();
     for case in cases(&file, "streams") {
         let name = case["name"].as_str().unwrap();
         let code = hex(&case["code"]);
@@ -593,15 +594,20 @@ fn code_is_one_brotli_stream_as_the_vectors_say() {
                 taken += 1;
             }
             "refused" => {
-                let why = inflate_code(&code, limit).expect_err(name);
-                assert_ne!(why, NotCode::TooLarge, "{name}");
-                assert_eq!(inflated_size(&code, limit), Err(why), "{name}");
+                match inflate_code(&code, limit) {
+                    Err(why) => {
+                        assert_ne!(why, NotCode::TooLarge, "{name}");
+                        assert_eq!(inflated_size(&code, limit), Err(why), "{name}");
+                    }
+                    Ok(module) => wrongly_taken.push(format!("{name} ({} bytes)", module.len())),
+                }
                 refused += 1;
             }
             other => panic!("{name}: outcome {other}"),
         }
     }
-    assert!(taken >= 4 && refused >= 8, "{taken} accepted, {refused} refused");
+    assert!(wrongly_taken.is_empty(), "taken, and the file says refused: {wrongly_taken:#?}");
+    assert!(taken >= 9 && refused >= 12, "{taken} accepted, {refused} refused");
     // Which of the two refusals: bytes after the end are told from damage
     let stored = hex(&cases(&file, "streams")[0]["code"]);
     let mut longer = stored.clone();
@@ -726,33 +732,63 @@ fn the_library_packs_a_set_code_as_the_vectors_say() {
 }
 
 /// The row a code is stored in, and what that row is counted as where
-/// storage is billed: its key and 4 times the size the code inflates to,
-/// in place of the length of its value (doc/consensus/claims.md, section
+/// storage is billed: its key and the larger of its value's length and 4
+/// times the size the code inflates to (doc/consensus/claims.md, section
 /// 5; storage-billing.md). The file's row is the first stream as code the
-/// chain runs.
+/// chain runs, under version 1.
 #[test]
 fn a_code_row_and_what_it_is_counted_as_are_as_the_vectors_say() {
     let file = vectors("stored-code.json");
     let set = &file["setCode"];
-    let row = psibase::CodeByHashRow::of_code(hex(&set["code"]), n32(&set["inflatedSize"]), 0, 0);
+    let byte = |v: &Value| u8::try_from(v.as_u64().unwrap()).unwrap();
+    let row = psibase::CodeByHashRow::of_code(
+        hex(&set["code"]),
+        n32(&set["inflatedSize"]),
+        byte(&file["row"]["vmType"]),
+        byte(&file["row"]["vmVersion"]),
+    );
     let key = psio::to_key(&row.key());
     assert_eq!(key, hex(&file["row"]["key"]));
     assert_eq!(psio::to_pssz(&row), hex(&file["row"]["value"]));
     let read: psibase::CodeByHashRow = psio::from_pssz(&hex(&file["row"]["value"])).unwrap();
     assert_eq!(read, row);
+    assert_eq!(row.module().unwrap().len(), n32(&set["inflatedSize"]) as usize);
+
+    assert_eq!(n32(&file["limit"]), MAX_INFLATED_CODE);
     let counted = cases(&file, "counted");
-    assert!(counted.len() >= 9);
+    assert!(counted.len() >= 11);
+    let (mut by_value, mut by_size) = (0, 0);
     for case in counted {
         let size = case["inflatedSize"].as_u64().unwrap();
         // the key's length does not depend on the code
         assert_eq!(case["keyLen"].as_u64(), Some(key.len() as u64), "{case}");
+        let value_len = match case.get("code") {
+            // the stream is the file's: it is code, of the size stated, and
+            // the row's value is 42 bytes and the stream
+            Some(code) => {
+                let row = psibase::CodeByHashRow::of_code(hex(code), size as u32, 1, 1);
+                assert_eq!(row.module().map(|module| module.len() as u64), Ok(size), "{case}");
+                let len = psio::to_pssz(&row).len() as u64;
+                assert_eq!(case["valueLen"].as_u64(), Some(len), "{case}");
+                len
+            }
+            // a larger module, in any stream not longer than 4 times it
+            None => 0,
+        };
+        if value_len >= 4 * size {
+            by_value += 1;
+        } else {
+            by_size += 1;
+        }
         assert_eq!(
             case["counted"].as_u64(),
-            Some(psibase::storage_cost(key.len() as u64, 4 * size)),
+            Some(psibase::storage_cost(key.len() as u64, value_len.max(4 * size))),
             "{case}"
         );
     }
-    // (both arms of the cost are among the cases: 37 + 4 * 35 = 177 and 37 + 4 * 36 = 181)
+    // Both sides of the rule are among the cases, a stream with bytes that
+    // give no output among them, and both arms of the cost, and the limit.
+    assert!(by_value >= 4 && by_size >= 6, "{by_value} by value, {by_size} by size");
     let sizes: Vec<u64> = counted.iter().map(|c| c["inflatedSize"].as_u64().unwrap()).collect();
     assert!(sizes.contains(&35) && sizes.contains(&36) && sizes.contains(&(MAX_INFLATED_CODE as u64)));
 }

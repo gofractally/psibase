@@ -2,10 +2,13 @@
  "about": "gofractally/psibase#3275 and #2480: code is stored as one Brotli stream, and its uploader states what it inflates to. Bytes are lower-case hex.",
  "rule": [
   "code is exactly one complete Brotli stream as RFC 7932 defines it: no byte after its end, not cut short, no dictionary given to the decoder, not the large-window extension",
+  "what is a stream is what one decoder says, the same one in both nodes (the Rust crate brotli-decompressor, version 4.0.3): `streams` holds its answer for each corner found, and the one place it is known to take what RFC 7932 does not is the bits left in the last byte after the last meta-block, which it does not look at",
   "whoever stores code states the size it inflates to; a node that is given the code to store inflates it, never past the stated size, and refuses it unless it is one stream that inflates to exactly that size",
   "the hash a code is known by, and its id, are of the compressed bytes",
-  "where storage is billed a code's row is counted as its key (37 bytes) and 4 times the stated size, in place of the length of its value: counted = cost(37 + 4 * inflatedSize), cost as in storage-billing.md"
+  "the stated size is at most `limit` (the most a module may be on any chain), which a node checks before it inflates anything",
+  "where storage is billed a code's row is counted as its key (37 bytes) and the larger of the length of its value and 4 times the stated size: counted = cost(37 + max(valueLen, 4 * inflatedSize)), cost as in storage-billing.md"
  ],
+ "limit": 15728640,
  "setCode": {
   "note": "setCode(service, vmType, vmVersion, inflatedSize, code): the data of the action for the first stream of `streams`",
   "service": "00000000881d5824",
@@ -13,70 +16,118 @@
   "account": "00000000008f1709",
   "vmType": 0,
   "vmVersion": 0,
-  "inflatedSize": 16,
-  "code": "f000100061736d010000000005046e616d650103",
-  "codeHash": "423346ca77884d35350f95e4b05ea23a4743edc3dee2dc4cd55f528adb182df6",
-  "data": "1200000000000000008f170900001000000012000000f000100061736d010000000005046e616d650103"
+  "inflatedSize": 41,
+  "code": "8002100061736d0100000001090160057e7e7e7f7f0003020100070a010663616c6c656400000a040102000b03",
+  "codeHash": "d0562ada4511a4cb78270d0d789a57ecbd7c8b8e1cbc59d3836601f3fcc654aa",
+  "data": "1200000000000000008f1709000029000000120000008002100061736d0100000001090160057e7e7e7f7f0003020100070a010663616c6c656400000a040102000b03"
  },
  "row": {
-  "note": "the row of `native` that holds the first stream of `streams` as code of vmType 0, vmVersion 0: its key and its value",
-  "key": "000300423346ca77884d35350f95e4b05ea23a4743edc3dee2dc4cd55f528adb182df60000",
-  "value": "2a000000423346ca77884d35350f95e4b05ea23a4743edc3dee2dc4cd55f528adb182df60000100000002a000000f000100061736d010000000005046e616d650103"
+  "note": "the row of `native` that holds the first stream of `streams` as code the chain runs (vmType 0) under version 1, which is where the `setCode` above stores it on a chain whose default version is 1: its key and its value",
+  "vmType": 0,
+  "vmVersion": 1,
+  "key": "000300d0562ada4511a4cb78270d0d789a57ecbd7c8b8e1cbc59d3836601f3fcc654aa0001",
+  "value": "2a000000d0562ada4511a4cb78270d0d789a57ecbd7c8b8e1cbc59d3836601f3fcc654aa0001290000002a0000008002100061736d0100000001090160057e7e7e7f7f0003020100070a010663616c6c656400000a040102000b03"
  },
  "counted": [
   {
+   "name": "the empty stream: counted by its value",
    "inflatedSize": 0,
+   "code": "06",
    "keyLen": 37,
-   "counted": 54
+   "valueLen": 47,
+   "counted": 123
   },
   {
+   "name": "one byte: counted by its value",
    "inflatedSize": 1,
+   "code": "0000100703",
    "keyLen": 37,
-   "counted": 59
+   "valueLen": 51,
+   "counted": 130
   },
   {
+   "name": "16 bytes: the value is two bytes longer than 4 times the size",
    "inflatedSize": 16,
+   "code": "f000100707070707070707070707070707070703",
    "keyLen": 37,
-   "counted": 152
+   "valueLen": 66,
+   "counted": 156
   },
   {
-   "inflatedSize": 35,
+   "name": "17 bytes: 4 times the size is one byte longer than the value",
+   "inflatedSize": 17,
+   "code": "000110070707070707070707070707070707070703",
    "keyLen": 37,
+   "valueLen": 67,
+   "counted": 160
+  },
+  {
+   "name": "35 bytes: the last count on the curve",
+   "inflatedSize": 35,
+   "code": "200210070707070707070707070707070707070707070707070707070707070707070707070703",
+   "keyLen": 37,
+   "valueLen": 85,
    "counted": 311
   },
   {
+   "name": "36 bytes: the first count past the curve",
    "inflatedSize": 36,
+   "code": "30021007070707070707070707070707070707070707070707070707070707070707070707070703",
    "keyLen": 37,
+   "valueLen": 86,
    "counted": 317
   },
   {
+   "name": "the compressed module",
    "inflatedSize": 687,
+   "code": "a17015c0219f8e99d28524764310bedb7d8fe9309103f6164a7a627f231831a39180cd42603f535bf45479117e1ff2d2ef3e2a02",
    "keyLen": 37,
+   "valueLen": 98,
    "counted": 2921
   },
   {
+   "name": "1,000 bytes of metadata before a module of 16: counted by its value",
+   "inflatedSize": 16,
+   "code": "ccf301000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f97800080061736d010000000006046e6f74652a03",
+   "keyLen": 37,
+   "valueLen": 1069,
+   "counted": 1242
+  },
+  {
+   "name": "a module of 1000 bytes, in any stream of at most 3954",
    "inflatedSize": 1000,
    "keyLen": 37,
    "counted": 4173
   },
   {
+   "name": "a module of 100000 bytes, in any stream of at most 399954",
    "inflatedSize": 100000,
    "keyLen": 37,
    "counted": 400173
   },
   {
-   "inflatedSize": 16777216,
+   "name": "a module of 15728640 bytes, in any stream of at most 62914514",
+   "inflatedSize": 15728640,
    "keyLen": 37,
-   "counted": 67109037
+   "counted": 62914733
   }
  ],
  "streams": [
   {
-   "name": "a module kept as it is, in one meta-block that is not compressed",
-   "code": "f000100061736d010000000005046e616d650103",
+   "name": "the smallest service, kept as it is in one meta-block that is not compressed",
+   "code": "8002100061736d0100000001090160057e7e7e7f7f0003020100070a010663616c6c656400000a040102000b03",
+   "outcome": "accepted",
+   "inflatedSize": 41,
+   "inflatedHash": "dda59dec51f00c8800b2eeae64b014655444bde5306953aab36062631de06980",
+   "note": "41 bytes: a module with one function (i64, i64, i64, i32, i32) -> () that does nothing, exported as `called`. A chain takes it as code it runs"
+  },
+  {
+   "name": "a module of 16 bytes that is no service, kept the same way",
+   "code": "f000100061736d010000000006046e6f74652a03",
    "outcome": "accepted",
    "inflatedSize": 16,
-   "inflatedHash": "a5b5c3a157c26bf90cc45aae02e8913192b845b7b920590f7bee16e4143d9a1e"
+   "inflatedHash": "98a79e4eef215b729d0f5543a5ac04394766dd44f1ead41ac172840218ec8211",
+   "note": "the header and one custom section. The streams made by hand below hold this module"
   },
   {
    "name": "a module as the reference encoder compresses it at its highest quality",
@@ -100,18 +151,69 @@
    "inflatedHash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
   },
   {
+   "name": "the module in two meta-blocks",
+   "code": "4000100061736d015000080000000006046e6f74652a03",
+   "outcome": "accepted",
+   "inflatedSize": 16,
+   "inflatedHash": "98a79e4eef215b729d0f5543a5ac04394766dd44f1ead41ac172840218ec8211"
+  },
+  {
+   "name": "1,000 bytes of metadata, which give no output, before the module",
+   "code": "ccf301000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f97800080061736d010000000006046e6f74652a03",
+   "outcome": "accepted",
+   "inflatedSize": 16,
+   "inflatedHash": "98a79e4eef215b729d0f5543a5ac04394766dd44f1ead41ac172840218ec8211",
+   "note": "code, though it is far longer than its module: it is counted by its length (`counted`)"
+  },
+  {
+   "name": "an empty metadata meta-block before the module",
+   "code": "0c7800080061736d010000000006046e6f74652a03",
+   "outcome": "accepted",
+   "inflatedSize": 16,
+   "inflatedHash": "98a79e4eef215b729d0f5543a5ac04394766dd44f1ead41ac172840218ec8211"
+  },
+  {
+   "name": "a metadata meta-block whose reserved bit is set",
+   "code": "bc01736b69707800080061736d010000000006046e6f74652a03",
+   "outcome": "refused"
+  },
+  {
+   "name": "a metadata length written in two bytes where one holds it",
+   "code": "cc0100736b69707800080061736d010000000006046e6f74652a03",
+   "outcome": "refused"
+  },
+  {
+   "name": "fill bits that are not zero before bytes that are not compressed",
+   "code": "f000f00061736d010000000006046e6f74652a03",
+   "outcome": "refused",
+   "note": "RFC 7932 has a decoder ignore these bits; the reference decoder refuses them, and so does a node"
+  },
+  {
+   "name": "fill bits that are not zero before the bytes of metadata",
+   "code": "ac81736b69707800f80061736d010000000006046e6f74652a03",
+   "outcome": "refused"
+  },
+  {
+   "name": "fill bits that are not zero after the last meta-block",
+   "code": "f000100061736d010000000006046e6f74652aff",
+   "outcome": "accepted",
+   "inflatedSize": 16,
+   "inflatedHash": "98a79e4eef215b729d0f5543a5ac04394766dd44f1ead41ac172840218ec8211",
+   "note": "RFC 7932 has these bits zero and the reference decoder refuses the stream; the decoder both nodes run does not look at them, and what it says is the rule. The stream is code. A decoder that came to refuse it would change what a chain accepts"
+  },
+  {
    "name": "a byte after the end of the stream",
-   "code": "f000100061736d010000000005046e616d65010300",
+   "code": "8002100061736d0100000001090160057e7e7e7f7f0003020100070a010663616c6c656400000a040102000b0300",
    "outcome": "refused"
   },
   {
    "name": "the stream without its last byte",
-   "code": "f000100061736d010000000005046e616d6501",
+   "code": "8002100061736d0100000001090160057e7e7e7f7f0003020100070a010663616c6c656400000a040102000b",
    "outcome": "refused"
   },
   {
    "name": "the stream cut in the middle of the module",
-   "code": "f000100061736d010000",
+   "code": "8002100061736d010000",
    "outcome": "refused"
   },
   {
@@ -144,8 +246,8 @@
  "stated": [
   {
    "name": "the size the module has",
-   "code": "f000100061736d010000000005046e616d650103",
-   "inflatedSize": 16,
+   "code": "8002100061736d0100000001090160057e7e7e7f7f0003020100070a010663616c6c656400000a040102000b03",
+   "inflatedSize": 41,
    "outcome": "accepted"
   },
   {
@@ -162,14 +264,14 @@
   },
   {
    "name": "one byte less than the module has",
-   "code": "f000100061736d010000000005046e616d650103",
-   "inflatedSize": 15,
+   "code": "8002100061736d0100000001090160057e7e7e7f7f0003020100070a010663616c6c656400000a040102000b03",
+   "inflatedSize": 40,
    "outcome": "refused"
   },
   {
    "name": "one byte more than the module has",
-   "code": "f000100061736d010000000005046e616d650103",
-   "inflatedSize": 17,
+   "code": "8002100061736d0100000001090160057e7e7e7f7f0003020100070a010663616c6c656400000a040102000b03",
+   "inflatedSize": 42,
    "outcome": "refused"
   },
   {
@@ -186,15 +288,27 @@
   },
   {
    "name": "nothing, stated for a module",
-   "code": "f000100061736d010000000005046e616d650103",
+   "code": "8002100061736d0100000001090160057e7e7e7f7f0003020100070a010663616c6c656400000a040102000b03",
    "inflatedSize": 0,
    "outcome": "refused"
   },
   {
    "name": "the largest number, stated for a module",
-   "code": "f000100061736d010000000005046e616d650103",
+   "code": "8002100061736d0100000001090160057e7e7e7f7f0003020100070a010663616c6c656400000a040102000b03",
    "inflatedSize": 4294967295,
    "outcome": "refused"
+  },
+  {
+   "name": "one byte above the limit, stated for a module",
+   "code": "8002100061736d0100000001090160057e7e7e7f7f0003020100070a010663616c6c656400000a040102000b03",
+   "inflatedSize": 15728641,
+   "outcome": "refused"
+  },
+  {
+   "name": "the size the module has, with metadata before it",
+   "code": "ccf301000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f97800080061736d010000000006046e6f74652a03",
+   "inflatedSize": 16,
+   "outcome": "accepted"
   },
   {
    "name": "one byte, stated for the empty stream",
@@ -204,14 +318,14 @@
   },
   {
    "name": "the right size for a stream with a byte after its end",
-   "code": "f000100061736d010000000005046e616d65010300",
-   "inflatedSize": 16,
+   "code": "8002100061736d0100000001090160057e7e7e7f7f0003020100070a010663616c6c656400000a040102000b0300",
+   "inflatedSize": 41,
    "outcome": "refused"
   },
   {
    "name": "the right size for a stream cut short",
-   "code": "f000100061736d010000000005046e616d6501",
-   "inflatedSize": 16,
+   "code": "8002100061736d0100000001090160057e7e7e7f7f0003020100070a010663616c6c656400000a040102000b",
+   "inflatedSize": 41,
    "outcome": "refused"
   },
   {

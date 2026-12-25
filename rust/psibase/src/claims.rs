@@ -258,9 +258,13 @@ fn compress_code_at(module: &[u8], quality: i32) -> Vec<u8> {
     code
 }
 
-/// PROVISIONAL: the most a module may inflate to unless the chain has set
-/// another limit.
-pub const MAX_INFLATED_CODE: u32 = 16 * 1024 * 1024;
+/// The most a module may inflate to, on any chain: the ceiling of the
+/// engine's `maxModuleBytes` (15 MiB), the most a chain can allow a module
+/// it runs to be. A chain's own, lower setting is the admission rule's to
+/// apply to code the chain runs. A node holds the stated size of stored
+/// code to this before it inflates anything, so no stream makes it
+/// inflate more.
+pub const MAX_INFLATED_CODE: u32 = 15 * 1024 * 1024;
 
 /// THE RULE A NODE HOLDS STORED CODE TO (section 5): the module that
 /// `code` holds, where `code` is one Brotli stream that inflates to

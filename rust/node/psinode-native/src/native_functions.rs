@@ -389,12 +389,15 @@ fn admit_stored_code(tc: &TransactionContext, key: &[u8], value: &[u8], local: b
 
 /// What a row of a database that is billed is counted as
 /// (doc/consensus/storage-billing.md): the fixed function of the lengths
-/// of its key and its value. A ROW OF STORED CODE is counted, in place of
-/// its value's length, as 4 times the size its code inflates to: the
-/// compiled form a node keeps is about 4 times the module, whatever the
-/// compressed bytes come to (doc/consensus/claims.md, section 5). The
-/// same count is taken off when the row is removed. `value` is a row the
-/// write check has passed, or one that is stored (C++ `storedRowCost`).
+/// of its key and its value. A ROW OF STORED CODE is counted with, in
+/// place of its value's length, the larger of that length and 4 times the
+/// size its code inflates to: the compiled form a node keeps is about 4
+/// times the module; and a stream may be longer than 4 times what it
+/// inflates to (it can carry bytes that give no output), which is then
+/// counted as any stored bytes are (doc/consensus/claims.md, section 5).
+/// The same count is taken off when the row is removed. `value` is a row
+/// the write check has passed, or one that is stored (C++
+/// `storedRowCost`).
 fn stored_row_cost(db: DbId, full_key: &[u8], value: &[u8]) -> u64 {
     let mut value_len = value.len() as u64;
     if db == DbId::Native
@@ -402,14 +405,14 @@ fn stored_row_cost(db: DbId, full_key: &[u8], value: &[u8]) -> u64 {
         && native_table_of(full_key) == nt::CODE_BY_HASH_TABLE
     {
         if let Ok(code) = psio::pssz::try_from_pssz_trusted::<CodeByHashRow>(value) {
-            value_len = 4 * u64::from(code.inflatedSize);
+            value_len = value_len.max(4 * u64::from(code.inflatedSize));
         }
     }
     psibase::storage_cost(full_key.len() as u64, value_len)
 }
 
-/// The refusal of code whose stated size is above the limit (the
-/// library's provisional limit, until the chain sets another).
+/// The refusal of code whose stated size is above the limit
+/// (`psibase::MAX_INFLATED_CODE`).
 pub(crate) const CODE_ABOVE_THE_LIMIT: &str = "the code states a size above the limit for a module";
 
 /// THE NODE'S CHECK OF STORED CODE (doc/consensus/claims.md, section 5):

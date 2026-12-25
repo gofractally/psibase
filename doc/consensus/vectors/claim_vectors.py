@@ -515,9 +515,23 @@ def claim_gas_file():
     }
 
 
+# A module of 16 bytes: the header and one custom section (id 0, 6 bytes: the name "note" with
+# its length, and one byte).
+MODULE_1 = EMPTY_MODULE + bytes.fromhex("00") + bytes([6, 4]) + b"note" + b"\x2a"
+
+# The smallest module a chain takes as a service, 41 bytes: one function type
+# (i64, i64, i64, i32, i32) -> (), one function of it with an empty body, exported as `called`.
+SERVICE_MODULE = (EMPTY_MODULE
+                  + bytes.fromhex("01 09 01 60 05 7e 7e 7e 7f 7f 00")      # type section
+                  + bytes.fromhex("03 02 01 00")                           # function section
+                  + bytes.fromhex("07 0a 01 06") + b"called" + bytes(2)    # export section
+                  + bytes.fromhex("0a 04 01 02 00 0b"))                    # code section
+assert len(SERVICE_MODULE) == 41
+
+
 def code_id_file():
     codes = [("the empty module", EMPTY_MODULE),
-             ("a module with one custom section", EMPTY_MODULE + bytes.fromhex("0005046e616d6501")),
+             ("a module with one custom section", MODULE_1),
              ("not a module at all (the id is of the bytes, whatever they are)", b"another verifier")]
     ids = []
     for name, code in codes:
@@ -564,7 +578,6 @@ def code_id_file():
 
 SETCODE = bytes.fromhex("00000000881d5824")          # the account setcode
 SET_CODE = bytes.fromhex("00000000008ad36d")         # its method setCode
-MODULE_1 = EMPTY_MODULE + bytes.fromhex("0005046e616d6501")
 PAD = b"psibase verify code vector. " * 24
 MODULE_2 = EMPTY_MODULE + b"\x00" + bytes([0x80 | ((len(PAD) + 4) & 0x7F), (len(PAD) + 4) >> 7]) \
     + b"\x03pad" + PAD
@@ -585,6 +598,62 @@ def brotli_stored(data):
     byte 03."""
     assert 1 <= len(data) <= 65536
     return (((len(data) - 1) << 4) | (1 << 20)).to_bytes(3, "little") + data + b"\x03"
+
+
+class Bits:
+    """Bits written least significant first into each byte, as RFC 7932 reads them."""
+
+    def __init__(self):
+        self.out, self.n = bytearray(), 0
+
+    def put(self, value, width):
+        for i in range(width):
+            if self.n % 8 == 0:
+                self.out.append(0)
+            self.out[-1] |= ((value >> i) & 1) << (self.n % 8)
+            self.n += 1
+
+    def align(self, fill=0):
+        while self.n % 8:
+            self.put(fill, 1)
+
+    def raw(self, data):
+        assert self.n % 8 == 0
+        self.out += data
+        self.n += 8 * len(data)
+
+
+def brotli_by_hand(parts, fill=0, last_fill=0):
+    """One Brotli stream made by hand from `parts`, with a window of 2^16. A part is
+    ("data", bytes): a meta-block that is not compressed; or ("meta", bytes): a metadata
+    meta-block, whose bytes a decoder skips and which gives no output; or
+    ("meta", bytes, reserved, length bytes) to set the reserved bit or to write the length in
+    more bytes than it needs. `fill`: the bits before a part's bytes, up to the byte boundary;
+    `last_fill`: those after the last (empty) meta-block. A stream is as the RFC has it only
+    with both 0."""
+    b = Bits()
+    b.put(0, 1)                               # WBITS: one bit 0, a window of 2^16
+    for part in parts:
+        kind, data = part[0], part[1]
+        b.put(0, 1)                           # ISLAST: no
+        if kind == "data":
+            assert 1 <= len(data) <= 65536
+            b.put(0, 2)                       # MNIBBLES: 4, the length in 16 bits
+            b.put(len(data) - 1, 16)
+            b.put(1, 1)                       # ISUNCOMPRESSED
+        else:
+            b.put(3, 2)                       # MNIBBLES: 0, a metadata meta-block
+            b.put(part[2] if len(part) > 2 else 0, 1)        # the reserved bit
+            need = 0 if not data else ((len(data) - 1).bit_length() + 7) // 8 or 1
+            count = part[3] if len(part) > 3 else need
+            b.put(count, 2)                   # MSKIPBYTES
+            if count:
+                b.put(len(data) - 1, 8 * count)
+        b.align(fill)
+        b.raw(data)
+    b.put(3, 2)                               # ISLAST, ISLASTEMPTY
+    b.align(last_fill)
+    return bytes(b.out)
 
 
 def set_code_data(account, vm_type, vm_version, inflated_size, code):
@@ -620,9 +689,20 @@ def code_row(vm_type, vm_version, inflated_size, code):
             + code)
 
 
+# The most a module may be on any chain: the ceiling of the engine's `maxModuleBytes`.
+MAX_MODULE = 15 * 1024 * 1024
+
+
 def stored_code_file():
-    stored = brotli_stored(MODULE_1)
-    assert stored.hex() == "f000100061736d010000000005046e616d650103"
+    stored = brotli_stored(SERVICE_MODULE)
+    assert stored == bytes.fromhex("800210") + SERVICE_MODULE + bytes.fromhex("03"), stored.hex()
+    assert brotli_by_hand([("data", SERVICE_MODULE)]) == stored
+    assert brotli_by_hand([("data", MODULE_1)]).hex() == "f000100061736d010000000006046e6f74652a03"
+    assert brotli_by_hand([]) == bytes.fromhex("06")
+    # A stream may carry bytes that give no output (metadata): 1,000 of them before a module
+    # of 16 bytes. It is code, and far longer than what it inflates to.
+    padded = brotli_by_hand([("meta", bytes(range(250)) * 4), ("data", MODULE_1)])
+    assert len(padded) == 3 + 1000 + 3 + 16 + 1
 
     def accepted(name, code, module, note=None):
         case = {"name": name, "code": hx(code), "outcome": "accepted",
@@ -638,12 +718,42 @@ def stored_code_file():
         return case
 
     streams = [
-        accepted("a module kept as it is, in one meta-block that is not compressed", stored,
-                 MODULE_1),
+        accepted("the smallest service, kept as it is in one meta-block that is not compressed",
+                 stored, SERVICE_MODULE,
+                 "41 bytes: a module with one function (i64, i64, i64, i32, i32) -> () that "
+                 "does nothing, exported as `called`. A chain takes it as code it runs"),
+        accepted("a module of 16 bytes that is no service, kept the same way",
+                 brotli_by_hand([("data", MODULE_1)]), MODULE_1,
+                 "the header and one custom section. The streams made by hand below hold "
+                 "this module"),
         accepted("a module as the reference encoder compresses it at its highest quality",
                  MODULE_2_BROTLI, MODULE_2),
         accepted("the empty stream: nothing comes out of it", bytes.fromhex("06"), b""),
         accepted("the empty stream as the reference encoder writes it", bytes.fromhex("3f"), b""),
+        accepted("the module in two meta-blocks",
+                 brotli_by_hand([("data", MODULE_1[:5]), ("data", MODULE_1[5:])]), MODULE_1),
+        accepted("1,000 bytes of metadata, which give no output, before the module", padded,
+                 MODULE_1,
+                 "code, though it is far longer than its module: it is counted by its length "
+                 "(`counted`)"),
+        accepted("an empty metadata meta-block before the module",
+                 brotli_by_hand([("meta", b""), ("data", MODULE_1)]), MODULE_1),
+        refused("a metadata meta-block whose reserved bit is set",
+                brotli_by_hand([("meta", b"skip", 1), ("data", MODULE_1)])),
+        refused("a metadata length written in two bytes where one holds it",
+                brotli_by_hand([("meta", b"skip", 0, 2), ("data", MODULE_1)])),
+        refused("fill bits that are not zero before bytes that are not compressed",
+                brotli_by_hand([("data", MODULE_1)], fill=1),
+                "RFC 7932 has a decoder ignore these bits; the reference decoder refuses "
+                "them, and so does a node"),
+        refused("fill bits that are not zero before the bytes of metadata",
+                brotli_by_hand([("meta", b"skip"), ("data", MODULE_1)], fill=1)),
+        accepted("fill bits that are not zero after the last meta-block",
+                 brotli_by_hand([("data", MODULE_1)], last_fill=1), MODULE_1,
+                 "RFC 7932 has these bits zero and the reference decoder refuses the stream; "
+                 "the decoder both nodes run does not look at them, and what it says is the "
+                 "rule. The stream is code. A decoder that came to refuse it would change "
+                 "what a chain accepts"),
         refused("a byte after the end of the stream", stored + b"\x00"),
         refused("the stream without its last byte", stored[:-1]),
         refused("the stream cut in the middle of the module", stored[:10]),
@@ -660,7 +770,7 @@ def stored_code_file():
     def stated(name, code, size, outcome):
         return {"name": name, "code": hx(code), "inflatedSize": size, "outcome": outcome}
 
-    n1, n2 = len(MODULE_1), len(MODULE_2)
+    n1, n2 = len(SERVICE_MODULE), len(MODULE_2)
     sizes = [
         stated("the size the module has", stored, n1, "accepted"),
         stated("the size the compressed module has", MODULE_2_BROTLI, n2, "accepted"),
@@ -673,6 +783,10 @@ def stored_code_file():
                "refused"),
         stated("nothing, stated for a module", stored, 0, "refused"),
         stated("the largest number, stated for a module", stored, 0xFFFFFFFF, "refused"),
+        stated("one byte above the limit, stated for a module", stored, MAX_MODULE + 1,
+               "refused"),
+        stated("the size the module has, with metadata before it", padded, len(MODULE_1),
+               "accepted"),
         stated("one byte, stated for the empty stream", bytes.fromhex("06"), 1, "refused"),
         stated("the right size for a stream with a byte after its end", stored + b"\x00", n1,
                "refused"),
@@ -680,19 +794,60 @@ def stored_code_file():
         stated("the size of a module that was not compressed", EMPTY_MODULE, len(EMPTY_MODULE),
                "refused"),
     ]
+    def count_of(name, code, size):
+        """A row whose stream is given: its value is 46 bytes and the stream."""
+        value_len = len(code_row(1, 1, size, code))
+        assert value_len == 46 + len(code)
+        return {"name": name, "inflatedSize": size, "code": hx(code), "keyLen": 37,
+                "valueLen": value_len,
+                "counted": storage_cost(37, max(value_len, 4 * size))}
+
+    def count_at(size):
+        """A row of a larger module, whose stream a test makes: any stream no longer than
+        4 * size - 46 bytes."""
+        return {"name": "a module of %d bytes, in any stream of at most %d" % (size, 4 * size - 46),
+                "inflatedSize": size, "keyLen": 37, "counted": storage_cost(37, 4 * size)}
+
+    def kept(size):
+        return brotli_stored(bytes([7]) * size)
+
+    counted = [
+        count_of("the empty stream: counted by its value", bytes.fromhex("06"), 0),
+        count_of("one byte: counted by its value", kept(1), 1),
+        count_of("16 bytes: the value is two bytes longer than 4 times the size", kept(16), 16),
+        count_of("17 bytes: 4 times the size is one byte longer than the value", kept(17), 17),
+        count_of("35 bytes: the last count on the curve", kept(35), 35),
+        count_of("36 bytes: the first count past the curve", kept(36), 36),
+        count_of("the compressed module", MODULE_2_BROTLI, n2),
+        count_of("1,000 bytes of metadata before a module of 16: counted by its value", padded,
+                 len(MODULE_1)),
+        count_at(1000), count_at(100_000), count_at(MAX_MODULE),
+    ]
+    assert [c["valueLen"] - 4 * c["inflatedSize"] for c in counted[2:4]] == [2, -1]
+    assert [37 + 4 * c["inflatedSize"] for c in counted[4:6]] == [177, 181]
+
     return {
         "about": "gofractally/psibase#3275 and #2480: code is stored as one Brotli stream, and "
                  "its uploader states what it inflates to. Bytes are lower-case hex.",
         "rule": ["code is exactly one complete Brotli stream as RFC 7932 defines it: no byte "
                  "after its end, not cut short, no dictionary given to the decoder, not the "
                  "large-window extension",
+                 "what is a stream is what one decoder says, the same one in both nodes "
+                 "(the Rust crate brotli-decompressor, version 4.0.3): `streams` holds its "
+                 "answer for each corner found, and the one place it is known to take what "
+                 "RFC 7932 does not is the bits left in the last byte after the last "
+                 "meta-block, which it does not look at",
                  "whoever stores code states the size it inflates to; a node that is given the "
                  "code to store inflates it, never past the stated size, and refuses it unless "
                  "it is one stream that inflates to exactly that size",
                  "the hash a code is known by, and its id, are of the compressed bytes",
-                 "where storage is billed a code's row is counted as its key (37 bytes) and 4 "
-                 "times the stated size, in place of the length of its value: "
-                 "counted = cost(37 + 4 * inflatedSize), cost as in storage-billing.md"],
+                 "the stated size is at most `limit` (the most a module may be on any chain), "
+                 "which a node checks before it inflates anything",
+                 "where storage is billed a code's row is counted as its key (37 bytes) and the "
+                 "larger of the length of its value and 4 times the stated size: "
+                 "counted = cost(37 + max(valueLen, 4 * inflatedSize)), cost as in "
+                 "storage-billing.md"],
+        "limit": MAX_MODULE,
         "setCode": {"note": "setCode(service, vmType, vmVersion, inflatedSize, code): the data "
                             "of the action for the first stream of `streams`",
                     "service": hx(SETCODE), "method": hx(SET_CODE), "account": hx(ALICE),
@@ -700,12 +855,13 @@ def stored_code_file():
                     "codeHash": hx(sha256(stored)),
                     "data": hx(set_code_data(ALICE, 0, 0, n1, stored))},
         "row": {"note": "the row of `native` that holds the first stream of `streams` as code "
-                        "of vmType 0, vmVersion 0: its key and its value",
-                "key": hx(code_row_key(sha256(stored), 0, 0)),
-                "value": hx(code_row(0, 0, n1, stored))},
-        "counted": [{"inflatedSize": size, "keyLen": 37,
-                     "counted": storage_cost(37, 4 * size)}
-                    for size in (0, 1, 16, 35, 36, 687, 1000, 100_000, 16 * 1024 * 1024)],
+                        "the chain runs (vmType 0) under version 1, which is where the "
+                        "`setCode` above stores it on a chain whose default version is 1: its "
+                        "key and its value",
+                "vmType": 0, "vmVersion": 1,
+                "key": hx(code_row_key(sha256(stored), 0, 1)),
+                "value": hx(code_row(0, 1, n1, stored))},
+        "counted": counted,
         "streams": streams,
         "stated": sizes,
     }
