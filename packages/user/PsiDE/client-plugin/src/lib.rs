@@ -1,12 +1,20 @@
 //! PsiDE has no service. Files owns staging, and App Store owns publication.
 use ipfs_client_api::apps as files;
 use ipfs_core::Cid;
+use psibase_client_plugin::command::Progress;
 use psibase_client_plugin::{envelope, host, interface, kind, table, Error, Remote, Result, Table};
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
+
+mod templates;
 
 interface! {
     pub trait Api = "pside" {
         fn login(user: String, service: String, chain: String);
+        /// List templates available without a network request.
+        fn cmd_templates() -> Progress;
+        /// Generate the source folder as one ZIP in a user-selected location.
+        fn cmd_new(name: String, template: Option<String>) -> Progress;
+        fn cmd_help() -> Progress;
         /// Store one assembled file, relative to the release root. Total is
         /// the byte count for the complete build. Stage the files in sequence.
         fn stage(account: String, name: String, path: String, bytes: Vec<u8>, total: u64);
@@ -21,10 +29,15 @@ fn files() -> files::api::Proxy<Remote> {
     files::api::Proxy(Remote::new(ipfs_client_api::SERVICE))
 }
 
-fn check_target(account: &str, name: &str) -> Result<()> {
+fn own_view() -> Result<()> {
     if host::service() != "pside" || host::origin() != "pside" || host::sender() != "pside/view" {
-        return Err(Error::of(kind::REFUSED, "Open the release in PsiDE."));
+        return Err(Error::of(kind::REFUSED, "Open PsiDE to continue."));
     }
+    Ok(())
+}
+
+fn check_target(account: &str, name: &str) -> Result<()> {
+    own_view()?;
     let user = host::user();
     if user.is_empty() {
         return Err(Error::of(kind::NOT_SIGNED_IN, "Sign in to publish."));
@@ -150,6 +163,27 @@ impl ApiHandler for PsiDE {
             return Err(Error::of(kind::REFUSED, "Only the broker can sign you in."));
         }
         Ok(())
+    }
+
+    async fn cmd_templates(&self) -> Result<Progress> {
+        Ok(Progress::done(vec![
+            "react    React and TypeScript, CSS, tests and App Store listing".into(),
+            "rust     Freestanding Rust Wasm module with a React interface".into(),
+            "cpp      Freestanding C++ Wasm module with a React interface".into(),
+        ]))
+    }
+
+    async fn cmd_new(&self, name: String, template: Option<String>) -> Result<Progress> {
+        own_view()?;
+        templates::create(name, template).await
+    }
+
+    async fn cmd_help(&self) -> Result<Progress> {
+        Ok(Progress::done(vec![
+            "clpsi pside templates".into(),
+            "clpsi pside new myapp [--template react|rust|cpp] -o myapp.zip".into(),
+            "Extract the ZIP and open the new folder in PsiDE.".into(),
+        ]))
     }
 
     async fn stage(

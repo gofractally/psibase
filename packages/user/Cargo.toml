@@ -86,6 +86,7 @@ members = [
     "Psi/client-plugin/api",
     "Psi/cli-view",
     "PsiDE/client-plugin",
+    "PsiDE/cli-view",
     "Profiles",
     "Profiles/core",
     "Profiles/service",

@@ -1,8 +1,9 @@
 //! Real dispatcher, with a broker fixture for the app-owned actions.
 use ipfs_client_api::apps::{Folder, Usage, MAX_FILE};
 use ipfs_core::Cid;
+use psibase_client_plugin::command::Progress;
 use psibase_client_plugin::envelope::{Envelope, ERROR, HOST, OK};
-use psibase_client_plugin::host::{api::args, Applied};
+use psibase_client_plugin::host::{api::args, Applied, Picked};
 use psibase_client_plugin::rt::{self, testing as broker};
 use psibase_client_plugin::store::Store;
 use pside_client_plugin::__dispatcher as plugin;
@@ -29,6 +30,10 @@ struct Host {
     opened: usize,
     dropped: usize,
     submitted: usize,
+    suggested: Vec<String>,
+    cancel: bool,
+    saved: Vec<u8>,
+    finished: bool,
 }
 
 impl Host {
@@ -69,6 +74,31 @@ impl Host {
                 let mut status = OK;
                 let body = match (e.to.as_str(), e.method.as_str()) {
                     (HOST, "card_changed") if e.request == 0 => continue,
+                    (HOST, "save_file") => {
+                        let a: args::save_file = from_pssz(&e.body).unwrap();
+                        self.suggested.push(a.suggested_name);
+                        to_pssz(&(!self.cancel).then(|| Picked {
+                            handle: 71,
+                            name: "chosen.zip".into(),
+                            path: "chosen.zip".into(),
+                            size: 0,
+                        }))
+                    }
+                    (HOST, "write_file") => {
+                        let a: args::write_file = from_pssz(&e.body).unwrap();
+                        assert_eq!(a.handle, 71);
+                        assert_eq!(a.offset, self.saved.len() as u64);
+                        assert!(!self.cancel && !self.finished);
+                        self.saved.extend(a.bytes);
+                        vec![]
+                    }
+                    (HOST, "finish_file") => {
+                        let a: args::finish_file = from_pssz(&e.body).unwrap();
+                        assert_eq!(a.handle, 71);
+                        assert!(!self.cancel && !self.finished);
+                        self.finished = true;
+                        vec![]
+                    }
                     (HOST, "table_get") => {
                         let a: args::table_get = from_pssz(&e.body).unwrap();
                         to_pssz(&self.store.get(&a.table, &a.key))
@@ -328,4 +358,132 @@ fn refusals_drop_the_transaction_and_preserve_the_owners_message() {
         assert_eq!(h.publish().unwrap_err(), why);
     }
     assert_eq!((h.opened, h.submitted, h.dropped), (2, 0, 2));
+}
+
+fn project_request(name: &str, template: Option<&str>) -> Vec<u8> {
+    to_pssz(&(name.to_owned(), template.map(str::to_owned)))
+}
+
+#[test]
+fn the_cli_starter_matches_every_web_template_file_and_is_reproducible() {
+    use std::{collections::BTreeMap, fs, io::Read, path::Path};
+
+    fn collect(root: &Path, folder: &Path, files: &mut BTreeMap<String, String>) {
+        for item in fs::read_dir(folder).unwrap() {
+            let file = item.unwrap().path();
+            if file.is_dir() {
+                collect(root, &file, files);
+            } else {
+                let path = file
+                    .strip_prefix(root)
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .replace('\\', "/");
+                files.insert(
+                    format!("myapp/{path}"),
+                    fs::read_to_string(file)
+                        .unwrap()
+                        .replace("__ACCOUNT__", "myapp"),
+                );
+            }
+        }
+    }
+
+    let mut h = Host::new();
+    Host::login("");
+    let templates: Progress = from_pssz(
+        &h.call(VIEW, "pside", "cmd_templates", to_pssz(&()))
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(templates.done && templates.lines[0].starts_with("react"));
+    for template in ["react", "rust", "cpp"] {
+        let mut h = Host::new();
+        Host::login("");
+        let chosen = (template != "react").then_some(template);
+        let done: Progress = from_pssz(
+            &h.call(VIEW, "pside", "cmd_new", project_request("myapp", chosen))
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(done.done && done.lines[0].contains("chosen.zip"));
+        assert_eq!(h.suggested, ["myapp.zip"]);
+        assert!(h.finished && h.writes.is_empty() && h.quota.is_empty());
+        assert_eq!(h.opened, 0);
+
+        let mut other = Host::new();
+        other
+            .call(
+                VIEW,
+                "pside",
+                "cmd_new",
+                project_request("myapp", Some(template)),
+            )
+            .unwrap();
+        assert_eq!(other.saved, h.saved);
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../templates")
+            .join(template);
+        let mut files = BTreeMap::new();
+        collect(&root, &root, &mut files);
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(h.saved)).unwrap();
+        assert_eq!(zip.len(), files.len());
+        for (i, (name, contents)) in files.into_iter().enumerate() {
+            let mut file = zip.by_index(i).unwrap();
+            assert_eq!(file.name().unwrap(), name);
+            assert_eq!(file.compression(), zip::CompressionMethod::Stored);
+            assert_eq!(file.last_modified(), Some(zip::DateTime::DEFAULT));
+            assert_eq!(file.unix_mode().unwrap() & 0o777, 0o644);
+            let mut text = String::new();
+            file.read_to_string(&mut text).unwrap();
+            assert_eq!(text, contents, "{name}");
+        }
+    }
+}
+
+#[test]
+fn foreign_requests_invalid_project_names_and_unknown_templates_never_prompt() {
+    let mut h = Host::new();
+    for name in [
+        "",
+        "../escape",
+        "a/b",
+        "a b",
+        "a--b",
+        "x-secret",
+        "a'",
+        "a-",
+        "1foo",
+        "abcdefghijklmnopqrstuvwxy",
+    ] {
+        assert!(h
+            .call(VIEW, "pside", "cmd_new", project_request(name, None))
+            .is_err());
+    }
+    assert!(h
+        .call(
+            VIEW,
+            "pside",
+            "cmd_new",
+            project_request("myapp", Some("../../other"))
+        )
+        .is_err());
+    assert!(h
+        .call(
+            "other/view",
+            "other",
+            "cmd_new",
+            project_request("myapp", None)
+        )
+        .is_err());
+    assert!(h.suggested.is_empty());
+    h.cancel = true;
+    let result: Progress = from_pssz(
+        &h.call(VIEW, "pside", "cmd_new", project_request("myapp", None))
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(result.done && result.lines[0].contains("Cancelled"));
+    assert!(!h.finished && h.saved.is_empty());
 }

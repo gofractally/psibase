@@ -1,0 +1,5 @@
+{
+  "name": "__ACCOUNT__",
+  "entry": "src/main.tsx",
+  "cpp": "src/check.cpp"
+}

@@ -1,0 +1,59 @@
+:root {
+  font: 16px/1.5 system-ui, sans-serif;
+  background: #e8edf0;
+  color: #23364c;
+  accent-color: #285a59;
+  font-variant-numeric: tabular-nums;
+}
+body {
+  margin: 0;
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+}
+main {
+  box-sizing: border-box;
+  width: min(27rem, 94vw);
+  margin: 1rem 0;
+  padding: clamp(1rem, 6vw, 2rem);
+  background: white;
+  border-radius: 1.3rem;
+  box-shadow: 0 1rem 3rem #23364c12;
+}
+header, label, output {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: .5rem;
+}
+header { color: #285a59; font-size: .85rem; }
+header strong { overflow-wrap: anywhere; }
+header span { white-space: nowrap; }
+h1 { font-size: 2rem; letter-spacing: -.04em; margin: 1rem 0; }
+input { margin: 0; width: 100%; height: 2rem; cursor: pointer; }
+fieldset, legend { margin: 0; padding: 0; border: 0; }
+fieldset { margin-top: .7rem; }
+.options { display: flex; gap: .6rem; margin-top: .55rem; }
+button {
+  flex: 1;
+  font: inherit;
+  background: white;
+  color: inherit;
+  border: 1px solid #c6d1d7;
+  border-radius: .65rem;
+  min-height: 2.75rem;
+  cursor: pointer;
+}
+button:hover { border-color: #285a59; }
+button[aria-pressed="true"] { background: #23364c; color: white; }
+section { margin-top: 1.5rem; padding: 1rem; background: #faf5eb; border-radius: .8rem; }
+output { flex-wrap: wrap; }
+output strong { font-size: 1.35rem; }
+output span { font-size: .9rem; }
+.plan {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: .8rem;
+  margin-top: 1rem;
+}
+svg { width: 100%; max-width: 4rem; }

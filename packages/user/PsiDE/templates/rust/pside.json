@@ -1,0 +1,5 @@
+{
+  "name": "__ACCOUNT__",
+  "entry": "src/main.tsx",
+  "rust": "src/check.rs"
+}
