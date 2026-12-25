@@ -242,18 +242,7 @@ fn head_of_reply(
             content_type.unwrap_or("of no stated type")
         );
     }
-    let head = psio::from_pssz::<SigningHead>(body).map_err(|e| {
-        anyhow::anyhow!("{NO_HEAD} (its {} bytes are not the record: {e:?})", body.len())
-    })?;
-    if !head.names_its_block() {
-        anyhow::bail!(
-            "{NO_HEAD} (with head {} its index {} does not name block {}, or the id is not that block's)",
-            head.headNum,
-            head.refBlockIndex,
-            head.refBlockNum
-        );
-    }
-    Ok(head)
+    SigningHead::of_packed(body).map_err(|why| anyhow::anyhow!("{NO_HEAD} ({why})"))
 }
 
 /// Reads what a signer needs from the node the transaction is then sent
