@@ -93,6 +93,7 @@ import "./roles.css";
 import { HOST_NO, HOST_YES, type RoleRefusal, approvalBody, hostQuestion, layerWords, notAsked, refusalSaid, refusedBy, refusedPlainly } from "./approvals";
 import type { OpenedWindow } from "./opener";
 import { invitedBy } from "./invited";
+import { loadAnewWhenKept } from "./kept-page";
 import { type Outside, outsideAddress } from "./outside";
 import { ENTER_ACCOUNT, enterAsked, enterHeard, listedRow, makeLoadNotes } from "./enter-ask";
 import { type OutsideLine, allowStep, domainOf, hasLine, hostOf, linesOf, ownHosts, pressedNow, questionStep, isHostDomain, underRoot, withApproval, withoutApproval } from "./hosts-core";
@@ -729,6 +730,8 @@ window.addEventListener("pageshow", (event) => {
     forgetSent(tabKeeper());
     draw();
 });
+// (AND IT IS LOADED ANEW, whatever it was doing: a kept document's supervisor frame is on no host. ./kept-page.ts)
+loadAnewWhenKept(window, () => location.reload());
 
 /**
  * NOBODY IS SIGNED IN, and an address (or the welcome's own press, or the page in front) names an app: ITS PAGE IS

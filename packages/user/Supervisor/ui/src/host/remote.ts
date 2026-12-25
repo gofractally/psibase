@@ -23,7 +23,13 @@
 //     of it (`submitted`). With no such frame open, nobody is asking.
 // A frame's port has no "closed" event: a frame holds a Web Lock for as long
 // as it lives and tells the host its name; the host is granted that lock
-// exactly when the frame is gone, and forgets its pages then.
+// when the frame is gone, and forgets its pages then.
+//
+// A FREED LOCK DOES NOT SAY THE FRAME'S DOCUMENT IS GONE (gofractally/psibase#3205). Safari KEEPS a page that is left
+// for another (the back/forward cache): the kept document's locks are freed, and it still holds the shared worker
+// under its name. A worker that ended itself then was handed, ended, to the next page's frame, which was never
+// welcomed. So the lock alone only makes the host forget the frame; the host's runner ENDS ITSELF ONLY AT A FRAME'S
+// OWN WORD (`bye`), and never while a frame went from it without one (`lastGone`).
 import { type Beside, transferOfBeside } from "./beside";
 import { failure, markSent, wasSent } from "./failure";
 import { statedBlock } from "./floor-record";
@@ -98,6 +104,13 @@ export type ToHost =
     | { t: "app-keys-answer"; n: number; said: AppKeySaid }
     /** This frame has made room, as `make-room` number `n` asked. */
     | { t: "room-made"; n: number }
+    /**
+     * THIS FRAME LEAVES THE HOST AND ITS DOCUMENT STAYS IN USE (no page of it is on this account any more: a role was
+     * left, its page was closed). Said before the frame gives its lock up, and never once its own document was left
+     * (`pagehide`: frame.ts). It only PERMITS whoever runs the host to end (`lastGone`): a frame whose lock is freed
+     * with no such word has VANISHED, and nothing is wrong if the word is lost. Nothing else is in it.
+     */
+    | { t: "bye" }
     /** The user's token, read from the key store (the answer to `welcome` and `renew`); none: there is none for this user. */
     | { t: "token"; token: string | undefined };
 
@@ -238,6 +251,10 @@ export const serveHost = (
     let doubt: Promise<void> | undefined;
     let endDoubt: (() => void) | undefined;
     const frames = new Set<Connected>();
+    /** The frames that went with no word of their own (their lock was freed and they had not said `bye`): see `lastGone`. */
+    const vanished = new Set<Connected>();
+    /** Which of this host's lives it is: one more each time everything it knew of its user is forgotten (`forget`). A wait begun in an earlier life is void. */
+    let life = 0;
     /** What pages asked before there was a host. */
     let held: (() => void)[] = [];
     let lastSubmit = 0;
@@ -340,7 +357,10 @@ export const serveHost = (
         if (waitingForToken) return;
         waitingForToken = true;
         const before = token;
+        const mine = life;
         clock.setTimeout(() => {
+            // (Everything was forgotten meanwhile: this wait was for frames that are gone, and ends nobody's session.)
+            if (life !== mine) return;
             waitingForToken = false;
             if (token === before && (needToken() || host)) signOut();
         }, TOKEN_WAIT_MS);
@@ -360,20 +380,22 @@ export const serveHost = (
         });
         const mine = endDoubt!;
         const settled = () => void (endDoubt === mine && mine());
+        const began = life;
         stillTaken(first, asked).then(
             (taken) => {
-                if (taken !== false || token !== asked) return settled();
+                // (Forgotten meanwhile, `forget`: the doubt is over, and the node's word was of a token no longer held.)
+                if (taken !== false || token !== asked || life !== began) return settled();
                 // Given up: the frames are asked as after a refusal, with a wait of this check's own. What is
                 // called meanwhile waits for a new token (`stated`) or, if none comes, the session's end.
                 askedAt = clock.now();
                 const again = () => {
-                    if (token === asked) for (const frame of frames) frame.port.post({ t: "renew" });
+                    if (token === asked && life === began) for (const frame of frames) frame.port.post({ t: "renew" });
                 };
                 again();
                 // (Once more half-way: the switch that gave the old token up may be a moment from storing the new one.)
                 clock.setTimeout(again, TOKEN_WAIT_MS / 2);
                 clock.setTimeout(() => {
-                    if (token === asked && (needToken() || host)) signOut();
+                    if (token === asked && life === began && (needToken() || host)) signOut();
                     settled();
                 }, TOKEN_WAIT_MS);
             },
@@ -449,9 +471,19 @@ export const serveHost = (
 
     /**
      * NO FRAME IS ON THIS HOST ANY MORE (the account in front changed in the last frame that was on it, or that frame
-     * is gone): the host ENDS, with every plugin instance it started, and `whenEmpty` is told (a worker closes
-     * itself: worker.ts). Not while a frame has connected and not yet said who it is. What the plugins saved is in
-     * their store; a frame that enters this account again starts them anew.
+     * is gone): the host ENDS, with every plugin instance it started. Not while a frame has connected and not yet
+     * said who it is. What the plugins saved is in their store; a frame that enters this account again starts them
+     * anew.
+     *
+     * WHAT IS KNOWN OF THE USER IS FORGOTTEN THEN (`forget`), as if this were a new runner of the host: the next
+     * frame that says who it is is asked for the token and gets a new host.
+     *
+     * `whenEmpty` IS TOLD (a worker closes itself: worker.ts) ONLY IF EVERY FRAME LEFT BY ITS OWN WORD (`bye`), and
+     * when the last word comes if it comes after its frame's lock (the two come by different ways, in no order).
+     * NEVER WHILE A FRAME VANISHED FROM IT (its lock was freed and it said no `bye`: its document was kept by the
+     * browser, or unloaded, or it crashed): such a document may still hold this runner under its name, and a runner
+     * that ended itself is then handed, ended, to the next frame that asks for the name (see the top). A runner
+     * nobody holds is ended by the browser.
      *
      * NOT IN THE MIDDLE OF A CALL: a call a plugin was given before its page went is not stopped by the page going
      * (host.ts `underWay`), and what it has left to do by itself (keeping what the node answered in its tables,
@@ -464,6 +496,24 @@ export const serveHost = (
      * of the page that asked, `submit`; with the frame gone it is refused, "the page … that asked for this is gone".)
      */
     let emptying: object | undefined;
+    /**
+     * Everything this host's runner knew of its user, forgotten: who it is for (`first`), the token, the token the
+     * node refused, that the session ended, the doubt that was open, what was asked before there was a host; and
+     * every wait for a token that was begun is void (`life`). Only the floor stays: it is a block number of the chain
+     * and only rises. Called with no frame on the host and the host ended (`lastGone`).
+     */
+    const forget = () => {
+        life++;
+        first = undefined;
+        token = undefined;
+        retired = undefined;
+        signedOut = false;
+        endDoubt?.();
+        held = [];
+        waitingForToken = false;
+        askedAt = -Infinity;
+        checkedAt = -Infinity;
+    };
     const lastGone = () => {
         if (frames.size > 0 || arriving > 0 || emptying) return;
         const ending = host;
@@ -478,7 +528,8 @@ export const serveHost = (
                 host = undefined;
                 if (ending) void ending.then((h) => h.end(), () => undefined);
             }
-            whenEmpty?.();
+            forget();
+            if (vanished.size === 0) whenEmpty?.();
         };
         if (!ending) return end();
         // (A host that could not be made has nothing under way.)
@@ -486,9 +537,20 @@ export const serveHost = (
         clock.setTimeout(end, LAST_CALLS_MS);
     };
 
-    const gone = (frame: Connected) => {
-        if (!frames.delete(frame)) return;
-        void host?.then((h) => frame.channels.forEach((c) => h.detach(c)));
+    /** `byItsWord`: the frame said `bye`; false: its lock was freed. */
+    const gone = (frame: Connected, byItsWord: boolean) => {
+        if (!frames.delete(frame)) {
+            // (Its word, after its lock: it did not vanish, it left. If it was the last such, the runner may end.)
+            if (byItsWord && vanished.delete(frame)) lastGone();
+            return;
+        }
+        if (!byItsWord) vanished.add(frame);
+        // ITS PAGES ARE FORGOTTEN HERE, not only detached from the host of now: what one of them asked and is still
+        // waiting (for a host, for the node's word of the token) is asked by nobody, and is never run on a host that
+        // starts later for another frame.
+        const pages = [...frame.channels.values()];
+        frame.channels.clear();
+        void host?.then((h) => pages.forEach((c) => h.detach(c)));
         lastGone();
         for (const [n, w] of waiting)
             if (w.frame === frame) {
@@ -525,9 +587,10 @@ export const serveHost = (
                 first ??= message;
                 greeted = true;
                 frames.add(frame);
+                vanished.delete(frame);
                 // (A host that was about to end for want of a frame has one: when this one goes, it is asked anew.)
                 emptying = undefined;
-                whenGone(message.lock, () => gone(frame));
+                whenGone(message.lock, () => gone(frame, false));
                 // Only a block number is taken, and only upwards (a frame that joins a live host too).
                 const says = statedBlock(message.floor);
                 if (says > floor) {
@@ -547,6 +610,10 @@ export const serveHost = (
                 return;
             }
             if (!greeted) return;
+            if (message.t === "bye") return gone(frame, true);
+            // A FRAME THIS HOST HAS FORGOTTEN (it left, or its lock was freed) says nothing more to it: a kept document
+            // that is shown again still has its port, and what it posts then (a token of before, a call) is nobody's.
+            if (!frames.has(frame)) return;
             if (message.t === "token") return stated(message.token);
             if (message.t === "submitted") {
                 const asked = waiting.get(message.n);
