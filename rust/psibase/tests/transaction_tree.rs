@@ -451,6 +451,116 @@ fn the_block_before_is_in_every_node() {
     }
 }
 
+/// The root of the tree that takes `leaves` one after the other, in the
+/// block after `previous`.
+fn root_over(previous: &Checksum256, leaves: &[Checksum256]) -> Option<TreeHash> {
+    let mut tree = TransactionTree::new(*previous);
+    for leaf in leaves {
+        tree.push(*leaf);
+    }
+    tree.root()
+}
+
+/// The order of a block's leaves is written in two places of the
+/// library: where the leaves are listed, for a path
+/// (`transaction_tree_leaves`), and where the root is made
+/// (`execution_root`), each with a form for a block that was received,
+/// given the bytes of its commits as they came (`..._with`). The two say
+/// the same: the leaves that are listed are the rule's, in the rule's
+/// order (the transactions, the record of failed events, the commits),
+/// the tree over them is the block's root, and that root is the one the
+/// header is held to. Should one of the two ever be changed without the
+/// other, this is where it shows.
+#[test]
+fn the_leaves_that_are_listed_are_the_leaves_under_the_root() {
+    let mut seen = 0;
+    for n in [0, 1, 2, 5] {
+        for (failed, commits) in [(false, false), (true, false), (false, true), (true, true)] {
+            let what = format!("{n} transactions, failedEvents {failed}, deltaCommits {commits}");
+            let mut block = block(previous(), n, failed, commits);
+            let before = block.header.previous;
+            let number = n + usize::from(failed) + usize::from(commits);
+
+            // The block as it is held
+            let listed = psibase::transaction_tree_leaves(&block).unwrap();
+            assert_eq!(listed, leaves_of(&block), "{what}");
+            assert_eq!(listed.len(), number, "{what}");
+            let root = root_over(&before, &listed);
+            assert_eq!(Ok(root), psibase::execution_root(&block), "{what}");
+            assert_eq!(
+                bytes_of(root),
+                definition::root(&before, &leaves_of(&block)),
+                "{what}"
+            );
+            block.header.trxHash = psibase::trx_hash_of(root.as_ref(), &block.proofHash);
+            assert_eq!(
+                block.header.trxHash,
+                trx_hash_by_definition(&block),
+                "{what}"
+            );
+            assert!(psibase::body_matches_header(&block), "{what}");
+
+            // The block as it was received: the commits' bytes as they
+            // lie in its packed bytes.
+            let packed = psio::to_pssz(&block);
+            let parts = psibase::packed_block_parts(&packed).unwrap();
+            assert_eq!(parts.delta_commits.is_some(), commits, "{what}");
+            let received =
+                psibase::transaction_tree_leaves_with(&block, parts.delta_commits).unwrap();
+            assert_eq!(received, listed, "{what}");
+            assert_eq!(
+                Ok(root_over(&before, &received)),
+                psibase::execution_root_with(&block, parts.delta_commits),
+                "{what}"
+            );
+            assert!(
+                psibase::received_body_matches_header(&block, &packed),
+                "{what}"
+            );
+
+            // Whatever bytes the commits came as, also none and bytes
+            // that are no packing of commits: the last leaf is of those
+            // bytes, and the two forms agree on the tree.
+            for bytes in [None, Some(&b""[..]), Some(&b"bytes as they came"[..])] {
+                let received = psibase::transaction_tree_leaves_with(&block, bytes).unwrap();
+                let without = n + usize::from(failed);
+                assert_eq!(received[..without], listed[..without], "{what}");
+                assert_eq!(
+                    received[without..],
+                    bytes
+                        .map(definition::delta_commits_leaf)
+                        .into_iter()
+                        .collect::<Vec<_>>(),
+                    "{what}"
+                );
+                assert_eq!(
+                    Ok(root_over(&before, &received)),
+                    psibase::execution_root_with(&block, bytes),
+                    "{what}"
+                );
+            }
+
+            // The order is part of the rule wherever there are two
+            // leaves: the last two the other way round are another
+            // tree, and not the header's.
+            if number >= 2 {
+                let mut swapped = listed.clone();
+                swapped.swap(number - 2, number - 1);
+                let other = root_over(&before, &swapped);
+                assert_ne!(other, root, "{what}");
+                block.header.trxHash = psibase::trx_hash_of(other.as_ref(), &block.proofHash);
+                assert!(!psibase::body_matches_header(&block), "{what}");
+                assert!(
+                    !psibase::received_body_matches_header(&block, &psio::to_pssz(&block)),
+                    "{what}"
+                );
+            }
+            seen += 1;
+        }
+    }
+    assert_eq!(seen, 16);
+}
+
 // ---------------------------------------------------------------------
 // The tree alone: leaves of no meaning.
 
