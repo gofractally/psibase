@@ -462,7 +462,7 @@ const secretData =
 function assertClean(bytes, token) {
   const text = new TextDecoder().decode(bytes);
   check(
-    !text.includes(token) && !secretData.test(text),
+    (!token || !text.includes(token)) && !secretData.test(text),
     "Possible credentials in unpublished Git history. Review all outgoing commits, including deleted files.",
   );
 }

@@ -79,6 +79,11 @@ test("AI contracts distinguish client calls, scoped jobs and the provider's own 
   }
   assert.match(ai.get("submit").description, /"purpose"/);
   assert.match(ai.get("poll").description, /queued, running, done/);
-  for (const name of ["connect", "disconnect", "next", "complete", "request", "decide", "grants", "revoke"])
+  for (const name of ["connect", "disconnect", "settings", "forget", "request", "decide", "grants", "revoke"])
     assert.match(ai.get(name).description, /AI view only/);
+  assert.equal(ai.has("next") || ai.has("complete"), false);
+  assert.match(
+    accounts.pside.methods.find((m) => m.name === "github_http").description,
+    /repository-scoped Vault/,
+  );
 });

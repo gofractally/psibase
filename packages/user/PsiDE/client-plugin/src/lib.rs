@@ -9,6 +9,7 @@ use psibase_client_plugin::command::Progress;
 use psibase_client_plugin::{envelope, host, interface, kind, table, Error, Remote, Result, Table};
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 
+mod github;
 mod templates;
 mod testing;
 
@@ -25,6 +26,8 @@ mod commands {
             fn ai_submit(request: String) -> String;
             fn ai_poll(id: String) -> String;
             fn ai_cancel(id: String);
+            /// Contact GitHub through the user's repository-bound Vault credential.
+            fn github_http(request: String) -> String;
             /// List templates available without a network request.
             fn cmd_templates() -> Progress;
             /// Generate the source folder as one ZIP in a user-selected location.
@@ -212,6 +215,11 @@ impl ApiHandler for PsiDE {
     async fn ai_cancel(&self, id: String) -> Result<()> {
         own_view()?;
         ai_client_api::provider().cancel(id).await
+    }
+
+    async fn github_http(&self, request: String) -> Result<String> {
+        own_view()?;
+        host::http_credential(github::operation(request)?).await
     }
 
     async fn cmd_templates(&self) -> Result<Progress> {

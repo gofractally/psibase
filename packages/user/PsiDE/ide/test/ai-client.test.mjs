@@ -106,3 +106,18 @@ test("Stop cancels the submitted job and avoids subsequent polls", async () => {
   });
   assert.deepEqual(calls, ["ai_status", "ai_submit", "ai_poll", "ai_cancel"]);
 });
+
+test("A Home preview stays pinned to the chosen local connection", () => {
+  const selected = { ...local, connection: "selected" };
+  const jpeg = "data:image/jpeg;base64,ZmFrZQ==";
+  const request = aiRequest(selected, prompt, jpeg);
+  assert.equal(request.connection, "selected");
+  assert.equal(request.input.messages[1].content[1].image_url.url, jpeg);
+  assert.throws(() =>
+    aiRequest({ ...provider, connection: "selected" }, prompt, jpeg),
+  );
+  assert.throws(() => aiRequest(local, prompt, jpeg));
+  assert.throws(() =>
+    aiRequest(selected, prompt, "https://example.org/preview"),
+  );
+});

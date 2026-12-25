@@ -130,10 +130,11 @@ button:disabled {
   font-size: 14px;
   margin: 12px 0 0;
 }
-#pair {
-  font:
-    650 17px ui-monospace,
-    monospace;
+input:focus-visible,
+select:focus-visible,
+button:focus-visible {
+  outline: 3px solid #699047;
+  outline-offset: 3px;
 }
 .session {
   color: white;

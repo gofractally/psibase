@@ -43,9 +43,7 @@ plugin.onState(async (state) => {
       Math.ceil(bytes / 1024) +
       " KiB.";
     $("budget").textContent =
-      "Access ends when you disconnect. " +
-      connection.remaining +
-      " calls left across all apps.";
+      "Revoke this app at any time in AI. Access ends when the limit is reached, you sign out or the connection changes.";
     $("message").textContent = "";
     $("decision").hidden = false;
   } catch {

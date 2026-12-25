@@ -101,7 +101,7 @@ export function attachAssistant({ snapshot, openCopy }) {
   };
   const offlineHelp =
     "In Finder on this development Mac, double-click Open PsiDE.command beside the PsiDE folder. Then choose Reconnect to this Mac.";
-  const studio = bridge ? setupStudio() : null;
+  const studio = bridge && !home ? setupStudio() : null;
   const fromMac = async (path, body, signal) => {
     if (!bridge || !companion?.token)
       throw Error("Reconnect to the local companion.");
@@ -579,7 +579,10 @@ export function attachAssistant({ snapshot, openCopy }) {
         state.active,
       );
       if (image) {
-        if (mode.value !== "studio")
+        if (
+          mode.value !== "studio" &&
+          !(mode.value === "shared" && shared?.provider === "local")
+        )
           throw Error(
             "Preview images can be shared only with your selected local model.",
           );
@@ -703,7 +706,22 @@ export function attachAssistant({ snapshot, openCopy }) {
           if (model === "shared") {
             if (!shared?.remaining)
               throw Error("Reconnect the provider in AI to continue.");
-            const answer = await shared.ask(prompt, signal);
+            const data = image?.data;
+            if (image) {
+              if (
+                image.sharing.aborted ||
+                shared.provider !== "local" ||
+                image.connection !== shared.connection ||
+                !shared.connection
+              )
+                throw Error("Local model changed. Reopen the preview image.");
+              removePicture();
+              log(
+                "Shared with local model",
+                "One approved preview image · " + shared.model,
+              );
+            }
+            const answer = await shared.ask(prompt, signal, data);
             shared.remaining--;
             return answer;
           }
@@ -1115,7 +1133,7 @@ export function attachAssistant({ snapshot, openCopy }) {
         referrerPolicy: "no-referrer",
         signal: AbortSignal.timeout(3500),
       };
-      if (bridge && !companion) {
+      if (!home && bridge && !companion) {
         const info = await (await fetch(bridge + "/ai/session", opts)).json();
         if (active() && info.token && Array.isArray(info.models))
           companion = info;
@@ -1163,7 +1181,7 @@ export function attachAssistant({ snapshot, openCopy }) {
       if (!home) return;
       const { dock } = await import("./sdk/deps/common-lib.js");
       say(
-        "Choose a provider in AI. Leave it open, return to PsiDE and refresh models.",
+        "Connect a provider in AI and approve it in Vault. Return here and refresh models. You can close AI.",
       );
       dock.open("ai", "/");
     });
@@ -1174,8 +1192,7 @@ export function attachAssistant({ snapshot, openCopy }) {
         await discover();
         if (!current()) return;
         if (shared) return say(shared.model + " is available through @ai.");
-        if (!bridge)
-          return say("Connect a provider in AI, then refresh models.");
+        return say("Connect a provider in AI, then refresh models.");
       }
       if (!companion || companion.deadline <= Date.now()) {
         await discover();
@@ -1210,21 +1227,24 @@ export function attachAssistant({ snapshot, openCopy }) {
       return;
     const revision = snapshot().revision;
     await $("open").onclick();
+    const local =
+      shared?.provider === "local" && shared.connection ? shared : null;
+    const choice = local ? "shared" : "studio";
     if (
       sharing.aborted ||
       !dlg.open ||
       !valid() ||
       revision !== snapshot().revision ||
-      !companion?.models?.includes("studio")
+      (!local && !companion?.models?.includes("studio"))
     ) {
       return say(
-        "Choose a local vision model in Connect local model, then reopen the preview image.",
+        "Choose a local vision model in AI, then reopen the preview image.",
         true,
       );
     }
-    if (blob.size > 1550000)
+    if (blob.size > (local ? 640000 : 1550000))
       return say("The image is too large. Use a smaller preview.", true);
-    mode.value = "studio";
+    mode.value = choice;
     const reader = new FileReader();
     const data = await new Promise((resolve, reject) => {
       reader.onload = () => resolve(reader.result);
@@ -1236,16 +1256,17 @@ export function attachAssistant({ snapshot, openCopy }) {
       !data ||
       !dlg.open ||
       !valid() ||
-      !companion ||
-      mode.value !== "studio" ||
+      (!local && !companion) ||
+      mode.value !== choice ||
       history.length ||
       pending
     )
       return;
     image = {
       data,
-      model: companion.studioModel,
-      origin: companion.studioOrigin,
+      model: local?.model ?? companion.studioModel,
+      origin: local?.origin ?? companion?.studioOrigin,
+      connection: local?.connection,
       sharing,
     };
     sharing.addEventListener(
@@ -1278,9 +1299,9 @@ export function attachAssistant({ snapshot, openCopy }) {
       element(
         "span",
         "Send includes one preview image for " +
-          companion.studioModel +
+          image.model +
           " on " +
-          companion.studioOrigin +
+          image.origin +
           ".",
       ),
       cancel,

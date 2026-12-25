@@ -12,15 +12,15 @@ psibase_client_plugin::interface! {
         fn infer(request: String) -> String;
         /// Queue a JSON request after permission checks. Returns an opaque id.
         fn submit(request: String) -> String;
-        /// Read the result of one of this caller's jobs. Terminal reads consume it.
+        /// Run an authorized job in this caller's scope. Terminal reads consume it.
         fn poll(id: String) -> String;
         /// Cancel only this caller's unfinished job.
         fn cancel(id: String);
         /// The following operations belong exclusively to AI's own pages.
         fn connect(config: String) -> String;
         fn disconnect(station: String);
-        fn next(station: String) -> String;
-        fn complete(station: String, id: String, answer: String, failed: bool);
+        fn settings() -> String;
+        fn forget();
         fn request(id: String) -> String;
         fn decide(id: String, calls: u32, seconds: u32);
         fn grants() -> String;

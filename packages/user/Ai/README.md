@@ -1,13 +1,16 @@
 # AI in Home
 
-`@ai` is an installable account with a browser site, an approval page and a Rust client plugin. Its state lives in the signed-in Home supervisor. It has no on-chain prompt table, model inference service or signing authority. A local companion connects to a chosen provider and holds the provider credential. A game can ask for a move and an editor can ask for tool calls using the same connection.
+`@ai` is an installable account with a settings screen, a permission prompt and a Rust client plugin. After setup, **close AI**. An installed game can ask for a move and an editor can request function calls through the same connection. The requesting app, Home, Supervisor and Vault handle the request in the browser. No companion process is required.
 
-## Connect
+## Connect a provider
 
-1. Open **AI** in Home on the development network. Start the matching local companion. The development build pins the AI origin to `https://ai.tix31.localhost:9657` and the companion to `https://bridge.tix31.localhost:9667`.
-2. For a local model, enter the address and port shown by the model server, choose **Find models**, then choose **Connect model**. For OpenAI, choose **Connect OpenAI**, compare the displayed code to the native Mac dialog, then enter the project key in that dialog and choose a request limit. Never paste a provider key into an app.
-3. Leave AI open in Home. Switch to the requesting app. In PsiDE, open the assistant and select the provider marked **@ai**. Refresh models if necessary. Review the requesting account, declared purpose and capabilities in Home's AI approval window.
-4. Allow once or select a session budget. Revoke an app or disconnect all from AI. A new connection needs new grants.
+1. Sign in to Home, unlock Vault and open **AI**. Select the model by its exact ID.
+2. For OpenAI, choose **Connect OpenAI**. Check the app, destination and allowed routes in Home’s Vault dialog, then enter the project API key there. For a local model, enter your server’s loopback address with its port and choose **Connect model**. Local mode requires an OpenAI-compatible server with browser CORS access and no authentication on its local endpoint.
+3. Wait for the active model to appear. Close AI and open a connected app. In PsiDE choose the model marked **@ai**. Review the app, purpose, capabilities, call limit and duration in the permission prompt.
+4. To end one app’s permissions, open AI and choose **Revoke app**. **Disconnect all** ends access and keeps the saved connection. **Reconnect** reuses it. **Change model** selects a model for all apps and clears existing permissions. Switching providers replaces the saved connection.
+5. **Forget in Vault** deletes the saved connection on this device. To invalidate a key at its provider, revoke it there too.
+
+The model selection persists across Home sessions. App permissions do not. If Vault is locked or a connection was replaced, unlock it or reconnect before requesting a model. The connected indicator checks the saved configuration. Only a provider request tests model availability and the provider’s acceptance of the key.
 
 ## Add another application
 
@@ -45,13 +48,13 @@ The caller must preserve the structured error from `submit` or `infer`. Home use
 
 | AI plugin method | Meaning |
 | --- | --- |
-| `status()` | JSON string with `ready`. A connection adds `provider`, `model`, `formats`, `remaining` and `expires` (Unix milliseconds). |
-| `submit(request)` | Accept a JSON request string, ask for permission if needed and return an opaque job id. |
-| `poll(id)` | JSON string. The state is `queued`, `running`, `done` with a JSON string in `reply`, or `failed` with a safe message in `error`. Only the requesting app may read it. Reading a terminal result consumes it. |
-| `cancel(id)` | Forget the caller's job, including a pending reply. Cancellation cannot retract a request already received by a provider. |
-| `infer(request)` | Short-call convenience method. Returns the raw provider reply as a JSON string. Use the job API for long requests because the page RPC times out after 120 seconds. |
+| `status()` | JSON string with `ready`. A connected model adds `provider`, `model`, `formats` and `remaining` (the maximum calls an app can request per grant). |
+| `submit(request)` | Validate a JSON request string, ask for permission if needed and return an opaque job ID. Successful submission reserves one use. |
+| `poll(id)` | The first poll starts the provider call and waits for its result. A concurrent poll can see `running`. The terminal JSON string contains `state: "done"` and a JSON string in `reply`, or `state: "failed"` and a safe message in `error`. Only the requesting app can read it, once. |
+| `cancel(id)` | Discard the caller’s job and request cancellation of any in-flight work. A provider may already have received the request. |
+| `infer(request)` | Submit and wait in one call. Returns the raw model reply as a JSON string. |
 
-A request sent through those forwarding methods might look like this.
+For example, a game can submit an authorized move request from its own page.
 
 ```js
 const model = JSON.parse(await plugin.call("ai_status", {}));
@@ -62,30 +65,36 @@ const request = JSON.stringify({
   format: "chat",
   input: {
     model: model.model,
-    messages: [{role: "user", content: "Return one move from [pass, buy]."}],
-    max_completion_tokens: 256
+    messages: [{ role: "user", content: "Return one move from [pass, buy]." }]
   }
 });
-const id = await plugin.call("ai_submit", {request});
-// Poll with a delay and a deadline. The example in PsiDE also handles aborts.
+const id = await plugin.call("ai_submit", { request });
+const result = JSON.parse(await plugin.call("ai_poll", { id }));
+if (result.state !== "done") throw Error(result.error || "No move received.");
+const response = JSON.parse(result.reply);
+// Validate the returned move against the current game rules before applying it.
 ```
 
-[PsiDE's browser client](../PsiDE/ide/ai-client.mjs) shows a complete polling loop and native tool calls. Treat every model reply as untrusted input. A game must check that the requested move is still legal. An editor must validate function names and arguments before calling its own tools. AI cannot execute a function in another app.
+[PsiDE’s browser client](../PsiDE/ide/ai-client.mjs) handles cancellation, Home account changes and native function calls. Each app must check model replies and validate tool names and arguments before acting on them. AI has no authority to run another app’s tools.
 
-## Scope and limits
+## Data flow and permissions
 
-* The supervisor stamps origin, sender and user. AI rejects forwarded requests where sender and origin differ, direct cross-app page calls and attempts to manage connections outside its own view. The plugin binds decisions to the signed-in user, requesting app, purpose, request format, tool capability, inline image capability and current connection. A caller can pin the exact model from `status`. Switching providers or reconnecting clears all decisions and jobs.
-* The purpose text comes from the requesting app. AI cannot independently establish intent, or detect arbitrary information encoded in text. Authorize only apps you trust with the data they send.
-* Choose 1, 12 or 72 requests and 1, 5 or 30 minutes, always capped by the active connection. The companion also enforces a cloud budget of 12 or 72 requests. A call count is not a dollar limit. A failed or cancelled job can consume a call. Configure spending limits with the provider.
-* Jobs run one at a time. Up to four per app and sixteen total can be outstanding. A queued request must start before approval expires. Provider requests time out after ten minutes. Completed replies are discarded after two minutes. A minute without a heartbeat from the AI tab ends the plugin connection. Closing the tab, signing out, suspending the browser or restarting Home can interrupt work.
-* Both providers support nonstreaming chat completions. OpenAI also supports Responses. The companion passes native function schemas, structured output, inline images and supported reasoning settings. Requests and replies are capped at 1 MiB each, and requested output at 16,384 tokens. Local servers must implement compatible endpoints. Provider-specific features vary by model. The explicit field lists are in [ai-provider.mjs](../PsiDE/ide/ai-provider.mjs).
-* There is no general HTTP proxy, persistent conversation reference, hosted file lookup, hosted tool execution or arbitrary remote image fetch. Use self-contained inputs. These restrictions protect other callers sharing one billing account. Cloud calls request `store: false`, which does not replace the provider's own data handling policy.
+1. AI’s settings page sends the provider and model to its own plugin. The plugin selects the destination and allowed routes, then asks Supervisor to set up the `ai-model` connection. The user enters the secret in Vault. AI persists the provider, origin, model, connection ID, state and credential version in its user-specific client table. It receives no API key.
+2. Supervisor identifies the user, calling plugin and originating app. AI rejects direct calls from another app’s view and nested calls whose sender and origin differ. Only AI’s own view can manage connections or grant access.
+3. AI validates each request against a fixed [provider format](client-plugin/src/provider.rs). Home opens the AI permission prompt as needed, even with the settings screen closed. The app states the purpose and controls what data it includes. Authorize only apps you trust with the data they send.
+4. The first poll or direct inference call runs under the originating app’s Home session. Supervisor checks the credential version, destination, method and path against the Vault policy, then attaches the credential to the provider request. The plugin returns the successful JSON response to the requesting app. Provider error bodies are withheld.
+5. Permissions, pending requests, prompts and results live in memory. Signing out, changing the connection or restarting Home ends existing permissions. Closing the requesting page or suspending the browser can interrupt work.
 
-## Trust boundaries and deployment
+Each grant covers a single app, purpose, model connection, format, function capability and inline image capability. Choose 1, 12 or 72 requests and 1, 5 or 30 minutes. Cancelling or failing can still consume a use. A request count gives no guarantee about cost. Configure provider billing controls separately.
 
-The user's device, Home, supervisor, network software, the deployed AI site and plugin, companion and configured model provider are trusted. An attacker controlling the AI origin could spend an authorized session or read prompts. Protect the deployment account with signing keys. Never use an account with unrestricted authorization for this service. The companion checks exact Host and Origin, limits access by path and requires an unguessable per-session token. Only the trusted AI page gets the token for the shared connection. The bearer key remains inside the native companion process. The AI page can read prompts and responses. Network origins and CORS distinguish browser apps and do not authenticate arbitrary processes already running on the device.
+The plugin accepts up to four outstanding jobs per app and sixteen in total. A job must start before the grant expires and within twelve minutes of submission. Supervisor limits the provider call to ten minutes. Application and page timeouts may be shorter.
 
-The shared companion implementation is in [ai-companion.mjs](../PsiDE/ide/ai-companion.mjs). The local development build runs the AI handler and the editor's pre-existing local-only handlers on one loopback listener with separate origins and session maps. Only AI's handler receives the native cloud key prompt in this configuration. Standalone CLI integrations are separate. For another network, configure the trusted origins, certificate, port and site content policy together. A trusted, matching companion is required.
+## Provider boundaries
+
+* OpenAI uses bearer authentication to `https://api.openai.com` for `POST /v1/chat/completions` and `POST /v1/responses`. The plugin sets `store: false`. Provider privacy and retention terms still apply.
+* Local mode allows only `http://localhost:<port>` or `http://127.0.0.1:<port>` and `POST /v1/chat/completions`. The browser and server must both permit the connection. Limit access to your own device and trusted browser origins.
+* Requests are self-contained and nonstreaming. Supported features include text, inline PNG, JPEG or WebP images, app-defined function tools, structured output and model-specific reasoning options. Hosted tools, conversation and file references, arbitrary headers and remote image URLs are excluded. The API limits request and response sizes to 1 MiB each. Output defaults to 4,096 tokens and is capped at 16,384.
+* The user trusts the device, Home, Supervisor, Vault, the deployed AI account and plugin, and the selected provider. The AI plugin sees requests and replies and can spend through the approved connection. Protect the AI deployment account. A compromised provider or a malicious app can misuse data the user authorizes. Use a dedicated provider project with a restricted key.
 
 ## Build and test
 
@@ -97,27 +106,10 @@ cargo build --locked --manifest-path packages/user/Cargo.toml --release \
   --target wasm32-wasip1 -p ai-client-plugin -p pside-client-plugin
 node packages/user/Ai/assemble.mjs \
   "$CARGO_TARGET_DIR/wasm32-wasip1/release/ai_client_plugin.wasm" build/ai-release
-cargo test --locked --manifest-path packages/user/Cargo.toml -p ai-client-plugin
-node --test packages/user/PsiDE/ide/test/ai-provider.test.mjs \
-  packages/user/PsiDE/ide/test/ai-companion.test.mjs
+cargo test --locked --manifest-path packages/user/Cargo.toml -p ai-client-plugin \
+  --target "$(rustc -vV | sed -n 's/^host: //p')"
 ```
 
-The output contains the manifest, listing, icon, screenshot, terms, site, approval page, content policy and client plugin. The network supplies `/common/common-lib.js`. Keep the companion and private settings outside the release folder. On the destination network, stage the folder in Files, activate it and list it as `@ai` through the App Store. The CLI equivalents for a signing account use the same directory and network configuration.
+The release contains the manifest, listing, icon, screenshot, terms, site, approval page, content policy and client plugin. The network supplies `/common/common-lib.js`. Deploy compatible versions of Home, Supervisor and Vault with HTTP credential support. Use the App Store to stage and activate the release for `@ai` through Files.
 
-```sh
-psibase files upload --sender ai -s "$AI_SIGNING_KEY_FILE" build/ai-release
-psibase files deploy --sender ai -s "$AI_SIGNING_KEY_FILE" build/ai-release
-psibase files list --sender ai -s "$AI_SIGNING_KEY_FILE" build/ai-release
-```
-
-The optional [Home smoke test](test/home.mjs) uses a copy of the disposable `marina42` browser profile on `tix31.localhost:9657`, a real companion session with a configured local server, installed AI and PsiDE, and simulated responses only at `/ai/infer`. The dedicated fixture exports `PROFILE`, `WALK_NAME`, `PSIBASE_CA`, `PSIBASE_HOST`, `PORT`, `PLAYWRIGHT_CORE` and `CHROME`. The test refuses any other network or account. Supplying `AI_TEST_OUTPUT` keeps screenshots in that directory. The optional `--add-to-test-account` flag installs AI for the disposable account if needed.
-
-```sh
-node packages/user/Ai/test/home.mjs
-node packages/user/Ai/test/home.mjs --panel
-node packages/user/Ai/test/home.mjs --debug
-```
-
-The first test checks approval, denial, model mismatch, direct and queued calls, cancellation, revocation and disconnect. The panel test sends a prompt from the assistant UI, requests a workspace listing with a native function call, verifies that the next turn receives the listing and asks PsiDE to finish and run its local build check. It never submits a live model prompt.
-
-The debug variant exercises the assistant with a real compiled C++ starter. The simulated provider requests a breakpoint, reads the argument from the next model request, steps and checks the return value.
+The optional [Home integration test](test/home.mjs) targets the disposable development network. It uses the installed apps and a simulated provider response so a live key and billable prompts are unnecessary.

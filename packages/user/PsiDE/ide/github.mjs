@@ -83,11 +83,32 @@ async function responseJSON(response, limit, list = false) {
   throw Error(invalid);
 }
 
-function client({ repo, token = "", signal }, writing) {
+// Preserve temporary credentials only for the local standalone editor and
+// command-line clients. An installed app must use its scoped Vault connection.
+export function standaloneGitHub(page = globalThis.window) {
+  return (
+    !page ||
+    (page.parent === page &&
+      !page.document.querySelector(
+        'meta[name="pside-host"][content="psibase"]',
+      ) &&
+      (page.location.protocol === "file:" ||
+        ["localhost", "127.0.0.1", "[::1]"].includes(page.location.hostname)))
+  );
+}
+
+function client({ repo, token = "", credential, signal }, writing) {
   const base = "https://api.github.com/repos/" + repoName(repo);
   check(
-    typeof token === "string" &&
-      (!token ? !writing : /^github_pat_[A-Za-z0-9_]{1,256}$/.test(token)),
+    credential
+      ? !token &&
+          typeof credential.request === "function" &&
+          (!writing || credential.write === true)
+      : typeof token === "string" &&
+          (!token
+            ? !writing
+            : standaloneGitHub() &&
+              /^github_pat_[A-Za-z0-9_]{1,256}$/.test(token)),
     "Use a fine-grained GitHub token for this repository.",
   );
   return async (
@@ -108,16 +129,21 @@ function client({ repo, token = "", signal }, writing) {
     const timer = AbortSignal.timeout(60000);
     let response;
     try {
-      response = await fetch(base + path, {
+      const request = {
         method,
-        headers,
         body: body && JSON.stringify(body),
-        credentials: "omit",
-        redirect: "error",
-        cache: "no-store",
-        referrerPolicy: "no-referrer",
         signal: signal ? AbortSignal.any([signal, timer]) : timer,
-      });
+      };
+      response = credential
+        ? await credential.request({ repo, path, ...request })
+        : await fetch(base + path, {
+            ...request,
+            headers,
+            credentials: "omit",
+            redirect: "error",
+            cache: "no-store",
+            referrerPolicy: "no-referrer",
+          });
     } catch {
       if (method === "PATCH")
         throw Error(
@@ -548,7 +574,8 @@ export async function pushGitHub(options) {
       message.trim() &&
       message.length <= 4096 &&
       !message.includes("\0") &&
-      !message.includes(options.token),
+      (!options.token || !message.includes(options.token)) &&
+      !/github_pat_[a-zA-Z0-9_]{12,}/.test(message),
     "Enter a nonempty commit message without secrets.",
   );
   check(
@@ -578,7 +605,7 @@ export async function pushGitHub(options) {
     const copy = new Uint8Array(data);
     const text = new TextDecoder().decode(copy);
     check(
-      !text.includes(options.token) &&
+      (!options.token || !text.includes(options.token)) &&
         !/-----BEGIN [\w ]*PRIVATE KEY-----|github_pat_[a-zA-Z0-9_]{20,}|\bsk-[a-zA-Z0-9_-]{20,}/.test(
           text,
         ),

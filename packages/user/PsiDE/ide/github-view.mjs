@@ -117,7 +117,6 @@ export function attachGitHubHistory({
   dialog,
   guard,
   credentials,
-  rememberAccepted,
   run,
   status,
   link,
@@ -175,11 +174,6 @@ export function attachGitHubHistory({
         throw Error("Repository changed. Reopen the history.");
       await fn(input);
     });
-  async function accepted(input) {
-    guard(input.signal);
-    await rememberAccepted(input, input.signal);
-    guard(input.signal);
-  }
   async function pageAt(input, head, last) {
     const page = (last?.page || 0) + 1;
     const result = await githubHistory({ ...input, head, page });
@@ -222,7 +216,7 @@ export function attachGitHubHistory({
         remote(async (input) => {
           const history =
             session.histories.get(b.head) || (await pageAt(input, b.head));
-          await accepted(input);
+          guard(input.signal);
           session.histories.set(b.head, history);
           active = b.name;
           compare = "";
@@ -239,7 +233,7 @@ export function attachGitHubHistory({
   gh("more-branches").onclick = () =>
     remote(async (input) => {
       const result = await githubBranches({ ...input, page: session.page + 1 });
-      await accepted(input);
+      guard(input.signal);
       // Keep the first observed head until an explicit refresh.
       for (const b of result.branches)
         if (!session.branches.has(b.name)) session.branches.set(b.name, b);
@@ -312,7 +306,7 @@ export function attachGitHubHistory({
         head: sha,
         branch: active,
       });
-      await accepted(input);
+      guard(input.signal);
       if (remote.head !== sha)
         throw Error("This revision could not be confirmed.");
       await openRevision(remote, input.signal);
@@ -412,7 +406,7 @@ export function attachGitHubHistory({
         const { head } = session.branches.get(name);
         if (!session.histories.has(head)) {
           const history = await pageAt(input, head);
-          await accepted(input);
+          guard(input.signal);
           session.histories.set(head, history);
         }
       }
@@ -427,7 +421,7 @@ export function attachGitHubHistory({
         const last = session.histories.get(head);
         if (last.more) pages.push([head, await pageAt(input, head, last)]);
       }
-      await accepted(input);
+      guard(input.signal);
       for (const [head, page] of pages) session.histories.set(head, page);
       render();
     });
@@ -463,7 +457,7 @@ export function attachGitHubHistory({
       refresh && branch.name === preferred ? refs.get(compare) : null;
     if (peer && !loaded.has(peer.head))
       loaded.set(peer.head, await pageAt(input, peer.head));
-    await accepted(input);
+    guard(input.signal);
     session = {
       ...result,
       branches: refs,

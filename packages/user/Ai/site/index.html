@@ -11,83 +11,113 @@
   <body>
     <main>
       <header>
-        <img src="./icon.svg" alt="" width="40" height="40" /><strong>AI</strong
-        ><span id="who"></span>
+        <img src="./icon.svg" alt="" width="40" height="40" /><strong
+          >AI</strong
+        >
+        <span id="who"></span>
       </header>
       <h1>Model access</h1>
       <p class="intro">
-        Connect once, then choose which apps can send requests. Keep this tab
-        open when you switch apps in Home.
+        Connect once. Choose which apps can use your model, how often and for
+        how long. You can close AI after setup.
       </p>
-      <div id="message" role="status">Checking for the local companion…</div>
+      <div id="message" role="status">Checking your connection…</div>
       <button id="retry" hidden>Try again</button>
-      <fieldset id="setup" disabled>
-        <section>
-          <div class="topline">
-            <h2>Local model</h2>
-            <small>ON THIS MAC</small>
-          </div>
-          <p>
-            Enter the address shown by your local model server. Use an
-            OpenAI-compatible chat endpoint.
-          </p>
-          <label for="origin">Server address</label>
-          <div class="row">
-            <input
-              id="origin"
-              type="url"
-              spellcheck="false"
-              autocapitalize="off"
-              placeholder="http://localhost:port"
-            /><button id="find-models" class="secondary">Find models</button>
-          </div>
-          <label for="model">Model</label>
-          <div class="row">
-            <select id="model" disabled>
-              <option value="">Choose a model</option></select
-            ><button id="connect-local" disabled>Connect model</button>
-          </div>
-          <p class="hint">Up to 72 calls in this session.</p>
-        </section>
-        <section>
-          <div class="topline">
-            <h2>OpenAI</h2>
-            <small>CLOUD</small>
-          </div>
-          <p id="cloud">
-            Set a call limit for this session in the Mac dialog. Your provider
-            may charge for requests.
-          </p>
-          <div class="row">
-            <button id="connect-openai" disabled>Connect OpenAI</button
-            ><span>Pairing code <b id="pair">—</b></span>
-          </div>
-          <p class="hint">
-            Enter your key only in the Mac dialog with this code. The companion
-            keeps it in memory for up to 30 minutes.
-          </p>
-        </section>
-      </fieldset>
       <div id="active" hidden>
         <section class="session">
           <small id="source"></small>
           <h2 id="title"></h2>
-          <p id="budget"></p>
+          <p id="budget">
+            Apps ask for your permission in Home. You can close this screen.
+          </p>
           <div class="row">
-            <button id="disconnect">Disconnect all</button
-            ><span id="activity" role="status"></span
-            ><button id="stop" hidden>Revoke app</button>
+            <button id="disconnect">Disconnect all</button>
+            <button class="secondary" id="edit">Change model</button>
           </div>
         </section>
         <section>
           <h2>App permissions</h2>
           <p>
-            When you revoke access, requests already sent to the provider may
-            still incur charges.
+            Access ends after the approved time or call limit. Revoking access
+            also cancels outstanding work. The provider may still charge for
+            requests already sent.
           </p>
           <div id="grants"></div>
         </section>
       </div>
+      <fieldset id="setup" disabled>
+        <section>
+          <div class="topline">
+            <h2>OpenAI</h2>
+            <small>CLOUD</small>
+          </div>
+          <p>
+            Enter your API key only in the Vault prompt. Apps can request model
+            replies while the key stays with Vault.
+          </p>
+          <label for="openai-model">Model ID</label>
+          <div class="row">
+            <input
+              id="openai-model"
+              value="gpt-5.4-mini"
+              autocomplete="off"
+              spellcheck="false"
+              autocapitalize="off"
+            />
+            <button id="connect-openai">Connect OpenAI</button>
+          </div>
+          <p class="hint">
+            Your provider may charge for each request. Review your project’s
+            spending limits.
+          </p>
+        </section>
+        <section>
+          <div class="topline">
+            <h2>Local model</h2>
+            <small>ON THIS DEVICE</small>
+          </div>
+          <p>
+            Use an OpenAI-compatible server running on this device. Copy its
+            loopback address, port and exact model ID.
+          </p>
+          <label for="origin">Server address</label>
+          <input
+            id="origin"
+            type="url"
+            spellcheck="false"
+            autocomplete="off"
+            autocapitalize="off"
+            placeholder="http://localhost:port"
+          />
+          <label for="model">Model ID</label>
+          <div class="row">
+            <input
+              id="model"
+              spellcheck="false"
+              autocomplete="off"
+              autocapitalize="off"
+              placeholder="Model ID shown by your server"
+            />
+            <button id="connect-local">Connect model</button>
+          </div>
+          <p class="hint">
+            Requires browser access through CORS and a server that accepts local
+            requests without a key.
+          </p>
+        </section>
+      </fieldset>
+      <section id="saved" hidden>
+        <h2>Saved connection</h2>
+        <p id="saved-label"></p>
+        <div class="row">
+          <button id="resume">Reconnect</button>
+          <button id="forget" class="secondary">Forget in Vault</button>
+        </div>
+        <p class="hint">
+          Disconnecting ends all app permissions and keeps your settings.
+          Forgetting also removes this connection from Vault on this device.
+        </p>
+      </section>
     </main>
   </body>
 </html>

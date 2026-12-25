@@ -532,21 +532,25 @@
             <label>Repository<input id="gh-repo" placeholder="owner/repository or GitHub URL" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="150" /></label>
             <label>Branch<input id="gh-branch" placeholder="Default" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="200" /></label>
           </div>
-          <label>Fine-grained token<input id="gh-token" type="password" placeholder="Optional for public reads" autocomplete="off" spellcheck="false" maxlength="300" /></label>
+          <label id="gh-temporary" hidden>Fine-grained token</label>
           <div id="gh-vault" hidden>
             <div class="gh-vault-row">
               <label><input id="gh-remember" type="checkbox" checked /> Use Vault for <strong id="gh-owner"></strong> on this device</label>
-              <button id="gh-forget" class="plain" hidden>Forget token</button>
+              <button id="gh-forget" class="plain" hidden>Forget credential</button>
+            </div>
+            <div class="gh-vault-row">
+              <label><input id="gh-write" type="checkbox" /> Allow pushes when connecting</label>
+              <button id="gh-connect" disabled>Connect in Vault</button>
             </div>
             <span id="gh-vault-note" role="status"></span>
           </div>
-          <p>Public reads can work without a token. Vault saves an encrypted copy per repository after a successful request. Without Vault the token clears when you close Git.</p>
+          <p id="gh-help">You can read public repositories without a token. For private repositories or pushes, sign in to your own account in Home and connect in Vault.</p>
           <details id="gh-access"><summary>Connect your own GitHub repository</summary>
             <ol>
-              <li>Sign in to GitHub and <a id="gh-new-token" href="https://github.com/settings/personal-access-tokens/new?name=PsiDE&amp;expires_in=7&amp;contents=write" rel="noreferrer noopener" target="_blank">create a GitHub token ↗</a>.</li>
+              <li>Sign in to GitHub and <a id="gh-new-token" href="https://github.com/settings/personal-access-tokens/new?name=PsiDE&amp;expires_in=7&amp;contents=read" rel="noreferrer noopener" target="_blank">create a GitHub token ↗</a>.</li>
               <li>Check the resource owner. Choose <strong>Only select repositories</strong> and pick <strong id="gh-target">your repository</strong>.</li>
               <li>Under <strong>Contents</strong>, choose <strong>Read and write</strong> to push or <strong>Read-only</strong> to fetch. Review the 7-day expiry and generate the token.</li>
-              <li>Paste the token above and fetch the branch. Review it before linking or pushing. To use it just once, turn off Vault first.</li>
+              <li id="gh-last-step">Select <strong>Allow pushes</strong> if needed. Click <strong>Connect in Vault</strong>, check the repository and permissions, then enter your token in Vault. Fetch and review the branch before pushing.</li>
             </ol>
             <p>If the link is blocked, open GitHub → Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token.</p>
           </details>

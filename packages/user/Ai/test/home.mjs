@@ -1,7 +1,10 @@
-// Run after deploying PsiDE to the disposable network. Use only an existing
+// Run after deploying AI and PsiDE or Cryptopoly to the disposable network. Use only an existing
 // local smoke-test login. The copy is removed on exit. The only simulated
-// component is the provider response from /ai/infer. Never send a real prompt.
+// components are the external HTTP endpoints. Never send a real prompt.
+// --game runs a two-seat solo game. --panel or --debug exercise PsiDE.
+// Add --github to also exercise a separate repository credential in PsiDE.
 import assert from "node:assert/strict";
+import { createServer } from "node:http";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { cp, mkdtemp, rm, mkdir } from "node:fs/promises";
@@ -29,6 +32,31 @@ assert.equal(PROFILE, path.resolve(PSIBASE_CA, "..", "profile"));
 let toolCalls = 0;
 const debug = process.argv.includes("--debug");
 const panel = debug || process.argv.includes("--panel");
+const github = process.argv.includes("--github");
+const gameMode = process.argv.includes("--game");
+if (gameMode && (panel || github))
+  throw Error("Run --game separately from PsiDE tests.");
+const loopback = process.argv.includes("--loopback");
+if (loopback && panel)
+  throw Error("The local fixture speaks Chat Completions only.");
+const model = loopback ? "local-fixture" : "gpt-5.4-mini";
+let action,
+  authorized = false;
+const secret = "sk-test-" + crypto.randomUUID();
+const gitSecret = "github_pat_" + crypto.randomUUID().replaceAll("-", "");
+let gitCalls = 0,
+  bridgeCalls = 0;
+const noAIView = () =>
+  assert.ok(
+    page
+      .frames()
+      .every(
+        (f) =>
+          !f.url().startsWith(network("ai") + "/") ||
+          f.url().includes("/approve.html"),
+      ),
+    "AI settings must be closed",
+  );
 const allowAdd = process.argv.includes("--add-to-test-account");
 const { chromium } = createRequire(path.join(PLAYWRIGHT_CORE, "package.json"))(
   "playwright-core",
@@ -47,16 +75,64 @@ const pin = createHash("sha256").update(der).digest("base64");
 const tmp = await mkdtemp(path.join(tmpdir(), "pside-home-check-"));
 const out = process.env.AI_TEST_OUTPUT || tmp;
 await mkdir(out, { recursive: true });
-let context, page, app;
+let context, page, app, server, localOrigin;
 try {
+  // Exercise an actual Chrome cross-origin connection on a random local
+  // port. This fixture returns a fixed reply and never forwards traffic.
+  if (loopback) {
+    server = createServer(async (req, res) => {
+      if (
+        req.headers.origin !== network("supervisor") ||
+        req.url !== "/v1/chat/completions"
+      ) {
+        res.writeHead(403).end();
+        return;
+      }
+      const headers = {
+        "access-control-allow-origin": network("supervisor"),
+        "access-control-allow-headers": "content-type",
+        "access-control-allow-methods": "POST",
+        "access-control-allow-private-network": "true",
+        "content-type": "application/json",
+      };
+      if (req.method === "OPTIONS") return res.writeHead(204, headers).end();
+      noAIView();
+      assert.equal(req.method, "POST");
+      assert(!req.headers.authorization && !req.headers.cookie);
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const request = JSON.parse(Buffer.concat(chunks).toString());
+      assert.equal(request.model, model);
+      if (gameMode) assert(authorized);
+      toolCalls++;
+      const reply = gameMode
+        ? gameReply(request)
+        : {
+            choices: [
+              {
+                finish_reason: "stop",
+                message: { role: "assistant", content: "ok" },
+              },
+            ],
+          };
+      res.writeHead(200, headers).end(JSON.stringify(reply));
+    });
+    await new Promise((resolve, reject) =>
+      server.once("error", reject).listen(0, "127.0.0.1", resolve),
+    );
+    localOrigin = "http://127.0.0.1:" + server.address().port;
+  }
   const copy = path.join(tmp, "device");
   await cp(PROFILE, copy, {
     recursive: true,
-    filter: (f) => !path.basename(f).startsWith("Singleton"),
+    filter: (f) =>
+      !path.basename(f).startsWith("Singleton") &&
+      path.basename(f) !== "Service Worker",
   });
   context = await chromium.launchPersistentContext(copy, {
     executablePath: CHROME,
     headless: true,
+    reducedMotion: "reduce",
     viewport: { width: 1550, height: 970 },
     args: [
       "--ignore-certificate-errors-spki-list=" + pin,
@@ -72,105 +148,124 @@ try {
   await context.route("**/*", (route) => {
     const url = new URL(route.request().url());
     if (!["http:", "https:"].includes(url.protocol)) return route.continue();
-    if (url.host === "bridge.tix31.localhost:9667") {
-      if (
-        ["/ai/session", "/ai/refresh", "/ai/disconnect"].includes(url.pathname)
-      )
-        return route.continue();
-      if (url.pathname === "/ai/infer") {
-        const h = route.request().headers();
-        const headers = {
-          "access-control-allow-origin": network("ai"),
-          "access-control-allow-headers": "Content-Type, X-PsiDE-AI",
-          "access-control-allow-methods": "POST",
-          "access-control-allow-private-network": "true",
-        };
-        if (route.request().method() === "OPTIONS")
-          return route.fulfill({ headers, status: 204 });
-        assert.equal(h.origin, network("ai"));
-        const request = route.request().postDataJSON();
-        assert.equal(request.provider, "local");
-        assert.equal(request.format, "chat");
-        assert.ok(request.input.messages.length);
-        console.log("Companion infer intercepted at @ai only.");
-        if (panel) {
-          const tools = request.input.tools.map((x) => x.function.name);
-          assert.ok(tools.includes("exec_command") && tools.includes("finish"));
-          assert.ok(tools.includes("debug"));
-          const first = ++toolCalls === 1;
-          let name = first ? "exec_command" : "finish";
-          let args = first
-            ? { cmd: "ls" }
-            : { message: "The workspace listing is complete." };
-          if (debug) {
-            const prompt = request.input.messages.at(-1).content;
-            const path = "services/examples.cpp";
-            const actions = [
-              {
-                action: "launch",
-                path,
-                method: "tables",
-                args: "[13,6]",
-                breakpoints: [{ path, line: 4 }],
-              },
-              { action: "inspect", frame: 0, name: "guests" },
-              { action: "stepOver" },
-              { action: "continue" },
-            ];
-            const command = actions[toolCalls - 1];
-            name = command ? "debug" : "finish";
-            args = command ?? { message: "The debugger returned 3." };
-            if (toolCalls > 1) {
-              const context = JSON.parse(prompt.split("\n").at(-1));
-              const reply = JSON.parse(context.toolResults.at(-1).result);
-              if (toolCalls === 2) assert.equal(reply.reason, "breakpoint");
-              if (toolCalls === 3) assert.equal(reply.locals[0].value, "13");
-              if (toolCalls === 4) assert.equal(reply.reason, "step");
-              if (toolCalls === 5) assert.equal(reply.result, 3);
-            }
-          } else if (!first) {
-            const prompt = request.input.messages.at(-1).content;
-            assert.match(prompt, /index\.html/);
-            assert.match(prompt, /exec_command/);
-          }
-          console.log("Returning native tool", toolCalls, name);
-          if (toolCalls > (debug ? 5 : 3)) return route.abort();
-          return route.fulfill({
-            headers,
-            json: {
-              reply: JSON.stringify({
-                choices: [
-                  {
-                    finish_reason: "tool_calls",
-                    message: {
-                      role: "assistant",
-                      content: null,
-                      tool_calls: [
-                        {
-                          id: "test-" + toolCalls,
-                          type: "function",
-                          function: { name, arguments: JSON.stringify(args) },
-                        },
-                      ],
-                    },
-                  },
-                ],
-              }),
-              remaining: 72 - toolCalls,
+    if (loopback && url.origin === localOrigin) return route.continue();
+    if (url.hostname.startsWith("bridge.") || url.pathname === "/ai/infer") {
+      bridgeCalls++;
+      return route.abort();
+    }
+    if (
+      ["https://api.openai.com", "https://api.github.com"].includes(url.origin)
+    ) {
+      const headers = {
+        "access-control-allow-origin": network("supervisor"),
+        "access-control-allow-headers":
+          "Authorization, Content-Type, X-GitHub-Api-Version, Accept",
+        "access-control-allow-methods": "POST, GET",
+      };
+      if (route.request().method() === "OPTIONS")
+        return route.fulfill({ headers, status: 204 });
+      const h = route.request().headers();
+      assert.equal(h.origin, network("supervisor"));
+      noAIView();
+      if (url.origin === "https://api.github.com") {
+        assert.equal(h.authorization, "Bearer " + gitSecret);
+        assert.equal(route.request().method(), "GET");
+        gitCalls++;
+        const commit = "1".repeat(40),
+          tree = "2".repeat(40);
+        const data = {
+          ["/git/ref/heads/main"]: {
+            ref: "refs/heads/main",
+            object: { type: "commit", sha: commit },
+          },
+          ["/git/commits/" + commit]: {
+            sha: commit,
+            parents: [],
+            tree: { sha: tree },
+          },
+          ["/git/trees/" + tree]: { sha: tree, truncated: false, tree: [] },
+        }[url.pathname.slice("/repos/sample/demo".length)];
+        assert.ok(url.pathname.startsWith("/repos/sample/demo/") && data);
+        return route.fulfill({ headers, json: data });
+      }
+      assert.equal(h.authorization, "Bearer " + secret);
+      const request = route.request().postDataJSON();
+      assert.equal(request.model, model);
+      assert.equal(request.store, false);
+      assert.equal(route.request().method(), "POST");
+      assert(!JSON.stringify(request).includes(secret));
+      if (gameMode) {
+        assert.equal(url.pathname, "/v1/chat/completions");
+        assert(authorized, "The provider must wait for approval.");
+        toolCalls++;
+        return route.fulfill({ headers, json: gameReply(request) });
+      }
+      if (panel) {
+        assert.equal(url.pathname, "/v1/responses");
+        const tools = request.tools.map((x) => x.name);
+        assert.ok(tools.includes("exec_command") && tools.includes("finish"));
+        assert.ok(tools.includes("debug"));
+        const first = ++toolCalls === 1;
+        let name = first ? "exec_command" : "finish";
+        let args = first
+          ? { cmd: "ls" }
+          : { message: "The workspace listing is complete." };
+        if (debug) {
+          const prompt = request.input;
+          const path = "services/examples.cpp";
+          const actions = [
+            {
+              action: "launch",
+              path,
+              method: "tables",
+              args: "[13,6]",
+              breakpoints: [{ path, line: 4 }],
             },
-          });
+            { action: "inspect", frame: 0, name: "guests" },
+            { action: "stepOver" },
+            { action: "continue" },
+          ];
+          const command = actions[toolCalls - 1];
+          name = command ? "debug" : "finish";
+          args = command ?? { message: "The debugger returned 3." };
+          if (toolCalls > 1) {
+            const context = JSON.parse(prompt.split("\n").at(-1));
+            const reply = JSON.parse(context.toolResults.at(-1).result);
+            if (toolCalls === 2) assert.equal(reply.reason, "breakpoint");
+            if (toolCalls === 3) assert.equal(reply.locals[0].value, "13");
+            if (toolCalls === 4) assert.equal(reply.reason, "step");
+            if (toolCalls === 5) assert.equal(reply.result, 3);
+          }
+        } else if (!first) {
+          const prompt = request.input;
+          assert.match(prompt, /index\.html/);
+          assert.match(prompt, /exec_command/);
         }
+        console.log("Returning native tool", toolCalls, name);
+        if (toolCalls > (debug ? 5 : 3)) return route.abort();
         return route.fulfill({
           headers,
           json: {
-            reply: JSON.stringify({
-              choices: [{ message: { role: "assistant", content: "ok" } }],
-            }),
-            remaining: 71,
+            status: "completed",
+            output: [
+              { type: "function_call", name, arguments: JSON.stringify(args) },
+            ],
           },
         });
       }
-      return route.abort();
+      assert.equal(url.pathname, "/v1/chat/completions");
+      toolCalls++;
+      return route.fulfill({
+        headers,
+        json: {
+          choices: [
+            {
+              finish_reason: "stop",
+              message: { role: "assistant", content: "ok" },
+            },
+          ],
+        },
+      });
     }
     if (
       (url.host !== root && !url.host.endsWith("." + root)) ||
@@ -179,38 +274,52 @@ try {
     ) {
       return route.abort();
     }
+    for (const key of [secret, gitSecret]) {
+      assert(!url.href.includes(key));
+      assert(!JSON.stringify(route.request().headers()).includes(key));
+      assert(!route.request().postData()?.includes(key));
+    }
     return route.continue();
   });
-  page = await context.newPage();
-  page.on("pageerror", (e) => console.warn("error", e.message.slice(0, 280)));
-  page.on("requestfailed", (r) => {
-    if (r.url().includes("bridge.")) console.log(r.failure());
-  });
-  page.on("console", (m) => {
-    if (
-      /error|denied|failed|bridge\.|Access-Control-Allow|Content-Security-Policy/i.test(
-        m.text(),
+  // Closing the entire Home tab destroys the settings view, the Supervisor
+  // and its Wasm instances. The next app must load the saved connection.
+  async function openHome(target) {
+    await page?.close();
+    page = await context.newPage();
+    page.on("pageerror", (e) => console.warn("error", e.message.slice(0, 280)));
+    page.on("requestfailed", (r) => {
+      if (r.url().includes("bridge.")) console.log(r.failure());
+    });
+    page.on("console", (m) => {
+      if (
+        /error|denied|failed|bridge\.|Access-Control-Allow|Content-Security-Policy/i.test(
+          m.text(),
+        )
       )
-    )
-      console.warn(m.text().slice(0, 220));
-  });
-  page.on("response", (r) => {
-    const u = new URL(r.url());
-    if (
-      u.origin === network("ai") &&
-      (u.pathname === "/app.js" || r.status() >= 400)
-    )
-      console.warn(r.status(), u.pathname);
-  });
-  context.setDefaultTimeout(9500);
-  await page.goto(network("home") + "/@ai/", { waitUntil: "domcontentloaded" });
-  await page.waitForFunction(
-    (name) => window.__home?.account === name,
-    WALK_NAME,
-    { timeout: 16000 },
-  );
+        console.warn(m.text().slice(0, 220));
+    });
+    page.on("response", (r) => {
+      const u = new URL(r.url());
+      if (
+        u.origin === network("ai") &&
+        (u.pathname === "/app.js" || r.status() >= 400)
+      )
+        console.warn(r.status(), u.pathname);
+    });
+    context.setDefaultTimeout(9500);
+    await page.goto(network("home") + "/@" + target + "/", {
+      waitUntil: "domcontentloaded",
+    });
+    await page.waitForFunction(
+      (name) => window.__home?.account === name,
+      WALK_NAME,
+      { timeout: 16000 },
+    );
+    app = page.frameLocator('iframe[data-app="ai"]');
+    return page.frameLocator("dialog.http-credential iframe");
+  }
+  const setupVault = await openHome("ai");
   console.log("Home test login ready");
-  app = page.frameLocator('iframe[data-app="ai"]');
   const store = page.frameLocator('iframe[data-app="appstore"]');
   const add = store
     .getByRole("button", { name: "Add app", exact: true })
@@ -244,15 +353,85 @@ try {
     }
     await page.waitForTimeout(180);
   }
-  await app.locator("#connect-local:enabled").waitFor();
-  await app.locator("#connect-local").click();
-  await app.locator("#disconnect").waitFor();
-  await app.locator("#budget:not(:empty)").waitFor();
-  console.log("Connected", await app.locator("#budget").textContent());
-  await app.locator("body").evaluate(async () => {
-    const { dock } = await import("/common/common-lib.js");
-    dock.open("pside", "/");
-  });
+  if (loopback) {
+    await app.locator("#origin:enabled").fill(localOrigin);
+    await app.locator("#model").fill(model);
+    await app.locator("#connect-local").click();
+  } else {
+    await app.locator("#openai-model:enabled").fill(model);
+    await app.locator("#connect-openai:enabled").click();
+  }
+  await setupVault.locator("#save:enabled").waitFor();
+  assert.equal(
+    await setupVault.locator("#origin").textContent(),
+    localOrigin || "https://api.openai.com",
+  );
+  await page.screenshot({ path: path.join(out, "vault-consent.png") });
+  if (loopback) assert(await setupVault.locator("#credential").isHidden());
+  else await setupVault.locator("#credential").fill(secret);
+  await setupVault.locator("#save:enabled").click();
+  await app.locator("#active").waitFor();
+  console.log("Provider connected through Vault");
+  const vault = await openHome(gameMode ? "cryptopoly" : "pside");
+  noAIView();
+  if (gameMode) await testGame();
+  else await testPsiDE(vault);
+  assert.equal(bridgeCalls, 0);
+  console.log("AI E2E PASS");
+} catch (e) {
+  await page?.screenshot({ path: path.join(out, "error.png") }).catch(() => {});
+  console.log(
+    "Vault status",
+    await page
+      .frameLocator("dialog.http-credential iframe")
+      .locator("#status")
+      .textContent({ timeout: 400 })
+      .catch(() => "-"),
+  );
+  console.log(
+    "state",
+    await page
+      .evaluate(() => [window.__home?.open, window.__home?.active])
+      .catch(() => []),
+  );
+  console.log(
+    page
+      .frames()
+      .map((f) => {
+        try {
+          const u = new URL(f.url());
+          return u.origin + u.pathname;
+        } catch {
+          return "?";
+        }
+      })
+      .slice(0, 15),
+  );
+  console.log(
+    "Assistant status",
+    await page
+      .frameLocator('iframe[data-app="pside"]')
+      .locator("#ai-status")
+      .textContent({ timeout: 700 })
+      .catch(() => "-"),
+  );
+  if (app)
+    console.log(
+      "app",
+      await app
+        .locator("#message")
+        .innerText({ timeout: 900 })
+        .catch(() => "-"),
+    );
+
+  throw e;
+} finally {
+  await context?.close();
+  server?.close();
+  await rm(tmp, { recursive: true, force: true });
+}
+
+async function testPsiDE(vault) {
   const ide = page.frameLocator('iframe[data-app="pside"]');
   await ide.locator("#state.ok").waitFor({ timeout: 30000 });
   const ask = page.frameLocator("#ask-body iframe");
@@ -303,7 +482,7 @@ try {
     await page.keyboard.press("Escape");
   } else {
     const req = {
-      provider: "local",
+      provider: loopback ? "local" : "openai",
       format: "chat",
       purpose: "Play one turn",
       input: { messages: [{ role: "user", content: "Choose a move." }] },
@@ -375,6 +554,37 @@ try {
     console.log("declined", reason);
     assert.match(reason, /declin/i);
   }
+  noAIView();
+  assert.equal(bridgeCalls, 0);
+  if (github) {
+    await ide.locator("#git").click();
+    await ide.locator("#git-remote").click();
+    await ide.locator("#gh-controls:not([disabled])").waitFor();
+    await ide.locator("#gh-repo").fill("sample/demo");
+    await ide.locator("#gh-branch").fill("main");
+    await ide.locator("#gh-write").check();
+    await ide.locator("#gh-connect:enabled").click();
+    await vault.locator("#credential").waitFor();
+    assert.equal(
+      await vault.locator("#origin").textContent(),
+      "https://api.github.com",
+    );
+    await vault.locator("#credential").fill(gitSecret);
+    await vault.locator("#save:enabled").click();
+    await ide
+      .locator("#gh-vault-note")
+      .filter({ hasText: "fetch and push" })
+      .waitFor();
+    assert.equal(await ide.locator("#gh-token").count(), 0);
+    await ide.locator("#gh-fetch:enabled").click();
+    await ide.locator("#gh-review").waitFor();
+    assert.equal(gitCalls, 3);
+    await page.screenshot({ path: path.join(out, "github-fetch.png") });
+    await ide.locator("#gh-forget").click();
+    await ide.locator("#gh-confirm").click();
+    await ide.locator("#gh-forget").waitFor({ state: "hidden" });
+    console.log("GitHub fetch + forget PASS");
+  }
   await ide.locator("body").evaluate(async () => {
     const { dock } = await import("./sdk/deps/common-lib.js");
     dock.open("ai", "/");
@@ -388,52 +598,134 @@ try {
   await app.locator("#grants button").first().click();
   await app.locator("#grants button").first().waitFor({ state: "detached" });
   await app.locator("#disconnect").click();
-  await app.locator("#retry").waitFor();
+  await app.locator("#resume").waitFor();
   const disconnected = await ide.locator("body").evaluate(async () => {
     const { clientPlugin } = await import("./sdk/deps/common-lib.js");
     return JSON.parse(await clientPlugin().call("ai_status", {}));
   });
   assert.equal(disconnected.ready, false);
-  console.log("AI E2E PASS");
-} catch (e) {
-  console.log(
-    "state",
-    await page
-      .evaluate(() => [window.__home?.open, window.__home?.active])
-      .catch(() => []),
-  );
-  console.log(
-    page
-      .frames()
-      .map((f) => {
-        try {
-          const u = new URL(f.url());
-          return u.origin + u.pathname;
-        } catch {
-          return "?";
-        }
-      })
-      .slice(0, 15),
-  );
-  console.log(
-    "Assistant status",
-    await page
-      .frameLocator('iframe[data-app="pside"]')
-      .locator("#ai-status")
-      .textContent({ timeout: 700 })
-      .catch(() => "-"),
-  );
-  if (app)
-    console.log(
-      "app",
-      await app
-        .locator("#message")
-        .innerText({ timeout: 900 })
-        .catch(() => "-"),
-    );
+  await app.locator("#forget").click();
+  await app.locator("#saved").waitFor({ state: "hidden" });
+}
 
-  throw e;
-} finally {
-  await context?.close();
-  await rm(tmp, { recursive: true, force: true });
+// Respond to the live game with an index into its submitted legal moves.
+// No player names, Home account or event history may leave the browser.
+function gameReply(request) {
+  assert.equal(loopback ? request.max_tokens : request.max_completion_tokens, 256);
+  assert.equal(request.tools, undefined);
+  const board = JSON.parse(request.messages.at(-1).content);
+  assert.equal(board.actor, 1);
+  assert.equal(board.tiles.length, 40);
+  assert(board.moves.length > 1);
+  assert(!JSON.stringify(board).includes("Nova"));
+  assert(!JSON.stringify(board).includes(WALK_NAME));
+  assert(!("log" in board));
+  let i = board.moves.findIndex((x) =>
+    ["bid", "buy", "end", "roll", "decline"].includes(x.type),
+  );
+  if (i < 0) i = 0;
+  action ??= board.moves[i];
+  console.log(
+    "AI received anonymous",
+    board.phase,
+    "for seat",
+    board.actor,
+    "return",
+    i,
+    board.moves[i],
+  );
+
+  return {
+    choices: [
+      {
+        message: { role: "assistant", content: JSON.stringify({ index: i }) },
+        finish_reason: "stop",
+      },
+    ],
+  };
+}
+
+async function testGame() {
+  const game = page.frameLocator('iframe[data-app="cryptopoly"]');
+  await game.locator("[data-do=new]").click({ timeout: 18000 });
+  await game.locator("#count").selectOption("2");
+  await game.locator("#opponent").selectOption("ai");
+  await page.waitForTimeout(500);
+  await page.screenshot({ path: path.join(out, "game-select.png") });
+  await game.locator("[data-do=start]").click();
+  await game.locator("dialog").waitFor({ state: "hidden" });
+  assert.match(await game.locator("body").innerText(), /AI via Home/);
+  console.log("Launched solo game via Home");
+  const ask = page.frameLocator("#ask-body iframe");
+  for (let i = 0; i < 96; i++) {
+    if (await page.locator("#ask-body iframe").count()) break;
+    const next = game
+      .locator("dialog[open]")
+      .getByRole("button", { name: "Continue", exact: true });
+    if (await next.count()) {
+      await next.click();
+      continue;
+    }
+    const button = game
+      .locator(
+        "[data-do=roll]:enabled,[data-do=auction]:enabled,[data-do=pass]:enabled,[data-do=decline]:enabled,[data-do=end]:enabled",
+      )
+      .first();
+    if (await button.count()) {
+      console.log(
+        "Solo control",
+        await button.textContent({ timeout: 300 }).catch(() => ""),
+      );
+      await button.click({ timeout: 550 }).catch(() => {});
+    }
+    await page.waitForTimeout(140);
+    if ((await game.locator("#toast").textContent()).includes("AI unavailable"))
+      throw Error("AI switched offline");
+  }
+  await ask.locator("#allow").waitFor({ timeout: 3000 });
+  assert.match(await ask.locator("#title").textContent(), /@cryptopoly/);
+  assert.match(await ask.locator("#purpose").textContent(), /solo Cryptopoly/);
+  assert.doesNotMatch(
+    await ask.locator("#scope").textContent(),
+    /function definitions|inline images/,
+  );
+  await ask.locator("#calls").selectOption("12");
+  await ask.locator("#seconds").selectOption("300");
+  await page.waitForTimeout(650);
+  await page.screenshot({ path: path.join(out, "game-approval.png") });
+  noAIView();
+  assert.equal(toolCalls, 0);
+  authorized = true;
+  await ask.locator("#allow").click();
+  for (let i = 0; i < 70 && !toolCalls; i++) await page.waitForTimeout(180);
+  assert(toolCalls > 0);
+  const match =
+    action.type === "buy"
+      ? "Nova bought"
+      : action.type === "bid"
+        ? "Nova bid " + action.amount + " for"
+        : null;
+  assert(match, JSON.stringify(action));
+  await game
+    .getByText(match, { exact: false })
+    .first()
+    .waitFor({ timeout: 12000 });
+  await page.waitForTimeout(350);
+  const result = await game.locator("body").innerText();
+  console.log(
+    "Tested move",
+    result
+      .split("\n")
+      .filter((l) => l.includes("Nova") || l.includes("auction"))
+      .slice(0, 8),
+  );
+  assert.match(result, /AI via Home/);
+  await page.screenshot({ path: path.join(out, "game-move.png") });
+  noAIView();
+  assert.equal(bridgeCalls, 0);
+  console.log(
+    "Game E2E PASS • browser provider requests:",
+    toolCalls,
+    "• AI settings closed • no companion",
+  );
 }

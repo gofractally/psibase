@@ -309,13 +309,17 @@ function liveQuery(dir, methods) {
 function describeInference(account, methods) {
   if (account !== "ai" && account !== "pside") return;
   const notes = {
-    status: "Read JSON with ready, provider, model, formats and remaining calls. Keep AI open in Home.",
+    status: "Read JSON with ready, provider, model, formats and remaining calls. Once connected in Vault, the AI view can stay closed.",
     infer: "Return one raw provider response. Use submit and poll for longer tasks.",
     submit: 'Send a JSON string such as {"provider":"local","format":"chat","purpose":"Suggest a move","input":{"model":"default","messages":[{"role":"user","content":"Pick one move."}]}}. AI requests consent and returns a job ID. Never include a credential.',
-    poll: "Read JSON for your job. The state is queued, running, done (reply contains a JSON string) or failed (error). Reading a terminal result consumes it.",
+    poll: "Start the approved provider request on first poll and read JSON for your job. The state is queued, running, done (reply contains a JSON string) or failed (error). Reading a terminal result consumes it.",
     cancel: "Stop your unfinished job by ID. A call already sent to the model may still be billed.",
   };
   for (const method of methods) {
+    if (account === "pside" && method.name === "github_http") {
+      method.description = "PsiDE view only. Manage or use a repository-scoped Vault connection for GitHub. Never supply a token.";
+      continue;
+    }
     if (account === "pside" && !/^ai(?:_|$)/.test(method.name)) continue;
     const name = account === "ai" ? method.name :
       method.name === "ai" ? "infer" : method.name.slice(3);

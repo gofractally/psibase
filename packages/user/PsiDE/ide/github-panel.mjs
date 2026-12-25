@@ -1,11 +1,19 @@
 import { fullSync, githubDestination } from "./git-sync.mjs";
 import { attachGitHubHistory } from "./github-view.mjs";
-import { githubVault } from "./github-vault.mjs";
+import {
+  githubVault,
+  repository as normalizeRepository,
+} from "./github-vault.mjs";
 // GitHub and local Git have separate histories. A link tracks the last
-// reviewed branch head and the paths managed by this workspace. Credentials
-// live in the request and optionally as Vault-sealed bytes, never in the link.
+// reviewed branch head and the paths managed by this workspace. Git records
+// never contain credentials or Vault handles.
 import { checkout, commit, workingTreeId } from "./git.mjs";
-import { fetchGitHub, isGitHubAhead, pushGitHub } from "./github.mjs";
+import {
+  fetchGitHub,
+  isGitHubAhead,
+  pushGitHub,
+  standaloneGitHub,
+} from "./github.mjs";
 
 function changes(local, remote, tracked) {
   const groups = { Remove: [], Replace: [], Add: [], Keep: [] };
@@ -71,35 +79,75 @@ export function attachGitHub({
     gh("status").textContent = message;
     gh("status").classList.toggle("error", error);
   };
+  let temporary;
+  if (standaloneGitHub()) {
+    temporary = document.createElement("input");
+    Object.assign(temporary, {
+      id: "gh-token",
+      type: "password",
+      placeholder: "Optional for public reads",
+      autocomplete: "off",
+      spellcheck: false,
+      maxLength: 300,
+    });
+    gh("temporary").append(temporary);
+    gh("temporary").hidden = false;
+    gh("help").textContent =
+      "Public reads can work without a token. This local editor clears your temporary token when you close Git.";
+    gh("last-step").textContent =
+      "Paste the temporary token above, then fetch and review the branch before pushing.";
+  }
   let vault,
     vaultEpoch = 0;
   function vaultOwner() {
     return vault?.user() || null;
   }
+  function validRepo() {
+    try {
+      return normalizeRepository(repository());
+    } catch {
+      return null;
+    }
+  }
   async function syncVault() {
     const owner = vaultOwner(),
-      repo = repository(),
+      repo = validRepo(),
       tick = ++vaultEpoch;
     gh("vault").hidden = !owner;
     gh("forget").hidden = true;
-    gh("token").placeholder = "Optional for public reads";
+    gh("connect").disabled = !repo;
+    gh("connect").textContent = "Connect in Vault";
     gh("vault-note").textContent = "";
     if (!owner) return;
     gh("owner").textContent = "@" + owner;
+    gh("help").textContent =
+      "Enter your fine-grained token only in Vault. Turn off Use Vault to read public repositories anonymously.";
     if (!repo) return;
     try {
-      const saved = await vault.has(repo);
+      const saved = await vault.status(repo);
       if (tick !== vaultEpoch || !dialog.open || owner !== vaultOwner()) return;
-      gh("forget").hidden = !saved;
-      if (saved) {
-        gh("vault-note").textContent = "Saved on this device for " + repo + ".";
-        if (gh("remember").checked)
-          gh("token").placeholder =
-            "Using Vault · enter a new token to replace";
+      gh("forget").hidden =
+        !saved.ready &&
+        !saved.previous &&
+        !["expired", "exhausted"].includes(saved.state);
+      if (saved.ready) {
+        gh("connect").textContent = "Reconnect in Vault";
+        gh("vault-note").textContent =
+          repo +
+          " · " +
+          (saved.write ? "fetch and push" : "fetch only") +
+          (gh("remember").checked ? "" : " · using anonymous access");
+      } else if (saved.previous) {
+        gh("vault-note").textContent =
+          "Reconnect in Vault to replace this repository’s old saved token.";
+      } else if (["expired", "exhausted"].includes(saved.state)) {
+        gh("vault-note").textContent =
+          "Reconnect in Vault to renew access to " + repo + ".";
       }
     } catch {
       if (tick === vaultEpoch)
-        gh("vault-note").textContent = "Cannot read the local Vault cache.";
+        gh("vault-note").textContent =
+          "Cannot check Vault. Turn off Use Vault for anonymous reads.";
     }
   }
   function startVault() {
@@ -119,54 +167,57 @@ export function attachGitHub({
       });
   }
   gh("remember").onchange = syncVault;
+  gh("write").onchange = setupToken;
+  gh("connect").onclick = () =>
+    run(async (signal) => {
+      guard(signal);
+      const repo = validRepo();
+      if (!repo || !vaultOwner()) return;
+      ++vaultEpoch;
+      status("Check the repository and enter your GitHub token in Vault…");
+      const saved = await vault.setup(repo, gh("write").checked, signal);
+      guard(signal);
+      gh("remember").checked = true;
+      await syncVault();
+      guard(signal);
+      status(
+        "Connected " +
+          repo +
+          " for " +
+          (saved.write ? "fetch and push." : "fetch only."),
+      );
+    });
   gh("forget").onclick = () =>
     run(async (signal) => {
-      const repo = repository();
+      const repo = validRepo();
       guard(signal);
       if (
+        !repo ||
         !vaultOwner() ||
         !(await approve(
           signal,
-          "Forget this token?",
+          "Forget this GitHub credential?",
           repo + " on this device. The token remains valid on GitHub.",
-          "Forget token",
+          "Forget credential",
         ))
       )
         return;
       await vault.forget(repo, signal);
       guard(signal);
-      gh("token").value = "";
+      gh("write").checked = false;
+      setupToken();
       await syncVault();
-      status("Removed the saved token from this device.");
+      guard(signal);
+      status("Removed the saved credential from this device.");
     });
   async function credentials(signal) {
     const input = request(signal);
-    if (!input.token && vaultOwner() && gh("remember").checked) {
+    if (vaultOwner() && gh("remember").checked) {
       status("Checking Vault…");
-      input.token = await vault.load(input.repo, signal);
+      input.credential = await vault.connection(input.repo, signal);
       guard(signal);
     }
     return input;
-  }
-  async function rememberAccepted(input, signal) {
-    if (
-      !input.token ||
-      !vaultOwner() ||
-      !gh("remember").checked ||
-      gh("token").value.trim() !== input.token
-    )
-      return;
-    guard(signal);
-    try {
-      await vault.save(input.repo, input.token, signal);
-      guard(signal);
-      gh("token").value = "";
-      await syncVault();
-    } catch {
-      guard(signal);
-      gh("vault-note").textContent =
-        "Vault could not save this token. Unlock Vault and try again. This entry is temporary.";
-    }
   }
   function tab(remote) {
     el("git-local").setAttribute("aria-pressed", String(!remote));
@@ -196,9 +247,9 @@ export function attachGitHub({
       "https://github.com/settings/personal-access-tokens/new?name=PsiDE&expires_in=7&contents=write",
     );
     const repo = repository();
-    const ok = /^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}\/[a-zA-Z0-9_.-]{1,100}$/.test(
-      repo,
-    );
+    if (!temporary && !gh("write").checked)
+      url.searchParams.set("contents", "read");
+    const ok = validRepo();
     if (ok) {
       url.searchParams.set("target_name", repo.split("/")[0]);
       url.searchParams.set(
@@ -227,7 +278,7 @@ export function attachGitHub({
     if (link) gh("publish").hidden = true;
   }
   gh("mode").onclick = () => {
-    gh("token").value = "";
+    if (temporary) temporary.value = "";
     clearFetch();
     link = link ? undefined : savedSnapshot;
     renderLink();
@@ -246,11 +297,12 @@ export function attachGitHub({
   function reset() {
     task?.abort();
     task = local = link = savedSnapshot = undefined;
-    gh("token").value = "";
+    if (temporary) temporary.value = "";
     busy(false);
     clearFetch();
-    renderLink();
     gh("remember").checked = true;
+    gh("write").checked = false;
+    renderLink();
     gh("access").open = false;
     tab(false);
     status("");
@@ -296,7 +348,7 @@ export function attachGitHub({
       await operation(controller.signal);
     } catch (error) {
       if (task === controller) {
-        const token = gh("token").value.trim();
+        const token = temporary?.value.trim() || "";
         const message = String(error?.message || "GitHub request failed.");
         status(
           (token ? message.replaceAll(token, "[token]") : message).slice(
@@ -316,7 +368,7 @@ export function attachGitHub({
   const request = (signal) => ({
     repo: repository(),
     branch: gh("branch").value.trim(),
-    token: gh("token").value.trim(),
+    token: temporary?.value.trim() || "",
     signal,
     progress: (message) => {
       if (!signal.aborted) status(message);
@@ -328,7 +380,6 @@ export function attachGitHub({
     run,
     local: () => local,
     credentials,
-    rememberAccepted,
     guard,
     status,
     approve,
@@ -346,7 +397,6 @@ export function attachGitHub({
     dialog,
     guard,
     credentials,
-    rememberAccepted,
     run,
     status,
     link: () => link || destination(),
@@ -398,10 +448,11 @@ export function attachGitHub({
   for (const input of [gh("repo"), gh("branch")])
     input.oninput = () => {
       browser.clear();
+      if (input === gh("repo")) gh("write").checked = false;
       setupToken();
       void syncVault();
       clearFetch();
-      gh("token").value = "";
+      if (temporary) temporary.value = "";
       status("Browse commits or fetch this branch to review its files.");
     };
   gh("unlink").onclick = () =>
@@ -421,7 +472,7 @@ export function attachGitHub({
       savedSnapshot = link = undefined;
       clearFetch();
       renderLink();
-      gh("token").value = "";
+      if (temporary) temporary.value = "";
       status("Unlinked. Fetch another branch or repository to compare it.");
     });
 
@@ -561,8 +612,6 @@ export function attachGitHub({
           }).catch(() => false));
         guard(signal);
       }
-      await rememberAccepted(input, signal);
-      guard(signal);
       fetched = remote;
       gh("repo").value = remote.repo;
       gh("branch").value = remote.branch;
@@ -697,8 +746,8 @@ export function attachGitHub({
         throw Error("Fetch and review this branch first.");
       const input = await credentials(signal),
         message = gh("message").value.trim();
-      if (!input.token)
-        throw Error("Enter a fine-grained token with Contents write access.");
+      if (!input.token && !input.credential?.write)
+        throw Error("Connect a fine-grained GitHub token with push access.");
       if (!message) throw Error("Enter a GitHub commit message.");
       if (input.repo !== link.repo || input.branch !== link.branch)
         throw Error("Destination changed. Fetch again.");
@@ -742,8 +791,6 @@ export function attachGitHub({
           removed: Remove,
           message,
         });
-        guard(signal);
-        await rememberAccepted(input, signal);
         guard(signal);
         const next = baseline(
           result,

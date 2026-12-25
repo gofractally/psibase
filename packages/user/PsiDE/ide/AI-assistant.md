@@ -1,17 +1,13 @@
-# Chat with PsiDE on this Mac
+# Chat with PsiDE in Home
 
-[Open PsiDE in Home](https://home.tix31.localhost:9657/@pside/) and click **AI**. If the development site is already open, you can connect from there. If the site is stopped, find the supplied **Open PsiDE.command** file in Finder next to the PsiDE folder. Double-click it once. This executable file starts the private site and companion on the development Mac. LM Studio runs separately.
+[Open PsiDE](https://home.tix31.localhost:9657/@pside/) and choose **AI → Connect in AI**. Set up a provider once in Vault. Close the AI settings page and return to PsiDE. Choose **Refresh models** and select the model marked **@ai**. Home can open a separate approval for the requesting app.
 
 ## Connect a local model
 
-1. In LM Studio, choose **Developer**. Start the local server on your preferred port. Copy the local URL it displays. Leave access limited to your own Mac.
-2. In PsiDE, open **AI → Connect local model** in a fresh chat. Paste that address, including the port. Choose **Find models**. For a newly selected port, approve the address in the macOS dialog after checking it against the server.
-3. Choose an installed chat model and click **Use model**. This saves the server address, API format and model ID on this Mac for new sessions. Each open session keeps its own model. **Refresh models** checks whether the saved choice is still available. Choose **Find models** to list all available models again.
-4. To start with no app code, select **New app · empty project** and check the zero file count. For an edit, leave the active project selected. Enter a request and press **Send** or **⌘ Enter**.
-
-PsiDE asks its local companion to contact the URL you chose. LM Studio does not need to know where PsiDE lives. Use an HTTP address on `localhost` or `127.0.0.1` with a port. A trailing `/v1` is accepted. The companion checks LM Studio’s model list and supports local servers implementing OpenAI-compatible model listing and chat completions. It refuses remote hosts, credentials in the URL, arbitrary paths and redirects. This version supports local servers without an API key. Compatibility with a listed model still depends on context size, structured output and provider behavior. Qwen 3.8 27B has a dedicated LM Studio adapter.
-
-The companion accepts requests from this local PsiDE origin only. A standalone HTML copy or a site on another network cannot use it automatically. The Mac launcher belongs to this development workspace. General distribution would need a separately installable bridge paired to each trusted site. Changing the model server port does not change the companion’s own address.
+1. In LM Studio, open **Developer** and start your local server. Copy its loopback address and the exact loaded model ID.
+2. In AI, enter the origin, including the port, and the model ID. Approve the connection in Vault. Local connections use HTTP on localhost or 127.0.0.1 with an explicit port and no credential.
+3. The local server must support browser access from the Supervisor origin and Chat Completions. Browser network permissions may also apply. Keep the model server running when you want to use that model.
+4. To start without app code, choose **New app · empty project** and check the zero file count. To edit, leave the current project selected. Enter a request and press **Send** or **⌘ Enter**.
 
 ## Start with an empty project
 
@@ -48,11 +44,11 @@ To replay without a model, run `clpsi pside agent --project ./my-app --tool chai
 ## Share a model through the AI app
 
 1. Sign in to Home. In the PsiDE assistant choose **Connect in AI** or open [AI](https://home.tix31.localhost:9657/@ai/) directly. Install AI in this Home account if prompted.
-2. Choose a local model or **Connect OpenAI**. For OpenAI, use a project API key with billing and model access. Compare the pairing code and enter the key only in the matching macOS dialog. The companion holds the key in memory. Calling apps never receive it.
-3. Keep AI open. Return to PsiDE, refresh models and choose the model marked **@ai**. Review the first prompt and send it. Approve the requesting app, purpose, call allowance and time limit in AI. A new scope requires a fresh decision.
+2. Choose a local model or **Connect OpenAI**. For OpenAI, use a project API key with billing and model access. Verify the destination and routes in Vault, enter the key there and set any limits. Supervisor attaches it to approved requests. A local server must allow browser requests from the Supervisor origin.
+3. You can close AI. Return to PsiDE, refresh models and choose the model marked **@ai**. Review the first prompt and send it. Approve the requesting app, purpose, call allowance and time limit in AI. A new scope requires a fresh decision.
 4. Source, selected context, diagnostics, test results and debugger values can be sent on subsequent turns. Paid providers can charge for all approved calls. Stop a running task in PsiDE, or revoke its permission and disconnect the provider in AI.
 
-The local Home demo needs the supplied companion. The AI view handles the provider queue. Closing it interrupts access. Grants expire within 30 minutes. The installed integration supports native function schemas and structured replies. Model tools execute in the requesting app. Streaming and provider-hosted tools are unavailable. The standalone editor and the disconnected edition have no Home provider session.
+The installed client plugin runs the request through Supervisor from the calling app. Neither the AI settings view nor a local companion needs to be running. Grants expire within 30 minutes. The installed integration supports native function schemas and structured replies. Model tools execute in the requesting app. Streaming and provider-hosted tools are unavailable. The standalone editor and the disconnected edition have no Home provider session.
 
 ## Share a preview with a local model
 

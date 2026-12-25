@@ -1,202 +1,334 @@
-// Vault owns the key. This origin stores only its authenticated ciphertext,
-// separate from every project, export, Git tree, settings file and AI prompt.
-const encoder = new TextEncoder();
-const unavailable = "Open PsiDE in Home and sign in with your own account to use Vault.";
-const storageError = "Cannot access the encrypted GitHub cache on this device.";
-const changed = "The Home session changed. Check the active account and try again.";
-const invalid = "Use a fine-grained GitHub token for this repository.";
-const unreadable = "Cannot open this saved token. Check your Vault or forget it and save a new token.";
-const valid = token => typeof token === "string" && /^github_pat_[A-Za-z0-9_]{1,256}$/.test(token);
+// In Home, the only credential the page holds is a version reference. The
+// Rust plugin binds the repository, routes and headers. Supervisor controls
+// delivery and opens Vault's own UI for a new or replacement credential.
+const unavailable =
+  "Open PsiDE in Home and sign in with your own account to use Vault.";
+const changed =
+  "The Home session changed. Check the active account and try again.";
+const reconnect =
+  "Check the GitHub credential in Vault. Reconnect this repository if needed.";
+const cancelled = () =>
+  new DOMException("GitHub operation cancelled.", "AbortError");
+const id = () => crypto.randomUUID().replaceAll("-", "");
 
-function repository(repo) {
-  if (typeof repo !== "string" ||
-      !/^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,37}[a-zA-Z0-9])?\/[a-zA-Z0-9_.-]{1,100}$/.test(repo) ||
-      /\/\.{1,2}$/.test(repo) || /github_pat_/i.test(repo))
+export function repository(repo) {
+  if (
+    typeof repo !== "string" ||
+    !/^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,37}[a-zA-Z0-9])?\/[a-zA-Z0-9_.-]{1,100}$/.test(
+      repo,
+    ) ||
+    /\/\.{1,2}$/.test(repo) ||
+    /github_pat_/i.test(repo)
+  )
     throw Error("Use a GitHub repository name in owner/repository format.");
   return repo.toLowerCase();
 }
 
-// A Vault name is at most 64 lower-case ASCII characters. Include the purpose
-// in the digest so the same repository can have unrelated settings later.
-async function scope(repo) {
-  const data = encoder.encode("pside/github-token/v1\n" + repo);
+// The previous editor kept sealed values in this origin. Only ever check
+// the key or remove it. Never read, decrypt or forward its contents.
+async function legacy(page, account, repo, remove) {
+  const dbName = "pside-vault-cache";
+  const db = page.indexedDB;
+  if (!db) return false;
+  if (db.databases && !(await db.databases()).some((x) => x.name === dbName))
+    return false;
+  const data = new TextEncoder().encode("pside/github-token/v1\n" + repo);
   const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", data));
-  return Array.from(hash, b => b.toString(16).padStart(2,"0")).join("");
-}
-
-// Wait for commit, never just request success. A session change can still
-// abort an in-flight write. IndexedDB errors never escape with request data.
-function records(indexedDB, key, op, data, signal) {
+  const name = Array.from(hash, (b) => b.toString(16).padStart(2, "0")).join(
+    "",
+  );
+  const key = [page.location.origin, "pside", account, name];
   return new Promise((resolve, reject) => {
-    const fail = () => reject(Error(storageError));
-    if (signal.aborted) return fail();
-    let tx;
-    const stop = () => {
-      try { tx?.abort(); } catch {}
-      fail();
+    const req = db.open(dbName, 1);
+    req.onupgradeneeded = () => {
+      req.transaction.abort();
+      resolve(false);
     };
-    let request;
-    try { request = indexedDB.open("pside-vault-cache",1); }
-    catch { return fail(); }
-    signal.addEventListener("abort", stop, { once: true });
-    const finish = () => signal.removeEventListener("abort", stop);
-    request.onupgradeneeded = () => request.result.createObjectStore("sealed");
-    let blocked = false;
-    request.onblocked = request.onerror = () => { blocked = true; finish(); fail(); };
-    request.onsuccess = () => {
-      const db = request.result;
-      if (blocked || signal.aborted) { db.close(); finish(); return fail(); }
+    req.onerror = req.onblocked = () =>
+      reject(Error("Cannot inspect the previous cache."));
+    req.onsuccess = () => {
+      const cache = req.result;
       try {
-        tx = db.transaction("sealed", op === "get" || op === "getKey" ? "readonly" : "readwrite");
+        const tx = cache.transaction(
+          "sealed",
+          remove ? "readwrite" : "readonly",
+        );
         const store = tx.objectStore("sealed");
-        const read = op === "put" ? store.put(data,key) : store[op](key);
-        tx.oncomplete = () => { finish(); resolve(read.result); };
-        tx.onabort = tx.onerror = () => { finish(); fail(); };
-      } catch { finish(); fail(); }
-      finally { db.close(); }
+        const action = remove ? store.delete(key) : store.getKey(key);
+        tx.oncomplete = () => resolve(remove || action.result !== undefined);
+        tx.onerror = tx.onabort = () =>
+          reject(Error("Cannot inspect the previous cache."));
+      } catch (e) {
+        reject(e);
+      } finally {
+        cache.close();
+      }
     };
   });
 }
 
-// Never show a transport error verbatim. It could contain request bytes.
-function vaultError(error) {
-  switch (error?.code) {
-    case "locked": case "vault-locked":
-      return Error("Unlock your Vault in Home and try again.");
-    case "another-account": case "session-ended": return Error(changed);
-    case "refused": return Error(unreadable);
-    default: return Error("Vault is unavailable. Reopen PsiDE in Home and try again.");
+function safeError(e) {
+  switch (e?.code ?? e?.kind) {
+    case "locked":
+    case "vault-locked":
+      return Error("Unlock Vault in Home and retry.");
+    case "another-account":
+    case "session-ended":
+      return Error(changed);
+    case "declined":
+      return Error("Vault setup declined.");
+    case "unavailable":
+      return Error(unavailable);
+    default:
+      return Error(reconnect);
   }
 }
 
-function crypt(plugin, action, name, data, user, signal) {
-  return new Promise((resolve,reject) => {
-    const cancel = () => reject(Error(changed));
-    if (signal.aborted) return cancel();
-    signal.addEventListener("abort",cancel,{once:true});
-    const finish = () => signal.removeEventListener("abort",cancel);
-    const send = async () => plugin[action](name,data,user);
-    send().then(answer => {
-      finish();
-      if (signal.aborted) {
-        if (action === "unseal" && answer instanceof Uint8Array) answer.fill(0);
-        return;
-      }
-      if (!(answer instanceof Uint8Array) || !answer.length || answer.length > 4096 ||
-          (action === "seal" && answer.length <= data.length))
-        return reject(Error(unreadable));
-      resolve(answer);
-    },error => { finish(); reject(vaultError(error)); });
+function waitFor(promise, signal, onCancel) {
+  return new Promise((resolve, reject) => {
+    const stop = () => {
+      reject(cancelled());
+      onCancel?.();
+    };
+    signal.addEventListener("abort", stop, { once: true });
+    const done = () => signal.removeEventListener("abort", stop);
+    promise.then(
+      (v) => {
+        done();
+        resolve(v);
+      },
+      (e) => {
+        done();
+        reject(safeError(e));
+      },
+    );
+    if (signal.aborted) stop();
   });
 }
 
-export async function githubVault(onChange = () => {}, page = globalThis.window,
-  common = () => import("./sdk/deps/common-lib.js")) {
-  if (!page || page.parent === page || !page.document?.querySelector('meta[name="pside-host"][content="psibase"]'))
+export async function githubVault(
+  onChange = () => {},
+  page = globalThis.window,
+  common = () => import("./sdk/deps/common-lib.js"),
+) {
+  if (
+    !page ||
+    page.parent === page ||
+    !page.document?.querySelector('meta[name="pside-host"][content="psibase"]')
+  )
     return null;
   const origin = new URL(page.location.origin);
-  if (origin.protocol !== "https:" || !origin.hostname.startsWith("pside.")) return null;
+  if (origin.protocol !== "https:" || !origin.hostname.startsWith("pside."))
+    return null;
   const home = new URL(origin);
   home.hostname = "home." + origin.hostname.slice(6);
-  let indexedDB;
-  try { indexedDB = page.indexedDB; } catch { return null; }
-  if (!indexedDB || !crypto.subtle) return null;
-
-  let plugin, hello, lastUser = null, lastSession;
+  let plugin,
+    hello,
+    lastUser = null,
+    lastSession;
   let session = new AbortController();
+  const versions = new Map();
   function user() {
     const state = plugin?.state();
-    return hello?.supervisor === true && Array.isArray(hello.carries) && hello.carries.includes("seal") &&
-      !hello.level && state?.service === "pside" && state.user && state.user === hello.account
-        ? state.user : null;
+    return hello?.supervisor === true &&
+      !hello.level &&
+      state?.service === "pside" &&
+      state.user &&
+      state.user === hello.account
+      ? state.user
+      : null;
   }
   const refresh = () => {
     if (!plugin) return;
-    const current = user(), serial = plugin.state().session;
-    if (current === lastUser && serial === lastSession) return;
-    lastUser = current;
+    const account = user(),
+      serial = plugin.state().session;
+    if (account === lastUser && serial === lastSession) return;
+    lastUser = account;
     lastSession = serial;
     session.abort();
     session = new AbortController();
+    versions.clear();
     queueMicrotask(onChange);
   };
-  // The public plugin state omits delegated role level. Listen BEFORE the
-  // singleton starts its handshake. No trusted hello means no token access.
-  const receive = event => {
+  const receive = (event) => {
     const data = event.data;
-    if (event.source !== page.parent || event.origin !== home.origin ||
-        data?.dock !== 1 || data.type !== "hello") return;
+    if (
+      event.source !== page.parent ||
+      event.origin !== home.origin ||
+      data?.dock !== 1 ||
+      data.type !== "hello"
+    )
+      return;
     hello = data;
     refresh();
   };
-  page.addEventListener("message",receive);
+  page.addEventListener("message", receive);
   try {
-    const {clientPlugin} = await common();
+    const { clientPlugin } = await common();
     plugin = clientPlugin();
-    if (!["seal","unseal","state","onState"].every(m=>typeof plugin[m] === "function") ||
-        hello?.level || (hello && !hello.carries?.includes("seal"))) throw Error();
+    if (
+      !["callAs", "state", "onState"].every(
+        (m) => typeof plugin[m] === "function",
+      )
+    )
+      throw Error();
     plugin.onState(refresh);
     refresh();
   } catch {
-    page.removeEventListener("message",receive);
+    page.removeEventListener("message", receive);
     return null;
   }
 
-  const versions = new Map();
-  async function run(op, input, token, signal) {
+  function bind(input, signal, rotate = false) {
     const account = user();
-    if (!account) {
-      if (op === "has") return false;
-      throw Error(unavailable);
-    }
+    if (!account) throw Error(unavailable);
     const repo = repository(input);
-    if (op === "save" && !valid(token)) throw Error(invalid);
     const serial = plugin.state().session;
-    const sessionSignal = session.signal;
-    const active = signal ? AbortSignal.any([sessionSignal,signal]) : sessionSignal;
-    const id = account+"\n"+repo;
-    if (!active.aborted && (op==="save" || op==="forget")) versions.set(id, (versions.get(id)||0)+1);
-    const version = versions.get(id);
-    const check = () => {
-      if (sessionSignal.aborted || user() !== account || plugin.state().session !== serial) throw Error(changed);
-      if (active.aborted) throw new DOMException("GitHub operation cancelled.","AbortError");
-      if (version !== versions.get(id)) throw Error("The saved token changed. Try again.");
-    };
+    const currentSession = session.signal;
+    const active = signal
+      ? AbortSignal.any([currentSession, signal])
+      : currentSession;
+    if (rotate) versions.set(repo, (versions.get(repo) || 0) + 1);
+    const version = versions.get(repo);
+    function check() {
+      if (
+        currentSession.aborted ||
+        user() !== account ||
+        plugin.state().session !== serial
+      )
+        throw Error(changed);
+      if (active.aborted) throw cancelled();
+      if (versions.get(repo) !== version)
+        throw Error("The GitHub credential changed. Retry the request.");
+    }
     check();
-    try {
-      const name = await scope(repo);
-      const key = [origin.origin,"pside",account,name];
+    const dispatch = async (cmd) =>
+      plugin.callAs(account, "github_http", {
+        request: JSON.stringify({ ...cmd, repo }),
+      });
+    async function send(cmd, operationSignal) {
       check();
-      if (op === "save") {
-        const plain = encoder.encode(token);
-        try {
-          const sealed = await crypt(plugin,"seal",name,plain,account,active);
-          check();
-          await records(indexedDB,key,"put",sealed,active);
-        } finally { plain.fill(0); }
-      } else if (op === "forget") {
-        await records(indexedDB,key,"delete",undefined,active);
-      } else {
-        const sealed = await records(indexedDB,key,op==="has"?"getKey":"get",undefined,active);
+      const stop = operationSignal
+        ? AbortSignal.any([active, operationSignal])
+        : active;
+      if (stop.aborted) throw cancelled();
+      const cancel = () => {
+        if (cmd.job && user() === account && plugin.state().session === serial)
+          dispatch({ action: "cancel", job: cmd.job }).catch(() => {});
+      };
+      let reply;
+      try {
+        reply = await waitFor(dispatch(cmd), stop, cancel);
+      } finally {
         check();
-        if (op === "has") return sealed !== undefined;
-        if (sealed === undefined) return "";
-        if (!(sealed instanceof Uint8Array) || !sealed.length || sealed.length > 4096) throw Error(unreadable);
-        const plain = await crypt(plugin,"unseal",name,sealed,account,active);
-        try {
-          check();
-          const result = new TextDecoder("utf-8",{ignoreBOM:true}).decode(plain);
-          if (!valid(result)) throw Error(unreadable);
-          return result;
-        } finally { plain.fill(0); }
       }
-    } finally { check(); }
+      if (stop.aborted) throw cancelled();
+      try {
+        return JSON.parse(reply);
+      } catch {
+        throw Error(reconnect);
+      }
+    }
+    return { account, repo, send, active, check };
   }
-  return {
-    user,
-    has: (repo,signal) => run("has",repo,undefined,signal),
-    save: (repo,token,signal) => run("save",repo,token,signal),
-    load: (repo,signal) => run("load",repo,undefined,signal),
-    forget: (repo,signal) => run("forget",repo,undefined,signal),
-  };
+
+  function state(answer) {
+    if (typeof answer?.ready !== "boolean") throw Error(reconnect);
+    if (!answer.ready) return { ready: false, state: answer.state };
+    if (
+      !answer.version ||
+      answer.policy?.origin !== "https://api.github.com" ||
+      answer.policy.auth !== "bearer" ||
+      answer.policy.delegated !== false ||
+      !Array.isArray(answer.policy.routes)
+    )
+      throw Error(reconnect);
+    return {
+      ready: true,
+      write: answer.policy.routes.some((r) => r.method === "PATCH"),
+    };
+  }
+
+  async function status(input, signal) {
+    const { account, repo, send, check } = bind(input, signal);
+    const info = state(await send({ action: "status" }));
+    const previous = await legacy(page, account, repo, false).catch(
+      () => false,
+    );
+    check();
+    return { ...info, previous };
+  }
+  async function setup(input, write, signal) {
+    const { account, repo, send, check, active } = bind(input, signal, true);
+    const ticket = id();
+    const deadline = Date.now() + 185000;
+    let answer = await send({ action: "setup", ticket, write });
+    while (answer?.pending) {
+      if (Date.now() > deadline) throw Error("Vault setup expired. Try again.");
+      await waitFor(new Promise((resolve) => setTimeout(resolve, 400)), active);
+      answer = await send({ action: "status", ticket });
+    }
+    if (answer?.state === "declined") throw Error("Vault setup declined.");
+    const info = state(answer);
+    if (!info.ready || info.write !== write) throw Error(reconnect);
+    await legacy(page, account, repo, true).catch(() => {});
+    check();
+    return info;
+  }
+  async function forget(input, signal) {
+    const { account, repo, send, check } = bind(input, signal, true);
+    await send({ action: "forget" });
+    await legacy(page, account, repo, true).catch(() => {
+      throw Error(
+        "Credential removed. Could not clear the previous local cache.",
+      );
+    });
+    check();
+  }
+  async function connection(input, signal) {
+    const { repo, send } = bind(input, signal);
+    const answer = await send({ action: "status" });
+    const info = state(answer);
+    if (!info.ready) {
+      if (answer.pending || !["missing", undefined].includes(answer.state))
+        throw Error(reconnect);
+      return null;
+    }
+    return {
+      write: info.write,
+      async request({ repo: target, path, method, body, signal }) {
+        if (repository(target) !== repo)
+          throw Error("GitHub repository changed. Reconnect to Vault.");
+        if (method !== "GET" && !info.write)
+          throw Error("Enable push access in Vault for this repository.");
+        const reply = await send(
+          {
+            action: "request",
+            version: answer.version,
+            job: id(),
+            method,
+            path,
+            body,
+          },
+          signal,
+        );
+        if (
+          !Number.isInteger(reply?.status) ||
+          reply.status < 200 ||
+          reply.status > 599 ||
+          typeof reply.body !== "string"
+        )
+          throw Error(reconnect);
+        const link = reply.headers?.link;
+        return new Response(
+          [204, 205, 304].includes(reply.status) ? null : reply.body,
+          {
+            status: reply.status,
+            headers: typeof link === "string" ? { link } : {},
+          },
+        );
+      },
+    };
+  }
+  return { user, status, setup, forget, connection };
 }

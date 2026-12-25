@@ -1,11 +1,11 @@
-# Connect a model to apps in Home
+# One model connection for your apps
 
-Choose a model from your local server or connect to OpenAI using the local companion. For a cloud session, check the pairing code and enter your key in the Mac dialog. The companion holds the key in memory. Other apps receive model replies.
+Connect OpenAI through Vault or use an OpenAI-compatible server on your device. Approve a model, a purpose, a call budget and an expiration for each app. You can close AI and keep working in PsiDE, playing Cryptopoly or using any other connected app.
 
-## Decide what each app can do
+## Control access
 
-When an app asks, review its account, purpose, model and input types. Allow one request or set a short call and time budget. Return here to review or revoke access. Disconnecting ends all grants.
+Enter your API key in Vault. Apps receive model replies. Open AI to review or revoke access. Disconnect all apps to end the current grants, or forget this device’s saved credential.
 
 ## What you need
 
-Use Home with the matching local development companion on your Mac. Leave the AI tab open as you switch apps inside Home. Sessions end after 30 minutes or earlier if you disconnect. The local option needs a compatible chat completions server. Cloud requests use your account and may incur charges.
+Use Home with a matching Supervisor and an unlocked Vault. Cloud providers may charge for model requests. Local servers need browser access through CORS. A separate companion is unnecessary.

@@ -30,7 +30,6 @@ export function fullSync({
   run,
   local,
   credentials,
-  rememberAccepted,
   guard,
   status,
   approve,
@@ -113,7 +112,6 @@ export function fullSync({
     const target =
       kind === "fetch" && prior ? before.files : await checkout(next);
     if (!target.size) throw Error("That revision has no editable files.");
-    await rememberAccepted(input, signal);
     guard(signal);
     const notice =
       (kind === "branch"
@@ -154,8 +152,8 @@ export function fullSync({
       const branch = branchName(remoteBranch());
       const input = await credentials(signal);
       guard(signal);
-      if (!input.token)
-        throw Error("Enter a fine-grained token with Contents write access.");
+      if (!input.token && !input.credential?.write)
+        throw Error("Connect a fine-grained GitHub token with push access.");
       if (!input.repo) throw Error("Enter the destination repository.");
       const previous =
         project.tracking?.get(key(input.repo, branch))?.head || null;
@@ -213,7 +211,6 @@ export function fullSync({
           "Could not confirm the new branch. Fetch it before retrying.",
         );
       try {
-        await rememberAccepted(input, signal);
         await persistGit(
           before,
           track(project, result, true),
