@@ -281,7 +281,7 @@ class TestAdminLogin(unittest.TestCase):
         (a,) = cluster.complete('a', env={VARIABLE: None, 'PSIBASE_DEV_ADMIN_PASSWORD': None})
         admin = Admin(a)
         state = admin.state()
-        self.assertEqual(state, {'enrolled': False, 'armed': False, 'devPassword': False, 'signedIn': False,
+        self.assertEqual(state, {'enrolled': False, 'armed': False, 'devPassword': False, 'keyAdmin': False, 'signedIn': False,
                                  'authorized': True, 'rpId': 'x-admin.a', 'rootHost': 'a'})
         self.assertEqual(admin.get('/admin-login/state').headers['Cache-Control'], 'no-store')
         self.assertFalse(admin.state(REMOTE)['authorized'])
@@ -402,7 +402,7 @@ class TestAdminLogin(unittest.TestCase):
         self.assertEqual(reply.json(), {'signedIn': True})
         session = session_of(reply)
         state = admin.state(dict(REMOTE, **session))
-        self.assertEqual(state, {'enrolled': True, 'armed': False, 'devPassword': False, 'signedIn': True,
+        self.assertEqual(state, {'enrolled': True, 'armed': False, 'devPassword': False, 'keyAdmin': False, 'signedIn': True,
                                  'authorized': True, 'rpId': 'x-admin.a', 'rootHost': 'a'})
         self.assertEqual(admin.post('/admin-login/enroll/begin', {'password': PASSWORD}).status_code, 409)
 
@@ -1052,6 +1052,578 @@ class TestAdminLogin(unittest.TestCase):
         (a,) = cluster.complete(*testutil.generate_names(1))
         with a.get('/native/admin/config', service='foo') as reply:
             self.assertEqual(reply.status_code, 404)
+
+# ===========================================================================
+# AN ADMIN WHOSE WAY IN IS A SECRET KEY (gofractally/psibase#3019), on a real
+# node: the four routes under /admin-login/key/.
+#
+# WHAT THIS BLOCK HOLDS, from here to the end of the file:
+#   - the admin page's half, written with `cryptography` as the passkey's is
+#     above: the sign-in key that is made from the key's 32 bytes, its public
+#     key as x-admin keeps it, the admin's identifier, what a proof signs and
+#     the proof (`SecretKey`, `proof_message`, `proof_holds`); the key's
+#     unlock secret goes in the box a passkey's goes in (`seal_box`, above);
+#   - `KeyAdmin`: the admin host as that page uses it, which keeps every
+#     reply the node gave a caller that showed no session, and `told_of`:
+#     what such a reply holds of what is made from a key;
+#   - `TestAdminKey`: the cases.
+#
+# THE NUMBERS ARE THE VECTOR FILE'S, AND THIS FILE HAS NONE OF ITS OWN:
+#
+#     rust/node/psinode-vault/admin-key-vectors.json
+#
+# read from where this file is. That crate's test `admin_key_vectors` writes
+# it and is the definition. The labels come from it, the nodes below are set
+# up with its keys, and `test_key_vectors` holds the helpers here to every
+# key and every proof in it. (The one number written here is the order of
+# the P-256 group, which is the curve's.)
+
+KEY_VECTORS = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                           '..', '..', '..', 'rust', 'node', 'psinode-vault', 'admin-key-vectors.json')
+
+# The order of the P-256 group: a sign-in key is a number that is not zero
+# and is below it
+P256_ORDER = 0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551
+
+# The node's words, as the routes are described
+NOT_THE_KEY = "This is not the secret key of this node's admin"
+ADMIN_IS_KEY = "This node's admin signs in with a secret key"
+ADMIN_IS_PASSKEY = "This node's admin signs in with a passkey"
+
+KEY_ROUTES = ['/admin-login/key/enroll/begin', '/admin-login/key/enroll/finish',
+              '/admin-login/key/begin', '/admin-login/key/finish']
+
+def key_vectors():
+    with open(KEY_VECTORS) as f:
+        return json.load(f)
+
+def proof_message(labels, purpose, host, challenge, box):
+    '''What a proof signs: the label, the purpose ("enroll" or "sign-in"),
+    the admin host and the node's challenge as the text it was sent as, each
+    followed by a zero byte, then SHA-256 of the box that goes with the
+    proof (of nothing, if none does)'''
+    return (b''.join(part.encode() + b'\0' for part in [labels['proof'], purpose, host, challenge])
+            + hashlib.sha256(box).digest())
+
+def proof_holds(spki, message, signature):
+    '''Whether `signature` (r then s, 32 bytes each) is the proof, over
+    `message`, of the key whose public half is `spki`'''
+    from cryptography.exceptions import InvalidSignature
+    from cryptography.hazmat.primitives.hashes import SHA256
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
+    from cryptography.hazmat.primitives.serialization import load_der_public_key
+    if len(signature) != 64:
+        return False
+    r = int.from_bytes(signature[:32], 'big')
+    s = int.from_bytes(signature[32:], 'big')
+    try:
+        load_der_public_key(spki).verify(encode_dss_signature(r, s), message, ec.ECDSA(SHA256()))
+    except InvalidSignature:
+        return False
+    return True
+
+class SecretKey:
+    '''An admin's secret key as the admin page uses it: 32 bytes, and what
+    is made from them. `labels`: the vector file's.'''
+    def __init__(self, key, labels):
+        from cryptography.hazmat.primitives.asymmetric import ec
+        assert len(key) == 32
+        self.key = key
+        self.labels = labels
+        # The sign-in key: HKDF-SHA256(key, salt empty, the label and one
+        # counter byte, from 0), at the first counter that gives a number of
+        # the curve
+        self.private = None
+        for counter in range(256):
+            number = int.from_bytes(hkdf32(key, b'', labels['signIn'].encode() + bytes([counter])), 'big')
+            if 0 < number < P256_ORDER:
+                self.private = ec.derive_private_key(number, ec.SECP256R1())
+                break
+        assert self.private is not None
+        # The admin's identifier: it stands where a passkey's id stands
+        self.id = hashlib.sha256(self.spki()).digest()
+    def secret(self):
+        '''The vault's unlock secret: made from the key as from a passkey's PRF answer'''
+        return hkdf32(self.key, b'', self.labels['unlock'].encode())
+    def spki(self):
+        '''The sign-in key's public half as x-admin keeps it: DER SubjectPublicKeyInfo'''
+        from cryptography.hazmat.primitives.serialization import PublicFormat, Encoding
+        return self.private.public_key().public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo)
+    def prove(self, purpose, host, challenge, box=b''):
+        '''The proof: ECDSA P-256 with SHA-256 over `proof_message`, r then
+        s, 32 bytes each; s is low or high as it comes'''
+        from cryptography.hazmat.primitives.hashes import SHA256
+        from cryptography.hazmat.primitives.asymmetric import ec
+        from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
+        message = proof_message(self.labels, purpose, host, challenge, box)
+        (r, s) = decode_dss_signature(self.private.sign(message, ec.ECDSA(SHA256())))
+        return r.to_bytes(32, 'big') + s.to_bytes(32, 'big')
+
+def vector_keys():
+    '''The vector file's keys. A node here is set up with the first; the
+    second is a well-formed key that is not its admin's.'''
+    vectors = key_vectors()
+    return [SecretKey(bytes.fromhex(entry['key']), vectors['labels']) for entry in vectors['keys']]
+
+class KeyAdmin(Admin):
+    '''The admin host as the page of an admin who is a secret key uses it.
+    `told`: every reply to a request that showed no session, with what was
+    asked (`told_of` searches them).'''
+    def __init__(self, node):
+        super().__init__(node)
+        self.told = []
+    def get(self, path, headers={}):
+        reply = super().get(path, headers)
+        if 'Cookie' not in headers:
+            self.told.append(('GET ' + path, reply))
+        return reply
+    def post(self, path, body=None, headers={}, origin=True):
+        reply = super().post(path, body, headers, origin)
+        if 'Cookie' not in headers:
+            self.told.append(('POST ' + path, reply))
+        return reply
+    def box_for(self, key, begun):
+        '''The key's unlock secret in a box to the vault's challenge of a
+        `begin`, as a passkey's goes; nothing if the vault gave none'''
+        vault = begun.get('vault')
+        if not vault:
+            return None
+        return seal_box(unb64(vault['publicKey']), unb64(vault['nonce']), UNLOCK_BOX, key.secret())
+    def finish_body(self, key, begun, purpose, host=None):
+        '''What the page sends to a `finish` after the `begin` that
+        answered `begun`: the challenge, the box, and the proof over both.
+        `purpose` and `host` are what the proof is made for; the host is
+        the `rpId` of the `begin` unless another is given.'''
+        box = self.box_for(key, begun)
+        proof = key.prove(purpose, host or begun['rpId'], begun['challenge'], box or b'')
+        body = {'challenge': begun['challenge'], 'signature': b64(proof)}
+        if box is not None:
+            body['box'] = b64(box)
+        return body
+    def key_begin(self):
+        '''The challenge of a sign-in by key'''
+        reply = self.post('/admin-login/key/begin', {})
+        reply.raise_for_status()
+        return reply.json()
+    def enroll_key(self, key, password=PASSWORD):
+        '''A set-up by key: the one-time password, then the key's public
+        half with its proof and its box'''
+        begin = self.post('/admin-login/key/enroll/begin', {'password': password})
+        begin.raise_for_status()
+        body = self.finish_body(key, begin.json(), 'enroll')
+        body['publicKey'] = b64(key.spki())
+        return self.post('/admin-login/key/enroll/finish', body)
+    def sign_in_key(self, key, purpose='sign-in', host=None):
+        '''A sign-in by key; `purpose`, `host`: what its proof is made for,
+        if not a sign-in at this host'''
+        return self.post('/admin-login/key/finish', self.finish_body(key, self.key_begin(), purpose, host))
+
+def spellings(data):
+    '''Bytes as they could be told: hex, base64url, and standard base64
+    (without its padding: the padded spelling begins with this one)'''
+    return {'hex': data.hex(), 'base64url': b64(data),
+            'base64': base64.b64encode(data).rstrip(b'=').decode()}
+
+def told_of(key, reply):
+    '''What a reply (its body and its headers) holds of what is made from a
+    secret key: the public key (whole, its point, the point's x) and the
+    identifier, each as bytes, hex (in either case), base64url and standard
+    base64. A list of what was found; empty: nothing.'''
+    spki = key.spki()
+    made = {'the public key': spki, "the public key's point": spki[-65:],
+            "the public key's x": spki[-64:-32], 'the identifier': key.id}
+    text = reply.text + '\n' + '\n'.join(name + ': ' + value for (name, value) in reply.headers.items())
+    lower = text.lower()
+    found = []
+    for (name, value) in made.items():
+        for (spelling, written) in spellings(value).items():
+            if written in (lower if spelling == 'hex' else text):
+                found.append(name + ' in ' + spelling)
+        if value in reply.content:
+            found.append(name + ' as bytes')
+    return found
+
+class TestAdminKey(unittest.TestCase):
+    def nothing_told(self, admin, key):
+        '''Nothing that is made from `key` was in any reply to a caller that showed no session'''
+        self.assertGreater(len(admin.told), 0)
+        for (asked, reply) in admin.told:
+            self.assertEqual(told_of(key, reply), [],
+                             '%s, answered %d: %s' % (asked, reply.status_code, reply.text[:300]))
+
+    def test_key_vectors(self):
+        # (No node.) The helpers above against the vector file: for every
+        # key, what is made from it comes out as written; the proof that is
+        # `valid` verifies, and the others do not.
+        vectors = key_vectors()
+        labels = vectors['labels']
+        keys = [SecretKey(bytes.fromhex(entry['key']), labels) for entry in vectors['keys']]
+        self.assertGreater(len(keys), 1)
+        for (key, entry) in zip(keys, vectors['keys']):
+            name = entry['name']
+            # The unlock secret is made from the key as from a passkey's
+            # answer: by this file's helper for a passkey, too
+            self.assertEqual(key.secret().hex(), entry['unlockSecret'], name)
+            self.assertEqual(unlock_secret(key.key), key.secret(), name)
+            # The sign-in key's public half, as x-admin keeps a passkey's (91 bytes), and the identifier
+            self.assertEqual(len(key.spki()), 91, name)
+            self.assertEqual(key.spki().hex(), entry['publicKey'], name)
+            self.assertEqual(len(key.id), 32, name)
+            self.assertEqual(key.id.hex(), entry['identifier'], name)
+            # ... and not what a wrong making gives: the sign-in key taken
+            # from the unlock secret (which the file's value is, made here
+            # the same wrong way), or the 32 bytes used as the key
+            never = entry['never']
+            self.assertEqual(SecretKey(key.secret(), labels).spki().hex(),
+                             never['publicKeyIfMadeFromTheUnlockSecret'], name)
+            self.assertNotIn(key.spki().hex(), list(never.values()), name)
+
+        valid = [case for case in vectors['proofs'] if case['valid']]
+        others = [case for case in vectors['proofs'] if not case['valid']]
+        self.assertGreater(len(valid), 0)
+        self.assertGreater(len(others), 0)
+        for case in vectors['proofs']:
+            key = SecretKey(bytes.fromhex(case['key']), labels)
+            message = proof_message(labels, case['purpose'], case['host'], case['challenge'],
+                                    bytes.fromhex(case['box']))
+            self.assertEqual(message.hex(), case['message'], case['name'])
+            self.assertEqual(proof_holds(key.spki(), message, bytes.fromhex(case['signature'])),
+                             case['valid'], case['name'])
+        # A proof made here: 64 bytes, good for what it was made for and for
+        # nothing else in the file, and not another key's
+        for case in valid:
+            key = SecretKey(bytes.fromhex(case['key']), labels)
+            proof = key.prove(case['purpose'], case['host'], case['challenge'], bytes.fromhex(case['box']))
+            self.assertEqual(len(proof), 64)
+            self.assertTrue(proof_holds(key.spki(), bytes.fromhex(case['message']), proof))
+            for other in others:
+                self.assertFalse(proof_holds(key.spki(), bytes.fromhex(other['message']), proof), other['name'])
+            stranger = [k for k in keys if k.key != key.key][0]
+            self.assertFalse(proof_holds(stranger.spki(), bytes.fromhex(case['message']), proof))
+            self.assertFalse(proof_holds(key.spki(), bytes.fromhex(case['message']), proof[:63]))
+
+    @testutil.psinode_test
+    def test_key_set_up(self, cluster):
+        # SET-UP BY KEY, BEHIND THE ONE-TIME PASSWORD, on a node that is not
+        # a test node: the password that arms a passkey's enrolment arms
+        # this, its wrong tries are counted once for both, and it is spent
+        # by the set-up.
+        a = no_test_mode(cluster, 'a', env={VARIABLE: PASSWORD})
+        admin = KeyAdmin(a)
+        (key, other) = vector_keys()[:2]
+        begin_key = '/admin-login/key/enroll/begin'
+        finish_key = '/admin-login/key/enroll/finish'
+        begin_passkey = '/admin-login/enroll/begin'
+        right = {'password': PASSWORD}
+
+        state = admin.state()
+        self.assertEqual((state['enrolled'], state['armed'], state['keyAdmin'], state['signedIn'], state['authorized']),
+                         (False, True, False, False, False))
+        # Only the admin host's own pages may post, as to the passkey's routes
+        for path in KEY_ROUTES:
+            self.assertEqual(admin.post(path, right, origin=False).status_code, 403, path)
+            self.assertEqual(admin.post(path, right, origin='https://evil.a').status_code, 403, path)
+        # No admin yet: there is nothing to sign in to
+        self.assertEqual(admin.post('/admin-login/key/begin', {}).status_code, 409)
+
+        # A WRONG PASSWORD is refused in the passkey's words and counted in
+        # the passkey's count: FIVE WRONG TRIES IN ALL close both ways until
+        # the node starts again, not five for each. Three here and two
+        # there: neither route had five of its own. (The fault: a count of
+        # its own for the key's route, which gives a guesser ten tries.)
+        wrong = {'password': PASSWORD + '!'}
+        for path in [begin_key, begin_passkey, begin_key, begin_passkey, begin_key]:
+            self.assertTrue(admin.state()['armed'], path)
+            reply = admin.post(path, wrong)
+            self.assertEqual((reply.status_code, reply.json()), (403, {'error': 'Wrong password'}), path)
+        self.assertFalse(admin.state()['armed'])
+        for path in [begin_key, begin_passkey]:
+            self.assertEqual(admin.post(path, right).status_code, 409, path)
+        # Until the node starts again
+        restart(a)
+        self.assertTrue(admin.state()['armed'])
+
+        # THE RIGHT PASSWORD: a challenge, the admin host and the vault's
+        # challenge, and nothing else; and the password is not spent by it
+        reply = admin.post(begin_key, right)
+        self.assertEqual(reply.status_code, 200, reply.text)
+        begun = reply.json()
+        self.assertEqual(sorted(begun), ['challenge', 'rpId', 'vault'])
+        self.assertEqual(begun['rpId'], admin.host)
+        self.assertEqual(sorted(begun['vault']), ['nonce', 'publicKey'])
+        self.assertEqual((len(unb64(begun['vault']['publicKey'])), len(unb64(begun['vault']['nonce']))), (65, 32))
+        self.assertNotIn('Set-Cookie', reply.headers)
+        self.assertTrue(admin.state()['armed'])
+
+        def set_up(begun, signer, purpose='enroll', host=None):
+            '''A set-up of `key` whose proof is `signer`'s, made for `purpose` at `host`'''
+            body = admin.finish_body(signer, begun, purpose, host)
+            body['publicKey'] = b64(key.spki())
+            return admin.post(finish_key, body)
+        def nothing_was_set_up(reply, why):
+            self.assertEqual(reply.status_code, 400, why + ': ' + reply.text)
+            self.assertNotIn('Set-Cookie', reply.headers, why)
+            state = admin.state()
+            self.assertEqual((state['enrolled'], state['keyAdmin'], state['armed']), (False, False, True), why)
+        # A PROOF THAT IS NOT THIS KEY'S, FOR THIS SET-UP, AT THIS HOST sets
+        # nothing up and spends nothing: one made for a sign-in ...
+        nothing_was_set_up(set_up(begun, key, purpose='sign-in'), 'a proof made for a sign-in')
+        # ... (whose challenge was used up by it: the right proof comes too late)
+        nothing_was_set_up(set_up(begun, key), 'a challenge that was used')
+        # ... one made for another host, and one that another key made
+        begun = admin.post(begin_key, right).json()
+        nothing_was_set_up(set_up(begun, key, host='x-admin.b'), 'a proof made for another host')
+        begun = admin.post(begin_key, right).json()
+        nothing_was_set_up(set_up(begun, other), "another key's proof")
+
+        # SET UP: the visitor is signed in, the state says that the admin is
+        # a key, and the node's vault is made by the key's unlock secret as
+        # by a passkey's
+        spare = admin.post(begin_key, right).json()
+        reply = admin.enroll_key(key)
+        self.assertEqual(reply.status_code, 200, reply.text)
+        self.assertEqual(reply.json(), {'signedIn': True, 'vault': 'made'})
+        session = dict(REMOTE, **session_of(reply))
+        state = admin.state(session)
+        self.assertEqual((state['enrolled'], state['keyAdmin'], state['armed'], state['signedIn'], state['authorized']),
+                         (True, True, False, True, True))
+        # (To anybody: that the admin is a key, and no more of it.)
+        state = admin.state(REMOTE)
+        self.assertEqual((state['enrolled'], state['keyAdmin'], state['armed'], state['signedIn'], state['authorized']),
+                         (True, True, False, False, False))
+        # The session is an admin's
+        for path in ['/config', '/admin_accounts', '/native/admin/status']:
+            self.assertEqual(admin.get(path, session).status_code, 200, path)
+            self.assertEqual(admin.get(path, REMOTE).status_code, 401, path)
+        # The vault knows the admin by the key's identifier, where a passkey's id stands
+        view = admin.vault(session)
+        self.assertEqual((view['state'], view['development'], view['thisCredential'], view['canUnlock']),
+                         ('unlocked', False, {'id': key.id.hex(), 'status': 'sealed'}, True))
+
+        # THE PASSWORD IS SPENT: a second set-up is refused, with the
+        # password again and with a challenge that was given before the
+        # first set-up was done; and the admin is the key it was
+        self.assertEqual(admin.post(begin_key, right).status_code, 409)
+        body = admin.finish_body(other, spare, 'enroll')
+        body['publicKey'] = b64(other.spki())
+        reply = admin.post(finish_key, body)
+        self.assertEqual(reply.status_code, 409, reply.text)
+        self.assertNotIn('Set-Cookie', reply.headers)
+        self.assertEqual(admin.sign_in_key(other).status_code, 403)
+        # ... and after a restart with the same password
+        restart(a)
+        state = admin.state()
+        self.assertEqual((state['enrolled'], state['keyAdmin'], state['armed']), (True, True, False))
+        self.assertEqual(admin.post(begin_key, right).status_code, 409)
+        self.assertEqual(admin.post(begin_passkey, right).status_code, 409)
+        # The restart locked the vault the key made, and the key unlocks it
+        reply = admin.sign_in_key(key)
+        self.assertEqual((reply.status_code, reply.json()), (200, {'signedIn': True, 'vault': 'unlocked'}))
+
+        # Neither the password nor the key nor its unlock secret is in the log
+        log = log_of(a)
+        for secret in [PASSWORD, key.key.hex(), key.secret().hex()]:
+            self.assertNotIn(secret, log)
+        self.nothing_told(admin, key)
+
+    @testutil.psinode_test
+    def test_key_sign_in(self, cluster):
+        # SIGN-IN BY KEY: the right proof gives a session; anything else is
+        # refused, and a proof serves for one challenge of this node, for a
+        # sign-in, with the one box it came with.
+        a = no_test_mode(cluster, 'a', env={VARIABLE: PASSWORD})
+        admin = KeyAdmin(a)
+        (key, other) = vector_keys()[:2]
+        finish = '/admin-login/key/finish'
+        reply = admin.enroll_key(key)
+        self.assertEqual(reply.status_code, 200, reply.text)
+        first = dict(REMOTE, **session_of(reply))
+
+        # `begin`: the challenge, the admin host and the vault's challenge.
+        # Nothing that is made from the key: the page makes its own.
+        reply = admin.post('/admin-login/key/begin', {})
+        self.assertEqual(reply.status_code, 200, reply.text)
+        begun = reply.json()
+        self.assertEqual(sorted(begun), ['challenge', 'rpId', 'vault'])
+        self.assertEqual(begun['rpId'], admin.host)
+        self.assertEqual(sorted(begun['vault']), ['nonce', 'publicKey'])
+        self.assertNotIn('Set-Cookie', reply.headers)
+
+        # The admin's key: a session, and the vault's word with it
+        reply = admin.post(finish, admin.finish_body(key, begun, 'sign-in'))
+        self.assertEqual((reply.status_code, reply.json()), (200, {'signedIn': True, 'vault': 'unlocked'}))
+        session = dict(REMOTE, **session_of(reply))
+        state = admin.state(session)
+        self.assertEqual((state['signedIn'], state['authorized'], state['keyAdmin']), (True, True, True))
+        self.assertEqual(admin.get('/config', session).status_code, 200)
+
+        def refused(reply, why, words=NOT_THE_KEY):
+            '''403 in the node's words (`words`; None: whatever it says), and no session'''
+            self.assertEqual(reply.status_code, 403, why + ': ' + reply.text)
+            if words is not None:
+                self.assertEqual(reply.json(), {'error': words}, why)
+            self.assertNotIn('Set-Cookie', reply.headers, why)
+
+        # A KEY THAT IS NOT THE ADMIN'S, well-formed and with a proof of
+        # its own: the node's words, and no session
+        refused(admin.sign_in_key(other), "a key that is not the admin's")
+
+        # A CHALLENGE IS GOOD ONCE: the request that signed in, sent again ...
+        body = admin.finish_body(key, admin.key_begin(), 'sign-in')
+        self.assertEqual(admin.post(finish, body).status_code, 200)
+        refused(admin.post(finish, body), 'a challenge used twice', None)
+        # ... and a challenge that a refused try used is not good for the right proof
+        begun = admin.key_begin()
+        refused(admin.post(finish, admin.finish_body(other, begun, 'sign-in')), "another key's proof")
+        refused(admin.post(finish, admin.finish_body(key, begun, 'sign-in')), 'a challenge that a refused try used', None)
+
+        # THE ADMIN'S OWN SIGNATURE, MADE FOR SOMETHING ELSE, is not a
+        # sign-in here: for another host, and for the purpose "enroll"
+        refused(admin.sign_in_key(key, host='x-admin.b'), 'a proof made for another host')
+        refused(admin.sign_in_key(key, purpose='enroll'), 'a proof made for a set-up')
+        # ... nor with another box than the one it was made over (the same
+        # secret sealed again), nor with the box left out
+        begun = admin.key_begin()
+        body = admin.finish_body(key, begun, 'sign-in')
+        body['box'] = b64(admin.box_for(key, begun))
+        refused(admin.post(finish, body), 'a proof made over another box')
+        body = admin.finish_body(key, admin.key_begin(), 'sign-in')
+        del body['box']
+        refused(admin.post(finish, body), 'a proof made over a box that was not sent')
+
+        # None of that locked anybody out or ended a session
+        self.assertEqual(admin.get('/config', first).status_code, 200)
+        self.assertEqual(admin.get('/config', session).status_code, 200)
+        self.assertEqual(admin.vault(session)['state'], 'unlocked')
+
+        # A restart locks the vault. A key that is not the admin's leaves
+        # it locked; the admin's unlocks it.
+        restart(a)
+        self.assertEqual(admin.vault(session)['state'], 'locked')
+        refused(admin.sign_in_key(other), "a key that is not the admin's, on a locked node")
+        self.assertEqual(admin.vault(session)['state'], 'locked')
+        reply = admin.sign_in_key(key)
+        self.assertEqual((reply.status_code, reply.json()), (200, {'signedIn': True, 'vault': 'unlocked'}))
+        self.assertEqual(admin.vault(session)['state'], 'unlocked')
+
+        # Sign out, and in again with the key
+        session = dict(REMOTE, **session_of(reply))
+        self.assertEqual(admin.post('/admin-login/out', None, session).status_code, 204)
+        self.assertFalse(admin.state(session)['signedIn'])
+        self.assertEqual(admin.get('/config', session).status_code, 401)
+        reply = admin.sign_in_key(key)
+        self.assertEqual(reply.status_code, 200, reply.text)
+        self.assertEqual(admin.get('/config', dict(REMOTE, **session_of(reply))).status_code, 200)
+
+        log = log_of(a)
+        for secret in [key.key.hex(), key.secret().hex()]:
+            self.assertNotIn(secret, log)
+        self.nothing_told(admin, key)
+
+    @testutil.psinode_test
+    def test_nothing_of_the_key_is_told(self, cluster):
+        # NOTHING THAT IS MADE FROM THE KEY IS TOLD TO A CALLER WITHOUT A
+        # SESSION: not the public key and not the identifier that is its
+        # hash. A person may set up a key of their own that can be guessed,
+        # and either value would let a guess be tested without the node.
+        # Every reply here to a caller that shows no session is searched
+        # for both, in each spelling (`told_of`); the other cases end with
+        # the same search of their own replies, refusals included.
+        a = no_test_mode(cluster, 'a', env={VARIABLE: PASSWORD})
+        admin = KeyAdmin(a)
+        (key, other) = vector_keys()[:2]
+        reply = admin.enroll_key(key)
+        self.assertEqual(reply.status_code, 200, reply.text)
+        session = dict(REMOTE, **session_of(reply))
+
+        # What anybody may ask, asked over the node's socket and as a remote visitor
+        for headers in [{}, REMOTE]:
+            state = admin.state(headers)
+            self.assertEqual((state['enrolled'], state['keyAdmin'], state['signedIn'], state['authorized']),
+                             (True, True, False, False))
+            reply = admin.post('/admin-login/key/begin', {}, headers)
+            self.assertEqual(reply.status_code, 200, reply.text)
+            self.assertEqual(sorted(reply.json()), ['challenge', 'rpId', 'vault'])
+            # (A passkey's `begin` names the admin's identifier: on this
+            # node it is refused before it says anything.)
+            self.assertEqual(admin.post('/admin-login/begin', {}, headers).status_code, 409)
+            self.assertEqual(admin.get('/vault', headers).status_code, 401)
+            self.assertEqual(admin.get('/config', headers).status_code, 401)
+            self.assertEqual(admin.post('/admin-login/token', None, headers).status_code, 401)
+            for path in ['/admin-login/enroll/begin', '/admin-login/key/enroll/begin']:
+                self.assertEqual(admin.post(path, {'password': PASSWORD}, headers).status_code, 409, path)
+            self.assertEqual(admin.get('/', headers).status_code, 200)
+        # The refusals of a sign-in, and a sign-in itself
+        self.assertEqual(admin.sign_in_key(other).status_code, 403)
+        self.assertEqual(admin.sign_in_key(key, purpose='enroll').status_code, 403)
+        body = admin.finish_body(key, admin.key_begin(), 'sign-in')
+        self.assertEqual(admin.post('/admin-login/key/finish', body).status_code, 200)
+        self.assertEqual(admin.post('/admin-login/key/finish', body).status_code, 403)
+
+        # THE SEARCH FINDS WHAT IT LOOKS FOR: the key's own session is told
+        # its identifier (the vault lists its admins by it) ...
+        own = admin.get('/vault', session)
+        self.assertEqual(own.status_code, 200, own.text)
+        self.assertIn('the identifier in hex', told_of(key, own))
+        # ... and nobody without it was told anything
+        self.nothing_told(admin, key)
+
+    @testutil.psinode_test
+    def test_one_admin_of_one_kind(self, cluster):
+        # A NODE HAS ONE ADMIN, OF ONE KIND: where the admin is a key the
+        # passkey's routes refuse, and where it is a passkey the key's do,
+        # each in words that say which it is.
+        a = no_test_mode(cluster, 'a', env={VARIABLE: PASSWORD})
+        admin = KeyAdmin(a)
+        (key, other) = vector_keys()[:2]
+        self.assertEqual(admin.enroll_key(key).status_code, 200)
+        passkey = Passkey()
+        challenge = b64(os.urandom(32))
+        client = admin.client_data('webauthn.get', challenge)
+        auth = admin.auth_data(0x05)
+        assertion = {'challenge': challenge, 'credentialId': b64(passkey.id), 'clientDataJSON': b64(client),
+                     'authenticatorData': b64(auth), 'signature': b64(passkey.sign(auth, client))}
+        for (path, body) in [('/admin-login/begin', {}), ('/admin-login/finish', assertion)]:
+            reply = admin.post(path, body)
+            self.assertEqual((reply.status_code, reply.json()), (409, {'error': ADMIN_IS_KEY}), path)
+            self.assertNotIn('Set-Cookie', reply.headers, path)
+        # Nor is a passkey enrolled beside the key (the password is spent, and the admin is set up)
+        self.assertEqual(admin.post('/admin-login/enroll/begin', {'password': PASSWORD}).status_code, 409)
+        enrolment = {'challenge': challenge, 'credentialId': b64(passkey.id),
+                     'clientDataJSON': b64(admin.client_data('webauthn.create', challenge)),
+                     'authenticatorData': b64(admin.auth_data(0x45)),
+                     'publicKey': b64(passkey.spki()), 'algorithm': -7}
+        reply = admin.post('/admin-login/enroll/finish', enrolment)
+        self.assertIn(reply.status_code, (400, 409), reply.text)
+        self.assertNotIn('Set-Cookie', reply.headers)
+        # The admin is the key it was
+        state = admin.state()
+        self.assertEqual((state['enrolled'], state['keyAdmin']), (True, True))
+        self.assertEqual(admin.sign_in_key(key).status_code, 200)
+        self.nothing_told(admin, key)
+
+        # A node whose admin is a passkey
+        b = no_test_mode(cluster, 'b', env={VARIABLE: PASSWORD})
+        other_admin = KeyAdmin(b)
+        self.assertEqual(other_admin.enroll(passkey).status_code, 200)
+        state = other_admin.state()
+        self.assertEqual((state['enrolled'], state['keyAdmin']), (True, False))
+        challenge = b64(os.urandom(32))
+        proof = {'challenge': challenge, 'signature': b64(key.prove('sign-in', other_admin.host, challenge))}
+        set_up = {'challenge': challenge, 'publicKey': b64(key.spki()),
+                  'signature': b64(key.prove('enroll', other_admin.host, challenge))}
+        for (path, body) in [('/admin-login/key/enroll/begin', {'password': PASSWORD}),
+                             ('/admin-login/key/enroll/finish', set_up),
+                             ('/admin-login/key/begin', {}),
+                             ('/admin-login/key/finish', proof)]:
+            reply = other_admin.post(path, body)
+            self.assertEqual((reply.status_code, reply.json()), (409, {'error': ADMIN_IS_PASSKEY}), path)
+            self.assertNotIn('Set-Cookie', reply.headers, path)
+        # The admin is the passkey it was
+        state = other_admin.state()
+        self.assertEqual((state['enrolled'], state['keyAdmin']), (True, False))
+        self.assertEqual(other_admin.sign_in(passkey).status_code, 200)
 
 if __name__ == '__main__':
     testutil.main()
