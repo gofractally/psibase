@@ -4903,14 +4903,45 @@ TEST_CASE("x-admin key: the same 32 bytes unlock the same vault as a passkey's a
    // The key's 32 bytes stand where a passkey's PRF answer stands: the
    // vault is shown the same unlock secret in the same box, under the
    // admin's id, and cannot tell which it was.
+   //
+   // x-admin makes no unlock secret (the page does), so the two sides are
+   // taken from where each page is held to a number, and not from one
+   // function of this test called twice. BY A PASSKEY: what the passkey
+   // page's own vector gives for an answer of 0x66 thirty-two times
+   // (packages/local/XAdmin/ui/test/vault-box.test.mjs). BY THE KEY'S
+   // ROUTE: the `unlockSecret` that the definition holds for the key of
+   // the same 32 bytes (rust/node/psinode-vault, admin-key-vectors.json),
+   // to which the page's code for a key is held. A key's route that made
+   // its unlock secret in any other way would have another number there,
+   // and the passkey below would not open the vault the key made.
    Fixture f{Fixture::production};
    f.start(password);
    std::array<unsigned char, 32> bytes;
    bytes.fill(0x66);
-   const AdminKey key{bytes};
-   CHECK(hex(key.unlock) == hex(secretOf(0x66)));
+   auto secretFrom = [](std::string_view text)
+   {
+      auto raw = unhex(text);
+      REQUIRE(raw.size() == 32);
+      Secret secret;
+      std::copy(raw.begin(), raw.end(), secret.begin());
+      return secret;
+   };
+   const Secret byAPasskey =
+       secretFrom("32f8c80765f8ad5cf66a3324b1f95747ec963a95e85f4e0367e1433a0c0cb97e");
+   auto        vectors = adminKeyVectors();
+   const auto* keys    = vectors.find("keys");
+   REQUIRE(keys);
+   REQUIRE(keys->as_array());
+   REQUIRE(keys->as_array()->size() >= 2);
+   const auto& same    = (*keys->as_array())[0];
+   const auto& another = (*keys->as_array())[1];
+   REQUIRE(vectorText(same, "key") == hex(bytes));
+   REQUIRE(vectorText(another, "key") != hex(bytes));
+   AdminKey key{bytes};
+   key.unlock                = secretFrom(vectorText(same, "unlockSecret"));
+   const Secret ofAnotherKey = secretFrom(vectorText(another, "unlockSecret"));
 
-   // The vault is made by the key's set-up
+   // The vault is made by the key's set-up, with the number of the key's route
    auto made = f.keyEnroll(key);
    REQUIRE(as<VaultSignedIn>(made).vault == "made");
    auto session = cookieOf(made);
@@ -4918,14 +4949,15 @@ TEST_CASE("x-admin key: the same 32 bytes unlock the same vault as a passkey's a
    REQUIRE(f.post("/vault/lock", "", {remote, cookie(session)}).status == HttpStatus::ok);
 
    // ... and unlocked by a PASSKEY of the same id whose answer is the
-   // same 32 bytes. (Another answer is not this admin's.)
+   // same 32 bytes, with the number of the passkey's page. (What the
+   // key's route makes of another key is not this admin's.)
    Passkey passkey;
    passkey.id = key.identifier;
    f.enrolled(passkey);
    CHECK(!f.state().keyAdmin);
-   CHECK(f.vaultSignIn(secretOf(0x67)).first == theOneSentence);
+   CHECK(f.vaultSignIn(ofAnotherKey).first == theOneSentence);
    CHECK(f.vault({remote, cookie(session)}).state() == "locked");
-   CHECK(f.vaultSignIn(secretOf(0x66)).first == "unlocked");
+   CHECK(f.vaultSignIn(byAPasskey).first == "unlocked");
    CHECK(f.vault({remote, cookie(session)}).state() == "unlocked");
 
    // ... and by the KEY again, with the admin a secret key once more
