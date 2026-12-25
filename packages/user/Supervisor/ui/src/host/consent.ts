@@ -37,8 +37,10 @@
 //                may join (`JOINABLE_GUARDED`: `accounts`); the key
 //                store has every listed s entered as `u` too (the user
 //                decided on s's own page as `u`). `how` is `once` or
-//                `standing`, and both are signed alike; a `how` this code
-//                does not know is refused. WHAT IS NOT CHECKED HERE,
+//                `standing`, and both are signed alike (but the file
+//                store's `standing`: A WRITE INTO THE APP'S FOLDER WITH THE
+//                APP'S OWN ACTIONS, below); a `how` this code does not
+//                know is refused. WHAT IS NOT CHECKED HERE,
 //                because nothing here could check it: that s's plugin
 //                really consulted the user's approval, or its own kept
 //                permission, before it said so. `joined` is the broker's
@@ -246,6 +248,26 @@
 // word (`under`); the check does not rest on it: whatever is signed this
 // way is these actions, whoever made them, and the worst they do is write
 // `p`'s own folder within the user's quota.
+//
+// A WRITE INTO THE APP'S FOLDER WITH THE APP'S OWN ACTIONS (`joined` names the
+// file store with `standing`): the same write, as part of a transaction the
+// page's own app's plugin opened (the file store's `app_write_into` /
+// `app_remove_from`), so that the file is stored if and only if the app's own
+// actions are applied. What is signed is held to a PINNED SHAPE, from the
+// bytes alone:
+//   FIRST the write exactly as above (at most `APP_FOLDER_CHUNK_ACTIONS`
+//     `putChunks`, then ONE `setAppPath(app, path, id)` with app = `p`; an
+//     empty id is a removal), and no other action of the file store anywhere;
+//   THEN one or more actions, every one of them `p`'s own (as OWN judges it:
+//     `p`'s, or a service whose FRONT is `p`).
+// Nothing else is mixed in: the file store is the ONE joined service, and no
+// evidence rides on it. As for the write alone, the file store need not be
+// entered as `u`, and never from the terminal page. THIS IS ALL THAT A JOINED
+// `standing` OF THE FILE STORE SIGNS, as it is all that `under` it signs: its
+// plugin keeps no standing permission of another kind, so its `standing` on
+// any other list of actions is refused, whatever else holds. (A joined `once`
+// of the file store is JOINED as it was: its plugin's word that the user
+// decided on its own page, with its session.)
 //
 // A FRONT (policy, by service; the owner's ruling): a service that names a
 // front has NO CLIENT PLUGIN OF ITS OWN, and no page: the front's plugin
@@ -470,7 +492,7 @@ export type ConsentStores = {
 export type { OwnKeys };
 
 export type Checked = {
-    branch: "own" | "standing" | "joined" | "app-folder" | "background";
+    branch: "own" | "standing" | "joined" | "app-folder" | "app-folder-own" | "background";
     /** Exactly what may be signed, in order. */
     actions: PackedAction[];
     /**
@@ -524,6 +546,26 @@ const appFolderShape = (rest: PackedAction[], page: string): string | undefined 
     const write = conditional ? setAppPathIfOf(last.data) : setAppPathOf(last.data);
     if (!write) return "setAppPath's arguments are not a write into an app's folder";
     if (write.app !== app) return `a page of ${page} writes ${page}'s own folder, not another app's`;
+    return undefined;
+};
+
+/**
+ * Why `rest` is not a write into `page`'s own folder FOLLOWED BY `page`'s own actions (A WRITE INTO THE APP'S FOLDER
+ * WITH THE APP'S OWN ACTIONS, above); undefined: it is. From the bytes alone.
+ */
+const appFolderThenOwn = (rest: PackedAction[], page: string): string | undefined => {
+    const files = number(FILES_APP);
+    const app = number(page);
+    if (files === undefined || app === undefined) return "the file store or the page's app is not an account";
+    let write = 0;
+    while (write < rest.length && rest[write].service === files) ++write;
+    if (write === 0) return "the write into the app's folder comes first";
+    const wrong = appFolderShape(rest.slice(0, write), page);
+    if (wrong) return wrong;
+    const own = rest.slice(write);
+    if (own.length === 0) return `the write is followed by an action of ${page}'s own`;
+    if (own.some((a) => a.service === files)) return "the write into the app's folder comes first, once, and nothing else of the file store follows";
+    if (own.some((a) => ownerNumber(a.service) !== app)) return `after the write only ${page}'s own actions follow`;
     return undefined;
 };
 
@@ -866,6 +908,16 @@ export const checkHostTransaction = async (packed: Uint8Array, claims: Claims, s
             // (A service that names a front has no plugin that could have joined: its front joins, with its actions.)
             const front = joined.find((j) => fronted(j.service));
             if (front) return no(`${front.service} has no client plugin of its own: the plugin of ${ownerOf(front.service)} builds its actions, and it is ${ownerOf(front.service)} that joins`);
+            // THE FILE STORE'S `standing`: a write into the page's own app's folder, then the app's own actions; the
+            // shape is the protection, and it is ALL that is signed on that word. (The terminal page was refused
+            // above, as for every joined transaction. Files need not be entered as the user: the grant is the chain's.)
+            if (joined.some((j) => j.service === FILES_APP && j.how === "standing")) {
+                if (joined.length !== 1) return no("app-folder: a write into an app's folder rides the page's own app's actions, and no other app's");
+                if (evidence.length > 0) return no("evidence: a transaction with evidence does not carry a write into an app's folder");
+                const wrong = appFolderThenOwn(rest, page);
+                if (wrong) return no(`app-folder: ${wrong}`);
+                return signed({ branch: "app-folder-own", actions, evidence: [] });
+            }
             const named = new Set([number(page), ...joined.map((j) => number(j.service))]);
             const stray = rest.find((a) => !named.has(ownerNumber(a.service)));
             if (stray) return no(`an action of a service that is neither ${page} nor one whose plugin said the user allowed it is not signed for a page of ${page}`);
