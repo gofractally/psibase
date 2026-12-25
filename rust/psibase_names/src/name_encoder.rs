@@ -19,6 +19,34 @@ const fn total(row: usize) -> u64 {
     MODEL[row + 19] as u64 | (MODEL[row + 20] as u64) << 8
 }
 
+/// What the coder's model gives the letter `next` after the letter
+/// `previous`: the exponent of its weight (the weight is 2 to that power)
+/// and the total of the weights `previous` is followed by. The chance the
+/// model gives `next` there is the weight over the total, so a name takes
+/// about the sum of `log2(total) - exponent` bits over its letters and its
+/// end.
+///
+/// Both are bytes of a name's spelling; 0 stands for the start of a name
+/// as `previous` and for its end as `next`. None: not a letter of a name.
+pub const fn model_weight(previous: u8, next: u8) -> Option<(u32, u32)> {
+    let (Some(row), Some(symbol)) = (symbol_of(previous), symbol_of(next)) else {
+        return None;
+    };
+    let byte = MODEL[row * ROW_SIZE + symbol / 2];
+    Some((
+        ((byte >> ((symbol & 1) * 4)) & 15) as u32,
+        total(row * ROW_SIZE) as u32,
+    ))
+}
+
+const fn symbol_of(byte: u8) -> Option<usize> {
+    match byte {
+        0 => Some(0),
+        b'-' | b'0'..=b'9' | b'a'..=b'z' => Some(LOOKUP[(byte - b'-') as usize] as usize),
+        _ => None,
+    }
+}
+
 // Read the packed row directly. The first frequency in each byte is
 // stored in its low nibble.
 const fn cumulative(row: usize, symbol: usize) -> u64 {
@@ -180,6 +208,22 @@ pub(crate) const fn decode_bytes(
 pub(crate) fn decode(payload: u64) -> Option<String> {
     let (bytes, len) = decode_bytes(payload)?;
     Some(std::str::from_utf8(&bytes[..len]).ok()?.to_owned())
+}
+
+#[cfg(test)]
+#[test]
+fn model_weight_is_the_coders_own() {
+    for (r, &previous) in SYMBOLS.iter().enumerate() {
+        for (s, &next) in SYMBOLS.iter().enumerate() {
+            let (exponent, sum) = model_weight(previous, next).unwrap();
+            assert_eq!(1u64 << exponent, frequency(r * ROW_SIZE, s));
+            assert_eq!(sum as u64, total(r * ROW_SIZE));
+        }
+    }
+    for byte in [b'A', b'_', b'.', b'/', b':', b'{', 1, 255] {
+        assert_eq!(model_weight(byte, b'a'), None);
+        assert_eq!(model_weight(b'a', byte), None);
+    }
 }
 
 #[cfg(test)]

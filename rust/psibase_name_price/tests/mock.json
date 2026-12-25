@@ -1,0 +1,355 @@
+{
+ "settings": {
+  "pool": 8,
+  "cpx": 3,
+  "len": 1
+ },
+ "names": {
+  "9": {
+   "letters": 1,
+   "bits": 11.653402292517585,
+   "aLetter": 11.653402292517585,
+   "likeliness": 0,
+   "shortness": 1,
+   "adds": 0
+  },
+  "s": {
+   "letters": 1,
+   "bits": 6.8932293071900546,
+   "aLetter": 6.8932293071900546,
+   "likeliness": 0.9999518262205768,
+   "shortness": 1,
+   "adds": 0
+  },
+  "a": {
+   "letters": 1,
+   "bits": 7.888890371465717,
+   "aLetter": 7.888890371465717,
+   "likeliness": 0.7907793337256898,
+   "shortness": 1,
+   "adds": 0
+  },
+  "q": {
+   "letters": 1,
+   "bits": 10.444588277681678,
+   "aLetter": 10.444588277681678,
+   "likeliness": 0.25386800889040384,
+   "shortness": 1,
+   "adds": 0
+  },
+  "ex": {
+   "letters": 2,
+   "bits": 13.490415063534122,
+   "aLetter": 6.745207531767061,
+   "likeliness": 0.7529230166069405,
+   "shortness": 1,
+   "adds": 0.4268268395572322
+  },
+  "qx": {
+   "letters": 2,
+   "bits": 16.720712682955917,
+   "aLetter": 8.360356341477958,
+   "likeliness": 0.5387407052807375,
+   "shortness": 1,
+   "adds": 0.1563649360161381
+  },
+  "ma": {
+   "letters": 2,
+   "bits": 9.763871719119491,
+   "aLetter": 4.8819358595597455,
+   "likeliness": 1,
+   "shortness": 1,
+   "adds": 1
+  },
+  "9j": {
+   "letters": 2,
+   "bits": 24.84569510698835,
+   "aLetter": 12.422847553494176,
+   "likeliness": 2.0215688346935965e-05,
+   "shortness": 1,
+   "adds": 8.261627338240848e-15
+  },
+  "ang": {
+   "letters": 3,
+   "bits": 11.683667932413343,
+   "aLetter": 3.8945559774711143,
+   "likeliness": 1,
+   "shortness": 1,
+   "adds": 1
+  },
+  "dan": {
+   "letters": 3,
+   "bits": 13.442800851925437,
+   "aLetter": 4.480933617308479,
+   "likeliness": 0.915758173583416,
+   "shortness": 1,
+   "adds": 0.7679667389715615
+  },
+  "bob": {
+   "letters": 3,
+   "bits": 16.854572920235935,
+   "aLetter": 5.618190973411978,
+   "likeliness": 0.7523434754173802,
+   "shortness": 1,
+   "adds": 0.42584198436022963
+  },
+  "btc": {
+   "letters": 3,
+   "bits": 21.472994095824188,
+   "aLetter": 7.1576646986080625,
+   "likeliness": 0.5311335331054607,
+   "shortness": 1,
+   "adds": 0.14983427279115427
+  },
+  "xqx": {
+   "letters": 3,
+   "bits": 22.996837088230155,
+   "aLetter": 7.665612362743385,
+   "likeliness": 0.4581455556935455,
+   "shortness": 1,
+   "adds": 0.09616353814678237
+  },
+  "9lj": {
+   "letters": 3,
+   "bits": 32.5616570972435,
+   "aLetter": 10.853885699081166,
+   "likeliness": 1.642411900080136e-05,
+   "shortness": 1,
+   "adds": 4.4304337743262795e-15
+  },
+  "john": {
+   "letters": 4,
+   "bits": 22.794153144214132,
+   "aLetter": 5.698538286053533,
+   "likeliness": 0.6964117967056498,
+   "shortness": 1,
+   "adds": 0.3377523328845111
+  },
+  "alice": {
+   "letters": 5,
+   "bits": 21.302857504206518,
+   "aLetter": 4.260571500841303,
+   "likeliness": 0.8545749028489411,
+   "shortness": 1,
+   "adds": 0.624094568503586
+  },
+  "qzxjv": {
+   "letters": 5,
+   "bits": 37.8355608657034,
+   "aLetter": 7.56711217314068,
+   "likeliness": 0.3994670392351859,
+   "shortness": 1,
+   "adds": 0.06374451953811543
+  },
+  "wallet": {
+   "letters": 6,
+   "bits": 25.281702751427378,
+   "aLetter": 4.213617125237897,
+   "likeliness": 0.8559949994067263,
+   "shortness": 1,
+   "adds": 0.6272110237200761
+  },
+  "michael": {
+   "letters": 7,
+   "bits": 28.134940893422577,
+   "aLetter": 4.0192772704889395,
+   "likeliness": 0.8648649651850018,
+   "shortness": 1,
+   "adds": 0.6469115630424529
+  },
+  "bitcoin": {
+   "letters": 7,
+   "bits": 33.35078966891722,
+   "aLetter": 4.764398524131032,
+   "likeliness": 0.7613019285815816,
+   "shortness": 1,
+   "adds": 0.441235848694069
+  },
+  "satoshi": {
+   "letters": 7,
+   "bits": 27.938679153168618,
+   "aLetter": 3.9912398790240884,
+   "likeliness": 0.8687618308083429,
+   "shortness": 1,
+   "adds": 0.6556954886126051
+  },
+  "mananang": {
+   "letters": 8,
+   "bits": 24.176109452665433,
+   "aLetter": 3.022013681583179,
+   "likeliness": 0.9499299553773536,
+   "shortness": 1,
+   "adds": 0.9999944033171346
+  },
+  "alphabet": {
+   "letters": 8,
+   "bits": 35.377842401665504,
+   "aLetter": 4.422230300208188,
+   "likeliness": 0.7685615979264788,
+   "shortness": 1,
+   "adds": 0.5296132747107372
+  },
+  "exchange": {
+   "letters": 8,
+   "bits": 33.44189512736124,
+   "aLetter": 4.180236890920155,
+   "likeliness": 0.7999067102274648,
+   "shortness": 1,
+   "adds": 0.5970914332316088
+  },
+  "x7q9z2k8": {
+   "letters": 8,
+   "bits": 66.9017897952435,
+   "aLetter": 8.362723724405438,
+   "likeliness": 0.2581542720982557,
+   "shortness": 1,
+   "adds": 0.020070619121976375
+  },
+  "9c6u6u5j": {
+   "letters": 8,
+   "bits": 81.60385847742106,
+   "aLetter": 10.200482309677632,
+   "likeliness": 0.02011163528869722,
+   "shortness": 1,
+   "adds": 9.489972949425745e-06
+  },
+  "9u6u6u5j": {
+   "letters": 8,
+   "bits": 82.8460593798377,
+   "aLetter": 10.355757422479712,
+   "likeliness": 0,
+   "shortness": 1,
+   "adds": 0
+  },
+  "blacksmith": {
+   "letters": 10,
+   "bits": 45.021766446341545,
+   "aLetter": 4.5021766446341545,
+   "likeliness": 0.7582062450618786,
+   "shortness": 0.8,
+   "adds": 0.4067943186465206
+  },
+  "sunflower-garden": {
+   "letters": 16,
+   "bits": 69.29449960687661,
+   "aLetter": 4.330906225429788,
+   "likeliness": 0.780390694380529,
+   "shortness": 0.5,
+   "adds": 0.2772228798841765
+  },
+  "alphabet4434344343543524": {
+   "letters": 24,
+   "bits": 101.47549720426012,
+   "aLetter": 4.228145716844172,
+   "likeliness": 0.7937011382112068,
+   "shortness": 0.3333333333333333,
+   "adds": 0.19443416296256133
+  },
+  "qqqqqqqqqqqqqqqqqqqqqqqq": {
+   "letters": 24,
+   "bits": 123.85154704162811,
+   "aLetter": 5.1604811267345045,
+   "likeliness": 0.6729368652866736,
+   "shortness": 0.3333333333333333,
+   "adds": 0.11850168556652949
+  },
+  "x7q9z2k8v4j6w3p5y1b0h9f8": {
+   "letters": 24,
+   "bits": 206.13838047488983,
+   "aLetter": 8.589099186453742,
+   "likeliness": 0.22883213352858103,
+   "shortness": 0.3333333333333333,
+   "adds": 0.0046596424684995095
+  },
+  "9u6u6u6u6u6u6u6u6u6u6u5j": {
+   "letters": 24,
+   "bits": 238.31611197985646,
+   "aLetter": 9.929837999160686,
+   "likeliness": 0.05516786401713856,
+   "shortness": 0.3333333333333333,
+   "adds": 6.52920152572422e-05
+  },
+  "man120000000000000000000": {
+   "letters": 24,
+   "bits": 63.2509967922676,
+   "aLetter": 2.635458199677817,
+   "likeliness": 1,
+   "shortness": 0.3333333333333333,
+   "adds": 0.38886742605663904
+  },
+  "a-b": {
+   "letters": 3,
+   "bits": 17.928375915985022,
+   "aLetter": 5.976125305328341,
+   "likeliness": 0.7009112024147416,
+   "shortness": 1,
+   "adds": 0.3443412119148976
+  },
+  "x9-z": {
+   "letters": 4,
+   "bits": 28.955680312076247,
+   "aLetter": 7.238920078019062,
+   "likeliness": 0.4938632376043311,
+   "shortness": 1,
+   "adds": 0.12045368687273178
+  }
+ },
+ "lengths": [
+  {
+   "fewestALetter": 6.893,
+   "mostALetter": 11.653,
+   "plainest": "9",
+   "dearest": "s",
+   "top": 1
+  },
+  {
+   "fewestALetter": 4.882,
+   "mostALetter": 12.423,
+   "plainest": "9j",
+   "dearest": "ma",
+   "top": 1
+  },
+  {
+   "fewestALetter": 3.8946666666666663,
+   "mostALetter": 10.854,
+   "plainest": "9lj",
+   "dearest": "ang",
+   "top": 1
+  },
+  {
+   "fewestALetter": 3.38975,
+   "mostALetter": 10.99475,
+   "plainest": "9u5j",
+   "dearest": "mang",
+   "top": 1
+  },
+  {
+   "fewestALetter": 3.2039999999999997,
+   "mostALetter": 10.4694,
+   "plainest": "9wv9j",
+   "dearest": "shang",
+   "top": 1
+  },
+  {
+   "fewestALetter": 3.1445000000000003,
+   "mostALetter": 10.568666666666667,
+   "plainest": "9u6u5j",
+   "dearest": "manang",
+   "top": 1
+  },
+  {
+   "fewestALetter": 3.047,
+   "mostALetter": 10.241857142857143,
+   "plainest": "9lq6u5j",
+   "dearest": "shanang",
+   "top": 1
+  },
+  {
+   "fewestALetter": 2.6354583333333332,
+   "mostALetter": 10.35575,
+   "plainest": "9u6u6u5j",
+   "dearest": "mananang",
+   "top": 0.8571901655881634
+  }
+ ]
+}
