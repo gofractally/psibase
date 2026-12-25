@@ -74,6 +74,16 @@
 //!                                      plugin ended it) or "error" (json: the words). The query
 //!                                      has a request's time until its first answer and none
 //!                                      after; it ends by `cancel`
+//!   table_changed(app, json, now) -> out   rows of a KEPT TABLE of `app`'s plugin changed under
+//!                                      it: another host's instance of the plugin, for the same
+//!                                      user on the same network, wrote them (a browser's other
+//!                                      tab). json: `{ "table", "keys": [hex] }`, the table and the
+//!                                      keys written or removed (none: any row may have changed);
+//!                                      never a row. The plugin is told as the host's own word (the
+//!                                      notification `table_changed`, the crate's `store::Changed`),
+//!                                      reads what it wants by its table calls, and answers its
+//!                                      live queries again. An app whose plugin is not added, or a
+//!                                      json that is not that, tells nobody
 //!   member_contract(member, contract)  before `add_plugin`: what the module the host numbered
 //!                                      `member` gave from its export `contract`. A host that
 //!                                      never says is taken to run modules of contract 1.
@@ -795,6 +805,44 @@ pub unsafe extern "C" fn live(
                     ..Outcome::default()
                 },
             ),
+        }
+    })
+}
+
+/// Rows of a kept table of `app`'s plugin changed under it (another host's
+/// instance of the plugin wrote them): the plugin is told which table and
+/// which keys, as the host's own word, and no row. See the module's text.
+/// Only the plugin of `app` is told, and no other app's: `Broker::notify`
+/// reaches the member at exactly that address, and this broker's only
+/// members are plugins, each under its own app's name (`add_plugin`). A
+/// name no plugin runs under here tells nobody. What is not
+/// `{ "table", "keys" }` with keys of hex is refused, and tells nobody.
+#[no_mangle]
+pub unsafe extern "C" fn table_changed(
+    app: *const u8,
+    app_len: usize,
+    json: *const u8,
+    json_len: usize,
+    now: u64,
+) -> u64 {
+    let (app, json) = (text(app, app_len), text(json, json_len));
+    with(|state| {
+        state.broker.set_now(now);
+        // (IJson: a key is one string of hex, as a host writes keys in
+        // every table call; plain JSON would want a list of numbers.)
+        match psio::from_ijson::<psibase_client_plugin::store::Changed>(&json) {
+            Ok(changed) => {
+                state.broker.notify(
+                    &app,
+                    psibase_client_plugin::store::TABLE_CHANGED,
+                    psio::to_pssz(&changed),
+                );
+                state.settle(now, Outcome::default())
+            }
+            _ => give(&Outcome {
+                error: Some("table_changed: not a table and its keys".to_string()),
+                ..Outcome::default()
+            }),
         }
     })
 }

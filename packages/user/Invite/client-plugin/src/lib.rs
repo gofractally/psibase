@@ -32,7 +32,7 @@ pub struct Link {
     pub id: u32,
     pub secret: String,
 }
-table!(Link, persistent, u32, |row| row.id);
+table!(Link, shared, u32, |row| row.id);
 
 /// What the inviter noted about an invite, ON THIS DEVICE: kept by the host
 /// for this device, this network and this account, as `Link` is. It is in
@@ -49,7 +49,7 @@ pub struct Label {
     /// not known.
     pub contact: String,
 }
-table!(Label, persistent, u32, |row| row.id);
+table!(Label, shared, u32, |row| row.id);
 
 /// The wallet's plugin's method this one calls, declared here so that
 /// this crate does not link the wallet's.

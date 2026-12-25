@@ -6,7 +6,7 @@ use crate::call::{Call, Remote, Stream, Streaming};
 use crate::envelope::HOST;
 use crate::names::AccountNumber;
 use crate::page::{Connection, Page};
-use crate::store::Write;
+use crate::store::{TableBucket, Write};
 use crate::Result;
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 
@@ -302,9 +302,21 @@ crate::interface! {
         fn dismiss(request: String);
         /// See [`dismiss_to`]. A host without it answers "no such method".
         fn dismiss_to(request: String, asker: String, back: String);
-        fn table_get(table: String, key: Vec<u8>) -> Option<Vec<u8>>;
-        fn table_range(table: String, page: Page) -> Connection<Vec<u8>>;
-        fn table_apply(writes: Vec<Write>) -> bool;
+        // ---- the calling plugin's KEPT tables (use [`crate::Table`] and
+        // [`crate::Batch`]). The host keeps them in two buckets, `local`
+        // (this device) and `shared` (all devices of this user), and
+        // EVERY call names the bucket of the tables it touches, by the
+        // word the table's declaration says ([`crate::store::Bucket`]). A
+        // call that names none is refused ("this plugin was built before
+        // tables said local or shared: build it again"), and so is one
+        // that names another bucket for a table than a call before it: a
+        // table has one bucket ([`crate::store::Buckets`]). ----
+        fn table_get(table: String, key: Vec<u8>, bucket: Option<String>) -> Option<Vec<u8>>;
+        fn table_range(table: String, page: Page, bucket: Option<String>) -> Connection<Vec<u8>>;
+        /// Applies the writes together, or (a condition fails) none.
+        /// `buckets`: the bucket of every table a write names. The group is
+        /// ONE write on the device whichever buckets its tables are in.
+        fn table_apply(writes: Vec<Write>, buckets: Option<Vec<TableBucket>>) -> bool;
         // ---- the user's own files (see [`pick_files`]); a host without
         // them answers "no such method" ----
         /// The host shows ITS OWN chooser and answers what the user chose
@@ -1224,7 +1236,7 @@ pub fn subscribe(query: impl Into<String>) -> Stream<Update> {
 /// consequences). It is how one app asks another for the user's data:
 ///
 /// 1. The plugin that is asked (and has no permission on record for the
-///    caller) writes the request down in a PERSISTENT table of its own,
+///    caller) writes the request down in a KEPT table of its own,
 ///    under an id, calls `present(route, id)`, and answers its caller AT
 ///    ONCE with [`crate::Error::needs_user`]. Nothing waits in the plugin.
 /// 2. The client brings the app's view to the front and tells it

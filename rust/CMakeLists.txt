@@ -327,6 +327,15 @@ add_test(
 )
 set_tests_properties(rs-test-client-plugin-runtime PROPERTIES TIMEOUT 1200)
 
+# The examples in its documentation, which `--lib --tests` does not run: among
+# them the two `table!` declarations that must NOT compile (one with no word
+# for where the table is kept, one with `persistent`).
+add_test(
+    NAME rs-test-client-plugin-runtime-doc
+    COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR} -p psibase_client_plugin --doc
+)
+set_tests_properties(rs-test-client-plugin-runtime-doc PROPERTIES TIMEOUT 1200)
+
 # Unit tests of the browser signing plugin, run natively.
 add_test(
     NAME plugin-web-crypto-tests

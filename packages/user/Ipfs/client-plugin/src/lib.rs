@@ -74,7 +74,7 @@ pub struct UploadRow {
     /// Every chunk before this one is known to be stored.
     pub next_chunk: u32,
 }
-table!(UploadRow as "Upload", persistent, String, |row| row.upload.id.clone());
+table!(UploadRow as "Upload", local, String, |row| row.upload.id.clone());
 
 /// An upload's chunks, in order: written once, when the file is hashed.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
@@ -85,7 +85,7 @@ pub struct UploadChunks {
     /// The size of the last chunk (every other is 1,048,576 bytes).
     pub last: u32,
 }
-table!(UploadChunks, persistent, String, |row| row.id.clone());
+table!(UploadChunks, local, String, |row| row.id.clone());
 
 impl UploadChunks {
     fn count(&self) -> usize {

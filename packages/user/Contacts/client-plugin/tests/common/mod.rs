@@ -17,6 +17,7 @@ use psibase_client_plugin::rt::{self, testing as broker};
 use psibase_client_plugin::stamp::Stamp;
 use psibase_client_plugin::store::Store;
 use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
 
 pub const VIEW: &str = "contacts/view";
 
@@ -83,6 +84,10 @@ pub const PERMISSIONS: &str = "{ permissions { app what since } }";
 
 pub struct Host {
     pub store: Store,
+    /// THE DEVICE'S ROWS, where this host is one of several of the same
+    /// user on one device (each frame of an app its own host): the
+    /// plugin's tables are kept there, and `store` is not used.
+    pub device: Option<Arc<Mutex<Store>>>,
     /// The accounts of the network.
     pub accounts: Vec<String>,
     /// What the user decided in Profiles about Contacts.
@@ -114,6 +119,11 @@ pub struct Host {
     /// `release_writes`.
     pub hold_writes: bool,
     pub held_writes: Vec<Envelope>,
+    /// The host does not answer a read of a whole table when it is asked:
+    /// `release_ranges` answers it, with the rows AS THEY WERE WHEN IT WAS
+    /// ASKED (a read that is under way while the rows change).
+    pub hold_ranges: bool,
+    held_ranges: Vec<(u64, Vec<u8>)>,
     /// The items of the streams that are open, by request.
     pub items: BTreeMap<u64, Vec<Live>>,
     /// The replies that came, by the request they answer.
@@ -134,9 +144,20 @@ impl Host {
     }
 
     pub fn start_as(user: &str, store: Store) -> Host {
+        Host::start_over(user, store, None)
+    }
+
+    /// A host of `user` that keeps the plugin's tables in `device`, as
+    /// every other host of that user on the device does.
+    pub fn start_on(user: &str, device: Arc<Mutex<Store>>) -> Host {
+        Host::start_over(user, Store::default(), Some(device))
+    }
+
+    fn start_over(user: &str, store: Store, device: Option<Arc<Mutex<Store>>>) -> Host {
         broker::reset();
         let mut host = Host {
             store,
+            device,
             accounts: ["alice", "bob", "carol", "dave", "erin", "shop"]
                 .iter()
                 .map(|s| s.to_string())
@@ -155,6 +176,8 @@ impl Host {
             gets: Vec::new(),
             hold_writes: false,
             held_writes: Vec::new(),
+            hold_ranges: false,
+            held_ranges: Vec::new(),
             items: BTreeMap::new(),
             replies: BTreeMap::new(),
             next: 10,
@@ -162,6 +185,30 @@ impl Host {
         broker::login(plugin, user, "contacts", "c0ffee");
         host.serve(None);
         host
+    }
+
+    /// The rows the plugin's tables are kept in.
+    fn rows<R>(&mut self, of: impl FnOnce(&mut Store) -> R) -> R {
+        match &self.device {
+            Some(device) => of(&mut device.lock().unwrap()),
+            None => of(&mut self.store),
+        }
+    }
+
+    /// THE HOST'S WORD THAT A KEPT TABLE CHANGED UNDER THE PLUGIN: another
+    /// host of the user on this device kept a write of `table`.
+    pub fn table_changed(&mut self, table: &str, keys: Vec<Vec<u8>>) {
+        let change = psibase_client_plugin::table::Changed {
+            table: table.to_string(),
+            keys,
+        };
+        broker::notification(
+            plugin,
+            HOST,
+            psibase_client_plugin::table::CHANGED,
+            psio::to_pssz(&change),
+        );
+        self.serve(None);
     }
 
     /// `{ a0: exists(account: "bob") a1: … }` answered from `accounts`.
@@ -366,16 +413,23 @@ impl Host {
                     "table_get" => {
                         let a: args::table_get = psio::from_pssz(&envelope.body).unwrap();
                         self.gets.push(a.table.clone());
-                        psio::to_pssz(&self.store.get(&a.table, &a.key))
+                        psio::to_pssz(&self.rows(|rows| rows.get(&a.table, &a.key)))
                     }
                     "table_range" => {
                         let a: args::table_range = psio::from_pssz(&envelope.body).unwrap();
                         self.ranges.push(a.table.clone());
-                        psio::to_pssz(&self.store.range(&a.table, &a.page).unwrap())
+                        let rows = psio::to_pssz(
+                            &self.rows(|rows| rows.range(&a.table, &a.page)).unwrap(),
+                        );
+                        if self.hold_ranges {
+                            self.held_ranges.push((envelope.request, rows));
+                            continue;
+                        }
+                        rows
                     }
                     "table_apply" => {
                         let a: args::table_apply = psio::from_pssz(&envelope.body).unwrap();
-                        psio::to_pssz(&self.store.apply(&a.writes))
+                        psio::to_pssz(&self.rows(|rows| rows.apply(&a.writes)))
                     }
                     "query" => {
                         let a: args::query = psio::from_pssz(&envelope.body).unwrap();
@@ -415,12 +469,18 @@ impl Host {
         self.hold_writes = false;
         for envelope in std::mem::take(&mut self.held_writes) {
             let a: args::table_apply = psio::from_pssz(&envelope.body).unwrap();
-            broker::reply(
-                plugin,
-                envelope.request,
-                OK,
-                psio::to_pssz(&self.store.apply(&a.writes)),
-            );
+            let applied = self.rows(|rows| rows.apply(&a.writes));
+            broker::reply(plugin, envelope.request, OK, psio::to_pssz(&applied));
+        }
+        self.serve(None);
+    }
+
+    /// The host answers the reads of whole tables it held (`hold_ranges`),
+    /// in order, each with the rows as they were when it was asked.
+    pub fn release_ranges(&mut self) {
+        self.hold_ranges = false;
+        for (request, rows) in std::mem::take(&mut self.held_ranges) {
+            broker::reply(plugin, request, OK, rows);
         }
         self.serve(None);
     }

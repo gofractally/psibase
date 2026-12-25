@@ -119,6 +119,8 @@ export const fuelOf = (billing: string, resources: string | undefined): Fuel | u
 };
 /** The host's table for the marks (under the app `key-roots`), and the key of the account's own row in it. */
 export const MARKS_TABLE = "published";
+/** Where that table is kept: what THIS DEVICE saw and asked (the marks last a day), so the bucket for this device. */
+export const MARKS_BUCKET = "local";
 export const ACCOUNT_MARK = "";
 
 const hex = (text: string) => Array.from(new TextEncoder().encode(text), (b) => b.toString(16).padStart(2, "0")).join("");
@@ -209,8 +211,11 @@ export type PublicationDeps<Page> = {
     appKeys?(request: AppKeyRequest, page?: Page): Promise<AppKeySaid>;
     /** One GraphQL query of a service as the user, at the host's floor or `atLeast`; rejects where it is not answered. */
     query(service: string, text: string, atLeast?: number): Promise<string>;
-    /** The host's tables (./tables.ts): only `key-roots`' `MARKS_TABLE` is touched. */
-    tables: { get(app: string, table: string, key: string): Promise<string | null>; apply(app: string, writes: { table: string; key: string; value: string | null; check: boolean; expect: string | null }[]): Promise<unknown> };
+    /** The host's tables (./tables.ts): only `key-roots`' `MARKS_TABLE` is touched, in the bucket for this device (`MARKS_BUCKET`). */
+    tables: {
+        get(app: string, table: string, key: string, bucket: unknown): Promise<string | null>;
+        apply(app: string, writes: { table: string; key: string; value: string | null; check: boolean; expect: string | null }[], buckets: unknown): Promise<unknown>;
+    };
     now(): number;
     /**
      * WHAT THE RESOURCE SERVICE SAYS OF FUEL (`fuelOf`): the network does not bill; or it bills, with the user's
@@ -307,14 +312,14 @@ export class Publications<Page = unknown> {
     }
     private async markAt(key: string): Promise<Mark | undefined> {
         try {
-            return markOf(await this.deps.tables.get(KEY_ROOTS_APP, MARKS_TABLE, key), this.deps.now());
+            return markOf(await this.deps.tables.get(KEY_ROOTS_APP, MARKS_TABLE, key, MARKS_BUCKET), this.deps.now());
         } catch {
             return undefined;
         }
     }
     private async setMarkAt(key: string, mark: Mark | undefined): Promise<void> {
         try {
-            await this.deps.tables.apply(KEY_ROOTS_APP, [{ table: MARKS_TABLE, key, value: mark ? markText(mark) : null, check: false, expect: null }]);
+            await this.deps.tables.apply(KEY_ROOTS_APP, [{ table: MARKS_TABLE, key, value: mark ? markText(mark) : null, check: false, expect: null }], [{ table: MARKS_TABLE, bucket: MARKS_BUCKET }]);
         } catch {
             // (Not kept: the next transaction reads the row again.)
         }
@@ -428,7 +433,7 @@ export class Publications<Page = unknown> {
         if (app === KEY_ROOTS_APP || accountNumber(app) === undefined) return "untold";
         let mark: Mark | undefined;
         try {
-            mark = markOf(await this.deps.tables.get(KEY_ROOTS_APP, MARKS_TABLE, markKey(app)), this.deps.now());
+            mark = markOf(await this.deps.tables.get(KEY_ROOTS_APP, MARKS_TABLE, markKey(app), MARKS_BUCKET), this.deps.now());
         } catch {
             return "untold";
         }

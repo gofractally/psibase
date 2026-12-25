@@ -58,9 +58,9 @@ use tokens_client_api as wallet;
 // and the closed pages of trades, candles and pool points. The SHARED
 // bucket is not built: these are this device's.)
 
-table!(Expiry, persistent, u64, |row| row.order);
-table!(Unbound, persistent, String, |row| row.key.clone());
-table!(StopRec, persistent, String, |row| row.id.clone());
+table!(Expiry, local, u64, |row| row.order);
+table!(Unbound, local, String, |row| row.key.clone());
+table!(StopRec, local, String, |row| row.id.clone());
 
 /// This device's name for itself: 16 random bytes in hex, made once.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
@@ -68,7 +68,7 @@ pub struct Device {
     pub key: String,
     pub id: String,
 }
-table!(Device, persistent, String, |row| row.key.clone());
+table!(Device, local, String, |row| row.key.clone());
 
 /// A final record of the person's history (a deposit or a withdrawal), by
 /// the token service's seq.
@@ -77,7 +77,7 @@ pub struct HistoryRow {
     pub seq: u64,
     pub entry: api::live::Entry,
 }
-table!(HistoryRow, persistent, u64, |row| row.seq);
+table!(HistoryRow, local, u64, |row| row.seq);
 
 /// How far the history reader got.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
@@ -85,7 +85,7 @@ pub struct HistoryState {
     pub key: String,
     pub saved: history::Saved,
 }
-table!(HistoryState, persistent, String, |row| row.key.clone());
+table!(HistoryState, local, String, |row| row.key.clone());
 
 /// A page of closed records (older trades; candles and pool points before
 /// the open interval) as the node gave it: it never changes, so it is
@@ -95,7 +95,7 @@ pub struct ClosedPage {
     pub key: String,
     pub body: Vec<u8>,
 }
-table!(ClosedPage, persistent, String, |row| row.key.clone());
+table!(ClosedPage, local, String, |row| row.key.clone());
 
 const ONE: &str = "1";
 

@@ -52,7 +52,7 @@ pub struct RootSeen {
     pub domain: String,
     pub sequence: u64,
 }
-::psibase_client_plugin::table!(RootSeen as "XFilesRootSeen", persistent, (String, String), |row| (row.user.clone(), row.domain.clone()));
+::psibase_client_plugin::table!(RootSeen as "XFilesRootSeen", local, (String, String), |row| (row.user.clone(), row.domain.clone()));
 
 /// The question to put to a host.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]

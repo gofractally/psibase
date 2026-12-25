@@ -1,7 +1,7 @@
 // A FAKE of IndexedDB, for tests only (nothing a page loads imports this): as
 // much of it as the host's own stores and removers use (background-store.ts,
-// outside-store.ts, storage-keys.ts). Databases of object stores with
-// out-of-line keys; `get`, `count`, `put`, `delete`, `clear`, a cursor over
+// outside-store.ts, storage-keys.ts, tables.ts). Databases of object stores with
+// out-of-line keys; `get`, `getAll`, `getAllKeys`, `count`, `put`, `delete`, `clear`, a cursor over
 // the keys in order, all of them or those in a range (`fakeKeyRange`), either
 // way round; a transaction, on one store or on several, that
 // completes when what was asked of it is done; `deleteDatabase`. Everything
@@ -32,6 +32,12 @@ const within = (key: unknown, range: Range | undefined) => {
     if (!range) return true;
     const [low, high] = [order(key, range.lower), order(key, range.upper)];
     return (range.lowerOpen ? low > 0 : low >= 0) && (range.upperOpen ? high < 0 : high <= 0);
+};
+
+/** The rows of a store in the order of their keys: all of them, or those in a range. */
+const inOrder = (rows: Map<string, Row>, query?: unknown) => {
+    const range = isRange(query) ? query : undefined;
+    return [...rows.values()].filter((row) => within(row.key, range)).sort((a, b) => order(a.key, b.key));
 };
 
 export const fakeIndexedDb = () => {
@@ -95,6 +101,8 @@ export const fakeIndexedDb = () => {
             const rows = stores.get(asked_)!;
             return {
                 get: (key: unknown) => asked(() => rows.get(name(key))?.value),
+                getAllKeys: (query?: unknown) => asked(() => inOrder(rows, query).map((row) => row.key)),
+                getAll: (query?: unknown) => asked(() => inOrder(rows, query).map((row) => row.value)),
                 count: (key: unknown) => asked(() => (isRange(key) ? [...rows.values()].filter((row) => within(row.key, key)).length : rows.has(name(key)) ? 1 : 0)),
                 put: (value: unknown, key: unknown) => (writes(), asked(() => (rows.set(name(key), { key, value: structuredClone(value) }), key))),
                 delete: (key: unknown) => (writes(), asked(() => void rows.delete(name(key)))),

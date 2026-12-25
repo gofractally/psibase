@@ -25,7 +25,9 @@
 //!   records, the proxy and the schema, and this crate the async dispatcher.
 //! - [`call`]: what a proxy's functions return: [`Call`] (awaited),
 //!   [`Stream`] (a subscription), nothing (an event).
-//! - [`table`]: tables, transient or persistent, with one async API.
+//! - [`table`]: tables with one async API, each kept where its declaration
+//!   says: `transient` (the module's memory), `local` (by the host, for this
+//!   device) or `shared` (by the host, for all devices of this user).
 //! - [`page`]: every list is a connection.
 //! - [`host`]: the broker's services.
 //! - [`names`]: an account's number, and what every host does to name one.
@@ -99,7 +101,7 @@ pub const CONTRACT: u32 = 1;
 pub const CONTRACT_STREAMS: u32 = 2;
 pub use page::{Connection, Edge, Page, PageInfo};
 pub use rt::{log, now_ms, spawn, Incoming, LocalFuture};
-pub use table::{Batch, Row, Table};
+pub use table::{Batch, Bucket, Row, Table};
 
 #[doc(hidden)]
 pub use paste;

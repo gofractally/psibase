@@ -49,7 +49,7 @@ pub struct Asked {
     /// Seconds.
     pub asked_at: u64,
 }
-table!(Asked, persistent, String, |row| row.id.clone());
+table!(Asked, local, String, |row| row.id.clone());
 
 /// "Always trust `app` to replace the program of `account`."
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
@@ -61,7 +61,7 @@ pub struct Trusted {
     /// Seconds.
     pub since: u64,
 }
-table!(Trusted, persistent, String, |row| row.key.clone());
+table!(Trusted, shared, String, |row| row.key.clone());
 
 fn trusted_key(account: &str, app: &str) -> String {
     format!("{account}/{app}")

@@ -3,7 +3,10 @@
 
 use pcp::envelope::{Envelope, ERROR, HOST, NEXT, OK};
 use pcp::rt::testing as host;
-use pcp::{host as broker, interface, table, Batch, Connection, Page, Remote, Result, Table};
+use pcp::store::{Buckets, Store, BUILT_BEFORE_BUCKETS};
+use pcp::{
+    host as broker, interface, table, Batch, Bucket, Connection, Page, Remote, Result, Row, Table,
+};
 use psibase_client_plugin as pcp;
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 
@@ -19,7 +22,36 @@ pub struct Kept {
     pub id: u32,
     pub count: u64,
 }
-table!(Kept, persistent, u32, |row| row.id);
+table!(Kept, local, u32, |row| row.id);
+
+/// Kept for this device.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Counter {
+    pub id: u32,
+    pub count: u64,
+}
+table!(Counter, local, u32, |row| row.id);
+
+/// Kept for all devices of the user.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Choice {
+    pub name: String,
+    pub on: bool,
+}
+table!(Choice, shared, String, |row| row.name.clone());
+
+/// Two declarations that name ONE table, each in another bucket: what no
+/// host serves.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct TwiceHere {
+    pub id: u32,
+}
+table!(TwiceHere as "Twice", local, u32, |row| row.id);
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct TwiceThere {
+    pub id: u32,
+}
+table!(TwiceThere as "Twice", shared, u32, |row| row.id);
 
 pub mod other {
     use super::*;
@@ -121,7 +153,7 @@ impl ApiHandler for Plugin {
 
 pcp::export! {
     interfaces: [api::Tag],
-    tables: [Note, Kept],
+    tables: [Note, Kept, Counter, Choice],
     dispatch: |m: pcp::Incoming| async move { api_dispatch(&Plugin, &m.method, &m.body).await },
 }
 
@@ -275,13 +307,16 @@ fn a_transient_table_is_read_a_page_at_a_time() {
 }
 
 #[test]
-fn a_persistent_table_is_messages_and_a_conditional_write_retries() {
+fn a_kept_table_is_messages_and_a_conditional_write_retries() {
     start();
     ask("test/view", 1, "bump", psio::to_pssz(&(7u32,)));
     let get = one(host::sent());
     assert_eq!((get.to.as_str(), get.method.as_str()), (HOST, "table_get"));
     let args: broker::api::args::table_get = psio::from_pssz(&get.body).unwrap();
-    assert_eq!(args.table, "Kept");
+    assert_eq!(
+        (args.table.as_str(), args.bucket.as_deref()),
+        ("Kept", Some("local"))
+    );
     let old = Kept { id: 7, count: 4 };
     host::reply(
         __dispatcher,
@@ -360,7 +395,7 @@ fn a_batch_is_applied_whole_or_not_at_all() {
         assert!(!notes.put_if(&c, None).await?);
         notes.erase(&3).await?;
         assert_eq!(notes.len(), 2);
-        // Transient and persistent rows are kept in different places.
+        // Transient rows and kept ones are in different places.
         assert!(Batch::new()
             .put(&c)
             .put(&Kept { id: 1, count: 1 })
@@ -372,6 +407,384 @@ fn a_batch_is_applied_whole_or_not_at_all() {
     });
     host::tick();
     assert_eq!(host::logged(), ["done"]);
+}
+
+/// The host's side of the three table calls, as a host keeps it: one store
+/// of rows, and what it remembers of where each table is
+/// ([`Buckets`], which the terminal host holds its calls to as well).
+/// Every call is written down.
+#[derive(Default)]
+struct Keeper {
+    store: Store,
+    buckets: Buckets,
+    /// (method, table, the bucket's word) of every table call, in order; a
+    /// group of writes says each table it names a bucket for.
+    calls: Vec<(String, String, Option<String>)>,
+    /// How many writes each `table_apply` message carried.
+    groups: Vec<usize>,
+}
+
+impl Keeper {
+    /// Answers every table call the module sent, until it sends none.
+    fn serve(&mut self) {
+        use broker::api::args;
+        for _ in 0..200 {
+            let sent = host::sent();
+            if sent.is_empty() {
+                return;
+            }
+            for e in sent {
+                if e.to != HOST || e.request == 0 {
+                    continue;
+                }
+                let answer: Result<Vec<u8>> = match e.method.as_str() {
+                    "table_get" => {
+                        let a: args::table_get = psio::from_pssz(&e.body).unwrap();
+                        self.calls
+                            .push((e.method.clone(), a.table.clone(), a.bucket.clone()));
+                        self.buckets
+                            .read(&a.table, a.bucket.as_deref())
+                            .map(|_| psio::to_pssz(&self.store.get(&a.table, &a.key)))
+                    }
+                    "table_range" => {
+                        let a: args::table_range = psio::from_pssz(&e.body).unwrap();
+                        self.calls
+                            .push((e.method.clone(), a.table.clone(), a.bucket.clone()));
+                        self.buckets
+                            .read(&a.table, a.bucket.as_deref())
+                            .and_then(|_| self.store.range(&a.table, &a.page))
+                            .map(|page| psio::to_pssz(&page))
+                    }
+                    "table_apply" => {
+                        let a: args::table_apply = psio::from_pssz(&e.body).unwrap();
+                        self.groups.push(a.writes.len());
+                        for named in a.buckets.iter().flatten() {
+                            self.calls.push((
+                                e.method.clone(),
+                                named.table.clone(),
+                                Some(named.bucket.clone()),
+                            ));
+                        }
+                        self.buckets
+                            .write(&a.writes, a.buckets.as_deref())
+                            .map(|_| psio::to_pssz(&self.store.apply(&a.writes)))
+                    }
+                    other => panic!("the module asked the host for {other}"),
+                };
+                match answer {
+                    Ok(body) => host::reply(__dispatcher, e.request, OK, body),
+                    Err(refusal) => host::reply(
+                        __dispatcher,
+                        e.request,
+                        ERROR,
+                        psio::to_pssz(&pcp::failure(pcp::kind::HOST, refusal)),
+                    ),
+                }
+            }
+        }
+        panic!("the module never stopped asking");
+    }
+
+    fn said(&self) -> Vec<(&str, &str, Option<&str>)> {
+        self.calls
+            .iter()
+            .map(|(method, table, bucket)| (method.as_str(), table.as_str(), bucket.as_deref()))
+            .collect()
+    }
+}
+
+#[test]
+fn a_declaration_says_where_its_table_is_kept() {
+    assert_eq!(
+        <Note as Row>::BUCKET,
+        None,
+        "transient: the module's memory"
+    );
+    assert_eq!(<Counter as Row>::BUCKET, Some(Bucket::Local));
+    assert_eq!(<Choice as Row>::BUCKET, Some(Bucket::Shared));
+    assert_eq!(
+        (<TwiceHere as Row>::NAME, <TwiceHere as Row>::BUCKET),
+        ("Twice", Some(Bucket::Local))
+    );
+    assert_eq!(
+        (<TwiceThere as Row>::NAME, <TwiceThere as Row>::BUCKET),
+        ("Twice", Some(Bucket::Shared))
+    );
+    assert_eq!(
+        (Bucket::Local.word(), Bucket::Shared.word()),
+        ("local", "shared")
+    );
+}
+
+#[test]
+fn a_table_of_each_word_is_kept_by_the_host_and_every_call_names_its_bucket() {
+    start();
+    let mut keeper = Keeper::default();
+    pcp::spawn(async {
+        // This device's.
+        let counters = Table::<Counter>::new();
+        let seven = Counter { id: 7, count: 1 };
+        counters.put(&seven).await?;
+        assert_eq!(counters.get(&7).await?, Some(seven.clone()));
+        let more = Counter { id: 7, count: 2 };
+        assert!(counters.put_if(&more, Some(&seven)).await?);
+        assert!(
+            !counters.erase_if(&7, &seven).await?,
+            "it is no longer that"
+        );
+        let page = counters.range(Page::first(5)).await?;
+        assert_eq!(page.nodes().cloned().collect::<Vec<_>>(), [more.clone()]);
+        counters.erase(&7).await?;
+        assert_eq!(counters.get(&7).await?, None);
+        // All of the user's devices'.
+        let choices = Table::<Choice>::new();
+        let dark = Choice {
+            name: "dark".into(),
+            on: true,
+        };
+        choices.put(&dark).await?;
+        assert_eq!(choices.get(&"dark".to_string()).await?, Some(dark.clone()));
+        let page = choices.range(Page::first(5)).await?;
+        assert_eq!(page.nodes().cloned().collect::<Vec<_>>(), [dark.clone()]);
+        assert!(choices.erase_if(&"dark".to_string(), &dark).await?);
+        assert_eq!(choices.get(&"dark".to_string()).await?, None);
+        pcp::log("done");
+        Ok(())
+    });
+    host::tick();
+    keeper.serve();
+    assert_eq!(host::logged(), ["done"]);
+    assert_eq!(
+        keeper.said(),
+        [
+            ("table_apply", "Counter", Some("local")),
+            ("table_get", "Counter", Some("local")),
+            ("table_apply", "Counter", Some("local")),
+            ("table_apply", "Counter", Some("local")),
+            ("table_range", "Counter", Some("local")),
+            ("table_apply", "Counter", Some("local")),
+            ("table_get", "Counter", Some("local")),
+            ("table_apply", "Choice", Some("shared")),
+            ("table_get", "Choice", Some("shared")),
+            ("table_range", "Choice", Some("shared")),
+            ("table_apply", "Choice", Some("shared")),
+            ("table_get", "Choice", Some("shared")),
+        ]
+    );
+    assert_eq!(
+        (keeper.buckets.of("Counter"), keeper.buckets.of("Choice")),
+        (Some(Bucket::Local), Some(Bucket::Shared))
+    );
+}
+
+#[test]
+fn a_batch_of_both_buckets_is_one_write_on_the_device_all_of_it_or_none() {
+    start();
+    let mut keeper = Keeper::default();
+    pcp::spawn(async {
+        let seven = Counter { id: 7, count: 1 };
+        let dark = Choice {
+            name: "dark".into(),
+            on: true,
+        };
+        assert!(Batch::new().put(&seven).put(&dark).commit().await?);
+        // A condition on the shared row fails ("dark" is there): the local
+        // row of the same batch is not written either.
+        let eight = Counter { id: 8, count: 1 };
+        let light = Choice {
+            name: "dark".into(),
+            on: false,
+        };
+        assert!(
+            !Batch::new()
+                .put(&eight)
+                .put_if(&light, None)
+                .commit()
+                .await?
+        );
+        assert_eq!(Table::<Counter>::new().get(&8).await?, None);
+        assert_eq!(
+            Table::<Choice>::new().get(&"dark".to_string()).await?,
+            Some(dark)
+        );
+        assert_eq!(Table::<Counter>::new().get(&7).await?, Some(seven));
+        pcp::log("done");
+        Ok(())
+    });
+    host::tick();
+    keeper.serve();
+    assert_eq!(host::logged(), ["done"]);
+    assert_eq!(
+        keeper.groups,
+        [2, 2],
+        "each batch is ONE message to the host, with both its writes"
+    );
+    assert_eq!(
+        keeper.said()[..4],
+        [
+            ("table_apply", "Counter", Some("local")),
+            ("table_apply", "Choice", Some("shared")),
+            ("table_apply", "Counter", Some("local")),
+            ("table_apply", "Choice", Some("shared")),
+        ]
+    );
+}
+
+#[test]
+fn a_table_named_in_two_buckets_is_refused_and_is_served_from_one_place() {
+    start();
+    let mut keeper = Keeper::default();
+    pcp::spawn(async {
+        let here = Table::<TwiceHere>::new();
+        here.put(&TwiceHere { id: 1 }).await?;
+        // The same table, declared once more in the other bucket.
+        let there = Table::<TwiceThere>::new();
+        let refused = there.get(&1).await.unwrap_err();
+        assert_eq!(
+            refused.to_string(),
+            "host: the table Twice is kept in the local bucket and was named as shared: a table has one bucket"
+        );
+        assert_eq!(refused.kind(), pcp::kind::HOST);
+        assert!(there.put(&TwiceThere { id: 2 }).await.is_err());
+        assert!(there.range(Page::first(5)).await.is_err());
+        assert!(Batch::new()
+            .put(&TwiceHere { id: 3 })
+            .put(&TwiceThere { id: 4 })
+            .commit()
+            .await
+            .is_err());
+        // Nothing of it was written, and the table is where it was.
+        let page = here.range(Page::first(5)).await?;
+        assert_eq!(page.nodes().map(|row| row.id).collect::<Vec<_>>(), [1]);
+        pcp::log("done");
+        Ok(())
+    });
+    host::tick();
+    keeper.serve();
+    assert_eq!(host::logged(), ["done"]);
+    assert_eq!(keeper.buckets.of("Twice"), Some(Bucket::Local));
+    assert_eq!(keeper.store.len("Twice"), 1);
+}
+
+/// What the code BEFORE tables said local or shared sent and kept, written
+/// down by running that code: the bodies of its table calls (two tables,
+/// `Counter` by a number and `Choice` by a name, both then `persistent`),
+/// and the packed store a host of it holds after them (the terminal host's
+/// file is that).
+const BEFORE: &str = include_str!("data/tables-before-buckets.txt");
+
+fn before(what: &str) -> Vec<Vec<u8>> {
+    BEFORE
+        .lines()
+        .filter_map(|line| line.split_once(' '))
+        .filter(|(name, _)| *name == what)
+        .map(|(_, hex)| {
+            (0..hex.len() / 2)
+                .map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap())
+                .collect()
+        })
+        .collect()
+}
+
+#[test]
+fn rows_kept_before_tables_said_their_bucket_are_read_for_a_table_of_each_word() {
+    start();
+    let mut keeper = Keeper {
+        store: psio::from_pssz::<Store>(&before("store")[0]).expect("the store as it was kept"),
+        ..Keeper::default()
+    };
+    pcp::spawn(async {
+        // Now declared `local`.
+        let counters = Table::<Counter>::new();
+        assert_eq!(counters.get(&7).await?, Some(Counter { id: 7, count: 4 }));
+        let page = counters.range(Page::first(5)).await?;
+        assert_eq!(
+            page.nodes()
+                .map(|row| (row.id, row.count))
+                .collect::<Vec<_>>(),
+            [(7, 4), (300, 9)]
+        );
+        // Now declared `shared`.
+        let choices = Table::<Choice>::new();
+        let page = choices.range(Page::first(5)).await?;
+        assert_eq!(
+            page.nodes()
+                .map(|row| (row.name.as_str(), row.on))
+                .collect::<Vec<_>>(),
+            [("dark", true), ("sound", false)]
+        );
+        // And written on, where they are.
+        counters.put(&Counter { id: 7, count: 5 }).await?;
+        choices
+            .put(&Choice {
+                name: "sound".into(),
+                on: true,
+            })
+            .await?;
+        pcp::log("done");
+        Ok(())
+    });
+    host::tick();
+    keeper.serve();
+    assert_eq!(host::logged(), ["done"]);
+    // The same two tables under the same names, and nothing beside them.
+    assert_eq!(
+        keeper.store.tables.keys().collect::<Vec<_>>(),
+        ["Choice", "Counter"]
+    );
+    assert_eq!(
+        (keeper.store.len("Counter"), keeper.store.len("Choice")),
+        (2, 2)
+    );
+    assert_eq!(
+        keeper.store.get("Counter", &psio::to_key(&7u32)),
+        Some(psio::to_pssz(&Counter { id: 7, count: 5 }))
+    );
+}
+
+#[test]
+fn a_module_built_before_tables_said_their_bucket_is_refused_in_words_that_say_what_to_do() {
+    use broker::api::args;
+    // Its calls as it sends them: a host of now reads them, and they name
+    // no bucket.
+    let mut buckets = Buckets::default();
+    let get: args::table_get =
+        psio::from_pssz(&before("table_get")[0]).expect("an older call is read");
+    assert_eq!((get.table.as_str(), get.bucket.clone()), ("Counter", None));
+    assert_eq!(
+        buckets
+            .read(&get.table, get.bucket.as_deref())
+            .unwrap_err()
+            .to_string(),
+        "the table Counter was named with no bucket: this plugin was built before tables said local or shared: build it again"
+    );
+    let range: args::table_range =
+        psio::from_pssz(&before("table_range")[0]).expect("an older call is read");
+    assert_eq!(
+        (range.table.as_str(), range.bucket.clone()),
+        ("Choice", None)
+    );
+    assert!(buckets
+        .read(&range.table, range.bucket.as_deref())
+        .unwrap_err()
+        .to_string()
+        .ends_with(BUILT_BEFORE_BUCKETS));
+    let applies = before("table_apply");
+    assert_eq!(applies.len(), 4);
+    for body in applies {
+        let apply: args::table_apply = psio::from_pssz(&body).expect("an older call is read");
+        assert_eq!((apply.writes.len(), apply.buckets.clone()), (1, None));
+        assert!(buckets
+            .write(&apply.writes, apply.buckets.as_deref())
+            .unwrap_err()
+            .to_string()
+            .ends_with(BUILT_BEFORE_BUCKETS));
+    }
+    assert_eq!(
+        buckets,
+        Buckets::default(),
+        "a refused call is not remembered"
+    );
 }
 
 #[test]

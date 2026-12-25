@@ -108,7 +108,7 @@ pub struct KeptMove {
     /// Why there is nothing to bring over, where that is so.
     pub said: String,
 }
-table!(KeptMove as "OwnDeposit", persistent, (u64, String), |row| (
+table!(KeptMove as "OwnDeposit", local, (u64, String), |row| (
     row.chain_id,
     row.hash.clone()
 ));

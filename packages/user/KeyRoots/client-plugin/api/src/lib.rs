@@ -300,7 +300,7 @@ pub struct ChangedSeen {
     pub account: String,
     pub app: String,
 }
-psibase_client_plugin::table!(ChangedSeen as "ChangedKey", persistent, (String, String), |row| (row.account.clone(), row.app.clone()));
+psibase_client_plugin::table!(ChangedSeen as "ChangedKey", shared, (String, String), |row| (row.account.clone(), row.app.clone()));
 
 /// HOW MANY KEYS ONE APP'S PLUGIN HAS MADE THIS DEVICE REMEMBER. `key_of`
 /// is open to every app's plugin for any account, and remembers what it
@@ -313,7 +313,7 @@ pub struct AskedBy {
     /// in the account's panel ([`ChangedKeys::full`]).
     pub full: bool,
 }
-psibase_client_plugin::table!(AskedBy as "AskedBy", persistent, String, |row| row.app.clone());
+psibase_client_plugin::table!(AskedBy as "AskedBy", local, String, |row| row.app.clone());
 
 /// The most keys one app's plugin can make a device remember. PAST IT
 /// `key_of` STILL ANSWERS, from the chain, and remembers nothing new for
@@ -364,7 +364,7 @@ pub struct RememberedAnswer {
     pub answer: Vec<u8>,
     pub block: u32,
 }
-psibase_client_plugin::table!(RememberedAnswer as "Answer", persistent, (String, String), |row| (row.account.clone(), row.app.clone()));
+psibase_client_plugin::table!(RememberedAnswer as "Answer", shared, (String, String), |row| (row.account.clone(), row.app.clone()));
 
 /// AN ANSWER THAT DIFFERS from the key this device uses for the account
 /// in the app: SHOWN in the account's panel, NOT ADOPTED. While it is
@@ -380,7 +380,7 @@ pub struct DifferingAnswer {
     pub answer: Vec<u8>,
     pub block: u32,
 }
-psibase_client_plugin::table!(DifferingAnswer as "DifferingAnswer", persistent, (String, String), |row| (row.account.clone(), row.app.clone()));
+psibase_client_plugin::table!(DifferingAnswer as "DifferingAnswer", local, (String, String), |row| (row.account.clone(), row.app.clone()));
 
 /// A DIFFERING ANSWER THE PERSON DISMISSED in the account's panel: not
 /// adopted, and no longer listed. The same key said again by that
@@ -396,7 +396,7 @@ pub struct DismissedAnswer {
     pub first_contact: Vec<u8>,
     pub answer: Vec<u8>,
 }
-psibase_client_plugin::table!(DismissedAnswer as "DismissedAnswer", persistent, (String, String), |row| (row.account.clone(), row.app.clone()));
+psibase_client_plugin::table!(DismissedAnswer as "DismissedAnswer", shared, (String, String), |row| (row.account.clone(), row.app.clone()));
 
 impl DismissedAnswer {
     /// Whether `other` says the key this one dismissed.
@@ -444,7 +444,7 @@ pub struct AskMade {
     pub first_contact: Vec<u8>,
     pub ask: Vec<u8>,
 }
-psibase_client_plugin::table!(AskMade as "Ask", persistent, (String, String), |row| (row.account.clone(), row.app.clone()));
+psibase_client_plugin::table!(AskMade as "Ask", local, (String, String), |row| (row.account.clone(), row.app.clone()));
 
 /// An ask is `nonce[16] || eph[33]`; an answer is `nonce[16] || box`.
 pub const ASK_LEN: usize = 49;
@@ -630,7 +630,7 @@ pub struct RememberedApp {
     pub key: Vec<u8>,
     pub block: u32,
 }
-psibase_client_plugin::table!(RememberedApp as "AppKey", persistent, (String, String), |row| (row.account.clone(), row.app.clone()));
+psibase_client_plugin::table!(RememberedApp as "AppKey", shared, (String, String), |row| (row.account.clone(), row.app.clone()));
 
 /// What this device remembers of an account: the published key it has
 /// used for it, and the block it first read that key at.
@@ -642,7 +642,7 @@ pub struct Remembered {
 }
 
 // (The plugin's one table on the device; declared here, where the row is.)
-psibase_client_plugin::table!(Remembered as "AccountKey", persistent, String, |row| row.account.clone());
+psibase_client_plugin::table!(Remembered as "AccountKey", shared, String, |row| row.account.clone());
 
 /// THE APP'S KEY OF AN ACCOUNT FROM ITS PUBLISHED ROW ALONE: the child of
 /// the first-contact extended key (`row`, 65 bytes) that is the app's.

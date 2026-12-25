@@ -99,7 +99,7 @@ pub struct Asked {
     pub peer: String,
     pub ask: Vec<u8>,
 }
-psibase_client_plugin::table!(Asked as "Asked", persistent, String, |row| row.peer.clone());
+psibase_client_plugin::table!(Asked as "Asked", local, String, |row| row.peer.clone());
 
 /// What [`Sealed::carried`] says rode in the note.
 pub const CARRIED_ASK: u8 = 1;

@@ -130,7 +130,7 @@ impl RequestRow {
 pub struct Watched {
     pub token: u32,
 }
-table!(Watched, persistent, u32, |row| row.token);
+table!(Watched, local, u32, |row| row.token);
 
 /// A token the user issues: one it created (a token's issuer never
 /// changes). The list changes only by the user's own `create`: it is read
@@ -151,7 +151,7 @@ pub struct StandingRow {
     pub token_id: u32,
     pub permission: Vec<u8>,
 }
-table!(StandingRow as "Standing", persistent, (String, u32), |row| (row.app.clone(), row.token_id));
+table!(StandingRow as "Standing", shared, (String, u32), |row| (row.app.clone(), row.token_id));
 
 /// THE READ GRANT (`../APP-READ-GRANT.md`): an app one user was asked about
 /// reading their balances and which tokens they have accepted or
@@ -164,7 +164,7 @@ pub struct Reader {
     pub allowed: bool,
 }
 // (Keyed by the numbers of the user and of the app: `key_account`.)
-table!(Reader, persistent, (u64, u64), |row| (
+table!(Reader, shared, (u64, u64), |row| (
     key_account(&row.user),
     key_account(&row.app)
 ));
@@ -178,7 +178,7 @@ pub struct SubName {
     pub tag: u64,
     pub kind: u8,
 }
-table!(SubName, persistent, u64, |row| row.tag);
+table!(SubName, local, u64, |row| row.tag);
 
 /// What another app asked that the user decides in the wallet's own view.
 /// Kept by the host, so that it is still there if the program (or a
@@ -214,7 +214,7 @@ pub struct Asked {
     /// returns after deciding (a payment keeps its own).
     pub back: Option<String>,
 }
-table!(Asked, persistent, String, |row| row.id.clone());
+table!(Asked, local, String, |row| row.id.clone());
 
 /// An address as a row keeps it: the chain's text for each part.
 #[derive(Debug, Clone, Default, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
@@ -276,7 +276,7 @@ pub struct StandingTo {
     pub place: Place,
     pub permission: Vec<u8>,
 }
-table!(StandingTo, persistent, (String, u32, String), |row| (
+table!(StandingTo, shared, (String, u32, String), |row| (
     row.app.clone(),
     row.token_id,
     row.to.clone()
@@ -303,7 +303,7 @@ pub struct Approved {
 // spellings only, never the `#` text of a number, which is refused where
 // an app gives it (`plugin::place_name`); so it is one text for one
 // place.)
-table!(Approved, persistent, (u64, u64, u64, String), |row| (
+table!(Approved, local, (u64, u64, u64, String), |row| (
     key_account(&row.user),
     key_account(&row.asker),
     key_account(&row.sender),

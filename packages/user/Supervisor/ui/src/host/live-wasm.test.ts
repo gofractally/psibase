@@ -18,6 +18,7 @@ import { type Channel, ClientHost, type HostDeps, type Payload } from "./host";
 import type { SubmitRequest } from "./host";
 import { createPql } from "./pql";
 import { memorySubscribed } from "./subscribed";
+import { type TableChannel, createTableStore, memoryBackend } from "./tables";
 
 const ROOT = resolve(import.meta.dirname, "../../../../../..");
 // A build names its own files (the ctest entry `Supervisor-live-wasm-test` of rust/CMakeLists.txt: the
@@ -466,5 +467,106 @@ describe.skipIf(!built)("a plugin's account_names and account_of through the rea
         expect(await board.call("account", { spelling: "a-very-long-account-name" })).toEqual({ number: String(long), me: String(long), mine: true });
         expect(await board.call("account", { spelling: "alice" })).toEqual({ number: null, me: String(long), mine: false });
         h.host.end();
+    });
+});
+
+// A ROW OF A KEPT TABLE CHANGED UNDER A PLUGIN (tables.ts `watch`; host.ts `plugin`; the broker's export
+// `table_changed`; the runtime's `export!`). Where each page has its own host (Safari's engine), two tabs are two
+// hosts, two brokers and two instances of one plugin over the same rows. Here: two hosts, each with its own real
+// `supervisor.wasm` and its own instance of the real board plugin, whose stores are over ONE set of rows and one
+// stand-in for this origin's BroadcastChannel. The board has the host keep a row in each bucket (`Pinned`: shared;
+// `Jotted`: local) and does not announce its own writes to its live queries: what answers a query again here is
+// the host's word alone.
+describe.skipIf(!built)("a row a plugin kept through one host shows in another host's live query (the real supervisor.wasm, two instances of a real plugin)", () => {
+    const hub = () => {
+        const listeners = new Map<string, ((message: unknown) => void)[]>();
+        const posted: unknown[] = [];
+        const channel = (name: string): TableChannel => ({
+            post: (message) => {
+                posted.push(message);
+                for (const heard of listeners.get(name) ?? []) heard(structuredClone(message));
+            },
+            listen: (heard) => void (listeners.get(name) ?? listeners.set(name, []).get(name)!).push(heard),
+        });
+        return { channel, posted };
+    };
+    const text = (payload: Payload | undefined) => (payload?.kind === "live" ? new TextDecoder().decode(payload.answer) : undefined);
+    /** What a page was answered for its live query `id`, in order. (Which of two queries is answered first is not promised: one reads its rows through the host, the other answers from memory.) */
+    const answered = (live: Payload[], id: number) => live.filter((payload) => payload.kind === "live" && payload.id === id).map(text);
+    const KEPT = new TextEncoder().encode("kept");
+    const HELD = new TextEncoder().encode("held");
+    /** Two hosts of one user over the same rows; `user`: who the second is for. */
+    const pair = (user = "") => {
+        const kept = memoryBackend();
+        const air = hub();
+        const one = made(PLUGIN, { tables: createTableStore("", kept, undefined, { chain: "c0ffee", channel: air.channel }) });
+        const two = made(PLUGIN, { user, tables: createTableStore(user, kept, undefined, { chain: "c0ffee", channel: air.channel }) });
+        return { one, two, air };
+    };
+
+    it("with no call of that page and no reload: a table of each bucket, read each time or held in memory; the plugin is given the table and the key, never the row", async () => {
+        const { one, two, air } = pair();
+        const writer = await one.page();
+        const reader = await two.page();
+        two.host.live(reader.channel, 1, KEPT);
+        two.host.live(reader.channel, 2, HELD);
+        one.host.live(writer.channel, 1, KEPT);
+        await turns();
+        expect([answered(reader.of("live"), 1), answered(reader.of("live"), 2)]).toEqual([["pinned= jotted="], [""]]);
+        const evaluated = (await writer.call("evaluated")) as number;
+        // The first host's plugin pins a text (the table for all devices of the user).
+        await writer.call("pin", { text: "milk" });
+        await turns();
+        expect([answered(reader.of("live"), 1), answered(reader.of("live"), 2)]).toEqual([
+            ["pinned= jotted=", "pinned=milk jotted="],
+            ["", "milk"],
+        ]);
+        // The second host's plugin was told the table and the key (the row's key is the number 0, one byte), as the host's word.
+        expect(await reader.call("taken")).toEqual(["Pinned: 00"]);
+        // What travelled between the hosts names the table and the key and holds no row.
+        expect(air.posted.map((message) => (message as { changed: unknown }).changed)).toEqual([[["Pinned", ["00"]]]]);
+        expect(JSON.stringify(air.posted)).not.toContain(Buffer.from("milk").toString("hex").toUpperCase());
+        // THE WRITER IS NOT TOLD OF ITS OWN WRITE: its plugin was given no word, and its open query was not evaluated again.
+        expect([await writer.call("taken"), await writer.call("evaluated"), writer.of("live").map(text)]).toEqual([[], evaluated, ["pinned= jotted="]]);
+        // The table for this device, the same way (another tab is the same device).
+        await writer.call("jot", { text: "eggs" });
+        await turns();
+        expect([answered(reader.of("live"), 1).at(-1), await reader.call("taken")]).toEqual(["pinned=milk jotted=eggs", ["Pinned: 00", "Jotted: 00"]]);
+        // And back: what the second pins, the first's page is shown.
+        await reader.call("pin", { text: "tea" });
+        await turns();
+        expect([writer.of("live").map(text), await writer.call("taken")]).toEqual([["pinned= jotted=", "pinned=tea jotted=eggs"], ["Pinned: 00"]]);
+        one.host.end();
+        two.host.end();
+    });
+
+    it("a host for another user, over the same rows' store and the same channel, is told nothing", async () => {
+        const { one, two } = pair("bob");
+        const writer = await one.page();
+        const reader = await two.page();
+        two.host.live(reader.channel, 1, KEPT);
+        await turns();
+        await writer.call("pin", { text: "milk" });
+        await turns();
+        // Its plugin was given no word, and its page no other answer.
+        expect([await reader.call("taken"), reader.of("live").map(text)]).toEqual([[], ["pinned= jotted="]]);
+        one.host.end();
+        two.host.end();
+    });
+
+    it("the broker tells only the plugin of the app named: a word for an app that has no plugin here, or that is no app's name, reaches nobody", async () => {
+        const { two } = pair();
+        const reader = await two.page();
+        two.host.live(reader.channel, 1, KEPT);
+        await turns();
+        const broker = (two.host as unknown as { broker: { tableChanged(app: string, table: string, keys: string[], now: number): { error: string | null } } }).broker;
+        for (const app of ["chat", "board/view", "", "x-board"]) broker.tableChanged(app, "Pinned", ["00"], Date.now());
+        // A word for the board that is not a table and its keys is refused by the broker, and tells nobody.
+        expect(broker.tableChanged("board", "Pinned", ["zz"], Date.now()).error).toBe("table_changed: not a table and its keys");
+        expect(await reader.call("taken")).toEqual([]);
+        // The word proper, for the board: taken, with keys of either case of hex.
+        expect(broker.tableChanged("board", "Pinned", ["0a", "0B"], Date.now()).error).toBe(null);
+        expect(await reader.call("taken")).toEqual(["Pinned: 0A 0B"]);
+        two.host.end();
     });
 });

@@ -43,7 +43,7 @@ use api::{events, problem, what, ApiHandler, Contact, Imported, Outcome, Skipped
 use psibase::AccountNumber;
 use psibase_client_plugin::{
     self as pcp, envelope, host, kind, live::Live, table, Batch, Error, Notify, Page, Remote,
-    Result, Signal, Table,
+    Result, Row, Signal, Table,
 };
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 use serde::Deserialize;
@@ -59,7 +59,7 @@ pub struct Kept {
     pub note: String,
     pub added_at: u64,
 }
-table!(Kept as "Contact", persistent, String, |row| row.account.clone());
+table!(Kept as "Contact", shared, String, |row| row.account.clone());
 
 /// A choice of the user's that is kept on this device.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
@@ -67,7 +67,7 @@ pub struct Setting {
     pub name: String,
     pub on: bool,
 }
-table!(Setting, persistent, String, |row| row.name.clone());
+table!(Setting, shared, String, |row| row.name.clone());
 
 /// The setting: names and pictures are read from Profiles.
 const SHOW_PROFILES: &str = "show-profiles";
@@ -79,7 +79,7 @@ pub struct Permission {
     pub what: String,
     pub since: u64,
 }
-table!(Permission, persistent, String, |row| row.app.clone());
+table!(Permission, shared, String, |row| row.app.clone());
 
 /// A request of another app that waits for the user. Kept by the host, so
 /// that it is still there if the program (or a browser's page) is not the
@@ -93,7 +93,7 @@ pub struct Asked {
     pub text: String,
     pub asked_at: u64,
 }
-table!(Asked, persistent, String, |row| row.id.clone());
+table!(Asked, local, String, |row| row.id.clone());
 
 /// What the user chose for an app's `pick`, until that app takes it: one
 /// for an app. Kept by the host for the same reason as `Asked`: where the
@@ -106,7 +106,7 @@ pub struct Chosen {
     /// When (ms).
     pub chosen_at: u64,
 }
-table!(Chosen, persistent, String, |row| row.app.clone());
+table!(Chosen, local, String, |row| row.app.clone());
 
 /// What the user answered to an app's `suggest`, until that app takes it:
 /// one for an app, kept as `Chosen` is and for as long.
@@ -119,7 +119,7 @@ pub struct Suggested {
     /// When (ms).
     pub answered_at: u64,
 }
-table!(Suggested, persistent, String, |row| row.app.clone());
+table!(Suggested, local, String, |row| row.app.clone());
 
 /// For how long a choice waits for the app that asked. After that it is
 /// nothing: an app does not get, tomorrow, what the user chose today.
@@ -284,6 +284,8 @@ thread_local! {
     static CHANGED: Signal = Signal::new();
     /// How often what is held was read from the host's tables.
     static LOADS: Cell<u64> = const { Cell::new(0) };
+    /// How often the host confirmed a write of this plugin's own (`wrote`).
+    static WRITES: Cell<u64> = const { Cell::new(0) };
 }
 
 fn state<R>(f: impl FnOnce(&mut State) -> R) -> R {
@@ -317,6 +319,7 @@ pub(crate) fn announce() {
 /// after the host's answer and never before it: what is held is what the
 /// rows are, not what was asked for.
 fn wrote(fold: impl FnOnce(&mut Held)) {
+    WRITES.with(|w| w.set(w.get() + 1));
     HELD.with(|h| fold(&mut h.borrow_mut()));
     announce();
 }
@@ -358,8 +361,9 @@ fn other_app() -> Result<String> {
     Ok(sender)
 }
 
-/// Reads the persistent table into memory, once. Every method that looks
-/// at the list awaits this first.
+/// Reads the kept tables into memory, once (and again when the host says
+/// one of them changed under the plugin: `rows_changed`). Every method that
+/// looks at the list awaits this first.
 async fn loaded() -> Result<()> {
     loop {
         match state(|s| s.phase) {
@@ -431,6 +435,40 @@ async fn load() -> Result<()> {
         Table::<Suggested>::new().erase_if(&row.app, row).await?;
     }
     Ok(())
+}
+
+/// THE HOST SAYS A KEPT TABLE CHANGED UNDER THIS PLUGIN: another instance of
+/// it (another tab or window of the same person) wrote rows. What is held
+/// is read again where the table is one it is read from; the runtime then
+/// has every open query answered again (`export!`).
+///
+/// - A plugin that has read nothing yet reads nothing now: its first read
+///   is of the rows as they are.
+/// - A read that is under way may be of the rows as they were: it is waited
+///   for, and the rows are read again.
+/// - A write of this plugin's own that the host confirms while the rows are
+///   read again (`wrote`) may be missing from what was read: the rows are
+///   read once more, until a read saw no such write.
+async fn rows_changed(change: pcp::table::Changed) -> Result<()> {
+    if ![Kept::NAME, Setting::NAME, Permission::NAME, Asked::NAME].contains(&change.table.as_str())
+    {
+        return Ok(());
+    }
+    loop {
+        match state(|s| s.phase) {
+            Phase::New => return Ok(()),
+            Phase::Loading => LOADED.with(Signal::clone).wait().await,
+            Phase::Loaded => break,
+        }
+    }
+    loop {
+        let writes = WRITES.with(Cell::get);
+        state(|s| s.phase = Phase::New);
+        loaded().await?;
+        if WRITES.with(Cell::get) == writes {
+            return Ok(());
+        }
+    }
 }
 
 /// Which of `names` (account names, well formed) are accounts of this
@@ -1271,6 +1309,7 @@ psibase_client_plugin::export! {
     contract: 2,
     interfaces: [api::api::Tag, api::events::api::Tag],
     tables: [Kept, Setting, Permission, Asked, Chosen, Suggested],
+    table_changed: rows_changed,
     dispatch: |m: psibase_client_plugin::Incoming| async move {
         api::api_dispatch(&Contacts, &m.method, &m.body).await
     },

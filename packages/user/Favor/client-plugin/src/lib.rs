@@ -65,7 +65,7 @@ pub struct Kept {
 }
 // (A table of its own name: rows the earlier Favor kept under `Kept`, in
 // another shape, are never read as these.)
-table!(Kept as "RequestSecret", persistent, [u8; 32], |row| row.hash);
+table!(Kept as "RequestSecret", local, [u8; 32], |row| row.hash);
 
 /// Whether the request of a kept secret has run out at the chain's own
 /// time `chain_time`: the service takes a request while its expiry is not

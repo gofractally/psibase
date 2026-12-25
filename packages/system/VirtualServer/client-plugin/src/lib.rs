@@ -130,7 +130,7 @@ pub struct AutoFill {
     /// When it was last changed here (ms), as the view said it.
     pub at: u64,
 }
-table!(AutoFill, persistent, u8, |row| row.id);
+table!(AutoFill, shared, u8, |row| row.id);
 
 /// The percent auto-fill starts at where nothing was chosen.
 pub const DEFAULT_THRESHOLD_PERCENT: u8 = 20;
@@ -266,7 +266,7 @@ pub struct Charge {
     pub cost_basis: u64,
     pub cost_in_use: u64,
 }
-table!(Charge, persistent, (u64, u64), |row| (
+table!(Charge, local, (u64, u64), |row| (
     row.account,
     row.newest_first
 ));

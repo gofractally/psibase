@@ -43,6 +43,10 @@ pub struct Node {
 #[derive(Default)]
 pub struct Host {
     pub store: Store,
+    /// THE DEVICE'S ROWS, where this host is one of several of the same
+    /// user on one device (each frame of an app its own host): the
+    /// plugin's tables are kept there, and `store` is not used.
+    pub device: Option<std::sync::Arc<std::sync::Mutex<Store>>>,
     pub node: Node,
     /// The queries the plugin had the host read.
     pub reads: Vec<String>,
@@ -63,6 +67,11 @@ pub struct Host {
     /// `release_writes`.
     pub hold_writes: bool,
     pub held_writes: Vec<Envelope>,
+    /// The host does not answer a read of a whole table when it is asked:
+    /// `release_ranges` answers it, with the rows AS THEY WERE WHEN IT WAS
+    /// ASKED (a read that is under way while the rows change).
+    pub hold_ranges: bool,
+    held_ranges: Vec<(u64, Vec<u8>)>,
     /// What the user chooses in the host's chooser the next time it is
     /// shown: (name, bytes) of each file; none: nothing is chosen.
     pub chosen: Vec<(String, Vec<u8>)>,
@@ -115,6 +124,16 @@ impl Host {
     }
 
     pub fn start_as(user: &str) -> Host {
+        Host::start_with(user, None)
+    }
+
+    /// A host of `user` that keeps the plugin's tables in `device`, as
+    /// every other host of that user on the device does.
+    pub fn start_on(user: &str, device: std::sync::Arc<std::sync::Mutex<Store>>) -> Host {
+        Host::start_with(user, Some(device))
+    }
+
+    fn start_with(user: &str, device: Option<std::sync::Arc<std::sync::Mutex<Store>>>) -> Host {
         broker::reset();
         let mut host = Host {
             node: Node {
@@ -122,11 +141,36 @@ impl Host {
                 ..Node::default()
             },
             next: 10,
+            device,
             ..Host::default()
         };
         broker::login(plugin, user, "profiles", "c0ffee");
         host.serve();
         host
+    }
+
+    /// The rows the plugin's tables are kept in.
+    fn rows<R>(&mut self, of: impl FnOnce(&mut Store) -> R) -> R {
+        match &self.device {
+            Some(device) => of(&mut device.lock().unwrap()),
+            None => of(&mut self.store),
+        }
+    }
+
+    /// THE HOST'S WORD THAT A KEPT TABLE CHANGED UNDER THE PLUGIN: another
+    /// host of the user on this device kept a write of `table`.
+    pub fn table_changed(&mut self, table: &str, keys: Vec<Vec<u8>>) {
+        let change = psibase_client_plugin::table::Changed {
+            table: table.to_string(),
+            keys,
+        };
+        broker::notification(
+            plugin,
+            HOST,
+            psibase_client_plugin::table::CHANGED,
+            psio::to_pssz(&change),
+        );
+        self.serve();
     }
 
     fn stamp(&self) -> Option<Stamp> {
@@ -196,16 +240,23 @@ impl Host {
                 let body = match envelope.method.as_str() {
                     "table_get" => {
                         let a: args::table_get = psio::from_pssz(&envelope.body).unwrap();
-                        psio::to_pssz(&self.store.get(&a.table, &a.key))
+                        psio::to_pssz(&self.rows(|rows| rows.get(&a.table, &a.key)))
                     }
                     "table_range" => {
                         let a: args::table_range = psio::from_pssz(&envelope.body).unwrap();
                         self.ranges.push(a.table.clone());
-                        psio::to_pssz(&self.store.range(&a.table, &a.page).unwrap())
+                        let rows = psio::to_pssz(
+                            &self.rows(|rows| rows.range(&a.table, &a.page)).unwrap(),
+                        );
+                        if self.hold_ranges {
+                            self.held_ranges.push((envelope.request, rows));
+                            continue;
+                        }
+                        rows
                     }
                     "table_apply" => {
                         let a: args::table_apply = psio::from_pssz(&envelope.body).unwrap();
-                        psio::to_pssz(&self.store.apply(&a.writes))
+                        psio::to_pssz(&self.rows(|rows| rows.apply(&a.writes)))
                     }
                     "read" => {
                         let a: args::read = psio::from_pssz(&envelope.body).unwrap();
@@ -318,12 +369,18 @@ impl Host {
         self.hold_writes = false;
         for envelope in std::mem::take(&mut self.held_writes) {
             let a: args::table_apply = psio::from_pssz(&envelope.body).unwrap();
-            broker::reply(
-                plugin,
-                envelope.request,
-                OK,
-                psio::to_pssz(&self.store.apply(&a.writes)),
-            );
+            let applied = self.rows(|rows| rows.apply(&a.writes));
+            broker::reply(plugin, envelope.request, OK, psio::to_pssz(&applied));
+        }
+        self.serve();
+    }
+
+    /// The host answers the reads of whole tables it held (`hold_ranges`),
+    /// in order, each with the rows as they were when it was asked.
+    pub fn release_ranges(&mut self) {
+        self.hold_ranges = false;
+        for (request, rows) in std::mem::take(&mut self.held_ranges) {
+            broker::reply(plugin, request, OK, rows);
         }
         self.serve();
     }

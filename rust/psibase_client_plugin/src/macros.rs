@@ -120,15 +120,42 @@ macro_rules! __result {
 /// ```
 ///
 /// Without `contract` a module is of contract 1, as it always was.
+///
+/// A module that keeps rows of its kept tables IN MEMORY (read once,
+/// answered from memory) says how it takes in a change another instance of
+/// it made, before `dispatch`:
+///
+/// ```ignore
+/// export! {
+///     contract: 2,
+///     interfaces: [api::Tag],
+///     tables: [Contact],
+///     table_changed: |change: pcp::table::Changed| async move { reload(&change.table).await },
+///     dispatch: |message| async move { api_dispatch(&Plugin, &message.method, &message.body).await },
+/// }
+/// ```
+///
+/// It is given the host's word ([`Changed`](crate::table::Changed): the
+/// table, and the keys of the rows that were written or removed; no key:
+/// any row may have changed) and returns `Result<()>`. After it, every live
+/// query the module serves is evaluated again; a module whose queries read
+/// their tables each time leaves `table_changed` out and is answered again
+/// all the same. See [`table`](crate::table).
 #[macro_export]
 macro_rules! export {
     (
         interfaces: [$($interface:ty),* $(,)?],
         tables: [$($table:ty),* $(,)?],
+        $(table_changed: $changed:expr,)?
         dispatch: $dispatch:expr $(,)?
     ) => {
-        /// The module's dispatcher, as the runtime takes it.
+        /// The module's dispatcher, as the runtime takes it: the host's
+        /// word that a kept table changed under the module is the
+        /// runtime's to take.
         pub fn __dispatcher(message: $crate::Incoming) -> $crate::LocalFuture<$crate::Result<::std::vec::Vec<u8>>> {
+            if let ::core::option::Option::Some(change) = $crate::table::changed(&message) {
+                return $crate::__table_changed!(change $(, $changed)?);
+            }
             ::std::boxed::Box::pin(($dispatch)(message))
         }
 
@@ -142,13 +169,19 @@ macro_rules! export {
         contract: 2,
         interfaces: [$($interface:ty),* $(,)?],
         tables: [$($table:ty),* $(,)?],
+        $(table_changed: $changed:expr,)?
         dispatch: $dispatch:expr $(,)?
     ) => {
         /// The module's dispatcher, as the runtime takes it: a request the
-        /// client says was withdrawn is the runtime's to drop.
+        /// client says was withdrawn is the runtime's to drop, and the
+        /// host's word that a kept table changed under the module is the
+        /// runtime's to take.
         pub fn __dispatcher(message: $crate::Incoming) -> $crate::LocalFuture<$crate::Result<::std::vec::Vec<u8>>> {
             if $crate::live::withdrawn(&message) {
                 return ::std::boxed::Box::pin(async { ::core::result::Result::Ok(::std::vec::Vec::new()) });
+            }
+            if let ::core::option::Option::Some(change) = $crate::table::changed(&message) {
+                return $crate::__table_changed!(change $(, $changed)?);
             }
             ::std::boxed::Box::pin(($dispatch)(message))
         }
@@ -158,6 +191,29 @@ macro_rules! export {
             interfaces: [$($interface),*],
             tables: [$($table),*],
         }
+    };
+}
+
+/// What a module does with the host's word that a kept table changed under
+/// it (`export!`): its own `table_changed`, if it has one, and then every
+/// live query it serves is evaluated again.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __table_changed {
+    ($change:ident) => {{
+        // (Nothing of the module's to do: its queries read their tables.)
+        let _ = $change;
+        $crate::table::answer_again();
+        ::std::boxed::Box::pin(async { ::core::result::Result::Ok(::std::vec::Vec::new()) })
+    }};
+    ($change:ident, $changed:expr) => {
+        ::std::boxed::Box::pin(async move {
+            let taken: $crate::Result<()> = $crate::table::taking($changed)($change).await;
+            // (Also where the module could not take it in: what it does
+            // hold is what a query can be answered from.)
+            $crate::table::answer_again();
+            taken.map(|_| ::std::vec::Vec::new())
+        })
     };
 }
 
