@@ -249,6 +249,14 @@ test("bytes that are not a signing head are refused", () => {
     for (const [what, packed] of Object.entries(notOne)) assert.throws(() => readSigningHead(packed), /not a packed signing head/, what);
 });
 
+test("bytes beyond the size a head states are not a head: its length is exactly one byte and that size", () => {
+    const head = bytes(signed.signingHead[0].packed);
+    // One byte after the 67.
+    assert.throws(() => readSigningHead(Uint8Array.from([...head, 0])), /not a packed signing head/);
+    // A head that gained 4 bytes of members and says so (70), and one byte after them.
+    assert.throws(() => readSigningHead(Uint8Array.from([70, ...head.subarray(1), 9, 9, 9, 9, 0])), /not a packed signing head/);
+});
+
 test("a head that contradicts itself is refused: an index that does not name its block, an id that is not its block's", () => {
     const head = bytes(signed.signingHead[0].packed);
     // Under the head 390 the index 4 names block 388, and the head says 387 (the index is the byte at 1 + 4 + 8 = 13).
