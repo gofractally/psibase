@@ -23,6 +23,23 @@
 // WHAT IT DOES NOT: that the block is the chain's. That stays the word of
 // the node, or of whatever shows the block's id to be final.
 //
+// WHO IT IS FOR: the sender of the transaction, about the sender's own
+// transaction, and nobody else. The tree's inner nodes are 16 bytes
+// (psibase::treeNodeBytes). A block's own producer could, with about 2^64
+// hashes within its own unbroken turn of blocks, make one block id stand
+// over two sets of transactions, and the only one fooled would be the
+// sender. Nothing that pays or releases anything to a third party may
+// rely on this proof: proofs for another party or another chain are the
+// merkle service's events, whose hashes are 32 bytes.
+//
+// THE RECORD'S PACKING IS EXACT. The record will never gain a member (a
+// later link, such as the producers' signatures, is another member of the
+// reply, beside the proof), and it is declared so: its packing has no
+// leading length and no room for one. Whoever is handed the bytes checks
+// them with the form that takes the bytes, which refuses whatever is not
+// exactly the record's packing; a record that was unpacked by other means
+// has lost what that check looks at.
+//
 // Nothing here calls the host: a native test makes and checks the same
 // records (libraries/psibase/common/tests/inclusion_proof.cpp).
 namespace SystemService
@@ -50,7 +67,14 @@ namespace SystemService
       std::vector<char> header;
       friend bool operator==(const InclusionProof&, const InclusionProof&) = default;
    };
-   PSIO_REFLECT(InclusionProof, place, leaves, subjective, siblings, proofHash, header)
+   PSIO_REFLECT(InclusionProof,
+                definitionWillNotChange(),
+                place,
+                leaves,
+                subjective,
+                siblings,
+                proofHash,
+                header)
 
    /// The id of the block that `proof` shows the transaction `id` to be
    /// in, or nothing if it shows no such thing: the header is not a
@@ -95,12 +119,40 @@ namespace SystemService
    }
 
    /// Whether `proof` shows the transaction `id` to be in the block
-   /// `blockId`.
+   /// `blockId`. THE CALLER NAMES THE BLOCK IT EXPECTS: a proof says which
+   /// block it is of, and a record with one bit of its header changed is
+   /// a proof of another block (one that does not exist), not a refused
+   /// proof. Only the comparison with an id the caller already trusts
+   /// makes it a proof of anything.
    inline bool checkInclusionProof(const psibase::Checksum256& id,
                                    const InclusionProof&       proof,
                                    const psibase::Checksum256& blockId)
    {
       const auto shown = inclusionProofBlock(id, proof);
+      return shown && *shown == blockId;
+   }
+
+   /// The same of the record's PACKED bytes, as they are received and
+   /// kept. Bytes that are not exactly the packing of a record are
+   /// refused: offsets that are out of order or leave bytes between the
+   /// parts, a list packed another way than the one way, the older form
+   /// with a leading length. (A byte added after the record is one more
+   /// byte of `header`, its last member, which is then not exactly a
+   /// packed header.)
+   inline std::optional<psibase::Checksum256> inclusionProofBlock(
+       const psibase::Checksum256& id,
+       std::span<const char>       packedProof)
+   {
+      if (!psibase::isExactPssz<InclusionProof>(packedProof))
+         return std::nullopt;
+      return inclusionProofBlock(
+          id, psio::from_pssz<InclusionProof>(psio::trusted{packedProof}));
+   }
+   inline bool checkInclusionProof(const psibase::Checksum256& id,
+                                   std::span<const char>       packedProof,
+                                   const psibase::Checksum256& blockId)
+   {
+      const auto shown = inclusionProofBlock(id, packedProof);
       return shown && *shown == blockId;
    }
 

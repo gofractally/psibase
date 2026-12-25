@@ -283,10 +283,41 @@ packed transaction it signed):
 
 **Which bytes `header` is**: the header as it is hashed to the block's id
 (`psibase::headerWithoutAuthCode`): `authCode` absent, every other member as
-the block has it. Where `previousDelta` or `deltaSet` is present the place of
+the block has it. A header that HAS `authCode` is refused, even with an empty
+list of code and even though it is exactly packed: those are not the bytes a
+block's id is the hash of. Where `previousDelta` or `deltaSet` is present the place of
 `authCode` stays in the packing and holds nothing. It is a valid packed
 `BlockHeader`, and its SHA-256 is the block's id but for the number in the
 first four bytes.
+
+**The record's packing is exact.** The record will never gain a member: a
+later link, such as the producers' signatures, comes as another member of the
+reply, beside `proof`. It is declared so (`definitionWillNotChange`), and its
+packing has no leading length: a fixed part of 52 bytes (`place`, `leaves`,
+where `subjective` begins, where `siblings` begins, `proofHash`, where `header`
+begins, each counted from the record's first byte), then the three in that
+order with nothing between them. Whoever is handed the packed bytes, and
+whoever stores them, refuses bytes that are not exactly this packing: offsets
+out of order or with bytes between the parts, a list packed another way, the
+older form with a leading length. A byte added after the record is one more
+byte of `header`, which is then not exactly a packed header. The C++ check has
+a form that takes the bytes (`checkInclusionProof(id, packed, blockId)`), and
+`doc/consensus/vectors/inclusion-proof.json` has a refused case for each.
+
+**The caller names the block it expects.** Without an expected id the check
+says only which block a proof is OF. A record with one bit of its header
+changed is not a refused proof but a proof of another block, one that does
+not exist. Every caller compares with a block id it already has from the
+reply (`block.id`) or from the chain.
+
+**Who it is for**: the sender of the transaction, about the sender's own
+transaction. It is not designed to be presented to a third party. The tree's
+inner nodes are 16 bytes; a block's own producer could, with about 2^64 hashes
+within its own unbroken turn of blocks, make one block id stand over two sets
+of transactions, and the only one fooled would be the sender. Nothing that
+pays or releases anything to a third party may rely on this proof. Proofs for
+another party or another chain are the merkle service's events, whose hashes
+are 32 bytes.
 
 **What it proves**: that the block with THIS ID holds the transaction, at this
 place, and what the transaction was billed (`subjective`). The place is proven;

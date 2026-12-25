@@ -152,7 +152,41 @@ namespace
       return result;
    }
 
-   Case makeCase(std::string name, std::uint32_t count, std::uint32_t place, bool sections)
+   // The optional members a header can have. authCode is never in the
+   // bytes that are hashed, so never in a proof's header.
+   enum class Header
+   {
+      plain,      // previousDelta where the count is odd, as the first cases
+      producers,  // newConsensus: producers of the CFT kind, one with a finality key
+      bft,        // newConsensus: the BFT alternative
+      aggregate,  // newConsensus with aggregateFinality
+      deltaSet,   // deltaSet alone
+      deltas,     // previousDelta and deltaSet
+      all,        // newConsensus, previousDelta and deltaSet
+   };
+
+   Consensus consensusOf(Header shape)
+   {
+      Consensus             result;
+      std::vector<Producer> producers = {
+          Producer{AccountNumber{"alice"}, Claim{AccountNumber{"verify-sig"}, {1, 2, 3}}, {}},
+          Producer{AccountNumber{"bob"}, Claim{AccountNumber{"verify-sig"}, {4, 5}},
+                   Claim{AccountNumber{"verify-bls"}, {6, 7, 8, 9}}}};
+      if (shape == Header::bft)
+         result.data = BftConsensus{producers};
+      else
+         result.data = CftConsensus{producers};
+      result.services = {BlockHeaderAuthAccount{AccountNumber{"verify-sig"}, hashOf("code"), 0, 0}};
+      if (shape == Header::aggregate || shape == Header::all)
+         result.aggregateFinality = AccountNumber{"verify-bls"};
+      return result;
+   }
+
+   Case makeCase(std::string   name,
+                 std::uint32_t count,
+                 std::uint32_t place,
+                 bool          sections,
+                 Header        shape = Header::plain)
    {
       Case c{.name = std::move(name), .count = count, .place = place, .sections = sections};
       c.header.previous       = hashOf("the block before " + c.name);
@@ -165,8 +199,13 @@ namespace
       c.header.eventMerkleRoot = hashOf("events");
       // (a member after authCode, so that the place of authCode is in
       // the hashed bytes and holds nothing)
-      if (count % 2 == 1)
+      if (shape == Header::plain ? count % 2 == 1 : (shape == Header::deltas || shape == Header::all))
          c.header.previousDelta = StateDeltaRef{hashOf("delta"), 4096};
+      if (shape == Header::deltaSet || shape == Header::deltas || shape == Header::all)
+         c.header.deltaSet = DeltaSetRef{c.header.blockNum - 3, hashOf("delta set")};
+      if (shape == Header::producers || shape == Header::bft || shape == Header::aggregate ||
+          shape == Header::all)
+         c.header.newConsensus = consensusOf(shape);
       c.proofHash = hashOf("proofs of " + c.name);
 
       for (std::uint32_t i = 0; i < count; ++i)
@@ -251,16 +290,81 @@ namespace
           makeCase("the last of nine (a path of one hash)", 9, 8, false),
           makeCase("the only transaction, with both sections after it", 1, 0, true),
           makeCase("the fourth of six, with both sections after them", 6, 3, true),
+          // larger trees: an index above 0 above the second level
+          makeCase("place 37 of 40", 40, 37, false),
+          makeCase("place 20 of 33 (just past a power of two)", 33, 20, false),
+          makeCase("the last of 33 (a path of one hash)", 33, 32, false),
+          makeCase("the first of 33 (the longest path)", 33, 0, false),
+          // every optional member a hashed header can have
+          makeCase("header with new producers, one with a finality key", 3, 1, false,
+                   Header::producers),
+          makeCase("header with new producers of the BFT kind", 3, 2, false, Header::bft),
+          makeCase("header with new producers and aggregateFinality", 4, 0, false,
+                   Header::aggregate),
+          makeCase("header with deltaSet alone", 4, 3, false, Header::deltaSet),
+          makeCase("header with previousDelta and deltaSet", 2, 0, false, Header::deltas),
+          makeCase("header with newConsensus, previousDelta and deltaSet", 5, 4, true,
+                   Header::all),
       };
    }
 
-   // A record that must not prove its transaction to be in its block
+   // The record's packing, written out. The fixed part is 52 bytes:
+   // place, leaves, where the subjective data begins, where the path
+   // begins, proofHash, where the header begins (each "where" counted
+   // from the record's first byte). Then the three in that order, with
+   // nothing between them. No length leads the record: it is declared
+   // never to change. A list of byte lists is, for each item, le32 of
+   // where it begins (counted from the list's first byte), then the items.
+   constexpr std::uint32_t recordFixed = 52;
+   Bytes listByHand(const std::vector<std::vector<char>>& items)
+   {
+      Bytes         out;
+      std::uint32_t at = 4 * static_cast<std::uint32_t>(items.size());
+      for (const auto& item : items)
+      {
+         put32(out, at);
+         at += static_cast<std::uint32_t>(item.size());
+      }
+      for (const auto& item : items)
+         out.insert(out.end(), item.begin(), item.end());
+      return out;
+   }
+   std::vector<char> packedByHand(const InclusionProof& proof)
+   {
+      const auto list = listByHand(proof.subjective);
+      Bytes      out;
+      put32(out, proof.place);
+      put32(out, proof.leaves);
+      put32(out, recordFixed);
+      put32(out, recordFixed + static_cast<std::uint32_t>(list.size()));
+      put(out, proof.proofHash);
+      put32(out, recordFixed + static_cast<std::uint32_t>(list.size() + proof.siblings.size()));
+      out.insert(out.end(), list.begin(), list.end());
+      out.insert(out.end(), proof.siblings.begin(), proof.siblings.end());
+      out.insert(out.end(), proof.header.begin(), proof.header.end());
+      return {out.begin(), out.end()};
+   }
+   void set32(std::vector<char>& bytes, std::size_t at, std::uint32_t v)
+   {
+      for (int i = 0; i < 4; ++i)
+         bytes[at + i] = static_cast<char>(v >> (8 * i));
+   }
+   std::uint32_t get32(const std::vector<char>& bytes, std::size_t at)
+   {
+      std::uint32_t v = 0;
+      for (int i = 0; i < 4; ++i)
+         v |= std::uint32_t{static_cast<unsigned char>(bytes[at + i])} << (8 * i);
+      return v;
+   }
+
+   // Bytes that must not prove the transaction to be in the block
    struct Refused
    {
-      std::string    name;
-      Checksum256    transactionId;
-      Checksum256    blockId;
-      InclusionProof proof;
+      std::string       name;
+      Checksum256       transactionId;
+      Checksum256       blockId;
+      InclusionProof    proof;
+      std::vector<char> packed;
    };
    std::vector<Refused> refusedCases()
    {
@@ -268,8 +372,17 @@ namespace
       std::vector<Refused> result;
       auto                 add = [&](std::string name, auto change)
       {
-         Refused r{std::move(name), c.transactionId, c.blockId, c.expected};
+         Refused r{std::move(name), c.transactionId, c.blockId, c.expected, {}};
          change(r);
+         r.packed = packedByHand(r.proof);
+         result.push_back(std::move(r));
+      };
+      // The record's own bytes, changed after they were packed
+      auto addBytes = [&](std::string name, auto change)
+      {
+         Refused r{std::move(name), c.transactionId, c.blockId, c.expected,
+                   packedByHand(c.expected)};
+         change(r.packed);
          result.push_back(std::move(r));
       };
       add("one bit of the path changed", [](Refused& r) { r.proof.siblings[40] ^= 1; });
@@ -281,6 +394,58 @@ namespace
       add("one bit of the header changed", [](Refused& r) { r.proof.header[41] ^= 1; });
       add("a byte too few in the path", [](Refused& r) { r.proof.siblings.pop_back(); });
       add("the id of another block", [](Refused& r) { r.blockId[31] ^= 1; });
+      // The header is the hashed one: with the code of auth services,
+      // even an empty list of it, it is another byte string
+      add("a header that has authCode, an empty list",
+          [&](Refused& r)
+          {
+             auto with = c.header;
+             with.authCode.emplace();
+             r.proof.header = psio::to_pssz(with);
+          });
+
+      // Not exactly the record's packing
+      const std::uint32_t listBytes = get32(packedByHand(c.expected), 12) - recordFixed;
+      addBytes("the older form: a length before the record",
+               [](std::vector<char>& b)
+               {
+                  const char lead[4] = {static_cast<char>(recordFixed), 0, 0, 0};
+                  b.insert(b.begin(), lead, lead + 4);
+               });
+      addBytes("a byte between the fixed part and the first member",
+               [](std::vector<char>& b)
+               {
+                  for (std::size_t at : {8u, 12u, 48u})
+                     set32(b, at, get32(b, at) + 1);
+                  b.insert(b.begin() + recordFixed, '\0');
+               });
+      addBytes("the path before the subjective data: offsets out of order",
+               [&](std::vector<char>& b)
+               {
+                  const auto        path = get32(b, 48) - get32(b, 12);
+                  std::vector<char> list(b.begin() + recordFixed, b.begin() + recordFixed + listBytes);
+                  b.erase(b.begin() + recordFixed, b.begin() + recordFixed + listBytes);
+                  b.insert(b.begin() + recordFixed + path, list.begin(), list.end());
+                  set32(b, 12, recordFixed);
+                  set32(b, 8, recordFixed + path);
+               });
+      addBytes("the header said to begin past the end",
+               [](std::vector<char>& b) { set32(b, 48, static_cast<std::uint32_t>(b.size()) + 1); });
+      addBytes("the subjective data's list with a byte between its offsets and its items",
+               [&](std::vector<char>& b)
+               {
+                  const auto items = get32(b, recordFixed) / 4;
+                  for (std::uint32_t i = 0; i < items; ++i)
+                     set32(b, recordFixed + 4 * i, get32(b, recordFixed + 4 * i) + 1);
+                  b.insert(b.begin() + recordFixed + 4 * items, '\0');
+                  for (std::size_t at : {12u, 48u})
+                     set32(b, at, get32(b, at) + 1);
+               });
+      addBytes("a byte after the record, which is one more byte of the header",
+               [](std::vector<char>& b) { b.push_back('\0'); });
+      addBytes("cut one byte short", [](std::vector<char>& b) { b.pop_back(); });
+      addBytes("the fixed part alone", [](std::vector<char>& b) { b.resize(recordFixed); });
+      addBytes("no bytes", [](std::vector<char>& b) { b.clear(); });
       return result;
    }
 
@@ -293,7 +458,10 @@ namespace
              "Written by libraries/psibase/common/tests/inclusion_proof.cpp, which builds every "
              "value by hand. Hashes and bytes are lower-case hex. `packed` is the PSSZ of the "
              "record { place: u32, leaves: u32, subjective: list of byte lists, siblings: bytes, "
-             "proofHash: 32 bytes, header: bytes }. A reader: leaf = SHA-256(00, transactionId, "
+             "proofHash: 32 bytes, header: bytes }, which is declared never to change: no length "
+             "leads it, its fixed part is 52 bytes, and a reader refuses bytes that are not "
+             "exactly this packing (the last cases of `refused`). `header` is the block's header "
+             "as it is hashed, exactly packed and without authCode. A reader: leaf = SHA-256(00, transactionId, "
              "SHA-256(subjectiveList)); for each step, value = the first 16 bytes of SHA-256(01, "
              "previous, le32(level), le32(index), left, right), where what it has is on `side` and "
              "`other` is the other one; the last value (or the leaf, with no step) is the root; "
@@ -351,7 +519,7 @@ namespace
          const auto& r = refused[i];
          out << "  {\"name\": " << str(r.name) << ",\n   \"transactionId\": "
              << str(hex(r.transactionId)) << ",\n   \"blockId\": " << str(hex(r.blockId))
-             << ",\n   \"packed\": " << str(hex(std::span<const char>{psio::to_pssz(r.proof)}))
+             << ",\n   \"packed\": " << str(hex(std::span<const char>{r.packed}))
              << "}" << (i + 1 < refused.size() ? "," : "") << "\n";
       }
       out << " ]\n}\n";
@@ -377,9 +545,23 @@ TEST_CASE("A proof made from a block's tree is the record built by hand, and pro
       REQUIRE(shown.has_value());
       CHECK(*shown == c.blockId);
       CHECK(checkInclusionProof(c.transactionId, c.expected, c.blockId));
-      // The record packed and read again is the record
+      // The record's packing is the one written out by hand, and the
+      // check of the bytes says what the check of the record says
       const auto packed = psio::to_pssz(c.expected);
+      CHECK(packed == packedByHand(c.expected));
       CHECK(psio::from_pssz<InclusionProof>(packed) == c.expected);
+      CHECK(inclusionProofBlock(c.transactionId, std::span<const char>{packed}) == c.blockId);
+      CHECK(checkInclusionProof(c.transactionId, std::span<const char>{packed}, c.blockId));
+      // (the header's optional members are there, each where a case has it)
+      {
+         const auto read = psio::from_pssz<BlockHeader>(c.expected.header);
+         CHECK(read.newConsensus == c.header.newConsensus);
+         CHECK(read.previousDelta == c.header.previousDelta);
+         CHECK(read.deltaSet == c.header.deltaSet);
+         CHECK(!read.authCode);
+         CHECK(read.previous == c.header.previous);
+         CHECK(read.blockNum == c.header.blockNum);
+      }
 
       // The steps of the fold are the issue's nodes: the last is the root
       if (c.steps.empty())
@@ -392,11 +574,24 @@ TEST_CASE("A proof made from a block's tree is the record built by hand, and pro
 
 TEST_CASE("A record that is changed anywhere proves nothing", "[inclusion-proof]")
 {
+   std::size_t records = 0;
    for (const auto& r : refusedCases())
    {
       INFO(r.name);
-      CHECK(!checkInclusionProof(r.transactionId, r.proof, r.blockId));
+      const std::span<const char> packed{r.packed};
+      CHECK(!checkInclusionProof(r.transactionId, packed, r.blockId));
+      // What is a record at all is refused as a record too; the rest are
+      // bytes no record is packed to
+      if (isExactPssz<InclusionProof>(packed))
+      {
+         ++records;
+         CHECK(!checkInclusionProof(r.transactionId, psio::from_pssz<InclusionProof>(packed),
+                                    r.blockId));
+      }
    }
+   // (the first ten, a byte after the record, and one byte short, which
+   // is a record with a shorter header)
+   CHECK(records == 12);
    // One bit of each byte of each member, on the longest path
    const auto c = makeCase("the first of nine (the longest path)", 9, 0, false);
    REQUIRE(checkInclusionProof(c.transactionId, c.expected, c.blockId));

@@ -35,6 +35,11 @@
 
 namespace psibase
 {
+   // The length of a leaf, a whole SHA-256, and of a node, its first
+   // bytes. The one place the node's length is written.
+   inline constexpr std::size_t treeLeafBytes = 32;
+   inline constexpr std::size_t treeNodeBytes = 16;
+
    // A hash of the tree: a leaf (32 bytes), a node (16 bytes), or the
    // root of a tree without leaves (no bytes).
    struct TreeHash
@@ -118,7 +123,7 @@ namespace psibase
 
       // 32 bytes a leaf, and 16 a node: 48 bytes a leaf at most, and
       // nothing more while the tree is made
-      using Node = std::array<unsigned char, 16>;
+      using Node = std::array<unsigned char, treeNodeBytes>;
       std::vector<Checksum256> leaves;
       // nodes[l - 1][j]: the tree over the 2^l leaves from j * 2^l on,
       // for every j it fits

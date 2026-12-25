@@ -51,7 +51,7 @@ namespace psibase
       // The length a tree over `leaves` leaves has: a leaf's or a node's
       std::uint8_t lengthOf(std::uint32_t leaves)
       {
-         return leaves == 1 ? 32 : 16;
+         return leaves == 1 ? treeLeafBytes : treeNodeBytes;
       }
 
       TreeHash treeOver(const Checksum256&           previous,
@@ -127,8 +127,8 @@ namespace psibase
       feed(hash, right.span());
       const auto full = hash.digest();
       TreeHash   result;
-      result.size = 16;
-      std::memcpy(result.bytes.data(), full.data(), 16);
+      result.size = treeNodeBytes;
+      std::memcpy(result.bytes.data(), full.data(), treeNodeBytes);
       return result;
    }
 
