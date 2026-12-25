@@ -30,25 +30,24 @@ index is read from. A signer reads the head as 67 packed bytes from `GET /common
 verify code and stores code compressed), and the budget is stated but not metered or billed
 (step 4). `doc/consensus/claims-build.md` has the steps.
 
-**Where this tip stands.** The branch was built as a whole for the first time on 25 December
-on the Linux build machine (both nodes, every package, warnings denied), four merges before
-this tip; what those four merges add has not been built there yet (see "What was run").
+**Where this tip stands.** The tip before this one (`b3a4ab6d71`) was built as a whole on
+the Linux build machine on 25 December (both nodes, every package, warnings denied) and one
+chain of each kind of node was run from it; browsers have run against chains of the branch
+(see "What was run"). This tip adds one round of merges that has NOT been built as a whole
+yet.
 
-- The Supervisor and the browser library now pack and sign the new bytes too (unit tests
-  only). NO browser has run against a chain of this branch: which browser flows work end to
-  end is not shown.
-- No chain of this branch has been booted yet at this tip; one chain of each kind of node with
-  one signed transaction is the next thing run.
-- One recorded file is stale and its reader red in both languages: the `BlockMessage` frame of
-  `doc/consensus/vectors/peer-messages.json`, until it is captured again from a chain of the
-  new form.
-- A transaction that names a slot of the record never written is refused in two wordings: by
-  the node's check of proofs with "the transaction names a block this chain does not hold",
-  and when pushed over HTTP by Transact with "transaction references non-existing block". Both
-  nodes agree; one wording is to come.
+- A transaction that names a slot of the record never written is refused in ONE wording, by
+  both nodes and both Transacts: "the transaction names a block this chain does not hold".
+- The head a signer reads is never cached (`Cache-Control: no-store`), on both nodes.
+- The recorded `BlockMessage` frame and the stored captures of a running chain are of the new
+  form (taken again from a chain of this branch).
+- New in this tip: a plugin is handed the answers of its own actions when its transaction is
+  applied (#3303): the type and its reader are here, and NO host fills them yet (a plugin
+  reads "none given").
 - Written down and NOT acted on by any node or service (step 3): what an upload of code
   states (`doc/consensus/claims.md`, section 5; `vectors/stored-code.json`). A node of this
-  branch stores code as it is given, not compressed.
+  branch stores code as it is given, not compressed. That text is being mended on its own
+  branch and will change here with step 3.
 
 ## What is on it
 
@@ -67,6 +66,10 @@ this tip; what those four merges add has not been built there yet (see "What was
 | The same: Transact's plugins that sign; a plugin's GET as bytes | to come | #3275 | whole |
 | The same: the Supervisor's own packer and its readers of the head | to come | #3275 | whole |
 | The upload rule (compressed code, stated size): rules and vectors | to come | #2480 | rules only |
+| A plugin is handed the answers of its own actions | to come | #3303 | the type and its reader; no host fills it |
+| One wording for a block not held: the browser library, pages, terminal client | #3298, #3302, #3304 | #3275 | whole |
+| Tests that sign by hand sign what a key signs; the tester prints byte lists | to come | #3275, #3301 | whole |
+| The recorded frame and captures, taken again | to come | #3275 | whole |
 | Claims by code id; code stored compressed | to come | #3275, #2480 | not yet |
 | The budget metered and billed | to come | #3275 | not yet |
 | The browser's signers, refusals and edge cases, the whole test set | to come | #3275 | not yet |
@@ -81,7 +84,8 @@ this tip; what those four merges add has not been built there yet (see "What was
 | + step 2, C++ half | whole, Linux, warnings denied | see below |
 | + step 2, terminal and pages | their crates and pages, macOS | their own unit tests (see below) |
 | + the browser core, the library's reader, the upload rule | whole, Linux, warnings denied (`1097d357ed`) | see below |
-| + one wording, `no-store` on the head, the follow-ups, two doc pages | not yet as a whole | see below |
+| + one wording, `no-store` on the head, the follow-ups, two doc pages | whole, Linux, warnings denied (`b3a4ab6d71`) | see below |
+| + answers of a plugin's own actions, the browser side's follow-ups, the mended tests, the new captures | not yet as a whole | see below |
 
 Step 2, Rust half, on macOS at the tip that was merged: library `claims_vectors` 14,
 `sign_for_block` 5, unit tests 223; node `system_services` 17, `state_deltas` 14,
@@ -130,8 +134,40 @@ shown red first, and the test of the proof's memory passed. Its Rust part passed
 `system_services` 17 on macOS at its own tip. The merged tip had not been built as a whole
 when this was written.
 
-NO browser has run against a chain of this branch at the time of writing. The first browser
-run is made on macOS from that build's packages; this file says what it showed when it has run.
+The whole branch at `b3a4ab6d71` on the Linux build machine, 25 December: built in one
+pass, warnings denied. The C++ Transact test passed; six entries of the new features passed
+(the proof's memory, the browser library, the Supervisor's two, the admin page's two); Rust
+`system_services` 17, `claims_vectors` 18, the library's unit tests 267. One chain of each
+kind of node: a transaction signed with a key accepted, the same one unsigned refused, a
+push that names an empty slot refused with the one wording (the same bytes from both), the
+head answered 67 bytes with `no-store` on both. NOT run there: the whole test set, the pages'
+browser scripts, the documentation build.
+
+One entry outside that short list was RED on that tip: the C++ tests of the tester
+(`t-psibase-tests`), 64 failed checks, all in the test of verifier keys. The fault was the
+test's own helper, which still signed the transaction's id; no node or service code was
+wrong. It is mended in this tip (the helper signs what a key signs; a second test that had
+passed for the wrong reason now signs the right hash with the wrong key): 0 failed checks,
+on the Linux build machine, at the mend's own tip. The same line mends the test runner's
+stop while printing byte lists (#3301): the C++ Transact test then ran 10 times in a row.
+With the frame and captures taken again: the peer vectors pass in both languages and the
+Rust node's `golden` is 12 of 12.
+
+Browsers, on macOS, from the Linux machine's package sets (the browser session's figures):
+at `1097d357ed`, Chromium, production mode: the admin page booted the chain and its checks
+passed (26 of 26); a passkey sign-up and a transfer built and signed in the browser were
+taken by the node, kept in the signed log, and the transfer's proof read by the client to
+its block (13 of 13); the producer's hand-over (33 of 33); and a sign-up and two sends in
+Playwright's WebKit (9 of 9, one step not run). The Chromium run was repeated on the
+package set of `b3a4ab6d71` (26 of 26, 13 of 13). The terminal client signed in and made one
+call against a node in test mode. NOT shown: a real passkey, Safari itself, a phone, the
+terminal client in production mode, the hand-over and WebKit on `b3a4ab6d71`.
+
+This tip (the round after `b3a4ab6d71`) has not been built as a whole. Its Rust parts
+compiled on macOS at their own tips (the plugin library's tests 28 passed; the terminal
+client and the broker with their tests compile on the merged tip); the 42 test hosts that
+gained the new member were swept by a script and are NOT compiled yet: the whole build
+shows them.
 
 Each member was built and tested at its own tip before it was merged here; the merged state is
 built on the Linux build machine and this table says what that showed.
