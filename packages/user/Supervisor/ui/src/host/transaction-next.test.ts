@@ -5,6 +5,8 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
+import { transactionBytes } from "@psibase/common-lib";
+
 import { fromHex, toHex } from "./host";
 import { type NextClaim, type NextTapos, type PackedAction, nextActionsOf, nextClaimsOf, nextTaposOf, packNextTransaction, packSignedTransaction, transactionOfSigned } from "./transaction";
 
@@ -87,5 +89,17 @@ describe("the next form of a packed transaction (doc/consensus/claims.md)", () =
     });
     it("rides in a signed transaction as it is: the outer record is unchanged and does not look inside", () => {
         for (const c of file.transactions) expect(toHex(transactionOfSigned(packSignedTransaction(fromHex(c.transaction), [Uint8Array.of(0xcc, 0xdd)]))), c.name).toBe(c.transaction);
+    });
+    it("the browser library's outer record is this host's, byte for byte: no proof, one, two, an empty proof", () => {
+        // (The library packs by itself, for a page that has only it; this host packs through psio.)
+        const tx = fromHex(file.transactions[0].transaction);
+        const proofSets: Record<string, Uint8Array[]> = {
+            "no proof": [],
+            "one proof": [Uint8Array.of(0xcc, 0xdd)],
+            "two proofs": [Uint8Array.of(0xcc, 0xdd), Uint8Array.of(1, 2, 3)],
+            "an empty proof": [new Uint8Array(0)],
+            "an empty proof between two": [Uint8Array.of(7), new Uint8Array(0), Uint8Array.of(8, 9)],
+        };
+        for (const [what, proofs] of Object.entries(proofSets)) expect(toHex(transactionBytes.packSignedTransaction(tx, proofs)), what).toBe(toHex(packSignedTransaction(tx, proofs)));
     });
 });

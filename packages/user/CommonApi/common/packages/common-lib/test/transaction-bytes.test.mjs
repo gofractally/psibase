@@ -10,6 +10,10 @@ import { test } from "node:test";
 const {
     BUDGET_REACH,
     BUDGET_TOP,
+    DO_NOT_BROADCAST_FLAG,
+    HASH_SIGN_AHEAD_SECONDS,
+    SEQUENCED_FLAG,
+    SIGNATURE_CHECK_GAS,
     bindCode,
     budgetGas,
     budgetOutcome,
@@ -20,16 +24,20 @@ const {
     codeIdHex,
     codeIdOfHex,
     namedBlock,
+    packSignedTransaction,
     packTapos,
     packTransaction,
     pairInForce,
     pairMayChange,
+    readSigningHead,
     readTapos,
     readTransaction,
+    signatureBudget,
     signedHash,
     signedPreimage,
     smallestBudget,
     transactionId,
+    whatAKeySigns,
 } = await import("../src/transaction-bytes.ts");
 
 const vectors = (name) => JSON.parse(readFileSync(new URL(`../../../../../../../doc/consensus/vectors/${name}`, import.meta.url), "utf8"));
@@ -59,6 +67,11 @@ test("bytes that are not 13, and flags with a bit the chain refuses, are no head
     assert.throws(() => readTapos(Uint8Array.from([...one, 0])), /a header is 13 bytes/);
     assert.throws(() => readTapos(bytes("0000000000000000" + "0400" + "00" + "0000")), /flags/);
     assert.throws(() => packTapos({ expiration: 0n, flags: 4, refBlockIndex: 0, claimBudget: 0 }), /flags/);
+});
+
+test("the two flags the chain knows are 1 (do not broadcast) and 2 (sequenced)", () => {
+    assert.equal(DO_NOT_BROADCAST_FLAG, 1);
+    assert.equal(SEQUENCED_FLAG, 2);
 });
 
 test("a member that does not fit its bytes is refused, not cut to them", () => {
@@ -147,6 +160,80 @@ test("what a key signs takes a block's id and an id of 32 bytes, and never the z
     assert.throws(() => signedPreimage(new Uint8Array(32), id), /no block has the id of 32 zero bytes/);
 });
 
+test("what a key signs is made from the packed transaction: its id, the 86 bytes and their hash, as the file has them", async () => {
+    for (const c of signed.transactions) {
+        const made = await whatAKeySigns(bytes(c.transaction), c.namedBlock === null ? null : bytes(c.blockId));
+        assert.deepEqual({ id: hex(made.id), preimage: hex(made.preimage), signedHash: hex(made.signedHash) }, { id: c.id, preimage: c.preimage, signedHash: c.signedHash }, c.name);
+    }
+});
+
+test("a sign-in is signed only if it carries flag 1 and names no block; bytes that are no transaction are never signed", async () => {
+    const signIn = transactionOf(signed.transactions.find((c) => c.namedBlock === null));
+    const signInWith = (members) => packTransaction({ ...signIn, tapos: { ...signIn.tapos, ...members } });
+    await assert.rejects(whatAKeySigns(signInWith({ flags: 0 }), null), /a sign-in carries flag 1/);
+    // Sequenced (flag 2) alone is not flag 1.
+    await assert.rejects(whatAKeySigns(signInWith({ flags: 2 }), null), /a sign-in carries flag 1/);
+    await assert.rejects(whatAKeySigns(signInWith({ refBlockIndex: 3 }), null), /a sign-in names no block/);
+    const first = signed.transactions[0];
+    await assert.rejects(whatAKeySigns(bytes(first.transaction).subarray(1), bytes(first.blockId)), /not a packed transaction/);
+});
+
+test("the outer record is a packed transaction and its proofs, as bytes written out by hand", () => {
+    // An empty transaction: the size of its fixed part (21), a header of 13 zero bytes, the offsets of its two lists (21 and 21: no action, no claim).
+    const transaction = "15000000" + "00".repeat(13) + "15000000" + "15000000";
+    // The record: the size of its fixed part (8: two offsets; subjectiveData, absent, is not written), the transaction at 8,
+    // the proofs at 8 + 25 = 33. Then the transaction; then the proofs: one offset each from the list's start (8 and 10),
+    // the two bytes of the first, and nothing for the second, which is empty.
+    const written = "08000000" + "08000000" + "21000000" + transaction + "08000000" + "0a000000" + "ccdd";
+    assert.equal(hex(packSignedTransaction(bytes(transaction), [bytes("ccdd"), new Uint8Array(0)])), written);
+    // No proof: the list is no bytes.
+    assert.equal(hex(packSignedTransaction(bytes(transaction), [])), "08000000" + "08000000" + "21000000" + transaction);
+});
+
+// ---- signed-transaction.json: the head a signer reads (claims.md, section 8) ----
+
+const headOf = (c) => ({
+    headNum: c.headNum,
+    headTime: BigInt(c.headTime),
+    refBlockIndex: c.refBlockIndex,
+    refBlockNum: c.refBlockNum,
+    refBlockId: bytes(c.refBlockId),
+    isFinal: c.isFinal,
+    claimGasLimit: BigInt(c.claimGasLimit),
+    claimGasSetup: BigInt(c.claimGasSetup),
+});
+
+test("the head a signer reads is read from the file's 67 bytes", () => {
+    for (const c of signed.signingHead) assert.deepEqual(readSigningHead(bytes(c.packed)), headOf(c), c.name);
+});
+
+test("a head that gained members is read by the size it states: the known members, and the rest is passed over", () => {
+    const c = signed.signingHead[0];
+    // The size 70 in place of 66, and 4 bytes of members this reader does not know after the known ones.
+    assert.deepEqual(readSigningHead(Uint8Array.from([70, ...bytes(c.packed).subarray(1), 9, 9, 9, 9])), headOf(c));
+});
+
+test("bytes that are not a signing head are refused", () => {
+    const head = bytes(signed.signingHead[0].packed);
+    const notOne = {
+        nothing: new Uint8Array(0),
+        "one byte short of the size it states": head.subarray(0, 66),
+        "a size under the known members": Uint8Array.from([65, ...head.subarray(1)]),
+        "a size beyond its bytes": Uint8Array.from([67, ...head.subarray(1)]),
+        // The mark is the byte after the 32 of the id: 1 + 4 + 8 + 1 + 4 + 32 = 50.
+        "a final mark that is neither 0 nor 1": Uint8Array.from([...head.subarray(0, 50), 2, ...head.subarray(51)]),
+    };
+    for (const [what, packed] of Object.entries(notOne)) assert.throws(() => readSigningHead(packed), /not a packed signing head/, what);
+});
+
+test("a head that contradicts itself is refused: an index that does not name its block, an id that is not its block's", () => {
+    const head = bytes(signed.signingHead[0].packed);
+    // Under the head 390 the index 4 names block 388, and the head says 387 (the index is the byte at 1 + 4 + 8 = 13).
+    assert.throws(() => readSigningHead(Uint8Array.from([...head.subarray(0, 13), 4, ...head.subarray(14)])), /index does not name its block/);
+    // A block's id begins with its number, most significant byte first: here 388 (00000184) where the block is 387.
+    assert.throws(() => readSigningHead(Uint8Array.from([...head.subarray(0, 18), 0, 0, 1, 0x84, ...head.subarray(22)])), /id does not begin with its number/);
+});
+
 // ---- the block an index names (claims.md, section 4) ----
 
 test("an index names the block the file says: every head and index of its list", () => {
@@ -233,6 +320,27 @@ test("a signer states the smallest budget that covers a setup and the need of ea
     assert.equal(claimBudgetFor(limit, setup, [0n, 0n]), 105);
     assert.equal(claimBudgetFor(limit, setup, [350_567n]), 420);
     assert.equal(claimBudgetFor(limit, setup, [limit]), null);
+});
+
+test("what one signature check needs is the document's provisional number, and the budget for so many signatures follows from it and the head's pair", () => {
+    // doc/consensus/claims-build.md, 2.6: "what one signature check needs, for every standard checker, 50,000,000".
+    assert.equal(SIGNATURE_CHECK_GAS, 50_000_000n);
+    // A head's pair (the node's default pair of the same paragraph; a signer reads it from the head, never from here).
+    const limit = 4_294_967_296n;
+    const setup = 100_000n;
+    assert.equal(signatureBudget(limit, setup, 0), 0);
+    // One key: 50,100,000 of 4,294,967,296 is 12,230.7 parts of 1,048,512, so the value 12,231, which is the pattern 12231.
+    assert.equal(signatureBudget(limit, setup, 1), 12231);
+    // Two keys: 100,200,000 is 24,461.4 parts; values there go by twos, so 24,462 = (8192 + 4039) << 1: the pattern 0x4000 + 4039.
+    assert.equal(signatureBudget(limit, setup, 2), 0x4000 + 4039);
+    // A limit that covers one check and its setup, and not two: nothing is stated for two.
+    assert.equal(signatureBudget(100_000_000n, setup, 2), null);
+    assert.throws(() => signatureBudget(limit, setup, -1), /signatures/);
+});
+
+test("hash mode's seconds ahead of the head's time are the libraries' one number", () => {
+    // The Rust library's Tapos::HASH_SIGN_AHEAD_SECONDS; the chain takes no hash-mode transaction that expires more than 10 seconds after the block that takes it.
+    assert.equal(HASH_SIGN_AHEAD_SECONDS, 8);
 });
 
 // ---- code-id.json ----
