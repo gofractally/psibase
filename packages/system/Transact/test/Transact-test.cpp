@@ -8,6 +8,7 @@
 #include <psibase/nativeTables.hpp>
 #include <psibase/testerApi.hpp>
 #include <psibase/verifier.hpp>
+#include <services/system/BlockProofRow.hpp>
 #include <services/system/AuthAny.hpp>
 #include <services/system/AuthNone.hpp>
 #include <services/system/AuthSig.hpp>
@@ -2512,6 +2513,27 @@ TEST_CASE("push_transaction: the largest transactions a chain accepts")
       REQUIRE(answer.trace->actionTraces.size() == 1);
       CHECK(answer.trace->actionTraces[0].action.service == RTransact::service);
       CHECK(!answer.trace->error);
+   }
+   SECTION("a body of exactly the most that can be pushed, waiting for `block`: its proof")
+   {
+      // The proofs of a block are made in the service's 32 MiB, from the
+      // block's row; the limits of BlockProofRow.hpp cover a block of one
+      // transaction as long as can be pushed. This is that block: the
+      // service makes the proof and does not run out.
+      auto       trx  = makeLargeTransaction(t, alice, 5 * MiB - 1024);
+      const auto rest = psio::to_pssz(trx).size() - (5 * MiB - 1024);  // all that is not the data
+      trx             = makeLargeTransaction(t, alice, 5 * MiB - rest);
+      REQUIRE(psio::to_pssz(trx).size() == SystemService::maxProofRowPushed);
+      auto reply = pushAt(t, "block", PsszBody{trx});
+      CHECK(!reply.poll());
+      t.finishBlock();
+      auto answer = reply.get<PushReply>();
+      CHECK(answer.level == "block");
+      CHECK(answer.outcome == "ok");
+      REQUIRE(!!answer.block);
+      CHECK(*answer.block == headOf(t));
+      REQUIRE(!!answer.proof);
+      requireProves(t, trx, *answer.block, *answer.proof);
    }
    SECTION("large, passes its trial and fails in the block: `failed` at once, with the error")
    {

@@ -136,20 +136,30 @@ namespace SystemService
      public:
       /// `header`: the packed header as the block's row has it (with the
       /// code of auth services, if the block set one). `transactions` and
-      /// `subjectiveData`: the packing of the block's two lists.
-      /// `failedEvents` and `deltaCommits`: the two sections as the row
-      /// has them, where the block has them.
+      /// `subjectiveData`: the packing of the block's two lists, which
+      /// are kept as they are and never unpacked: a transaction or its
+      /// subjective data is read where it lies. `failedEventsLeaf` and
+      /// `deltaCommitsLeaf`: the leaves of the two sections, where the
+      /// block has them (psibase/TransactionTree.hpp).
+      ///
+      /// A block of more than `maxTransactions` transactions gives
+      /// nothing, and `tooMany`, where given, is set: what is kept for
+      /// each transaction is what bounds the memory this takes (36 bytes
+      /// for its id and place, 32 for its leaf, and less than 16 for the
+      /// nodes above it).
       static std::optional<BlockProofs> make(
-          std::span<const char>                header,
-          const psibase::Checksum256&          proofHash,
-          std::span<const char>                transactions,
-          std::span<const char>                subjectiveData,
-          std::optional<std::span<const char>> failedEvents,
-          std::optional<std::span<const char>> deltaCommits)
+          std::span<const char>               header,
+          const psibase::Checksum256&         proofHash,
+          std::vector<char>                   transactions,
+          std::vector<char>                   subjectiveData,
+          std::optional<psibase::Checksum256> failedEventsLeaf,
+          std::optional<psibase::Checksum256> deltaCommitsLeaf,
+          std::uint32_t                       maxTransactions = 0xffff'ffffu,
+          bool*                               tooMany         = nullptr)
       {
          using namespace psibase;
-         using Transactions = std::vector<psio::shared_pssz<Transaction>>;
-         using Subjective   = std::vector<std::vector<std::vector<char>>>;
+         if (tooMany)
+            *tooMany = false;
          if (!psio::validate_pssz<BlockHeader>(header).ok() || !isExactPssz<BlockHeader>(header))
             return std::nullopt;
          if (!psio::validate_pssz<Transactions>(transactions).ok() ||
@@ -160,25 +170,34 @@ namespace SystemService
          result.proofHash    = proofHash;
          result.header       = headerWithoutAuthCode(header);
          const auto read     = psio::from_pssz<BlockHeader>(psio::trusted{header});
-         result.transactions = psio::from_pssz<Transactions>(psio::trusted{transactions});
-         result.subjective   = psio::from_pssz<Subjective>(psio::trusted{subjectiveData});
-         if (result.transactions.size() != result.subjective.size())
+         result.transactions = std::move(transactions);
+         result.subjective   = std::move(subjectiveData);
+         const auto all      = result.transactionsView();
+         const auto count    = all.size();
+         if (count != result.subjectiveView().size())
             return std::nullopt;
+         if (count > maxTransactions)
+         {
+            if (tooMany)
+               *tooMany = true;
+            return std::nullopt;
+         }
 
          std::vector<Checksum256> leaves;
-         leaves.reserve(result.transactions.size() + 2);
-         result.places.reserve(result.transactions.size());
-         for (std::size_t i = 0; i < result.transactions.size(); ++i)
+         leaves.reserve(count + 2);
+         result.places.reserve(count);
+         for (std::size_t i = 0; i < count; ++i)
          {
-            const auto& trx = result.transactions[i];
-            const auto  id  = sha256(trx.data(), trx.size());
+            const auto trx = psio::bytes(all[i]);
+            const auto id  = sha256(trx.data(), trx.size());
             result.places.emplace_back(id, static_cast<std::uint32_t>(i));
-            leaves.push_back(transactionLeaf(id, subjectiveDataHash(result.subjective[i])));
+            leaves.push_back(transactionLeaf(
+                id, subjectiveDataHash(result.subjectiveOf(static_cast<std::uint32_t>(i)))));
          }
-         if (failedEvents)
-            leaves.push_back(failedEventsLeaf(*failedEvents));
-         if (deltaCommits)
-            leaves.push_back(deltaCommitsLeaf(*deltaCommits));
+         if (failedEventsLeaf)
+            leaves.push_back(*failedEventsLeaf);
+         if (deltaCommitsLeaf)
+            leaves.push_back(*deltaCommitsLeaf);
          std::sort(result.places.begin(), result.places.end());
 
          result.tree.emplace(read.previous, std::move(leaves));
@@ -207,15 +226,14 @@ namespace SystemService
       /// The proof of the transaction at `place` (one of placeOf)
       InclusionProof proof(std::uint32_t place) const
       {
-         return makeInclusionProof(*tree, place, subjective[place], proofHash, header);
+         return makeInclusionProof(*tree, place, subjectiveOf(place), proofHash, header);
       }
 
       /// Whether one of the top-level actions of the transaction at
       /// `place` was sent as `account`
       bool sentAs(std::uint32_t place, psibase::AccountNumber account) const
       {
-         const auto&                 trx = transactions[place];
-         const std::span<const char> bytes{trx.data(), trx.size()};
+         const std::span<const char> bytes = psio::bytes(transactionsView()[place]);
          if (!psio::validate_pssz<psibase::Transaction>(bytes).ok())
             return false;
          for (const auto& action : psio::pssz_view<psibase::Transaction>{bytes}.actions())
@@ -225,13 +243,30 @@ namespace SystemService
       }
 
      private:
-      BlockProofs() = default;
+      using Transactions = std::vector<psio::shared_pssz<psibase::Transaction>>;
+      using Subjective   = std::vector<std::vector<std::vector<char>>>;
+      BlockProofs()      = default;
+      psio::pssz_view<Transactions> transactionsView() const
+      {
+         return psio::pssz_view<Transactions>{std::span<const char>{transactions}};
+      }
+      psio::pssz_view<Subjective> subjectiveView() const
+      {
+         return psio::pssz_view<Subjective>{std::span<const char>{subjective}};
+      }
+      // The subjective data of the transaction at `place`, unpacked
+      std::vector<std::vector<char>> subjectiveOf(std::uint32_t place) const
+      {
+         return psio::from_pssz<std::vector<std::vector<char>>>(
+             psio::trusted{psio::bytes(subjectiveView()[place])});
+      }
       psibase::Checksum256                                         id        = {};
       psibase::Checksum256                                         proofHash = {};
       // As it is hashed
       std::vector<char>                                            header;
-      std::vector<psio::shared_pssz<psibase::Transaction>>         transactions;
-      std::vector<std::vector<std::vector<char>>>                  subjective;
+      // The packing of the block's two lists, as the block has them
+      std::vector<char>                                            transactions;
+      std::vector<char>                                            subjective;
       // (id, place), in the order of the ids
       std::vector<std::pair<psibase::Checksum256, std::uint32_t>>  places;
       std::optional<psibase::TransactionTreeLevels>                tree;

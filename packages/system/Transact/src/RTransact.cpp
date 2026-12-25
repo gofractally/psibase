@@ -2198,6 +2198,9 @@ namespace
    // Measured, 6 MiB is handed on and 6.5 MiB is not
    // (doc/migrations/2026-11-fracpack-to-pssz/pssz-conversion.md 7.11).
    constexpr std::size_t maxPushedTransactionSize = 5 * 1024 * 1024;
+   // A block of one pushed transaction is given its proof (BlockProofRow.hpp)
+   static_assert(maxPushedTransactionSize <= maxProofRowPushed,
+                 "the proofs of a block are read up to a smaller transaction than can be pushed");
 
    std::uint64_t scheduleSpeculative(const Checksum256& id, psio::pssz_view<SignedTransaction> trx)
    {

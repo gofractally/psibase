@@ -52,6 +52,15 @@ if(DEFINED IS_NATIVE)
     set_target_properties(psibase-common-tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${ROOT_BINARY_DIR})
     native_test(psibase-common-tests)
 
+    # proof_memory.cpp counts what the proofs of a block take from the
+    # allocator, by replacing operator new: a program of its own.
+    add_executable(psibase-proof-memory-tests proof_memory.cpp)
+    target_include_directories(psibase-proof-memory-tests PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../../../packages/system/Transact/include)
+    target_link_libraries(psibase-proof-memory-tests psibase Catch2::Catch2WithMain Threads::Threads )
+    set_target_properties(psibase-proof-memory-tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${ROOT_BINARY_DIR})
+    native_test(psibase-proof-memory-tests)
+
     # rust_twins.cpp is native only: it compares the fixture that the Rust
     # tests read (rust/psibase/tests/psio_twins.rs) with the C++ declarations.
     add_executable(psibase-psio-tests psio.cpp leaf_types.cpp methods.cpp schema.cpp wrappers.cpp tables.cpp json.cpp graphql.cpp rust_twins.cpp in_place_alloc.cpp trace_depth.cpp)

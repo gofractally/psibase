@@ -1,6 +1,7 @@
 #pragma once
 
 #include <psibase/blockStore.hpp>
+#include <psibase/nativeTables.hpp>
 #include <services/system/InclusionProof.hpp>
 
 #include <algorithm>
@@ -29,6 +30,28 @@
 // inflate, lists that are not lists, a tree that is not under the header's
 // trxHash: each gives nothing, and the caller answers without a proof.
 //
+// THE LIMITS COVER EVERY BLOCK THE CHAIN'S RULES ALLOW (below), and what
+// is held at once stays inside a service's memory, which is 32 MiB unless
+// the chain says otherwise (VMOptions::max_pages) and where running out
+// is a trap. The most that is held, in a service (32-bit sizes):
+//
+//    the header, as the row has it and as it is hashed    2 x 1 MiB
+//    the transactions, packed (never unpacked)                5 MiB
+//    the subjective data, packed (never unpacked)             5 MiB
+//    for each transaction: its id and place (36 bytes),
+//      its leaf (32), the nodes above it (under 16):
+//      84 bytes x 66,576 transactions                       5.4 MiB
+//    the piece a section is hashed through                 0.06 MiB
+//                                                    about 17.5 MiB
+//
+// A part that is deflated is at most 1 MiB and is held twice, deflated
+// and inflated, only until it is inflated: 2 MiB where the plain form
+// allows 5, so it is not the most. The two sections after the proofs are
+// hashed a piece at a time and never held. One transaction's subjective
+// data is unpacked while its leaf is made, and freed.
+// libraries/psibase/common/tests/proof_memory.cpp counts what is asked of
+// the allocator for blocks at these limits and fails above this sum.
+//
 // Nothing here calls the host either; a native test reads rows it made
 // (libraries/psibase/common/tests/inclusion_proof.cpp).
 namespace SystemService
@@ -38,15 +61,40 @@ namespace SystemService
 
    /// A header longer than this is not read
    inline constexpr std::uint32_t maxProofRowHeader = 1024 * 1024;
-   /// A part that is longer than this, as it is stored or inflated, is
-   /// not read: the block has no proofs from this service. The limit is
-   /// what keeps the callback inside a service's memory, which is 32 MiB
-   /// unless the chain says otherwise (VMOptions::max_pages) and where
-   /// running out is a trap: the transactions and the subjective data are
-   /// each held as bytes and again unpacked while the tree is made. A
-   /// block of 1,360 transfers has 0.4 MB of transactions
-   /// (doc/consensus/block-sections.md, section 11, "Measured").
-   inline constexpr std::uint32_t maxProofRowPart = 2 * 1024 * 1024;
+
+   /// The fewest bytes a transaction in a block has: one action without
+   /// data (Transact refuses a transaction with no action, and a refused
+   /// transaction is in no block). proof_memory.cpp packs that
+   /// transaction and fails if it is shorter.
+   inline constexpr std::uint32_t minTransactionBytes = 63;
+   /// The most one pushed transaction is, with its proofs: RTransact's
+   /// maxPushedTransactionSize, which RTransact.cpp holds to this.
+   inline constexpr std::uint32_t maxProofRowPushed = 5 * 1024 * 1024;
+   /// The most transactions a block has by the chain's rule: those of
+   /// maxBlockSize bytes (psibase::ConfigRow), each as short as one can
+   /// be. A block of more has no proofs from this service.
+   inline constexpr std::uint32_t maxProofRowTransactions =
+       psibase::ConfigRow{}.maxBlockSize / minTransactionBytes;
+   /// The longest a part (the transactions, the subjective data) may be,
+   /// plain. A block's transactions are at most maxBlockSize bytes, and 4
+   /// more for each in their packed list; or the block is of ONE
+   /// transaction, which the rule exempts, and that one is at most what
+   /// can be pushed. A part that is longer is not read: the block has no
+   /// proofs from this service (a chain whose maxBlockSize was raised
+   /// past this, the genesis block, a block made by other means than
+   /// pushes). The chain has no rule for the length of the subjective
+   /// data: the same limit is this service's own for it.
+   inline constexpr std::uint32_t maxProofRowPart = maxProofRowPushed;
+   static_assert(psibase::ConfigRow{}.maxBlockSize + 4 * maxProofRowTransactions <= maxProofRowPart,
+                 "a block the chain allows has a transactions part over the limit");
+   /// The longest a part may be that is stored deflated, as it is
+   /// inflated: no node deflates a longer one (blockStore.hpp)
+   inline constexpr std::uint32_t maxProofRowDeflated =
+       static_cast<std::uint32_t>(psibase::storedBlockPlainAbove);
+   static_assert(maxProofRowDeflated <= 1024 * 1024,
+                 "a deflated part is held twice: count the memory again (above)");
+   /// A section after the proofs is hashed through pieces of this length
+   inline constexpr std::uint32_t proofRowPiece = 64 * 1024;
 
    namespace proof_row_detail
    {
@@ -131,7 +179,9 @@ namespace SystemService
                return false;
             if (!wanted)
                return skip(stored);
-            if (n > maxProofRowPart || stored > maxProofRowPart)
+            const bool deflated = kind == psibase::storedPartDeflate;
+            if (deflated ? (n > maxProofRowDeflated || stored > maxProofRowDeflated)
+                         : n > maxProofRowPart)
             {
                over = true;
                return false;
@@ -150,22 +200,28 @@ namespace SystemService
             }
             return true;
          }
-         // One of the two parts after the proofs: 01 le32(n) bytes
-         bool asItIs(std::vector<char>& out)
+         // One of the two sections after the proofs: 01 le32(n) bytes.
+         // Its bytes go through `leaf` a piece at a time and are not held,
+         // so its length has no limit here.
+         bool section(psibase::Sha256Stream leaf, psibase::Checksum256& out)
          {
             std::uint8_t  kind;
             std::uint32_t n;
             if (!byte(kind) || kind != psibase::storedPartPlain || !length(n))
                return false;
-            if (n > maxProofRowPart)
-            {
-               over = true;
-               return false;
-            }
             if (left() < n)
                return false;
-            out.resize(n);
-            return take(out);
+            std::vector<char> piece(std::min(n, proofRowPiece));
+            while (n > 0)
+            {
+               const auto now = std::min<std::uint32_t>(n, static_cast<std::uint32_t>(piece.size()));
+               if (!take(std::span{piece.data(), now}))
+                  return false;
+               leaf.update(std::span<const char>{piece.data(), now});
+               n -= now;
+            }
+            out = leaf.digest();
+            return true;
          }
          // 01, le32(n), the header
          bool header(std::vector<char>& out)
@@ -227,8 +283,8 @@ namespace SystemService
    template <typename Read>
    std::optional<BlockProofs> proof_row_detail::proofsOf(Walk<Read>& walk)
    {
-      std::vector<char>            header, transactions, subjective, none;
-      psibase::Checksum256         proofHash;
+      std::vector<char>    header, transactions, subjective, none;
+      psibase::Checksum256 proofHash;
       if (!walk.header(header))
          return std::nullopt;
       if (!walk.take(std::span{reinterpret_cast<char*>(proofHash.data()), proofHash.size()}))
@@ -239,7 +295,7 @@ namespace SystemService
       // After the proofs: nothing; the record of failed events (01); or
       // that record (or 00 for none) and then the commits (01). Nothing
       // after.
-      std::optional<std::vector<char>> failedEvents, deltaCommits;
+      std::optional<psibase::Checksum256> failedEvents, deltaCommits;
       if (walk.left() > 0)
       {
          std::uint8_t kind;
@@ -249,22 +305,19 @@ namespace SystemService
          if (kind == psibase::storedPartPlain)
          {
             walk.pos = at;
-            if (!walk.asItIs(failedEvents.emplace()))
+            if (!walk.section(psibase::failedEventsLeafOfPieces(), failedEvents.emplace()))
                return std::nullopt;
          }
          else if (kind != psibase::storedPartAbsent || walk.left() == 0)
             return std::nullopt;
          if (walk.left() > 0)
          {
-            if (!walk.asItIs(deltaCommits.emplace()) || walk.left() != 0)
+            if (!walk.section(psibase::deltaCommitsLeafOfPieces(), deltaCommits.emplace()) ||
+                walk.left() != 0)
                return std::nullopt;
          }
       }
-      auto span = [](const std::optional<std::vector<char>>& part)
-      {
-         return part ? std::optional<std::span<const char>>{*part} : std::nullopt;
-      };
-      return BlockProofs::make(header, proofHash, transactions, subjective, span(failedEvents),
-                               span(deltaCommits));
+      return BlockProofs::make(header, proofHash, std::move(transactions), std::move(subjective),
+                               failedEvents, deltaCommits, maxProofRowTransactions, &walk.over);
    }
 }  // namespace SystemService

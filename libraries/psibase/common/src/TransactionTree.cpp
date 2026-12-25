@@ -18,10 +18,16 @@ namespace psibase
          hash.update({reinterpret_cast<const char*>(bytes.data()), bytes.size()});
       }
 
-      Checksum256 sectionLeaf(char kind, std::span<const char> section)
+      Sha256Stream sectionLeafOfPieces(char kind)
       {
          Sha256Stream hash;
          hash.update({&kind, 1});
+         return hash;
+      }
+
+      Checksum256 sectionLeaf(char kind, std::span<const char> section)
+      {
+         auto hash = sectionLeafOfPieces(kind);
          hash.update(section);
          return hash.digest();
       }
@@ -95,6 +101,16 @@ namespace psibase
       return sectionLeaf(0x03, packed);
    }
 
+   Sha256Stream failedEventsLeafOfPieces()
+   {
+      return sectionLeafOfPieces(0x02);
+   }
+
+   Sha256Stream deltaCommitsLeafOfPieces()
+   {
+      return sectionLeafOfPieces(0x03);
+   }
+
    TreeHash treeNode(const Checksum256& previous,
                      std::uint32_t      level,
                      std::uint32_t      index,
@@ -149,20 +165,24 @@ namespace psibase
    }
 
    TransactionTreeLevels::TransactionTreeLevels(const Checksum256&       previous,
-                                                std::vector<Checksum256> leaves)
-       : count(static_cast<std::uint32_t>(leaves.size()))
+                                                std::vector<Checksum256> theLeaves)
+       : leaves(std::move(theLeaves)), count(static_cast<std::uint32_t>(leaves.size()))
    {
       if (count == 0)
          return;
-      whole.emplace_back(leaves.begin(), leaves.end());
       for (std::uint32_t level = 1; indexAt(count, level) != 0; ++level)
       {
-         const auto&           below = whole.back();
-         std::vector<TreeHash> row;
+         std::vector<Node> row;
          row.reserve(indexAt(count, level));
          for (std::uint32_t j = 0; j < indexAt(count, level); ++j)
-            row.push_back(treeNode(previous, level, j, below[2 * j], below[2 * j + 1]));
-         whole.push_back(std::move(row));
+         {
+            const auto node =
+                treeNode(previous, level, j, whole(level - 1, 2 * j), whole(level - 1, 2 * j + 1));
+            Node kept;
+            std::memcpy(kept.data(), node.bytes.data(), kept.size());
+            row.push_back(kept);
+         }
+         nodes.push_back(std::move(row));
       }
       // The trees that are not whole: [first, count) for each place the
       // top's right side, and its right side, and so on, begins at. From
@@ -184,12 +204,23 @@ namespace psibase
       }
    }
 
+   TreeHash TransactionTreeLevels::whole(std::uint32_t level, std::uint32_t j) const
+   {
+      if (level == 0)
+         return leaves[j];
+      TreeHash    result;
+      const auto& node = nodes[level - 1][j];
+      result.size      = static_cast<std::uint8_t>(node.size());
+      std::memcpy(result.bytes.data(), node.data(), node.size());
+      return result;
+   }
+
    TreeHash TransactionTreeLevels::over(std::uint32_t a, std::uint32_t b) const
    {
       if (std::has_single_bit(b - a))
       {
          const auto log = static_cast<std::uint32_t>(std::bit_width(b - a)) - 1;
-         return whole[log][a >> log];
+         return whole(log, a >> log);
       }
       for (const auto& tree : ragged)
          if (tree.first == a)

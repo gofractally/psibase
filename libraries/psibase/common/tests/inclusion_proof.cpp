@@ -561,6 +561,21 @@ namespace
       return block;
    }
 
+   // BlockProofs of a block's parts as bytes: the two lists copied, the
+   // two sections as their leaves
+   std::optional<SystemService::BlockProofs> madeOf(std::span<const char>                h,
+                                                    const Checksum256&                   proofHash,
+                                                    std::span<const char>                t,
+                                                    std::span<const char>                s,
+                                                    std::optional<std::span<const char>> f,
+                                                    std::optional<std::span<const char>> c)
+   {
+      return SystemService::BlockProofs::make(
+          h, proofHash, {t.begin(), t.end()}, {s.begin(), s.end()},
+          f ? std::optional{failedEventsLeaf(*f)} : std::nullopt,
+          c ? std::optional{deltaCommitsLeaf(*c)} : std::nullopt);
+   }
+
    std::optional<SystemService::BlockProofs> proofsOf(const Block& block)
    {
       std::optional<std::vector<char>>     commits;
@@ -572,10 +587,9 @@ namespace
          commits     = psio::to_pssz(*block.deltaCommits);
          commitsSpan = *commits;
       }
-      return SystemService::BlockProofs::make(psio::to_pssz(block.header), block.proofHash,
-                                              psio::to_pssz(block.transactions),
-                                              psio::to_pssz(block.subjectiveData), failedSpan,
-                                              commitsSpan);
+      return madeOf(psio::to_pssz(block.header), block.proofHash,
+                    psio::to_pssz(block.transactions), psio::to_pssz(block.subjectiveData),
+                    failedSpan, commitsSpan);
    }
 }  // namespace
 
@@ -639,7 +653,7 @@ TEST_CASE("Parts that are not a block's give no proof, and nothing aborts", "[in
    auto make = [&](std::span<const char> h, std::span<const char> t, std::span<const char> s,
                    std::optional<std::span<const char>> f, std::optional<std::span<const char>> c,
                    Checksum256 proofHash)
-   { return BlockProofs::make(h, proofHash, t, s, f, c).has_value(); };
+   { return madeOf(h, proofHash, t, s, f, c).has_value(); };
    const std::span<const char> failed{*block.failedEvents};
    REQUIRE(make(header, transactions, subjective, failed, commits, block.proofHash));
    // Not under the header's trxHash: a section missing, another hash of
@@ -675,8 +689,8 @@ TEST_CASE("Parts that are not a block's give no proof, and nothing aborts", "[in
    CHECK(everyBit(header,
                   [&](const auto& h)
                   {
-                     auto made = BlockProofs::make(h, block.proofHash, transactions, subjective,
-                                                   failed, commits);
+                     auto made =
+                         madeOf(h, block.proofHash, transactions, subjective, failed, commits);
                      return made && made->blockId() == blockId;
                   }) == 0);
    CHECK(everyBit(transactions, [&](const auto& t)

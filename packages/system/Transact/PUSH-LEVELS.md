@@ -301,11 +301,31 @@ id with it and asks again when the chain at that height has another
 
 **Where it is absent**: at `none` and `speculative`, at any outcome that is not
 `ok`, and wherever the node could not make it: the block's row is not a stored
-block, a part of it is longer than 2 MiB (`maxProofRowPart`), or what was made
-does not check. The reply is otherwise the same. The service makes the proof
+block, the block is past the limits below, or what was made does not check. The reply is otherwise the same. The service makes the proof
 from the block's row of the block log, once for a block that somebody waits in,
 checks it as a reader would before it sends it, and never fails a reply or a
 block over it.
+
+**The limits** (`BlockProofRow.hpp`). They cover every block the chain's rules
+allow, so that a block within the rules is never without proofs:
+
+* the transactions, packed: 5 MiB. A block's transactions are at most
+  `maxBlockSize` (4 MiB) and 4 bytes more for each; a block of ONE transaction
+  is exempt from that rule, and one pushed transaction is at most 5 MiB with
+  its proofs (`maxPushedTransactionSize`);
+* the transactions' number: 66,576, which is `maxBlockSize` over the 63 bytes
+  of the shortest transaction a block can hold (one action, no data);
+* the subjective data, packed: 5 MiB. The chain has no rule for it; this one
+  is the service's own;
+* a part that is stored deflated: 1 MiB as it is inflated. No node deflates a
+  longer one (`storedBlockPlainAbove`).
+
+Past them are the genesis block, a block of a chain whose `maxBlockSize` was
+raised and not this limit with it, and a block made by other means than
+pushes. The record of failed events and the commits have no limit: they are
+hashed a piece at a time and never held. With the limits the service holds at
+most about 17.5 MiB of its 32 while it makes a block's proofs; the count is in
+`BlockProofRow.hpp` and `proof_memory.cpp` holds the code to it.
 
 ### Outcomes from the node (status 503, `application/json`)
 
@@ -474,7 +494,7 @@ asker names one; otherwise there is nothing to look in.
 | `proof` | the transaction is in `block`, and here is its proof | `block`, `final`, `proof` |
 | `unchanged` | the asker sent `have`, and the block that holds the transaction has exactly that id | `block`, `final` |
 | `no_proof` | the node looked in a block it holds and has no proof for this asker: the transaction is not in it, or the asker is not one of its senders | `block` only when the asker named it |
-| `over_limit` | the node holds the block and proves nothing of it: a part of it is longer than 2 MiB | `block` when the asker named it, or the record did |
+| `over_limit` | the node holds the block and proves nothing of it: the block is past the limits below | `block` when the asker named it, or the record did |
 | `unknown` | the node has no record of the id (or its time has run out) and no block was named | none |
 | `not_held` | the node does not hold the block named or recorded | none |
 

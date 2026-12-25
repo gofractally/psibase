@@ -64,6 +64,10 @@ namespace psibase
                                const Checksum256& subjectiveDataHash);
    Checksum256 failedEventsLeaf(std::span<const char> record);
    Checksum256 deltaCommitsLeaf(std::span<const char> packed);
+   // The same two leaves for a section that is read a piece at a time:
+   // `update` with the section's bytes in order; the leaf is `digest()`
+   Sha256Stream failedEventsLeafOfPieces();
+   Sha256Stream deltaCommitsLeafOfPieces();
 
    // A node. `left` and `right` are each a leaf or a node.
    TreeHash treeNode(const Checksum256& previous,
@@ -110,9 +114,15 @@ namespace psibase
      private:
       TreeHash over(std::uint32_t a, std::uint32_t b) const;
 
-      // whole[l][j]: the tree over the 2^l leaves from j * 2^l on, for
-      // every j it fits; whole[0] are the leaves
-      std::vector<std::vector<TreeHash>> whole;
+      TreeHash whole(std::uint32_t level, std::uint32_t j) const;
+
+      // 32 bytes a leaf, and 16 a node: 48 bytes a leaf at most, and
+      // nothing more while the tree is made
+      using Node = std::array<unsigned char, 16>;
+      std::vector<Checksum256> leaves;
+      // nodes[l - 1][j]: the tree over the 2^l leaves from j * 2^l on,
+      // for every j it fits
+      std::vector<std::vector<Node>> nodes;
       // The trees that end at the last leaf and are not whole, from the
       // top down: each is the right side of the one before it
       struct Ragged
