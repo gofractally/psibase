@@ -1,0 +1,8 @@
+{
+    "name": "PoWer Play",
+    "summary": "Wasm mining that secures the network and rewards faster wasm compilers and runtimes.",
+    "category": "games",
+    "links": {
+        "source": "https://github.com/gofractally/psibase"
+    }
+}

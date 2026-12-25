@@ -1,0 +1,197 @@
+scalar UInt64
+
+type Query {
+  """
+  What mining runs by: the token and the pot of a round opened from
+  now on, the newest round, and the fixed figures of a window. Null:
+  mining has not been started.
+  """
+  state: State
+  """
+  The rounds of these windows, in the order asked: null where no
+  round was opened, or the round is paid and nothing is kept of it.
+  At most 16; more fails.
+  """
+  rounds(
+    """
+    The windows meant. The window of a time is its
+    seconds since 1970 over `State.windowSeconds`, rounded down.
+    """
+    windows: [Int!]!
+  ): [Round]
+  """
+  The newest round the chain has opened and the round of the window
+  before it, newest first: null in its place where that window has
+  no round (none was opened, or it is paid and nothing is kept of
+  it). Empty: mining has not been started, or no round was opened
+  yet. It changes when the service says a round was opened: the
+  asker names no window and needs no clock.
+  """
+  latest: [Round]!
+  """
+  The signed-in person's own: what they have earned and is not yet
+  paid, what they hold in rounds not yet credited to them, and all
+  they were ever paid. It fails with `not-signed-in` if nobody is
+  signed in.
+  """
+  me: Mine
+}
+
+"What mining runs by. From the service, but the last three."
+type State {
+  "The token a round opened from now on is paid in."
+  token: Int!
+  "What that token is called."
+  label: String!
+  "Its decimal places."
+  precision: Int!
+  "What a round opened from now on shares among its wins."
+  pot: UInt64!
+  "The window of the newest round; 0: no round was opened yet."
+  newest: Int!
+  """
+  The seconds of a window: window `n` begins `n * windowSeconds`
+  seconds after 1970. Derived (fixed).
+  """
+  windowSeconds: Int!
+  "The wins a round's difficulty is steered to. Derived (fixed)."
+  targetWins: Int!
+  "The most wins one `submit` carries. Derived (fixed)."
+  maxBatch: Int!
+}
+
+"""
+A round: the window it is of, what a try in it is made from, and how
+it stands. From the service, but the two times and `mine`.
+"""
+type Round {
+  window: Int!
+  "The round's seed (32 bytes): its program is made from it."
+  seed: [Int!]!
+  "A try wins if its digest begins with this many zero bits."
+  difficulty: Int!
+  """
+  The SHA-256 of the round's program (32 bytes): what a program
+  made from the seed is compared with before it is run.
+  """
+  program: [Int!]!
+  "The token the round's pot is in."
+  token: Int!
+  "What the round shares among its wins: fixed when it opened."
+  pot: UInt64!
+  "The weight of every win taken so far, and their count."
+  weight: UInt64!
+  wins: Int!
+  """
+  The smallest digest of a win so far (32 bytes): all ones before
+  the first.
+  """
+  best: [Int!]!
+  "Whose win that is; empty before the first."
+  finder: String!
+  "When the round's window begins, in seconds since 1970. Derived."
+  opensAt: UInt64!
+  """
+  From when the round takes no more wins: the end of the window
+  after its own. Derived.
+  """
+  closesAt: UInt64!
+  """
+  What the signed-in person holds in the round. Null: nothing, or
+  nobody is signed in.
+  """
+  mine: Stake
+}
+
+"""
+What the signed-in person holds in a round that is not yet credited
+to them. From the service, but `share` and `sending`.
+"""
+type Stake {
+  window: Int!
+  "The weight of the person's wins in the round."
+  weight: UInt64!
+  """
+  The least nonce the person's next win in the round may have: one
+  more than their last. With the wins the person sent that the
+  chain has not yet said, where there are any.
+  """
+  next: UInt64!
+  "The token the round's pot is in."
+  token: Int!
+  """
+  What the weight is paid of the round's pot as the round stands:
+  the pot by `weight` over the weight of all the round's wins,
+  rounded down. It falls as others win, until the round takes no
+  more wins. Derived.
+  """
+  share: UInt64!
+  """
+  The wins the person sent that the chain has not yet said: their
+  count. Their weight is not in `weight` or `share` until it has.
+  Derived.
+  """
+  sending: Int!
+  """
+  From when the round takes no more wins, in seconds since 1970:
+  the end of the window after its own. Derived.
+  """
+  closesAt: UInt64!
+  """
+  The chain has said the round takes no more wins: a round two or
+  more windows later was opened. False says only that the chain has
+  not said so yet (while nobody opens a round nothing says it); the
+  service judges a `collect` at its own block's time either way.
+  Derived.
+  """
+  closed: Boolean!
+}
+
+"""
+The signed-in person's own. From the service, but `account`,
+`number` and `collecting`.
+"""
+type Mine {
+  "The signed-in account."
+  account: String!
+  """
+  The account as the number a try is made for (the 8 bytes of a
+  ticket). Derived.
+  """
+  number: UInt64!
+  "The token of `earned`; 0 where nothing is earned."
+  token: Int!
+  "What was credited to the person and is not yet paid to them."
+  earned: UInt64!
+  """
+  All the person has ever been paid, a row a token, the lowest
+  token first: the first 8 of them. What is earned or held and not
+  yet paid is not in it.
+  """
+  paid: [Paid!]!
+  """
+  What the person holds in rounds not yet credited, oldest round
+  first: the first 32 of them.
+  """
+  rounds: [Stake!]!
+  """
+  There may be more such rounds than `rounds` lists: they show as
+  the listed ones are credited. Derived.
+  """
+  more: Boolean!
+  """
+  The person asked to be paid (`collect`) and the chain has not yet
+  said so. Derived.
+  """
+  collecting: Boolean!
+}
+
+"""
+All the person has ever been paid of one token: their lifetime
+earnings as far as they are paid out. From the service.
+"""
+type Paid {
+  token: Int!
+  "In the token's smallest units."
+  amount: UInt64!
+}

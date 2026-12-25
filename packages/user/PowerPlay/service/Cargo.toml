@@ -1,0 +1,61 @@
+[package]
+name = "pwp"
+description = "PowerPlay: opens a round, checks wins by calling the round's program, and shares a pot per window"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[package.metadata.psibase]
+server = "r-pwp"
+# The site: the page (../ui/dist), and the client plugin with the page's
+# program maker, which the build puts in ../client-plugin/dist. It is
+# kept in Files: the folder `site` of this account's files, which the
+# query service serves (`serve_site`). An app whose site is in Sites
+# cannot be listed in the app store.
+site-store = "files"
+data = [
+    { src = "../ui/dist", dst = "/" },
+    { src = "../client-plugin/dist", dst = "/" },
+    # The site's content policy, a file of the folder (Ipfs/SITES.md):
+    # `_csp`. The page's background threads compile the round's program:
+    # `script-src` allows compiling WebAssembly ('wasm-unsafe-eval'), and
+    # `worker-src` this site's own worker file. Every other line is the
+    # default policy, word for word: a policy is set whole.
+    { src = "../site-settings", dst = "/" },
+    # The store's listing (../listing: `profile.json` and `appstore/`) rides in the site.
+    { src = "../listing", dst = "/" },
+]
+postinstall = [
+    # THE STORE: the package lists itself (packages/user/AppStore/STORE.md, "A package that lists itself"), the
+    # words of ../listing/profile.json, in BOTH scripts: an install lists here, a boot in the postboot.
+    { sender = "pwp", service = "appstore", method = "listIfReady", data = { folder = "/site", name = "PoWer Play", line = "Wasm mining that secures the network and rewards faster wasm compilers and runtimes.", category = "games" } },
+    # A FAUCET OF THE NETWORK'S TOKEN: 34.0277 of the token the network bills in for each window of seven
+    # minutes, which is 7,000 a day (the design's budget line for this account); the first round at one try in
+    # 16,384 (about 15 seconds of one browser; no later round is easier, so a win stays an occasional find however few
+    # are mining; `setLeast` changes it), and each later round set from the one before. `startFaucet` does nothing,
+    # with no error, where the network bills in no token yet or mining has been started, so it is safe in BOTH
+    # scripts and when the package is installed again. THE POT IS NOT FILLED HERE: the service pays from its
+    # own balance, which whoever funds mining fills.
+    { sender = "pwp", service = "pwp", method = "startFaucet", data = { pot = 340277, difficulty = 14 } },
+]
+postboot = [
+    { sender = "pwp", service = "appstore", method = "listIfReady", data = { folder = "/site", name = "PoWer Play", line = "Wasm mining that secures the network and rewards faster wasm compilers and runtimes.", category = "games" } },
+    { sender = "pwp", service = "pwp", method = "startFaucet", data = { pot = 340277, difficulty = 14 } },
+]
+
+[dependencies]
+powerplay-core = { path = "../core", version = "0.29.0" }
+powerplay-generator = { path = "../generator", version = "0.29.0" }
+psio.workspace = true
+psibase.workspace = true
+psibase_service.workspace = true
+psibase_macros.workspace = true
+async-graphql.workspace = true
+serde.workspace = true
+psibase-user-workspace-hack.workspace = true
+
+[dev-dependencies]
+powerplay-pkg = { path = "..", version = "0.29.0" }
+tokens = { path = "../../Tokens/service", version = "0.29.0" }
+serde_json.workspace = true
