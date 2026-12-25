@@ -208,8 +208,7 @@ run against; the row's and the key's bytes are that file's `table`.
   its id when the node reads it there.
 
 What it gives: from this part on no two different codes that a chain ever stored have one
-id, whoever stored them and whenever. Nothing reads the table yet: a claim still names an
-account until 3.2.
+id, whoever stored them and whenever. Its one reader is the check of a claim, 3.2.
 
 What it costs to stand in the way, and what that gains. Two codes of one id take about
 2^32 hashes to make and gain nothing: the second is refused. To take the id of code that
@@ -262,9 +261,10 @@ after it is another: `vectors/state-delta-reference.json` is written again by th
 
 ### 3.2 A transaction's claim names its checker by code id (the node)
 
-WRITTEN OUT, NOT BUILT. It changes no byte of a transaction: the 8 bytes of a claim that
-held an account now hold a code id. A chain works again only when the node (this part), the
-services (3.3) and the signers (3.4) have all moved: they join the happy-path branch together.
+BUILT IN THE RUST NODE, not in the C++ node. It changes no byte of a transaction: the 8
+bytes of a claim that held an account now hold a code id. A chain works again only when the
+node (this part), the services (3.3) and the signers (3.4) have all moved: they join the
+happy-path branch together.
 
 ```
 Claim      = verifier 8 bytes, rawData bytes        packed as before (claims.md, section 2)
@@ -307,8 +307,9 @@ fails refuses the transaction:
   refusal a service without the privilege gets today). The callee is found by V2 and V3
   (its texts say `verify code calls code this chain does not hold`), loaded by V4, and runs
   under the same rules; what it returns goes to its caller, which decides. A call that asks
-  for another run mode (either of the two run-mode flags) is refused, `verify code may not
-  change the run mode`; any other flag value as today (`Invalid call flags: N`). How many
+  for another run mode (either of the two run-mode flags) is refused as verify mode refuses
+  it today, `Can only change run mode in a transaction`; any other flag value as today
+  (`Invalid call flags: N`). How many
   different codes one check may run, and how deep, are the limits verify mode has today
   (the proof settings' number of services; the chain's depth).
 - **Nothing else.** No database, clock, randomness, socket or event, as verify mode refuses
@@ -320,21 +321,40 @@ fails refuses the transaction:
   verify service, and a block's signature is checked as before, until step 5.
 - Gone with this part: running a transaction's claim by account. There is no second path.
 
-Tests, failing first (Rust; checkers are small modules written as text):
+Tests (Rust; checkers are small modules written as text). 1 to 7 are one test of the node,
+`a_transactions_claim_is_checked_by_the_code_its_id_names` (`native_functions`), which
+failed before the change (the node took the 8 bytes for an account) and fails again with
+each of five faults put into the change: any return accepted; the token standing for the
+state too; the row's version deciding the profile; the stored row not looked for; the flag
+`isVerify` asked for.
 
-1. A checker that returns `true` is accepted by its id; the same code under two accounts,
-   and under an account without `isVerify`, is accepted the same.
+1. A checker that returns `true` is accepted by its id. Its code is a row of stored code
+   and nothing else: no account holds it and no flag is anywhere.
 2. Returns nothing, `00`, `01 00`, or aborts: refused, each with its text.
-3. A zero id; an id never bound; an id bound whose code was removed (and accepted again once
-   any account stores the bytes again); a row of that hash with `vmType` 1 only.
-4. V1 to V3 are made when the module is cached: remove the code after a successful check.
-5. A checker that calls another by id and returns what it got; one that calls an id not
-   held; one that names another sender; one that opens a database.
-6. Compiled strict whatever the row's version: a module whose result differs between the
-   two profiles gives the strict result when stored under version 1.
-7. The entry's bytes: the action for a given id and `VerifyArgs`, from the vector file
-   (`code-id.json`, a new member `entry`).
-8. A block's signature under a listed verify service is checked as before.
+3. A zero id; an id never bound; a row of that hash with `vmType` 1 only.
+4. V1 to V3 are made when the module is compiled: the code is removed after a successful
+   check and the claim is refused; stored again under another version it is taken again.
+5. A checker that calls another by id and returns what it got (accepted, and refused where
+   the callee returns `00`); one that calls an id not held; one that names another sender;
+   one that opens a database.
+6. Compiled strict whatever the row's version: a module that returns `true` only where a
+   relaxed multiply-add is computed in two steps is accepted when stored under version 1.
+7. The node's shortcut: with the token of a claim whose code would refuse it, the claim is
+   taken without a run; with the code removed, and for the zero id, the token does not
+   help.
+8. The host function `sha256` gives the same digests in code a claim names
+   (`sha256_is_the_same_in_every_kind_of_run`, `index_threads`).
+9. A producer's claim and every verify-mode check of the host API go by account as before,
+   in the mode for listed verify services (the tests that were there, unchanged but for
+   the mode's name).
+
+Not made yet: the entry's bytes as a vector both languages read (`code-id.json`, a new
+member `entry`). Red until the services (3.3) have moved, because they sign with a key
+whose claim names an account and whose checker returns nothing: the node's
+`a_proof_is_checked_against_the_block_the_transaction_names`,
+`auth_sig_keys_and_the_states_of_an_account` (`system_services`) and
+`a_transaction_is_taken_only_on_the_fork_that_has_the_block_it_was_signed_for`
+(`consensus_sim`).
 
 ### 3.3 The services (written out before it is built; in outline here)
 

@@ -127,8 +127,8 @@ A claim's `verifier` is a `codeId`. The node runs that code, whichever account h
 account is named, and an account changing its code changes nothing for a claim.
 
 **An id is bound for good.** (Built in the Rust node, not yet in the C++ node: native
-table 31, written out in `claims-build.md`, 3.1. Nothing reads the table yet: a claim still
-names an account.) The node keeps, in a table only it writes, the whole hash each id was
+table 31, written out in `claims-build.md`, 3.1. The Rust node's check of a transaction's
+claim reads it: 3.2 there.) The node keeps, in a table only it writes, the whole hash each id was
 first seen with. Storing code:
 
 - an id not seen before is bound to the code's hash;
@@ -529,6 +529,8 @@ admission. Verify code reading its transaction is therefore not part of this set
 | the node's checks and the count; the first block; state deltas; headers | built | not yet |
 | `setcode`: the two actions, the holders' sizes, `init`, the staged hold given back | built | not yet |
 | the binding of code ids: native table 31 (`claims-build.md`, 3.1) | built | not yet |
+| a transaction's claim checked by the code its id names: the node (`claims-build.md`, 3.2) | built | not yet |
+| the same in the services and the signers (`claims-build.md`, 3.3 and 3.4) | not yet | not yet |
 | library and tester: `setCode` formed from a module; boot and install compress | built | not yet |
 | Rust callers of the two actions: the file store's deploy and PowerPlay (not compressed, above); the Accounts client plugin (passes on what it is given); the SetCode, Packages and Workshop plugins; their tests; the node's Python tests | built; the services' own tests and the Python tests are not yet run | |
 | the C++ service, library, tester and tests (`SetCode.cpp`, `package.cpp`, `DefaultTestChain.cpp`, the node's own install in `XAdmin.cpp`) | | not yet: they call the old form |
@@ -695,8 +697,9 @@ It is not consensus: no node keeps it. A sign-in reads it for `L` and `setup` on
 
 **Written down, not built yet** (section 5 says which):
 
-- a claim naming code by its id (the binding of an id to its hash, the node's table 31, is
-  built in the Rust node: `claims-build.md`, 3.1);
+- a claim naming code by its id, in the services and the signers (the binding of an id to
+  its hash, the node's table 31, and the node's check of a claim by the code its id names
+  are built in the Rust node: `claims-build.md`, 3.1 and 3.2);
 - stored code in the C++ node and the C++ services; the callers of `setCode` listed at the
   end of section 5.
 

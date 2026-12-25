@@ -3427,7 +3427,7 @@ fn the_verify_services_accept_and_refuse_as_the_cpp_services_do() {
         let name = curve.service;
         let mut verify = |hash: &[u8; 32], key: Vec<u8>, proof: &[u8]| {
             chain.act(
-                DbMode::verify(),
+                DbMode::verify_listed(),
                 Action {
                     sender: AccountNumber::default(),
                     service: account(name),
@@ -4299,7 +4299,7 @@ fn verify_bls_accepts_and_refuses() {
     );
     let mut call = |method: &str, args: Vec<u8>| {
         chain.act(
-            DbMode::verify(),
+            DbMode::verify_listed(),
             Action {
                 sender: AccountNumber::default(),
                 service: account("verify-bls"),

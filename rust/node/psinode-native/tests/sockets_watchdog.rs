@@ -626,15 +626,15 @@ fn a_rows_action_runs_on_another_thread_and_its_continuation_here() {
     assert_eq!(queue.running(), 2);
 
     // What the node thread itself gets for the two rows. (A proof runs
-    // the chain's services, and this store has no chain: both fail, the
-    // same way wherever they run.)
+    // the code its claim names by id, and this store has no chain: both
+    // fail, the same way wherever they run.)
     let reference: Vec<ActionResult> = rows
         .iter()
         .map(|row| psinode_native::run_queue::run_action(&node.block(), row, None, None))
         .collect();
     assert_eq!(
         reference[1].trace.error.clone().map(|e| e.to_string()),
-        Some("unknown service account: x-loop".to_string())
+        Some("the claim names code this chain does not hold".to_string())
     );
 
     // The worker: attached to the store, its own module cache and budget.
@@ -790,7 +790,7 @@ fn a_rows_action_runs_on_another_thread_and_its_continuation_here() {
         vec![
             (
                 "async x-loop:: failed".to_string(),
-                Some("unknown service account: x-loop".to_string())
+                Some("the claim names code this chain does not hold".to_string())
             ),
             (
                 "async continuation x-cont::done succeeded".to_string(),
@@ -798,7 +798,7 @@ fn a_rows_action_runs_on_another_thread_and_its_continuation_here() {
             ),
             (
                 "async x-cont:: failed".to_string(),
-                Some("unknown service account: x-cont".to_string())
+                Some("the claim names code this chain does not hold".to_string())
             ),
             (
                 "async continuation x-cont::done succeeded".to_string(),

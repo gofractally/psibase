@@ -1763,8 +1763,11 @@ impl BlockContext {
                 }));
                 if expected == *token {
                     // Skipped signature verification because a matching
-                    // token was provided
-                    return Ok(());
+                    // token was provided. What the token does not stand
+                    // for is whether the chain holds the code the claim
+                    // names in THIS state: that is looked at every time
+                    // (claims-build.md, 3.2, V1 to V3).
+                    return crate::execution_context::check_claimed_code(&self.db, act.service);
                 }
             }
             let t = TransactionContext::new(

@@ -3869,6 +3869,48 @@ impl Database {
         })
     }
 
+    /// The key of the first row whose key is `>= key`, under the condition
+    /// of [`kv_greater_equal_raw`](Self::kv_greater_equal_raw). The value
+    /// is not copied.
+    pub fn kv_greater_equal_key(
+        &self,
+        db: DbId,
+        key: &[u8],
+        match_key_size: usize,
+    ) -> Result<Option<Vec<u8>>> {
+        if is_persistent(db) {
+            self.imp.borrow_mut().persistent_begin()?;
+        }
+        let imp = self.imp.borrow();
+        let (session, revision) = imp.reading()?;
+        if is_memory(db) {
+            let found = imp.memory_seek(db, key, Seek::Lower(match_key_size))?;
+            return Ok(found
+                .and_then(|r| matched(true, r.key, Vec::new(), key, match_key_size))
+                .map(|row| row.key));
+        }
+        let root = imp.db_root(revision, db);
+        let prefix = DatabaseImpl::db_prefix(revision, db);
+        let mut k = Vec::new();
+        let match_size = match_key_size + usize::from(prefix.is_some());
+        with_placed(prefix, key, |key| {
+            let found = match imp.pending_for(db) {
+                Some(pending) => session.get_greater_equal_through(
+                    &root,
+                    pending,
+                    key,
+                    match_size,
+                    Some(&mut k),
+                    None,
+                    imp.walked_for(db).as_deref_mut(),
+                )?,
+                None => session.get_greater_equal(&root, key, match_size, Some(&mut k), None, None)?,
+            };
+            let row = unplaced(prefix, matched(found, k, Vec::new(), key, match_size));
+            Ok(row.map(|row| row.key))
+        })
+    }
+
     /// The last row whose key is `< key`, under the same condition.
     pub fn kv_less_than_raw(
         &self,

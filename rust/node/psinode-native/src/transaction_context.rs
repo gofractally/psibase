@@ -664,7 +664,17 @@ impl TransactionContext {
         {
             Ok(ec) => {
                 let (ac, result) = ec.exec_called(self, caller_flags, ac);
-                (ac, result.and_then(|()| self.fail_if_told()))
+                let result = result.and_then(|()| self.fail_if_told());
+                // The code a claim names accepts by returning the one
+                // byte 01 and in no other way (claims-build.md, 3.2, V5).
+                let result = result.and_then(|()| {
+                    check_as(
+                        !self.db_mode.get().verify_by_id() || ac.action_trace.raw_retval == [1],
+                        Cause::Refused,
+                        crate::execution_context::CLAIM_NOT_ACCEPTED,
+                    )
+                });
+                (ac, result)
             }
             Err(e) => (ac, Err(e)),
         };
@@ -689,6 +699,16 @@ impl TransactionContext {
             ServiceCount::Transaction
         };
         self.prepare(table, kind)?;
+        if mode.verify_by_id() {
+            // V1 to V3, with the claim's texts, before anything is loaded.
+            // What fails here has the action's trace as any root has.
+            if let Err(e) =
+                crate::execution_context::check_claimed_code(&self.block_context.db, action.service)
+            {
+                let ac = ActionContext::new(&self.block_context.db, action, self.tracing);
+                return self.finish_root(ac, Err(e));
+            }
+        }
         self.exec_root_called(caller_flags, action)
     }
 
