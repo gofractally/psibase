@@ -42,10 +42,11 @@
 //      method, the body's length and which form of the question that length is, the content type, whether an
 //      `Authorization` header was there (yes or no, NEVER what it holds: it is the session's token), the status,
 //      and the answer's length (this program's reader reads a proof, not the packed answer: which answer it was is
-//      not read). And whether the browser's events show the browser's own question before a request to another
-//      origin (OPTIONS), or do not. HELD: the transfer's row comes to say that its block is FINAL, which only the
-//      node's answer to such a question says; a question about the transfer was answered 200 before the row first
-//      said so; and no question named a transaction before the node's answer to that transaction's push had come.
+//      not read), and whether the request left the browser before or after the node's answer to the push of the
+//      transaction it names (SAID of each request, NOT HELD: see "not covered" below). And whether the browser's
+//      events show the browser's own question before a request to another origin (OPTIONS), or do not. HELD: the
+//      transfer's row comes to say that its block is FINAL, which only the node's answer to such a question says;
+//      and a question about the transfer was answered 200 before the row first said so.
 //  11. NO APP READS IT WITHOUT LEAVE. The wallet's own page asks (`clientPlugin().signedLog`) and is refused,
 //      "no-leave", and nobody is asked anything (a page at its own address is not carried by Home, and only Home
 //      asks). Another account's log is refused as "another-account".
@@ -89,6 +90,11 @@
 //   - WHICH ANSWER a node gave to the browser's question (`proof`, `unchanged` and the others), and a fork
 //     (signed-proofs.test.ts, signed-kept-replies.test.ts): step 10 hears the question and the answer's status and
 //     length, and reads of the row that the node has said final;
+//   - THAT NO QUESTION LEAVES BEFORE THE NODE HAS ANSWERED THE PUSH of the transaction it names: step 10 says it of
+//     each request and holds nothing of it. It is no promise of the page: a note with no answer is folded too, its
+//     row says "sent", and such a row is asked about by its id alone (src/host/signed-rows.ts `foldNoted`,
+//     src/host/signed-proofs.ts `requestFor`). And in this walk it does not come out otherwise: a plugin's push is a
+//     request its sender waits in (src/plugin/plugin-host.ts), so nothing that sender folds can ask in between;
 //   - every other way a proof is refused, and a header that is not exactly its own packing (inclusion-proof.test.ts,
 //     signed-proof.test.ts): step 5 changes one bit of the path;
 //   - a page that ends between the note and the answer, a store that refuses the note, more notes than are kept
@@ -653,6 +659,8 @@ await step("WHAT IS PROVEN OUTLIVES THE PAGE TOO: in the new tab the transfer's 
 const FORM_OF = { 33: "id", 38: "id + block", 67: "id + have", 71: "id + block + have" };
 /** The pushed transactions a question names: those whose id is in its body, byte for byte. */
 const namedBy = (ask) => (ask.body ? pushes.filter((p) => p.id && ask.body.includes(Buffer.from(p.id, "hex"))) : []);
+/** Whether a question left the browser before the node's answer to the push of a transaction it names had come. SAID in its line; nothing is held of it. */
+const leftEarly = (ask) => namedBy(ask).some((p) => p.answered === undefined || ask.heard < p.answered);
 /** Whose document sent it, in words. */
 const whose = (from) => {
     try {
@@ -669,10 +677,12 @@ const wireLine = (ask) => {
     // (Of a question that says which block's proof the browser has: whether that block is the one the push's answer named.)
     const block = low(named[0]?.reply?.block?.id);
     const has = ask.body && [67, 71].includes(ask.body.length) && block ? `; the block it says it has the proof of is the one the push's answer named: ${ask.body.includes(Buffer.from(block, "hex")) ? "yes" : "NO"}` : "";
+    // (When it left, by the order the browser's events came in. SAID, not held.)
+    const left = named.length ? `; it left ${leftEarly(ask) ? "BEFORE the node had answered" : "after the node's answer to"} the push of what it names` : "";
     const answer = ask.failed ? `not answered (${ask.failed})` : ask.status === undefined ? "no answer heard" : `answered ${ask.status}${ask.bytes === undefined ? "" : ` with ${ask.bytes} bytes`}${ask.answerType ? ` of ${ask.answerType}` : ""}`;
-    return `[${ask.heard}] ${ask.method} from ${whose(ask.from)} to ${short(`${ask.to}/tx_proof`)}: ${form}${has}; content type ${ask.type ?? "none"}; Authorization: ${ask.authorized ? "yes" : "no"}; ${answer}`;
+    return `[${ask.heard}] ${ask.method} from ${whose(ask.from)} to ${short(`${ask.to}/tx_proof`)}: ${form}${has}${left}; content type ${ask.type ?? "none"}; Authorization: ${ask.authorized ? "yes" : "no"}; ${answer}`;
 };
-await step("ON THE WIRE: the browser asks the node itself for the proof (POST /tx_proof; this program only listens): the transfer's row comes to say that its block is final, a question about the transfer was answered 200 before it first said so, and no question named a transaction before the node had answered that transaction's push", async () => {
+await step("ON THE WIRE: the browser asks the node itself for the proof (POST /tx_proof; this program only listens): the transfer's row comes to say that its block is final, and a question about the transfer was answered 200 before it first said so", async () => {
     // THE ROW COMES TO SAY FINAL. Only the node's answer to such a question says so: its answer to a push does not.
     for (const end = Date.now() + 30000; !finalAt && Date.now() < end; ) {
         noteFinal((await rowsOf(A)).find((r) => r.id === sent.id), "while this step waited for it");
@@ -687,11 +697,11 @@ await step("ON THE WIRE: the browser asks the node itself for the proof (POST /t
     const mine = posts.filter((ask) => ask.status === 200 && namedBy(ask).some((p) => p.id === sent.id));
     const before = mine.filter((ask) => ask.answered <= finalAt.heard);
     check(before.length > 0, `the row said final (${finalAt.where}, when ${finalAt.heard} things had been heard), and no POST to /tx_proof about the transfer had been answered 200 by then: ${mine.length} were in all, of ${posts.length} POST(s) heard`);
-    const early = asks.filter((ask) => namedBy(ask).some((p) => p.answered === undefined || ask.heard < p.answered));
-    check(early.length === 0, `${early.length} question(s) left the browser before the node's answer to the push of the transaction they name had come: ${early.map((ask) => `[${ask.heard}]`).join(", ")}`);
+    // (SAID, NOT HELD: the header's "not covered" says why.)
+    const early = asks.filter(leftEarly);
     const options = asks.filter((ask) => ask.method === "OPTIONS").length;
     const stopped = asks.filter((ask) => ask.failed).length;
-    return `${asks.length} request(s) to /tx_proof heard, each in a line above: ${posts.length} POST, ${posts.filter((ask) => ask.status === 200).length} of them answered 200${stopped ? `, ${stopped} not answered` : ""}; the browser's own question before a request to another origin (OPTIONS): ${options ? `${options} heard` : "not shown by the browser's events"}. About the transfer: ${mine.length} answered 200, the first of them [${before[0].heard}], before its row first said final (${finalAt.where}, when ${finalAt.heard} things had been heard). Which answer each was is not read here`;
+    return `${asks.length} request(s) to /tx_proof heard, each in a line above: ${posts.length} POST, ${posts.filter((ask) => ask.status === 200).length} of them answered 200${stopped ? `, ${stopped} not answered` : ""}; the browser's own question before a request to another origin (OPTIONS): ${options ? `${options} heard` : "not shown by the browser's events"}. About the transfer: ${mine.length} answered 200, the first of them [${before[0].heard}], before its row first said final (${finalAt.where}, when ${finalAt.heard} things had been heard). Left before the node had answered the push of what they name (said, not held): ${early.length ? early.map((ask) => `[${ask.heard}]`).join(", ") : "none"}. Which answer each was is not read here`;
 });
 
 await step("NO APP READS IT WITHOUT LEAVE: the wallet's own page is refused (no-leave) and nobody is asked; another account's log is refused (another-account)", async () => {
