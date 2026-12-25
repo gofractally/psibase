@@ -440,6 +440,15 @@ test("a node whose admin is a passkey, or that has none, refuses a key in words;
     const key = await readKey(KEY_TEXT);
     await assert.rejects(keys.signInKey(key), (e) => e.status === 409 && e.message === "This node's admin signs in with a passkey");
     assert.equal(hex(key), "00".repeat(32));
+    // A set-up by key there, with the right password, is told the same; on a node whose admin is a key, that it is set up.
+    await assert.rejects(keys.enrollKey(PASSWORD, await readKey(KEY_TEXT)), (e) => e.status === 409 && e.message === "This node's admin signs in with a passkey");
+    const taken = armed();
+    await taken.keys.enrollKey(PASSWORD, await readKey(KEY_TEXT));
+    await assert.rejects(taken.keys.enrollKey(PASSWORD, await readKey(KEY_TEXT)), (e) => e.status === 409 && e.message === "This node's admin is already set up");
+    // ... and a passkey's enrolment there is told what the admin is.
+    const passkeys = await taken.b.ask("/admin-login/enroll/begin", { method: "POST", body: JSON.stringify({ password: PASSWORD }) });
+    assert.equal(passkeys.status, 409);
+    assert.equal((await passkeys.json()).error, "This node's admin signs in with a secret key");
     // What is not a key's 32 bytes is not sent for: said, and the node is asked nothing.
     const fresh = armed();
     for (const not of [new Uint8Array(31), new Uint8Array(33), KEY_TEXT, undefined]) {

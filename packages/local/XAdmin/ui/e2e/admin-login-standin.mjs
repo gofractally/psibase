@@ -214,6 +214,7 @@ export const adminLoginStandIn = ({ host, rootHost, password }) => {
         if (typeof body !== "object" || body === null) return refuse(400, "The request is not a JSON object.");
         switch (path) {
             case "/admin-login/enroll/begin": {
+                if (s.passkey?.key) return refuse(409, "This node's admin signs in with a secret key");
                 if (s.passkey) return refuse(409, "A passkey is already enrolled for this node's admin.");
                 if (!armed()) return refuse(409, "Enrolment is not open on this node.");
                 if (body.password !== s.password) {
@@ -253,7 +254,7 @@ export const adminLoginStandIn = ({ host, rootHost, password }) => {
                 return signIn(body.box !== undefined && kept ? unlock(kept, body.box) : undefined);
             }
             case "/admin-login/key/enroll/begin": {
-                if (s.passkey) return refuse(409, "This node already has an admin.");
+                if (s.passkey) return refuse(409, s.passkey.key ? "This node's admin is already set up" : "This node's admin signs in with a passkey");
                 if (!armed()) return refuse(409, "Enrolment is not open on this node.");
                 if (body.password !== s.password) {
                     // (The passkey's counter: five wrong tries in all, by either route.)
@@ -264,7 +265,7 @@ export const adminLoginStandIn = ({ host, rootHost, password }) => {
                 return json(200, { challenge: made, rpId, ...vaultChallenge(made) });
             }
             case "/admin-login/key/enroll/finish": {
-                if (s.passkey) return refuse(409, "This node already has an admin.");
+                if (s.passkey) return refuse(409, s.passkey.key ? "This node's admin is already set up" : "This node's admin signs in with a passkey");
                 if (!armed()) return refuse(409, "Enrolment is not open on this node.");
                 const lacking = fields(body, ["challenge", "publicKey", "signature"]);
                 if (lacking) return refuse(400, `${lacking} is missing, or is not base64url.`);
