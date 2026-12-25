@@ -152,10 +152,11 @@ test("what it was signed with: the block it named, and a time or a sequence", ()
         ["Names block", "slot 37"],
         ["Good until", "2026-12-18T14:00:08Z"],
     ]);
-    // A sequenced transaction carries its sequence where the time would be: the flag is the library's.
-    const tapos = readFileSync(join(__dirname, "../../CommonApi/common/packages/common-lib/src/tapos.ts"), "utf8");
-    assert.match(tapos, /SEQUENCED_FLAG = 1 << 1;/);
+    // A SEQUENCED transaction carries its sequence where the time would be. The header's flag for it is 2
+    // (doc/consensus/claims.md, section 2): a row with that flag is shown as a sequence.
     assert.deepEqual(ways.signedWith(row({ tapos: { expiration: 1234567, flags: 2, refBlockIndex: 1, claimBudget: 8192 } }))[1], ["Sequence", "1,234,567"]);
+    // (A row without it is shown as a time, whatever else its flags say: 1 is the header's other flag, do not broadcast.)
+    assert.deepEqual(ways.signedWith(row({ tapos: { expiration: 1797602408, flags: 1, refBlockIndex: 0, claimBudget: 8192 } }))[1], ["Good until", "2026-12-18T14:00:08Z"]);
 });
 
 test("a count has separators and is never a word", () => {
