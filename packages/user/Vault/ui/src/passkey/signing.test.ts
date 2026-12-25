@@ -36,4 +36,9 @@ describe("the node's signing head, asked by the page", () => {
         node(fromHex(FILE_HEADS[0].packed).slice(0, 66));
         await expect(askHead()).rejects.toThrow("not a packed signing head");
     });
+
+    it("takes no answer that has a byte after the head", async () => {
+        node(Uint8Array.of(...fromHex(FILE_HEADS[0].packed), 0));
+        await expect(askHead()).rejects.toThrow("not a packed signing head");
+    });
 });
