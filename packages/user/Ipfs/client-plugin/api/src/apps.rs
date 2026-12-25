@@ -1,7 +1,7 @@
 //! AN APP'S FOLDER IN A USER'S FILES (the design book's Files page,
 //! IP-R15 to IP-R19): `files.<network>/@<user>/apps/<app>/…`.
 //!
-//! FOR ANOTHER APP'S PLUGIN (`app_request` to `app_folder_of`). The host
+//! FOR ANOTHER APP'S PLUGIN (`app_request` to `app_read_id`). The host
 //! says which app is calling (the broker's stamp on the request; nothing
 //! in a call names an app), and the plugin works only inside
 //! `apps/<that app>/` of the signed-in user's files: paths are relative
@@ -41,6 +41,19 @@
 //! the SHA-256 of what it kept. A FOLDER's id is the hash of its entries,
 //! each with its name and its own id: it is another id whenever anything
 //! under it changed, however deep, and the same id while nothing did.
+//!
+//! A FILE BY ITS CONTENT ID (`app_read_id`, gofractally/psibase#2982) is
+//! the one read that is not of an app's folder: a small stored file,
+//! whoever's files name it. It adds no reader: the store answers a file
+//! by its id, in both of its tiers, the same to whoever the node answers
+//! at all, and reads nothing about who that is (its query service's
+//! chunk door and `GET /ipfs/<id>`). A node that bills answers only a
+//! request somebody is billed for (the HTTP service's gate, before any
+//! app runs), so the read goes out as the signed-in person's, like every
+//! query, and fails like every query where nobody is signed in. AN ID IS
+//! NOT A SECRET FROM OTHER ACCOUNT HOLDERS: whoever has an account and
+//! learns an id reads the file, so nothing private is stored in the
+//! clear under one.
 //!
 //! TODAY: the `files` tier only (`tier::FILES`; `x-files` has no folders
 //! of accounts yet), and a file of at most 1,048,576 bytes, written in
@@ -87,6 +100,9 @@ pub fn id_of(bytes: &[u8]) -> [u8; ID_BYTES] {
 
 /// The most places one `app_ids_of` asks about. More is refused, never cut.
 pub const MAX_PLACES: usize = 64;
+
+/// The most bytes `app_read_id` hands out: one chunk.
+pub const MAX_READ_ID: usize = 1_048_576;
 
 /// What an app may store and does.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
@@ -282,6 +298,23 @@ interface! {
         fn app_ids_of(places: Vec<Place>) -> Vec<Option<[u8; 36]>>;
         /// As `app_ids_of`, for one place.
         fn app_id_of(account: String, path: String) -> Option<[u8; 36]>;
+        /// A STORED FILE OF ONE CHUNK, BY ITS CONTENT ID (`ID_BYTES`),
+        /// whoever's files name it. `most`: the most bytes the caller
+        /// takes, 1 to `MAX_READ_ID`. None: the store has no file under
+        /// that id. Asks nobody, and is the same whoever is signed in
+        /// (the plugin asks for no account; the node's own gate is on
+        /// this read as on every query).
+        ///
+        /// The file's SIZE is asked first: one larger than `most` is
+        /// refused and no byte of it is fetched. What is answered is at
+        /// most `most` bytes whose sha2-256 is the id's (the store is
+        /// believed about neither).
+        ///
+        /// Refused, each in its own words: bytes that are not a content
+        /// id; an id that is not of one chunk (a file of several, a
+        /// folder); `most` of 0 or over `MAX_READ_ID`; a file larger
+        /// than `most`; bytes that are not the id's.
+        fn app_read_id(id: [u8; 36], most: u32) -> Option<Vec<u8>>;
 
         // ---- for the Files app's own view ----
         /// Every app that keeps something for the user or may: the Apps list.

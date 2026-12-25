@@ -347,6 +347,7 @@ pub mod refusal {
     pub const STILL_OPEN: &str = "that pool is still open";
     pub const NOT_MATURE: &str = "that bond has not matured";
     pub const NO_BOND: &str = "no such bond";
+    pub const TOO_MANY_BONDS: &str = "at most 16 bonds at once";
     pub const NO_LINE: &str = "no such line";
     pub const BAD_LINE: &str = "not a budget line";
     pub const NOTHING_DUE: &str = "nothing is due";
@@ -359,9 +360,11 @@ pub mod service {
     use crate::tables::*;
     use psi_core::ui::PsiUi;
     use psi_core::{
-        bond_name, due, is_term, rolled, share, Calendar, DAY_POOL, HELD, HELD_TERMS, MAX_LINES,
-        MIN_PERIOD, TERMS,
+        bond_name, coins, due, is_term, rolled, share, Calendar, DAY_POOL, HELD, HELD_TERMS,
+        MAX_LINES, MIN_PERIOD, TERMS,
     };
+    use psibase::services::ipfs::Wrapper as Files;
+    use psibase::services::r_ipfs::Wrapper as FilesQuery;
     use psibase::services::token_types::{Precision, Quantity, TokenName};
     use psibase::services::tokens::{
         Address, Kind, Proxies, Terms, TokenSettings, TransferFlags, Wrapper as Tokens,
@@ -592,9 +595,34 @@ pub mod service {
             some(TokenName::from_exact(&name), NO_BOND),
         );
         Tokens::call().setOffer(token, Kind(HELD), Some(Terms(HELD_TERMS)));
+        // Its picture, where the bonds' face is in the store (`start`
+        // puts it there, and `setIcons` the face of a later version of
+        // this code). Where it is not, the bond is made all the same and
+        // has none until `setIcons` names it.
+        if FilesQuery::call().fileSize(coins::BOND).is_some() {
+            Tokens::call().setIcon(token, coins::BOND);
+        }
         table.put(&Bond { maturity, token }).unwrap();
         PsiUi::Bond { maturity, token }.emit_public();
         token
+    }
+
+    /// PSI'S TWO PICTURES ARE IN THIS ACCOUNT'S FILES, AND PSI'S TOKEN HAS
+    /// ITS OWN (`psi_core::coins`, gofractally/psibase#2848). The files are
+    /// put where they are already (the store keeps a chunk it has), and a
+    /// token that has the picture is left as it is.
+    fn put_pictures(c: &Config) {
+        Files::call().put(
+            coins::path(&coins::PSI),
+            coins::PSI_SVG.to_vec(),
+            coins::TIER,
+        );
+        Files::call().put(
+            coins::path(&coins::BOND),
+            coins::BOND_SVG.to_vec(),
+            coins::TIER,
+        );
+        Tokens::call().setIcon(c.token, coins::PSI);
     }
 
     /// The sender's payment into a pool, and that pool.
@@ -639,7 +667,8 @@ pub mod service {
     /// is paid there is added to the reserves by `count`), and offers the
     /// row an account holds at it. Every term's bonds are for sale from
     /// the coming closing on. Emits `Config`, then `Carry` for each term
-    /// (public).
+    /// (public). psi's two pictures are in this account's files, and the
+    /// token has its own (`setIcons`; the token service says `IconSet`).
     ///
     /// Refused: "psi has been started"; "only psi itself may do this";
     /// "no such token"; "psi is not that token's issuer"; "not a
@@ -670,6 +699,41 @@ pub mod service {
         let first = calendar(&c).closing_at(now());
         for term in TERMS {
             put_carry(term, first);
+        }
+        put_pictures(&c);
+    }
+
+    /// REGISTERS THE PICTURES THIS CODE HOLDS (gofractally/psibase#2848),
+    /// FOR WHEN A LATER VERSION OF IT CHANGES ONE. The pictures of psi's
+    /// tokens are constants of this code and `start` runs once: after an
+    /// upgrade that changes a picture, the new file is in nobody's files
+    /// and psi's token still names the old one. This stores psi's coin
+    /// and the face of its bonds in this account's files (each under a
+    /// name of its own content, `psi_core::coins::path`, so a picture
+    /// that was replaced stays for the tokens that still name it),
+    /// registers the first with the token service as the picture of
+    /// psi's token, and the second as the picture of each bond named.
+    ///
+    /// - `bonds`: the closings whose bonds are given the face this code
+    ///   holds; at most 16. A bond that is not named keeps the face it
+    ///   was made with; a bond made from now on has this one.
+    ///
+    /// Anybody: the pictures are this service's own, constants of its
+    /// code, and nothing is decided by who asks. Sent again it changes
+    /// nothing. Emits nothing of its own: the token service says
+    /// `IconSet` (public) where a token's picture changed.
+    ///
+    /// Refused: "psi has not been started"; "at most 16 bonds at once";
+    /// "no such bond".
+    #[action]
+    fn setIcons(bonds: Vec<u32>) {
+        let c = config();
+        require(bonds.len() <= coins::MAX_AT_ONCE, TOO_MANY_BONDS);
+        put_pictures(&c);
+        let table = BondTable::read();
+        for maturity in bonds {
+            let bond = some(table.get_index_pk().get(&maturity), NO_BOND);
+            Tokens::call().setIcon(bond.token, coins::BOND);
         }
     }
 

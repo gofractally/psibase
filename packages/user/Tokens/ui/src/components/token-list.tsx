@@ -2,17 +2,18 @@ import type { Wallet } from "@/lib/schemas";
 import type { ListedToken, TokenGroup, TokenList as List } from "@/lib/token-list";
 
 import { ArrowDown, ArrowUp, ChevronDown, GripVertical, Search } from "lucide-react";
-import { type PointerEvent, useEffect, useState } from "react";
+import { type PointerEvent, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { Said } from "@/components/balance-groups";
+import { Coin, CoinFront, IssuerMark } from "@/components/coin";
 import { TokenName } from "@/components/info";
-import { TokenIcon } from "@/components/token-icon";
 
+import { useCoins } from "@/hooks/use-coins";
 import { useArrange, useTokenList } from "@/hooks/use-token-list";
 import { formatAmount } from "@/lib/decimal";
 import { draggedTo, moveOf, tokensOf } from "@/lib/token-list";
-import { iconShownFor, tokenName } from "@/lib/wallet";
+import { tokenName } from "@/lib/wallet";
 
 import { cn } from "@shared/lib/utils";
 import { Skeleton } from "@shared/shadcn/ui/skeleton";
@@ -26,6 +27,9 @@ import { toast } from "@shared/shadcn/ui/sonner";
  * be claimed are the plugin's.
  */
 export type Row = ListedToken;
+
+/** How many tokens' coins one query names: the plugin answers no more (its `coins`). */
+const COINS_ASKED = 100;
 
 /** The account, and how many transfers wait. */
 export const Summary = ({ wallet, user }: { wallet: Wallet; user: string }) => {
@@ -161,25 +165,6 @@ const Words = ({ row }: { row: Row }) => (
  */
 const account = (issuer: string) => `@${issuer}`;
 
-/**
- * An issuer's mark at the head of its group: a disc with the first
- * letter of its name. (Until issuers draw their own:
- * gofractally/psibase#2848, stage B.)
- */
-const IssuerMark = ({ issuer }: { issuer: string }) => {
-    let hue = 0;
-    for (const letter of issuer) hue = (hue * 31 + letter.charCodeAt(0)) % 360;
-    return (
-        <span
-            aria-hidden
-            className="flex size-[22px] shrink-0 items-center justify-center rounded-full text-[11px] font-semibold text-white"
-            style={{ backgroundColor: `hsl(${hue} 45% 38%)` }}
-        >
-            {issuer.charAt(0)}
-        </span>
-    );
-};
-
 /** The two arrows that move a row, or a group, one place. */
 const Moves = ({
     what,
@@ -244,15 +229,12 @@ type Drag = {
  * what is typed in the box, and the row under the finger.
  */
 export const YourTokens = ({
-    wallet,
     user,
     list,
     failed,
     selected,
     side,
 }: {
-    /** The live wallet: which of the tokens the user has accepted. */
-    wallet: Wallet;
     user: string;
     /** The whole list, as the plugin answers it; `undefined`: not yet. */
     list: List | undefined;
@@ -274,6 +256,23 @@ export const YourTokens = ({
     const searching = typed !== "" && !arranging && list?.searchable === true;
     const found = useTokenList(searching ? user : null, typed);
     const shown = searching ? (found.data ?? list) : list;
+
+    // THE COINS OF THE WHOLE LIST, in one live query: their fronts. (Named
+    // by number: the same query whatever the order, the grouping or what
+    // is typed in the box.) The plugin answers at most a hundred, which
+    // is what it lists.
+    const ids = useMemo(
+        () =>
+            list
+                ? tokensOf(list)
+                      .map((row) => row.token.id)
+                      .sort((a, b) => a - b)
+                      .slice(0, COINS_ASKED)
+                : [],
+        [list],
+    );
+    const fronts = useCoins(user, ids).data;
+    const frontOf = (id: number) => fronts?.find((coin) => coin.token === id);
 
     // (A row let go stays where it was dropped until the plugin answers
     // the list again: no row jumps back for the moment between the two.)
@@ -553,15 +552,10 @@ export const YourTokens = ({
                                                         >
                                                             <GripVertical className="size-4" />
                                                         </span>
-                                                        <TokenIcon
-                                                            tokenId={row.token.id}
-                                                            icon={row.token.icon}
-                                                            accepted={iconShownFor(
-                                                                wallet,
-                                                                user,
-                                                                row.token.id,
-                                                            )}
-                                                            className="size-8 text-[13px]"
+                                                        <CoinFront
+                                                            token={row.token}
+                                                            front={frontOf(row.token.id)}
+                                                            size="arrange"
                                                         />
                                                         <Words row={row} />
                                                         <Moves
@@ -597,15 +591,11 @@ export const YourTokens = ({
                                                             row.token.id === selected && "bg-muted",
                                                         )}
                                                     >
-                                                        <TokenIcon
-                                                            tokenId={row.token.id}
-                                                            icon={row.token.icon}
-                                                            accepted={iconShownFor(
-                                                                wallet,
-                                                                user,
-                                                                row.token.id,
-                                                            )}
-                                                            className="row-span-2 size-10 text-[15px]"
+                                                        <Coin
+                                                            token={row.token}
+                                                            front={frontOf(row.token.id)}
+                                                            size="row"
+                                                            className="row-span-2"
                                                         />
                                                         <Words row={row} />
                                                         <Figures row={row} />

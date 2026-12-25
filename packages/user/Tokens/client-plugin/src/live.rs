@@ -92,6 +92,7 @@
 use crate::api::live_schema::MAX_TOKENS;
 use crate::api::{self, ApiHandler};
 use crate::callers;
+use crate::coins;
 use crate::named::Named;
 use crate::own_list;
 use crate::plugin::{self, AsOf, Tokens};
@@ -123,6 +124,19 @@ thread_local! {
     /// How many times the person changed their own list of tokens (a name
     /// of their own, the order, the groups: `own_list`).
     static OWN_LIST: Cell<u64> = const { Cell::new(0) };
+}
+
+thread_local! {
+    /// How many times a token's registered picture was read (`coins`).
+    static COINS: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Says that a picture an open query may show was read (`coins`): the
+/// queries that select coins are answered from what is had now, and
+/// nothing else is read again: it is no change of the chain's.
+pub fn announce_coins() {
+    let _ = COINS.try_with(|n| n.set(n.get() + 1));
+    let _ = CHANGED.try_with(Signal::notify_all);
 }
 
 /// Says that the person changed their own list of tokens on this device
@@ -313,6 +327,10 @@ pub enum Need {
     /// account is never what another's query is answered from, though no
     /// host signs a second account into a live instance.
     OwnList(u64),
+    /// The coins of these tokens, as far as their pictures are had
+    /// (`coins::shown`): each with the content id of its picture where
+    /// that may be read for this person, as the field decided it.
+    Coins(Vec<coins::Wanted>),
 }
 
 impl Need {
@@ -327,6 +345,10 @@ impl Need {
             // (The device's, and changed only by this plugin's own
             // intents: no event of the chain makes it be read again.)
             Need::OwnList(_) => OWN_LIST.with(Cell::get),
+            // (Had from what this plugin holds, at no cost: taken again
+            // with every change, so that what an earlier list of tokens
+            // was answered from is let go.)
+            Need::Coins(_) => data().wrapping_add(COINS.with(Cell::get)),
             _ => data(),
         }
     }
@@ -515,6 +537,7 @@ async fn read(need: &Need, floor: u32) -> Result<Outcome> {
         }
         Need::Request(id) => kept(wallet.request(id.clone()).await?),
         Need::OwnList(user) => kept(own_list::kept_of(*user).await?),
+        Need::Coins(wanted) => kept(coins::shown(wanted).await?),
         Need::AddressHistory {
             token,
             address: a,
@@ -1003,6 +1026,81 @@ impl Root<'_> {
             .get::<own_list::OwnList>(Need::OwnList(pcp::names::kept::me()))?
             .map(|own| tokens.into_iter().map(|token| own.name_of(token)).collect()))
     }
+
+    /// The front of the coin of each of these tokens (at most 100), in
+    /// the order given: the picture the token's issuer REGISTERED for it
+    /// (a file of the content store, by its content id: the token's
+    /// `icon`). Where the file is an SVG drawing that the wallet's allow
+    /// list passes, the drawing (`svg`); where it is or may be an image
+    /// of another kind, the word that a view may show it from the store
+    /// (`image`); else neither, and a view draws the wallet's own plain
+    /// disc. A VIEW SHOWS A DRAWING ONLY AS AN IMAGE (the `src` of an
+    /// `img`), never as markup of its own page, in a box whose size is
+    /// the view's own; and it says what the token is in its own text
+    /// beside it: a picture is its issuer's, and may look like another
+    /// token's. NO ISSUER'S CODE IS RUN OR ASKED. WHOSE PICTURE IS READ:
+    /// only that of a token the person accepted, or issues; nothing of
+    /// another token's picture is fetched. A picture is read once and
+    /// kept on this device by its content id (at most 200), so it is
+    /// never out of date and never asked for again. The field is
+    /// answered at once and again when a picture was read. It fails with
+    /// `not-signed-in` if nobody is signed in.
+    fn coins(&self, tokens: Vec<u32>) -> std::result::Result<Option<Vec<api::ShownCoin>>, String> {
+        self.own()?;
+        let user = host::user();
+        if user.is_empty() {
+            return Err(NOT_SIGNED_IN.to_string());
+        }
+        if tokens.len() > MAX_TOKENS {
+            return Err(format!("at most {MAX_TOKENS} tokens are read in one query"));
+        }
+        let Some(balances) =
+            self.get::<Connection<api::BalanceLine>>(Need::Balances(pcp::page::MAX_PAGE))?
+        else {
+            return Ok(None);
+        };
+        // WHOSE PICTURE MAY BE READ (`coins`): a token's the person has
+        // accepted, or issues. A token that is in none of the person's
+        // balances is known by its public details, as held or as read.
+        let mut wanted = Vec::with_capacity(tokens.len());
+        let mut all = true;
+        for token in &tokens {
+            let line = balances
+                .edges
+                .iter()
+                .map(|edge| &edge.node)
+                .find(|line| line.token.id == *token);
+            let known = match line {
+                Some(line) => Some((line.token.clone(), line.accepted)),
+                None => match self.get::<Option<api::TokenInfo>>(Need::Token(*token)) {
+                    Ok(Some(info)) => info.map(|info| (info, false)),
+                    // (Not read yet: every read is noted before the
+                    // field says it waits.)
+                    Ok(None) => {
+                        all = false;
+                        None
+                    }
+                    // (A token that cannot be read has no picture here.)
+                    Err(_) => None,
+                },
+            };
+            let mut want = coins::Wanted {
+                token: *token,
+                ..coins::Wanted::default()
+            };
+            if let Some((info, accepted)) = known {
+                let may = accepted || api::same_account(&info.issuer, &user);
+                if may && info.icon.len() == ipfs_client_api::apps::ID_BYTES {
+                    want.icon = info.icon;
+                }
+            }
+            wanted.push(want);
+        }
+        if !all {
+            return Ok(None);
+        }
+        self.get::<Vec<api::ShownCoin>>(Need::Coins(wanted))
+    }
 }
 
 /// One answer of a live query: the query run over the reads it selects,
@@ -1022,9 +1120,13 @@ pub async fn evaluate(query: &[u8], asker: Asker, held: &mut Held) -> Result<Liv
         }
         current
     });
-    // (Each round makes the reads the round before noted; a query selects
-    // a fixed set of them, so the second round has them all.)
-    for _ in 0..3 {
+    // (Each round makes the reads the round before noted. Most queries
+    // select a fixed set of them, so the second round has them all; a
+    // field may select a read by what another answered, and the longest
+    // such chain is of three (`coins`: the balances, then a token that
+    // is in none of them, then the pictures), which the fourth round
+    // has.)
+    for _ in 0..4 {
         let (answer, needs) = {
             let root = Root::new(asker, held);
             let answer =

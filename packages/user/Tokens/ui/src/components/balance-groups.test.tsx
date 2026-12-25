@@ -62,9 +62,6 @@ const words = (markup: string) =>
         .replace(/\s+/g, " ")
         .trim();
 
-/** A wallet that holds nothing, for a list whose icons are not the point. */
-const NO_WALLET = { tokens: [], balances: [] } as unknown as Wallet;
-
 const HANDLERS = { busy: false, onToggle: () => {}, onAct: () => {} };
 
 const drawn = (record: unknown, open: ReadonlySet<string> | "all" = new Set()) => {
@@ -300,25 +297,26 @@ describe("a token's icon", () => {
         expect(iconShownFor(wallet, "", 9)).toBe(false);
     });
 
-    // FAULT: the list of the user's tokens fetching the icon of a row
-    // that is there only because something waits.
-    it("is the lettered disc on the list's row of a token that waits, and the image on an accepted one's", () => {
+    // FAULT: the list of the user's tokens fetching a row's picture on
+    // the page's own judgement. Whose picture is fetched is the wallet's
+    // plugin's to say (its live field `coins`: only a token the person
+    // accepted or issues; client-plugin/tests/coins.rs holds it, and
+    // coin.test.tsx that the page asks the store only on that word).
+    it("is the lettered disc on every row of the list until the plugin says a picture may be shown", () => {
         g.window = { location: { href: "https://tokens.open.localhost:8080/" } };
         const answered = zTokenList.parse(LISTED[0].list);
         const first = tokensOf(answered)[0];
         const row = { ...first, token: { ...first.token, icon: token(HANDLE).icon, issuer: "mallory" } };
-        const list = (accepted: boolean) =>
-            renderToStaticMarkup(
-                <MemoryRouter>
-                    <YourTokens
-                        wallet={{ tokens: [row.token], balances: [{ tokenId: row.token.id, accepted }] } as unknown as Wallet}
-                        user="alice"
-                        list={{ ...answered, groups: [{ ...answered.groups[0], tokens: [row] }] }}
-                    />
-                </MemoryRouter>,
-            );
-        expect(list(false)).not.toContain("<img");
-        expect(list(true)).toContain(`<img src="https://tokens.open.localhost:8080/proxy/ipfs/ipfs/${row.token.icon}"`);
+        const list = renderToStaticMarkup(
+            <MemoryRouter>
+                <YourTokens
+                    user="alice"
+                    list={{ ...answered, groups: [{ ...answered.groups[0], tokens: [row] }] }}
+                />
+            </MemoryRouter>,
+        );
+        expect(list).not.toContain("<img");
+        expect(list).not.toContain(row.token.icon);
     });
 
     it("is none where what was written is not a handle's 36 bytes", () => {
@@ -333,7 +331,7 @@ describe("the person's list of tokens, as the plugin answers it", () => {
     const drawnList = (list: TokenList, side = false) =>
         renderToStaticMarkup(
             <MemoryRouter>
-                <YourTokens wallet={NO_WALLET} user="alice" list={list} side={side} />
+                <YourTokens user="alice" list={list} side={side} />
             </MemoryRouter>,
         );
 
@@ -361,7 +359,7 @@ describe("the person's list of tokens, as the plugin answers it", () => {
             <>
                 <Summary wallet={{ pending: [], morePending: false } as unknown as Wallet} user="alice" />
                 <MemoryRouter>
-                    <YourTokens wallet={NO_WALLET} user="alice" list={read(1)} />
+                    <YourTokens user="alice" list={read(1)} />
                 </MemoryRouter>
             </>,
         );
