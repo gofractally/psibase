@@ -13,8 +13,9 @@
 //   7a. the person ACCEPTS AN INVITATION to a shared account. The walk makes the account on the chain in step 1: an
 //      account of the walk's own makes it (auth-multi::newAccount), is its one member and invites the person. Nobody
 //      is made a member by somebody else (MultiAuth service/src/lib.rs), so the person accepts as a person does: the
-//      account menu's "＋ New shared account", the invitation there, ONE press of "Accept": one transaction, no
-//      passkey prompt (the walks' own way of it: MultiAuth ui/e2e/accept-invite.mjs);
+//      account menu's "＋ New account", "‹ Your accounts" on the form it opens, the invitation on that list, ONE
+//      press of "Accept": one transaction, no passkey prompt (the walks' own way of it: MultiAuth
+//      ui/e2e/accept-invite.mjs);
 //   7b. IN THAT ROLE: "Settings" is that role's own page, the person's sections are not there, and what is set there
 //      is kept apart from the person's own. (The page the invitation was accepted on is in front when the role is
 //      entered: Home loads it afresh as the role, and the walk opens the menu once it is drawn again, `behindAgain`.)
@@ -500,7 +501,7 @@ await step(NARROW ? "6. narrow: the list, a section, the row back; the browser's
 });
 
 // ------------------------------------------------------------------ 7a: the invitation, accepted as a person does
-await step(`7a. ${NAME} was invited to ${TEAM} and accepts on the page the account's menu offers, "＋ New shared account": ONE press of "Accept", one transaction, no passkey prompt`, async () => {
+await step(`7a. ${NAME} was invited to ${TEAM} and accepts on the page the account's menu offers, "＋ New account", on its list of the person's accounts: ONE press of "Accept", one transaction, no passkey prompt`, async () => {
     await openMe();
     const got = await acceptInvitation({ tag, presses: 0 }, page, TEAM, { prompts: async () => soft.asked.length });
     // (What the walks' library called a red at its presses is this walk's red; and a phone's finger, as at every press here.)

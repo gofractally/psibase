@@ -13,10 +13,20 @@ const lib = vi.hoisted(() => {
     const opened: { query: Uint8Array; onItem: (item: { block: number; pending: boolean; followed: boolean; answer: Uint8Array }) => void; onEnd?: (error?: string) => void; stopped: boolean }[] = [];
     const stateHandlers = new Set<(state: { status: string; user: string; reason: string }) => void>();
     const sessionHandlers = new Set<(state: { status: string; user: string; reason: string }) => void>();
-    return { opened, stateHandlers, sessionHandlers, state: { status: "live", user: "cornershop", reason: "" } };
+    /** The library's account, played: each sign-in round asked for, and where to where one was named. */
+    const rounds: (string | undefined)[] = [];
+    return { opened, stateHandlers, sessionHandlers, rounds, state: { status: "live", user: "cornershop", reason: "" } };
 });
 vi.mock("@psibase/common-lib", () => ({
-    account: { links: { signIn: () => {} } },
+    account: {
+        // THE ROUND: the person is taken to sign in and brought back (to `to.path`, or where they were).
+        signIn: (to?: { path?: string }) => {
+            lib.rounds.push(to?.path);
+            return Promise.resolve();
+        },
+        // An address of the sign-in page, and no more: building one takes nobody anywhere.
+        links: { signIn: () => "https://supervisor.example/sign-in.html" },
+    },
     clientPlugin: () => ({
         state: () => lib.state,
         onState: (handler: (state: State) => void) => {
@@ -49,10 +59,18 @@ const heard = () => {
 };
 
 beforeEach(() => {
+    lib.rounds.length = 0;
     lib.opened.length = 0;
     lib.stateHandlers.clear();
     lib.sessionHandlers.clear();
     lib.state = { status: "live", user: "cornershop", reason: "" };
+});
+
+describe("the live hooks' “Sign in”", () => {
+    it("starts the library's sign-in round, once for one press, and names no address: the round brings the person back to where they were", () => {
+        hooks.signIn();
+        expect(lib.rounds).toEqual([undefined]);
+    });
 });
 
 describe("the live hooks' owner watch", () => {

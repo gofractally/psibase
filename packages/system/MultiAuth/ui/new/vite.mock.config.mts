@@ -3,22 +3,23 @@ import { type Plugin, defineConfig } from "vite";
 
 const appDirectory = path.resolve(__dirname);
 
-// THE MOCK: the same page with the dummy hooks (src/hooks-dummy.ts: sample
-// data in memory, no node, no plugin), built to ONE FILE that opens from
-// disk: mock-dist/new.html.
+// THE MOCK OF THE APP'S FIRST PAGE (welcome-mock.html: a page that is a mock only, the same page as new.html with
+// the dummy hooks, src/hooks-dummy.ts, and its sample data in src/welcome-mock.ts: no node, no plugin), built to ONE
+// FILE that opens from disk, mock-dist/welcome-mock.html:
 //
-//   yarn mock        (from this directory)
+//   yarn mock:welcome    (from this directory; MOCK_PAGE names the page)
 //
 // A page opened from disk may not load a module script, so the build's one
 // script is put into the page itself as an ordinary script, and what the
 // page asks of a node (`data-live` lines: the person's scheme, the library)
 // is taken out. Without the first the mock follows the device's scheme.
+const PAGE = `${process.env.MOCK_PAGE ?? "welcome-mock"}.html`;
 const oneFile = (): Plugin => ({
-    name: "new-shared-account-mock-one-file",
+    name: "first-page-mock-one-file",
     enforce: "post",
     generateBundle(_options, bundle) {
-        const page = bundle["new.html"];
-        if (!page || page.type !== "asset") throw new Error("the mock has no new.html");
+        const page = bundle[PAGE];
+        if (!page || page.type !== "asset") throw new Error(`the mock has no ${PAGE}`);
         let html = String(page.source).replace(/^.*data-live.*\r?\n/gm, "");
         for (const [name, chunk] of Object.entries(bundle)) {
             if (chunk.type !== "chunk") continue;
@@ -46,9 +47,6 @@ export default defineConfig({
     root: appDirectory,
     base: "./",
     plugins: [oneFile()],
-    resolve: {
-        alias: [{ find: "#hooks", replacement: path.resolve(appDirectory, "src/hooks-mock.ts") }],
-    },
     build: {
         outDir: "mock-dist",
         // One file, written over each time: nothing is cleared.
@@ -56,6 +54,6 @@ export default defineConfig({
         minify: false,
         sourcemap: false,
         modulePreload: false,
-        rollupOptions: { input: { main: path.resolve(appDirectory, "new.html") } },
+        rollupOptions: { input: { main: path.resolve(appDirectory, PAGE) } },
     },
 });

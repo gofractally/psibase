@@ -1873,8 +1873,8 @@ const homeAsked = (app: string) => {
 // THE NETWORK'S PANEL: the open apps, each with its close (net-panel.ts), then Home and
 // "Get more apps", then the network's website (website.ts). THE ACCOUNT'S PANEL: who it is; its
 // fuel, as ONE link to the Resources app; its balance of the system token
-// and of no other; the other accounts of this device; "Log in to another
-// account" and, set apart, "＋ Create a new account"; Profile, Account & keys, Settings, Sign out.
+// and of no other; the other accounts of this device; "＋ New account" and
+// "Log in to another account"; Profile, Account & keys, Settings, Sign out.
 //
 // THE FIGURES (fuel, balance) are the account's own. The dock asks the app
 // that owns each, through the one supervisor (the dock's hooks), and shows
@@ -3192,17 +3192,12 @@ const mePanel = (): (Node | string)[] => {
         ...(fuel === "none" && !isListed(WALLET_APP) ? [] : [el("div", { class: "rule" })]),
         ...(rest.length ? [el("div", { class: "head" }, el("span", {}, "Switch account"))] : []),
         ...rest.map((name) => el("button", { class: "item", type: "button", "data-switch": name }, mark(name, name, "avatar"), acct(name))),
-        // LOGGING IN to an account that exists, and under a rule of its own MAKING a new one: by an invite, which the
-        // Invite app makes at its first page. The words and the order are desk.ts `accountWays`.
-        ...accountWays(isListed(INVITE_APP), makeAccountWays()).map((row) =>
-            row.way === "rule"
-                ? el("div", { class: "rule" })
-                : row.way === "make"
-                  ? // (An auth service's own page that makes an account, in the stage: `make-account`, below.)
-                    el("button", { class: "item make", type: "button", id: row.id, "data-do": "make-account", "data-make": row.id }, row.label)
-                : row.way === "log-in"
-                  ? el("button", { class: "item dim", type: "button", "data-do": "switch" }, row.label)
-                  : el("button", { class: "item dim", type: "button", id: "me-new-account", "data-open": INVITE_APP, "data-path": "/" }, row.label),
+        // MAKING an account (the one row, whose page is shown in the stage: `make-account`, below), then LOGGING IN
+        // to one that exists. The words and the order are desk.ts `accountWays`.
+        ...accountWays(makeAccountWays()).map((row) =>
+            row.way === "make"
+                ? el("button", { class: "item make", type: "button", id: row.id, "data-do": "make-account", "data-make": row.id }, row.label)
+                : el("button", { class: "item dim", type: "button", "data-do": "switch" }, row.label),
         ),
         el("div", { class: "rule" }),
         // THE ROLES: the accounts this one may adopt (none, and "could not be read", are each said: `rolesSection`). And why a role was left, once.
@@ -3561,8 +3556,9 @@ document.addEventListener("click", (event) => {
             return showRolePage();
         }
         case "make-account": {
-            // "＋ New account", "＋ New shared account": the auth service's own page that makes one, IN THE STAGE, asked
-            // for as any app's page is: `show` decides whether it may be framed (roles-hooks.ts `makeAccountWays`).
+            // "＋ New account": the page that makes one (the first page of the service of shared accounts, at its
+            // making form), IN THE STAGE, asked for as any app's page is: `show` decides whether it may be framed
+            // (roles-hooks.ts `makeAccountWays`).
             const make = makeAccountWays().find((row) => row.id === t.dataset.make);
             if (!who || !make) return;
             closePanel();

@@ -1,0 +1,275 @@
+/*
+    The styles of the app's first page (welcome.ts), of its making form (making.ts), of "How it works" and of the
+    long text behind it, over the styles these views share (page.css: the colours of both schemes, the card,
+    the chips, the buttons, the rows of an invitation).
+
+    ONE GRID. The page is one column, 44rem at the most (the making form: 26rem). In it:
+      - the key points: one column, two from 700 px;
+      - the person's accounts: ONE grid for all the rows (picture, name, who runs it, what waits, the arrow), so
+        that every row's parts stand under the row's above; under 560 px what waits goes under the name. A row that
+        is being made has a bar along its bottom edge; one that was refused has why, and what to do, under its name;
+      - an invitation: picture, who, the answers; under 560 px the answers go under;
+      - the making form: a column of faces and a column of what is written; both field boxes are the second
+        column's width (the person to add is added inside its own box);
+      - "How it works": its cases one column, two from 720 px; in each the list's own row, as in a narrow window.
+    Every control is at least 44 px high. Dark, light or the device's: as page.css says them.
+*/
+@import "./page.css";
+
+main { max-width: 44rem; }
+body[data-view="form"] main { max-width: 26rem; }
+a { color: var(--accent); }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.icon.chevron { width: 20px; height: 20px; }
+
+/* The one action: a link that looks as the page's buttons do. */
+a.button { min-height: 48px; display: inline-flex; align-items: center; justify-content: center; border: 1px solid var(--line); border-radius: 12px; padding: 0 1rem; text-decoration: none; }
+a.button { flex: none; white-space: nowrap; }
+a.button.wide { width: 100%; }
+a.button.small { min-height: 44px; min-width: 44px; background: var(--panel); color: var(--ink); }
+a.button.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 600; }
+
+/* The welcome, whole. */
+.lead { margin: 0; color: var(--muted); }
+.welcome .lead { text-align: center; margin-top: -0.6rem; font-size: 1.05rem; }
+.points { list-style: none; margin: 0.5rem 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.25rem 1rem; align-items: start; }
+.point { display: grid; grid-template-columns: 40px minmax(0, 1fr) 44px; align-items: center; column-gap: 0.6rem; min-height: 52px; }
+.icon.point-icon { width: 40px; height: 40px; padding: 9px; border-radius: 12px; background: var(--soft); color: var(--accent); }
+.point-title { font-weight: 600; line-height: 1.3; }
+.more { grid-column: 2 / -1; color: var(--muted); font-size: 0.95rem; padding-bottom: 0.6rem; }
+button.info { min-height: 44px; width: 44px; min-width: 44px; padding: 0; border: 0; background: none; border-radius: 50%; }
+button.info span { width: 24px; height: 24px; border: 1.5px solid currentColor; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; font: italic 700 0.95rem/1 Georgia, "Times New Roman", serif; color: var(--muted); }
+button.info[aria-expanded="true"] span { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+.guide-link, .other-way { align-self: center; min-height: 44px; display: inline-flex; align-items: center; gap: 0.15rem; text-decoration: none; font-weight: 600; }
+
+/* The welcome as a slim strip, under the list. */
+.strip { margin-top: 1.75rem; padding-top: 0.6rem; border-top: 1px solid var(--line); display: grid; grid-template-columns: 28px minmax(0, 1fr) 44px; align-items: center; column-gap: 0.75rem; }
+.icon.strip-icon { width: 28px; height: 28px; color: var(--muted); }
+.strip .lead strong { display: block; color: var(--ink); font-weight: 600; }
+.strip .points { grid-column: 1 / -1; }
+.strip .guide-link { grid-column: 2 / -1; justify-self: start; }
+
+/* The person's accounts. (The list cuts what is drawn at its edge: the bar of a row that is being made.) */
+#list .head { min-height: 48px; margin-bottom: 0.2rem; }
+#list .head h2 { margin-bottom: 0; }
+#page > .shared:first-child { margin-top: 0; }
+.accounts { list-style: none; margin: 0; padding: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 0 0.8rem; display: grid; grid-template-columns: 44px minmax(0, 1fr) auto auto 20px; column-gap: 0.8rem; overflow: hidden; }
+.accounts li { display: grid; grid-template-columns: subgrid; grid-column: 1 / -1; position: relative; }
+.accounts li + li { border-top: 1px solid var(--line); }
+/* (Under a row that is being made its bar is the line: not two lines.) */
+.accounts li.has-bar + li { border-top-color: transparent; }
+.account-row { display: grid; grid-template-columns: subgrid; grid-column: 1 / -1; align-items: center; min-height: 64px; padding: 0.6rem 0; color: inherit; text-decoration: none; }
+a.account-row:hover .account-name { text-decoration: underline; }
+a.account-row:hover .chevron { color: var(--accent); }
+a.account-row:focus-visible { outline-offset: -3px; border-radius: 10px; }
+.account-row.making { opacity: 0.6; }
+.account-row .avatar { grid-column: 1; }
+.account-row .name { grid-column: 2; min-width: 0; }
+.account-row .chip.count, .account-row .no-rule { grid-column: 3; justify-self: start; }
+.account-row .waits { grid-column: 4; }
+.chip.count .tick { width: 14px; height: 14px; margin-right: -0.2rem; }
+.waits { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.3rem 0.4rem; }
+.waits:empty { display: none; }
+.wait { display: inline-flex; align-items: center; border-radius: 999px; padding: 0.15rem 0.7rem; font-size: 0.85rem; font-weight: 650; background: var(--accent); color: var(--accent-ink); white-space: nowrap; }
+.account-row .chevron { grid-column: -2; color: var(--muted); }
+small.state { color: var(--muted); font-size: 0.9rem; }
+
+/* A row that is being made: a bar that moves along its bottom edge, from one side of the list to the other. */
+.progress { position: absolute; left: -0.8rem; right: -0.8rem; bottom: 0; height: 3px; overflow: hidden; background: var(--line); }
+.progress::after { content: ""; position: absolute; top: 0; bottom: 0; left: 0; width: 35%; border-radius: 2px; background: var(--accent); animation: making 1.1s ease-in-out infinite alternate; }
+/* (From one end to the other and back: the bar is in sight at every moment.) */
+@keyframes making {
+    from { transform: translateX(0); }
+    to { transform: translateX(186%); }
+}
+@media (prefers-reduced-motion: reduce) {
+    .progress::after { animation: none; width: 100%; opacity: 0.5; }
+}
+
+/* A row the network refused: it says so where "who runs it" stands, then why, then what the person can do. */
+.account-row.refused { align-items: start; row-gap: 0.4rem; }
+.account-row.refused .avatar { opacity: 0.5; }
+.account-row.refused .name { align-self: center; min-height: 44px; display: flex; align-items: center; }
+.account-row.refused .chip.count { align-self: center; }
+.chip.count.not { color: var(--bad); border-color: currentColor; }
+.account-row .why { grid-column: 2 / -1; color: var(--bad); font-size: 0.95rem; overflow-wrap: anywhere; }
+.account-row .fix { grid-column: 2 / -1; display: flex; gap: 0.5rem; }
+
+/* The making form. */
+.back { align-self: flex-start; min-height: 44px; display: inline-flex; align-items: center; text-decoration: none; font-weight: 600; }
+#page > .back { margin-bottom: 0.4rem; }
+/* THE FORM'S GRID: a column of faces (the image of the name as it is typed, and under it each owner's) and a column
+   of what is written. Both field boxes, the name's and the one an owner is added in, are the second column's: one
+   width, one left edge. What is not of a face or a field (the title, the approvals, the action) has the whole width. */
+#new-account { --face: 64px; --between: 0.7rem; display: grid; grid-template-columns: var(--face) minmax(0, 1fr); column-gap: var(--between); align-items: center; }
+#new-account > * { grid-column: 1 / -1; }
+/* The image's place: a square that is there from the start and never changes, whatever is typed. It is a button
+   (the way to the image's guide) that looks like the image and nothing else. */
+#new-account > .name-image { grid-column: 1; width: var(--face); height: var(--face); }
+button.name-image { min-width: 0; min-height: 0; padding: 0; border: 0; background: none; border-radius: 50%; }
+.name-image svg { display: block; }
+/* AN ACCOUNT'S FACE (account-image.ts `face`): the account's image in the place of the round letter, and of its size
+   wherever it stands (a row's 44 px, 22 px beside a handle among several). No ground of its own: nothing shows
+   behind the image where its rim is not round. */
+.avatar.image { background: none; border-radius: 0; }
+/* THE GUIDE OF AN ACCOUNT'S IMAGE (account-image.ts): over the page, in the middle of the window; and the same guide
+   as the last section of the long text. Each example is what it shows and its one line beside it; the credit is
+   last and small. */
+dialog.image-guide { width: min(24rem, calc(100vw - 2rem)); max-height: calc(100vh - 2rem); overflow: auto; padding: 0.6rem 0.7rem 1.1rem 1.1rem; border: 1px solid var(--line); border-radius: 16px; background: var(--panel); color: var(--ink); box-shadow: 0 10px 40px rgb(0 0 0 / 0.3); }
+dialog.image-guide::backdrop { background: rgb(0 0 0 / 0.45); }
+.image-guide .guide-head { display: flex; align-items: flex-start; gap: 0.5rem; }
+.image-guide .guide-head h2 { flex: 1; margin: 0.55rem 0 0; font-size: 1.1rem; line-height: 1.3; }
+.image-guide button.close { flex: none; min-height: 44px; width: 44px; padding: 0; border: 0; background: none; border-radius: 50%; font-size: 1.5rem; line-height: 1; color: var(--muted); }
+.image-guide .guide-shows { list-style: none; margin: 0.7rem 0.4rem 0 0; padding: 0; display: grid; gap: 0.9rem; }
+.image-guide .guide-shows li { display: grid; grid-template-columns: 8.4rem minmax(0, 1fr); gap: 0.8rem; align-items: center; }
+.image-guide .drawing { display: flex; align-items: flex-start; justify-content: center; gap: 0.4rem; }
+.image-guide .guide-image { flex: none; width: 56px; height: 56px; }
+.image-guide .guide-image svg { display: block; }
+.image-guide .called { display: grid; justify-items: center; gap: 0.15rem; font-size: 0.75rem; color: var(--muted); }
+.image-guide .then { align-self: center; color: var(--muted); }
+.image-guide .guide-shows p { margin: 0; font-size: 0.95rem; line-height: 1.35; }
+.image-guide .credit { margin: 1rem 0.4rem 0 0; font-size: 0.78rem; line-height: 1.45; color: var(--muted); }
+/* (The licence's name is a link in the middle of a small sentence: it is 44 px high to a finger, and the line it
+   stands in is no higher for it.) */
+.image-guide .credit a { display: inline-block; max-width: 100%; padding: 14px 0; margin: -14px 0; color: inherit; text-decoration: underline; }
+#new-account > .name-field, #new-account > .name-facts { grid-column: 2; }
+/* (Beside the image the name's field gives of its sides and of its letters' size to the name: an everyday name of
+   the longest length is in sight, whole, at a phone's width too. Both fields start their "@" at one place.) */
+#new-account .name-field { padding-left: 0.6rem; }
+#new-account > .name-field { padding-right: 0.6rem; }
+#new-account > .name-field input { font-size: 1.05rem; }
+.owners .person { gap: var(--between); }
+.owners .person .avatar { margin: 0 calc((var(--face) - 44px) / 2); }
+.name-facts { display: flex; align-items: center; justify-content: space-between; gap: 0.3rem 1rem; flex-wrap: wrap; margin-top: -0.3rem; min-height: 44px; }
+.priced-line { margin-left: auto; display: flex; align-items: center; gap: 0.1rem; }
+.price { display: flex; flex-direction: column; align-items: flex-end; font-size: 0.9rem; font-variant-numeric: tabular-nums; }
+.cost { display: inline-flex; align-items: center; gap: 0.3rem; font-weight: 650; white-space: nowrap; font-variant-numeric: tabular-nums; }
+/* The "?" beside the price, and the small guide it opens: one line, then names with what each costs. THE GUIDE LIES
+   OVER THE OWNERS, EXACTLY (the two share one place of the form's grid, and the guide fills it, a little past each
+   edge so that nothing of a field's outline shows round it): it moves nothing, it cuts through no row, and the
+   form's one action, which is under that place, is never covered. */
+button.info.ask span { font-style: normal; font-family: inherit; }
+.under-name { display: grid; }
+.under-name > * { grid-area: 1 / 1; min-width: 0; }
+.guide-place { z-index: 2; display: flex; margin: -6px; }
+.guide-place:empty { display: none; }
+.price-guide { flex: 1; display: flex; flex-direction: column; gap: 0.2rem; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 6px 20px rgb(0 0 0 / 0.18); padding: 0.5rem 0.75rem 0.55rem; font-size: 0.9rem; line-height: 1.35; }
+.price-guide-title { font-weight: 600; }
+.price-example { display: flex; align-items: center; justify-content: space-between; gap: 0.8rem; min-width: 0; }
+.price-example .account-name { min-width: 0; overflow-wrap: anywhere; font-weight: 500; }
+.cost[aria-busy="true"] { opacity: 0.5; }
+.price.short .cost { color: var(--bad); }
+.price[aria-busy="true"] .cost { opacity: 0.5; }
+.coin { width: 18px; height: 18px; flex: none; }
+/* (Its "+" stands under the faces, and its words start where the fields do.) */
+button.add-people { align-self: flex-start; gap: calc((var(--face) - 16px) / 2 + var(--between)); padding: 0 0.8rem 0 calc((var(--face) - 16px) / 2 - 1px); font-weight: 600; }
+.add-field { padding-right: 0.3rem; }
+.owners .add-field { margin: 0.2rem 0 0 calc(var(--face) + var(--between)); }
+.add-field input { font-size: 1rem; }
+/* The approvals needed: its words on one line beside the count. (A count too long for that goes under them, whole.) */
+.owners .needed { flex-wrap: wrap; gap: 0.2rem 0.6rem; margin-top: 0.4rem; }
+.owners .needed .label { white-space: nowrap; }
+.owners .stepper { gap: 0.3rem; margin-left: auto; }
+.owners .stepper output { min-width: 3.2rem; }
+button.in-field { min-height: 44px; border: 0; background: none; color: var(--accent); font-weight: 600; padding: 0 0.7rem; }
+.foot { display: flex; flex-direction: column; gap: 0.6rem; }
+.why-off { color: var(--muted); font-size: 0.95rem; text-align: center; }
+
+/* The second way, under the form: a link, quiet beside the form's one action. */
+#page > .other-way { align-self: center; margin: 0.6rem auto 0; display: flex; width: fit-content; max-width: 100%; text-align: center; color: var(--muted); font-weight: 500; font-size: 0.95rem; }
+#page > .other-way:hover { color: var(--accent); }
+/* "A separate account": what differs (three lines, each with its drawing), what the network takes, and the way on. */
+.facts { list-style: none; margin: 0.2rem 0; padding: 0; display: flex; flex-direction: column; gap: 0.7rem; }
+.facts li { display: grid; grid-template-columns: 40px minmax(0, 1fr); align-items: center; column-gap: 0.8rem; font-weight: 600; line-height: 1.3; }
+.icon.fact-icon { width: 40px; height: 40px; padding: 9px; border-radius: 12px; background: var(--soft); color: var(--accent); }
+.fee { display: flex; align-items: center; justify-content: space-between; gap: 1rem; min-height: 44px; border-top: 1px solid var(--line); padding-top: 0.5rem; }
+.fee .label { color: var(--muted); }
+.separate .plus { color: var(--muted); font-size: 0.9rem; text-align: right; margin-top: -0.7rem; }
+
+/* Not known yet; could not be read. */
+.unread { display: flex; align-items: center; gap: 0.8rem; min-height: 64px; }
+.unread .grow { flex: 1; color: var(--muted); }
+.skeleton { display: flex; flex-direction: column; gap: 0.9rem; opacity: 0.55; }
+.bone { display: flex; align-items: center; gap: 0.8rem; }
+.bone .avatar { background: var(--line); }
+.bone .bar { height: 14px; width: 40%; border-radius: 7px; background: var(--line); }
+.bone + .bone .bar { width: 28%; }
+
+/* An invitation. */
+.invite-row { display: grid; grid-template-columns: 44px minmax(0, 1fr) auto; align-items: center; column-gap: 0.8rem; }
+.invite-row .answers { display: flex; gap: 0.5rem; margin: 0; }
+
+/* "How it works", and the long text one link further. */
+.guide { display: flex; flex-direction: column; }
+/* "How it works": a few cases, each a card of its own colour (its band, its ground, its drawing's tile: the colour
+   says nothing that the drawing and the words do not), with the row as the list draws it, and one line. The four
+   colours are the cards' own, each dark enough on its tile in the light scheme and light enough in the dark one. */
+:root { --blue: #3b5bdb; --green: #1a7f4b; --amber: #a85400; --violet: #8a2fb8; --rose: #c2255c; }
+@media (prefers-color-scheme: dark) {
+    :root { --blue: #8fa3ff; --green: #6fd39b; --amber: #f0a840; --violet: #d59cf5; --rose: #ff8fb1; }
+}
+.cases { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.9rem; margin: 0.4rem 0 0.6rem; }
+.case { --hue: var(--accent); background: var(--panel); border: 1px solid var(--line); border-top: 4px solid var(--hue); border-radius: 14px; padding: 0.8rem 0.9rem 1rem; display: flex; flex-direction: column; gap: 0.6rem; }
+.case { background: color-mix(in srgb, var(--hue) 7%, var(--panel)); border-color: color-mix(in srgb, var(--hue) 30%, var(--line)); border-top-color: var(--hue); }
+.case.blue { --hue: var(--blue); }
+.case.green { --hue: var(--green); }
+.case.amber { --hue: var(--amber); }
+.case.violet { --hue: var(--violet); }
+.case.rose { --hue: var(--rose); }
+.case-head { display: grid; grid-template-columns: 48px minmax(0, 1fr) 44px; align-items: center; column-gap: 0.7rem; }
+.guide .case-head h2 { margin: 0; font-size: 1.05rem; line-height: 1.3; }
+.icon.case-icon { width: 48px; height: 48px; padding: 10px; border-radius: 14px; background: var(--soft); color: var(--hue); }
+.icon.case-icon { background: color-mix(in srgb, var(--hue) 18%, var(--panel)); }
+/* The thing itself: the list's own box and row. In a card the row is as the list has it in a narrow window: what
+   waits goes under the name. (No arrow: the example leads nowhere.) */
+.accounts.example { grid-template-columns: 44px minmax(0, 1fr) auto; }
+.accounts.example .account-row.two .avatar { grid-row: 1 / span 2; }
+.accounts.example .account-row .waits { grid-column: 2 / span 2; grid-row: 2; justify-content: flex-start; margin-top: 0.35rem; }
+/* An account apart: no row of the list. Its own outline, broken; the parts are a row's. */
+.apart-row { display: grid; grid-template-columns: 44px minmax(0, 1fr) auto; align-items: center; column-gap: 0.8rem; min-height: 64px; padding: 0.6rem 0.8rem; border: 1.5px dashed color-mix(in srgb, var(--hue) 55%, var(--line)); border-radius: 14px; }
+.apart-row .chip.count .tick { width: 16px; height: 16px; margin-right: -0.1rem; }
+.case .faces { margin: 0; padding-left: 0.2rem; }
+.guide .case p { max-width: none; margin: 0; }
+.case-line { font-weight: 600; color: var(--ink); }
+.case .more { padding: 0; }
+.case .more[hidden] { display: none; }
+.guide #details-link { align-self: flex-start; }
+@media (min-width: 720px) {
+    .cases { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+.guide h1 { text-align: left; margin: 0.6rem 0 0.4rem; }
+.guide h2 { font-size: 1.05rem; color: var(--ink); margin: 1.4rem 0 0.3rem; }
+.guide p { max-width: 38rem; }
+.guide p + p, .guide dl + p, .guide p + dl { margin-top: 0.6rem; }
+.guide dl { max-width: 38rem; font-size: inherit; gap: 0.4rem 1.2rem; }
+.guide dt { color: var(--ink); font-weight: 600; }
+/* (The guide of an account's image as the long text's last section: its examples stand in the text's own column.) */
+.guide .guide-shows { max-width: 38rem; }
+.guide .button { margin-top: 2rem; }
+
+/* The mock's own, not the page's (welcome-mock.ts): the strip above, a stand-in, the notes for the owner. */
+.mock-bar { max-width: 44rem; }
+.mock-note, .mock-notes { border: 1px dashed var(--line); border-radius: 12px; padding: 0.7rem 0.9rem; color: var(--muted); font-size: 0.9rem; }
+.mock-note { display: flex; flex-direction: column; gap: 0.2rem; margin-bottom: 1rem; }
+.mock-note a { align-self: flex-start; min-height: 44px; display: inline-flex; align-items: center; font-weight: 600; text-decoration: none; }
+.mock-notes { max-width: 44rem; margin: 0 auto 3rem; width: calc(100% - 2rem); }
+.mock-notes h2 { margin: 0 0 0.3rem; }
+.mock-notes ol { margin: 0; padding-left: 1.3rem; }
+.mock-notes li + li { margin-top: 0.3rem; }
+
+@media (min-width: 700px) {
+    .points { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .welcome { padding: 2.25rem 2.25rem 1.75rem; }
+}
+@media (max-width: 559px) {
+    .accounts { grid-template-columns: 44px minmax(0, 1fr) auto 20px; }
+    /* (Only a row that has a second line: one that has none stays one line, its name level with its picture.) */
+    .account-row.two .avatar, .account-row.two .chevron { grid-row: 1 / span 2; }
+    .account-row .waits { grid-column: 2 / span 2; grid-row: 2; justify-content: flex-start; margin-top: 0.35rem; }
+    .invite-row .answers { grid-column: 1 / -1; margin-top: 0.7rem; }
+    .invite-row .answers .accept { flex: 1; }
+}
+@media (max-width: 420px) {
+    /* (A phone's width: a card gives of its sides to what is in it.) */
+    .card { padding-left: 1.1rem; padding-right: 1.1rem; }
+}

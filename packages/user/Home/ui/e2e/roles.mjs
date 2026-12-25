@@ -14,8 +14,9 @@
 //
 // WHAT IT HOLDS, each on a line of its own ("ok" / "FAIL"), with a picture of each stage in SHOTS:
 //   0  the person ACCEPTS THE INVITATIONS to the team and to `gone` on the page the account menu offers ("＋ New
-//      shared account"): for each, one press of "Accept", one transaction, no passkey prompt, each thing pressed in
-//      the window with nothing over it (the walks' own way of it: MultiAuth ui/e2e/accept-invite.mjs)
+//      account", then its list of the person's accounts): for each, one press of "Accept", one transaction, no
+//      passkey prompt, each thing pressed in the window with nothing over it (the walks' own way of it: MultiAuth
+//      ui/e2e/accept-invite.mjs)
 //   a  as the person, one Save on the Profile page is ONE transaction of both actions
 //   b  as the person, an auth service the store lists (union-vote) that is in no list of theirs, and that no row
 //      of the dock's own menu offers a page of, is NOT framed
@@ -324,10 +325,10 @@ const asked = async () => {
 const errorsAboutProposed = () => p.log.filter((l) => /console\.error.*(Call to .* failed|proposed: )/.test(l)).length;
 
 try {
-    // 0. THE PERSON ACCEPTS THE INVITATIONS, as a person does: Home's account menu, "＋ New shared account", and each
-    // invitation's "Accept" (the walks' own way of it, with what it holds: MultiAuth ui/e2e/accept-invite.mjs). The
-    // team's first, then gone's, which the same page lists. The passkey's uses are the browser's own count, over all
-    // the device's passkeys.
+    // 0. THE PERSON ACCEPTS THE INVITATIONS, as a person does: Home's account menu, "＋ New account", the form's
+    // "‹ Your accounts", and each invitation's "Accept" (the walks' own way of it, with what it holds: MultiAuth
+    // ui/e2e/accept-invite.mjs). The team's first, then gone's, which the same list shows. The passkey's uses are the
+    // browser's own count, over all the device's passkeys.
     const passkeyUses = async () => (await p.cdp.send("WebAuthn.getCredentials", { authenticatorId: p.authenticatorId })).credentials.reduce((n, c) => n + c.signCount, 0);
     for (const account of [team, gone]) {
         const accepted = await acceptInvitation({ tag: "[roles]", presses: 0 }, page, account, { prompts: passkeyUses });

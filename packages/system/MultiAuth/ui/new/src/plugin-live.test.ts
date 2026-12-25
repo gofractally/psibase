@@ -14,20 +14,11 @@ const lib = vi.hoisted(() => {
     const stateHandlers = new Set<(state: { status: string; user: string; reason: string }) => void>();
     const sessionHandlers = new Set<(state: { status: string; user: string; reason: string }) => void>();
     const calls: [string, string, unknown][] = [];
-    const posted: unknown[] = [];
-    /** What the dock was asked to go to (`dock.go`), and the sentence it refuses with ("": it goes). */
-    const went: string[] = [];
-    return { opened, stateHandlers, sessionHandlers, calls, posted, went, refuses: "", state: { status: "live", user: "alice", reason: "" } };
+    return { opened, stateHandlers, sessionHandlers, calls, state: { status: "live", user: "alice", reason: "" } };
 });
 vi.mock("@psibase/common-lib", () => ({
     account: { links: { signIn: () => {} } },
-    dockOrigin: () => "https://home.example",
-    dock: {
-        go: async (to: string) => {
-            lib.went.push(to);
-            if (lib.refuses) throw new Error(lib.refuses);
-        },
-    },
+    siblingUrl: (_base: unknown, app: string, at: string) => `https://${app}.example${at}`,
     clientPlugin: () => ({
         state: () => lib.state,
         onState: (handler: (state: State) => void) => {
@@ -58,8 +49,6 @@ vi.mock("@psibase/common-lib", () => ({
 
 import { hooks } from "./hooks-live";
 import { createArgs } from "./plugin-live";
-import { openProposal, proposalPage } from "./review";
-import { askSwitch } from "./switch-ask";
 
 const fixture = (name: string) => new Uint8Array(fs.readFileSync(path.resolve(__dirname, "fixtures", `${name}.bin`)));
 const setState = (state: State, session = false) => {
@@ -74,8 +63,6 @@ const heard = () => {
 beforeEach(() => {
     lib.opened.length = 0;
     lib.calls.length = 0;
-    lib.went.length = 0;
-    lib.refuses = "";
     lib.stateHandlers.clear();
     lib.sessionHandlers.clear();
     lib.state = { status: "live", user: "alice", reason: "" };
@@ -171,24 +158,6 @@ describe("the live hooks", () => {
         expect(lib.opened.length).toBe(4);
     });
 
-    it("take no approval: Review asks the dock for the proposal's own page on the account's page, and the plugin for nothing", async () => {
-        hooks.watchShared!(() => {});
-        const went: string[] = [];
-        await openProposal("famtrust", 9, async (to) => void went.push(to));
-        expect(went).toEqual(["/#/famtrust/waiting/9"]);
-        expect(proposalPage("famtrust", 9)).toBe("/#/famtrust/waiting/9");
-        // The hook is that and no more: the dock is asked for that address (a framed page loads none by itself), no
-        // call of the plugin's is made, nothing is read again.
-        await hooks.review!("larimerllc", 34);
-        expect(lib.went).toEqual(["/#/larimerllc/waiting/34"]);
-        expect(lib.calls).toEqual([]);
-        expect(lib.opened.length).toBe(1);
-        expect(Object.keys(hooks).filter((name) => /approve$/i.test(name))).toEqual([]);
-        // A refusal of the dock's is handed on as it is said: the page shows its sentence.
-        lib.refuses = "That page was not opened here.";
-        await expect(hooks.review!("larimerllc", 34)).rejects.toThrow("That page was not opened here.");
-    });
-
     it("read what the person is invited to from the same answer: an account they are not in, with who is", () => {
         const items: Live<Invite[]>[] = [];
         hooks.invites!.watch((item) => void items.push(item));
@@ -232,17 +201,6 @@ describe("the live hooks", () => {
         expect(createArgs("alice", { name: "ourteam12", people: ["alice"], needed: 1 })).toEqual({ name: "ourteam12", needed: 1, control: 1, invited: [] });
         await hooks.making!.create({ name: "ourteam12", people: ["alice"], needed: 1 });
         expect(lib.calls).toEqual([["alice", "create", { name: "ourteam12", needed: 1, control: 1, invited: [] }]]);
-    });
-
-    it("ask the dock to go on only as an account this page made, naming the account and nothing else", async () => {
-        const post = (message: unknown) => void lib.posted.push(message);
-        expect(hooks.switchable!("larimerllc")).toBe(false);
-        await expect(askSwitch("larimerllc", post)).rejects.toThrow();
-        expect(lib.posted).toEqual([]);
-        await hooks.making!.create({ name: "ourteam13", people: ["alice"], needed: 1 });
-        expect(hooks.switchable!("ourteam13")).toBe(true);
-        await askSwitch("ourteam13", post);
-        expect(lib.posted).toEqual([{ dock: 1, type: "enter-account", account: "ourteam13" }]);
     });
 
     it("answer the rule of a name from the plugin's call, once for whoever is signed in", async () => {

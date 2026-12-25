@@ -667,18 +667,14 @@ export const makeFront = <Id>() => {
 };
 
 /**
- * THE ACCOUNT'S PANEL, ITS TWO WAYS TO AN ACCOUNT THAT IS NOT IN THE LIST, in the order they are drawn. They are two
- * different things and are worded and set apart so that neither is read as the other: LOGGING IN to an account that
- * exists (the sign-in page, in its own words for it) ends the list of accounts to switch to; MAKING a new account
- * (the Invite app's first page) stands under a rule of its own, and is the only one of the two with a "＋". A
- * network without the Invite app has no way to make one here: no rule and no row.
+ * THE ACCOUNT'S PANEL, ITS WAYS TO AN ACCOUNT THAT IS NOT IN THE LIST, in the order they are drawn, right under the
+ * accounts to switch to. MAKING one comes first: what is handed in as `make` (roles-hooks.ts `makeAccountWays`: the
+ * one row "＋ New account"), a service's own page shown in the dock. Then LOGGING IN to an account that exists (the
+ * sign-in page, in its own words for it), which has no "＋": it makes nothing.
  *
- * BEFORE BOTH, right under the accounts to switch to: the rows that make an account under an auth service (`make`:
- * roles-hooks.ts `makeAccountWays`, handed in), each the service's own page shown in the dock.
+ * THE PANEL HAS NO ROW OF ITS OWN THAT MAKES AN ACCOUNT. (It had one, to the Invite app's first page, under a rule
+ * of its own: beside "＋ New account" that was two rows a person could not tell apart. The page "＋ New account"
+ * opens has its own way to that app, "A separate account".)
  */
-export type AccountWay = { way: "log-in"; label: string } | { way: "rule" } | { way: "create"; label: string } | { way: "make"; id: string; label: string; app: string; path: string };
-export const accountWays = (inviteListed: boolean, make: Extract<AccountWay, { way: "make" }>[] = []): AccountWay[] => [
-    ...make,
-    { way: "log-in", label: "Log in to another account" },
-    ...(inviteListed ? ([{ way: "rule" }, { way: "create", label: "＋ Create a new account" }] satisfies AccountWay[]) : []),
-];
+export type AccountWay = { way: "log-in"; label: string } | { way: "make"; id: string; label: string; app: string; path: string };
+export const accountWays = (make: Extract<AccountWay, { way: "make" }>[] = []): AccountWay[] => [...make, { way: "log-in", label: "Log in to another account" }];

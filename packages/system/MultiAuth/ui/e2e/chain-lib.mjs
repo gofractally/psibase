@@ -1,5 +1,5 @@
-// WHAT THE NODE WALKS OF "NEW ACCOUNT" AND "NEW SHARED ACCOUNT" SHARE: where the walk's chain is, and how a walk
-// asks its keeper (chain.mjs). The walks: shared-account.mjs here, and packages/system/AuthDelegate/e2e/new-account.mjs.
+// WHAT THE NODE WALKS SHARE: where the walk's chain is, and how a walk asks its keeper (chain.mjs). The walks:
+// shared-account.mjs and public-walk.mjs here, and those of other packages that name this file.
 //
 // ONE RUN FOLDER, a constant: everything a run makes is under it (its CA, the chain's directory, the copies of the
 // walk scripts it runs, pictures), and the keeper removes it when it ends. Nothing here takes a path from outside.

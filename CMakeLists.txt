@@ -1680,6 +1680,7 @@ psibase_package(
         SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/CommonApi-schema.json
         SERVER common-api
         SITE      ${COMMON_API}/common/packages/common-lib/dist/common-lib.js common/common-lib.js
+        SITE      ${COMMON_API}/common/packages/common-lib/dist/robot-parts.js common/robot-parts.js
         SITE      ${COMMON_API}/common/packages/common-lib/dist/account.js    common/account.js
         SITE      ${COMMON_API}/common/packages/common-lib/dist/preferences.js common/preferences.js
         SITE GLOB ${COMMON_API}/common/resources/*.mjs                        common/
@@ -2359,6 +2360,7 @@ psibase_package(
         SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/CommonApi-schema.json
         SERVER x-common
         DATA      ${COMMON_API}/common/packages/common-lib/dist/common-lib.js common/common-lib.js
+        DATA      ${COMMON_API}/common/packages/common-lib/dist/robot-parts.js common/robot-parts.js
         DATA      ${COMMON_API}/common/packages/common-lib/dist/account.js    common/account.js
         DATA      ${COMMON_API}/common/packages/common-lib/dist/preferences.js common/preferences.js
         DATA GLOB ${COMMON_API}/common/resources/*.mjs                        common/

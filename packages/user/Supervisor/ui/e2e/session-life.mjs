@@ -63,7 +63,7 @@
 //   [ENGINE=webkit] [STOP=<step number>] [GO_ON=1: past a failed step] node session-life.mjs
 import { HOST, ROOT, handOff } from "../../../../system/MultiAuth/ui/e2e/chain-lib.mjs";
 import {
-    ENGINE, T, accountMenu, check, closeBrowser, costs, counted, counts, frameOf, freeName, fromAccountMenu, homeState, hostOf, note, notes, person, press, reads, red, reds, refusedNames, shot, signUp, since,
+    ENGINE, T, accountMenu, askPlugin, check, closeBrowser, costs, counted, counts, frameOf, freeName, fromAccountMenu, homeState, hostOf, note, notes, person, press, reads, red, reds, refusedNames, shot, signUp, since,
     step, tally, toldTo, type, until, words,
 } from "../../../../system/MultiAuth/ui/e2e/walk-lib.mjs"; // prettier-ignore
 
@@ -267,6 +267,8 @@ const entersSince = async (p, from) => {
 };
 
 const from = Date.now();
+/** The service whose first page makes an account: Home's row "＋ New account" opens it. */
+const MAKES = "auth-multi";
 const stopAt = Number(process.env.STOP ?? 99);
 let one;
 try {
@@ -362,20 +364,27 @@ try {
         });
 
     if (stopAt >= 6)
-        await step(one, `6. ONE transaction, signed in the browser with no prompt: "＋ New account", the name ${OWNED}, "Create account"; the chain says it is ${A}'s`, async () => {
-            const frame = await fromAccountMenu(one, "#me-make-owned", "auth-delg", 'the account menu: "＋ New account"');
+        await step(one, `6. ONE transaction, signed in the browser with no prompt: "＋ New account", the name ${OWNED}, "Create account"; ${OWNED} is among ${A}'s accounts, and the chain says it is ${A}'s alone`, async () => {
+            // (Home's one row that makes an account: the first page of the service of shared accounts, at its making form.)
+            const frame = await fromAccountMenu(one, "#me-make", MAKES, 'the account menu: "＋ New account"');
             await frame.locator("#new-account #handle").waitFor({ state: "visible", timeout: T });
             await type(one, page(), frame, "#handle", OWNED, "New account: the name");
             await frame.locator("#create:not([disabled])").waitFor({ state: "visible", timeout: T });
             check((await reads("accounts", "exists", { name: OWNED })) === false, `${OWNED} exists before it is made`);
             const before = counted(one);
             await press(one, page(), frame, "#create", "New account: Create account");
-            await frame.locator("#created").waitFor({ state: "visible", timeout: T });
+            // (The page leads to the person's accounts at once; the account's row is a link once the network has it.)
+            const row = frame.locator(`#accounts a.account-row[data-account="${OWNED}"][data-state="made"]`);
+            await row.waitFor({ state: "visible", timeout: T });
             const cost = await costs(one, before, { pushes: 1 }, "Create account");
-            const owner = await reads("auth-delg", "getOwner", { owner: OWNED });
-            check(owner === A, `auth-delg says the owner of ${OWNED} is ${JSON.stringify(owner)}`);
+            const account = await reads("accounts", "getAccount", { name: OWNED });
+            check(account?.authService === MAKES, `the accounts service says of ${OWNED}: ${JSON.stringify(account)}`);
+            // (Its record, as the service's own program reads it for the person, from the page's document.)
+            const record = await askPlugin(frame, "record", { account: OWNED });
+            const people = record.ok && record.value ? record.value.members.map((m) => m.account) : null;
+            check(people?.length === 1 && people[0] === A && Number(record.value.approvals_needed) === 1, `the record of ${OWNED}, read as ${A}: ${JSON.stringify(record).slice(0, 300)}`);
             await shot(one, page(), "6-transaction");
-            return `${cost}; the page: "${words(await frame.locator("#created h1").innerText())}"; the chain: the owner of ${OWNED} is ${owner}`;
+            return `${cost}; the page: ${OWNED} "${words(await row.locator(".chip.count").innerText())}"; the chain: its auth service is ${account.authService}, and ${A} alone is in it`;
         });
 
     if (stopAt >= 7)

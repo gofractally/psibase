@@ -135,8 +135,8 @@ Each with the alternative that was not taken.
    button (picture, name, fuel under the name), which opens the account's
    panel: who it is; the fuel section, which is one link to the Resources
    app; the balance of the system token and of no other; the accounts of
-   this device to switch to; "Log in to another account" and, under a rule
-   of its own, "＋ Create a new account"; Profile, Account & keys,
+   this device to switch to; "＋ New account" (the one row that makes an
+   account) and "Log in to another account"; Profile, Account & keys,
    Settings, Sign out. On a phone (up to 700 px wide): the network's icon at
    the left, the open app's icon and name CENTRED ON THE SCREEN, the
    account's picture at the right with the fuel under it; Apple's sizes
@@ -1248,7 +1248,7 @@ Each with the alternative that was not taken.
     that a row of the dock's own account menu offers a page of (the one
     list, `roles-hooks.ts` `makeAccountWays`; `menuOffers`) is framed by
     the same rule WHETHER THE STORE LISTS IT OR NOT: the dock's own row
-    ("＋ New shared account") opens its page at the press, with no "Add
+    ("＋ New account") opens its page at the press, with no "Add
     app" and no transaction. The owner's rule has no test of the store's
     list; "add it first" is the dock's narrowing for links, and a row of
     the dock's is not one. The rule is BY APP, not by the press and not

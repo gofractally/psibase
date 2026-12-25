@@ -1,0 +1,30 @@
+<!doctype html>
+<!--
+    "Shared accounts", THE APP'S FIRST PAGE where no account is named in the address: A MOCK
+    (`yarn mock:welcome` writes mock-dist/welcome-mock.html, one file that opens from disk).
+
+    The one place where a person makes an account and sees the accounts they control, one that only they run
+    included: a welcome (one line, key points, "How it works" behind a link), one action ("New account", which
+    leads to the making form), and the person's accounts with what waits in each for them. The page is src/app.ts
+    with its views (src/welcome.ts, the making form src/making.ts, src/separate.ts); here it has the dummy hooks and
+    sample data (src/welcome-mock.ts, which also says what each address shows). Nothing live is wired here: the real
+    page is new.html, the same page on the live hooks.
+
+    Sizes: every control is at least 44 px high; one column, 44rem at the most. Dark, light or the device's: the
+    mock follows the device's scheme (the real page has the person's setting: new.html).
+-->
+<html lang="en">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+        <meta name="referrer" content="no-referrer" />
+        <meta name="color-scheme" content="light dark" />
+        <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%233b5bdb'/%3E%3Ccircle cx='16' cy='13' r='5' fill='%23fff'/%3E%3Cpath d='M7 27a9 9 0 0 1 18 0z' fill='%23fff'/%3E%3C/svg%3E" />
+        <title>Shared accounts (mock)</title>
+        <link rel="stylesheet" href="/src/welcome.css" />
+    </head>
+    <body>
+        <main id="page"></main>
+        <script type="module" src="/src/welcome-mock.ts"></script>
+    </body>
+</html>

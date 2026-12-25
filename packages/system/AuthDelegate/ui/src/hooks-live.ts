@@ -127,5 +127,8 @@ export const hooks: NewAccountHooks = {
     // (switch-ask.ts). The dock decides; it answers nothing.
     switchTo: (name) => askSwitch(name),
     switchable: madeHere,
-    signIn: () => account.links.signIn(),
+    // "SIGN IN": the library's sign-in round, which brings the person back to where they were (no address is named
+    // here: the round's own is this page as it stands, its fragment too). The round is the library's to run, in the
+    // dock or in a tab of its own; this page only asks for it.
+    signIn: () => void account.signIn(),
 };

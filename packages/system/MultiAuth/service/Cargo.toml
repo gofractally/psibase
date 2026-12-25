@@ -16,7 +16,7 @@ server = "r-auth-multi"
 site-store = "files"
 data = [
     { src = "../ui/site", dst = "/" },
-    # "New shared account" (/new.html and its /assets: ../ui/new, built by web-apps.cmake).
+    # The app's first page (/new.html and its /assets: ../ui/new, built by web-apps.cmake).
     { src = "../ui/new/dist", dst = "/" },
     { src = "../../AuthSig/ui/site/main.js", dst = "/main.js" },
     { src = "../../AuthSig/ui/site/base.css", dst = "/base.css" },

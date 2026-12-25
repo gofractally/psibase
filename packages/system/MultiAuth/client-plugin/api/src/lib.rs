@@ -362,6 +362,13 @@ interface! {
 
         /// The facts of the rule a new shared account's name follows.
         fn name_rule() -> NameRule;
+        /// WHY `name` CANNOT BE A NEW ACCOUNT'S NAME, in a sentence a person
+        /// is shown; none: `create` refuses nothing of the name itself. It
+        /// is `create`'s own word for the name, said before anything is
+        /// sent, and it is answered from the name's text alone: nothing is
+        /// read and nobody is asked. (Whether a name is taken is not known
+        /// here: the network says that when the account is made.)
+        fn name_refusal(name: String) -> Option<String>;
         /// `newAccount(name, needed, control, invited)`: a shared account
         /// with the signed-in person as its only member, and membership
         /// invited to each of `invited`. `needed` and `control`: the
