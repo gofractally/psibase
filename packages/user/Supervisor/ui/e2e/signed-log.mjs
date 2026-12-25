@@ -3,7 +3,10 @@
 //
 //   1. A signs up by passkey on the way to the wallet. EVERY transaction the browser pushes, from the first page on,
 //      is heard where it leaves the browser (the POST to /push_transaction): its bytes, the document that sent it and
-//      the node's answer.
+//      the node's answer. THE SIGN-UP LANDS IN HOME, and the tab then goes on to the wallet's own page: before it
+//      does, this program waits, for a state and not a time, until Home says whether a welcome applies to the
+//      arrival (the invite's record has answered by then, and a welcome that waits is kept). The step's line says
+//      what Home held then: a welcome that waits, or none. Nothing is held of it; step 15 meets it.
 //   2. A sends 1.5 psi from a page of the wallet (the wallet's client plugin, `send`): one transaction.
 //   3. THE DECIDING STEP. The log, read in the supervisor's own frame, has that transaction:
 //        - the row's id is the id THE NODE answered, and the SHA-256 this program takes of the transaction's bytes as
@@ -70,14 +73,16 @@
 //      (it takes neither before). Activity then says it has not been given leave, and shows nothing of the log.
 //  15. HOME'S FIRST PAGE, BEFORE SETTINGS (gofractally/psibase#3293). Home may hold a WELCOME for a new account that
 //      waits for the next time the person is at Home's own first page: it waits where the account was on its way
-//      somewhere when it signed up, as this one was (to the wallet), and whether Home had kept one by the time this
-//      program took the tab on differs from run to run. While one waits, a press on "Settings" shows the welcome's
-//      first page and not Settings: that is the issue named, and it is Home's to mend. So the walk does here what a
-//      person in that state does: the bar's network button, then "Home". There it waits for one of two states of
-//      Home, never for a time: the landing page, or a step of the welcome in front. A step in front is answered by
-//      its own page's answer that skips it ("Not now"), each pressed by the rules of a press, until the landing page
-//      stands. The step's line says which it was: "a welcome had waited: N steps skipped" or "no welcome waited".
-//      HELD: that the landing page stands at the end, and nothing else of the welcome.
+//      somewhere when it signed up, as this one was (to the wallet). Step 1 left Home only once Home had decided it,
+//      so this step meets the same in every run: the welcome that waits, on a chain whose sign-up gives one (where
+//      Home held none, step 1's line said so, and this step's says "no welcome waited"). While one waits, a press on
+//      "Settings" shows the welcome's first page and not Settings: that is the issue named, and Home's to mend
+//      (mended there, the welcome still waits, and this step goes through it all the same). So the walk does here
+//      what a person in that state does: the bar's network button, then "Home". There it waits for one of two states
+//      of Home, never for a time: the landing page, or a step of the welcome in front. A step in front is answered
+//      by its own page's answer that skips it ("Not now"), each pressed by the rules of a press, until the landing
+//      page stands. The step's line says which it was: "a welcome had waited: N steps skipped" or "no welcome
+//      waited". HELD: that the landing page stands at the end, and nothing else of the welcome.
 //  16. THE SWITCH, WHERE THE QUESTION SAID IT IS. Home's account menu, "Settings", "Apps": Activity's switch "Can see
 //      your activity" is off; pressed, it is on. By Home's bar (the network button, and Activity's row among the open
 //      apps) Activity is in front again and lists what was sent: the "Add app" row and the transfer, each by what a
@@ -436,14 +441,36 @@ await step(`${A} signs up by passkey on the way to the wallet`, async () => {
     await page.waitForSelector("#view-welcome:not([hidden])", { timeout: 60000 });
     await page.click("#start-new:not([hidden]) #start-providers button >> nth=0");
     const visitor = { context, page, cdp, authenticatorId, log: [], visited: [], hasPrf: true };
-    await carryOn(visitor, A, { host: `${WALLET}.${root}` });
+    // THE SIGN-UP LANDS IN HOME, and the tab then goes on to the wallet's own page. BEFORE IT GOES ON, Home has said
+    // whether a welcome applies to this arrival (`window.__home.welcomeKnown`: the invite's record has answered by
+    // then, and a welcome that waits is kept): waited for as that state, for no longer than 30 s. What Home held then
+    // is this step's line, and what step 15 meets. (Left sooner, whether Home had kept it was a race.)
+    let inHomeThen;
+    await carryOn(visitor, A, {
+        host: `${WALLET}.${root}`,
+        atHome: async (tab) => {
+            const has = () =>
+                tab.evaluate(() => JSON.stringify({ account: window.__home?.account ?? null, welcomeKnown: window.__home?.welcomeKnown ?? null, at: location.host + location.pathname })).catch(() => "(not read)");
+            await tab.waitForFunction((who) => window.__home?.account === who && window.__home.welcomeKnown === "decided", A, { timeout: 30000 }).catch(async (e) => {
+                throw new Error(`the sign-up landed in Home, and in 30 s Home did not say whether a welcome applies (${firstLine(e)}); it has ${await has()}`);
+            });
+            inHomeThen = await tab.evaluate(() => {
+                const h = window.__home;
+                return { front: h.active ?? null, welcome: h.welcome ? { later: h.welcome.later === true, step: h.welcome.step?.app ?? null } : null };
+            });
+        },
+    });
     page = visitor.page;
     await page.waitForURL((u) => u.host === `${WALLET}.${root}` && u.pathname === "/", { timeout: 60000 });
     await harness(WALLET);
     const state = await page.evaluate(() => window.live());
     check(state.status === "live" && state.user === A, `the wallet's page is ${JSON.stringify(state)}`);
     await page.waitForFunction(async () => (await window.plugin.call("balances", { page: { first: 20, after: null, last: null, before: null } })).edges.some((e) => e.node.token.id === 1 && Number(e.node.amount) > 2), null, { timeout: 30000, polling: 500 });
-    return `${pushes.length} transaction(s) pushed on the way: ${pushes.map(where).join("; ") || "none"}; ${await psi()} psi`;
+    const welcome = inHomeThen?.welcome;
+    const held = !inHomeThen
+        ? "the sign-up did not pass through Home: nothing was waited for there"
+        : `in Home on the way (${inHomeThen.front ? `${inHomeThen.front} in front` : "no app in front"}), once Home had said whether a welcome applies, it held ${!welcome ? "no welcome" : welcome.later ? "a welcome that waits" : `a welcome under way${welcome.step ? `, at ${welcome.step}` : ""}`}`;
+    return `${pushes.length} transaction(s) pushed on the way: ${pushes.map(where).join("; ") || "none"}; ${await psi()} psi; ${held}`;
 });
 
 let sent, pressedAt, answeredAt, receipt;
