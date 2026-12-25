@@ -1,20 +1,32 @@
 #!/usr/bin/env python3
-"""A check of compare.py's own rule for a case whose report holds the size
-of a stored block (`STORED_BYTES_DIFFER`) and for a case named as passed by
-the Rust tester only (`RUST_ONLY`), by a run of the rules on reports made
+"""A check of compare.py's own rules, by a run of the rules on reports made
 here. No tester is run.
 
-On a chain the rule is consulted only when the two C++ runs of the case
-agree, and for "pages of large blocks are cut short" they mostly do not
-(the C++ number moves with the times in the block), so the comparison of
-the build's modules does not show whether the line for that case is there
-and does what it says. This does: the case's report with the C++ size the
-same in both runs and the Rust size another (the left side of
-`> 7340032`, Explorer-test.cpp:410) is
+What lets the report of a case differ is a list and nothing else
+(gofractally/psibase#3077): the two runs of the C++ tester are a report of
+what varies, and make no case equal.
+
+  * three equal reports: equal;
+  * a report that varies in every run, with the case named in `VARIES`:
+    equal and listed as allowed, with its reason, whether the two C++ runs
+    differ or happen to print the same;
+  * the same without the line: different, and the message names the case
+    and gives the entry to add when the two C++ runs differ;
+  * the case of chance the rule was changed for: the two C++ runs print the
+    same and the Rust run another, in no list: different, with the case and
+    the line; and with the two C++ runs differing and the Rust run equal to
+    one of them: different too;
+  * a case of `VARIES` whose verdicts differ: different.
+
+A case whose report holds the size of a stored block
+(`STORED_BYTES_DIFFER`): the report of "pages of large blocks are cut short"
+with the C++ size the same in both runs and the Rust size another (the left
+side of `> 7340032`, Explorer-test.cpp:410) is
 
   * equal, and listed as allowed, with the line;
   * different without the line;
-  * varying (and not looked up) when the two C++ runs differ.
+  * with the two C++ runs differing: allowed with the line, different
+    without it.
 
 A case named in `RUST_ONLY` is counted as named when the Rust tester passes
 it and the C++ tester, in both runs, does not; it is different when the C++
@@ -100,11 +112,61 @@ def main():
     check(equal == 0 and allowed == [] and varying == 0 and [d["case"] for d in different] == [CASE],
           f"the same without the line: different (equal {equal}, different {different}, allowed {allowed}, varying {varying})")
 
-    for stored in (None, without):
-        equal, different, allowed, varying = classify(7340930, 7340941, 7341010, stored)
-        check(varying == 1 and equal == 1 and different == [] and allowed == [],
-              f"the two C++ runs differ ({'with' if stored is None else 'without'} the line): varying, the line that varies is not compared "
+    equal, different, allowed, varying = classify(7340930, 7340941, 7341010)
+    check(varying == 1 and equal == 1 and different == [] and [a["case"] for a in allowed] == [CASE]
+          and allowed[0].get("cpp_runs", {}).get("cpp2", "").startswith("7340941"),
+          f"the two C++ runs differ, with the line: allowed by the line, and the C++ runs' difference is reported "
+          f"(equal {equal}, different {different}, allowed {allowed}, varying {varying})")
+    equal, different, allowed, varying = classify(7340930, 7340941, 7341010, without)
+    check(varying == 1 and equal == 0 and allowed == [] and [d["case"] for d in different] == [CASE],
+          f"the two C++ runs differ, without the line: different; that the C++ runs differ lets nothing pass "
+          f"(equal {equal}, different {different}, allowed {allowed}, varying {varying})")
+
+    # a case whose report varies in every run (gofractally/psibase#3077)
+    def varies(cpp, cpp2, rs, listed):
+        by_name = {CASE: {"cpp": cpp, "cpp2": cpp2, "rs": rs}}
+        return compare.classify(MODULE, [CASE], by_name, set(), {}, {}, listed)
+    line = {(MODULE, CASE): "a tally of random cases"}
+    tally = lambda n: ("pass", ["<head>", f'"invalid public key" x{n}', "<tail>"])  # noqa: E731
+    for listed in (line, {}):
+        equal, different, allowed, varying, only = varies(tally(1020), tally(1020), tally(1020), listed)
+        check(equal == 1 and different == [] and allowed == [] and varying == 0,
+              f"three equal reports ({'with' if listed else 'without'} the line): equal, nothing allowed "
+              f"(equal {equal}, different {different}, allowed {allowed})")
+    for cpp2, what in ((993, "the two C++ runs differ"), (1020, "the two C++ runs happen to print the same")):
+        equal, different, allowed, varying, only = varies(tally(1020), tally(cpp2), tally(1021), line)
+        check(equal == 1 and different == [] and [a["case"] for a in allowed] == [CASE]
+              and "a tally of random cases" in allowed[0].get("why", "") and varying == (cpp2 != 1020),
+              f"named in VARIES, {what}, the Rust run another: equal and allowed, with the reason "
               f"(equal {equal}, different {different}, allowed {allowed}, varying {varying})")
+    # the case of chance: C++ x1020 twice, Rust x1021, in no list
+    equal, different, allowed, varying, only = varies(tally(1020), tally(1020), tally(1021), {})
+    check(equal == 0 and allowed == [] and varying == 0 and [d["case"] for d in different] == [CASE]
+          and isinstance(different[0]["first"], dict) and "x1020" in different[0]["first"]["cpp"]
+          and "x1021" in different[0]["first"]["rs"],
+          f"in no list, the two C++ runs print the same and the Rust run another: different, with the case and the line "
+          f"(equal {equal}, different {different})")
+    for rs, what in ((1002, "another"), (1018, "the same as the first C++ run")):
+        equal, different, allowed, varying, only = varies(tally(1018), tally(993), tally(rs), {})
+        check(equal == 0 and allowed == [] and varying == 1 and [d["case"] for d in different] == [CASE]
+              and CASE in str(different[0]["first"]) and MODULE in str(different[0]["first"])
+              and "VARIES" in str(different[0]["first"])
+              and different[0].get("cpp_runs") == {"line": 1, "cpp": tally(1018)[1][1], "cpp2": tally(993)[1][1]},
+              f"in no list, the two C++ runs differ, the Rust run {what}: different, and the message names the "
+              f"case and the list (equal {equal}, different {different})")
+    equal, different, allowed, varying, only = varies(tally(1018), ("pass", tally(993)[1] + ["more"]), tally(1002), {})
+    check(equal == 0 and allowed == [] and [d["case"] for d in different] == [CASE],
+          f"in no list, the two C++ reports of another length: different (equal {equal}, different {different})")
+    equal, different, allowed, varying, only = varies(tally(1018), ("pass", tally(993)[1] + ["more"]), tally(1002), line)
+    check(equal == 1 and different == [] and [a["case"] for a in allowed] == [CASE],
+          f"named in VARIES, reports of another length: allowed (equal {equal}, different {different})")
+    for cpp2, rs in (("pass", "fail"), ("fail", "pass"), ("fail", "fail")):
+        equal, different, allowed, varying, only = varies(tally(1018), (cpp2, tally(993)[1]), (rs, tally(1002)[1]), line)
+        check(equal == 0 and allowed == [] and [d["case"] for d in different] == [CASE],
+              f"named in VARIES, verdicts pass / {cpp2} / {rs}: different (equal {equal}, different {different})")
+    check(all(what.strip() for what in compare.VARIES.values()), "every line of VARIES has its reason")
+    lists = [set(compare.STORED_BYTES_DIFFER), set(compare.RANDOM_KEY_DIFFER), set(compare.VARIES), set(compare.RUST_ONLY)]
+    check(sum(len(x) for x in lists) == len(set().union(*lists)), "no case is in two lists")
 
     # the cases named as passed by the Rust tester only
     named = {(MODULE, CASE): "a reason"}

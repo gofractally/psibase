@@ -277,9 +277,17 @@ never written to; the Rust tester is copied there next to a link to the
 build's `share`, because a tester finds the packages a chain boots from
 under its own executable). Per case it compares the verdict and the report
 up to durations, addresses of at least six hex digits, time stamps and
-temporary paths. Lines that differ between the two C++ runs are the test's
-own variation (keys made from the system's random numbers, the wall clock)
-and are masked ("vary" below is the number of cases that have any). A test
+temporary paths. A report may differ only for a case named in one of the
+script's lists, each line with its reason (`STORED_BYTES_DIFFER`,
+`RANDOM_KEY_DIFFER`, `VARIES`); its verdict must still be equal. The two C++
+runs are a report of what varies and make no case equal: a case whose two
+C++ reports differ and that is in no list is different, with the line that
+varied and the entry to add, and a test that can print the same in every
+run is made to instead (gofractally/psibase#3077; until then a line was left
+out of the comparison when the two C++ runs happened to differ on it, and a
+value that varies was compared, and red, whenever they happened to agree).
+"vary" below is the number of cases whose two C++ reports differ (the table
+is of a run under the rule before). A test
 module is built without exceptions and ends at its first failed `REQUIRE`;
 when a run stops, the cases after it are run one by one under all testers.
 Each run has a time limit and is killed by its own process group.

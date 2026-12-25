@@ -268,7 +268,13 @@ namespace
          }
       }
 
-      void report(std::string_view title)
+      // `reasons`: whether the reasons are printed with their counts. A
+      // test whose cases are made from fresh keys does not print them
+      // unless it failed: how many of its cases fail for which reason is
+      // another number in every run, and what a passing test prints is
+      // compared between runs and between the two testers (psitest
+      // compare.py, gofractally/psibase#3077).
+      void report(std::string_view title, bool reasons = true)
       {
          std::string text{title};
          text += ": " + std::to_string(tally.cases) + " cases, " + std::to_string(tally.accepted) +
@@ -278,7 +284,7 @@ namespace
          for (auto& [kind, counts] : tally.byKind)
             text += "  " + kind + ": " + std::to_string(counts.first) + " accepted, " +
                     std::to_string(counts.second) + " rejected\n";
-         for (int i = 0; i < 2; ++i)
+         for (int i = 0; reasons && i < 2; ++i)
          {
             text += i == 0 ? "  reasons given by verify-r1:"
                            : "  reasons given by " + VerifyBr1::service.str() + ":";
@@ -413,7 +419,13 @@ TEST_CASE("P-256 verifiers agree: generated cases")
       }
    }
 
-   d.report("generated P-256 cases");
+   // The keys are fresh on every run (the system's random numbers), and with
+   // them how many of the altered points are on the curve: the counts per
+   // kind are the same in every run, the counts per reason are not. So the
+   // reasons are printed only if one of the checks below fails.
+   const bool failed = d.tally.cases < 4000 || d.tally.disagreed != 0 || d.tally.unexpected != 0 ||
+                       d.tally.accepted != static_cast<std::size_t>(2 * keys);
+   d.report("generated P-256 cases", failed);
    CHECK(d.tally.cases >= 4000);
    CHECK(d.tally.disagreed == 0);
    CHECK(d.tally.unexpected == 0);
