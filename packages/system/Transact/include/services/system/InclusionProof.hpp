@@ -5,10 +5,12 @@
 #include <psibase/exactPssz.hpp>
 #include <psio/psio.hpp>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <optional>
 #include <span>
+#include <utility>
 #include <vector>
 
 // The proof that a transaction is in a block (gofractally/psibase#3278):
@@ -120,4 +122,118 @@ namespace SystemService
                                hash.bytes.begin() + hash.size);
       return proof;
    }
+
+   /// Everything the proofs of ONE block are made from, built once from
+   /// the block's parts: the tree's levels, the transactions' ids, their
+   /// subjective data. The proof of each transaction is then read out of
+   /// it and nothing more is hashed.
+   ///
+   /// Nothing here aborts: parts that are not what a block's parts are
+   /// give nothing (`make`), and so does a block whose tree is not under
+   /// its header's trxHash.
+   class BlockProofs
+   {
+     public:
+      /// `header`: the packed header as the block's row has it (with the
+      /// code of auth services, if the block set one). `transactions` and
+      /// `subjectiveData`: the packing of the block's two lists.
+      /// `failedEvents` and `deltaCommits`: the two sections as the row
+      /// has them, where the block has them.
+      static std::optional<BlockProofs> make(
+          std::span<const char>                header,
+          const psibase::Checksum256&          proofHash,
+          std::span<const char>                transactions,
+          std::span<const char>                subjectiveData,
+          std::optional<std::span<const char>> failedEvents,
+          std::optional<std::span<const char>> deltaCommits)
+      {
+         using namespace psibase;
+         using Transactions = std::vector<psio::shared_pssz<Transaction>>;
+         using Subjective   = std::vector<std::vector<std::vector<char>>>;
+         if (!psio::validate_pssz<BlockHeader>(header).ok() || !isExactPssz<BlockHeader>(header))
+            return std::nullopt;
+         if (!psio::validate_pssz<Transactions>(transactions).ok() ||
+             !psio::validate_pssz<Subjective>(subjectiveData).ok())
+            return std::nullopt;
+
+         BlockProofs result;
+         result.proofHash    = proofHash;
+         result.header       = headerWithoutAuthCode(header);
+         const auto read     = psio::from_pssz<BlockHeader>(psio::trusted{header});
+         result.transactions = psio::from_pssz<Transactions>(psio::trusted{transactions});
+         result.subjective   = psio::from_pssz<Subjective>(psio::trusted{subjectiveData});
+         if (result.transactions.size() != result.subjective.size())
+            return std::nullopt;
+
+         std::vector<Checksum256> leaves;
+         leaves.reserve(result.transactions.size() + 2);
+         result.places.reserve(result.transactions.size());
+         for (std::size_t i = 0; i < result.transactions.size(); ++i)
+         {
+            const auto& trx = result.transactions[i];
+            const auto  id  = sha256(trx.data(), trx.size());
+            result.places.emplace_back(id, static_cast<std::uint32_t>(i));
+            leaves.push_back(transactionLeaf(id, subjectiveDataHash(result.subjective[i])));
+         }
+         if (failedEvents)
+            leaves.push_back(failedEventsLeaf(*failedEvents));
+         if (deltaCommits)
+            leaves.push_back(deltaCommitsLeaf(*deltaCommits));
+         std::sort(result.places.begin(), result.places.end());
+
+         result.tree.emplace(read.previous, std::move(leaves));
+         // The service's own check, once for the block: the tree made
+         // here is the one the header is over
+         if (trxHashOf(result.tree->root(), proofHash) != read.trxHash)
+            return std::nullopt;
+         result.id = sha256(result.header.data(), result.header.size());
+         for (int i = 0; i < 4; ++i)
+            result.id[i] = static_cast<std::uint8_t>(read.blockNum >> (24 - 8 * i));
+         return result;
+      }
+
+      /// The block's id: the hash of its header
+      const psibase::Checksum256& blockId() const { return id; }
+
+      /// The place of the transaction `id` in the block, if it is in it
+      std::optional<std::uint32_t> placeOf(const psibase::Checksum256& id) const
+      {
+         auto pos = std::lower_bound(places.begin(), places.end(), std::pair{id, std::uint32_t{0}});
+         if (pos == places.end() || pos->first != id)
+            return std::nullopt;
+         return pos->second;
+      }
+
+      /// The proof of the transaction at `place` (one of placeOf)
+      InclusionProof proof(std::uint32_t place) const
+      {
+         return makeInclusionProof(*tree, place, subjective[place], proofHash, header);
+      }
+
+      /// Whether one of the top-level actions of the transaction at
+      /// `place` was sent as `account`
+      bool sentAs(std::uint32_t place, psibase::AccountNumber account) const
+      {
+         const auto&                 trx = transactions[place];
+         const std::span<const char> bytes{trx.data(), trx.size()};
+         if (!psio::validate_pssz<psibase::Transaction>(bytes).ok())
+            return false;
+         for (const auto& action : psio::pssz_view<psibase::Transaction>{bytes}.actions())
+            if (action.sender().unpack() == account)
+               return true;
+         return false;
+      }
+
+     private:
+      BlockProofs() = default;
+      psibase::Checksum256                                         id        = {};
+      psibase::Checksum256                                         proofHash = {};
+      // As it is hashed
+      std::vector<char>                                            header;
+      std::vector<psio::shared_pssz<psibase::Transaction>>         transactions;
+      std::vector<std::vector<std::vector<char>>>                  subjective;
+      // (id, place), in the order of the ids
+      std::vector<std::pair<psibase::Checksum256, std::uint32_t>>  places;
+      std::optional<psibase::TransactionTreeLevels>                tree;
+   };
 }  // namespace SystemService

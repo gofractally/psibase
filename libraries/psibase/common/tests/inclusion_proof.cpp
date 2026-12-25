@@ -496,6 +496,204 @@ TEST_CASE("A record that is changed anywhere proves nothing", "[inclusion-proof]
    }
 }
 
+namespace
+{
+   // A block as a node holds it: packed transactions with senders, their
+   // subjective data, and the header over the tree of the issue's text
+   // (plainTree above), set here by hand
+   Block blockOf(std::uint32_t count, bool sections, bool authCode)
+   {
+      Block block;
+      block.header.previous = hashOf("before a block of " + std::to_string(count));
+      block.header.blockNum = 700 + count;
+      block.header.producer = AccountNumber{"prod"};
+      if (authCode)
+         block.header.authCode.emplace().push_back(BlockHeaderCode{.code = {'c', 'o', 'd', 'e'}});
+      if (count % 2 == 0)
+         block.header.previousDelta = StateDeltaRef{hashOf("delta"), 77};
+      block.proofHash = hashOf("signatures");
+      std::vector<Checksum256> leaves;
+      for (std::uint32_t i = 0; i < count; ++i)
+      {
+         Transaction trx;
+         trx.tapos.refBlockIndex = static_cast<std::uint8_t>(i);
+         trx.actions.push_back(Action{.sender  = AccountNumber{i % 2 ? "bob" : "alice"},
+                                      .service = AccountNumber{"tokens"},
+                                      .rawData = {static_cast<char>(i)}});
+         if (i == 2)
+            trx.actions.push_back(Action{.sender = AccountNumber{"carol"}});
+         block.transactions.push_back(psio::shared_pssz<Transaction>{trx});
+         block.subjectiveData.push_back(subjectiveOf(i));
+
+         const auto& packed = block.transactions.back();
+         Bytes       list;
+         put32(list, static_cast<std::uint32_t>(block.subjectiveData[i].size()));
+         for (const auto& item : block.subjectiveData[i])
+         {
+            put32(list, static_cast<std::uint32_t>(item.size()));
+            list.insert(list.end(), item.begin(), item.end());
+         }
+         Bytes pre = {0x00};
+         put(pre, sha256(packed.data(), packed.size()));
+         put(pre, hash(list));
+         leaves.push_back(hash(pre));
+      }
+      if (sections)
+      {
+         block.failedEvents = std::vector<char>{'f', 'a', 'i', 'l', 'e', 'd'};
+         block.deltaCommits.emplace().emplace_back();
+         Bytes failed = {0x02};
+         failed.insert(failed.end(), block.failedEvents->begin(), block.failedEvents->end());
+         leaves.push_back(hash(failed));
+         Bytes      commits = {0x03};
+         const auto packed  = psio::to_pssz(*block.deltaCommits);
+         commits.insert(commits.end(), packed.begin(), packed.end());
+         leaves.push_back(hash(commits));
+      }
+      Bytes pre;
+      if (!leaves.empty())
+         pre = plainTree(block.header.previous, leaves, 0, static_cast<std::uint32_t>(leaves.size()));
+      put(pre, block.proofHash);
+      block.header.trxHash = hash(pre);
+      return block;
+   }
+
+   std::optional<SystemService::BlockProofs> proofsOf(const Block& block)
+   {
+      std::optional<std::vector<char>>     commits;
+      std::optional<std::span<const char>> failedSpan, commitsSpan;
+      if (block.failedEvents)
+         failedSpan = *block.failedEvents;
+      if (block.deltaCommits)
+      {
+         commits     = psio::to_pssz(*block.deltaCommits);
+         commitsSpan = *commits;
+      }
+      return SystemService::BlockProofs::make(psio::to_pssz(block.header), block.proofHash,
+                                              psio::to_pssz(block.transactions),
+                                              psio::to_pssz(block.subjectiveData), failedSpan,
+                                              commitsSpan);
+   }
+}  // namespace
+
+TEST_CASE("From a block's parts, made once: the proof of each of its transactions",
+          "[inclusion-proof]")
+{
+   for (std::uint32_t count : {1u, 2u, 3u, 5u, 9u, 64u, 65u})
+      for (int shape = 0; shape < 4; ++shape)
+      {
+         INFO(count << " transactions, shape " << shape);
+         const auto block   = blockOf(count, shape & 1, shape & 2);
+         const auto blockId = BlockInfo{block.header}.blockId;
+         const auto proofs  = proofsOf(block);
+         REQUIRE(proofs.has_value());
+         CHECK(proofs->blockId() == blockId);
+         for (std::uint32_t i = 0; i < count; ++i)
+         {
+            const auto& trx = block.transactions[i];
+            const auto  id  = sha256(trx.data(), trx.size());
+            const auto  at  = proofs->placeOf(id);
+            REQUIRE(at.has_value());
+            CHECK(*at == i);
+            const auto proof = proofs->proof(i);
+            CHECK(proof.place == i);
+            CHECK(proof.leaves == count + (shape & 1 ? 2 : 0));
+            CHECK(proof.subjective == block.subjectiveData[i]);
+            CHECK(proof.proofHash == block.proofHash);
+            // The header without the code of auth services, whatever the
+            // block's row has
+            auto bare = block.header;
+            bare.authCode.reset();
+            CHECK(proof.header == psio::to_pssz(bare));
+            CHECK(checkInclusionProof(id, proof, blockId));
+            // Who it was sent as: the senders of its actions and no other
+            CHECK(proofs->sentAs(i, AccountNumber{i % 2 ? "bob" : "alice"}));
+            CHECK(!proofs->sentAs(i, AccountNumber{i % 2 ? "alice" : "bob"}));
+            CHECK(proofs->sentAs(i, AccountNumber{"carol"}) == (i == 2));
+            CHECK(!proofs->sentAs(i, AccountNumber{"tokens"}));
+         }
+         // A transaction that is not in it has no place
+         CHECK(!proofs->placeOf(hashOf("another transaction")));
+         CHECK(!proofs->placeOf(Checksum256{}));
+      }
+   // A block of no transaction has no proof to give, and is a block
+   {
+      const auto proofs = proofsOf(blockOf(0, false, false));
+      REQUIRE(proofs.has_value());
+      CHECK(!proofs->placeOf(Checksum256{}));
+   }
+}
+
+TEST_CASE("Parts that are not a block's give no proof, and nothing aborts", "[inclusion-proof]")
+{
+   const auto block = blockOf(5, true, false);
+   REQUIRE(proofsOf(block).has_value());
+   const auto header       = psio::to_pssz(block.header);
+   const auto transactions = psio::to_pssz(block.transactions);
+   const auto subjective   = psio::to_pssz(block.subjectiveData);
+   const auto commits      = psio::to_pssz(*block.deltaCommits);
+   using SystemService::BlockProofs;
+   auto make = [&](std::span<const char> h, std::span<const char> t, std::span<const char> s,
+                   std::optional<std::span<const char>> f, std::optional<std::span<const char>> c,
+                   Checksum256 proofHash)
+   { return BlockProofs::make(h, proofHash, t, s, f, c).has_value(); };
+   const std::span<const char> failed{*block.failedEvents};
+   REQUIRE(make(header, transactions, subjective, failed, commits, block.proofHash));
+   // Not under the header's trxHash: a section missing, another hash of
+   // the signatures, the lists of another block
+   CHECK(!make(header, transactions, subjective, failed, std::nullopt, block.proofHash));
+   CHECK(!make(header, transactions, subjective, std::nullopt, commits, block.proofHash));
+   CHECK(!make(header, transactions, subjective, failed, commits, hashOf("other signatures")));
+   {
+      const auto other = blockOf(3, false, false);
+      CHECK(!make(header, psio::to_pssz(other.transactions), psio::to_pssz(other.subjectiveData),
+                  failed, commits, block.proofHash));
+      // (lists of two lengths)
+      CHECK(!make(header, transactions, psio::to_pssz(other.subjectiveData), failed, commits,
+                  block.proofHash));
+   }
+   // One bit of any part, anywhere: nothing, or (where the bit is one no
+   // hash covers and no reader minds) never a proof of other bytes
+   auto everyBit = [&](const std::vector<char>& part, auto with)
+   {
+      int taken = 0;
+      for (std::size_t i = 0; i < part.size(); ++i)
+      {
+         auto changed = part;
+         changed[i] ^= 0x04;
+         if (with(changed))
+            ++taken;
+      }
+      return taken;
+   };
+   // (a header changed where neither `previous` nor `trxHash` is, is the
+   // header of another block over the same tree: its id is another)
+   const auto blockId = BlockInfo{block.header}.blockId;
+   CHECK(everyBit(header,
+                  [&](const auto& h)
+                  {
+                     auto made = BlockProofs::make(h, block.proofHash, transactions, subjective,
+                                                   failed, commits);
+                     return made && made->blockId() == blockId;
+                  }) == 0);
+   CHECK(everyBit(transactions, [&](const auto& t)
+                  { return make(header, t, subjective, failed, commits, block.proofHash); }) == 0);
+   CHECK(everyBit(subjective, [&](const auto& s)
+                  { return make(header, transactions, s, failed, commits, block.proofHash); }) == 0);
+   CHECK(everyBit(commits, [&](const auto& c)
+                  { return make(header, transactions, subjective, failed, c, block.proofHash); }) == 0);
+   // Cut short anywhere, and no bytes at all
+   for (std::size_t n = 0; n < transactions.size(); ++n)
+      CHECK(!make(header, std::span{transactions}.first(n), subjective, failed, commits,
+                  block.proofHash));
+   for (std::size_t n = 0; n < subjective.size(); ++n)
+      CHECK(!make(header, transactions, std::span{subjective}.first(n), failed, commits,
+                  block.proofHash));
+   for (std::size_t n = 0; n < header.size(); ++n)
+      CHECK(!make(std::span{header}.first(n), transactions, subjective, failed, commits,
+                  block.proofHash));
+}
+
 TEST_CASE("The vector file of inclusion proofs is what this test writes", "[inclusion-proof]")
 {
    const std::string path = PSIBASE_INCLUSION_PROOF_VECTORS;
