@@ -37,7 +37,7 @@ import {
     requestFor,
     setProofsPage,
 } from "./signed-proofs";
-import { type SignedRow, type SignedStore, browserSigned, memorySigned, merged, packedProof, rowOf } from "./signed-rows";
+import { type SignedRow, type SignedStore, browserSigned, memorySigned, merged, packedProof, proofOf, rowOf } from "./signed-rows";
 import { packSignedTransaction, packTransaction } from "./transaction";
 
 type Proves = { name: string; transactionId: string; blockId: string; packed: string; place: number; leaves: number; subjective: string[]; siblings: string; proofHash: string; header: string; headerBlockNum: number; subjectiveHash: string };
@@ -46,7 +46,18 @@ const ONLY = proofs.proves.find((v) => v.name === "the only transaction of its b
 
 type AskedCase = { name: string; id: string; block: number | null; have: string | null; packed: string };
 type OtherBody = { name: string; bytes: string };
-type AnsweredCase = { name: string; outcome: string; block: { number: number; id: string } | null; final: boolean | null; proof: string | null; proofOf?: string; transactionId?: string; packed: string };
+type AnsweredCase = {
+    name: string;
+    outcome: string;
+    block: { number: number; id: string } | null;
+    final: boolean | null;
+    proof: string | null;
+    proofOf?: string;
+    transactionId?: string;
+    packed: string;
+    /** The answer as the node writes it in JSON: every hash in upper case. */
+    json: { block: { number: number; id: string } | null; proof: unknown };
+};
 const asking = JSON.parse(readFileSync(resolve(import.meta.dirname, "../../../../../system/Transact/test/tx-proof-vectors.json"), "utf8")) as {
     requests: AskedCase[];
     requestsRefused: OtherBody[];
@@ -357,6 +368,23 @@ describe("a withdrawn proof in the rows", () => {
         const first = withdrawnRow();
         const later: SignedRow = { ...first, unplaced: { was: A.block.id, named: HIGHER.block, at: NOW + 5 } };
         expect(merged(later, first).unplaced).toStrictEqual(later.unplaced);
+    });
+});
+
+describe("a push's reply that names its block in upper case (as the node's JSON writes the block of an answer about a proof)", () => {
+    // (`PushReply` declares its block's id as text of 64 LOWER-case digits, and the seam keeps a block id of that form
+    // only: signed-log.ts `replyOf`. An answer to a request for a proof is never read as JSON here: it is asked for
+    // packed. This holds what the log makes of the other form, should a reply ever carry it.)
+    const c = asking.answers.find((a) => a.proof !== null && a.json.block !== null)!;
+    const reply = (block: unknown) => replyOf(200, JSON.stringify({ level: "block", outcome: "ok", id: c.transactionId, block, proof: c.json.proof }), 1500);
+    it("the seam keeps no block of it, and the proof is refused: it is of no block the node named", () => {
+        const noted = reply(c.json.block);
+        expect(noted.answer.block).toBeUndefined();
+        expect(proofOf(noted, c.transactionId!, noted.answer.block, NOW)).toMatchObject({ proofRefused: { step: "blockId", at: NOW } });
+    });
+    it("the same reply with that id in lower case: the block is kept, and the proof holds", () => {
+        const noted = reply({ ...c.json.block!, id: c.json.block!.id.toLowerCase() });
+        expect(proofOf(noted, c.transactionId!, noted.answer.block, NOW).proof?.block).toStrictEqual(c.block);
     });
 });
 
