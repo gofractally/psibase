@@ -53,7 +53,7 @@ is not there stops the packing.
 | ex join | `bash tests/run.sh join::` | the same chain, with the client plugin and the terminal view's model linked in (`tests/src/join`); the played wallet's rows are read from the real token service |
 | ex plugin | `cargo test --target <host> -p ex-client-plugin -p ex-mock-backends` (in `packages/user`) | the mock, a played host and a played wallet that answer as the real ones do |
 | ex cli | `cargo test --target <host> -p ex-cli-view` | the plugin over the mock, key by key |
-| ex ui | in `ui`: `yarn tsc -b --noEmit && yarn lint && yarn vitest run` (Node 22) | the dummy hooks, and the plugin's recorded answers |
+| ex ui | in `ui`: `yarn tsc -b --noEmit && yarn lint && yarn vitest run` (Node 22; the type check and the tests were also seen to pass on Node 25.9.0; the lint step runs on 22 and 24, and on 25.9.0 it breaks in ESLint's config loader) | the dummy hooks, and the plugin's recorded answers |
 | ex model | in `model`: `cargo test --target <host>`, then `ex-vec check`, `faults`, `coverage` | the rules alone; the vectors are its output |
 
 The page with the dummy hooks, in one file: `yarn mock` in `ui`
@@ -71,7 +71,7 @@ run folder (`/tmp/ex-walk-h5`), which the keeper removes when it stops.
 The tools are a built node and its packages, copied (`EX_TOOLS`); the
 walks load the Playwright that is cached on the machine (`PLAYWRIGHT`).
 
-| Walk | Command (in `ui/e2e`, Node 22) | What it does |
+| Walk | Command (in `ui/e2e`, Node 22; the walks were not yet run on a newer Node) | What it does |
 |---|---|---|
 | the chain | `node chain.mjs` (stays up); `node chain-ask.mjs install <Ex.psi> [--reinstall]`, `... stop` | boots the node with its gate on, hands the producer over by passkey (no test flag), installs the package |
 | ex walk production | `node production-people.mjs` | two people sign up and in with passkeys (Chromium's own authenticator) and each sends one transaction |
