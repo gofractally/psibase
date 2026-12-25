@@ -134,8 +134,24 @@
 //
 //   PSIBASE_HOST=<host> NODE_EXTRA_CA_CERTS=~/.psibase-dev-ca/ca.pem
 //   [PLAYWRIGHT_CORE=<a directory that holds node_modules/playwright-core>] [CHROME=<Chromium's executable>]
-//   [SHOTS=<dir>]
+//   [SHOTS=<dir>] [PSIBASE_CA=<a CA's directory>] [LAST_STEP=<n>]
 //       node signed-log.mjs <https-port> [name]
+//
+// A CHAIN WHOSE CERTIFICATE IS OF A CA THAT IS IN NO KEYCHAIN (one made for a run; a chain made by the admin page's
+// Create, packages/local/XAdmin/ui/e2e/production-walk.mjs): PSIBASE_CA names that CA's DIRECTORY (the one that holds
+// ca.pem), as it does for every tool here. The node's own certificate is then asked of the node and checked against
+// that CA by Node's TLS, and this headless browser alone is told that certificate's public key, and that every name
+// under the network's is this machine (as packages/user/Home/ui/e2e/lib.mjs does). NODE_EXTRA_CA_CERTS names that
+// CA's ca.pem all the same: it is for this program's own requests.
+//
+// LAST_STEP=<n>: the walk ends after its step n has passed, as it ends after its last, and says in a line that every
+// step after it was NOT RUN. For a chain that cannot have what the later steps need (13: one without the Activity
+// package, which a chain made by Create cannot be given). No step is left out in between.
+//
+// WHAT THE NODE REFUSED, IN A FAILED STEP'S LINES: every answer of 400 or more, heard since that step began, to a
+// request for /login, /push_transaction, /common/tapos/head or /tx_proof: the method, the host and the path, the
+// status and the first 200 characters of the answer (a refusal's words). Never a header of either, and never an
+// answer under 400 (a sign-in's is the session's token).
 //
 // (with signup-steps.mjs beside it: the way through a sign-up is that file's; and proof-reader.mjs: this program's own
 // reader of a proof, held to doc/consensus/vectors/inclusion-proof.json by `node --test proof-reader.test.mjs`).
@@ -148,6 +164,7 @@ import https from "node:https";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
+import tls from "node:tls";
 import { menuDrawnForGood, press, reds } from "../../../../system/MultiAuth/ui/e2e/press.mjs";
 import { blockOf, changedMember, lookFor, packedLength, planted, soughtOf } from "./proof-reader.mjs";
 import { carryOn } from "./signup-steps.mjs";
@@ -156,6 +173,12 @@ const port = process.argv[2];
 const host = process.env.PSIBASE_HOST;
 if (!/^\d+$/.test(port ?? "") || !host) {
     console.error("usage: PSIBASE_HOST=<host> node signed-log.mjs <https-port> [name]   (the chain to test against; there are no defaults)");
+    process.exit(2);
+}
+/** The step the walk ends after (LAST_STEP); undefined: its last. */
+const lastStep = process.env.LAST_STEP === undefined ? undefined : Number(process.env.LAST_STEP);
+if (lastStep !== undefined && !(Number.isInteger(lastStep) && lastStep >= 1)) {
+    console.error(`signed-log.mjs: LAST_STEP is ${JSON.stringify(process.env.LAST_STEP)}: it is the number of the step the walk ends after, 1 or more. Nothing was started.`);
     process.exit(2);
 }
 // NOTHING ENDS THIS PROGRAM WITHOUT A LINE. A rejection that nobody awaited (Playwright calls a route's handler and
@@ -200,7 +223,30 @@ if (shots) fs.mkdirSync(shots, { recursive: true });
 const exe =
     process.env.CHROME ??
     path.join(os.homedir(), "Library/Caches/ms-playwright/chromium-1255/chrome-mac-arm64", "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing");
-const browser = await chromium.launch({ executablePath: exe, headless: true, args: ["--disable-features=LocalNetworkAccessChecks"] });
+// A NODE WHOSE CERTIFICATE IS OF A CA THAT IS IN NO KEYCHAIN (PSIBASE_CA: that CA's directory; the header says more).
+// The node's own certificate is asked of the node and CHECKED AGAINST THAT CA here (Node's TLS: a certificate the CA
+// did not sign ends the run before a browser is started); the browser is then told that certificate's public key,
+// and that every name under the network's is this machine and no other name is anywhere.
+const pinned = async () => {
+    const dir = process.env.PSIBASE_CA;
+    if (!dir) return [];
+    const ca = path.join(dir, "ca.pem");
+    if (!fs.existsSync(ca) || !fs.statSync(ca).isFile()) throw new Error(`PSIBASE_CA is ${dir}, and there is no certificate at ${ca}: PSIBASE_CA names the DIRECTORY of the certificate authority (the one that holds ca.pem), not a file`);
+    const der = await new Promise((resolve, reject) => {
+        const socket = tls.connect({ host: "127.0.0.1", port: Number(port), servername: `supervisor.${host}`, ca: fs.readFileSync(ca) }, () => {
+            const key = socket.getPeerX509Certificate().publicKey.export({ type: "spki", format: "der" });
+            socket.end();
+            resolve(key);
+        });
+        socket.on("error", (e) => reject(new Error(`the node's certificate is not of the CA ${ca} for supervisor.${host}: ${e.message}`)));
+    });
+    return [`--ignore-certificate-errors-spki-list=${createHash("sha256").update(der).digest("base64")}`, `--host-resolver-rules=MAP ${host} 127.0.0.1, MAP *.${host} 127.0.0.1, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1`];
+};
+const pins = await pinned().catch((e) => {
+    console.error(`signed-log.mjs: ${firstLine(e)}. Nothing was started.`);
+    process.exit(2);
+});
+const browser = await chromium.launch({ executablePath: exe, headless: true, args: ["--disable-features=LocalNetworkAccessChecks", ...pins] });
 const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
 let page = await context.newPage();
 
@@ -319,6 +365,22 @@ context.on("requestfailed", (request) => {
     const ask = askOf.get(request);
     if (ask) ask.failed = request.failure()?.errorText ?? "it failed";
 });
+// WHAT THE NODE REFUSED, for a failed step's lines: every answer of 400 or more to a request for one of these paths,
+// as the browser's own events show it. Of each, the method, where it went, the status and the first 200 characters of
+// the answer are kept (a refusal's words). NO HEADER IS READ HERE, of the request or of the answer, and an answer
+// under 400 is not read at all (a sign-in's is the session's token).
+const REFUSAL_PATHS = ["/login", "/push_transaction", "/common/tapos/head", "/tx_proof"];
+const refusals = [];
+context.on("response", (response) => {
+    const status = response.status();
+    if (status < 400 || !REFUSAL_PATHS.includes(new URL(response.url()).pathname)) return;
+    const entry = { at: at(), method: response.request().method(), to: short(response.url()), status, said: undefined, read: undefined };
+    refusals.push(entry);
+    entry.read = response.text().then(
+        (text) => (entry.said = text.replace(/\s+/g, " ").trim().slice(0, 200)),
+        () => (entry.said = "(the answer could not be read)"),
+    );
+});
 /** The pushes made while `act` ran, once the node has answered each. */
 const pushedBy = async (act) => {
     const from = pushes.length;
@@ -333,8 +395,17 @@ let passed = 0;
 const check = (ok, what) => {
     if (!ok) throw new Error(what);
 };
+/** The walk's end: after its last step, or after the step LAST_STEP names (`notRun`: the line that says so). */
+const finish = async (notRun) => {
+    if (notRun) console.log(`\n${notRun}`);
+    console.log(`\n${passed} passed, ${stray} failed`);
+    console.log(`account: ${A}; ${pushes.length} transactions pushed by the browser`);
+    await browser.close();
+    process.exit(stray ? 1 : 0);
+};
 const step = async (label, fn) => {
     const from = log.length;
+    const fromRefused = refusals.length;
     try {
         const out = await fn();
         passed += 1;
@@ -347,10 +418,16 @@ const step = async (label, fn) => {
             console.log(`     at ${p.url().replace(/#.*/, "#<fragment>").slice(0, 200)}: "${(await p.locator("body").innerText().catch(() => "")).replace(/\s+/g, " ").slice(0, 300)}"`);
         }
         for (const line of log.slice(from).slice(-25)) console.log(`     ${line}`);
+        // (What the node refused since this step began. An answer still on its way is waited for, 3 s at most.)
+        const refused = refusals.slice(fromRefused);
+        await Promise.race([Promise.allSettled(refused.map((r) => r.read)), new Promise((waited) => setTimeout(waited, 3000))]);
+        for (const r of refused) console.log(`     ${r.at} [the node refused] ${r.method} ${r.to}: ${r.status} "${r.said ?? "(the answer was not read in 3 s)"}"`);
         console.log(`\n${passed} passed, ${1 + stray} failed`);
         await browser.close();
         process.exit(1);
     }
+    // (LAST_STEP: the walk ends after the step it names, and says that the rest was not run.)
+    if (passed === lastStep) await finish(`LAST_STEP=${lastStep}: the walk ends after its step ${lastStep}. EVERY STEP AFTER IT WAS NOT RUN.`);
 };
 
 // ------------------------------------------------------------------ the passkey, and the wallet's page
@@ -1111,7 +1188,5 @@ await step("SIGNED OUT, the log is not read, and it is kept: the wallet's page i
     return `the page: ${said.code}; ${has} rows kept`;
 });
 
-console.log(`\n${passed} passed, ${stray} failed`);
-console.log(`account: ${A}; ${pushes.length} transactions pushed by the browser`);
-await browser.close();
-if (stray) process.exit(1);
+// (A LAST_STEP beyond the walk's last step ended nothing early: said, so that nobody reads it as having.)
+await finish(lastStep !== undefined && lastStep > passed ? `LAST_STEP=${lastStep}: the walk has ${passed} steps, and all were run.` : undefined);
