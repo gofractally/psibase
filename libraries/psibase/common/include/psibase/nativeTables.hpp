@@ -1119,6 +1119,8 @@ namespace psibase
       PSIO_REFLECT(RecentBlockRow, definitionWillNotChange(), slot, blockId)
       friend bool operator==(const RecentBlockRow&, const RecentBlockRow&) = default;
    };
+   // (for a service that reads the record: it never writes it)
+   using RecentBlockTable = Table<RecentBlockRow, &RecentBlockRow::slot>;
 
    struct Native
    {
@@ -1154,9 +1156,10 @@ namespace psibase
                                   AdminSocketTable,
                                   // 28 is the node's own
                                   void,
-                                  MarkedOutletTable>;
-      // (30, the record of recent blocks, is the node's own as well: a
-      // service reads its rows by key, recentBlockKey)
+                                  MarkedOutletTable,
+                                  // 30 is the node's own; a service
+                                  // reads it
+                                  RecentBlockTable>;
       static Tables tables(KvMode mode = KvMode::readWrite)
       {
          return Tables{proxyKvOpen(DbId::native, {}, mode), mode};

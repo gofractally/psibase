@@ -3156,7 +3156,7 @@ TEST_CASE("Transact: a trial run uses no sequence and leaves no row")
    CHECK(hasAppliedRow(t, plain));
 }
 
-TEST_CASE("Transact sequenced: it names a reference block, in the short form")
+TEST_CASE("Transact sequenced: it names a block the chain holds, in either form")
 {
    ReplayChain c;
    auto&       t   = c.t;
@@ -3169,17 +3169,32 @@ TEST_CASE("Transact sequenced: it names a reference block, in the short form")
       change(result.tapos);
       return t.signTransaction(std::move(result));
    };
-   // None
-   CHECK(c.push(trx([](Tapos& tapos) { tapos.refBlockIndex = 0; tapos.refBlockSuffix = 0; }))
+   // (a young chain: no block has the number 128 yet, and the head is
+   // not the last block before one)
+   const auto head = headNumOf(t);
+   REQUIRE(head >= 2);
+   REQUIRE(head < 126);
+   // Index 0 is block 128's, the index after the head's is the next
+   // block's, and 129 is block 8,192's: no such block yet
+   CHECK(c.push(trx([](Tapos& tapos) { tapos.refBlockIndex = 0; }))
              .failed("transaction references non-existing block"));
-   // A block that is not this chain's
-   CHECK(c.push(trx([](Tapos& tapos) { tapos.refBlockSuffix ^= 1; }))
+   CHECK(c.push(trx([&](Tapos& tapos) { tapos.refBlockIndex = (head + 1) & 0x7f; }))
              .failed("transaction references non-existing block"));
-   // The long form (one block in 8,192)
-   CHECK(c.push(trx([](Tapos& tapos) { tapos.refBlockIndex |= 0x80; }))
-             .failed("a sequenced transaction must name one of the last 128 blocks"));
+   CHECK(c.push(trx([](Tapos& tapos) { tapos.refBlockIndex = 0x81; }))
+             .failed("transaction references non-existing block"));
    CHECK(accountRow(t, c.alice).txSequence == 0);
+   // The head's index is as fillTaposSequenced gives it
    CHECK(c.push(trx([](Tapos&) {})).succeeded());
+   // The long form: index 128 on a young chain names the chain's first
+   // block, and a sequenced transaction may name it
+   {
+      Transaction old;
+      t.fillTaposSequenced(old, now + 2);
+      old.tapos.refBlockIndex = 0x80;
+      old.actions             = {nopOf(c.alice, 3)};
+      CHECK(c.push(t.signTransaction(std::move(old))).succeeded());
+      CHECK(accountRow(t, c.alice).txSequence == now + 2);
+   }
    // A flag this build does not know is refused, as before.
    Transaction unknown;
    t.fillTapos(unknown);
@@ -3215,6 +3230,18 @@ TEST_CASE("Transact sequenced: valid while the head is at most 120 blocks after 
    CHECK(accountRow(t, c.alice).txSequence == now + 2);
    // Signed again over a recent block, with the same sequence, it is applied.
    CHECK(c.push(sequencedTrx(t, {nopOf(c.alice, 3)}, now + 3)).succeeded());
+   // The 120 blocks are asked of the short form only: the chain's first
+   // block, named in the long form (index 128), is more than 120 blocks
+   // back and a sequenced transaction that names it is applied.
+   {
+      REQUIRE(headNumOf(t) > 2 + 120);
+      Transaction old;
+      t.fillTaposSequenced(old, now + 4);
+      old.tapos.refBlockIndex = 0x80;
+      old.actions             = {nopOf(c.alice, 4)};
+      CHECK(c.push(t.signTransaction(std::move(old))).succeeded());
+      CHECK(accountRow(t, c.alice).txSequence == now + 4);
+   }
 
    // The arithmetic: the block an index names is the latest one at or
    // below the head with that number modulo 128.
