@@ -141,6 +141,42 @@ fn the_head_a_signer_reads_is_the_67_bytes_the_vectors_say() {
 }
 
 #[test]
+fn a_sign_ins_own_data_is_the_bytes_the_vectors_say() {
+    use psibase::{login_action, AccountNumber};
+    use std::str::FromStr;
+    let file = vectors("signed-transaction.json");
+    let (alice, transact) = (
+        AccountNumber::from_str("alice").unwrap(),
+        AccountNumber::from_str("transact").unwrap(),
+    );
+    let mut nonces = std::collections::BTreeSet::new();
+    for case in cases(&file, "loginData") {
+        let host = case["rootHost"].as_str().unwrap();
+        let nonce = n32(&case["nonce"]);
+        let action = login_action(alice, transact, host, nonce);
+        assert_eq!(
+            psio::to_pssz(&action.method),
+            hex(&case["method"]),
+            "the number of the method loginSys"
+        );
+        assert_eq!(Vec::<u8>::from(action.rawData.clone()), hex(&case["packed"]), "{case}");
+        let (read_host, read_nonce): (String, u32) = psio::from_pssz(&action.rawData).unwrap();
+        assert_eq!((read_host.as_str(), read_nonce), (host, nonce), "{case}");
+        nonces.insert(nonce);
+    }
+    assert!(nonces.len() >= 3);
+    // The sign-in among the transactions is one of these, whole.
+    let sign_in = cases(&file, "transactions")
+        .iter()
+        .find(|case| case["namedBlock"].is_null())
+        .expect("a sign-in case");
+    let transaction: Transaction = psio::from_pssz(&hex(&sign_in["transaction"])).unwrap();
+    assert_eq!(transaction.actions.len(), 1);
+    let expected = login_action(alice, transact, "psibase.io", 0x0102_0304);
+    assert_eq!(transaction.actions[0], expected);
+}
+
+#[test]
 fn what_a_key_signs_is_as_the_vectors_say() {
     let file = vectors("signed-transaction.json");
     assert_eq!(file["tag"], TRANSACTION_TAG);

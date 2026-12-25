@@ -1392,6 +1392,28 @@ impl Chain {
         ))
     }
 
+    /// The header's budget for `claims` claims, each the check of one
+    /// signature, counted in this chain's pair: what a test that signs
+    /// states in `tapos.claimBudget` before it packs its transaction.
+    pub fn signature_budget(&self, claims: usize) -> u16 {
+        crate::claim_gas::budget(
+            crate::claim_gas::DEFAULT_PAIR,
+            &vec![crate::claim_gas::SIGNATURE_CHECK; claims],
+        )
+        .expect("the default limit covers these claims")
+    }
+
+    /// What a key signs for a packed transaction whose header
+    /// [`Chain::fill_tapos`] filled: the hash over the whole id of the head
+    /// block, which that header names, and the transaction's id
+    /// ([`crate::signed_hash`]). A test that signs by hand signs this, not
+    /// the transaction's id.
+    pub fn signed_hash(&self, packed_transaction: &[u8]) -> crate::Checksum256 {
+        self.signing_head()
+            .expect("the chain has no block yet for a transaction to name")
+            .signed_hash(&crate::sha256(packed_transaction))
+    }
+
     /// Propose, via [`staged_tx`](crate::services::staged_tx), that `sender`
     /// call an action on the `W` service, wrapped in a proposal by `proposer`.
     /// Intended for tests.
