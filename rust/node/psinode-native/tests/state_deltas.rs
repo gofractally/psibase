@@ -1843,6 +1843,23 @@ fn a_native_row_no_block_could_have_written_is_refused_when_applied() {
         apply(&|delta| delta.remove(state_delta::NATIVE, &bound)).unwrap_err(),
         "state delta: native table 31: Unrecognized key in nativeConstrained"
     );
+    // THE CHECK IS OF THE ROW ALONE, as every check of a delta's row
+    // (state-deltas.md, 3a: without the row before): another well-formed
+    // row over an id the first block bound is taken. That an id is bound
+    // once is held by the nodes that ran the blocks and signed the state.
+    let first_bound = {
+        let database = Database::new(node.shared.clone(), node.shared.get_head());
+        let _reading = database.start_read().unwrap();
+        database
+            .kv_greater_equal_raw(nt::DbId::Native, &[0, 31, 0], 3)
+            .unwrap()
+            .expect("the first block bound its code")
+    };
+    let mut other_hash = first_bound.value.clone();
+    other_hash[39] ^= 1;
+    assert_ne!(other_hash, first_bound.value);
+    let taken = put(first_bound.key.clone(), other_hash);
+    assert!(taken.is_ok(), "{taken:?}");
     // A limit of the write check.
     config.maxKeySize = 129;
     assert_eq!(

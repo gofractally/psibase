@@ -770,6 +770,29 @@ fn a_code_row_is_counted_as_four_times_what_it_inflates_to() {
 }
 
 /// The data of a run of the conformance service that opens the native
+/// database to read and write and removes every row from `lower` up to
+/// `upper` (kvRemoveRange).
+fn native_remove_range(lower: &[u8], upper: &[u8]) -> Vec<u8> {
+    let word = |data: &mut Vec<u8>, n: u32| data.extend_from_slice(&n.to_le_bytes());
+    let bytes = |data: &mut Vec<u8>, b: &[u8]| {
+        data.extend_from_slice(&(b.len() as u32).to_le_bytes());
+        data.extend_from_slice(b);
+    };
+    let mut data = MAGIC.to_vec();
+    word(&mut data, 11);
+    word(&mut data, 2);
+    bytes(&mut data, &[]);
+    word(&mut data, 3);
+    word(&mut data, 19);
+    word(&mut data, 0);
+    bytes(&mut data, lower);
+    bytes(&mut data, upper);
+    word(&mut data, 0);
+    word(&mut data, 100);
+    data
+}
+
+/// The data of a run of the conformance service that opens the native
 /// database to read and write and puts these rows, one after the other,
 /// each under its condition (`flags` of kvPut: 0 always, 1 where there is
 /// no row, 2 where there is one).
@@ -810,6 +833,7 @@ fn a_code_row_binds_the_id_of_its_code_for_good() {
     const TAKEN: &str = "the code's id is bound to other code";
     const ZERO: &str = "the code's id is zero, which names no code";
     const NODE_ONLY: &str = "Unrecognized key in nativeConstrained";
+    const OTHER_SIZE: &str = "the code does not inflate to the size stated for it";
     let mut chain = Chain::new("code-id");
     chain.set_privileged(true);
     // Every row of table 31, in the order of its keys: each under the key
@@ -865,6 +889,14 @@ fn a_code_row_binds_the_id_of_its_code_for_good() {
     };
     assert_eq!(bindings(&chain), with(&[]));
     assert_eq!(bindings(&chain).len(), 2);
+    // Two services of a first block with the same code bind once.
+    let twice = Chain::with_service(
+        "code-id-twice",
+        None,
+        GenesisService::of_module(conf(), 0, 1, &transact),
+    )
+    .unwrap();
+    assert_eq!(bindings(&twice), [first[0]]);
 
     // Code of a kind the chain does not run (vmType 1): no admission rule.
     let code_a = CodeByHashRow::of_module(b"code a, which a service stores", 1, 1);
@@ -951,14 +983,15 @@ fn a_code_row_binds_the_id_of_its_code_for_good() {
     );
     assert_eq!(stored(&chain, &key_c), None);
     assert_eq!(bindings(&chain), with(&[bound_a, taken]));
-    // (a code row that is refused for another reason binds nothing either:
-    // the size stated for c is one more than it inflates to)
+    // THE ID IS LOOKED AT AFTER THE ROW'S OTHER CHECKS: code b, whose id
+    // is taken, with a stated size one more than it inflates to is refused
+    // for its size.
     let wrong_size = CodeByHashRow {
-        inflatedSize: code_c.inflatedSize + 1,
-        ..code_c.clone()
+        inflatedSize: code_b.inflatedSize + 1,
+        ..code_b.clone()
     };
-    let refused = chain.run(native_put(&key_c, &psio::to_pssz(&wrong_size)));
-    assert!(refused.error_text().is_some());
+    let refused = chain.run(native_put(&key_b, &psio::to_pssz(&wrong_size)));
+    assert_eq!(refused.error_text().as_deref(), Some(OTHER_SIZE));
     assert_eq!(bindings(&chain), with(&[bound_a, taken]));
     // By itself c is stored and bound, where no row was (flags 1).
     assert_eq!(
@@ -969,7 +1002,10 @@ fn a_code_row_binds_the_id_of_its_code_for_good() {
     assert_eq!(bindings(&chain), with(&[bound_a, taken, bound_c]));
 
     // A SERVICE WRITES NO ROW OF THE TABLE AND REMOVES NONE, privileged or
-    // not: a new binding, another hash over one that is there, a removal.
+    // not: a new binding (whether or not the put's condition holds),
+    // another hash over one that is there, a removal, a removal of a range
+    // that holds rows. The removal of a key that has no row is nothing, as
+    // in every table of `native` (delta-set-attestation.md).
     let bound_d = CodeIdRow::of_code(&psibase::sha256(b"code d, which nobody stored"));
     let (key_d, value_d) = binding_pair(&bound_d);
     let (bound_a_key, bound_a_value) = binding_pair(&bound_a);
@@ -987,12 +1023,26 @@ fn a_code_row_binds_the_id_of_its_code_for_good() {
             }
         };
         refused(chain.run(native_put(&key_d, &value_d)).error_text());
+        for condition in [1, 2] {
+            let put = native_puts(&[(&key_d, &value_d, condition)]);
+            refused(chain.run(put).error_text());
+        }
         refused(
             chain
                 .run(native_put(&bound_a_key, &psio::to_pssz(&other_hash)))
                 .error_text(),
         );
         refused(chain.run(native_remove(&bound_a_key)).error_text());
+        refused(
+            chain
+                .run(native_remove_range(&[0, 31, 0], &[0, 32]))
+                .error_text(),
+        );
+        if privileged {
+            assert_eq!(chain.run(native_remove(&key_d)).error_text(), None);
+            let none = native_remove_range(&[0, 31, 1], &[0, 32]);
+            assert_eq!(chain.run(none).error_text(), None);
+        }
         assert_eq!(stored(&chain, &key_d), None);
         assert_eq!(stored(&chain, &bound_a_key), Some(bound_a_value.clone()));
         assert_eq!(bindings(&chain), with(&[bound_a, taken, bound_c]));

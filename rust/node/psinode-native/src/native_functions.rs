@@ -486,10 +486,11 @@ fn bind_stored_code(database: &Database, key: &[u8], value: &[u8]) -> Result<()>
     if !is_stored_code(DbId::Native, key) {
         return Ok(());
     }
-    // A view over bytes the write check has validated.
-    let Ok(code) = psio::pssz::try_from_pssz_trusted::<CodeByHashRow>(value) else {
-        return Ok(());
-    };
+    // A view over bytes the write check has validated: a row that does not
+    // unpack does not come this far, and is refused if it ever does (no
+    // code row is written without its binding).
+    let code = psio::pssz::try_from_pssz_trusted::<CodeByHashRow>(value)
+        .map_err(|_| Error::caused(Cause::Argument, "CodeByHashRow has invalid format"))?;
     bind_code(database, &code.codeHash)
 }
 

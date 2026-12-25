@@ -153,9 +153,14 @@ CodeIdRow   = codeId 8 bytes, codeHash 32 bytes             definitionWillNotCha
 row is put by is the library's `bind_code_id`, which `vectors/code-id.json` (`binding`) is
 run against; the row's and the key's bytes are that file's `table`.
 
-- **The node alone writes it, and it only ever adds a row.** A row is never changed and
-  never removed. A service neither puts nor removes there (the table is not in
-  `serviceWrittenNativeTable`): `Unrecognized key in nativeConstrained`, as for table 30.
+- **In a block the node alone writes it, and it only ever adds a row.** No block changes a
+  row or removes one. A service's put there is refused, whether or not a row is there and
+  whether or not the put's condition holds, and so is its removal of a row that is there,
+  alone or in a range (the table is not in `serviceWrittenNativeTable`): `Unrecognized key
+  in nativeConstrained`, as for table 30. The removal of a key that has no row is nothing,
+  as in every table of `native`: the rule is the one of `delta-set-attestation.md` ("A
+  service neither puts nor removes them"), which a node must not replace by a refusal by
+  the key alone.
 - **A code row written in a transaction** (`kvPut` of table 3 in `native`, any `vmType`):
   after checks 1 to 7 of `claims.md`, section 5, and before the row is counted, the node
   reads the row of the code's id:
@@ -164,17 +169,22 @@ run against; the row's and the key's bytes are that file's `table`.
   - a row with this hash: nothing is written;
   - a row with another hash: refused, `the code's id is bound to other code`.
 
-  A refusal fails the write and with it the transaction, so nothing of it stays. The check
-  is made last of the checks because the binding is written with it: a code row that is
-  refused for any other reason binds nothing.
+  A refusal fails the write and with it the transaction, so nothing of it stays; a code
+  row refused by any other check binds nothing for the same reason. The place of the check
+  among the others shows in one thing only, the text a row that is wrong in two ways is
+  refused with: code whose id is taken and whose stated size is wrong is refused for its
+  size.
 - **Not counted.** Storage billing counts nothing for the row: it is the node's own, 51
-  bytes for each code that was ever stored. It cannot be had without a code row, which is
-  counted, and whose count is never given back (`storage-billing.md`).
+  bytes for each code that was ever stored. After the first block it cannot be had without
+  a code row, which is counted, and whose count is never given back
+  (`storage-billing.md`); the first block's code rows are counted to no one, and each
+  binds.
 - **Where nothing is bound:** a put whose condition does not hold (nothing is written; it is
   held to checks 1 to 4 only, as before); a node-local service's put in the node-local
   database, and the services a node installs for itself (a claim names code the chain
-  holds); verify code that a block header carries (step 5 says how a producer's claim
-  finds listed code).
+  holds); verify code that a block header carries, which goes into the separate state of
+  the listed verify services and never into the chain's (step 5 says how a producer's
+  claim finds listed code).
 - **Removing a code row leaves the binding.** `kvRemove`, each row of a `kvRemoveRange`,
   and `setcode` letting go of code change nothing in table 31.
 - **The first block.** Each service's code is bound as it is stored, in the order the
@@ -186,14 +196,30 @@ run against; the row's and the key's bytes are that file's `table`.
   incorrect key`), and the id is the first 8 bytes of the hash and not zero (`CodeIdRow has
   incorrect codeId`), looked at in that order. A removal is refused (`Unrecognized key in
   nativeConstrained`, as for table 30). As every row check of a delta, this looks at the
-  row alone: that no id is bound twice is held by the nodes that ran the block and signed
-  the state. A code row in a delta binds nothing by itself; the block's own row of table 31
-  is in the same delta.
-- **A snapshot** brings the table's rows as they are, like any other.
+  row alone, without the row before (`state-deltas.md`, 3a): a put of another well-formed
+  row over an id that is bound is not refused by it. That an id is bound once and that
+  its row never changes is held by the nodes that ran the blocks and signed the state, as
+  everything about a state's history is. A code row in a delta binds nothing by itself:
+  where the block bound the id, its row of table 31 is in the same delta, and where the
+  id was bound before (the same code stored again, under another version, or after its
+  removal) the delta has the code row alone.
+- **A snapshot** brings the table's rows as they are, like any other. A row that does not
+  unpack, which no block leaves and no delta is taken with, fails the write of code of
+  its id when the node reads it there.
 
 What it gives: from this part on no two different codes that a chain ever stored have one
 id, whoever stored them and whenever. Nothing reads the table yet: a claim still names an
 account until 3.2.
+
+What it costs to stand in the way, and what that gains. Two codes of one id take about
+2^32 hashes to make and gain nothing: the second is refused. To take the id of code that
+is known and not yet stored on a chain (the services of a published release, whose
+streams the install tool makes the same way each time) takes about 2^64 hashes divided by
+the number of such codes, and one counted code row. That exact stream can then never be
+stored on that chain; the answer is another stream of the same module (compressed
+otherwise), which has another hash and another id. It gains nothing else as long as an id
+is taken from the code a chain in fact holds, never from a release's files: the services'
+and the signers' parts of this step, which follow, are held to that.
 
 Tests (Rust; the C++ twin reads the same vectors). Each failed before the node change went
 in, except 4, which a node without the table passes too (it refuses every table it does
@@ -205,24 +231,30 @@ not know):
    the same code put again, under another version, and again after its rows were removed,
    is accepted and the table's row is unchanged; other code that meets a bound id is
    refused with the text, and neither its code row nor anything else its transaction
-   stored stays; a code row refused for another reason binds nothing
-   (`a_code_row_binds_the_id_of_its_code_for_good`, in the node's `native_functions`
+   stored stays; code whose id is taken and whose stated size is wrong is refused for its
+   size (`a_code_row_binds_the_id_of_its_code_for_good`, in the node's `native_functions`
    tests, as are 3 to 6).
 3. The binding is not counted: the counters of a transaction that stores new code are what
    the code row alone gives.
-4. A service's put or removal in table 31 is refused, with the privilege or without.
+4. A service's put in table 31 (also under a condition, which holds or does not), its
+   removal of a row that is there and its removal of a range that holds rows are refused,
+   with the privilege or without; its removal of a key that has no row, and of a range
+   that holds none, is taken and changes nothing.
 5. A put whose condition does not hold binds nothing.
-6. The first block binds each of its codes. The rule itself, by the cases of
+6. The first block binds each of its codes, and two services with the same code bind
+   once. The rule itself, by the cases of
    `code-id.json` (`binding`), through the one function a code row's put and the first
    block both call (`bind_code`): free, the same code, other code, a zero id.
-7. A state delta: the row cases of `code-id.json` (`table.rows`), each with its text, and
-   a removal (the node's `state_deltas` tests).
+7. A state delta: the row cases of `code-id.json` (`table.rows`), each with its text, a
+   removal, and a put of another well-formed row over an id that is bound, which is taken
+   (the node's `state_deltas` tests).
 
 What no test makes: two different codes with one id, and code whose id is zero (2^32 and
 2^64 hashes). Where a test needs one, the node's own hand writes the binding of a made-up
-hash first, and the zero id is given to the function as a hash. That a node-local put binds
-nothing is not tested by itself: the binding is called on the one path that writes a code
-row of `native` for a service, and on the first block's.
+hash first, and the zero id is given to the function as a hash. Not tested by themselves:
+that a node-local put binds nothing (the binding is called on the one path that writes a
+code row of `native` for a service, and on the first block's); a first block that is
+refused; a speculative run, whose writes are dropped whole.
 
 The first block now leaves rows a chain before this part did not have, so every block id
 after it is another: `vectors/state-delta-reference.json` is written again by the node
