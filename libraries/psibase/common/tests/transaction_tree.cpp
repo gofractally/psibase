@@ -546,9 +546,13 @@ TEST_CASE("A path in a tree of more than 2^31 leaves folds as the definition say
    {
       INFO("leaf " << index << " of " << count);
       const auto expected = tree_by_hand::pathLengths(index, count);
+      const auto lengths  = transactionTreePathLengths(index, count);
+      REQUIRE(lengths.has_value());
+      CHECK(*lengths == expected);
 
       std::vector<std::vector<char>> byHand;
       std::vector<TreeHash>          path;
+      std::vector<char>              bytes;
       for (std::size_t i = 0; i < expected.size(); ++i)
       {
          byHand.emplace_back(expected[i], static_cast<char>(0x10 + i));
@@ -556,14 +560,19 @@ TEST_CASE("A path in a tree of more than 2^31 leaves folds as the definition say
          hash.size = expected[i];
          std::memcpy(hash.bytes.data(), byHand.back().data(), expected[i]);
          path.push_back(hash);
+         bytes.insert(bytes.end(), byHand.back().begin(), byHand.back().end());
       }
       const auto root   = tree_by_hand::rootFromPath(previous, leaf, index, 0, count, byHand);
       const auto folded = foldTransactionTreePath(previous, leaf, index, count, path);
       REQUIRE(folded.has_value());
       CHECK(*folded == tree_by_hand::treeHash(root));
+      const auto cut = splitTransactionTreePath(index, count, bytes);
+      REQUIRE(cut.has_value());
+      CHECK(*cut == path);
 
       // No such leaf; a hash too few or too many; a hash of the other length
       CHECK(!foldTransactionTreePath(previous, leaf, count, count, path));
+      CHECK(!transactionTreePathLengths(count, count));
       auto fewer = path;
       fewer.pop_back();
       CHECK(!foldTransactionTreePath(previous, leaf, index, count, fewer));
