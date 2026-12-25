@@ -17,6 +17,8 @@ import { bytesToHex as hex, hexToBytes as unhex } from "@noble/hashes/utils";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { accountName, accountNumber } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
+import type { SocketLike } from "./events";
+import { ClientHost, type HostDeps } from "./host";
 import { BlockHeaderRecord, readHashedHeader } from "./inclusion-proof";
 import { type Note, noteAnswered, noteSending, replyOf } from "./signed-log";
 import {
@@ -40,6 +42,7 @@ import {
     waitAfter,
 } from "./signed-proofs";
 import { type SignedRow, type SignedStore, browserSigned, memorySigned, merged, packedProof, proofOf, rowOf } from "./signed-rows";
+import { memorySubscribed } from "./subscribed";
 import { packSignedTransaction, packTransaction } from "./transaction";
 
 type Proves = { name: string; transactionId: string; blockId: string; packed: string; place: number; leaves: number; subjective: string[]; siblings: string; proofHash: string; header: string; headerBlockNum: number; subjectiveHash: string };
@@ -918,5 +921,92 @@ describe("what starts a pass for the page", () => {
         setProofsPage(depsOf(browserSigned(), sends));
         noteAnswered(noteSending(MINE.bytes, { path: "plugin", app: "wallet" }), 200, JSON.stringify(inBlock(MINE.id, A.block, A.proof)));
         await seen(() => expect(sends.calls).toStrictEqual([{ request: { id: MINE.id, block: A.block.number, have: A.block.id }, account: "alice" }]));
+    });
+});
+
+describe("the host's event socket and the passes (host.ts, events.ts)", () => {
+    type Fake = SocketLike & { sent: unknown[] };
+    /** A HOST WHOSE EVENT SOCKET IS A FAKE, open and subscribed. `say`: the node's word on the connection there is now. */
+    const hosted = () => {
+        const sockets: Fake[] = [];
+        const messages = new WeakMap<ArrayBuffer, unknown>();
+        const host = new ClientHost({
+            user: "alice",
+            chain: CHAIN,
+            token: () => "the-token",
+            session: 1,
+            subscribed: memorySubscribed(),
+            broker: () => new Promise(() => undefined),
+            loadPlugin: () => new Promise(() => undefined),
+            headStamp: async (chain?: (id: string) => void) => (chain?.(CHAIN), 0),
+            socket: {
+                codec: { pack: (r: unknown) => r, unpack: (data: ArrayBuffer) => messages.get(data), blockEvent: () => undefined },
+                accountNumber: () => 1n,
+                connect: () => {
+                    const fake = { binaryType: "", onopen: null, onmessage: null, onclose: null, onerror: null, sent: [] as unknown[], close: () => undefined } as unknown as Fake;
+                    fake.send = (data: unknown) => void fake.sent.push(data);
+                    sockets.push(fake);
+                    return fake;
+                },
+            },
+            now: () => NOW,
+            // (A lost connection is made again a turn later: no pause is waited out here.)
+            setTimeout: (run: () => void) => setTimeout(run, 0),
+            clearTimeout: () => undefined,
+            log: () => undefined,
+        } as unknown as HostDeps);
+        const say = (message: unknown) => {
+            const data = new ArrayBuffer(1);
+            messages.set(data, message);
+            sockets.at(-1)!.onmessage!({ data });
+        };
+        /** The connection there is now opens, and the node says it is subscribed. */
+        const subscribed = () => {
+            sockets.at(-1)!.onopen!({});
+            say({ type: "subscribed", block: H });
+        };
+        // (The socket is opened as the head's subscription opens it.)
+        (host as unknown as { events(): { start(): void } }).events().start();
+        subscribed();
+        return { sockets, say, subscribed };
+    };
+    /** n1 in block H, n2 in H + 1 by the node's word, n3 proven in H + 2, n4 in no block yet. */
+    const rows = () => storeOf(saidN(1), saidN(2, { blockNum: H + 1 }), provenN(3, { blockNum: H + 2 }), rowN(4));
+    const page = async () => {
+        const sends = transport();
+        setProofsPage(depsOf(await rows(), sends));
+        return { sends, ids: () => sends.calls.map((call) => call.request.id) };
+    };
+    /**
+     * WHAT THE SOCKET'S WORD STARTED HAS RUN ITS COURSE: the host's import of the passes, and the passes. (A further
+     * notice, of a block above every row, asks about nothing, and its promise ends when the page asks no more.)
+     */
+    const done = async () => {
+        await vi.dynamicImportSettled();
+        await forkNoticed(H + 1000);
+    };
+
+    it("THE NODE'S FORK NOTICE reaches the passes with the block it names: the rows said to be in that block or above are asked about, and no others", async () => {
+        const { sends, ids } = await page();
+        hosted().say({ type: "reset", block: H + 1 });
+        await seen(() => expect(sends.calls.length).toBeGreaterThanOrEqual(2));
+        await done();
+        expect(ids()).toStrictEqual([nth(3).id, nth(2).id]);
+    });
+    it("THE CONNECTION WAS LOST AND SPEAKS AGAIN: a notice may have been missed meanwhile, so every row said to be in a block is asked about, as for a notice that names block 0", async () => {
+        const { sends, ids } = await page();
+        const h = hosted();
+        h.sockets[0].onclose!({ code: 1006 });
+        await seen(() => expect(h.sockets).toHaveLength(2));
+        h.subscribed();
+        await seen(() => expect(sends.calls.length).toBeGreaterThanOrEqual(3));
+        await done();
+        expect(ids()).toStrictEqual([nth(3).id, nth(2).id, nth(1).id]);
+    });
+    it("a host's FIRST connection is no such notice: nothing is asked for it", async () => {
+        const { sends } = await page();
+        hosted();
+        await done();
+        expect(sends.calls).toHaveLength(0);
     });
 });

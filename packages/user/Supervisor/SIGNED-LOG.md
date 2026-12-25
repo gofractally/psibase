@@ -63,7 +63,7 @@ rows of the account that something is sent for, newest first, at most 8, one req
 time, and stops at the first request that is not answered. One pass at a time for a page;
 what comes while one runs is one more after it.
 
-- A pass that follows the fold after a push's answer asks about the rows no node was asked
+- A pass that no notice starts asks about the rows no node was asked
   about yet and those whose wait is over: none after an answer that changed the row, 1 second
   after one answer that changed nothing, twice as long after each further one, a day at most
   (`waitAfter`). The wait is a floor between askings that something else starts: nothing
@@ -76,9 +76,81 @@ what comes while one runs is one more after it.
   the lowest block and the latest hearing count. A pass that stopped keeps its notice for the
   next thing that happens.
 
-**Not connected yet:** what sends a request as the person's session, and the host's call of
-`forkNoticed` when the node says the chain switched forks. Until a page gives its passes a
-transport (`setProofsPage`), nothing is asked in a running browser.
+### What is asked, by whom, and what starts it
+
+**The host sends the request itself** (`host/signed-transport.ts`, `host/signed-page.ts`), in
+the two contexts that hold the person's session. No page and no plugin is given a way to send
+it, to name a transaction to ask about, or to start a pass.
+
+| context | asks as | with |
+|---|---|---|
+| a `/host.html` document (`frame.ts`) | the account a page of the frame was last entered as, for as long as an open page of the frame is still entered as it; after a sign-out, nobody | that account's token, read from the key store when each request is sent, as the frame reads it for the account's other requests (`tokenOf`) |
+| a host's worker (`worker.ts`) | the user the worker was made for; a guest's worker asks nothing | the user's token as the worker has it when each request is sent |
+
+It is the signed-in ACCOUNT's token: never a guest's and never a role's.
+
+One request is a `POST` to `/tx_proof` on the `transact` host: the packed query as the body,
+`Content-Type` and `Accept` `application/octet-stream`, the token as `Authorization: Bearer`,
+no cookie (`credentials: "omit"`), `cache: "no-store"`. With no token NOTHING IS SENT and the
+session counts as refused. A `401` or `403` is a refused session. Any other status but `200`,
+a request that failed, and an answer longer than 64 KiB (the reading stops there) are a failed
+request. Either ends the pass.
+
+**What starts a pass.** These four, and nothing else:
+
+| what happens | where it is heard | the pass |
+|---|---|---|
+| a push's answer was folded into the rows | the seam (`signed-log.ts`), in the document that pushed | one with no notice |
+| a page is entered as an account OTHER than the one this document's last such pass was started for: the first entering, and each change of who is in front | `frame.ts` `enter` | one with no notice. Further pages entered as the same account start none (Home opens many), and a sign-out starts none. So a person who comes back has their rows asked about |
+| the node says the chain switched forks, and names the last block that did not change | the host's event socket (`events.ts` `reset`, to `host.ts`) | `forkNoticed(block)` |
+| the host's event socket was lost and speaks again: a notice may have been missed | `host.ts`, where the socket turns live after it was stale or not live | `forkNoticed(0)`: every row said to be in a block |
+
+A reading of the log starts none. Nothing a page or a plugin sends starts one. NO TIMER starts
+one: a row's wait only leaves it out of the passes that one of the four starts. A worker hears
+the last two alone (it does not push, and nobody is entered there); a document that has its
+host in itself hears all four, in one set of passes.
+
+A pass under way stops before its next request when who it asks as is no longer who it began
+as (a sign-out, another account in front): nobody's rows are asked about with another's
+session.
+
+### Who is served what
+
+| who | what |
+|---|---|
+| the account that sent a transaction, signed in on this browser | its rows are asked about with its own session, and say what is proven: the sender's own assurance that the block of that id holds their transaction |
+| the same person for a row they sent while acting as ANOTHER account | that row is never asked about: the node answers only that account's own session, and nothing is sent for it (`requestFor`). Its proof comes with the push's answer or not at all |
+| another account in front on the same browser | its own rows, with its own token |
+| a guest; nobody signed in | nothing is asked |
+| an app with leave to read the log | what each row says is proven (`proven`, `unchecked`, `withdrawn`, `unplaced`) at the time it reads. Never the proof, never the record of asking; and its reading asks no node |
+| an app without leave; a page at its own address; the terminal page | nothing |
+| anybody else | nothing. The proof is handed to no page, no plugin and no file |
+
+### What is not handled
+
+Stated limits; nothing is built for them.
+
+- With the device's clock set back, a row is left out of the passes until the clock is again
+  past the time it was last asked about plus its wait; and after a reload a notice heard at an
+  earlier clock time than a row's last asking does not ask about that row.
+- A row's count of answers that changed nothing is set back only by an answer to a request.
+  A row that a push's own answer changed later keeps its wait.
+- A second notice heard before the clock moved on from the first one's requests asks about
+  that pass's rows once more than it needs to.
+- Where the event socket is made again for a new token (`events.ts` `reconnect`), nothing says
+  it was lost: a notice missed in that gap is not made up for.
+- A host hears a notice only while its event socket is open, and a socket is opened by the
+  first thing that needs it (a plugin's subscription, the head): a host no plugin of which
+  subscribed hears none.
+- A notice asks about the rows that name a block. A row with no answer at all is asked about
+  only by a pass that no notice starts.
+- Two contexts (a document and its host's worker, two tabs) can each ask about a row at the
+  same moment, each once: the record of asking is in the one store, so the next pass of either
+  sees the other's.
+- A refused session ends the pass and is told to nobody: the host's other requests say it.
+- Nothing here was sent to a running node yet: the request and the answer are held to the node
+  side's vectors (`packages/system/Transact/test/tx-proof-vectors.json`) and to a node that a
+  test stands in for.
 
 ## The seam: every place that pushes
 
@@ -231,16 +303,19 @@ No page of an app and no plugin can reach that object.
 - With leave it reads everything of that account on that network in this browser: each app
   the person used, each action, the bytes, and of a proof which block is proven and when.
   Never the proof.
+- It cannot make the host ask a node for a proof, name a transaction to ask about, or have
+  the person's session used for it: the host sends that request itself, for the rows its own
+  rule chose, and a reading of the log starts no pass (`frame-signed-proofs.test.ts`).
 - It cannot keep its own push out of the log or write a row.
 - It can crowd the log: older rows go past 5,000. It cannot pick which.
 - What it or a node writes into a row is shown as text by Activity, never as markup.
 
 ## Not built
 
-- Sending the request for a proof, and hearing the node's fork notice for it ("Asking a node
-  for a proof", above: all but those two is built). In a running browser a row still holds
-  only a proof the node gave with its answer. A reading of the log starts no pass. A page
-  that shows what is proven: Activity still says every answer is the network's word.
+- A run against a node of the request for a proof and of the fork notice ("Asking a node for a
+  proof", above: built, and held by tests in which a function stands in for the node). What
+  that section lists under "What is not handled".
+- A page that shows what is proven: Activity still says every answer is the network's word.
 - THE NEW ACCOUNT'S FIRST TRANSACTION. In a sign-up the invite's own page sends two
   transactions by itself, from its own origin (`packages/user/Invite/ui/src/accept.ts`): the
   one that makes the account, signed with the invite's key, and the account's first, which
@@ -271,11 +346,21 @@ No page of an app and no plugin can reach that object.
 `src/host/`: `signed-log.test.ts` (the notes, the rows, the store), `signed-sites.test.ts`
 (every place that pushes), `inclusion-proof.test.ts` (the check of a proof),
 `signed-proof.test.ts` (a proof in a row), `signed-proofs.test.ts` (what is asked of a node,
-what its answer makes of a row, which rows and when), `signed-reader.test.ts` (whose log, the leave,
+what its answer makes of a row, which rows and when, that nothing schedules a pass, and the
+host's event socket to the passes), `signed-transport.test.ts` (the request as it is sent, and
+each way it fails), `signed-page.test.ts` (who a document and a worker ask as, the token, what
+an entering starts, a pass that stops), `signed-reader.test.ts` (whose log, the leave,
 what leaves of a row, the dock's five actions), `signed-ask.test.ts` (when the person is asked, what ends a question),
-`frame-signed.test.ts` and `frame-signed-ask.test.ts` (through the real frame),
+`frame-signed.test.ts`, `frame-signed-ask.test.ts` and `frame-signed-proofs.test.ts` (through
+the real frame; the last: the frame's own asking, and that an allowed app's readings ask no
+node), `events-own.test.ts` (the socket's reset notice with its block),
 `page-signed.test.ts` (the page library's side). `src/plugin/signed-push.test.ts` (a
 plugin's push through the real request path). Activity: `packages/user/Activity/tests/`.
+
+`inclusion-proof.test.ts`, `signed-proof.test.ts`, `signed-proofs.test.ts` and
+`ui/e2e/proof-reader.test.mjs` read the node side's worked examples,
+`doc/consensus/vectors/inclusion-proof.json` (the third also
+`packages/system/Transact/test/tx-proof-vectors.json`): they run only where those files are.
 
 ON A NODE: `ui/e2e/signed-log.mjs`, Chromium with a virtual passkey against a running chain
 (`tools/page-load/boot-chain.sh`, then `psibase install Activity`):
@@ -307,3 +392,45 @@ billed, in every form, and for anything as long as the packed proof). The walk's
 its search are held without a browser by `node --test ui/e2e/proof-reader.test.mjs`: every
 case of `doc/consensus/vectors/inclusion-proof.json`, proving and refused. The walk does not
 ask a node for a proof (`/tx_proof`), and shows neither a fork nor the node's word "final".
+
+## For the pull request: what an app with leave is given, before and after
+
+**Before.** A row left the frame as every member the store had for it, except its bytes and
+its format number, with `state` and `differs` added: the door spread the stored row. A row
+held only the node's word then, so nothing more left. But whatever a row gained later would
+have left unasked: with the proof kept in the row, that door would have handed an app the
+packed proof, the reason a proof was refused, and the record of when a node was asked.
+
+**After.** A row leaves as the members `SignedWire` names (`host/signed-reader.ts`), each
+copied by its name, down to the members of what a row holds, and nothing else:
+
+- as before: `name`, `at`, `path`, `app`, `shell`, `account`, `as`, `to`, `id`, `actions`,
+  `actionCount`, `tapos`, `claims`, `proofs` (how many signatures), `size`, `unread`,
+  `background`, `words`, `answer` (the node's word), `state`, `differs`; and `bytes`, as hex,
+  on the one row asked for by its time and name;
+- new, and each only where the row has it: `proven` (`{ is: "proven", block, at, final? }`:
+  this device checked that the block of that number and id holds the transaction, and when;
+  `final` is the node's word about that block and is not proven; or
+  `{ is: "refused", step, why, at }`: what the node gave did not hold), `unchecked` (a proof
+  came and could not be checked here), `withdrawn` (the blocks of earlier proofs that are the
+  row's proof no longer), `unplaced` (the row had a proof, and a node named another block at
+  that height: where the transaction is now is not known);
+- never: the proof, in any form (its header, its path, the packed record); the record of
+  asking (`asked`); any member a row gains that the door does not name.
+
+What is proven is the sender's own assurance that the block of that id holds their
+transaction. An app with leave is told it as the row says it when the app reads. Its reading
+asks no node: the host asks by its own rule (after a push's answer, when a page is entered as
+an account, at the node's fork notice, when the event socket speaks again), with the account's
+own session, and no message of a page starts that or names a transaction for it.
+
+The page library's row type (`SignedLogRow`, `common-lib`) gained `proven`, `unchecked`,
+`withdrawn` and `unplaced`. Nothing was taken from it.
+
+**To run the tests of this branch.** `inclusion-proof.test.ts`, `signed-proof.test.ts`,
+`signed-proofs.test.ts` and `ui/e2e/proof-reader.test.mjs` read
+`doc/consensus/vectors/inclusion-proof.json` (the third also
+`packages/system/Transact/test/tx-proof-vectors.json`). Both files come with the node side's
+branch and are not in this one: until that branch is merged, those four do not run from this
+branch alone. Nothing here was run against a node: not the walk's steps for the proof, not
+`/tx_proof`, not a fork.
