@@ -377,7 +377,9 @@ Each with the alternative that was not taken.
       out by the invite's record (`desk.ts borneOutWelcomeDoes`): where
       the person opened Settings while the record was read, it is kept
       waiting and offered at the first page; at the first page it starts;
-      with an app in front nothing is kept, as before.
+      with an app in front nothing is kept, as before. In a browser:
+      `ui/e2e/welcome-waits.mjs` (a new account on its way to the wallet;
+      "Settings" pressed while its welcome waits; then the bar's "Home").
     - *A welcome page is never in the dock's address.* The address during a
       step is the app's alone (`/@profiles/`), and the dock, having an
       itinerary that stands at that app, shows the step there. (When this
