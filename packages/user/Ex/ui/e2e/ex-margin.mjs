@@ -4362,7 +4362,13 @@ for (const engine of ENGINES) {
                 if ((await page.locator(".types button:nth-child(3)[aria-pressed]:not(:disabled)").count()) === 1) {
                     await reach(page, ".types button:nth-child(3)");
                     await page.waitForFunction(() => !document.querySelector("#adv"));
-                    if (!spot) await opened(page, ["#worst"], `${mode}, Stop pressed`);
+                    // (THE SPOT FORM KEEPS ITS PRICE AT THE PRESS OF STOP, and a stop's trigger is read as it is typed: the
+                    // plugin is asked once, and until it has answered the button is off and says that the page is asking.
+                    // The controls are listed after that moment, as before a limit order's sweep: listed inside it, the
+                    // button is counted off and then tabbed to. The Margin form empties the price there, and its button
+                    // stays off until one is typed.)
+                    if (spot) await page.waitForFunction(() => !document.querySelector("#go").disabled);
+                    else await opened(page, ["#worst"], `${mode}, Stop pressed`);
                     await sweep(page, `${mode}, a stop`);
                     await reach(page, ".types button:nth-child(1)");
                     await page.waitForFunction(() => document.querySelector("#adv"));
