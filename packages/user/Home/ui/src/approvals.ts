@@ -22,6 +22,10 @@ import { MAX_CLAIMANTS } from "./hosts-core";
 import { ALLOWING_MEANS } from "./outside";
 import type { ApprovalSheet } from "./roles-core";
 
+/** The account hint must identify the answering app's confirmed session, including when acting in a role. */
+export const approvalAddress = (request: string, account: string | null | undefined) =>
+    account ? { account, path: `/approve.html?${new URLSearchParams({ request, user: account })}` } : undefined;
+
 type El = <K extends keyof HTMLElementTagNameMap>(tag: K, attrs?: Record<string, string>, ...kids: (Node | string)[]) => HTMLElementTagNameMap[K];
 
 // ---------------------------------------------------------------------

@@ -90,7 +90,7 @@ import { accountNumber } from "../../../CommonApi/common/packages/common-lib/src
 import "./dock.css";
 import { sheetHeight } from "./ask-sheet";
 import "./roles.css";
-import { HOST_NO, HOST_YES, type RoleRefusal, approvalBody, hostQuestion, layerWords, notAsked, refusalSaid, refusedBy, refusedPlainly } from "./approvals";
+import { HOST_NO, HOST_YES, type RoleRefusal, approvalAddress, approvalBody, hostQuestion, layerWords, notAsked, refusalSaid, refusedBy, refusedPlainly } from "./approvals";
 import type { OpenedWindow } from "./opener";
 import { invitedBy } from "./invited";
 import { type Outside, outsideAddress } from "./outside";
@@ -3812,7 +3812,12 @@ window.addEventListener("message", (event: MessageEvent) => {
             const shown = shownNow(page);
             front.greeted(page.id, shown);
             // (WHO IS SIGNED IN is said by app, `pageSession`, and only once the stack in use is confirmed.)
-            whenRoleKnown(() => page.frame.contentWindow?.postMessage({ dock: 1, type: "hello", supervisor: true, ...pageSession(app), carries: CARRIES, preferences: preferences.current, scheme: preferences.scheme, shown: shownNow(page) }, originOf(app, here)));
+            whenRoleKnown(() => {
+                if (asking !== mine || !mine.greeted || pages.get(page.id)?.frame !== page.frame) return;
+                const session = pageSession(app);
+                if (!session.account || session.account !== mine.approvalAccount) return endAsking(true);
+                page.frame.contentWindow?.postMessage({ dock: 1, type: "hello", supervisor: true, ...session, carries: CARRIES, preferences: preferences.current, scheme: preferences.scheme, shown: shownNow(page) }, originOf(app, here));
+            });
             drawAsking();
         }
         return;
@@ -4073,6 +4078,8 @@ window.addEventListener("resize", () => {
 
 /** (`slot`: the approval page's frame is under the same rule as an app's, slot.ts: a word for its load, the path the dock started, one load.) */
 type Asking = Asked & {
+    /** Account bound to the approval frame, absent for the dock's own role-send sheet. */
+    approvalAccount?: string;
     frame: HTMLIFrameElement;
     greeted: boolean;
     timer: number;
@@ -4515,8 +4522,12 @@ const ask = (asked: Asked) => {
     frame.dataset.waiting = "1";
     frame.toggleAttribute("inert", true);
     const owner = originOf(asked.app, here);
-    const approve = `/approve.html?${new URLSearchParams({ request: asked.request, user: who })}`;
-    const mine: Asking = { ...asked, frame, greeted: false, timer: 0, slot: slotMade(freshWord(), pathAsRead(owner, approve)) };
+    // Bind the URL hint to the account the answering app's plugin and frame both see.
+    // For Files in an owned account this is the role, not the person who signs.
+    const target = approvalAddress(asked.request, roleLeft ? null : pageSession(asked.app).account);
+    if (!target) return void carry?.undecided(asked);
+    const approve = target.path;
+    const mine: Asking = { ...asked, approvalAccount: target.account, frame, greeted: false, timer: 0, slot: slotMade(freshWord(), pathAsRead(owner, approve)) };
     asking = mine;
     frame.src = `${owner}${approve}`;
     /** The dock's own words in the window, in place of a page that is not there (never came, or went elsewhere). */
