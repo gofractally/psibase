@@ -39,6 +39,21 @@ def tapos(expiration, flags, ref_block_index, claim_budget):
     return struct.pack("<qHBH", expiration, flags, ref_block_index, claim_budget)
 
 
+def signing_head(head_num, head_time, ref_block_index, ref_block_num, ref_block_id, is_final,
+                 claim_gas_limit, claim_gas_setup):
+    """What a signer reads (not consensus; it may gain members, so the size of its members
+    goes first; PSSZ writes that size in one byte for a record that can never pass 255 bytes):
+    67 bytes = the byte 66, then headNum (u32), headTime (i64 seconds), refBlockIndex (u8),
+    refBlockNum (u32), refBlockId (32), isFinal (one byte, 0 or 1), claimGasLimit (u64),
+    claimGasSetup (u64)."""
+    assert len(ref_block_id) == 32
+    members = (struct.pack("<IqBI", head_num, head_time, ref_block_index, ref_block_num)
+               + ref_block_id + struct.pack("<BQQ", 1 if is_final else 0, claim_gas_limit,
+                                            claim_gas_setup))
+    assert len(members) == 66
+    return bytes([66]) + members
+
+
 def action(sender, service, method, raw):
     """sender, service, method: the 8 bytes of each number, least significant first."""
     assert len(sender) == len(service) == len(method) == 8
@@ -176,7 +191,10 @@ def in_force(record, named):
 
 
 def may_change(record, block):
-    """May the pair change in block `block`?"""
+    """May the pair change in block `block`? Yes while the current and the previous pair are
+    equal (every block a transaction can name is then under the same pair, so nothing is
+    forgotten: a chain that never changed them, whatever changeBlock says), or once the last
+    change is REACH blocks back."""
     limit, setup, p_limit, p_setup, change = record
     return (limit, setup) == (p_limit, p_setup) or block - change >= REACH
 
@@ -260,6 +278,17 @@ def signed_transaction_file():
     credit = action(ALICE, TOKENS, CREDIT, bytes.fromhex("00017f80ff"))
     one_claim = [claim(verifier, KEY)]
     b387 = block_id(387, "signed-transaction.json: block 387")
+    # The head a signer reads: the final block named (387, head 390), and a head that names
+    # itself because no final block is near (not final).
+    heads = []
+    for name, head_num, ref_num, final in (("the newest final block is named", 390, 387, True),
+                                           ("the head names itself", 387, 387, False)):
+        heads.append({
+            "name": name, "headNum": head_num, "headTime": "1800000000",
+            "refBlockIndex": ref_num & 0x7F, "refBlockNum": ref_num, "refBlockId": hx(b387),
+            "isFinal": final, "claimGasLimit": "4294967296", "claimGasSetup": "100000",
+            "packed": hx(signing_head(head_num, 1_800_000_000, ref_num & 0x7F, ref_num, b387,
+                                      final, 4_294_967_296, 100_000))})
     b387_other = block_id(387, "signed-transaction.json: block 387 on another fork")
     b8192 = block_id(8192, "signed-transaction.json: block 8192")
     tx = [
@@ -275,10 +304,11 @@ def signed_transaction_file():
                 [claim(verifier, KEY), claim(code_id(b"another verifier"), b"\x01\x02")], 387, b387),
         tx_case("no claim", (1_800_000_008, 0, 387 & 0x7F, 0), [credit], [], 387, b387,
                 "nothing signs it, and its budget is 0"),
-        tx_case("a sign-in: it names no block", (1_800_000_008, 0, 0, 0x2000),
+        tx_case("a sign-in: it names no block", (1_800_000_008, 1, 0, 0x2000),
                 [action(ALICE, LOGIN_SERVICE, CREDIT, bytes.fromhex("aabbccdd"))], one_claim,
                 None, NO_BLOCK,
-                "32 zero bytes stand where a block's id would; such a transaction is never in a block"),
+                "32 zero bytes stand where a block's id would; it carries flag 1 (do not "
+                "broadcast) and is never in a block"),
     ]
     named = []
     for head in (2, 3, 128, 129, 130, 386, 387, 8191, 8192, 8193, 16384, 1048575, 1048576, 1056768):
@@ -297,6 +327,7 @@ def signed_transaction_file():
                  "those low 7 bits; the first block of a chain is 2, and it stands for the multiple "
                  "0 until block 1,048,576 takes that slot; a slot never written names nothing"],
         "header": header_cases,
+        "signingHead": heads,
         "transactions": tx,
         "namedBlock": named,
     }
@@ -311,6 +342,10 @@ def claim_gas_file():
     rec0 = (1_000_000_000, 50_000, 1_000_000_000, 50_000, 0)
     rec1 = changed(rec0, 5_000, 2_000_000_000, 60_000)
     rec2 = changed(rec1, 5_000 + REACH, 3_000_000_000, 60_000)
+    # Current and previous equal with a change block that is not 0: may change at once.
+    # Only the limits equal: it is a change like any other.
+    rec_same = (1_000_000_000, 50_000, 1_000_000_000, 50_000, 9_000)
+    rec_setup = (1_000_000_000, 60_000, 1_000_000_000, 50_000, 9_000)
     force = []
     for name, rec in (("never changed", rec0), ("changed in block 5,000", rec1),
                       ("changed again", rec2)):
@@ -328,7 +363,9 @@ def claim_gas_file():
                              ("a second change one block short of the reach", rec1, 5_000 + REACH - 1),
                              ("a second change at the reach", rec1, 5_000 + REACH),
                              ("a third change, counted from the second", rec2, 5_000 + REACH + 1),
-                             ("a third change at the reach of the second", rec2, 5_000 + 2 * REACH)):
+                             ("a third change at the reach of the second", rec2, 5_000 + 2 * REACH),
+                             ("equal pairs and a change block one block back", rec_same, 9_001),
+                             ("equal limits, another setup, one block back", rec_setup, 9_001)):
         change.append({"name": name, "limit": str(rec[0]), "setup": str(rec[1]),
                        "previousLimit": str(rec[2]), "previousSetup": str(rec[3]),
                        "changeBlock": rec[4], "block": block,
@@ -357,6 +394,17 @@ def claim_gas_file():
         budget.append({"name": name, "limit": str(L), "setup": str(S), "claimBudget": pattern,
                        "gas": str(g2), "used": [str(u) for u in used], "outcome": outcome,
                        "billed": str(g2) if outcome == "accepted" else None})
+    # The edge no pattern of the pair above meets: a budget that is EXACTLY the setups of its
+    # claims (accepted; its runs may use nothing). Under the limit `top` the gas is the value.
+    for name, pattern, used in (
+            ("exactly the setups of two claims, runs of nothing", 100, [0, 0]),
+            ("exactly the setups of two claims, a run of one unit", 100, [1, 0]),
+            ("one claim more than the budget has setups for", 100, [0, 0, 0])):
+        g2, outcome = budget_outcome(TOP, 50, pattern, used)
+        assert g2 == 100
+        budget.append({"name": name, "limit": str(TOP), "setup": "50", "claimBudget": pattern,
+                       "gas": str(g2), "used": [str(u) for u in used], "outcome": outcome,
+                       "billed": str(g2) if outcome == "accepted" else None})
     return {
         "about": "gofractally/psibase#3275, change 2: the transaction's 16-bit budget for the "
                  "proofs of its claims. 64-bit integers are decimal text; patterns and values are "
@@ -366,8 +414,8 @@ def claim_gas_file():
                  "gas = limit * value / top, rounded down (the product needs more than 64 bits)",
                  "a transaction that names a block at or after changeBlock, or no block, is held "
                  "to (limit, setup); one that names an earlier block to the previous pair",
-                 "the pair may change in a block only if it never changed or the last change is "
-                 "at least 1,048,576 blocks back",
+                 "the pair may change in a block only if the current and the previous pair are "
+                 "equal (it never changed) or the last change is at least 1,048,576 blocks back",
                  "a transaction with no claim states the budget 0",
                  "each claim's run draws `setup` and then what it uses; a run may use at most "
                  "gas - claims * setup, and so may all runs together; accepted, the sender is "

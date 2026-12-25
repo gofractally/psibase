@@ -163,20 +163,18 @@ pub fn candidate_key_digest(account: AccountNumber, claim: &Claim) -> crate::Che
     crate::sha256(&candidate_key_preimage(account, claim))
 }
 
-/// Rules for TAPOS:
-/// * Reference block's number must be either:
-///    * One of the most-recent 128 blocks. For this case, refBlockIndex = blockNum & 0x7f
-///    * A multiple of 8192. For this case, refBlockIndex = (blockNum >> 13) | 0x80
-/// * refBlockSuffix = last 4 bytes of the block ID, bit-casted to u32     .
+/// A transaction's header: 13 bytes, fixed for good
+/// (`doc/consensus/claims.md`, gofractally/psibase#3275).
 ///
-/// Transact maintains block suffixes for:
-/// * The most-recent 128 blocks. This allows transactions to depend on other recent transactions.
-/// * The most-recent 128 blocks which have block numbers which are a multiple of 8192. This gives
-///   users which sign transactions offline plenty of time to do so.
-///
-/// If the blocks are all 1 second apart, then the second case allows up to 12 days to sign and execute
-/// a transaction. If the blocks have variable length, then the amount of available time will vary with
-/// network activity. If we assume a max sustained block rate of 4 per sec, then this still allows 3 days.
+/// * `refBlockIndex` names one block of this chain ([`crate::named_block`]):
+///   under 128, the newest block whose number has those low 7 bits; 128 or
+///   more, the newest multiple of 8,192 whose number / 8,192 has those low
+///   7 bits (a block a signer who is offline has days to sign for).
+/// * The block's whole id is not in the transaction. It is in what a key
+///   signs ([`crate::signed_hash`]): a signature made for one fork is no
+///   signature on another.
+/// * `claimBudget` states, in 16 bits, how much the checks of all its
+///   claims may use ([`crate::claim_gas`]); 0 where it has no claim.
 ///
 /// A transaction will be rejected if:
 /// * It is not sequenced and it is expired, or expires further ahead than
@@ -208,9 +206,9 @@ pub fn candidate_key_digest(account: AccountNumber, claim: &Claim) -> crate::Che
 #[psio(definition_will_not_change)]
 pub struct Tapos {
     pub expiration: TimePointSec,
-    pub refBlockSuffix: u32,
     pub flags: u16,
     pub refBlockIndex: u8,
+    pub claimBudget: u16,
 }
 
 impl Tapos {
@@ -246,33 +244,36 @@ impl Tapos {
 
     /// The header of a HASH-MODE transaction (the default): it expires
     /// [`HASH_SIGN_AHEAD_SECONDS`](Self::HASH_SIGN_AHEAD_SECONDS) after
-    /// `head_time`, the time of the head block, whose reference is
-    /// `ref_block_index` and `ref_block_suffix`. The chain remembers its
-    /// id until it expires. For software that signs and sends at once, and
-    /// for accounts several parties send from at the same time.
-    pub fn hash(head_time: TimePointSec, ref_block_index: u8, ref_block_suffix: u32) -> Tapos {
+    /// `head_time`, the time of the head block, and names the block of
+    /// `ref_block_index`. The chain remembers its id until it expires. For
+    /// software that signs and sends at once, and for accounts several
+    /// parties send from at the same time. The budget is 0 until the
+    /// transaction is signed ([`crate::sign_transaction`] states it).
+    pub fn hash(head_time: TimePointSec, ref_block_index: u8) -> Tapos {
         Tapos {
             expiration: Self::hash_expiration(head_time),
-            refBlockSuffix: ref_block_suffix,
             flags: 0,
             refBlockIndex: ref_block_index,
+            claimBudget: 0,
         }
     }
 
     /// The header of a SEQUENCED transaction: `sequence` is a number of
     /// the account that sends the first action, above the last one that
-    /// account used (see [`SequenceMemory`] for how to choose it), and the
-    /// transaction is valid for
-    /// [`SEQUENCED_LIFETIME_BLOCKS`](Self::SEQUENCED_LIFETIME_BLOCKS)
-    /// blocks after its reference block, which must be one of the last 128
-    /// (`ref_block_index` below 128). For anything a person or a device
-    /// confirms: no window of seconds can pass in the meantime.
-    pub fn sequenced(sequence: u32, ref_block_index: u8, ref_block_suffix: u32) -> Tapos {
+    /// account used (see [`SequenceMemory`] for how to choose it). Naming
+    /// one of the last 128 blocks (`ref_block_index` below 128) it is
+    /// valid for [`SEQUENCED_LIFETIME_BLOCKS`](Self::SEQUENCED_LIFETIME_BLOCKS)
+    /// blocks after that block; naming a multiple of 8,192 (128 or more)
+    /// it is valid while that block is the one its index names. For
+    /// anything a person or a device confirms: no window of seconds can
+    /// pass in the meantime. The budget is 0 until the transaction is
+    /// signed.
+    pub fn sequenced(sequence: u32, ref_block_index: u8) -> Tapos {
         Tapos {
             expiration: TimePointSec::from_ticks(sequence as i64),
-            refBlockSuffix: ref_block_suffix,
             flags: Self::SEQUENCED_FLAG,
             refBlockIndex: ref_block_index,
+            claimBudget: 0,
         }
     }
 
@@ -1050,12 +1051,9 @@ mod replay_protection_tests {
     #[test]
     fn hash_mode_expires_eight_seconds_after_the_head() {
         let head = TimePointSec::from_ticks(1_800_000_000);
-        let tapos = Tapos::hash(head, 5, 0xdead_beef);
+        let tapos = Tapos::hash(head, 5);
         assert_eq!(tapos.expiration, TimePointSec::from_ticks(1_800_000_008));
-        assert_eq!(
-            (tapos.flags, tapos.refBlockIndex, tapos.refBlockSuffix),
-            (0, 5, 0xdead_beef)
-        );
+        assert_eq!((tapos.flags, tapos.refBlockIndex, tapos.claimBudget), (0, 5, 0));
         assert!(!tapos.is_sequenced());
         assert_eq!(
             tapos.replay_protection(),
@@ -1074,7 +1072,7 @@ mod replay_protection_tests {
 
     #[test]
     fn sequenced_mode_carries_the_sequence_and_the_flag() {
-        let tapos = Tapos::sequenced(1_800_000_000, 127, 7);
+        let tapos = Tapos::sequenced(1_800_000_000, 127);
         assert!(tapos.is_sequenced());
         assert_eq!(tapos.flags, Tapos::SEQUENCED_FLAG);
         assert_eq!(tapos.flags & !Tapos::VALID_FLAGS, 0);
@@ -1084,7 +1082,7 @@ mod replay_protection_tests {
                 sequence: 1_800_000_000
             }
         );
-        assert_eq!((tapos.refBlockIndex, tapos.refBlockSuffix), (127, 7));
+        assert_eq!((tapos.refBlockIndex, tapos.claimBudget), (127, 0));
         // The layout is the one a time has: the same 8 bytes.
         assert_eq!(
             psio::to_pssz(&tapos.expiration),
