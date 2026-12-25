@@ -2480,7 +2480,7 @@ fn transact_runs_the_transactions_of_blocks() {
         named.refBlockIndex = 1;
         transact_refused(
             push(bc, named, vec![get_auth("alice")]),
-            "transaction references non-existing block",
+            psibase::NAMES_NO_BLOCK,
         );
         let answer = push(
             bc,
@@ -2600,7 +2600,7 @@ fn transact_runs_the_transactions_of_blocks() {
     wrong.refBlockIndex = wrong.refBlockIndex.wrapping_add(1);
     transact_refused(
         push(&bc, wrong, vec![get_auth("alice")]),
-        "transaction references non-existing block",
+        psibase::NAMES_NO_BLOCK,
     );
     let mut wrong = tapos_of(&chain, 5);
     wrong.flags = 4;

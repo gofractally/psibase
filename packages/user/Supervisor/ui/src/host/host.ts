@@ -2986,6 +2986,7 @@ export class ClientHost {
                     if (state.status === "stale" || state.status === "not live") this.wasLost = true;
                     else if (state.status === "live" && this.wasLost) {
                         this.wasLost = false;
+                        void import("./signed-proofs").then((proofs) => proofs.forkNoticed(0));
                         void this.deps.headStamp((id) => this.chainIs(id)).then(
                             (block) => this.saw(block),
                             () => undefined,
@@ -3067,10 +3068,11 @@ export class ClientHost {
                 },
                 // The chain switched forks: what was held of the other branch is no floor (the socket ends the subscriptions itself),
                 // and what each app's file was known to be of, and what was told of its site, were of that branch.
-                reset: () => {
+                reset: (block) => {
                     this.dropFloors("the chain switched forks", false);
                     for (const file of this.files.values()) file.asOf = 0;
                     this.changed.clear();
+                    void import("./signed-proofs").then((proofs) => proofs.forkNoticed(block));
                 },
                 ended: (number, reason) => {
                     const sub = this.subs.get(number);

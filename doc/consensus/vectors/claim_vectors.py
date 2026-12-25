@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Reference for the bytes of gofractally/psibase#3275 (changes 1 to 3) and the generator of
-three vector files beside it:
+four vector files beside it:
 
     signed-transaction.json   the transaction's header, its id, what a key signs, the one byte
                               that names a block
     claim-gas.json            the 16-bit budget, the limit in force, the sum over a
                               transaction's claims
     code-id.json              the 64-bit id of verify code and the rule that binds it
+    stored-code.json          code as one Brotli stream, and the size its uploader states
 
     claim_vectors.py OUTPUT_DIRECTORY
 
@@ -557,6 +558,125 @@ def code_id_file():
     }
 
 
+# ---------------------------------------------------------------------------------------------
+# Code is one Brotli stream, and its uploader states what it inflates to
+# ---------------------------------------------------------------------------------------------
+
+SETCODE = bytes.fromhex("00000000881d5824")          # the account setcode
+SET_CODE = bytes.fromhex("00000000008ad36d")         # its method setCode
+MODULE_1 = EMPTY_MODULE + bytes.fromhex("0005046e616d6501")
+PAD = b"psibase verify code vector. " * 24
+MODULE_2 = EMPTY_MODULE + b"\x00" + bytes([0x80 | ((len(PAD) + 4) & 0x7F), (len(PAD) + 4) >> 7]) \
+    + b"\x03pad" + PAD
+# MODULE_2 as the reference encoder writes it at its highest quality (`brotli -q 11`, version
+# 1.2.0). This program has no inflater: it takes these 52 bytes on trust, and both nodes'
+# tests inflate them and compare with the size and hash below.
+MODULE_2_BROTLI = bytes.fromhex(
+    "a17015c0219f8e99d28524764310bedb7d8fe9309103f6164a7a627f231831a39180cd42603f535bf4547911"
+    "7e1ff2d2ef3e2a02")
+
+
+def brotli_stored(data):
+    """One complete Brotli stream (RFC 7932) that holds `data` as it is, made by hand. Bits are
+    taken from each byte least significant first: the bit 0 (a window of 2^16); one
+    meta-block: the bit 0 (not the last), the bits 00 (its length is given in 16 bits), its
+    length less one in 16 bits, the bit 1 (not compressed), zero bits to the end of the third
+    byte, then the bytes themselves; and the last meta-block, empty: the bits 1 1, so the
+    byte 03."""
+    assert 1 <= len(data) <= 65536
+    return (((len(data) - 1) << 4) | (1 << 20)).to_bytes(3, "little") + data + b"\x03"
+
+
+def set_code_data(account, vm_type, vm_version, inflated_size, code):
+    """The data of `setCode(service, vmType, vmVersion, inflatedSize, code)`: 18 as a u32 (the
+    size of the fixed part), the account, the two bytes, the stated size (u32), the code's
+    offset from the start of the fixed part (18), then the code with no length before it."""
+    assert len(account) == 8
+    return (u32(18) + account + bytes([vm_type, vm_version]) + u32(inflated_size) + u32(18)
+            + code)
+
+
+def stored_code_file():
+    stored = brotli_stored(MODULE_1)
+    assert stored.hex() == "f000100061736d010000000005046e616d650103"
+
+    def accepted(name, code, module, note=None):
+        case = {"name": name, "code": hx(code), "outcome": "accepted",
+                "inflatedSize": len(module), "inflatedHash": hx(sha256(module))}
+        if note:
+            case["note"] = note
+        return case
+
+    def refused(name, code, note=None):
+        case = {"name": name, "code": hx(code), "outcome": "refused"}
+        if note:
+            case["note"] = note
+        return case
+
+    streams = [
+        accepted("a module kept as it is, in one meta-block that is not compressed", stored,
+                 MODULE_1),
+        accepted("a module as the reference encoder compresses it at its highest quality",
+                 MODULE_2_BROTLI, MODULE_2),
+        accepted("the empty stream: nothing comes out of it", bytes.fromhex("06"), b""),
+        accepted("the empty stream as the reference encoder writes it", bytes.fromhex("3f"), b""),
+        refused("a byte after the end of the stream", stored + b"\x00"),
+        refused("the stream without its last byte", stored[:-1]),
+        refused("the stream cut in the middle of the module", stored[:10]),
+        refused("the compressed stream without its last byte", MODULE_2_BROTLI[:-1]),
+        refused("the compressed stream twice", MODULE_2_BROTLI + MODULE_2_BROTLI),
+        refused("the large-window extension (an empty stream that asks for a window of 2^25)",
+                bytes.fromhex("11d9"),
+                "not RFC 7932. Some decoders take it unless told not to: the reference "
+                "command-line tool does, and so does the Rust decoder by default"),
+        refused("a module that was not compressed", EMPTY_MODULE),
+        refused("no bytes at all", b""),
+    ]
+
+    def stated(name, code, size, outcome):
+        return {"name": name, "code": hx(code), "inflatedSize": size, "outcome": outcome}
+
+    n1, n2 = len(MODULE_1), len(MODULE_2)
+    sizes = [
+        stated("the size the module has", stored, n1, "accepted"),
+        stated("the size the compressed module has", MODULE_2_BROTLI, n2, "accepted"),
+        stated("nothing, stated for the empty stream", bytes.fromhex("06"), 0, "accepted"),
+        stated("one byte less than the module has", stored, n1 - 1, "refused"),
+        stated("one byte more than the module has", stored, n1 + 1, "refused"),
+        stated("one byte less than the compressed module has", MODULE_2_BROTLI, n2 - 1,
+               "refused"),
+        stated("one byte more than the compressed module has", MODULE_2_BROTLI, n2 + 1,
+               "refused"),
+        stated("nothing, stated for a module", stored, 0, "refused"),
+        stated("the largest number, stated for a module", stored, 0xFFFFFFFF, "refused"),
+        stated("one byte, stated for the empty stream", bytes.fromhex("06"), 1, "refused"),
+        stated("the right size for a stream with a byte after its end", stored + b"\x00", n1,
+               "refused"),
+        stated("the right size for a stream cut short", stored[:-1], n1, "refused"),
+        stated("the size of a module that was not compressed", EMPTY_MODULE, len(EMPTY_MODULE),
+               "refused"),
+    ]
+    return {
+        "about": "gofractally/psibase#3275 and #2480: code is stored as one Brotli stream, and "
+                 "its uploader states what it inflates to. Bytes are lower-case hex.",
+        "rule": ["code is exactly one complete Brotli stream as RFC 7932 defines it: no byte "
+                 "after its end, not cut short, no dictionary given to the decoder, not the "
+                 "large-window extension",
+                 "whoever stores code states the size it inflates to; a node that is given the "
+                 "code to store inflates it, never past the stated size, and refuses it unless "
+                 "it is one stream that inflates to exactly that size",
+                 "the hash a code is known by, and its id, are of the compressed bytes"],
+        "setCode": {"note": "setCode(service, vmType, vmVersion, inflatedSize, code): the data "
+                            "of the action for the first stream of `streams`",
+                    "service": hx(SETCODE), "method": hx(SET_CODE), "account": hx(ALICE),
+                    "vmType": 0, "vmVersion": 0, "inflatedSize": n1, "code": hx(stored),
+                    "codeHash": hx(sha256(stored)),
+                    "data": hx(set_code_data(ALICE, 0, 0, n1, stored))},
+        "streams": streams,
+        "stated": sizes,
+    }
+
+
 def main():
     out_dir = sys.argv[1]
     checked = check_named_block()
@@ -565,7 +685,8 @@ def main():
     assert tapos(1_700_000_000, 0, 7, 0).hex() == "00f15365000000000000070000"
     for name, make in (("signed-transaction.json", signed_transaction_file),
                        ("claim-gas.json", claim_gas_file),
-                       ("code-id.json", code_id_file)):
+                       ("code-id.json", code_id_file),
+                       ("stored-code.json", stored_code_file)):
         with open(os.path.join(out_dir, name), "w") as f:
             json.dump(make(), f, indent=1)
             f.write("\n")

@@ -12,6 +12,7 @@
 #include <psibase/UiEvent.hpp>
 #include <psibase/UiEvents.hpp>
 #include <psibase/UsageMeter.hpp>
+#include <psibase/claims.hpp>
 #include <psibase/finally.hpp>
 #include <psibase/headerValidation.hpp>
 #include <psibase/indexRequests.hpp>
@@ -1009,11 +1010,35 @@ namespace psibase
                    !std::memcmp(key.data(), expected_key.data(), key.size()),
                Cause::argument, "DeltaAttestRow has incorrect key");
       }
+
+      // A row of the record of recent blocks (table 30,
+      // doc/consensus/claims-build.md, 2.2), which the node alone writes
+      // at the end of a block: its form, its key, and that the block its
+      // id names is one that writes the row's slot. An id begins with its
+      // block's number, most significant byte first; no block has a
+      // number under the chain's first.
+      void verifyRecentBlockRow(std::span<const char> key, std::span<const char> value)
+      {
+         check(psio::validate_strict<RecentBlockRow>(psio::pssz{}, value).ok(),
+               Cause::argument, "RecentBlockRow has invalid format");
+         auto row          = psio::from_pssz<RecentBlockRow>(psio::trusted{value});
+         auto expected_key = psio::to_key(row.key());
+         check(key.size() == expected_key.size() &&
+                   !std::memcmp(key.data(), expected_key.data(), key.size()),
+               Cause::argument, "RecentBlockRow has incorrect key");
+         std::uint32_t num = 0;
+         for (std::size_t i = 0; i < sizeof(num); ++i)
+            num = (num << 8) | row.blockId[i];
+         const auto slots = recentBlockSlots(num);
+         check(num >= firstBlock &&
+                   (row.slot == slots.recent || slots.old == std::optional{row.slot}),
+               Cause::argument, "RecentBlockRow's block does not write its slot");
+      }
    }  // namespace
 
    // A row of `native` that reaches the store without a block that writes
    // it (NativeFunctions.hpp). The tables are those of
-   // verifyWriteConstrained and the two the node alone writes; each is
+   // verifyWriteConstrained and the three the node alone writes; each is
    // held to the write check of its table, whose text this throws as it
    // is. Of the code table that is the form and the key (what
    // verifyCodeRow adds needs the block: which auth services it changed).
@@ -1045,10 +1070,14 @@ namespace psibase
          verifyDeltaCommitRow(key, value);
       else if (table == deltaAttestTable)
          verifyDeltaAttestRow(key, value);
+      else if (table == recentBlockTable)
+         verifyRecentBlockRow(key, value);
       else
          fail(Cause::argument, "Unrecognized key in nativeConstrained");
    }
 
+   // (A row of the record of recent blocks is never removed: its table is
+   // not among these.)
    void verifyNativeRemovalOfDelta(std::span<const char> key)
    {
       NativeTableNum table;

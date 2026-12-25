@@ -308,7 +308,7 @@ describe("THE SIGNER'S BOUNDS: what the browser's key store signs with is less t
 });
 
 describe("what leaves is what was checked: the claims and the proofs too (`whyNotSigned`, `sameSigned`)", () => {
-    const tapos = { expiration: 1_800_000_000n, refBlockSuffix: 7, flags: 0, refBlockIndex: 3 };
+    const tapos = { expiration: 1_800_000_000n, flags: 0, refBlockIndex: 3, claimBudget: 0x2000 };
     const KEY: PackedClaim = { service: n("verify-sig"), data: Uint8Array.of(0xaa, 0xbb) };
     const SIGNATURE = Uint8Array.of(0x51, 0x67);
     /** What the key store did for this transaction: one signature, with that key. */

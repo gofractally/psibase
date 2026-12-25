@@ -5,7 +5,7 @@ import { sha256 } from "@noble/hashes/sha256";
 import { bytesToHex } from "@noble/hashes/utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { ANSWER_WORDS, MOST_NOTES, NOTED_BYTES, answerOf, heldNotes, dropHeld, noteAnswered, noteResponse, noteSending, notedNames, readNote, setFold } from "./signed-log";
+import { ANSWER_WORDS, MOST_NOTES, NOTED_BYTES, NOTED_PROOF, answerOf, heldNotes, dropHeld, noteAnswered, noteResponse, noteSending, notedNames, readNote, replyOf, setFold } from "./signed-log";
 import { KEPT_BYTES, MOST_ACTIONS, foldNoted, idDiffers, memorySigned, merged, readSent, rowOf, stateOf } from "./signed-rows";
 import { HOST_SIGNED_PENDING_PREFIX, clearHostState } from "./storage-keys";
 import { packSignedTransaction, packTransaction } from "./transaction";
@@ -17,7 +17,7 @@ const BLOCK = "cd".repeat(32);
 /** A signed transaction of `alice`: `n` actions on `tokens`, one claim, one proof. */
 const signed = (n = 1, data = Uint8Array.of(1, 2, 3), sender = "alice") => {
     const actions = Array.from({ length: n }, (_, i) => ({ sender, service: "tokens", method: i === 0 ? "transfer" : "credit", data }));
-    const tx = packTransaction(actions, { expiration: 1_800_000_000n, refBlockSuffix: 0xdeadbeef, flags: 0, refBlockIndex: 7 }, [{ service: 0n, data: Uint8Array.of(9) }]);
+    const tx = packTransaction(actions, { expiration: 1_800_000_000n, flags: 0, refBlockIndex: 7, claimBudget: 0x2abc }, [{ service: 0n, data: Uint8Array.of(9) }]);
     return { tx, bytes: packSignedTransaction(tx, [Uint8Array.of(4, 5, 6)]) };
 };
 const okReply = (level = "block") => JSON.stringify({ level, outcome: "ok", id: ID, block: { number: 379, id: BLOCK }, trace: { big: "x".repeat(5000) }, error: null });
@@ -185,7 +185,7 @@ describe("the row says what the bytes say", () => {
             { sender: "alice", service: "tokens", method: "credit", size: 3 },
         ]);
         expect(read.actionCount).toBe(2);
-        expect(read.tapos).toEqual({ expiration: 1_800_000_000, refBlockIndex: 7, refBlockSuffix: 0xdeadbeef, flags: 0 });
+        expect(read.tapos).toEqual({ expiration: 1_800_000_000, flags: 0, refBlockIndex: 7, claimBudget: 0x2abc });
         expect(read.claims).toBe(1);
         expect(read.proofs).toBe(1);
     });
@@ -251,6 +251,85 @@ describe("what the node answered is its word", () => {
         const same = { ...row, answer: { ...row.answer!, id: bytesToHex(sha256(tx)) } };
         expect(idDiffers(same)).toBe(false);
         expect(idDiffers({ id: "", answer: row.answer })).toBe(false);
+    });
+});
+
+describe("the node's proof is carried, not read", () => {
+    /** A reply's `proof` member in the node's form. Nothing here checks one: that is the fold's (signed-proof.test.ts). */
+    const PROOF = { place: 0, leaves: 1, subjective: ["0102"], siblings: "", proofHash: "AB".repeat(32), header: "CD".repeat(40) };
+    const proofReply = (proof: unknown, more: Record<string, unknown> = {}) =>
+        JSON.stringify({ level: "block", outcome: "ok", id: ID, block: { number: 379, id: BLOCK }, trace: null, error: null, refusal: null, proof, ...more });
+    /** What a reply carries beside the node's word. */
+    const carried = (status: number, body: unknown) => {
+        const { answer: _answer, ...beside } = replyOf(status, body, 1);
+        return beside;
+    };
+    /** What the note of a push carries now. */
+    const inNote = (name: string) => {
+        const { proof, proofOver } = readNote(name)!;
+        return { ...(proof !== undefined ? { proof } : {}), ...(proofOver !== undefined ? { proofOver } : {}) };
+    };
+
+    it("the reply's `proof` is in the note as it came, beside the node's word and not in it", () => {
+        const sent = noteSending(signed().bytes, { path: "plugin" }, undefined, 1000);
+        noteAnswered(sent, 200, proofReply(PROOF), 1500);
+        const note = readNote(sent!.name)!;
+        expect(note.proof).toEqual(PROOF);
+        expect(note.answer).toEqual({ at: 1500, status: 200, level: "block", outcome: "ok", id: ID, block: { number: 379, id: BLOCK } });
+    });
+    it("whatever it is, and at whatever level: nothing of it is judged here", () => {
+        for (const proof of [{ place: "x", later: [1, { deep: null }] }, "a word", 7, false, [1, 2]])
+            expect(carried(200, proofReply(proof, { level: "speculative", block: null })), JSON.stringify(proof)).toEqual({ proof });
+    });
+    it("no proof, a proof that is null, an answer that is not a reply: nothing is carried", () => {
+        expect([carried(200, okReply()), carried(200, proofReply(null)), carried(500, "boom"), carried(0, undefined)]).toEqual([{}, {}, {}, {}]);
+    });
+    it("bounded: a proof of exactly the most characters is kept; one character more is not, and what is carried says that one was given", () => {
+        const ofText = (characters: number) => ({ ...PROOF, header: "0".repeat(characters - JSON.stringify({ ...PROOF, header: "" }).length) });
+        const [most, over] = [ofText(NOTED_PROOF), ofText(NOTED_PROOF + 1)];
+        if (JSON.stringify(most).length !== NOTED_PROOF) throw new Error("the proof made for this test has not the most characters");
+        expect(carried(200, proofReply(most))).toEqual({ proof: most });
+        expect(carried(200, proofReply(over))).toEqual({ proofOver: NOTED_PROOF + 1 });
+    });
+    it("a later answer to the same push: what the earlier one carried is not kept as the later one's", () => {
+        const sent = noteSending(signed().bytes, { path: "plugin" }, undefined, 1000);
+        const after = [proofReply({ ...PROOF, header: "0".repeat(NOTED_PROOF) }), proofReply(PROOF), okReply()].map((body, i) => {
+            noteAnswered(sent, 200, body, 1500 + i);
+            return inNote(sent!.name);
+        });
+        expect(after).toEqual([{ proofOver: expect.any(Number) }, { proof: PROOF }, {}]);
+    });
+    it("a `proof` too deep to be written again: nothing throws, and what is carried says that one was given", () => {
+        const deep = 200_000;
+        const body = `{"level":"block","outcome":"ok","proof":${"[".repeat(deep)}${"]".repeat(deep)}}`;
+        const noted = (() => {
+            try {
+                return replyOf(200, body, 1);
+            } catch (e) {
+                return `thrown: ${String(e)}`;
+            }
+        })();
+        expect(noted).toEqual({ answer: { at: 1, status: 200, level: "block", outcome: "ok" }, proofOver: 0 });
+    });
+    it("the seam reads none of it: noting a push and an answer with a proof loads neither psio, nor the hash library, nor the check, nor the rows", async () => {
+        const loaded: string[] = [];
+        const watched = { "./inclusion-proof": "the check", "./signed-rows": "the rows", "@noble/hashes/sha256": "the hash library", "../../../../../../external/psio/js/src/index": "psio" };
+        for (const [path, name] of Object.entries(watched))
+            vi.doMock(path, async (original) => {
+                loaded.push(name);
+                return await original();
+            });
+        vi.resetModules();
+        try {
+            const seam = await import("./signed-log");
+            seam.setFold(undefined);
+            const sent = seam.noteSending(signed().bytes, { path: "plugin" }, undefined, 1000);
+            seam.noteAnswered(sent, 200, proofReply(PROOF), 1500);
+            expect({ carried: seam.readNote(sent!.name)?.proof, loaded }).toEqual({ carried: PROOF, loaded: [] });
+        } finally {
+            for (const path of Object.keys(watched)) vi.doUnmock(path);
+            vi.resetModules();
+        }
     });
 });
 

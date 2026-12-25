@@ -22,7 +22,8 @@ SIGNED = 40
 def tapos_head(node):
     with node.get('/common/tapos/head') as reply:
         reply.raise_for_status()
-        return reply.text
+        # (packed: bytes, not text)
+        return reply.content
 
 def blocks_line(node):
     with node.log() as f:

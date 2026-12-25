@@ -16,6 +16,10 @@ A case that fails under both testers the same way is equal. Four cases are
 allowed by name to have reports that differ, with the same verdict
 (`STORED_BYTES_DIFFER`): they print the size of a block log row.
 
+Three more are allowed by name to differ in lines of one named form each
+(`RUN_DEPENDENT_LINES`): they print a value the test makes anew in every
+run, which the two C++ runs now and then agree on by chance.
+
 Some tests are not deterministic themselves (they make keys from the
 system's random numbers, or put the wall clock into a transaction). So the
 C++ tester runs every module twice: a line of a case's report, or of the log,
@@ -77,6 +81,34 @@ STORED_BYTES_DIFFER = {
 RANDOM_KEY_DIFFER = {
     ("XKeys-test.wasm", "a node-local service signs as an account with its key in the node's vault"):
         "the key, and for each of 128 signatures the result of memcmp(s, half the order) (XKeys-test.cpp:107)",
+}
+
+# Cases whose report holds a value the test itself makes anew in every run:
+# a count over keys it draws, a time it measures, the id of a transaction it
+# builds. As above, such a line is not compared when the two runs of the C++
+# tester differ in it, which they nearly always do; now and then they agree
+# and the Rust run does not, and the line is then compared (issues 2773 and
+# 3077: each of these cases turned the whole comparison red that way with
+# both testers passing). For exactly these cases the verdict must be equal
+# and the reports of the same length; a line may differ where it is, under
+# BOTH testers, wholly of the form named here. A line of any other form that
+# differs makes the case different as ever.
+# (Module, case) -> (the form of a line that may differ, what moves in it).
+RUN_DEPENDENT_LINES = {
+    ("psibase-tests.wasm", "P-256 verifiers agree: generated cases"):
+        (r'reasons given by verify-\w+:( "[^"]*" x\d+)+',
+         "how many of about 640 altered points have no point on the curve (160 made from an "
+         "arbitrary x, 480 with a bit flipped in the compressed point), about half of them: the "
+         "keys are drawn anew in every run (test_verifier_differential.cpp:352 and :399)"),
+    ("psibase-tests.wasm", "verifiers: time of one verification in its own transaction"):
+        (r"\S+( \S+)*\s+\d+\s+\d+|\d+ &lt; \d+",
+         "measured microseconds: the table of times, and the two checks that compare them "
+         "(test_verifier_differential.cpp:566)"),
+    ("Transact-test.wasm", "push_transaction: a transaction this node knows to be in a block is answered at once"):
+        (r'"[0-9a-f]{64}"',
+         "the id of a transaction the test builds, printed by the check of the answer's id against it "
+         "(Transact-test.cpp:2199): the transaction refers to the head block (TestChain::fillTapos), "
+         "whose id is another in every run"),
 }
 
 # Cases the Rust tester passes and the C++ tester is known not to, each with
@@ -288,7 +320,8 @@ def run_testers(name, args, tag, opts, env, reuse):
     return runs, outputs
 
 
-def classify(name, order, by_name, stored_bytes_differ=None, rust_only=None, random_key_differ=None):
+def classify(name, order, by_name, stored_bytes_differ=None, rust_only=None, random_key_differ=None,
+             run_dependent_lines=None):
     """The cases of module `name`, each with what every tester said of it
     (`by_name[case][tester] = (verdict, lines)`): how many are equal, which
     differ, which differ and are allowed to (`stored_bytes_differ`, by
@@ -297,13 +330,18 @@ def classify(name, order, by_name, stored_bytes_differ=None, rust_only=None, ran
     by the Rust tester and not by the C++ tester. Those are in no other
     count. A case of `random_key_differ` (by default RANDOM_KEY_DIFFER) is
     allowed as one of `stored_bytes_differ` is, if its reports are of the
-    same length; what is allowed for it carries its "why"."""
+    same length; what is allowed for it carries its "why". A case of
+    `run_dependent_lines` (by default RUN_DEPENDENT_LINES) is allowed in the
+    same way if, besides, every line that differs is under both testers
+    wholly of the form the list names for the case."""
     if stored_bytes_differ is None:
         stored_bytes_differ = STORED_BYTES_DIFFER
     if rust_only is None:
         rust_only = RUST_ONLY
     if random_key_differ is None:
         random_key_differ = RANDOM_KEY_DIFFER
+    if run_dependent_lines is None:
+        run_dependent_lines = RUN_DEPENDENT_LINES
     equal, different, varying = 0, [], 0
     allowed = []
     named = []
@@ -364,6 +402,22 @@ def classify(name, order, by_name, stored_bytes_differ=None, rust_only=None, ran
             allowed.append({"case": key, "first": {"line": diff[0], "cpp": diff[1], "rs": diff[2]},
                             "why": "made from the vault's random key: " + random_key_differ[(name, key)]})
             equal += 1
+        elif cpp[1] != rs[1] and (name, key) in run_dependent_lines and len(cpp[1]) == len(rs[1]):
+            # The same verdict and as many lines; lines of the form named
+            # for the case may differ (see RUN_DEPENDENT_LINES), no other.
+            form, what = run_dependent_lines[(name, key)]
+            form = re.compile(form)
+            differing = [(i, x, y) for i, (x, y) in enumerate(zip(cpp[1], rs[1])) if x != y]
+            outside = [d for d in differing if not (form.fullmatch(d[1]) and form.fullmatch(d[2]))]
+            if outside:
+                diff = outside[0]
+                different.append({"case": key, "cpp": cpp[0], "rs": rs[0],
+                                  "first": {"line": diff[0], "cpp": diff[1], "rs": diff[2]}})
+            else:
+                diff = differing[0]
+                allowed.append({"case": key, "first": {"line": diff[0], "cpp": diff[1], "rs": diff[2]},
+                                "why": "made anew in every run: " + what})
+                equal += 1
         elif cpp[1] != rs[1]:
             diff = first_difference(cpp[1], rs[1])
             different.append({"case": key, "cpp": cpp[0], "rs": rs[0],

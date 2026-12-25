@@ -6,10 +6,16 @@
 // visitor of every invite sends from, many at once: so it is a HASH-MODE
 // transaction (a sequence of that account could not be shared out between
 // strangers). A hash-mode transaction must expire within ten seconds of
-// the block that takes it, counted from the CHAIN's time: its header is
-// the shared library's `hashTapos` of the head read from
-// `/common/tapos/head` (the head block's time + 8 seconds; this computer's
-// clock is never read).
+// the block that takes it, counted from the CHAIN's time: its header ends
+// 8 seconds after the time of the head read from `/common/tapos/head`
+// (this computer's clock is never read).
+//
+// IT IS PACKED HERE, in the form of doc/consensus/claims.md (sections 2, 3
+// and 8), with the shared library's module transaction-bytes.ts: the node
+// packs nothing of it. The one thing asked of the node before it is sent
+// is its SIGNING HEAD: the block to name, the head's time, and the pair
+// the budget for the one signature is counted in. The invite's key signs
+// for the WHOLE id of the block the transaction names.
 //
 // Ten seconds is less than a person takes over a passkey. So nothing here
 // is made ahead: the head is read, the header made, the transaction signed
@@ -18,7 +24,9 @@
 // If the chain still says the time was wrong (the block it reached was
 // later than this allowed for, or the head read was behind), the head is
 // read again and the transaction signed again, ONCE. A second refusal of
-// that kind is told as the network not confirming in time.
+// that kind is told as the network not confirming in time. After any
+// other refusal (one that names another block than was signed among them)
+// nothing is signed again by itself.
 //
 // The transaction is paid for out of fuel the invite carries for it. If
 // the chain says that fuel did not cover it (`isFuelRefusal`), it is sent
@@ -27,32 +35,46 @@
 //
 // Nothing here touches the page: accept.ts gives it the node (`Node`).
 
-// (This one module of the shared library, from its source, as the vault's page takes it: it imports nothing.)
+// (A method's number from psio's own codec, an account's from the pages' shared one, and these two modules of the
+// shared library, from their sources: none imports anything of a page.)
+import { methodToNumber } from "../../../../../external/psio/js/src/compress-name";
+import { accountNumber } from "../../../../shared-ui/lib/account-codec.ts";
 import { readRefusal, refusalWords } from "../../../CommonApi/common/packages/common-lib/src/refusal";
-import { type HeadTapos, type Tapos, hashTapos } from "../../../CommonApi/common/packages/common-lib/src/tapos";
+import {
+    HASH_SIGN_AHEAD_SECONDS,
+    type SigningHead,
+    packSignedTransaction,
+    packTransaction,
+    readSigningHead,
+    signatureBudget,
+    whatAKeySigns,
+} from "../../../CommonApi/common/packages/common-lib/src/transaction-bytes";
 
 export type Bytes = Uint8Array<ArrayBuffer>;
 /** `detail`: the chain's own words for a refusal this page has no code for (`refusalDetail`), to be shown behind "Details". */
 export type Sent = { ok: true } | { ok: false; why: string; detail?: string };
+/** The creating action as the invite service gives it: names, and the packed arguments in hex. */
 export type CreatingAction = { sender: string; service: string; method: string; rawData: string };
-
-/** The transaction as `/common/pack/Transaction` reads it. */
-export type Unsigned = { tapos: Tapos; actions: CreatingAction[]; claims: { service: string; rawData: string }[] };
+/** The claim of the invite's key: the verify service's name, and the key in hex. */
+export type CreatingClaim = { service: string; rawData: string };
 
 /** What the creating transaction needs of the node and of the invite's key. */
 export type Node = {
-    /** The node's head, asked now (`/common/tapos/head`, never from a cache). */
-    head(): Promise<HeadTapos>;
-    /** `/common/pack/Transaction` */
-    pack(transaction: Unsigned): Promise<Bytes>;
-    /** The invite key's signature of the packed transaction. */
-    sign(packed: Bytes): Promise<string>;
-    /** `/common/pack/SignedTransaction` */
-    packSigned(signed: { transaction: Unsigned; proofs: string[] }): Promise<Bytes>;
-    /** Sends it and waits for its block. */
+    /** The node's signing head, asked now (`askHead`: never from a cache). */
+    head(): Promise<SigningHead>;
+    /** The invite key's signature (hex) of the 86 bytes it is handed: a signer that hashes what it is given (link.ts `sign`). */
+    sign(preimage: Bytes): Promise<string>;
+    /** Sends the packed signed transaction and waits for its block. */
     send(signed: Bytes): Promise<Sent>;
     /** Waits so long; a timer where it is left out. */
     pause?(ms: number): Promise<void>;
+};
+
+/** The node's signing head, asked of this page's own host and never answered from a cache: packed bytes, 67 today. */
+export const askHead = async (): Promise<SigningHead> => {
+    const reply = await fetch("/common/tapos/head", { cache: "no-store" });
+    if (!reply.ok) throw new Error(`the network did not say where its chain is (${reply.status})`);
+    return readSigningHead(new Uint8Array(await reply.arrayBuffer()));
 };
 
 /**
@@ -113,21 +135,64 @@ export const SIGNINGS = 2;
 /** What `sendFresh` says when both signings were refused for their time. */
 export const NOT_IN_TIME = "not-in-time";
 
+/** What `sendFresh` says where the budget's function gives nothing: nothing is signed then, and never with a budget of 0. */
+export const LIMIT_TOO_SMALL = "the chain's limit for proofs does not cover one signature";
+
+/** `name` as an account's number; throws for a name that is none. */
+const accountOf = (name: string): bigint => {
+    const account = accountNumber(name);
+    if (account === 0n) throw new Error(`${name} is not an account's name`);
+    return account;
+};
+
+/** The bytes `hex` writes; throws for text that is not whole bytes in hex. */
+const bytesOf = (hex: string): Bytes => {
+    if (!/^(?:[0-9a-f]{2})*$/i.test(hex)) throw new Error(`${hex.slice(0, 16)} is not bytes in hex`);
+    return Uint8Array.from(hex.match(/../g) ?? [], (pair) => parseInt(pair, 16));
+};
+
+/** The 8 bytes by which a claim names its checker: the verify service's account number, least significant byte first. */
+const verifierOf = (service: bigint): Bytes => {
+    const out = new Uint8Array(8);
+    new DataView(out.buffer).setBigUint64(0, service, true);
+    return out;
+};
+
 /**
  * Sends `action` as a hash-mode transaction made NOW: reads the head,
  * makes the header from the head's time, signs, sends. On a refusal of the
  * header's time, once more from a head read again. Anything else the chain
  * says is returned as it is; two refusals of the time are `NOT_IN_TIME`.
+ *
+ * Each signing reads the head ONCE and is made of that head alone: the
+ * time its header ends at, the block it names, the pair its budget is
+ * counted in (the smallest that covers the one signature), and the id of
+ * the block the key signs for. Where the chain's limit does not cover one
+ * signature nothing is signed: `LIMIT_TOO_SMALL`. A name that is no
+ * account's, or bytes that are not hex, throw before the node is asked
+ * anything.
  */
-export const sendFresh = async (node: Node, action: CreatingAction, claim: { service: string; rawData: string }): Promise<Sent> => {
+export const sendFresh = async (node: Node, action: CreatingAction, claim: CreatingClaim): Promise<Sent> => {
     const pause = node.pause ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+    // (What every signing of it carries, as the chain has it: names as numbers, hex as bytes.)
+    const actions = [{ sender: accountOf(action.sender), service: accountOf(action.service), method: methodToNumber(action.method), rawData: bytesOf(action.rawData) }];
+    const claims = [{ verifier: verifierOf(accountOf(claim.service)), rawData: bytesOf(claim.rawData) }];
     // (Each kind of refusal has its own one more try: at most four sendings.)
     let forTime = 1;
     let forFuel = 1;
     for (;;) {
-        const transaction: Unsigned = { tapos: hashTapos(await node.head()), actions: [action], claims: [claim] };
-        const proof = await node.sign(await node.pack(transaction));
-        const sent = await node.send(await node.packSigned({ transaction, proofs: [proof] }));
+        const head = await node.head();
+        const claimBudget = signatureBudget(head.claimGasLimit, head.claimGasSetup, claims.length);
+        if (claimBudget === null) return { ok: false, why: LIMIT_TOO_SMALL, detail: LIMIT_TOO_SMALL };
+        const packed = packTransaction({
+            tapos: { expiration: head.headTime + BigInt(HASH_SIGN_AHEAD_SECONDS), flags: 0, refBlockIndex: head.refBlockIndex, claimBudget },
+            actions,
+            claims,
+        });
+        // (The signing is handed the head the header was made of: it refuses any other's block.)
+        const { preimage } = await whatAKeySigns(packed, head);
+        const proof = bytesOf(await node.sign(new Uint8Array(preimage)));
+        const sent = await node.send(new Uint8Array(packSignedTransaction(packed, [proof])));
         if (sent.ok) return sent;
         if (isTimeRefusal(sent.why)) {
             if (forTime++ >= SIGNINGS) return { ok: false, why: NOT_IN_TIME };

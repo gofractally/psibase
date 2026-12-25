@@ -1,13 +1,15 @@
 //! The rules of `doc/consensus/claims.md` (gofractally/psibase#3275), held
-//! to the three vector files a generator wrote that imports neither node's
-//! code: `signed-transaction.json`, `claim-gas.json`, `code-id.json`.
+//! to the four vector files a generator wrote that imports neither node's
+//! code: `signed-transaction.json`, `claim-gas.json`, `code-id.json`,
+//! `stored-code.json`.
 
 use psibase::claim_gas::{self, Pair, Record};
 use psibase::{
-    bind_code_id, code_id, named_block, recent_block_slots, sha256, signed_hash,
-    signed_hash_preimage, Checksum256, NoSigningHead, SigningHead, Tapos, TimePointSec,
-    Transaction,
-    FIRST_BLOCK, NO_BLOCK_ID, TRANSACTION_TAG,
+    account, bind_code_id, code_id, compress_code, inflate_code, inflated_size, method,
+    named_block,
+    recent_block_slots, sha256, signed_hash, signed_hash_preimage, stored_module, Checksum256,
+    NoSigningHead, NotCode, SigningHead, Tapos, TimePointSec, Transaction, FIRST_BLOCK,
+    MAX_INFLATED_CODE, NO_BLOCK_ID, TRANSACTION_TAG,
 };
 use serde_json::Value;
 
@@ -562,4 +564,128 @@ fn the_id_of_code_and_its_binding_are_as_the_vectors_say() {
         outcomes.insert(format!("{result:?}"));
     }
     assert_eq!(outcomes.len(), 3, "accepted, taken and zero: {outcomes:?}");
+}
+
+/// Code is one Brotli stream and nothing else (doc/consensus/claims.md,
+/// section 5): the one inflater takes the streams the vectors accept, to
+/// the bytes they say, and refuses the others.
+#[test]
+fn code_is_one_brotli_stream_as_the_vectors_say() {
+    let file = vectors("stored-code.json");
+    let (mut taken, mut refused) = (0, 0);
+    for case in cases(&file, "streams") {
+        let name = case["name"].as_str().unwrap();
+        let code = hex(&case["code"]);
+        let limit = MAX_INFLATED_CODE as u64;
+        match case["outcome"].as_str().unwrap() {
+            "accepted" => {
+                let size = case["inflatedSize"].as_u64().unwrap();
+                let module = inflate_code(&code, limit).unwrap_or_else(|e| panic!("{name}: {e}"));
+                assert_eq!(module.len() as u64, size, "{name}");
+                assert_eq!(sha256(&module), hash(&case["inflatedHash"]), "{name}");
+                // Counting without keeping gives the same, and the limit is
+                // the size itself: one byte less refuses
+                assert_eq!(inflated_size(&code, size), Ok(size), "{name}");
+                if size > 0 {
+                    assert_eq!(inflated_size(&code, size - 1), Err(NotCode::TooLarge), "{name}");
+                    assert_eq!(inflate_code(&code, size - 1), Err(NotCode::TooLarge), "{name}");
+                }
+                taken += 1;
+            }
+            "refused" => {
+                let why = inflate_code(&code, limit).expect_err(name);
+                assert_ne!(why, NotCode::TooLarge, "{name}");
+                assert_eq!(inflated_size(&code, limit), Err(why), "{name}");
+                refused += 1;
+            }
+            other => panic!("{name}: outcome {other}"),
+        }
+    }
+    assert!(taken >= 4 && refused >= 8, "{taken} accepted, {refused} refused");
+    // Which of the two refusals: bytes after the end are told from damage
+    let stored = hex(&cases(&file, "streams")[0]["code"]);
+    let mut longer = stored.clone();
+    longer.push(0);
+    assert_eq!(inflated_size(&longer, 1 << 20), Err(NotCode::BytesAfterTheEnd));
+    assert_eq!(inflated_size(&stored[..stored.len() - 1], 1 << 20), Err(NotCode::NotAStream));
+}
+
+/// What a node holds stored code to: one stream that inflates to exactly
+/// the size its uploader stated, and nothing is inflated past that size.
+#[test]
+fn stored_code_inflates_to_the_size_stated_for_it_or_is_refused() {
+    let file = vectors("stored-code.json");
+    let (mut taken, mut refused) = (0, 0);
+    for case in cases(&file, "stated") {
+        let name = case["name"].as_str().unwrap();
+        let code = hex(&case["code"]);
+        let stated = n32(&case["inflatedSize"]);
+        let got = stored_module(&code, stated);
+        match case["outcome"].as_str().unwrap() {
+            "accepted" => {
+                assert_eq!(got.map(|module| module.len()), Ok(stated as usize), "{name}");
+                taken += 1;
+            }
+            "refused" => {
+                assert!(got.is_err(), "{name}");
+                refused += 1;
+            }
+            other => panic!("{name}: outcome {other}"),
+        }
+    }
+    assert!(taken >= 3 && refused >= 10, "{taken} accepted, {refused} refused");
+
+    // Which refusal: another size is told from bytes that are no code
+    let why = |name: &str| {
+        let case = cases(&file, "stated").iter().find(|c| c["name"] == name).expect(name);
+        stored_module(&hex(&case["code"]), n32(&case["inflatedSize"])).unwrap_err()
+    };
+    assert_eq!(why("one byte less than the module has"), NotCode::OtherSize);
+    assert_eq!(why("one byte more than the module has"), NotCode::OtherSize);
+    assert_eq!(why("the largest number, stated for a module"), NotCode::OtherSize);
+    assert_eq!(why("nothing, stated for a module"), NotCode::OtherSize);
+    assert_eq!(
+        why("the right size for a stream with a byte after its end"),
+        NotCode::BytesAfterTheEnd
+    );
+    assert_eq!(why("the right size for a stream cut short"), NotCode::NotAStream);
+    assert_eq!(why("the size of a module that was not compressed"), NotCode::NotAStream);
+
+    // The example upload is of the first stream, with its hash and size
+    let (set, first) = (&file["setCode"], &cases(&file, "streams")[0]);
+    assert_eq!(set["code"], first["code"]);
+    assert_eq!(set["inflatedSize"], first["inflatedSize"]);
+    assert_eq!(sha256(&hex(&set["code"])), hash(&set["codeHash"]));
+    assert_eq!(account!("setcode").value.to_le_bytes()[..], hex(&set["service"]));
+    assert_eq!(method!("setCode").value.to_le_bytes()[..], hex(&set["method"]));
+}
+
+/// What the library compresses, a node takes: the stream inflates back to
+/// the module at the module's own length, and to no other stated length;
+/// it does not ask for the large window; the same module gives the same
+/// bytes again.
+#[test]
+fn a_module_the_library_compresses_is_code_a_node_takes() {
+    let file = vectors("stored-code.json");
+    let mut modules: Vec<Vec<u8>> = cases(&file, "streams")
+        .iter()
+        .filter(|case| case["outcome"] == "accepted")
+        .map(|case| inflate_code(&hex(&case["code"]), MAX_INFLATED_CODE as u64).unwrap())
+        .collect();
+    // One that does not compress, and one larger than a window of 2^16
+    modules.push((0..5_000u32).flat_map(|n| sha256(&n.to_le_bytes())).collect());
+    modules.push(b"a larger module, mostly the same. ".repeat(40_000));
+    for module in &modules {
+        let code = compress_code(module);
+        assert_eq!(stored_module(&code, module.len() as u32).as_ref(), Ok(module));
+        assert_eq!(compress_code(module), code);
+        assert_ne!(code.first().map(|first| first & 0x7f), Some(0x11), "the large window");
+        if !module.is_empty() {
+            assert_eq!(stored_module(&code, module.len() as u32 - 1), Err(NotCode::OtherSize));
+        }
+        assert_eq!(stored_module(&code, module.len() as u32 + 1), Err(NotCode::OtherSize));
+    }
+    let (plain, repeated) = (&modules[modules.len() - 2], &modules[modules.len() - 1]);
+    assert!(compress_code(repeated).len() < repeated.len() / 100);
+    assert!(compress_code(plain).len() < plain.len() + plain.len() / 100 + 64);
 }

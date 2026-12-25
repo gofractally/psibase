@@ -64,8 +64,13 @@ export const equip = async (p, page, hasPrf, from) => {
  *
  * `switching`: the supervisor's switching page, which asks before an app is
  * switched to another of its accounts, is answered too (one press).
+ *
+ * `atHome`: a sign-up lands in Home, and the visitor then goes on to where
+ * they were going. What the caller wants seen or waited for IN HOME, in that
+ * window, before it goes on, is done here (awaited; what it throws ends the
+ * way). Most callers want nothing.
  */
-export const carryOn = async (p, name, { password, host, switching = false } = {}) => {
+export const carryOn = async (p, name, { password, host, switching = false, atHome } = {}) => {
     if (!host) throw new Error("carryOn: which host is the visitor on their way to?");
     // (The network's name, with its port: what follows the app's name in the host.)
     const root = host.slice(host.indexOf(".") + 1);
@@ -143,6 +148,7 @@ export const carryOn = async (p, name, { password, host, switching = false } = {
             // A sign-up lands in Home. The visitor then goes where they were going, as the account they now are.
             await once("to-app", async () => {
                 await p.invitePage.close().catch(() => {});
+                await atHome?.(page);
                 await page.goto(`${S}://${host}/`);
             });
         } else if (did.includes("to-app") && new URL(page.url()).host.startsWith("supervisor.") && (await visible(page, `text=Continue as ${name}`))) {

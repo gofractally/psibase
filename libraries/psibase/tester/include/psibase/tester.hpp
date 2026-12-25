@@ -611,6 +611,19 @@ namespace psibase
        */
       SignedTransaction signTransaction(Transaction trx, const KeyList& keys = {});
 
+      /// What a key signs for `trx` on this chain (psibase/claims.hpp,
+      /// signedHash): the hash over the transaction's id and the whole id
+      /// of the block it names, read from the chain's record of recent
+      /// blocks at the transaction's slot. A slot never written names no
+      /// block: the hash is the one with 32 zero bytes, and the chain
+      /// refuses the transaction whatever was signed.
+      Checksum256 hashToSign(const SignedTransaction& trx);
+
+      /// A sign-in (`/login`), signed by `keys`: it names no block and is
+      /// never put in one, so its keys sign the hash with 32 zero bytes
+      /// in the block's place.
+      SignedTransaction signLogin(Transaction trx, const KeyList& keys = {});
+
       /**
        * Pushes a transaction onto the chain.  If no block is currently pending, starts one.
        */

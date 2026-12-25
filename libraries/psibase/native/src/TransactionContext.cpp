@@ -436,7 +436,10 @@ namespace psibase
       check(signedTransaction.proofs.size() == claimsView.size(),
             "proofs and claims must have same size");
       auto id = sha256(signedTransaction.transaction.data(), signedTransaction.transaction.size());
-      execVerifyProof(id, claimsView[i].unpack(), signedTransaction.proofs[i]);
+      // What the keys signed is not the id but the hash over it and the
+      // id of the block the transaction names (BlockContext::signedHashOf)
+      execVerifyProof(blockContext.signedHashOf(signedTransaction, id), claimsView[i].unpack(),
+                      signedTransaction.proofs[i]);
    }
    catch (const accounting::Cancelled&)
    {
