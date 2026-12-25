@@ -1,4 +1,5 @@
 {
+  "/http-credential.html": "default-src 'none';script-src 'self';style-src 'self';connect-src 'self';base-uri 'none';form-action 'none';object-src 'none';frame-ancestors home.{{root}};",
   "/passkey.html": "default-src 'none';script-src 'self';style-src 'self' 'unsafe-inline';img-src 'self' data:;connect-src 'self' x-signup.{{root}};base-uri 'none';form-action 'none';object-src 'none';frame-ancestors 'none';",
   "/frame.html": "default-src 'none';script-src 'self';style-src 'self' 'unsafe-inline';img-src 'self' data:;connect-src 'self';base-uri 'none';form-action 'none';object-src 'none';frame-ancestors {{root}} *.{{root}};",
   "/cli-login.html": "default-src 'none';script-src 'self';style-src 'self' 'unsafe-inline';img-src 'self' data:;connect-src 'self';base-uri 'none';form-action http://127.0.0.1:*;object-src 'none';frame-ancestors 'none';",

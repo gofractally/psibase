@@ -48,3 +48,27 @@ window.addEventListener("message", (event: MessageEvent) => {
 
 // (The parent posts nothing before this: a message to a frame that has no listener yet is lost.)
 if (window.parent !== window) window.parent.postMessage({ psibaseOutside: 1, ready: true }, window.location.origin);
+
+// The authenticated lane has a one-shot reply port. It is never reachable
+// through a page message or the unauthenticated OutsideRequest format.
+import { credentialFetch } from "./host/http-network";
+window.addEventListener("message", (event: MessageEvent) => {
+    if (
+        event.source !== window.parent ||
+        event.origin !== location.origin ||
+        window.parent === window ||
+        event.data?.psibaseHttp !== 1 ||
+        event.ports.length !== 1
+    )
+        return;
+    const reply = event.ports[0];
+    const ctrl = new AbortController();
+    reply.onmessage = () => ctrl.abort();
+    const { policy, input, secret } = event.data;
+    credentialFetch(policy, input, secret, ctrl.signal)
+        .then(
+            (result) => reply.postMessage({ ok: true, result }),
+            () => reply.postMessage({ ok: false }),
+        )
+        .finally(() => reply.close());
+});

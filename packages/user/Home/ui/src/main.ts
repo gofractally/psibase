@@ -90,6 +90,7 @@ import { accountNumber } from "../../../CommonApi/common/packages/common-lib/src
 import "./dock.css";
 import { sheetHeight } from "./ask-sheet";
 import "./roles.css";
+import { listenForCredentials } from "./http-credential";
 import { HOST_NO, HOST_YES, type RoleRefusal, approvalAddress, approvalBody, hostQuestion, layerWords, notAsked, refusalSaid, refusedBy, refusedPlainly } from "./approvals";
 import type { OpenedWindow } from "./opener";
 import { invitedBy } from "./invited";
@@ -248,6 +249,8 @@ let pending: { app: string; path: string | undefined; push: boolean; asker?: str
 const ASK_HOLD_MS = 1200;
 /** app → its frame, for the account signed in. */
 const frames = new Map<string, HTMLIFrameElement>();
+listenForCredentials(originOf("supervisor", here), originOf("vault", here),
+    (app, user) => !!who && who === user && !rolePath.length && active === app && frames.has(app));
 /**
  * EVERY frame of an app's page the dock made, by a number of the dock's own: an app's page on the stage, and an
  * app's approval page on top of another (`asked`: what it was put up for). A message is taken from a window that

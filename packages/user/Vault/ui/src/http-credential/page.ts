@@ -1,0 +1,151 @@
+// A dedicated Vault document that trusts no app frame or URL for the details
+// of a request. The random ticket in the fragment only locates the request
+// saved by the host. Both the decision and the secret stay on this origin.
+import { epochs } from "../enter/epoch";
+import { here } from "../place";
+import type { Decision, Policy } from "./access";
+
+const ticket = location.hash.slice(1);
+history.replaceState(null, "", location.pathname);
+const home = location.protocol + "//home." + location.host.slice(location.host.indexOf(".") + 1);
+const framed = window !== window.top;
+const $ = (id: string) => document.getElementById(id)!;
+const value = (id: string) => $(id) as HTMLInputElement;
+const save = $("save") as HTMLButtonElement;
+const cancel = $("decline") as HTMLButtonElement;
+const secret = value("credential");
+const calls = value("limit");
+const duration = $("duration") as HTMLSelectElement;
+const text = (id: string, s: string) => {
+    $(id).textContent = s;
+};
+type Review = { nonce: string; account: string; app: string; name: string; policy: Policy; replace: boolean };
+let review: Review | undefined;
+let worker: Worker;
+let ended = false;
+let busy = false;
+
+function finish(message: string) {
+    ended = true;
+    secret.value = "";
+    save.disabled = true;
+    worker?.terminate();
+    $("review").hidden = true;
+    text("status", message);
+    if (framed) window.parent.postMessage({ type: "vault-http-done" }, home);
+    else window.close();
+}
+function send(request: Decision) {
+    worker.postMessage({ request, place: here(), epochs: epochs() });
+}
+function decline() {
+    if (busy || ended) return;
+    if (!review) return finish("Connection cancelled.");
+    busy = cancel.disabled = save.disabled = true;
+    secret.value = "";
+    send({ action: "decline", ticket, nonce: review.nonce });
+}
+function approve() {
+    if (!review || busy || ended) return;
+    const { policy, nonce } = review;
+    const expires = Math.min(policy.expires ?? Infinity, Number(duration.value) ? Date.now() + Number(duration.value) : Infinity);
+    if (!document.querySelector("form")!.reportValidity()) return;
+    busy = cancel.disabled = save.disabled = true;
+    send({
+        action: "approve",
+        ticket,
+        nonce,
+        secret: secret.value.trim(),
+        ...(calls.value ? { maxCalls: calls.valueAsNumber } : {}),
+        ...(isFinite(expires) ? { expires } : {}),
+    });
+    secret.value = "";
+    text("status", "Saving in Vault…");
+}
+function render(r: Review) {
+    review = r;
+    const { account, app, name, policy, replace } = r;
+    const github = app === "pside" && name.startsWith("github-") && policy.origin === "https://api.github.com";
+    const label = github ? "GitHub fine-grained token" : policy.origin === "https://api.openai.com" ? "OpenAI API key" : "API key";
+    const keyless = policy.auth === "none";
+    text("account", "@" + account);
+    text("title", "Allow @" + app + " to connect?");
+    text("origin", policy.origin);
+    text("auth", keyless ? "No credential will be sent." : policy.auth === "bearer" ? "Authorization · Bearer" : "X-API-Key");
+    text("reason", "From @" + app + " · " + policy.label);
+    text(
+        "delegation",
+        policy.delegated
+            ? "@" + app + " can also make requests for other apps you authorize."
+            : "Only @" + app + " can request access directly.",
+    );
+    $("routes").replaceChildren(
+        ...policy.routes.map((route) => {
+            const p = document.createElement("div");
+            p.textContent = route.method + " " + route.path + (route.prefix ? " (including subpaths)" : "");
+            return p;
+        }),
+    );
+    text("key-label", label);
+    if (github) text("hint", "Use a fine-grained token for this repository. Vault encrypts the token on this device.");
+    $("entry").hidden = keyless;
+    secret.required = !keyless;
+    calls.max = String(policy.maxCalls ?? 1000000);
+    calls.value = policy.maxCalls ? String(policy.maxCalls) : "";
+    calls.required = !!policy.maxCalls;
+    $("warning").hidden = !replace;
+    if (policy.expires) {
+        text("default-end", new Date(policy.expires).toLocaleString());
+        for (const opt of Array.from(duration.options)) {
+            if (+opt.value > 0 && Date.now() + Number(opt.value) >= policy.expires) opt.disabled = true;
+        }
+    }
+    text("status", "");
+    text("save", keyless ? "Allow" : replace ? "Replace" : "Connect");
+    $("review").hidden = false;
+    save.disabled = false;
+    if (!keyless) secret.focus();
+}
+function begin() {
+    // CSP further restricts frame-ancestors to Home. If the browser provides
+    // an ancestor list, independently check the single permitted parent.
+    const ancestors = location.ancestorOrigins;
+    if (!/^[0-9a-f]{32}$/.test(ticket) || (framed && (window.parent !== window.top || (ancestors?.length && ancestors[0] !== home)))) {
+        text("status", "Open this request from Home.");
+        return;
+    }
+    worker = new Worker(new URL("./worker.ts", import.meta.url), { type: "module" });
+    const until = Date.now() + 30000;
+    const request = () => send({ action: "show", ticket });
+    worker.onmessage = ({ data }) => {
+        if (data.error) {
+            text("status", data.error);
+            busy = cancel.disabled = false;
+            save.disabled = !review;
+            return;
+        }
+        if (data.result?.done) return finish("You can close this window.");
+        if (data.result?.nonce) return render(data.result);
+        if (review || Date.now() >= until) return finish("This request has expired.");
+        setTimeout(request, 250);
+    };
+    worker.onerror = () => finish("Vault could not open this connection.");
+    save.onclick = approve;
+    cancel.onclick = decline;
+    document.querySelector("form")!.onsubmit = (ev) => {
+        ev.preventDefault();
+        approve();
+    };
+    window.addEventListener("keydown", (ev) => {
+        if (ev.key === "Escape") decline();
+    });
+    window.addEventListener("message", (ev) => {
+        if (framed && ev.origin === home && ev.source === window.parent && ev.data?.type === "vault-http-cancel") decline();
+    });
+    window.addEventListener("pagehide", () => {
+        secret.value = "";
+        worker.terminate();
+    });
+    request();
+}
+begin();

@@ -38,6 +38,7 @@ export type Environment = {
     refused?(): void;
     /** A request to a host outside the network, for the plugin of `via`, made through the `/host.html` frame of `channel` (outside.ts). */
     outside(request: OutsideRequest, channel: Channel, via: string): Promise<OutsideResponse>;
+    credential?(request: string, channel: Channel, via: string): Promise<string>;
     /** Has the vault's frame use the user's key in an app (app-keys.ts), through one of this user's `/host.html` frames: the one that has the page `channel`, where one is named. */
     appKeys?(request: AppKeyRequest, channel?: Channel): Promise<AppKeySaid>;
     log(line: string): void;
@@ -210,6 +211,7 @@ export const makeDeps = async (env: Environment): Promise<HostDeps> => {
         // (No IndexedDB: no switch is on in this context, and nothing is sent in the background.)
         backgroundStore: typeof indexedDB !== "undefined" ? idbBackground(indexedDB) : memoryBackground(),
         outside: env.outside,
+        credential: env.credential,
         appKeys: env.appKeys,
         now: () => Date.now(),
         setTimeout: (run, ms) => setTimeout(run, ms),

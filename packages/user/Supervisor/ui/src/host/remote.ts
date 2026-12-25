@@ -90,7 +90,10 @@ export type ToHost =
     | { t: "submitted"; n: number; ok: true; id: string; block?: number; floor?: number }
     /** `sent`: the signed transaction left for the node before it failed (./failure.ts `wasSent`); absent: it did not, or it is not known. */
     | { t: "submitted"; n: number; ok: false; error: string; sent?: true }
-    /** What became of `outside` number `n`: the outside host's answer, or why there is none. */
+    /** The HTTP response or public connection state. Never a Vault reply. */
+    | { t: "credential-answer"; n: number; ok: true; answer: string }
+    | { t: "credential-answer"; n: number; ok: false; error: string }
+    /** The answer from an ordinary outside host. */
     | { t: "outside-answer"; n: number; ok: true; answer: OutsideResponse }
     | { t: "outside-answer"; n: number; ok: false; error: string }
     /** What the vault's frame said of `app-keys` number `n` (app-keys.ts), as it came. */
@@ -104,6 +107,8 @@ export type FromHost =
     | { t: "welcome"; needToken: boolean }
     /** `ch`: the page of this frame the transaction is for. */
     | { t: "submit"; n: number; ch: string; request: Omit<SubmitRequest, "channel"> }
+    /** An HTTP operation from the broker-identified plugin of an attached page. */
+    | { t: "credential"; n: number; ch: string; via: string; request: string }
     /**
      * A request to a host outside the network (outside.ts), for the page `ch` of this frame, asked by the
      * plugin of `via`: the frame has its child `/outside.html` make it (outside-client.ts). The host has
@@ -194,6 +199,7 @@ export const serveHost = (
             refused(): void;
             /** A request to an outside host for the plugin of `via`, made through the frame that has the page `channel`. */
             outside(request: OutsideRequest, channel: Channel, via: string): Promise<OutsideResponse>;
+            credential(request: string, channel: Channel, via: string): Promise<string>;
             /** Has the vault's frame of one of the user's frames use their key in an app (app-keys.ts): of the frame that has the page `channel`, where one is named. */
             appKeys(request: AppKeyRequest, channel?: Channel): Promise<AppKeySaid>;
         },
@@ -249,8 +255,21 @@ export const serveHost = (
             found.frame.port.post({ t: "submit", n, ch: found.ch, request: rest });
         });
 
-    // The frame that makes an outside request is the one that owns the page
-    // that asked, as for `submit`: its policy is the one that allows it.
+    // Route the call to the frame with the initiating page. Neither the
+    // worker nor any plugin receives the Vault answer or a request header.
+    const waitingHttp = new Map<number, { resolve(v: string): void; reject(e: Error): void; frame: Connected }>();
+    const credential = (request: string, page: Channel, via: string) =>
+        new Promise<string>((resolve, reject) => {
+            for (const frame of frames) for (const [ch, channel] of frame.channels) {
+                if (channel !== page) continue;
+                const n = ++lastSubmit;
+                waitingHttp.set(n, { resolve, reject, frame });
+                frame.port.post({ t: "credential", n, ch, via, request });
+                return;
+            }
+            reject(new Error(failure("host", "The requesting page closed.")));
+        });
+
     const waitingOutside = new Map<number, { resolve(v: OutsideResponse): void; reject(e: Error): void; frame: Connected }>();
     const outside = (request: OutsideRequest, page: Channel, via: string) =>
         new Promise<OutsideResponse>((resolve, reject) => {
@@ -391,7 +410,7 @@ export const serveHost = (
         signedOut = false;
         attached = new WeakSet();
         // (Told its floor before anybody is given the host: its first read is already held to it.)
-        const made = make(first, { token: () => token, submit, refused: ask, outside, appKeys }).then((h) => {
+        const made = make(first, { token: () => token, submit, refused: ask, outside, appKeys, credential }).then((h) => {
             if (floor) h.notBelow(floor);
             return h;
         });
@@ -467,6 +486,11 @@ export const serveHost = (
                 // The frame that was signing is gone: nothing is known of it.
                 w.reject(new Error(failure("unknown-outcome", "the page that was signing this closed")));
             }
+        for (const [n, w] of waitingHttp)
+            if (w.frame === frame) {
+                waitingHttp.delete(n);
+                w.reject(new Error(failure("host", "The requesting page closed.")));
+            }
         for (const [n, w] of waitingOutside)
             if (w.frame === frame) {
                 waitingOutside.delete(n);
@@ -524,6 +548,14 @@ export const serveHost = (
                 waiting.delete(message.n);
                 if (message.ok) asked.resolve({ id: message.id, block: message.block, floor: message.floor });
                 else asked.reject(message.sent === true ? markSent(new Error(message.error)) : new Error(message.error));
+                return;
+            }
+            if (message.t === "credential-answer") {
+                const asked = waitingHttp.get(message.n);
+                if (!asked || asked.frame !== frame) return;
+                waitingHttp.delete(message.n);
+                if (message.ok) asked.resolve(message.answer);
+                else asked.reject(new Error(message.error));
                 return;
             }
             if (message.t === "outside-answer") {
@@ -692,9 +724,11 @@ export const remoteHost = (
     outside: OutsideDoor = () => Promise.reject(new Error(failure("host", "this client makes no outside requests"))),
     /** Has the vault's frame beside this one use the user's key in an app (app-keys.ts). None: this frame has no vault to ask. */
     appKeys: AppKeyDoor = () => Promise.resolve({ ok: false, code: "unavailable" }),
+    credential?: import("./http-frame").CredentialDoor,
 ): HostLike => {
     const channels = new Map<string, Channel>();
     const names = new Map<Channel, string>();
+    const sessions = new Map<string, AbortController>();
     let last = 0;
     port.onMessage((message) => {
         if (message.t === "payload") channels.get(message.ch)?.send(message.payload);
@@ -710,6 +744,16 @@ export const remoteHost = (
                 (said) => port.post({ t: "app-keys-answer", n: message.n, said }),
                 () => port.post({ t: "app-keys-answer", n: message.n, said: { ok: false, code: "unavailable" } }),
             );
+        else if (message.t === "credential") {
+            const page = channels.get(message.ch);
+            const signal = sessions.get(message.ch)?.signal;
+            if (!page?.page || !signal || !credential || hello.told || !hello.user)
+                return port.post({t:"credential-answer",n:message.n,ok:false,error:failure("host","No personal page for this connection.")});
+            credential(message.request, {chain:hello.chain,user:hello.user,app:page.app,via:message.via}, signal).then(
+                (answer) => port.post({t:"credential-answer",n:message.n,ok:true,answer}),
+                (e) => port.post({t:"credential-answer",n:message.n,ok:false,error:failure("host",String(e.message))}),
+            );
+        }
         else if (message.t === "outside") {
             // Made only for a page this frame still has; its app is the frame's own knowledge of the channel.
             const page = channels.get(message.ch);
@@ -738,6 +782,7 @@ export const remoteHost = (
             const ch = `${++last}`;
             channels.set(ch, channel);
             names.set(channel, ch);
+            if (channel.page) sessions.set(ch, new AbortController());
             port.post({ t: "attach", ch, app: channel.app, ...(channel.shell ? { shell: channel.shell } : {}), ...(channel.terminal ? { terminal: true } : {}), ...(channel.page ? { page: true } : {}) });
         },
         detach(channel) {
@@ -745,6 +790,8 @@ export const remoteHost = (
             if (ch === undefined) return;
             channels.delete(ch);
             names.delete(channel);
+            sessions.get(ch)?.abort();
+            sessions.delete(ch);
             port.post({ t: "detach", ch });
         },
         call(channel, id, method, args, beside, reads) {
@@ -804,6 +851,8 @@ export const remoteHost = (
             for (const ch of channels.keys()) port.post({ t: "detach", ch });
             channels.clear();
             names.clear();
+            for (const session of sessions.values()) session.abort();
+            sessions.clear();
         },
     };
 };

@@ -1,10 +1,9 @@
 // Supervisor's side of the vault (gofractally/psibase#2334, section 1).
 //
 // The vault is another origin, vault.<root>. It holds its secret and every
-// private key; this origin holds none and never receives one. What crosses
-// is a request (which service is calling, for which account, which
-// operation) and an answer that is a public key, a signature or derived
-// bytes.
+// private signing key. Only a successful host-only HTTP use also releases
+// a provider credential to the trusted Supervisor frame for a single fetch.
+// Neither client plugins nor the requesting views receive it.
 //
 // The vault's frame is made the first time something asks for a key and
 // kept for the life of this page. A page that only reads never loads it

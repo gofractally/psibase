@@ -1,0 +1,191 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import { answer } from "../answer";
+import { openBytes } from "../session";
+import { credential, decide, type HttpCredentialOp, type Policy, type RecordRow } from "./access";
+import type { stored, Shelf } from "./store";
+
+vi.mock("../store", () => ({ seesOwnPage: async () => true }));
+const fake = "test-only-synthetic-credential";
+const ticket = "a".repeat(32);
+const name = "service";
+const policy: Policy = {
+    label: "Example",
+    origin: "https://example.org",
+    auth: "bearer",
+    delegated: true,
+    routes: [{ method: "POST", path: "/v1/chat" }],
+};
+const setup = { action: "setup", name, ticket, policy } as const;
+const status = { action: "status", name } as const;
+const key = async () => new Uint8Array(32).fill(3);
+const rows = new Map<string, RecordRow>();
+const shelf: Shelf = {
+    byName: async (id) => rows.get(id),
+    byTicket: async (ticket) => [...rows.values()].find((row) => row.ticket === ticket),
+    put: async (row) => {
+        rows.set(row.id, structuredClone(row));
+    },
+    remove: async (id) => {
+        rows.delete(id);
+    },
+};
+const storage: typeof stored = async (run) => run(shelf);
+const op = (request: HttpCredentialOp["request"], caller = "ai", account = "alice", app = "ai"): HttpCredentialOp => ({
+    op: "ks/http-credential",
+    account,
+    app,
+    caller,
+    request,
+});
+const send = (...args: Parameters<typeof op>) => credential(op(...args), key, storage);
+const show = async (ticket: string) => {
+    const result = await decide({ action: "show", ticket }, key, storage);
+    if (!result?.nonce) throw Error("No request");
+    return result.nonce;
+};
+const approve = async (nonce: string, secret = fake, maxCalls?: number, expires?: number) =>
+    decide({ action: "approve", ticket, nonce, secret, maxCalls, expires }, key, storage);
+const ready = async (params = setup.policy) => {
+    await send({ ...setup, policy: params });
+    await approve(await show(ticket));
+    const { version } = await send(status);
+    if (!version) throw Error("No grant");
+    return { action: "use", name, version } as const;
+};
+
+beforeEach(() => {
+    rows.clear();
+    vi.stubGlobal("fetch", async () => new Response(JSON.stringify("ab".repeat(32))));
+});
+
+describe("Vault HTTP credentials", () => {
+    it("refuses app access to the host-only operation and to private decisions", async () => {
+        await expect(answer("ai", "alice", op(setup))).rejects.toThrow("not a request an app can make");
+        await expect(answer("host", "host", { op: "ks/own", account: "alice", app: "ai", request: op(setup) })).rejects.toThrow();
+        await expect(send({ ...setup, action: "approve" } as never)).rejects.toThrow();
+        expect(rows.size).toBe(0);
+    });
+    it("returns no secret for setup, request review or status, even to the owner", async () => {
+        expect(await send(setup)).toEqual({ state: "pending", name });
+        expect(await send(status)).toEqual({ state: "missing", name });
+        expect(await send({ ...status, ticket })).toEqual({ state: "pending", name });
+        const nonce = await show(ticket);
+        expect(await approve(ticket)).toBeUndefined();
+        expect(await approve(nonce)).toEqual({ done: true });
+        expect(await approve(nonce)).toBeUndefined();
+        const result = await send({ ...status, ticket });
+        expect(result).toMatchObject({ state: "ready", name, policy });
+        expect(result).not.toHaveProperty("secret");
+        expect(JSON.stringify([...rows.values()])).not.toContain(fake);
+        const sealed = [...rows.values()][0].sealed!;
+        expect(new TextDecoder().decode(sealed)).not.toContain(fake);
+        await expect(openBytes(await key(), "alice", "ai", name, sealed)).rejects.toThrow();
+        expect(await send({ ...status, ticket: "b".repeat(32) })).toEqual({ state: "missing", name });
+        await expect(send({ action: "use", name, version: ticket })).rejects.toThrow(/changed/);
+    });
+    it("requires the right owner, account, delegation, and a live version", async () => {
+        const use = await ready({ ...policy, delegated: false });
+        expect(await send(use)).toMatchObject({ state: "ready", secret: fake });
+        expect(await send(use, "pside")).toEqual({ state: "missing", name });
+        expect(await send(use, "ai", "bob")).toEqual({ state: "missing", name });
+        expect(await send(use, "pside", "alice", "pside")).toEqual({ state: "missing", name });
+        await expect(send(setup, "pside")).rejects.toThrow();
+        await expect(send({ ...status, ticket }, "pside")).rejects.toThrow();
+        await expect(send({ action: "forget", name }, "pside")).rejects.toThrow();
+        await expect(
+            credential(
+                op(use),
+                async () => {
+                    throw Error("locked");
+                },
+                storage,
+            ),
+        ).rejects.toThrow("locked");
+        await send({ action: "forget", name });
+        expect(await send(use)).toEqual({ state: "missing", name });
+    });
+    it("enforces a shared remaining budget before releasing a secret, across callers", async () => {
+        await send(setup);
+        await approve(await show(ticket), fake, 2);
+        const { version } = await send(status, "pside");
+        const use = { action: "use", name, version: version! } as const;
+        expect(await send(use, "pside")).toMatchObject({ state: "ready", secret: fake, remaining: 1 });
+        expect(await send(use, "cryptopoly")).toMatchObject({ state: "ready", secret: fake, remaining: 0 });
+        expect(await send(use)).toMatchObject({ state: "exhausted", remaining: 0 });
+        expect(await send(use)).not.toHaveProperty("secret");
+    });
+    it("only narrows limits, honors expiry, and refuses stale requests", async () => {
+        const now = Date.now();
+        const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+        try {
+            await send({ ...setup, policy: { ...policy, maxCalls: 2, expires: now + 1000 } });
+            const nonce = await show(ticket);
+            await expect(approve(nonce, fake, 3, now + 1000)).rejects.toThrow(/reduce/);
+            await expect(approve(nonce, fake, 2)).rejects.toThrow(/reduce/);
+            await approve(nonce, fake, 1, now + 500);
+            const { version } = await send(status);
+            clock.mockReturnValue(now + 501);
+            const result = await send({ action: "use", name, version: version! });
+            expect(result.state).toBe("expired");
+            expect(result).not.toHaveProperty("secret");
+            const second = "b".repeat(32);
+            await send({ ...setup, ticket: second });
+            clock.mockReturnValue(now + 301000);
+            expect(await send({ ...status, ticket: second })).toEqual({ state: "expired", name });
+            await expect(show(second)).rejects.toThrow("No request");
+        } finally {
+            clock.mockRestore();
+        }
+    });
+    it("preserves an existing connection on decline and invalidates it only on approval", async () => {
+        const use = await ready();
+        await expect(send(setup)).rejects.toThrow(/registered/);
+        const second = "b".repeat(32);
+        await send({ ...setup, ticket: second });
+        expect(await decide({ action: "decline", ticket: second, nonce: await show(second) }, key, storage)).toEqual({ done: true });
+        expect(await send({ ...status, ticket: second })).toEqual({ state: "declined", name });
+        expect(await send(use)).toMatchObject({ secret: fake });
+        await send(setup);
+        await approve(await show(ticket), "replacement");
+        await expect(send(use)).rejects.toThrow(/changed/);
+    });
+    it("authenticates storage and isolates each credential from other slots", async () => {
+        const use = await ready();
+        const row = [...rows.values()][0];
+        rows.set(row.id.replace(/:service$/, ":other"), row);
+        await expect(send({ ...use, name: "other" })).rejects.toThrow(/unavailable/);
+        row.sealed![0] ^= 1;
+        await expect(send(use)).rejects.toThrow(/unavailable/);
+    });
+    it("rejects invalid authority, routes, and credential text", async () => {
+        for (const patch of [
+            { origin: "http://example.org" },
+            { origin: "https://example.org/path" },
+            { origin: "https://user@example.org" },
+            { routes: [] },
+            { routes: [{ method: "GET", path: "/a/../b" }] },
+            { maxCalls: -1 },
+        ]) {
+            await expect(send({ ...setup, policy: { ...policy, ...patch } as Policy })).rejects.toThrow();
+        }
+        await send(setup);
+        const nonce = await show(ticket);
+        await expect(approve(nonce, "")).rejects.toThrow();
+        await expect(approve(nonce, "private\r\nother")).rejects.toThrow();
+        await expect(approve(nonce, "abc ".repeat(2000))).rejects.toThrow();
+    });
+    it("requires a fine-grained token for PsiDE GitHub access", async () => {
+        await send({ ...setup, name: "github-project", policy: { ...policy, origin: "https://api.github.com" } }, "pside", "alice", "pside");
+        const nonce = await show(ticket);
+        await expect(approve(nonce)).rejects.toThrow(/fine-grained/);
+        expect(await approve(nonce, "github_pat_TestOnly123")).toEqual({ done: true });
+    });
+    it("accepts a keyless localhost service with explicit approval", async () => {
+        await send({ ...setup, policy: { ...policy, origin: "http://localhost:11765", auth: "none" } });
+        const nonce = await show(ticket);
+        await expect(approve(nonce)).rejects.toThrow();
+        await approve(nonce, "");
+        expect((await send(status)).state).toBe("ready");
+    });
+});

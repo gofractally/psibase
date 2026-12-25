@@ -387,6 +387,7 @@ export type HostDeps = {
      * failure's text.
      */
     outside(request: OutsideRequest, channel: Channel, via: string): Promise<OutsideResponse>;
+    credential?(request: string, channel: Channel, via: string): Promise<string>;
     /**
      * Has the vault's frame use the user's key in an app (app-keys.ts). None: this host has no vault to ask. With a
      * `channel`: through the frame that has that page and no other (the one that will sign what the page sends).
@@ -1891,6 +1892,18 @@ export class ClientHost {
                             return { id, block: number ? { number, id: "" } : null };
                         }),
                 );
+            }
+            case "http_credential": {
+                if (call.notification || this.refusedInRole(call) || this.refusedForRead(call)) return;
+                const page = pageThatAsked(this.open, call.root, call.origin);
+                if (typeof page === "string" || !page.page || isTerminal(page)) return this.fail(id, failure("host", "HTTP credentials require an open application page"));
+                if (!this.deps.user) return this.fail(id, failure("not-signed-in", "Sign in to use an HTTP connection."));
+                if (!this.deps.credential) return this.fail(id, `${UNKNOWN_METHOD}${call.method}`);
+                if (typeof args.request !== "string" || args.request.length > 16 * 1024 * 1024)
+                    return this.fail(id, failure("host", "Invalid HTTP connection request."));
+                // Only the broker supplies the plugin identity. The root page
+                // belongs to the user and frame that opened this call.
+                return void settle(this.deps.credential(args.request, page, call.app));
             }
             // A REQUEST TO A HOST OUTSIDE THE NETWORK (gofractally/psibase#2456; ../../../OUTSIDE-HOSTS.md).
             // THE RULE, as every host keeps it:

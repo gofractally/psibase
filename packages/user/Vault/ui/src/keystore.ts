@@ -29,6 +29,7 @@ import { isAccountName } from "../../../../shared-ui/lib/account-form.ts";
 import { bytesToHex, hexToBytes } from "@noble/hashes/utils";
 
 import { VaultError } from "./core";
+import { type HttpCredentialOp, type Decision, credential, decide } from "./http-credential/access";
 import { accountNumber } from "./derive";
 import { keyId, readRecord } from "./cli-login/chain-record";
 import { DOCK_APP } from "./enter/dock";
@@ -300,6 +301,7 @@ export const signWithKept = async (
 
 /** What the Supervisor's `host` service asks of the key store. */
 export type KeyStoreOp =
+    | HttpCredentialOp
     | { op: "ks/sign"; digest: string; publicKey: string; transient?: string }
     /**
      * Which accounts' keys the vault's own page placed HERE for `app`, under
@@ -568,6 +570,13 @@ const asVault = (e: unknown): never => {
     throw e;
 };
 
+/** The Vault credential sheet's private worker. The Supervisor frame never forwards these actions. */
+export const credentialDecision = async (request: Decision, epochs: Epochs) => {
+    const direct = await store.seesOwnPage();
+    if (!direct) await dropFallen(epochs);
+    return decide(request, (account, app) => appKey(account, app, direct, epochs));
+};
+
 export const keyStoreOp = async (request: KeyStoreOp, epochs: Epochs = {}): Promise<unknown> => {
     // Whether this is the vault's own storage, or a frame's own under an app's pages (place.ts).
     const direct = await store.seesOwnPage();
@@ -623,6 +632,8 @@ export const keyStoreOp = async (request: KeyStoreOp, epochs: Epochs = {}): Prom
             const guest = whose === account && /^[0-9a-f]{40,400}$/.test(key ?? "") && /^\d{9,12}$/.test(exp ?? "") && /^[0-9a-f]{128}$/.test(sig ?? "") ? { key, exp: Number(exp), sig } : undefined;
             return { account, login: waiting.slice(dot + 1), ...(guest ? { guest, credentialId: credentialId ?? "" } : {}) };
         }
+        case "ks/http-credential":
+            return credential(request, (account, app) => appKey(account, app, direct, epochs));
         case "ks/seal":
         case "ks/open": {
             const account = String(request.account);
