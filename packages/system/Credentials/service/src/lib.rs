@@ -73,8 +73,11 @@ pub mod service {
             VirtualServer::call_as(CRED_SYS).bill_to_sub(credential.id.to_string());
         }
 
+        // The claim was checked by the code its id names. It counts only
+        // where that code is what a verifier allowed for this type of key
+        // holds now (doc/consensus/claims-build.md, 3.3).
         assert!(
-            psibase::is_allowed_verifier(claim.service, &claim.rawData),
+            psibase::is_current_checker(psibase::claimed_code_id(claim), &claim.rawData),
             "Claim must name a verifier allowed for its key",
         );
 

@@ -17,10 +17,12 @@ pub mod service {
     use psibase::*;
 
     #[action]
-    fn verifySys(transactionHash: Checksum256, claim: Claim, proof: Vec<u8>) {
+    fn verifySys(transactionHash: Checksum256, claim: Claim, proof: Vec<u8>) -> bool {
         if let Err(why) = verify_falcon_core::verify(&claim.rawData, &transactionHash, &proof) {
             abort_message(why.text())
         }
+        // What the node asks of a claim's code: exactly `true`
+        true
     }
 }
 

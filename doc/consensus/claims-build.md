@@ -456,11 +456,13 @@ their checker returned nothing; they pass since the services' part (3.3).
 
 ### 3.3 The services
 
-BUILT IN RUST FOR THE SERVICES THE RUST NODE'S TESTS RUN: the library (`rust/psibase`), the
+BUILT IN RUST. Tested by the Rust node's own tests: the library (`rust/psibase`), the
 checkers `verify-k1`, `verify-r1`, `verify-bls` and `auth-sig` (each the Rust build of a
-system service, `packages/system/<Name>/service-rs`). Not built yet: the checkers that have
-one build only (`verify-br1` in C++; `verify-384`, the Falcon and ML-DSA checkers and the
-relay's in Rust), `credentials` and `auth-recover`, and every service in C++. Nothing here
+system service, `packages/system/<Name>/service-rs`). Changed and compiled, NOT run: the
+checkers `verify-384`, `verify-fn5` (Falcon) and `verify-mld` (ML-DSA), `credentials` and
+`auth-recover`; their tests run in the tester, which moves with the other node's half. Not
+built yet: `verify-br1` (it has a C++ build only), the relay (below, with step 5), and
+every service in C++. Nothing here
 is the node's: a service is replaced by a transaction. It is written as exactly as the
 node's parts because both languages must build the same services. Until the services a
 chain is started with have moved, no chain of this branch takes a signed transaction.
@@ -469,9 +471,8 @@ chain is started with have moved, no chain of this branch takes a signed transac
 service returns `true` where it returned, and every refusal stays an abort with its text:
 `verify-k1`, `verify-r1`, `verify-br1`, `verify-bls`, `verify-384`, the Falcon and ML-DSA
 checkers, the relay's (`verify-rly`). A caller by account gets the value; it may ignore it,
-because a refusal aborts. Verify code that calls verify code (`verify-rly`) names the
-callee by the id its claim's data carries, and takes the claim only where the callee
-returned `true`.
+because a refusal aborts. Verify code that calls verify code names the callee by the id of
+its code (3.2) and takes the claim only where the callee returned `true`.
 
 **An auth service stores the id.** In `auth-sig` the member `verifier` of a stored key
 (`AuthKey { verifier, key, seq }`, in `owner`, `active` and each of `priorOwners`) holds
@@ -516,6 +517,29 @@ name, and everything that forms a claim (3.4); the node-local services that chec
 signature themselves by calling a checker's account (`RTransact`'s sign-in, `XSignup`,
 `XKeys`), which need a checker run by id from a service: written out as its own part
 before it is built.
+
+**The relay, with step 5 (not built, and one point not settled).** Three places of the
+relay name a checker:
+
+1. the claim a relay transaction carries (`RelayClaim::to_claim`): its 8 bytes become the
+   id of the code the account `verify-rly` holds;
+2. the chain service's test that a transaction carries that claim (`is_among`): the id of
+   the code `verify-rly` holds at that moment (`checker_id`);
+3. `verify-rly`'s own calls to have the signatures of the SENDING chain's producers
+   checked. Today it calls the account a producer's claim names. Verify code can look up
+   no account, so by id it can call only a checker that the sending chain's record names by
+   the id of its code: that is step 5, producers' claims by id.
+
+Not settled for 3: an id is 8 bytes, and it is bound to one code for good on ONE chain
+(3.1). Nothing binds it across chains. Where the receiving chain has not yet bound the id
+a sending chain's record names, whoever stores code under that id first decides what the
+relay's checker calls, and 8 bytes do not hold against someone who makes other code of the
+same id on purpose. So the relay may not take a sending chain's id on trust: either the
+channel's record on the receiving chain holds the whole hash of each checker and the chain
+service compares it with what the id is bound to here, or the relay's checker brings the
+signature rule with it and calls nothing. To be decided and written with step 5, before
+the relay's three places are built. Until then the relay's proofs are refused on a chain
+of this branch (its claim names an account).
 
 Tests (Rust; the node's `system_services` and `consensus_sim`, which run the built
 services). All of them failed on the services as they were, each for its reason (a checker
