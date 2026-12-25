@@ -118,6 +118,21 @@ export const App = ({ plugin }: { plugin: StorePlugin }) => {
     const read = page.data;
     /** undefined: not answered yet; null: the app is not in the store. */
     const shownPage: AppPage | null | undefined = read === undefined || (read.app === null && page.error) ? undefined : read.app === null ? null : (written(read.app) as AppPage);
+    // AN APP THE STORE DOES NOT LIST HAS NO PAGE TO SHOW (gofractally/psibase#3172). Once the store has ANSWERED that
+    // it lists no such app (a read that failed is not that answer: it stays where it is, with its reason), the front
+    // page is shown in its place, with one line that names the account asked for. That step of the tab's history is
+    // REPLACED: Back does not come to it again, and the dock, which opens the store where it was, is told the front
+    // page. The line goes when the person opens an app's page (taken back as that page is first drawn, so it is
+    // never seen over it).
+    const notListed = shownPage === null;
+    const [unlisted, setUnlisted] = useState<string>();
+    if (app && !notListed && unlisted) setUnlisted(undefined);
+    useEffect(() => {
+        if (!app || !notListed) return;
+        window.history.replaceState(null, "", pathOf({ app: null }));
+        setRoute({ app: null });
+        setUnlisted(app);
+    }, [app, notListed]);
     const reviewList = reviews.data?.reviews ? (written(reviews.data.reviews.reviews) as Review[]) : undefined;
     const [lastReviews, setLastReviews] = useState<{ of: string; list: Review[]; more: boolean } | undefined>(undefined);
     useEffect(() => {
@@ -176,6 +191,11 @@ export const App = ({ plugin }: { plugin: StorePlugin }) => {
                 ) : null}
             </header>
             <main className="flex min-h-0 flex-1 flex-col">
+                {unlisted ? (
+                    <p role="status" className="mx-auto w-full max-w-5xl px-4 pt-4 text-sm sm:px-6" data-testid="not-in-store">
+                        {unlisted} is not in the store.
+                    </p>
+                ) : null}
                 {app ? (
                     <>
                         <div className="mx-auto w-full max-w-3xl px-4 pt-4">
@@ -190,13 +210,9 @@ export const App = ({ plugin }: { plugin: StorePlugin }) => {
                         </div>
                         {page.error && !shownPage ? (
                             <Unread id="page-error" what="This app" problem={page.error} onRetry={page.retry} />
-                        ) : shownPage === undefined ? (
+                        ) : !shownPage ? (
                             <p role="status" className="text-muted-foreground mx-auto w-full max-w-3xl px-4 py-8 text-sm">
                                 Reading…
-                            </p>
-                        ) : shownPage === null ? (
-                            <p className="mx-auto w-full max-w-3xl px-4 py-8 text-sm" data-testid="not-in-store">
-                                This app is not in the store. An app is listed while it has a site deployed.
                             </p>
                         ) : route.terms ? (
                             <TermsView page={shownPage} />

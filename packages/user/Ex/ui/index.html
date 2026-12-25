@@ -1,0 +1,28 @@
+<!doctype html>
+<!--
+    The exchange: the page of the app on the account `ex`, shown in Home's
+    frame. A VIEW of the app's client plugin through ONE contract,
+    src/hooks.ts: it opens live queries and sends intents; it builds no
+    transaction, signs nothing and names no service. The mock
+    (vite.mock.config.mts) is this same file with the dummy hooks; the lines
+    marked data-live are what only a node can answer.
+
+    Sizes: every control is at least 44 px high; one column of tabs at
+    700 px and narrower. Dark, light or the device's: the person's setting.
+-->
+<html lang="en">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+        <meta name="referrer" content="no-referrer" />
+        <meta name="color-scheme" content="light dark" />
+        <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%232f5fd0'/%3E%3Cpath d='M8 22l5-7 4 4 7-10' fill='none' stroke='%23fff' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
+        <title>Exchange</title>
+        <script src="/common/preferences.js" data-live></script>
+        <link rel="modulepreload" href="/common/common-lib.js" data-live />
+    </head>
+    <body>
+        <div id="root"></div>
+        <script type="module" src="/src/main.tsx"></script>
+    </body>
+</html>

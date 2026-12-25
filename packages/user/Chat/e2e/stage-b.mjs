@@ -1,5 +1,5 @@
 // stage-b.mjs: Chat's stages A and B (and D as far as the mailbox carries it) in a headless Chromium, through
-// the Home dock, against the scratch chain (~/agents/app/forum-build/chat/notes/README.md; chain-up.sh).
+// the Home dock, against the scratch chain (made outside this repository; CHAT_LIB names its e2e library).
 //
 //   /opt/homebrew/opt/node@22/bin/node packages/user/Chat/e2e/stage-b.mjs
 //
@@ -11,17 +11,21 @@
 // that has both pages open measures THAT (its COST line says DIRECT, from what was counted). The mailbox's own
 // costs are measured in one step (B3m) with the other side AWAY each time, which is when the mailbox is used:
 // those lines say MAILBOX, and the step fails if no transaction was counted.
-// Pictures: ~/agents/app/forum-build/chat/logs/stage-b/.
+// Pictures: SHOTS, or the system's temporary folder under chat-e2e/stage-b.
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import zlib from "node:zlib";
 import { execFileSync } from "node:child_process";
 
-import { launch, newDevice, signUp, signIn, openApp, appFrame, fund, testName, until, sleep, originOf } from "/Users/dlarimer/agents/app/forum-build/chat/notes/e2e/chat-lib.mjs";
+// The scratch chain's e2e library is not in this repository: CHAT_LIB names it (as Home/ui/e2e/peer.mjs does).
+const libPath = process.env.CHAT_LIB;
+if (!libPath) throw new Error("CHAT_LIB: the path of the scratch chain's e2e library (chat-lib.mjs)");
+const { launch, newDevice, signUp, signIn, openApp, appFrame, fund, testName, until, sleep, originOf } = await import(libPath);
 import { openSettingsAt, leaveSettings } from "../../Home/ui/e2e/settings-steps.mjs";
 
 const HERE = path.dirname(new URL(import.meta.url).pathname);
-const SHOTS = process.env.SHOTS ?? "/Users/dlarimer/agents/app/forum-build/chat/logs/stage-b";
+const SHOTS = process.env.SHOTS ?? path.join(os.tmpdir(), "chat-e2e", "stage-b");
 fs.mkdirSync(SHOTS, { recursive: true });
 const UPTO = Number(process.env.UPTO ?? 99);
 

@@ -210,6 +210,22 @@ declared as a hit region (the wallet's tabs, the landing page's cards) is
 the key it stands for, and anything else reaches the view as a mouse
 message (rows of the wallet's lists).
 
+A view may ask clpsi to bring another app to the front
+(`term::client().open(app)`: the landing page's cards, the wallet's way to
+the bridge) and for clpsi's own sign-in screen (`sign_in(then)`). clpsi
+acts on either only for the view you are in, and only as what follows a
+key you gave that view (a press on a hit region is that key; the number the
+landing page waits a moment on still counts, until you do anything else).
+A view that is not in front, a view under clpsi's own sign-in screen or
+under a question, a view that was brought up for another app's decision,
+and a view that asks of itself (at its start, on its timer, in a loop) are
+not heard: what they ask is dropped, not kept, and they are told nothing
+either way. The sign-in screen is one screen however often it is asked for
+(what you typed there stays), and F1, Ctrl-G or a press on the bar's
+`clpsi` leave it. An `open` that follows no key of yours is dropped: the
+browser's dock asks you on its own bar before an app is opened by code,
+clpsi has no such question yet, and that is left.
+
 ## The headless mode
 
 `--keys` is keys and waits, separated by spaces: a key (`a`, `:`, `Enter`,

@@ -1,0 +1,27 @@
+/* The page's three typefaces, served from the page's own folder: nothing is fetched from elsewhere.
+   The files are the latin subsets of the Fontsource release 5.2.6 of each family
+   (@fontsource-variable/dm-sans, @fontsource/alfa-slab-one, @fontsource/barlow-condensed), unchanged.
+   Their licence, the SIL Open Font License 1.1, is OFL.txt beside them. */
+@font-face {
+    font-family: "DM Sans Variable";
+    font-style: normal;
+    font-display: swap;
+    font-weight: 100 1000;
+    src: url(./dm-sans-latin-wght-normal.woff2) format("woff2-variations");
+}
+
+@font-face {
+    font-family: "Alfa Slab One";
+    font-style: normal;
+    font-display: swap;
+    font-weight: 400;
+    src: url(./alfa-slab-one-latin-400-normal.woff2) format("woff2");
+}
+
+@font-face {
+    font-family: "Barlow Condensed";
+    font-style: normal;
+    font-display: swap;
+    font-weight: 600;
+    src: url(./barlow-condensed-latin-600-normal.woff2) format("woff2");
+}

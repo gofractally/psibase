@@ -19,6 +19,14 @@ import { memorySubscribed } from "./subscribed";
 import { type TableChannel, type TableStore, createTableStore, memoryBackend } from "./tables";
 
 const turns = () => new Promise((r) => setTimeout(r, 5));
+/** Until `check` holds: the turns in between are the host's own (a plugin's file is compiled off this thread). */
+const until = async (check: () => boolean, what: string) => {
+    const deadline = Date.now() + 5000;
+    while (!check()) {
+        if (Date.now() > deadline) throw new Error(`never: ${what}`);
+        await new Promise((r) => setTimeout(r, 1));
+    }
+};
 
 /** A smallest client plugin (wasm-module.test.ts): memory, alloc, deliver, schema, _initialize. */
 const smallest = (): Uint8Array => {
@@ -53,10 +61,20 @@ const nothing = { log: [], outside: [], hostCalls: [], nextDeadline: 0 };
 /**
  * A host of `user` whose store is over `kept` and tells and hears on `air`. Its plugins are the smallest module;
  * what they do is played: a test makes a plugin's host calls (`call`) and reads what each was answered (`replies`).
- * The stand-in broker keeps what it is told changed (`changed`) and answers it with `outcome`, when a test gave one.
+ * The stand-in broker keeps what it is told changed (`changed`) and answers it with `outcome`, when a test gave one,
+ * and keeps every plugin start there was (`started`).
+ *
+ * `node`: THE NETWORK SERVES EACH APP'S PLUGIN FILE WITH A CONTENT ID (`serves`: for each app its file's version;
+ * "broken": bytes that are no module; an app that is not there has none), so that this host asks for the file again
+ * when a page of the app connects and starts another file in the place of the one that runs (host.ts `fresh`, `run`,
+ * `gone`). Without `node`: a module with no content id, which is never asked for again.
  */
-const made = (kept: ReturnType<typeof memoryBackend>, air: (name: string) => TableChannel, user = "alice") => {
+type Served = Map<string, number | "broken">;
+const made = (kept: ReturnType<typeof memoryBackend>, air: (name: string) => TableChannel, user = "alice", node?: { serves: Served }) => {
     const real = createTableStore(user, kept, undefined, { chain: "c0ffee", channel: air });
+    const tagOf = (version: number | "broken") => `"file-${version}"`;
+    const fileOf = (version: number | "broken") => new Response((version === "broken" ? Uint8Array.of(1, 2, 3) : smallest()) as BodyInit, { headers: { ETag: tagOf(version) } });
+    const started: string[] = [];
     /** Every call the host made of the store, as it made it. */
     const asked: unknown[][] = [];
     let stopped = 0;
@@ -75,7 +93,17 @@ const made = (kept: ReturnType<typeof memoryBackend>, air: (name: string) => Tab
         session: 1,
         token: () => "the-token",
         subscribed: memorySubscribed(),
-        loadPlugin: async () => new WebAssembly.Module(smallest() as BufferSource),
+        loadPlugin: async (app: string) => {
+            if (!node) return new WebAssembly.Module(smallest() as BufferSource);
+            const version = node.serves.get(app);
+            return version === undefined ? undefined : fileOf(version);
+        },
+        // (As deps.ts `pluginAgain`: "the same" for the content id the host has, the file where it is another, "none" where there is none.)
+        pluginAgain: async (app: string, tag: string | undefined) => {
+            const version = node!.serves.get(app);
+            if (version === undefined) return { file: "none", block: 0 };
+            return tag === tagOf(version) ? { file: "same", block: 0 } : { file: fileOf(version), block: 0 };
+        },
         tables,
         now: () => 1_000,
         setTimeout: () => undefined,
@@ -91,7 +119,7 @@ const made = (kept: ReturnType<typeof memoryBackend>, air: (name: string) => Tab
     inner.start = async () =>
         void (inner.broker = {
             listen: () => undefined,
-            addPlugin: () => nothing,
+            addPlugin: (app: string) => (started.push(app), nothing),
             setFuelApp: () => undefined,
             live: () => {
                 opened.push(++requests);
@@ -121,7 +149,7 @@ const made = (kept: ReturnType<typeof memoryBackend>, air: (name: string) => Tab
         await turns();
         return { channel, got };
     };
-    return { host, call, page, asked, changed, opened, answer, stops: () => stopped, tables: real };
+    return { host, call, page, asked, changed, opened, answer, started, stops: () => stopped, tables: real };
 };
 
 const write = (table: string, key: string, value: string | null) => ({ table, key, value, check: false, expect: null });
@@ -253,5 +281,56 @@ describe("two hosts that run one plugin over the same rows", () => {
         await two.tables.get("contacts", "Contact", "B0B0", "shared");
         await one.call("contacts", "table_apply", { writes: [write("Contact", "B0B0", "11")], buckets: CONTACT });
         expect(two.changed).toEqual([]);
+    });
+});
+
+// A HOST STARTS AN APP'S NEWER PLUGIN FILE IN THE PLACE OF THE ONE THAT RUNS when a page of the app connects and the
+// node gives another file, and stops giving an app's module anything when the node says the app has none any more
+// (gofractally/psibase#2705: host.ts `fresh`, `run`, `gone`; host-plugin-updated.test.ts). The host listens for an
+// APP, whichever instance of its plugin runs.
+describe("a plugin that the host started in the place of another, over the same rows", () => {
+    const CONTACT = [{ table: "Contact", bucket: "shared" }];
+    const stale = (got: Payload[]) => got.some((payload) => payload.kind === "state" && payload.state.status === "stale");
+
+    it("is told once of a write another host kept, not once for each start there was", async () => {
+        const kept = memoryBackend();
+        const air = hub();
+        const one = made(kept, air);
+        const node = { serves: new Map([["contacts", 1]]) as Served };
+        const two = made(kept, air, "alice", node);
+        await one.host.plugin("contacts");
+        await two.page("contacts");
+        await until(() => two.started.length === 1, "the app's plugin is started");
+        // The app was upgraded on the network; a second page of it connects.
+        node.serves.set("contacts", 2);
+        await two.page("contacts");
+        await until(() => two.started.length === 2, "the app's new plugin is started in the place of the one that ran");
+        await two.call("contacts", "table_range", { table: "Contact", page: first, bucket: "shared" });
+        await one.call("contacts", "table_apply", { writes: [write("Contact", "B0B0", "11")], buckets: CONTACT });
+        expect(two.changed).toEqual([["contacts", "Contact", ["B0B0"]]]);
+    });
+
+    it("an app that has no client plugin on the network any more is told nothing more, and is told again once it has one again", async () => {
+        const kept = memoryBackend();
+        const air = hub();
+        const one = made(kept, air);
+        const node = { serves: new Map([["contacts", 1]]) as Served };
+        const two = made(kept, air, "alice", node);
+        await one.host.plugin("contacts");
+        const before = await two.page("contacts");
+        await until(() => two.started.length === 1, "the app's plugin is started");
+        await two.call("contacts", "table_range", { table: "Contact", page: first, bucket: "shared" });
+        // The app's site has no client plugin any more; a second page of it connects, and the page that was open is told.
+        node.serves.delete("contacts");
+        await two.page("contacts");
+        await until(() => stale(before.got), "the page that was open is told the app has no plugin any more");
+        await one.call("contacts", "table_apply", { writes: [write("Contact", "B0B0", "11")], buckets: CONTACT });
+        expect([two.stops(), two.changed]).toEqual([1, []]);
+        // The app has a client plugin again; a third page connects, and the host starts it.
+        node.serves.set("contacts", 3);
+        await two.page("contacts");
+        await until(() => two.started.length === 2, "the app's plugin is started again");
+        await one.call("contacts", "table_apply", { writes: [write("Contact", "CA01", "22")], buckets: CONTACT });
+        expect(two.changed).toEqual([["contacts", "Contact", ["CA01"]]]);
     });
 });

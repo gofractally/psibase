@@ -16,14 +16,24 @@ const WASI_ALLOWED = ["fd_write", "environ_get", "environ_sizes_get", "clock_tim
 const PSI_ALLOWED = ["send", "log", "now_ms"];
 const REQUIRED_EXPORTS = ["memory", "alloc", "deliver", "schema"];
 
-/** The contract between a module and its client that this client runs (`psibase_client_plugin::CONTRACT`). */
-export const CONTRACT = 1;
+/**
+ * The newest contract between a module and its client that this client runs: the one from which a module is answered
+ * a request more than once (`psibase_client_plugin::CONTRACT_STREAMS`; a view's live query). clpsi runs the same ones
+ * (rust/clpsi/src/wasm.rs `CONTRACTS`). A module says the one it was built for with its export `contract() -> u32`;
+ * a module without one is of version 1.
+ */
+export const CONTRACT = 2;
+/** The oldest contract this client still runs. */
+const OLDEST_CONTRACT = 1;
 export const BUILT_FOR_NEWER = "it was built for a newer terminal than this one: the network's terminal page must be updated";
+export const BUILT_FOR_OLDER = "it was built for an older contract than this terminal runs: ask the app's author for a new build";
 
 export class ModuleRefused extends Error {}
 
 export interface Module {
     readonly name: string;
+    /** The contract the module said it was built for: the shell is told (a view of contract 1 is answered once only). */
+    readonly contract: number;
     /** The module's packed schema. */
     schema(): Uint8Array;
     /** One packed envelope in; the packed envelopes the module sent meanwhile. Throws if it trapped. */
@@ -102,13 +112,16 @@ export const startModule = async (name: string, wasm: Uint8Array, log: (line: st
         _initialize?(): void;
     };
     memory = exports.memory;
-    // The contract the module was built for (a module without the export is of version 1).
-    const contract = exports.contract ? exports.contract() : 1;
+    // The contract the module was built for (a module without the export is of version 1): one this client does
+    // not run is refused before anything of it runs.
+    const contract = exports.contract ? exports.contract() >>> 0 : 1;
     if (contract > CONTRACT) throw new ModuleRefused(`${name}: ${BUILT_FOR_NEWER}`);
+    if (contract < OLDEST_CONTRACT) throw new ModuleRefused(`${name}: ${BUILT_FOR_OLDER}`);
     // A wasm32-wasip1 library sets itself up here.
     exports._initialize?.();
     return {
         name,
+        contract,
         schema() {
             const len = exports.schema(0);
             const ptr = exports.alloc(len);

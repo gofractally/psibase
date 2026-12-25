@@ -63,6 +63,7 @@ import { isVaultKeyMethod, vaultKeyAnswer, vaultKeyRequest } from "./vault-keys"
 import { AskBounds, KEY_DIRECTORY, KEY_HELD, firstContactOf, keyAskAnswer, keyAskNames, keyAskRequest } from "./key-ask";
 import { MARKS_TABLE, type PublishKind, Publications, balanceQuery, billingOf, billingQuery, fuelOf } from "./publications";
 import type { SubscribedStore } from "./subscribed";
+import { SITE_FILTERS, pluginMayHaveChanged } from "./site-changed";
 import { compilePlugin, startPlugin } from "./wasm-module";
 
 // What a page is told. (The same shapes as common-lib's client-plugin.ts.)
@@ -103,6 +104,15 @@ export type Payload =
     | { kind: "event"; session: number; name: string; json: string; block?: number }
     /** The app's plugin asks for its view on `route`, for the request `request`. */
     | { kind: "present"; session: number; route: string; request: string; asker: string; origin: string }
+    /**
+     * THE APP OF THIS CHANNEL WAS UPDATED ON THE NETWORK (gofractally/psibase#2705): the node told, in `block`, that
+     * the app's site changed, and the client plugin this host runs for it was fetched before. THE HOST'S WORD, sent
+     * on the channels of that app and no other (no app is named: a page knows its own; no plugin can send it). It
+     * says that the SITE changed, not that the plugin did: nothing is restarted for it, and the page goes on being
+     * answered as before. Said once, until the app's plugin file has been asked for again (a page of the app
+     * connects: `ClientHost.fresh`).
+     */
+    | { kind: "app-updated"; session: number; block: number }
     /**
      * TO THE DOCK ONLY, on the channel of the app whose page asked (gofractally/psibase#2444): the plugin of
      * `app` needs the person's decision on its own request `request`, and the call that asked is held for it.
@@ -296,6 +306,13 @@ export type SubmitRequest = {
     channel: Channel;
 };
 
+/**
+ * What the node said of an app's client plugin file that was asked for again: it is the SAME as the one of the
+ * content id; the app has NONE; or the file, which is another. `block`: the block the answer is of, where the node
+ * said (0: it did not; it says none with "the same").
+ */
+export type PluginAgain = { file: "same" | "none" | Response; block: number };
+
 export type HostDeps = {
     /** "": nobody is signed in; plugins then answer what is public. */
     user: string;
@@ -315,6 +332,13 @@ export type HostDeps = {
     broker(): Promise<WebAssembly.Module>;
     /** The app's `/client/client-plugin.wasm`; nothing if it has none. */
     loadPlugin(app: string): Promise<WebAssembly.Module | Response | undefined>;
+    /**
+     * THE SAME FILE ASKED FOR AGAIN, by a host that knows what the node gave last (`ClientHost.fresh`). `tag`: the
+     * content id that came with the file its plugin runs from (its `ETag`), sent as `If-None-Match`: the node then
+     * answers "the same" without the file; undefined (the node said the app has none): asked plainly. `atLeast`: as
+     * for `query`. Rejects, with a failure's text, where the node could not be asked or would not say.
+     */
+    pluginAgain(app: string, tag: string | undefined, atLeast: number): Promise<PluginAgain>;
     /** The app's `/cli/cli.wasm`, as the user (as its plugin is fetched); nothing if its site has none. Only asked for the terminal page. */
     loadView?(app: string): Promise<Uint8Array | undefined>;
     /**
@@ -539,6 +563,10 @@ export const tellsOf = (sub: { told: number }, block: number, events: number): b
 type Open = { channel: Channel; id: number; live?: true; reads?: true };
 /** The most live queries one page may have open. */
 export const MAX_LIVE_PER_PAGE = 64;
+/** An app's client plugin file being asked for again (`ClientHost.fresh`): the block the answer must be of at least, the pages whose connect waits for it, and when it is over. */
+type Check = { need: number; pages: Set<Channel>; done: Promise<void> };
+/** What a page whose app's plugin was replaced by a newer one is told, and every call of it is refused with. */
+export const reloadWords = (app: string) => `${app} was updated on the network: reload this page`;
 
 export class ClientHost {
     private broker: Broker | undefined;
@@ -574,8 +602,40 @@ export class ClientHost {
         }));
     }
     private plugins = new Map<string, Promise<boolean>>();
-    /** What stops the store telling this host of rows that changed under a plugin it runs (`tables.watch`), one a plugin. */
-    private watching: (() => void)[] = [];
+    /**
+     * What stops the store telling this host of rows that changed under a plugin it runs (`tables.watch`), by app:
+     * ONE FOR AN APP, whichever instance of its plugin runs (`watch`).
+     */
+    private watching = new Map<string, () => void>();
+    /**
+     * WHAT THE NODE ANSWERED when each app's client plugin file was last asked for (gofractally/psibase#2705).
+     * `runs`: a plugin was started from it; false: the node said the app has none. `tag`: the content id that came
+     * with the file (its `ETag`); none: it came with none, and such a file is never asked for again (there is
+     * nothing to ask with). `asOf`: the block that answer is known to be of (0: not known). An app whose file is
+     * on its way has no entry.
+     */
+    private files = new Map<string, { runs: boolean; tag: string | undefined; asOf: number }>();
+    /** The block of the last change of its site that the node told, for each app this host asked for (`siteChanged`). */
+    private changed = new Map<string, number>();
+    /**
+     * FROM WHICH BLOCK ON THIS HOST HEARS OF CHANGED SITES (`heard`): what the node tells of a later block reaches
+     * it. Undefined: it hears of none now (it has no event connection, or that has not spoken yet; a guest's host
+     * never hears).
+     */
+    private heardFrom: number | undefined;
+    /** The services that tell of changed sites and are heard now (events.ts `heard`). */
+    private heardOf = new Set<string>();
+    /** The apps whose file is being asked for again (`fresh`); for a page, the one of its own app that its connect waits for; and everything its connect waits for. */
+    private checks = new Map<string, Check>();
+    private checked = new Map<Channel, Check>();
+    private waits = new Map<Channel, Promise<void>>();
+    /**
+     * THE PAGES THAT ARE NOT ANSWERED BY THEIR APP'S PLUGIN ANY MORE, each with the words it was told and its calls
+     * are refused with: a page that was open when its app's plugin was replaced by a newer one (it was built for
+     * the one before, and is to be loaded again), and a page that connected when the app's new plugin did not
+     * start. Until the page goes.
+     */
+    private apart = new Map<Channel, string>();
     private channels = new Set<Channel>();
     /** A page's open calls, by the broker's request number. */
     private open = new Map<number, Open>();
@@ -630,13 +690,15 @@ export class ClientHost {
     /**
      * THE SUBSCRIPTIONS THAT ARE HELD (`due`): a plugin's `subscribe` call that is open and was not passed on → its
      * app, and what passes it on. One is here until a moment of its app passes it on (`passOn`), its plugin lets go
-     * of it (`cancelled`), or the host ends: an app holds at most what its plugin has open, and nothing is scheduled.
+     * of it (`cancelled`), the instance that made it is over (`instanceOver`), or the host ends: an app holds at most
+     * what its plugin has open, and nothing is scheduled.
      */
     private held = new Map<number, { app: string; pass: () => void }>();
     /**
      * THE SUBSCRIPTIONS THAT WERE HELD, ARE PASSED ON AND ARE NOT ANSWERED YET (the call → its app): from the moment
      * that passed one on (`passOn`) until the host answers its call, with the node's answer or with a failure
-     * (`answer`), or its plugin lets go of it. Nothing of the app is followed until then: `saysHeld`.
+     * (`answer`), its plugin lets go of it, or the instance that made it is over (`instanceOver`). Nothing of the app
+     * is followed until then: `saysHeld`.
      */
     private passedOn = new Map<number, string>();
     /** The apps whose pages were last told that a subscription of theirs is held (`saysHeld`). */
@@ -713,7 +775,7 @@ export class ClientHost {
      *     `momentFor`, for an app that has no channel here.
      *   - THE EVENT SOCKET, for every app together: where the node said it has no place for this host (1013), it
      *     is asked its queries again THEN (events.ts `moment`), and no timer asks them (the socket's one timer
-     *     there makes a bare probe, which asks nothing until the node keeps it): at once for a page that connected,
+     *     there makes a bare probe, which asks no query until the node keeps it): at once for a page that connected,
      *     which has nothing to show yet; for the others, which would only ask again what was asked, not within the
      *     socket's floor.
      * This host cannot see a press: a page that calls of its own accord is taken for one, and the wait and the
@@ -754,12 +816,13 @@ export class ClientHost {
         if (this.channels.has(channel)) this.moment(channel.app);
     }
 
-    /** A page of `channel.app` is there: its plugin is started if it is not. */
+    /** A page of `channel.app` is there: its plugin is started if it is not, and its file asked for again first if it may be another by now (`fresh`). */
     attach(channel: Channel) {
         this.channels.add(channel);
         this.moment(channel.app, true);
         // A new page view has no floor: it takes the node's head from its first answer (floor.ts).
         if (!this.floors.has(channel)) this.floors.set(channel, 0);
+        this.fresh(channel);
         this.serve(channel);
     }
 
@@ -775,8 +838,11 @@ export class ClientHost {
         const mine = () => this.channels.has(channel) && this.served.get(channel) === turn;
         this.unstarted.delete(channel);
         channel.send({ kind: "state", state: this.stateFor(channel.app, false) });
-        void this.plugin(channel.app).then((there) => {
+        void this.pluginFor(channel).then((there) => {
             if (!mine()) return;
+            // (The app's new plugin did not start: the page is not answered by the one before, and is told why.)
+            const apart = this.apart.get(channel);
+            if (apart !== undefined) return channel.send({ kind: "state", state: { ...this.stateFor(channel.app, false), status: "stale", reason: apart } });
             if (!there)
                 return channel.send({
                     kind: "state",
@@ -811,6 +877,10 @@ export class ClientHost {
         this.served.delete(channel);
         this.unstarted.delete(channel);
         this.floors.delete(channel);
+        this.apart.delete(channel);
+        this.checked.get(channel)?.pages.delete(channel);
+        this.checked.delete(channel);
+        this.waits.delete(channel);
         // THE PAGE'S LIVE QUERIES ARE STOPPED AT THEIR PLUGIN: nobody is there to be answered.
         const lives = this.lives.get(channel);
         this.lives.delete(channel);
@@ -892,9 +962,12 @@ export class ClientHost {
             channel.send({ kind: "reply", id, ok: false, source: "host", code, message });
         if (beside !== undefined && !isBeside(beside)) return fail("bad-arguments", `the byte values of a call are bytes, at most ${CALL_BYTES_MAX} of them together (8 MiB)`);
         this.moment(channel.app);
-        void this.plugin(channel.app).then(
+        void this.pluginFor(channel).then(
             (there) => {
                 if (this.ended) return fail("session-ended", "the session ended");
+                // NOT ANSWERED BY A PLUGIN THE PAGE WAS NOT BUILT FOR: refused, in the words the page was told.
+                const apart = this.apart.get(channel);
+                if (apart !== undefined) return fail("unavailable", apart);
                 if (!there) return fail("unavailable", `${channel.app} has no client plugin`);
                 // THROUGH THE DOCK another app's view can be shown over the one that asked, with nobody
                 // navigating: a request made on a dock's channel is carried so (`Broker::show_others_for`).
@@ -972,10 +1045,12 @@ export class ClientHost {
             mine!.delete(id);
             end(message);
         };
-        void this.plugin(channel.app).then(
+        void this.pluginFor(channel).then(
             (there) => {
                 if (!wanted()) return;
                 if (this.ended) return fail("the session ended");
+                const apart = this.apart.get(channel);
+                if (apart !== undefined) return fail(apart);
                 if (!there) return fail(`${channel.app} has no client plugin`);
                 const outcome = this.broker!.live(channel.app, query, this.deps.now());
                 if (outcome.error !== null) fail(outcome.error);
@@ -1055,12 +1130,17 @@ export class ClientHost {
         this.callOver();
         for (const wake of this.wakes.values()) this.deps.clearTimeout(wake.timer);
         this.wakes.clear();
-        for (const stop of this.watching.splice(0)) stop();
+        for (const stop of this.watching.values()) stop();
+        this.watching.clear();
         this.asks.clear();
         this.lives.clear();
         this.channels.clear();
         this.served.clear();
         this.floors.clear();
+        this.apart.clear();
+        this.checked.clear();
+        this.checks.clear();
+        this.waits.clear();
     }
 
     // --------------------------------------------------------- plugins
@@ -1099,27 +1179,14 @@ export class ClientHost {
                 void habit.then((subscribed) => {
                     if (subscribed && !this.ended) this.events().prepare();
                 });
+                // (The block the node's answer is of: its stamp on the file; without one, the block the node had been seen at when it was asked.)
+                const seen = this.seen;
                 const [source] = await Promise.all([this.deps.loadPlugin(app), this.start()]);
-                if (!source) return false;
-                const module = source instanceof WebAssembly.Module ? source : await compilePlugin(app, source);
-                const running = await startPlugin(app, module, (line) => this.deps.log(`[${app}] ${line}`), this.deps.now);
-                this.schemas.set(app, running.schema());
-                this.process(this.broker!.addPlugin(app, running, this.deps.now()));
-                // A ROW OF ONE OF ITS KEPT TABLES CHANGED UNDER IT: another host of this user (another tab, where
-                // each page has its own host) runs the same plugin over the same rows and kept a write. The store
-                // says which table and which keys, never a row and never this host's own writes (tables.ts,
-                // `watch`); the plugin is told by the broker, as the host (`table_changed`), reads what it wants by
-                // the same `table_*` calls as ever, and answers its live queries again. Nothing is asked on a timer.
-                // (Until this host ends: `end` stops it. A host that was given no store has nothing to hear.)
-                // NOT THE HOST'S OWN TABLE under the app's name (publications.ts keeps its marks as `MARKS_TABLE` of
-                // `key-roots`): it is no table of the plugin's, and the plugin is told nothing of it.
-                const stop = this.deps.tables?.watch?.(app, (table, keys) => {
-                    if (app === KEY_ROOTS_APP && table === MARKS_TABLE) return;
-                    this.process(this.broker!.tableChanged(app, table, keys, this.deps.now()));
-                });
-                // (A host that ended while this plugin was starting has stopped listening already: no longer than this line.)
-                if (stop && this.ended) stop();
-                else if (stop) this.watching.push(stop);
+                if (!source) {
+                    this.files.set(app, { runs: false, tag: undefined, asOf: seen });
+                    return false;
+                }
+                await this.run(app, source, source instanceof WebAssembly.Module ? seen : blockNumber(Number(source.headers.get("Psibase-Block") ?? 0)) || seen);
                 // A plugin that subscribed last time and has not by now no longer does: forgotten.
                 void habit.then((subscribed) => {
                     if (subscribed)
@@ -1143,6 +1210,282 @@ export class ClientHost {
             );
         }
         return started;
+    }
+
+    /**
+     * STARTS `source` AS `app`'S CLIENT PLUGIN, in the place of the instance that runs if one does. The broker ends
+     * that one as it adds this (what it was to answer fails as `instance-ended`, what it had asked is forgotten)
+     * and tells this host nothing of what the ended instance had asked of it: that is dropped here (`instanceOver`).
+     * THROWS, WITH NOTHING CHANGED, where the file is no client plugin, is of a contract this host does not run, or
+     * has a schema the broker cannot read: what ran still runs.
+     */
+    private async run(app: string, source: WebAssembly.Module | Response, asOf: number) {
+        const tag = source instanceof WebAssembly.Module ? undefined : source.headers.get("ETag") || undefined;
+        const module = source instanceof WebAssembly.Module ? source : await compilePlugin(app, source);
+        const running = await startPlugin(app, module, (line) => this.deps.log(`[${app}] ${line}`), this.deps.now);
+        const schema = running.schema();
+        const outcome = this.broker!.addPlugin(app, running, this.deps.now());
+        if (outcome.error != null) throw new Error(outcome.error);
+        const before = this.files.get(app);
+        if (before?.runs) this.instanceOver(app);
+        this.schemas.set(app, schema);
+        this.files.set(app, { runs: true, tag, asOf });
+        if (before) {
+            // (Not the first answer for this app: whoever asks from here on is answered by this one.)
+            this.plugins.set(app, Promise.resolve(true));
+            this.leftBehind(app);
+        }
+        // (After the pages of before were set apart: what the new instance says at its start is not theirs.)
+        this.process(outcome);
+        this.watch(app);
+    }
+
+    /**
+     * A ROW OF ONE OF ITS KEPT TABLES CHANGED UNDER `app`'S PLUGIN: another host of this user (another tab, where
+     * each page has its own host) runs the same plugin over the same rows and kept a write. The store says which
+     * table and which keys, never a row and never this host's own writes (tables.ts, `watch`); the plugin is told by
+     * the broker, as the host (`table_changed`), reads what it wants by the same `table_*` calls as ever, and answers
+     * its live queries again. Nothing is asked on a timer. (A host that was given no store has nothing to hear.)
+     *
+     * ONE FOR AN APP, whichever instance of its plugin runs: a plugin that is started in the place of another
+     * (`run`) is told through the one that is there, once for a change. Until this host ends (`end`), or the app has
+     * no client plugin any more (`gone`: its module is given nothing more).
+     *
+     * NOT THE HOST'S OWN TABLE under the app's name (publications.ts keeps its marks as `MARKS_TABLE` of
+     * `key-roots`): it is no table of the plugin's, and the plugin is told nothing of it.
+     */
+    private watch(app: string) {
+        if (this.watching.has(app)) return;
+        const stop = this.deps.tables?.watch?.(app, (table, keys) => {
+            if (app === KEY_ROOTS_APP && table === MARKS_TABLE) return;
+            this.process(this.broker!.tableChanged(app, table, keys, this.deps.now()));
+        });
+        // (A host that ended while this plugin was starting has stopped listening already: no longer than this line.)
+        if (stop && this.ended) stop();
+        else if (stop) this.watching.set(app, stop);
+    }
+
+    // --------------------------- a plugin that was upgraded on the network
+
+    /** The block an answer about `app`'s file must be of, at least, for everything the node told (or could not tell this host) to be in it. */
+    private need(app: string): number {
+        return Math.max(this.heardFrom ?? 0, this.changed.get(app) ?? 0);
+    }
+
+    /**
+     * WHETHER THE NODE MAY GIVE ANOTHER FILE for `app`'s client plugin than it gave this host last
+     * (gofractally/psibase#2705). It may where the node TOLD that the app's site changed in a block after the one
+     * its answer is known to be of. And WHAT THIS HOST COULD NOT HEAR IT DOES NOT ASSUME: it may while the host
+     * hears of no changed site at all (no event connection: a user's host has one once a plugin of it subscribed,
+     * a guest's never hears), and for an answer of a block before the one the host hears from. Not for an app whose
+     * file is on its way (it is being asked for now), and not for a file that came with no content id.
+     */
+    private mayHaveChanged(app: string): boolean {
+        const file = this.files.get(app);
+        if (!file || (file.runs && file.tag === undefined)) return false;
+        return this.heardFrom === undefined || file.asOf < this.need(app);
+    }
+
+    /**
+     * A PAGE CONNECTS: THIS IS THE ONLY MOMENT A PLUGIN IS REPLACED. Never in the middle of a page's use of it
+     * because an event came, and never on a clock. Where the node may give another file than this host has
+     * (`mayHaveChanged`), the file is asked for again, conditionally, and the page is answered by nothing until the
+     * node has said (`pluginFor`):
+     *   - for THE PAGE'S OWN APP;
+     *   - for every app whose plugin runs here WITH NO PAGE OF ITS OWN (no attached channel is its app's): one that
+     *     another app's plugin addressed (`load_plugin`), the fuel app's, the wallet's. It has no page that could
+     *     connect, so any page's connect is its moment: a person with only the exchange open has the wallet's new
+     *     plugin after loading the exchange again. A plugin that HAS a page is left to that page's connect.
+     * TWO PAGES THAT CONNECT AT ONCE ASK ONCE: the answer on its way is the second page's too, unless the node told
+     * of a later change after it was asked for.
+     */
+    private fresh(channel: Channel) {
+        if (this.ended) return;
+        const waits: Promise<void>[] = [];
+        if (this.mayHaveChanged(channel.app)) {
+            const own = this.check(channel.app);
+            own.pages.add(channel);
+            this.checked.set(channel, own);
+            waits.push(own.done);
+        }
+        for (const app of this.files.keys())
+            if (app !== channel.app && this.mayHaveChanged(app) && !this.hasPage(app)) waits.push(this.check(app).done);
+        if (waits.length === 0) return;
+        const all = Promise.all(waits).then(() => undefined);
+        this.waits.set(channel, all);
+        void all.then(() => {
+            if (this.waits.get(channel) === all) this.waits.delete(channel);
+        });
+    }
+
+    /** Whether an attached channel is `app`'s: a page of it, its view in the terminal, or the dock's own channel to its plugin. */
+    private hasPage(app: string): boolean {
+        for (const channel of this.channels) if (channel.app === app) return true;
+        return false;
+    }
+
+    /** `app`'s file is asked for again: the asking that is under way, if what it asked for covers what is needed now; otherwise one more, after it. */
+    private check(app: string): Check {
+        const need = this.need(app);
+        const under = this.checks.get(app);
+        if (under && under.need >= need) return under;
+        const mine: Check = { need, pages: new Set(), done: Promise.resolve() };
+        mine.done = (under?.done ?? Promise.resolve())
+            .then(() => this.askAgain(app, mine))
+            // THE NODE COULD NOT BE ASKED: nothing is known, so nothing changes. What runs keeps running, and the next page that connects asks.
+            .catch((e) => this.deps.log(`${app}: its client plugin could not be asked for again: ${String((e as Error)?.message ?? e)}`))
+            .then(() => {
+                if (this.checks.get(app) === mine) this.checks.delete(app);
+                for (const page of mine.pages) if (this.checked.get(page) === mine) this.checked.delete(page);
+            });
+        this.checks.set(app, mine);
+        return mine;
+    }
+
+    /** `channel`'s app's plugin, for the page: after everything its connect waits for (`fresh`), where it waits. */
+    private pluginFor(channel: Channel): Promise<boolean> {
+        const wait = this.waits.get(channel);
+        return wait ? wait.then(() => this.plugin(channel.app)) : this.plugin(channel.app);
+    }
+
+    /**
+     * ASKS THE NODE FOR `app`'S CLIENT PLUGIN FILE AGAIN, for the pages that connected (`check.pages`), and does
+     * what its answer says:
+     *   - THE SAME FILE (or still none): nothing is restarted and nothing a plugin holds is touched; what is known
+     *     is only of a later block now.
+     *   - ANOTHER FILE: it is started in the place of the one that runs (`run`). The pages that connected are
+     *     answered by it; every other page of the app is told to load again and is refused from then on
+     *     (`leftBehind`). If it does NOT START, the one that runs keeps running for the pages it has, and the pages
+     *     that connected are told why and are answered by neither.
+     *   - NONE where one runs: `gone`.
+     *   - THE NODE COULD NOT BE ASKED: nothing is known, so nothing changes, and the next page that connects asks.
+     * An answer that is not known to be of the block that was needed (the node did not get there in the time it
+     * waits; a "same" comes without a stamp, and counts as of the block the node had been SEEN at when it was
+     * asked) settles nothing for later: the next page that connects asks again.
+     */
+    private async askAgain(app: string, check: Check): Promise<void> {
+        const file = this.files.get(app);
+        // (An answer asked for before this one settled it, or the host is over.)
+        if (this.ended || !file || !this.mayHaveChanged(app)) return;
+        const seen = this.seen;
+        const again = await this.deps.pluginAgain(app, file.runs ? file.tag : undefined, this.need(app));
+        if (this.ended || this.files.get(app) !== file) return;
+        const stamp = blockNumber(again.block);
+        this.saw(stamp);
+        const asOf = stamp || seen;
+        // The app's site was asked about again: its terminal view is asked for again too, by whoever asks next.
+        this.viewFiles.delete(app);
+        if (again.file === "same" || (again.file === "none" && !file.runs)) return void (file.asOf = Math.max(file.asOf, asOf));
+        if (again.file === "none") return this.gone(app, asOf);
+        try {
+            await this.run(app, again.file, asOf);
+        } catch (e) {
+            const why = String((e as Error)?.message ?? e);
+            this.deps.log(`${app}: its client plugin on the network is another, and it does not start: ${why}`);
+            for (const page of check.pages) this.apart.set(page, `${app} was updated on the network, and its new client plugin does not start: ${why}`);
+        }
+    }
+
+    /**
+     * THE PAGES OF `app` THAT WERE OPEN BEFORE ITS PLUGIN WAS REPLACED (every one but those whose connect waited for
+     * the answer): each was built for the plugin before. It is told so, once, in a state that says to load the page
+     * again, and from then on its calls and live queries are refused in those words (`apart`): it is NOT answered by
+     * a plugin it was not built for. Only what comes from the app's own site: its pages, and its view in the
+     * network's terminal. THE DOCK'S OWN CHANNEL to an app's plugin is the dock's code, which an app's upgrade does
+     * not replace and loading the dock again would not change: it goes on with the plugin that runs.
+     */
+    private leftBehind(app: string) {
+        const words = reloadWords(app);
+        for (const channel of this.channels) {
+            if (channel.app !== app || this.checked.has(channel) || this.apart.has(channel)) continue;
+            if (channel.page !== true && !isTerminal(channel)) continue;
+            this.apart.set(channel, words);
+            channel.send({ kind: "state", state: { ...this.stateFor(app, false), status: "stale", reason: words } });
+        }
+    }
+
+    /**
+     * THE APP HAS NO CLIENT PLUGIN ANY MORE: the node said "not there" for the file a plugin runs from. From here on
+     * it is as for an app that never had one (`plugin` answers false: a page is told so, and its calls are refused);
+     * the pages that were open are told to load again; what they had open at the plugin is answered; and what this
+     * host held for the instance is dropped. THE MODULE ITSELF STAYS IN THE BROKER, which ends an instance only by
+     * starting another (rust/psibase_broker): this host asks it nothing more and gives it nothing more (`hostCall`).
+     */
+    private gone(app: string, asOf: number) {
+        this.deps.log(`${app} has no client plugin on the network any more: the one that ran is asked nothing more`);
+        this.instanceOver(app);
+        // (Nor is its module told of rows that change under it: `watch`. An app that has a plugin again is listened for again.)
+        this.watching.get(app)?.();
+        this.watching.delete(app);
+        this.schemas.delete(app);
+        this.files.set(app, { runs: false, tag: undefined, asOf });
+        this.plugins.set(app, Promise.resolve(false));
+        this.leftBehind(app);
+        const words = `${app} has no client plugin`;
+        for (const [request, open] of [...this.open]) {
+            if (open.channel.app !== app) continue;
+            this.open.delete(request);
+            this.refused.delete(request);
+            if (open.live) {
+                this.lives.get(open.channel)?.delete(open.id);
+                open.channel.send({ kind: "live-end", id: open.id, message: words });
+                this.process(this.broker!.cancel(app, request, this.deps.now()));
+            } else {
+                open.channel.send({ kind: "reply", id: open.id, ok: false, source: "host", code: "unavailable", message: words });
+                this.callOver(request);
+            }
+        }
+    }
+
+    /**
+     * What this host held FOR THE INSTANCE of `app`'s plugin that is over: its subscriptions (the node is told; the
+     * instance is not, it is gone), ITS SUBSCRIPTIONS THAT WERE HELD (`held`: each is a call of the instance that is
+     * gone, and with the count dropped below the app's next moment would pass it on: the node asked for what nobody
+     * hears), and the counts of its reads and subscriptions that failed (what the one before could not read is no
+     * reason to make its successor wait).
+     *
+     * AND WHAT WAS SAID OF THEM (`saysHeld`) IS OVER WITH IT:
+     *   - ITS SUBSCRIPTIONS THAT WERE PASSED ON AND ARE NOT ANSWERED (`passedOn`: a page that connects is a moment of
+     *     the app, so the connect that brings the new plugin may have passed one on a moment before). Its
+     *     subscription is dropped above, so no answer ever comes for the call: left there, the app counted as on
+     *     hold for as long as the host lived, and every page of it was told "not live" with nothing held.
+     *   - THAT ITS PAGES WERE TOLD SO (`saidHeld`). Nobody is owed the "live" that ends it: the pages that were told
+     *     are set apart (`leftBehind`, which follows this wherever it is called) or are being connected, and those
+     *     are told what holds when they are served (`serve`). Left there, the next turn of the host told the app's
+     *     pages "live": a second time to the page that connected, and to a page of an app that has no plugin (`gone`).
+     */
+    private instanceOver(app: string) {
+        for (const [number, sub] of [...this.subs]) {
+            if (sub.app !== app) continue;
+            this.subs.delete(number);
+            if (!sub.head) this.socket?.unsubscribe(number);
+        }
+        for (const [id, held] of [...this.held]) if (held.app === app) this.held.delete(id);
+        for (const [id, whose] of [...this.passedOn]) if (whose === app) this.passedOn.delete(id);
+        this.saidHeld.delete(app);
+        this.failedSubs.delete(app);
+        this.failedReads.delete(app);
+    }
+
+    /**
+     * THE NODE TOLD OF A CHANGED SITE (site-changed.ts). FOR AN APP THIS HOST HAS NOT ASKED FOR, NOTHING: the event
+     * is read and one name is looked up (every host that listens is told of every such change on the network, and
+     * anybody can cause one by writing to their own site). For an app it runs, nothing is fetched and nothing is
+     * restarted either: the block is noted, so that the app's file is asked for again when a page of the app next
+     * connects (`fresh`), and the pages of the app that are open are told, ONCE, that the app was updated: not for
+     * a file that is of this block already, and not again while the file is still of before a change they were
+     * told of.
+     */
+    private siteChanged(block: number, body: Uint8Array) {
+        const app = pluginMayHaveChanged(body);
+        if (app === undefined || !this.plugins.has(app)) return;
+        const before = this.changed.get(app) ?? 0;
+        if (block <= before) return;
+        this.changed.set(app, block);
+        const file = this.files.get(app);
+        if (!file || file.asOf >= block || file.asOf < before) return;
+        for (const channel of this.channels)
+            if (channel.app === app && !this.apart.has(channel)) channel.send({ kind: "app-updated", session: this.deps.session, block });
     }
 
     // ------------------------------------------------- what comes out
@@ -1197,6 +1540,9 @@ export class ClientHost {
      *   - ONLY PAGES (`Channel.page`), not the dock's own channel to an app's plugin: the dock takes "not live"
      *     there for a host that lost the network (it ends that channel's live queries and shows what it had, without
      *     the reason and the "Try again" of a query that failed). A held subscription is not that.
+     *   - NOT A PAGE THAT WAS SET APART (`apart`: told to load again, or that its app's new plugin does not start):
+     *     it is not answered by the plugin whose subscription this is, and a state told to it after its "stale"
+     *     would read as if it were served again.
      *   - NOT A GUEST'S: nothing of a service is followed for a guest at all, and its plugin was told so
      *     (`not-signed-in`).
      *   - While the socket's own word is not "live", that word is what a page was told and is told (`stateTo`).
@@ -1211,7 +1557,8 @@ export class ClientHost {
             else this.saidHeld.delete(app);
             if (this.socketWord().status !== "live") continue;
             for (const channel of this.channels)
-                if (channel.app === app && channel.page === true && this.plugins.has(app)) channel.send({ kind: "state", state: this.stateTo(channel) });
+                if (channel.app === app && channel.page === true && this.plugins.has(app) && !this.apart.has(channel))
+                    channel.send({ kind: "state", state: this.stateTo(channel) });
         }
     }
 
@@ -1323,14 +1670,16 @@ export class ClientHost {
                 // A name of the HOST's own events (`REQUEST_WAITING`): not a plugin's to emit.
                 this.deps.log(`${app}: its plugin emitted ${JSON.stringify(message.method.slice(0, 40))}, a name of the host's own events: not passed on`);
             } else {
-                const pages = [...this.channels].filter((channel) => channel.app === app);
+                // (A page set apart is not this instance's, and is sent nothing of it: `apart`. Asked again when the
+                // names are there, since a page may be set apart while they are looked up.)
+                const pages = [...this.channels].filter((channel) => channel.app === app && !this.apart.has(channel));
                 if (!pages.length) continue;
                 const body = this.deps.pql?.displayAccounts(app, message.json, this.floorOf(pages)) ?? message.json;
                 const epoch = this.epoch;
                 const send = (json: string) => {
                     if (epoch !== this.epoch) return;
                     for (const page of pages)
-                        if (this.channels.has(page))
+                        if (this.channels.has(page) && !this.apart.has(page))
                             page.send({ kind: "event", session: this.deps.session, name: message.method, json, ...eventBlock(this.floors.get(page)) });
                 };
                 if (typeof body === "string") send(body);
@@ -1424,6 +1773,9 @@ export class ClientHost {
                 }
             return;
         }
+        // A MODULE WHOSE APP HAS NO CLIENT PLUGIN ANY MORE (`gone`; the broker cannot end it): it is given nothing here.
+        if (call.from !== "host" && this.files.get(call.app)?.runs === false)
+            return call.notification || this.fail(id, failure("host", `${call.app} has no client plugin on the network any more`));
         let args: any;
         try {
             args = JSON.parse(call.json);
@@ -1842,7 +2194,7 @@ export class ClientHost {
                 // WHOSE CHAIN: the broker's stamps on the call itself, never a word of the
                 // plugin's. `call.app` is the app whose plugin asks for its view; `call.origin`
                 // is the app whose PAGE made the call at the root of this chain of requests.
-                const pages = [...this.channels].filter((c) => c.app === call.app);
+                const pages = [...this.channels].filter((c) => c.app === call.app && !this.apart.has(c));
                 // THE DOCK: the page that asked (the request at the root of this chain) is an app's page in
                 // the dock, and the broker handed this out to be SHOWN (not a notification: only a request
                 // made on a dock's channel is). The dock is told, on that page's own channel, whose approval
@@ -2297,8 +2649,10 @@ export class ClientHost {
         const no = (message: string) => channel.send({ kind: "view-module", id, ok: false, message });
         if (!isTerminal(channel) || channel.app === SHELL_APP) return no("only the network's terminal page runs an app's terminal view");
         const app = channel.app;
-        void Promise.all([this.plugin(app), this.viewFile(app)]).then(
+        void (this.waits.get(channel) ?? Promise.resolve()).then(() => Promise.all([this.plugin(app), this.viewFile(app)])).then(
             ([there, wasm]) => {
+                const apart = this.apart.get(channel);
+                if (apart !== undefined) return no(apart);
                 const schema = this.schemas.get(app);
                 if (!wasm) return no(`${app} has no view for a terminal`);
                 if (!there || !schema) return no(`${app} has no client plugin`);
@@ -2635,7 +2989,32 @@ export class ClientHost {
     }
 
     private events(): EventSocket {
-        return (this.socket ??= createEventSocket(
+        if (this.socket) return this.socket;
+        const socket = (this.socket = this.eventSocket());
+        // WHAT THE HOST ITSELF LISTENS FOR is registered here, before the socket has a connection, and goes with
+        // each connection's first request (events.ts `register`: one filter for a service, whoever listens to
+        // it). Of changed sites a signed-in user's host is told, and no other: the node tells a guest of blocks
+        // only.
+        if (this.deps.user)
+            for (const filter of SITE_FILTERS)
+                socket.register({ ...filter, event: (block, body) => this.siteChanged(block, body), heard: (block) => this.heard(filter.service, block) });
+        return socket;
+    }
+
+    /**
+     * One of the services that tell of changed sites is heard from `block` on (undefined: not now). THE HOST HEARS
+     * OF CHANGED SITES ONLY WHILE EVERY ONE OF THEM IS HEARD: an app's plugin is served by either store, and what
+     * one of them could not tell is not assumed because the other is heard. (All that are heard on a connection
+     * are heard from the same block: the node's first answer on it, or the block a fork switch names.)
+     */
+    private heard(service: string, block: number | undefined) {
+        if (block === undefined) this.heardOf.delete(service);
+        else this.heardOf.add(service);
+        this.heardFrom = this.heardOf.size === SITE_FILTERS.length ? block : undefined;
+    }
+
+    private eventSocket(): EventSocket {
+        return createEventSocket(
             { ...this.deps.socket, token: this.deps.token, setTimeout: this.deps.setTimeout, now: () => this.deps.now() },
             {
                 state: (state) => {
@@ -2662,7 +3041,7 @@ export class ClientHost {
                     const now = this.socketWord();
                     if (now.status === before.status && now.reason === before.reason) return;
                     for (const channel of this.channels)
-                        if (this.plugins.has(channel.app))
+                        if (this.plugins.has(channel.app) && !this.apart.has(channel))
                             channel.send({ kind: "state", state: this.stateTo(channel) });
                 },
                 head: (block) => {
@@ -2727,8 +3106,13 @@ export class ClientHost {
                     if (!tellsOf(sub, block, bodies.length)) return;
                     this.next(number, sub, block, null, bodies.map(toHex));
                 },
-                // The chain switched forks: what was held of the other branch is no floor (the socket ends the subscriptions itself).
-                reset: () => this.dropFloors("the chain switched forks", false),
+                // The chain switched forks: what was held of the other branch is no floor (the socket ends the subscriptions itself),
+                // and what each app's file was known to be of, and what was told of its site, were of that branch.
+                reset: () => {
+                    this.dropFloors("the chain switched forks", false);
+                    for (const file of this.files.values()) file.asOf = 0;
+                    this.changed.clear();
+                },
                 ended: (number, reason) => {
                     const sub = this.subs.get(number);
                     if (!sub) return;
@@ -2736,7 +3120,7 @@ export class ClientHost {
                     this.fail(sub.call, reason);
                 },
             },
-        ));
+        );
     }
 
     /**

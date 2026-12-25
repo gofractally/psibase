@@ -14,8 +14,8 @@
 //! stranger's word: it is drawn in quotes, as the contract's own claim,
 //! beside the contract's address, and never where a name is.
 
-use crate::queries::{batch, mine, public, relay, wallet};
-use ethereum_client_api::{batch_status, coin_text, coin_units, eth, status, EthCall};
+use crate::queries::{batch, mine, moves, public, relay, wallet};
+use ethereum_client_api::{batch_status, coin_text, coin_units, eth, move_state, status, EthCall};
 use psibase_client_plugin::kind;
 use psibase_client_plugin::live::Live;
 
@@ -90,6 +90,16 @@ pub enum Prompt {
     WithdrawAmount,
     /// A proof to publish: the path of a file that holds its steps.
     ProofFile,
+    /// A deposit to bring over: its Ethereum transaction's hash.
+    DepositHash,
+    /// WHICH of several deposits a key is for: the first digits of its
+    /// transaction's hash, as its line shows them.
+    WhichBring,
+    WhichForget,
+    /// The account's own Ethereum node, and its own beacon node: an
+    /// `https://` address each (empty: none).
+    OwnNode,
+    OwnBeacon,
 }
 
 impl Prompt {
@@ -97,6 +107,8 @@ impl Prompt {
     fn room(self) -> usize {
         match self {
             Prompt::ProofFile => 400,
+            // (As long as the plugin takes an address of a node.)
+            Prompt::OwnNode | Prompt::OwnBeacon => 200,
             _ => 80,
         }
     }
@@ -145,6 +157,27 @@ pub enum Ask {
         token: u32,
         recipient: String,
     },
+    /// A deposit sent from any wallet, by its transaction's hash as it
+    /// was typed: followed, and read.
+    DepositAdd {
+        hash: String,
+    },
+    /// Ethereum is read once for the deposits on the list.
+    DepositRead,
+    /// The proof that is ready for this deposit is published.
+    DepositBring {
+        hash: String,
+    },
+    DepositForget {
+        hash: String,
+    },
+    /// The account's own Ethereum node, and its own beacon node, as typed.
+    ServersOwn {
+        address: String,
+    },
+    BeaconsOwn {
+        address: String,
+    },
 }
 
 /// What became of something asked.
@@ -156,6 +189,8 @@ pub enum Heard {
     Proved(Vec<String>),
     /// The Ethereum calls, to be shown in the order they are to be sent.
     Calls(Vec<EthCall>),
+    /// It was done, and no transaction of this network was needed for it.
+    Done,
 }
 
 /// Why it was not done: the failure's kind, and its words.
@@ -210,6 +245,13 @@ pub struct Model {
     /// What the plugin says of the vault that holds the keys of the
     /// account's own Ethereum wallet, in its words; empty: nothing.
     pub wallet_said: String,
+
+    /// The deposits the account brings over itself, as the plugin says
+    /// them, and its own Ethereum node and beacon node (empty: none).
+    pub moves: Option<moves::DataMoves>,
+    pub moves_failed: String,
+    pub own_node: String,
+    pub own_beacon: String,
 
     /// Which of the user's lists the Activity shows: 0 withdrawals, 1
     /// deposits, 2 what the vault keeps.
@@ -459,6 +501,73 @@ impl Model {
         };
     }
 
+    /// An answer of the deposits the account brings over itself, and of
+    /// its own two nodes.
+    pub fn moves(&mut self, item: Result<Live, String>) {
+        match read!(moves, item) {
+            Ok((_, data, failed)) => {
+                self.moves_failed = failed;
+                let data = data.map(|data| (data.moves, data.servers, data.beacons));
+                let (moves, servers, beacons) = data.unwrap_or_default();
+                self.moves = moves.flatten();
+                self.own_node = servers.flatten().map(|s| s.own).unwrap_or_default();
+                self.own_beacon = beacons.flatten().map(|s| s.own).unwrap_or_default();
+            }
+            Err(why) => self.moves_failed = why,
+        }
+    }
+
+    /// The deposits the account brings over itself.
+    fn own_deposits(&self) -> &[moves::DataMovesDeposits] {
+        self.moves.as_ref().map_or(&[], |moves| &moves.deposits)
+    }
+
+    /// The deposits `o` may be for: each whose proof the plugin says is
+    /// ready, and that is not being brought over now.
+    fn ready(&self) -> Vec<String> {
+        self.own_deposits()
+            .iter()
+            .filter(|d| d.state as u8 == move_state::READY && !d.bringing)
+            .map(|d| d.hash.clone())
+            .collect()
+    }
+
+    /// The deposits `x` may be for: THE PLUGIN'S OWN RULE, and no other
+    /// is made here: every one that is not being brought over now.
+    fn free(&self) -> Vec<String> {
+        self.own_deposits()
+            .iter()
+            .filter(|d| !d.bringing)
+            .map(|d| d.hash.clone())
+            .collect()
+    }
+
+    /// `o` for the deposit `hash`: said which, and asked of the plugin.
+    fn bring(&mut self, hash: String) -> Vec<Ask> {
+        self.say(Ok(format!("Bringing 0x{} over…", short(&hash, 8))));
+        vec![Ask::DepositBring { hash }]
+    }
+
+    /// The one of `among` whose hash begins with what was typed (with or
+    /// without `0x`, in either case); said why where it is none, or more
+    /// than one.
+    fn which(&mut self, typed: &str, among: Vec<String>) -> Option<String> {
+        let digits = typed.trim().to_ascii_lowercase();
+        let digits = digits.strip_prefix("0x").unwrap_or(&digits);
+        let mut begin = among.into_iter().filter(|hash| hash.starts_with(digits));
+        match (digits.is_empty(), begin.next(), begin.next()) {
+            (true, _, _) => self.say(Err(
+                "the first digits of its hash, as its line shows them".to_string()
+            )),
+            (_, None, _) => self.say(Err(format!("none of them begins with 0x{digits}"))),
+            (_, Some(hash), None) => return Some(hash),
+            _ => self.say(Err(format!(
+                "more than one begins with 0x{digits}: type more of it"
+            ))),
+        }
+        None
+    }
+
     /// An answer of the batch `nonce`'s detail. (One that is no longer in
     /// front says nothing.)
     pub fn batch(&mut self, nonce: u64, item: Result<Live, String>) {
@@ -587,6 +696,8 @@ impl Model {
         }
         let tabs = "1-6 screens   Esc leave";
         match self.tab {
+            // (The keys of a deposit brought over oneself are each on a
+            // line of the screen: h, r, o, x, n, e.)
             DEPOSIT => format!("↑↓ a coin   d deposit   b bring a coin over   {tabs}"),
             WITHDRAW => format!("↑↓ a coin   w withdraw   {tabs}"),
             ACTIVITY => format!(
@@ -732,6 +843,43 @@ impl Model {
                 self.input = Some((Prompt::DepositAmount, String::new()))
             }
             "b" if self.tab == DEPOSIT => self.input = Some((Prompt::BringContract, String::new())),
+            // A DEPOSIT THE PERSON BRINGS OVER THEMSELVES: named by its
+            // hash, read when asked, and published by its own key.
+            "h" if self.tab == DEPOSIT => self.input = Some((Prompt::DepositHash, String::new())),
+            "n" if self.tab == DEPOSIT => self.input = Some((Prompt::OwnNode, String::new())),
+            "e" if self.tab == DEPOSIT => self.input = Some((Prompt::OwnBeacon, String::new())),
+            "r" if self.tab == DEPOSIT => {
+                self.say(Ok("Reading Ethereum…".to_string()));
+                return vec![Ask::DepositRead];
+            }
+            // ONE DEPOSIT IT CAN BE FOR: that one, and it is said which.
+            // SEVERAL: which is asked for (by the first digits of its
+            // hash), drawn or not.
+            "o" if self.tab == DEPOSIT => {
+                let mut ready = self.ready();
+                match ready.len() {
+                    0 => self.say(Err(
+                        "no deposit's proof is ready: r reads, and each deposit says when to come back"
+                            .to_string(),
+                    )),
+                    1 => return self.bring(ready.remove(0)),
+                    _ => self.input = Some((Prompt::WhichBring, String::new())),
+                }
+            }
+            "x" if self.tab == DEPOSIT => {
+                let mut free = self.free();
+                match free.len() {
+                    0 => self.say(Err(
+                        "there is no deposit to take off the list now".to_string()
+                    )),
+                    1 => {
+                        return vec![Ask::DepositForget {
+                            hash: free.remove(0),
+                        }]
+                    }
+                    _ => self.input = Some((Prompt::WhichForget, String::new())),
+                }
+            }
             "w" if self.tab == WITHDRAW && self.chosen().is_some() => {
                 self.input = Some((Prompt::WithdrawAddress, String::new()))
             }
@@ -765,6 +913,34 @@ impl Model {
             .map(|coin| (coin.token as u32, coin.places(), !coin.contract.is_empty()));
         match (prompt, coin) {
             (Prompt::BringContract, _) => return vec![Ask::RegisterCall { contract: text }],
+            // (As typed: the plugin reads it, and refuses in its words
+            // what is no hash, and what is no address of a node.)
+            (Prompt::DepositHash, _) => {
+                self.say(Ok("Reading Ethereum…".to_string()));
+                return vec![Ask::DepositAdd { hash: text }];
+            }
+            (Prompt::WhichBring, _) => {
+                let ready = self.ready();
+                if let Some(hash) = self.which(&text, ready) {
+                    return self.bring(hash);
+                }
+            }
+            (Prompt::WhichForget, _) => {
+                let free = self.free();
+                if let Some(hash) = self.which(&text, free) {
+                    return vec![Ask::DepositForget { hash }];
+                }
+            }
+            (Prompt::OwnNode, _) => {
+                return vec![Ask::ServersOwn {
+                    address: text.trim().to_string(),
+                }]
+            }
+            (Prompt::OwnBeacon, _) => {
+                return vec![Ask::BeaconsOwn {
+                    address: text.trim().to_string(),
+                }]
+            }
             (Prompt::ProofFile, _) => {
                 self.say(Ok("Publishing the proof…".to_string()));
                 return vec![Ask::Prove {
@@ -836,12 +1012,22 @@ impl Model {
                 Ok(match ids.len() {
                     1 => format!("The proof is published{}", transaction(last)),
                     count => format!(
-                        "{count} proofs published; the last{}",
+                        "The proof is published in {count} transactions; the last{}",
                         transaction(last).replacen("  ·  ", ": ", 1)
                     ),
                 })
             }
             (_, Ok(Heard::Sent(id))) => Ok(format!("Done{}", transaction(&id))),
+            // (What a read found, each deposit's own line says.)
+            (Ask::DepositAdd { .. } | Ask::DepositRead, Ok(Heard::Done)) => Ok(String::new()),
+            (Ask::DepositForget { hash }, Ok(Heard::Done)) => {
+                Ok(format!("0x{} is taken off the list.", short(&hash, 8)))
+            }
+            (Ask::ServersOwn { .. }, Ok(Heard::Done)) => {
+                Ok("Your Ethereum node is set.".to_string())
+            }
+            (Ask::BeaconsOwn { .. }, Ok(Heard::Done)) => Ok("Your beacon node is set.".to_string()),
+            (_, Ok(Heard::Done)) => Ok("Done.".to_string()),
             (_, Err(refusal)) => Err(match refusal.kind.as_str() {
                 kind::OUT_OF_FUEL => format!("Out of fuel: {}", refusal.text),
                 kind::DECLINED => "Not done: you did not approve it.".to_string(),
@@ -919,6 +1105,141 @@ fn folded(kind: Kind, head: &str, text: &str, width: usize, out: &mut Vec<Row>) 
             },
         ));
     }
+}
+
+/// A deposit's state as the person brings it over, in a few words.
+fn own_state(d: &moves::DataMovesDeposits) -> String {
+    if d.bringing {
+        return "bringing it over…".to_string();
+    }
+    match d.state as u8 {
+        move_state::SENT => "sent".to_string(),
+        move_state::IN_BLOCK => format!("in block {}", d.block),
+        move_state::FINAL => "final on Ethereum".to_string(),
+        move_state::READY => "proof ready".to_string(),
+        move_state::CREDITED => "credited".to_string(),
+        move_state::NOTHING => "nothing to bring over".to_string(),
+        // (A state a newer plugin may say: its own sentence is under it.)
+        _ => "see below".to_string(),
+    }
+}
+
+/// An account, by its name with `@`: whole. THE ONE PLACE this view
+/// draws the name of an account a deposit is for.
+fn at(name: &str) -> String {
+    format!("@{name}")
+}
+
+/// THE DEPOSITS THE PERSON BRINGS OVER THEMSELVES, on the Deposit screen:
+/// each by its transaction's hash, with how far it has come and the
+/// plugin's own sentence of it (when to come back, what the key sends,
+/// why there is nothing to bring over); the keys; and the two nodes a
+/// proof is asked of. Nothing here reads: `r` asks the plugin to, and a
+/// deposit named by its hash is read as it is named.
+///
+/// `room`: the lines the deposits may take. The newest is always drawn
+/// whole; where the rest do not fit, a line says how many are not drawn
+/// (`o` and `x` ask which deposit where it can be more than one: by the
+/// first digits of its hash, drawn or not).
+fn own_rows(m: &Model, room: usize, out: &mut Vec<Row>) {
+    let cols = usize::from(if m.cols == 0 { 100 } else { m.cols });
+    out.push(row(
+        Kind::Head,
+        "A deposit you bring over yourself, once Ethereum has made it final",
+    ));
+    // (Where the list is kept is the plugin's to say.)
+    if let Some(kept) = m.moves.as_ref().map(|moves| moves.kept.as_str()) {
+        if !kept.is_empty() {
+            folded(Kind::Dim, "  ", kept, cols.saturating_sub(2), out);
+        }
+    }
+    if !m.moves_failed.is_empty() {
+        folded(
+            Kind::Bad,
+            "  ",
+            &m.moves_failed,
+            cols.saturating_sub(2),
+            out,
+        );
+    }
+    if let Some(moves) = &m.moves {
+        let mut used = 0;
+        for (n, d) in moves.deposits.iter().enumerate() {
+            let what = match m.coins.iter().find(|coin| coin.token == d.token) {
+                Some(coin) => amount(d.units, coin),
+                None if d.token == 0 => String::new(),
+                None => format!("{} of token {}", d.units, d.token),
+            };
+            let whose = match d.account.is_empty() {
+                true => String::new(),
+                false => format!("   for {}", at(&d.account)),
+            };
+            let mut lines = vec![row(
+                Kind::Plain,
+                format!(
+                    "  0x{}   {}   {what}{whose}",
+                    short(&d.hash, 8),
+                    own_state(d)
+                ),
+            )];
+            if !d.said.is_empty() {
+                folded(
+                    Kind::Dim,
+                    "      ",
+                    &d.said,
+                    cols.saturating_sub(2),
+                    &mut lines,
+                );
+            }
+            // (A line is kept for saying how many are not drawn.)
+            let last = n + 1 == moves.deposits.len();
+            if n > 0 && used + lines.len() + usize::from(!last) > room {
+                out.push(row(
+                    Kind::Dim,
+                    format!(
+                        "  … and {} more, not drawn: a taller window shows them",
+                        moves.deposits.len() - n
+                    ),
+                ));
+                break;
+            }
+            used += lines.len();
+            out.append(&mut lines);
+        }
+        if moves.reading {
+            out.push(row(Kind::Dim, "  reading…"));
+        }
+        if !moves.said.is_empty() {
+            folded(Kind::Bad, "  ", &moves.said, cols.saturating_sub(2), out);
+        }
+    }
+    out.push(key(
+        Kind::Bold,
+        "  h   A deposit by its Ethereum transaction's hash: it is read, and listed here",
+        "h",
+    ));
+    out.push(key(Kind::Bold, "  r   Read Ethereum again", "r"));
+    out.push(key(
+        Kind::Bold,
+        "  o   Bring it over: publish the proof that is ready",
+        "o",
+    ));
+    if !m.free().is_empty() {
+        out.push(key(Kind::Bold, "  x   Take a deposit off the list", "x"));
+    }
+    // (Each of the two nodes is a line that can be pointed at: its key
+    // asks for another address.)
+    let node = |head: &str, own: &str, code: &str, out: &mut Vec<Row>| {
+        let at = out.len();
+        let named = if own.is_empty() { "none" } else { own };
+        folded(Kind::Plain, head, named, cols.saturating_sub(2), out);
+        if let Some(first) = out.get_mut(at) {
+            first.hit = Some(code.to_string());
+        }
+    };
+    node("  n   Your Ethereum node: ", &m.own_node, "n", out);
+    node("  e   Your beacon node:   ", &m.own_beacon, "e", out);
+    out.push(row(Kind::Plain, ""));
 }
 
 fn deposit_row(d: &mine::DataMineDeposits) -> String {
@@ -1405,10 +1726,16 @@ pub fn lines(m: &Model) -> (Vec<Row>, Option<(u16, u16)>) {
                     format!("  Fee {fee}%. An amount has at most its coin's own decimal places."),
                 ));
                 out.push(plain(""));
+                // (The deposits the person brings over themselves are
+                // drawn below the coins, and are made first: the coins get
+                // the lines they leave, and they the lines the coins'
+                // least leaves them.)
+                let mut own = Vec::new();
+                own_rows(m, rows.saturating_sub(19 + 2 + 8), &mut own);
                 coin_rows(
                     m,
                     true,
-                    rows.saturating_sub(19),
+                    rows.saturating_sub(19 + own.len()),
                     |coin| format!("{:>20}", m.held(coin.token as u32).unwrap_or_default()),
                     &mut out,
                 );
@@ -1419,6 +1746,38 @@ pub fn lines(m: &Model) -> (Vec<Row>, Option<(u16, u16)>) {
                     }
                     (Some((Prompt::BringContract, typed)), _) => {
                         cursor = typing(&mut out, "  Contract (0x…)   ", typed);
+                    }
+                    (Some((Prompt::DepositHash, typed)), _) => {
+                        cursor =
+                            typing(&mut out, "  The deposit's transaction hash (0x…)   ", typed);
+                    }
+                    (Some((Prompt::WhichBring, typed)), _) => {
+                        cursor = typing(
+                            &mut out,
+                            "  Bring which over? The first digits of its hash (0x…)   ",
+                            typed,
+                        );
+                    }
+                    (Some((Prompt::WhichForget, typed)), _) => {
+                        cursor = typing(
+                            &mut out,
+                            "  Take which off the list? The first digits of its hash (0x…)   ",
+                            typed,
+                        );
+                    }
+                    (Some((Prompt::OwnNode, typed)), _) => {
+                        cursor = typing(
+                            &mut out,
+                            "  Your Ethereum node (https://…, empty for none)   ",
+                            typed,
+                        );
+                    }
+                    (Some((Prompt::OwnBeacon, typed)), _) => {
+                        cursor = typing(
+                            &mut out,
+                            "  Your beacon node (https://…, empty for none)   ",
+                            typed,
+                        );
                     }
                     (_, coin) => {
                         if let Some(coin) = coin {
@@ -1439,6 +1798,7 @@ pub fn lines(m: &Model) -> (Vec<Row>, Option<(u16, u16)>) {
                     }
                 }
                 out.push(plain(""));
+                out.append(&mut own);
                 out.push(row(
                     Kind::Dim,
                     "  This client holds no Ethereum key and sends nothing to Ethereum.",

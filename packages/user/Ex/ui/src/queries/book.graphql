@@ -1,0 +1,1 @@
+query($market: Int!) { book(market: $market) { side price { m x } remaining } }

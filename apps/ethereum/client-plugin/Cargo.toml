@@ -38,6 +38,10 @@ secp256k1 = { version = "0.29", features = ["recovery", "lowmemory"] }
 # The wallet's client plugin adds the user's payment into what the bridge
 # holds for them: a plugin adds only its own service's actions.
 tokens-client-api = { path = "../../../packages/user/Tokens/client-plugin/api" }
+# The errors of the relayer's own file that makes a witness of what
+# Ethereum's nodes answer, which is read into this crate as it is
+# (`src/evidence.rs`): a person's proof and a relayer's are made by one rule.
+anyhow = "1"
 psibase.workspace = true
 psibase_client_plugin.workspace = true
 psio.workspace = true
@@ -50,6 +54,11 @@ serde.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
+# THE VALIDATOR'S OWN CHECK OF A WITNESS, signature and all (`bls`), in the
+# tests only: what the plugin checks of a person's proof before it is
+# offered is held to it (`tests/evidence.rs`). The wasm is built without
+# it: the signature is the validator's to check, on the chain.
+ethrelay-core = { path = "../../eth-relay/core", features = ["bls"] }
 # THE WALLET'S TESTS ONLY (none of this is in the wasm): the played vault
 # makes a known test phrase's keys and signs with them as the real vault
 # does, so that the plugin's addresses are held to the published ones and
