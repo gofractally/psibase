@@ -951,14 +951,12 @@ main:has(#status:empty) .mark, main:has(#ways:not([hidden])) .mark { display: no
             return to_json(to<XHttp>().rootHost(request.host));
          if (request.target == "/common/tapos/head")
          {
-            // What a signer needs to build a transaction's header
-            // (gofractally/psibase#2512), all of it from ONE state, the
-            // head: the reference block, the head's number, and the head's
-            // TIME, which is what a signer counts from (never its own
-            // clock): a hash-mode transaction expires a few seconds after
-            // it, a sequenced one starts its sequence at it in seconds.
-            // `time` is written as the block header's `time` is everywhere
-            // (psio's to_json: the text the explorer query gives).
+            // What a signer reads before it signs (doc/consensus/claims.md,
+            // section 8), all of it from ONE state, the head: the block to
+            // name with its whole id, the head's number, the head's TIME,
+            // which is what a signer counts from (never its own clock),
+            // and the pair its budget is counted in. One packed record,
+            // SigningHead (psibase/claims.hpp), 67 bytes.
             const auto& status = getOptionalStatus();
             if (!status || !status->head)
             {
@@ -968,15 +966,9 @@ main:has(#status:empty) .mark, main:has(#ways:not([hidden])) .mark { display: no
                                 .body        = std::vector(msg.begin(), msg.end()),
                                 .headers     = allowCors()};
             }
-            const auto& head     = status->head->header;
-            auto [index, suffix] = to<Transact>().headTapos();
-            auto json            = "{\"refBlockIndex\":" + std::to_string(index) +
-                                   ",\"refBlockSuffix\":" + std::to_string(suffix) +
-                                   ",\"blockNum\":" + std::to_string(head.blockNum) +
-                                   ",\"time\":" + psio::to_json(head.time) + "}";
             return HttpReply{
-                .contentType = "application/json",
-                .body        = {json.begin(), json.end()},
+                .contentType = "application/octet-stream",
+                .body        = psio::to_pssz(to<Transact>().signingHead()),
                 .headers     = allowCors(),
             };
          }

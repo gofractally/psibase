@@ -92,6 +92,20 @@ namespace
       return row ? row->txSequence : 0;
    }
 
+   // What the keys of a transaction signed, and what each run that checks
+   // one of its claims is handed (psibase/claims.hpp, signedHash): the
+   // hash over the tag, the whole id of the block the transaction names
+   // and the transaction's id. The block's id is the row of the node's
+   // record of recent blocks at the slot the transaction names, as the
+   // node reads it when it checks the proofs of a block. No row there:
+   // the transaction is refused, with the node's text.
+   Checksum256 signedHashOf(const Checksum256& id, std::uint8_t refBlockIndex)
+   {
+      auto row = Native::tables(KvMode::read).open<RecentBlockTable>().get(refBlockIndex);
+      check(row.has_value(), namesNoBlock);
+      return signedHash(row->blockId, id);
+   }
+
    // See TrxLifetime (RTransact.hpp)
    TrxLifetime lifetimeOf(psio::pssz_view<Transaction> trx)
    {
@@ -110,8 +124,21 @@ namespace
       {
          const BlockNum head = stat->head->header.blockNum;
          const std::uint8_t index = tapos.refBlockIndex();
-         const auto         age   = referenceBlockAge(head, index);
-         result.lastHead     = head - age + sequencedLifetimeBlocks;
+         if (index & 0x80)
+         {
+            // The long form (one block in 8,192): the transaction lives
+            // as long as its slot holds the block it names, which is
+            // until the block 128 multiples of 8,192 later is written
+            // there. A slot that names nothing: given up at once.
+            const auto named = namedBlock(head, index);
+            result.lastHead =
+                named ? ((((*named >> 13) + 128) << 13) - 1) : BlockNum{1};
+         }
+         else
+         {
+            const auto age  = referenceBlockAge(head, index);
+            result.lastHead = head - age + sequencedLifetimeBlocks;
+         }
          // The head it is last valid after is expected a second a block
          // from here, and the block that can no longer hold it one later.
          const std::int64_t blocksLeft =
@@ -2248,10 +2275,15 @@ namespace
       auto claims = trx.transaction()->claims();
       auto proofs = trx.proofs();
       check(claims.size() == proofs.size(), "Claims and proofs must have the same size");
+      // (a transaction with no claim names its block to nobody: the
+      // record is read for one that has a proof to check)
+      const Checksum256 handed =
+          claims.size() ? signedHashOf(id, trx.transaction()->tapos().refBlockIndex())
+                        : Checksum256{};
       for (std::size_t i = 0; i < claims.size(); ++i)
       {
-         auto runid = to<XRun>().verify(id, claims[i], proofs[i], std::chrono::milliseconds(200),
-                                        MethodNumber{"onVerify"});
+         auto runid = to<XRun>().verify(handed, claims[i], proofs[i],
+                                        std::chrono::milliseconds(200), MethodNumber{"onVerify"});
          remaining.push_back(runid);
          pendingVerifies.put({.txid = id, .runid = runid});
       }
@@ -2603,11 +2635,14 @@ namespace
              acceptWeight(headers, "application", "octet-stream");
    }
 
+   // What a sign-in says: the host it is for, and a number that tells two
+   // sign-ins of one second apart (its value is not looked at).
    struct LoginData
    {
-      std::string rootHost;
+      std::string   rootHost;
+      std::uint32_t nonce = 0;
    };
-   PSIO_REFLECT(LoginData, rootHost)
+   PSIO_REFLECT(LoginData, rootHost, nonce)
 
    struct LoginTokenData
    {
@@ -3678,8 +3713,9 @@ std::optional<HttpReply> RTransact::serveSys(psio::pssz_view<psibase::HttpReques
          for (std::size_t i = 0; i < trx.proofs.size(); ++i)
          {
             Actor<VerifyInterface> verify(RTransact::service, claims[i].service());
-            verify.verifySys(sha256(trx.transaction.data(), trx.transaction.size()), claims[i],
-                             trx.proofs[i]);
+            // A sign-in names no block and is never put in one: its keys
+            // signed the hash with 32 zero bytes in the block's place.
+            verify.verifySys(signedHash(noBlockId, loginId), claims[i], trx.proofs[i]);
          }
          // check auth
          auto account = to<Accounts>().getAccount(sender);

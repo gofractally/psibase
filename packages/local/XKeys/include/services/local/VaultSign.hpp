@@ -41,15 +41,28 @@ namespace LocalService::VaultSign
       auto key = claim(name, why);
       if (!key)
          return {};
-      auto head                            = to<Transact>().headBlock();
-      auto [refBlockIndex, refBlockSuffix] = to<Transact>().headTapos();
-      Transaction trx{.tapos   = {.expiration     = hashExpiration(head.time, Seconds{seconds}),
-                                  .refBlockSuffix = refBlockSuffix,
-                                  .refBlockIndex  = refBlockIndex},
+      // The head, read once: the block the transaction names, the time
+      // its expiration is counted from, and the pair its budget (one
+      // check of a signature) is counted in.
+      auto                head   = to<Transact>().headBlock();
+      const auto          naming = to<Transact>().signingHead();
+      const std::uint64_t need[] = {claim_gas::signatureCheck};
+      const auto          budget = claim_gas::budget(naming.pair(), need);
+      if (!budget)
+      {
+         why = "the chain's limit for proofs does not cover one signature";
+         return {};
+      }
+      Transaction trx{.tapos   = {.expiration    = hashExpiration(head.time, Seconds{seconds}),
+                                  .refBlockIndex = naming.refBlockIndex,
+                                  .claimBudget   = *budget},
                       .actions = std::move(actions),
                       .claims  = {std::move(*key)}};
       SignedTransaction signedTrx{.transaction{trx}};
-      auto hash  = sha256(signedTrx.transaction.data(), signedTrx.transaction.size());
+      // What the key signs: the hash over the transaction's id and the
+      // whole id of the block it names (psibase/claims.hpp, signedHash)
+      auto hash = naming.signedHash(
+          sha256(signedTrx.transaction.data(), signedTrx.transaction.size()));
       auto proof = NodeVault::sign(
           name, std::span<const char>{reinterpret_cast<const char*>(hash.data()), hash.size()}, why);
       if (!proof)
