@@ -15,7 +15,10 @@
 //        - it says what was sent (the sender, the service, the method), for which app, by which path, to which
 //          address, and when (between the press and the answer, by this program's clock);
 //        - its answer is the node's: the level, the outcome, the block's number and the block's id; its state is
-//          "in-block" (or "final").
+//          "in-block" (or "final");
+//        - THE ANSWER'S TRACE is as src/host/answers.ts reads it (a plugin is handed what its own actions answered):
+//          at its top stands ONE action trace that is nobody's call of `transact`, and what that one returned is hex
+//          text (the packed list of what each action of the transaction returned). The line says the counts.
 //   4. PROVEN TO THE SENDER (gofractally/psibase#3278). The node's answer carries its proof that the block holds the
 //      transaction. THIS PROGRAM'S OWN READER of that proof (proof-reader.mjs beside this file: Node's SHA-256 and
 //      the rule as the vector file states it, nothing of the supervisor's) comes to the block the node named, from
@@ -34,7 +37,8 @@
 //      log: ../../SIGNED-LOG.md, "Not built".
 //   7. A push the node refuses is a row too: its state is "not-in" and it keeps the node's words. (Asked of the node
 //      with a transfer of more than the account holds. If the wallet's plugin refuses before anything is sent, the
-//      step says so and holds only that nothing was sent and no row was written.)
+//      step says so and holds only that nothing was sent and no row was written.) Of the refusal's own trace the line
+//      SAYS the same counts as step 3's; nothing is held of them.
 //   8. THE LOG OUTLIVES THE PAGE: read from a new tab, after the first is closed, it has the same rows.
 //   9. WHAT IS PROVEN OUTLIVES IT TOO: in the new tab the transfer's row says proven in the same block, checked at the
 //      same time. It is read from the store; nothing was in the new document's memory.
@@ -134,7 +138,7 @@
 //
 //   PSIBASE_HOST=<host> NODE_EXTRA_CA_CERTS=~/.psibase-dev-ca/ca.pem
 //   [PLAYWRIGHT_CORE=<a directory that holds node_modules/playwright-core>] [CHROME=<Chromium's executable>]
-//   [SHOTS=<dir>] [PSIBASE_CA=<a CA's directory>] [LAST_STEP=<n>]
+//   [SHOTS=<dir>] [PSIBASE_CA=<a CA's directory>] [LAST_STEP=<n>] [REPLIES=<dir>]
 //       node signed-log.mjs <https-port> [name]
 //
 // A CHAIN WHOSE CERTIFICATE IS OF A CA THAT IS IN NO KEYCHAIN (one made for a run; a chain made by the admin page's
@@ -147,6 +151,12 @@
 // LAST_STEP=<n>: the walk ends after its step n has passed, as it ends after its last, and says in a line that every
 // step after it was NOT RUN. For a chain that cannot have what the later steps need (13: one without the Activity
 // package, which a chain made by Create cannot be given). No step is left out in between.
+//
+// REPLIES=<dir>: the node's answer to the transfer's push (step 3) and to the refused push (step 7) are written there,
+// each whole, as push-reply-applied.json and push-reply-refused.json (the JSON as this program read it; never over a
+// file that is there). They are what a test of src/host/answers.ts stands on: THIS PROGRAM DOES NOT RUN THAT FILE
+// (plain Node cannot load it: the sources of the packing library under it are written for the bundler) and does not
+// unpack the list the root returned. It says how the trace is shaped, and holds of the transfer's what is said above.
 //
 // WHAT THE NODE REFUSED, IN A FAILED STEP'S LINES: every answer of 400 or more, heard since that step began, to a
 // request for /login, /push_transaction, /common/tapos/head or /tx_proof: the method, the host and the path, the
@@ -389,6 +399,29 @@ const pushedBy = async (act) => {
     return { result, sent: pushes.slice(from) };
 };
 const where = (p) => `${p.from === origin("supervisor") ? "the supervisor's" : new URL(p.from).host.split(".")[0] + "'s page"} -> ${new URL(p.to).host.split(".")[0]}`;
+// THE TRACE OF THE NODE'S ANSWER TO A PUSH, for what src/host/answers.ts reads of it: the action traces at its top;
+// those of them that are NOBODY'S call of `transact` (the root: the node's own call of the transaction service, whose
+// return value is the packed list of what each action of the transaction returned); what the root returned.
+const traceOf = (reply) => {
+    const top = Array.isArray(reply?.trace?.actionTraces) ? reply.trace.actionTraces : undefined;
+    const roots = (top ?? []).filter((t) => t?.action?.sender === "" && t?.action?.service === "transact");
+    return { top: top?.length, roots: roots.length, returned: roots.length === 1 ? roots[0].rawRetval : undefined };
+};
+const traceWords = (t, actions) =>
+    `the answer's trace: ${t.top === undefined ? "no action traces" : `${t.top} action trace(s) at its top, ${t.roots} of them nobody's call of transact`}${t.roots === 1 ? `, which returned ${typeof t.returned === "string" ? `${t.returned.length / 2} bytes` : "no text"}` : ""}; the pushed transaction has ${actions} action(s)`;
+/** REPLIES=<dir>: the node's answer to a push is written there whole, never over a file that is there. Says what became of it. */
+const keptReply = (name, reply) => {
+    const dir = process.env.REPLIES;
+    if (!dir) return "";
+    const file = path.join(dir, `push-reply-${name}.json`);
+    try {
+        fs.mkdirSync(dir, { recursive: true });
+        fs.writeFileSync(file, `${JSON.stringify(reply)}\n`, { flag: "wx" });
+        return `; the answer is kept as ${path.basename(file)}`;
+    } catch (e) {
+        return `; the answer was NOT kept (${e.code ?? firstLine(e)})`;
+    }
+};
 
 // ------------------------------------------------------------------ steps
 let passed = 0;
@@ -593,7 +626,10 @@ await step("THE LOG HAS IT: the row's id is the node's and this program's own, i
     check(a.block?.number === sent.reply.block.number && a.block?.id === low(sent.reply.block.id), `the row's block is ${JSON.stringify(a.block)}; the node said ${JSON.stringify(sent.reply.block)}`);
     check(["in-block", "final"].includes(stateOfRow(row)), `the row's state is ${stateOfRow(row)}`);
     check(receipt?.block === a.block.number, `the wallet's receipt names block ${receipt?.block}; the row ${a.block.number}`);
-    return `${acts.join(", ")} for ${row.app}, by the path "${row.path}", ${row.size} bytes, ${sequenced ? "sequence" : "good until"} ${row.tapos.expiration}, ${stateOfRow(row)} ${a.block.number} (${a.block.id.slice(0, 16)}…)`;
+    // THE ANSWER'S TRACE, as src/host/answers.ts reads it: one root, nobody's call of `transact`, which returned hex text.
+    const trace = traceOf(sent.reply);
+    check(trace.roots === 1 && typeof trace.returned === "string" && /^(?:[0-9a-fA-F]{2})*$/.test(trace.returned), `${traceWords(trace, row.actions.length)}: what each action answered cannot be read from such an answer (src/host/answers.ts)`);
+    return `${acts.join(", ")} for ${row.app}, by the path "${row.path}", ${row.size} bytes, ${sequenced ? "sequence" : "good until"} ${row.tapos.expiration}, ${stateOfRow(row)} ${a.block.number} (${a.block.id.slice(0, 16)}…); ${traceWords(trace, row.actions.length)}${keptReply("applied", sent.reply)}`;
 });
 
 /** What the transfer's row said was proven, as the first tab read it: the new tab must read the same. */
@@ -745,7 +781,8 @@ await step("a push the node REFUSES is a row too: not-in, with the node's words 
     check(stateOfRow(r) === "not-in", `the refused push's row is "${stateOfRow(r)}": ${JSON.stringify(r.answer).slice(0, 200)}`);
     check(!r.answer.block, `the refused push's row names a block: ${JSON.stringify(r.answer.block)}`);
     check(typeof r.answer.error === "string" && r.answer.error.length > 0, `the refused push's row keeps no words: ${JSON.stringify(r.answer).slice(0, 200)}`);
-    return `status ${refused.status}, outcome ${refused.reply?.outcome}; the row: not-in, "${r.answer.error.slice(0, 80)}"`;
+    // (SAID, not held: a refusal's trace is the trial's, and src/host/answers.ts reads nothing from an outcome that is not ok.)
+    return `status ${refused.status}, outcome ${refused.reply?.outcome}, level ${refused.reply?.level}; the row: not-in, "${r.answer.error.slice(0, 80)}"; ${traceWords(traceOf(refused.reply), r.actions?.length)}${keptReply("refused", refused.reply)}`;
 });
 
 await step("THE LOG OUTLIVES THE PAGE: the first tab closed, a new one reads the same rows", async () => {
