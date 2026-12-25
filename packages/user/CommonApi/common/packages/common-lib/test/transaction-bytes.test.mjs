@@ -112,6 +112,8 @@ test("bytes that are not one transaction in its one form are refused", () => {
         "cut inside its action": tx.subarray(0, 40),
         // The present form: a 15-byte header (4 bytes of the named block's id, no budget), so a fixed part of 23.
         "the present form": Uint8Array.from([...u32(23), ...tx.subarray(4, 12), 1, 2, 3, 4, ...tx.subarray(12, 15), ...u32(23), ...u32(64), ...tx.subarray(25)]),
+        // A fixed part of 25: the three members, then 4 bytes of a member this reader does not know (a record may grow at its end).
+        "a member this reader does not know": Uint8Array.from([...u32(25), ...tx.subarray(4, 17), ...u32(25), ...u32(66), ...u32(0), ...tx.subarray(25)]),
         // The same members, found by the same offsets, with one byte nobody reads between the fixed part and the actions.
         "a spare byte before the actions": Uint8Array.from([...tx.subarray(0, 17), ...u32(22), ...u32(63), 0xee, ...tx.subarray(25)]),
     };
