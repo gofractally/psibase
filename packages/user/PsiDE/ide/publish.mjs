@@ -1,6 +1,7 @@
 // Only the editor can call this module. A preview runs in an opaque sandbox
 // and has neither a Home session nor access to the local signing bridge.
 import { byteCount, fingerprint } from "./files.mjs";
+import { checkReleaseDependencies } from "./interface-project.mjs";
 
 const parse = (files, path) => {
   if (!files.has(path)) throw Error("Missing " + path);
@@ -54,7 +55,7 @@ export function listing(files, account) {
 export async function publishWithHome(
   plugin,
   result,
-  { progress = () => {}, current },
+  { progress = () => {}, current, network },
 ) {
   const { files, account, hash } = result;
   const check = () => {
@@ -65,6 +66,8 @@ export async function publishWithHome(
   const card = listing(files, account);
   if (hash !== (await fingerprint(files)))
     throw Error("The release changed. Rebuild before publishing.");
+  const checked = await checkReleaseDependencies(files,network);
+  check();
   for (const [path, data] of files)
     if (data.length > 1048576)
       throw Error(
@@ -84,6 +87,8 @@ export async function publishWithHome(
       total,
     });
   }
+  check();
+  if(checked) await checkReleaseDependencies(files,network,checked);
   check();
   progress("Approve the listing and site in the App Store…");
   const cid = await plugin.callAs(account, "publishListing", {
@@ -149,6 +154,7 @@ export function homePublisher({
       if (inRole()) throw Error(roleMessage);
       return publishWithHome(plugin, result, {
         ...options,
+        network,
         current: () => !inRole() && options.current(),
       });
     },

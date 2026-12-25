@@ -61,11 +61,29 @@ The [Psibase skill](templates/skills/psibase/SKILL.md) accompanies the task. The
 - A failed build or check can be returned to the model for correction within the same task budget. Browser checks use an isolated preview and pinned local SDK. UI assertions use a test adapter. For Give, service checks execute the real rebuilt Wasm on a separate sandbox ledger. The CLI reports the service and compilation results. Replay UI steps in the browser.
 - Practice mode and manual import are fallbacks. No model runs in Practice. A local HTML copy can use browser-supplied models if available. The companion is paired to the local Home installation.
 
+### Familiar coding tools
+
+OpenAI and compatible local chat endpoints receive function schemas. A JSON-only local server can use the same tools through the prompt. Each model turn selects a single operation. Both paths run through the same draft and permission checks.
+
+- `exec_command` interprets a small set of read commands over the project, a folder you attached, or the last successful build. For example, `rg -n 'buy|transfer' -g '*.rs' | head -n 12` searches Rust files. Use `-F` for literal punctuation. Search supports alternatives, anchors and word boundaries. Pipelines allow up to four stages. No shell, environment, network commands, redirection, package installation or child processes are available.
+- `read_file` returns numbered lines. In the agent loop, use `scope` set to `checkout` or `artifacts` to inspect those snapshots. Editing invalidates previous build outputs.
+- `apply_patch` accepts exact multi-file patches with Add, Update, Delete and Move sections. If any hunk fails, the draft stays unchanged. An edit cannot replace the SDK lock, injected policy, existing tests or dependency pins.
+- `dependencies` lists, checks and reads pinned interfaces and generated Rust or C++ files. Only a draft accepts add, update or remove. A model cannot choose a different network in a tool call. An unavailable target is reported separately from a compatible interface.
+- Select **Check TypeScript** in the assistant for local, strict diagnostics without sending a model request. The optional checker loads on demand, uses the SDK declarations and prepares PQL modules with the same generator as the build. A missing PQL schema may trigger a build. It ignores project compiler plugins, `tsconfig.json` and local packages. It emits nothing and makes no release decision. Standalone numeric Wasm imports have generic signatures, so test those functions separately.
+- `verify` checks local reproducibility against the last successful draft build. Without a previous build it compares two clean builds. Use the regular **Verify** workflow to compare an installed or published bundle with its source.
+
 ## Use the same tools from clpsi
 
-From this PsiDE folder with Node 22.13+ and the included compatible clpsi binary, run these commands. The first four do not call an AI model.
+From this PsiDE folder with Node 22.13+ and the included compatible clpsi binary, run these commands. Only the final example calls an AI model.
 
 ```sh
+./bin/clpsi pside agent --sdk "$PWD" --tool tools
+./bin/clpsi pside agent --sdk "$PWD" --project examples/tickets --tool exec_command --query "rg --files -g '*.rs' | head"
+./bin/clpsi pside agent --sdk "$PWD" --project examples/tickets --tool read_file --path pside.json --line 1 --lines 12
+./bin/clpsi pside agent --sdk "$PWD" --project examples/tickets --tool dependencies --action check
+./bin/clpsi pside agent --sdk "$PWD" --project examples/tickets --tool dependencies --action bindings --account tokens --language cpp
+./bin/clpsi pside agent --sdk "$PWD" --project examples/tickets --tool typecheck
+./bin/clpsi pside agent --sdk "$PWD" --project examples/tickets --tool verify
 ./bin/clpsi pside agent --sdk "$PWD" --tool apps --query tokens
 ./bin/clpsi pside agent --sdk "$PWD" --tool docs --account contacts
 ./bin/clpsi pside agent --sdk "$PWD" --project examples/tickets --tool rg --query request_payment
@@ -73,7 +91,9 @@ From this PsiDE folder with Node 22.13+ and the included compatible clpsi binary
 ./bin/clpsi pside agent --sdk "$PWD" --network https://your-network --output ../my-app --model studio 'Build an event calendar with tests'
 ```
 
-Choose a new output directory. Add `--network https://your-network` to query an accessible catalog. Without this option the SDK catalog is used. The shared JavaScript module handles host calls and model requests. The pinned Wasm tools execute compilation and sandbox services. Model replies can vary. The saved source and SDK lock are what verification reproduces.
+For a single patch, pass `--tool apply_patch --query "$(cat edit.patch)" --project DIR --output NEW_DIR`. Choose a new output directory outside the source. The CLI exposes single Git reads as `git-status`, `git-diff`, `git-branches`, `git-log` and `git-show`. Git writes and dependency edits in the agent loop stay in the reviewed copy. Add `--network https://your-network` to query that catalog. Without this option the SDK catalog is used. The shared JavaScript module handles host calls and model requests. The pinned Wasm tools execute compilation and sandbox services.
+
+SDK maintainers can regenerate the optional compiler and declarations with `node prepare-typecheck.mjs PATH_TO_PSIBASE` after preparing SDK dependencies and building CommonApi and PSIO. The workspace pins the compiler version. Publish the three files under `sdk/typecheck/` together.
 
 ## Standalone editor
 

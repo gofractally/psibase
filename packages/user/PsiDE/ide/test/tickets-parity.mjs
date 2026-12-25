@@ -68,7 +68,20 @@ async function exercise(dir) {
       );
       assert.equal(events, undefined, "A rejected transaction emitted events.");
     }
-    results.push({ ok, error, events, block });
+    // Compare cross-service behavior and exact action return bytes as well as
+    // changes observed by clients. C++ and Rust may open DB handles differently.
+    const calls = reply.trace.filter((entry) =>
+      /^(tickets|tokens|nft)\./.test(entry),
+    );
+    if (ok && actions.some((action) => action.method === "buy")) {
+      const purchase = calls.slice(calls.indexOf("tickets.buy"));
+      assert(purchase.includes("tokens.transfer"));
+      assert(purchase.includes("tokens.getescrow"));
+      assert(purchase.includes("nft.credit"));
+      assert(purchase.includes("nft.debit"));
+      assert(purchase.includes("tickets.nftmoved"));
+    }
+    results.push({ ok, error, events, block, calls, returns: reply.returns });
     return reply;
   };
   const read = (user, query) => {

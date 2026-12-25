@@ -41,6 +41,51 @@ function b64(a) {
     s += String.fromCharCode(...a.subarray(p, p + 8192));
   return btoa(s);
 }
+// Both the bundler and the editor type checker prepare the exact same modules.
+// Callers provide their own scratch map, including any generated schema files.
+export async function prepareQueries(source, manifest, log = () => {}) {
+  const get = (key) => {
+    if (!source.has(key)) throw Error("Missing " + key);
+    return source.get(key);
+  };
+  const text = (name) => decode(get(name));
+  let count = 0;
+  if (manifest.queries) {
+    const p = await import("./sdk/pql/pql-prepare.js");
+    const schema = p.loadSchema(get(manifest.schema));
+    if (manifest.sdl) p.describeSchema(schema, text(manifest.sdl));
+    for (const f of [...source.keys()].sort()) {
+      if (!f.startsWith(manifest.queries + "/") || !f.endsWith(".graphql"))
+        continue;
+      const key = f.split("/").pop().slice(0, -8);
+      const name = key
+        .split(/[^a-zA-Z0-9]+/)
+        .filter(Boolean)
+        .map((s) => s[0].toUpperCase() + s.slice(1))
+        .join("");
+      try {
+        const q = text(f);
+        const data = p.prepareArtifact(schema, q, {});
+        source.set(
+          (manifest.generated || "src/generated") + "/" + key + ".pql.ts",
+          encode(
+            p.typedModule(data, {
+              name,
+              text: q,
+              scalars: manifest.scalars ?? {},
+            }),
+          ),
+        );
+        count++;
+      } catch (err) {
+        throw Error(f + " · " + err.message);
+      }
+    }
+    log("PQL  Prepared " + count + " queries");
+  }
+  return count;
+}
+
 export async function build(project, log = () => {}, compileModule) {
   const source = new Map(project);
   const get = (key) => {
@@ -74,40 +119,7 @@ export async function build(project, log = () => {}, compileModule) {
     throw Error("Single-page mode and site/_spa must agree.");
   const entry = manifest.entry;
   get(entry);
-  let count = 0;
-  if (manifest.queries) {
-    const p = await import("./sdk/pql/pql-prepare.js");
-    const schema = p.loadSchema(get(manifest.schema));
-    if (manifest.sdl) p.describeSchema(schema, text(manifest.sdl));
-    for (const f of [...project.keys()].sort()) {
-      if (!f.startsWith(manifest.queries + "/") || !f.endsWith(".graphql"))
-        continue;
-      const key = f.split("/").pop().slice(0, -8);
-      const name = key
-        .split(/[^a-zA-Z0-9]+/)
-        .filter(Boolean)
-        .map((s) => s[0].toUpperCase() + s.slice(1))
-        .join("");
-      try {
-        const q = text(f);
-        const data = p.prepareArtifact(schema, q, {});
-        source.set(
-          (manifest.generated || "src/generated") + "/" + key + ".pql.ts",
-          encode(
-            p.typedModule(data, {
-              name,
-              text: q,
-              scalars: manifest.scalars ?? {},
-            }),
-          ),
-        );
-        count++;
-      } catch (err) {
-        throw Error(f + " · " + err.message);
-      }
-    }
-    log("PQL  Prepared " + count + " queries");
-  }
+  const count = await prepareQueries(source, manifest, log);
   let wasm;
   if (manifest.rust && manifest.cpp)
     throw Error("Choose one Wasm module language.");

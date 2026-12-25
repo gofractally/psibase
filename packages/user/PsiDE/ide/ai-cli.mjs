@@ -14,7 +14,10 @@ import {
   agentContext,
   runAgent,
   draftGit,
+  applyPatch,
+  manageDependencies,
 } from "./ai-workspace.mjs";
+import { agentTools } from "./ai-tools.mjs";
 import { testFunding } from "./test-funding.mjs";
 import { Readable } from "node:stream";
 import { EventEmitter } from "node:events";
@@ -39,6 +42,13 @@ const toolNames = [
   "example",
   "docs",
   "skill",
+  "exec_command",
+  "apply_patch",
+  "read_file",
+  "dependencies",
+  "typecheck",
+  "verify",
+  "tools",
   "build",
   "test",
 ];
@@ -54,6 +64,8 @@ function parse(argv) {
     "account",
     "query",
     "pattern",
+    "action",
+    "language",
     "offset",
     "line",
     "lines",
@@ -91,14 +103,19 @@ function parse(argv) {
     v[key] = n;
   }
   if (tool) {
-    if (v.output !== undefined)
+    if (v.output !== undefined && tool !== "apply_patch")
       throw Error("Use --output with a project generation prompt.");
+    if (tool === "apply_patch" && (!v.output || !v.query))
+      throw Error("Use --query with a patch and --output NEW_DIR.");
     if (
       !v.project &&
-      !["apps", "api", "docs", "skill", "example"].includes(tool)
+      !["apps", "api", "docs", "skill", "example", "tools"].includes(tool)
     )
       throw Error("Supply --project DIR for --tool " + tool + ".");
-    if (!v.path && ["read", "head", "tail", "sed", "cat"].includes(tool))
+    if (
+      !v.path &&
+      ["read", "read_file", "head", "tail", "sed", "cat"].includes(tool)
+    )
       throw Error("Supply --path RELATIVE for --tool " + tool + ".");
     if (["api", "docs", "example"].includes(tool)) {
       if (!v.account?.trim())
@@ -106,9 +123,15 @@ function parse(argv) {
       v.account = v.account.trim().replace(/^@/, "").toLowerCase();
       if (v.account === "profile") v.account = "profiles";
     }
-    if (v.line !== undefined && !["cat", "head", "sed"].includes(tool))
+    if (
+      v.line !== undefined &&
+      !["cat", "head", "sed", "read_file"].includes(tool)
+    )
       throw Error("Use --line with cat, head or sed.");
-    if (v.lines !== undefined && !["cat", "head", "tail", "sed"].includes(tool))
+    if (
+      v.lines !== undefined &&
+      !["cat", "head", "tail", "sed", "read_file"].includes(tool)
+    )
       throw Error("Use --lines with cat, head, tail or sed.");
     if (
       ["ls", "find", "tree", "list"].includes(tool) &&
@@ -137,15 +160,21 @@ export async function main(argv) {
           .replace(/[\x00-\x1f\x7f]/g, " ")
           .slice(0, 740),
       );
-  async function check(tree) {
+  async function check(tree, options = {}) {
     try {
+      if (options.typecheck || options.verifyDraft) {
+        const { inspectDraft } = await import("./ai-check.mjs");
+        return await inspectDraft(tree, options, log);
+      }
       const sdk = await checkPinned(tree);
       const tools = await toolchain(tree);
-      const built = await tools.buildWithArtifacts(tree, log, undefined, { sdk });
+      const built = await tools.buildWithArtifacts(tree, log, undefined, {
+        sdk,
+      });
       const service = built.files.has("server/give.wasm")
         ? await testFunding(built.files, log)
         : null;
-      return {
+      const report = {
         ok: true,
         message:
           "Built " +
@@ -164,41 +193,58 @@ export async function main(argv) {
         refused: service?.refused,
         balances: service?.balances,
       };
+      // Only the in-process tool loop can inspect build files. Keep the CLI
+      // report compact even when a Wasm service was generated.
+      Object.defineProperty(report, "artifacts", { value: built.files });
+      return report;
     } catch (e) {
       return { ok: false, message: e.message.slice(-1400) };
     }
   }
   const output = (x) => console.log(JSON.stringify(x, null, 2));
-  if (v.tool === "test" || v.tool === "build") {
-    const report = await check(project);
+  if (v.tool === "tools") return output(agentTools);
+  if (v.tool === "dependencies") {
+    const result = await manageDependencies(project, v, true, v.network);
+    if (result.report?.ok === false) process.exitCode = 1;
+    return output(result);
+  }
+  if (v.tool === "apply_patch") {
+    const draft = applyPatch(project, v.query);
+    if (!draft.has("pside.json")) throw Error("Keep the project manifest.");
+    await createTree(resolve(v.output), draft);
+    return output({ message: "Patched a new draft.", output: v.output });
+  }
+  if (["test", "build", "typecheck", "verify"].includes(v.tool)) {
+    const report = await check(project, {
+      typecheck: v.tool === "typecheck",
+      verifyDraft: v.tool === "verify",
+    });
     output(report);
     if (!report.ok) process.exitCode = 1;
     return;
   }
   const gitTool = gitReads.includes(v.tool);
   const git =
-    !v.tool || gitTool
+    !v.tool || gitTool || v.tool === "exec_command"
       ? draftGit(
           project,
           v.project ? await loadLocalGit(resolve(v.project)) : null,
         )
       : undefined;
   if (gitTool) return output(await git.read(project, v));
+  if (v.tool === "exec_command")
+    return output(
+      await projectTool(
+        project,
+        { tool: v.tool, cmd: v.query, workdir: v.path },
+        { git },
+      ),
+    );
   const index = await workspaceIndex(v.network, signal);
   index.git = git;
   if (v.tool === "example") return output(await index.example(v));
   if (v.tool === "skill") return console.log(index.guide);
-  if (v.tool) {
-    let files = project;
-    if (v.path && ["search", "grep", "rg"].includes(v.tool)) {
-      const path = v.path.replace(/^\.\//, "").replace(/\/$/, "");
-      if (path && path !== ".")
-        files = new Map(
-          [...project].filter(([p]) => p === path || p.startsWith(path + "/")),
-        );
-    }
-    return output(projectTool(files, v, index));
-  }
+  if (v.tool) return output(await projectTool(project, v, index));
   if (!positionals.length)
     throw Error(
       "Use agent --tool apps or agent --output NEW_DIR 'Build an app…'.",

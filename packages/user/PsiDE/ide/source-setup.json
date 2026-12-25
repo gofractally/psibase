@@ -3,8 +3,8 @@
   "algorithm": "sha256",
   "files": {
     "bin/clpsi": {
-      "bytes": 20991888,
-      "sha256": "c8c56bd1b7523112431397c9a590b15a21d4cff5ff442044a96534b8fca2a89b"
+      "bytes": 21020096,
+      "sha256": "be6f935b1c1e88fee5cb52127dd6647e7187b8ca08a3c8ba14992f92ae2a402b"
     },
     "cli/cli.wasm": {
       "bytes": 287002,
@@ -12,7 +12,7 @@
     },
     "client/client-plugin.wasm": {
       "bytes": 5386595,
-      "sha256": "c9025ee96fcd85cd4b77136f6eb2216ffe781e0c83c4bb50f11ce2e10a84b2d3"
+      "sha256": "3340024ff71aa0d374b81eb135312f40fe9d7489caf5514fc16b702e0ee1c8b3"
     },
     "sdk/JSZIP-LICENSE.md": {
       "bytes": 33753,
@@ -43,16 +43,16 @@
       "sha256": "8a2bc8feba5372b20e960e7ce885247e0eaed48d7d04e806ddc92030e436dc16"
     },
     "sdk/cargo-inputs.json": {
-      "bytes": 2139,
-      "sha256": "91f7926e337c911c766c423fbd938f39a0cc612b85e4e95d6b8920dc2f0c0714"
+      "bytes": 2334,
+      "sha256": "9c15b5145334b380d0c95dd157e3093fd7ec376f4533f41ba1df251a4e6367f0"
     },
     "sdk/cargo.lock": {
       "bytes": 161,
-      "sha256": "cf604ee193d5366d22438aeceb8fe2f42e306700b8edb94e3ee32d0e0d46a9f2"
+      "sha256": "b8f0698e6fe3feb77eabcac27a89e7f39e959a814a91e28bc2190608636148df"
     },
     "sdk/cargo/clang.sha256": {
       "bytes": 65,
-      "sha256": "ad08512a3893faf1d440cba96edf2ac8cbb31246b986f6625f1d459a20182807"
+      "sha256": "f6c57337010ea2bb8cc544d9feec20c441f91e6051d67ebaf9f7ed76a526e72c"
     },
     "sdk/cargo/files/005f6911b4ec386521acd4c1a99843aa18800e44bbb5fe96c8094a48c812fe82": {
       "bytes": 186270,
@@ -1266,6 +1266,10 @@
       "bytes": 14423,
       "sha256": "3e6ba740c4bf562240fcab67251e98f553b6595099a292663d09c9598b6d7617"
     },
+    "sdk/cargo/psidk.json": {
+      "bytes": 246,
+      "sha256": "8cd3aa5608ccbc119b722de7dee064b85208bbf852fe0be428e665b5a7fbfe5a"
+    },
     "sdk/cargo/service.rs": {
       "bytes": 763,
       "sha256": "e5fac5b7566e73036019efb4bb3ab85f64bf325054be0987538125275b62fdea"
@@ -1282,25 +1286,33 @@
       "bytes": 8833128,
       "sha256": "d3b22c27a091562c02ce2c8e5d6e4db51a6d416731ed9d3818bff70046b2e4d3"
     },
+    "sdk/cargo/workspace.json": {
+      "bytes": 8692,
+      "sha256": "85d2f7b4a5c3822418d451d29361497920e90d83b6685315c1fa06fc2cef3b7b"
+    },
     "sdk/client-api.json": {
       "bytes": 452443,
       "sha256": "c028b6172118cc7a1cdc7935e1ba51cf3f88779e6a42cf80a6b6dd515e89227b"
     },
     "sdk/cpp-inputs.json": {
-      "bytes": 1475,
-      "sha256": "1020a653d45106257c07a7d47eb2e88f3a458484915e9cfdc1c749272f5fa37e"
+      "bytes": 1671,
+      "sha256": "885270a4d109a34a922b78f23bdab1744ee4a46c969f156f7bee940ee6632e52"
     },
     "sdk/cpp.lock": {
       "bytes": 159,
-      "sha256": "e501b593758eeadf2998c6d7f9de66a6307c4aba4fd2b9851daaccb337606016"
+      "sha256": "d23a691f2465355759f2bea74b6d6ba797423b49bb9fc54703dc0018fac5b51e"
     },
     "sdk/cpp/clang.wasm": {
-      "bytes": 45265575,
-      "sha256": "493a5ec54ee2c35618968d88209c3f716e231cf75baa6142cba66ab2357da81a"
+      "bytes": 45316783,
+      "sha256": "73caf4ce8af15706dc2aa44fe8c66d72d234e8bb5fa186e00946b97a6a737188"
     },
     "sdk/cpp/fs.mjs": {
       "bytes": 3768,
       "sha256": "ef6e6b3c8a278052e21e2688d22fec099bbcbcc28f892f7c5c868fb34210b451"
+    },
+    "sdk/cpp/service.pack": {
+      "bytes": 25745273,
+      "sha256": "36eea0d039f275180cce4076cd151071c6ccf6f34320f9170a0887b46dd35e3e"
     },
     "sdk/cpp/wasi.mjs": {
       "bytes": 26058,
@@ -1378,6 +1390,10 @@
       "bytes": 419,
       "sha256": "76c0bd59152e46134925c1bd6d7fca6c176dda04d598781321078ab784cbc20c"
     },
+    "sdk/interfaces.json": {
+      "bytes": 753273,
+      "sha256": "3801a0cfb55b398d4aa40dd3a5f2ac6da806ee68ca61be84e4fda35279ade804"
+    },
     "sdk/jszip.js": {
       "bytes": 97630,
       "sha256": "acc7e41455a80765b5fd9c7ee1b8078a6d160bbbca455aeae854de65c947d59e"
@@ -1389,6 +1405,10 @@
     "sdk/live-host.mjs": {
       "bytes": 889024,
       "sha256": "9225f76703978541816cf2a7ec1f9ea8d02d4836cb673dcd91a42f971707d35b"
+    },
+    "sdk/live-interfaces.json": {
+      "bytes": 78551,
+      "sha256": "def5c7a0df9bea866e1cc6f5c4768bfa6533beec4465df380eb0637706c47fb4"
     },
     "sdk/live.lock": {
       "bytes": 1172,
@@ -1527,12 +1547,12 @@
       "sha256": "f8164ec9bb823b0cd53fe97312acc2ee2c1064a6e2658d42b3b4237efcbbea11"
     },
     "sdk/rust-inputs.json": {
-      "bytes": 1680,
-      "sha256": "7953c9ae7ceeddff445a9e6ba5f4b9e6567f696714d393f83100bb5941872820"
+      "bytes": 1850,
+      "sha256": "48ea51ca43df24d2451aa1d52eb2154a8f9b12234b508a282d40ff6068cc850a"
     },
     "sdk/rust.lock": {
       "bytes": 160,
-      "sha256": "1147318ba486566ffe0c9fc9b6a3195442ba1f8d1e9c2ac13b25d5497b60b327"
+      "sha256": "a53e28c0632535fb2234df3bf994f8ebf529ecbb83268877dd2bef214c5d8bac"
     },
     "sdk/rust/fs.mjs": {
       "bytes": 3768,
@@ -1594,13 +1614,25 @@
       "bytes": 3755362,
       "sha256": "55de636314c5ba4aa04e636504c75a76fa24df57effc24d2c8828f5763d979ba"
     },
+    "sdk/typecheck/LICENSES.txt": {
+      "bytes": 62771,
+      "sha256": "ba3b456ef4d9b1ee7362b32914abb453e11499d8a97c6e9772b75eb668f3bff5"
+    },
+    "sdk/typecheck/compiler.mjs": {
+      "bytes": 3593213,
+      "sha256": "dbf0fb0adec7643661b20d8cefbd9ccdb1b01c868f623ea42f3e3fa2568f2991"
+    },
+    "sdk/typecheck/declarations.json": {
+      "bytes": 3762824,
+      "sha256": "4531e48248685cf2912a7e8107f2611ff40b4997b673e6e69379ba5cdd6d079a"
+    },
     "sdk/web-inputs.json": {
-      "bytes": 1354,
-      "sha256": "8a2bc8feba5372b20e960e7ce885247e0eaed48d7d04e806ddc92030e436dc16"
+      "bytes": 1524,
+      "sha256": "a480245c2ecde78520feb8b47d149b3ebeddf4d1837dce3fa6395411fc7c0b1a"
     },
     "sdk/web.lock": {
       "bytes": 159,
-      "sha256": "985d2601c61dabb10ea7d46d2f9e04641bcc67803eb8c3dd633fe1ab38c90526"
+      "sha256": "d904e23e0c3f4c9516341c36b7af84b87c3899cbd294df8ef9c3d7b111f0b01b"
     },
     "test/native-ticket-reference/release/cli/cli.wasm": {
       "bytes": 390288,

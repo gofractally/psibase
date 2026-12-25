@@ -2,7 +2,7 @@
 
 Use Node 22.13 or newer. Start in `packages/user/PsiDE/ide` on the Psibase revision you want to test. A standalone copy of this directory works too.
 
-Git carries the IDE sources and [the input manifest](source-setup.json). A complete setup needs about 637 MiB of prepared files. The installer uses Node built-ins, reads no wallet or account credentials, and executes no code from the donor. There is no npm install step.
+Git carries the IDE sources and [the input manifest](source-setup.json). A complete setup needs about 670 MiB of prepared files. The installer uses Node built-ins, reads no wallet or account credentials, and executes no code from the donor. There is no npm install step.
 
 ## Restore from a trusted kit
 
@@ -22,7 +22,7 @@ node pside.mjs build examples/headcount --out /path/to/new/headcount-release
 node --test test/project.test.mjs test/chain.test.mjs test/example-sources.test.mjs
 ```
 
-The default check covers 401 files. There are 397 SDK inputs, two PsiDE command and client modules, and two native Tickets reference modules used by tests. The script checks each file's length and SHA-256, then recomputes the Web, Rust, C++ and Cargo profile locks including Git-tracked build drivers. The check works offline.
+The default check covers 409 files. There are 405 SDK inputs, two PsiDE command and client modules, and two native Tickets reference modules used by tests. The script checks each file's length and SHA-256, then recomputes the Web, Rust, C++ and Cargo profile locks including Git-tracked build drivers. The check works offline.
 
 ### Install one language
 
@@ -30,11 +30,11 @@ Use `--sdk cpp` or `--sdk rust` with either `--from` or `--site`. Both include W
 
 | Selection | Installed size | Builds |
 | --- | ---: | --- |
-| `--sdk cpp` | 104 MiB | Freestanding C++ projects with Clang and wasm-ld |
-| `--sdk rust` | 570 MiB | Rust projects, Cargo, Rust Tickets and the funding template |
-| `--sdk both` (default) | 637 MiB | Both languages and C++ Tickets, which uses Rust adapters and plugins |
+| `--sdk cpp` | 136 MiB | Freestanding C++ projects with Clang and wasm-ld |
+| `--sdk rust` | 578 MiB | Rust projects, Cargo, Rust Tickets and the funding template |
+| `--sdk both` (default) | 670 MiB | Both languages and C++ Tickets, which uses Rust for its shared contract, query, verifier and plugins |
 
-Neither selection installs a general C++ service sysroot. See [C++ service support](README.md#c-service-support) for the Psibase libraries needed to build a standalone C++ service.
+The C++ selection includes the service runtime, PSIO, Psibase headers, libc++ and the Boost subset used by the service profile. See [C++ service support](README.md#c-service-support) for the Psibase libraries needed to build a standalone C++ service.
 
 Repeat the command with the other language to add it to the same checkout. For example, start with C++, check it offline, then add Rust and check the complete installation.
 

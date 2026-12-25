@@ -1,7 +1,11 @@
 // Two-pass build of pinned app packages. The first API rlib breaks
 // the include_bytes! cycle. Only regenerated schemas feed the shipped code.
 import { optimizeService } from "./cargo-opt.mjs";
-import { cargoDriver, fundingProfile, withCargoInputs } from "./cargo-driver.mjs";
+import {
+  cargoDriver,
+  fundingProfile,
+  withCargoInputs,
+} from "./cargo-driver.mjs";
 import {
   schemaExterns,
   schemaPaths,
@@ -46,7 +50,9 @@ function profile(funding) {
     },
   };
   return {
-    account, modules, interfaces,
+    account,
+    modules,
+    interfaces,
     paths: funding ? fundingPaths : schemaPaths,
     generator: funding ? fundingGenerator : schemaGenerator,
     generate: funding ? generateFundingSchemas : generateTicketSchemas,
@@ -73,11 +79,14 @@ export function validateCargo(project, m, app) {
           project.has(p.source),
       ),
     ) ||
-    (!funding && !project.has("services/tickets_bridge.rs")) ||
     app.account !== account ||
-    (funding && (m.entry !== "ui/main.tsx" || m.queries !== "ui/queries" ||
-      m.generated !== "ui/generated" ||
-      ![...project.keys()].some((p) => /^ui\/queries\/.+\.graphql$/.test(p)))) ||
+    (funding &&
+      (m.entry !== "ui/main.tsx" ||
+        m.queries !== "ui/queries" ||
+        m.generated !== "ui/generated" ||
+        ![...project.keys()].some((p) =>
+          /^ui\/queries\/.+\.graphql$/.test(p),
+        ))) ||
     m.schema !== "schema/schema.bin" ||
     m.sdl !== "schema/schema.graphql" ||
     m.rust ||
@@ -105,7 +114,10 @@ export function validateCargo(project, m, app) {
 }
 export async function buildCargo(project, log = () => {}, observe, cache) {
   return withCargoInputs(
-    attempt => compileCargo(project, log, attempt, observe ? undefined : cache), log, observe,
+    (attempt) =>
+      compileCargo(project, log, attempt, observe ? undefined : cache),
+    log,
+    observe,
   );
 }
 async function compileCargo(project, log, attempt, cache) {
@@ -141,14 +153,34 @@ async function compileCargo(project, log, attempt, cache) {
   for (const [name, path] of Object.entries(modules)) {
     let code;
     if (path.startsWith("server/")) {
-      const linked = await driver.service(name);
+      let linked;
+      if (
+        name === "tickets" &&
+        JSON.parse(new TextDecoder().decode(project.get("pside.json")))
+          .implementation === "cpp"
+      ) {
+        const { compileCppService } = await import("./cpp-service.mjs");
+        const { generateBindings } = await import("./interface-bindings.mjs");
+        const bindings = generateBindings(schemas.get("schema/tickets.json"));
+        if (!bindings.has("cpp/include/services/user/Tickets.hpp"))
+          throw Error("Missing generated Tickets interface");
+        linked = await compileCppService(
+          project,
+          "services/tickets.cpp",
+          log,
+          cache,
+          bindings,
+        );
+      } else linked = await driver.service(name);
       const optimize = () => {
         log("wasm-opt  " + name + " · Binaryen 133");
         return optimizeService(linked);
       };
-      code = driver.tools.finish(cache
-        ? await cache.run("wasm-opt " + name, ["wasm-opt"], linked, optimize)
-        : await optimize());
+      code = driver.tools.finish(
+        cache
+          ? await cache.run("wasm-opt " + name, ["wasm-opt"], linked, optimize)
+          : await optimize(),
+      );
     } else code = driver.tools.client(await driver.compile(name, "cdylib"));
     const records = new Map(
       Object.entries(interfaces[name]).map(([key, input]) => [

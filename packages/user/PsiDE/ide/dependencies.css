@@ -1,5 +1,5 @@
 #dependencies {
-  width: min(710px, 95vw);
+  width: min(800px, 95vw);
   padding: 0;
   overflow: hidden;
   max-height: 94dvh;
@@ -60,9 +60,9 @@
 }
 #dependencies .dep-body {
   display: grid;
-  grid-template-columns: 41% minmax(0, 1fr);
+  grid-template-columns: 36% minmax(0, 1fr);
   min-height: 0;
-  height: min(370px, 58dvh);
+  height: min(520px, 61dvh);
   border-block: 1px solid #31404d;
 }
 #dependencies .dep-list,
@@ -215,4 +215,75 @@
   #dependencies .dep-tools button {
     padding: 6px 9px;
   }
+}
+#dependencies .dep-interface {
+  border-top: 1px solid #344452;
+  margin-top: 16px;
+  padding-top: 14px;
+}
+#dependencies .dep-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+}
+#dependencies > .dep-bar,
+#dependencies .dep-response:not(:empty) {
+  padding: 0 20px 12px;
+}
+#dependencies .dep-response {
+  max-height: 28dvh;
+  overflow: auto;
+  flex-shrink: 0;
+}
+#dependencies .dep-report {
+  font:
+    12px/1.6 ui-monospace,
+    monospace;
+  white-space: pre-wrap;
+  color: var(--accent);
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+#dependencies .dep-report.failure {
+  color: #ffb6aa;
+}
+#dependencies .dep-bar button,
+#dependencies .dep-bar select {
+  font: 12px system-ui;
+  padding: 7px 9px;
+  max-width: 100%;
+}
+#dependencies .dep-bar select {
+  background: #15232e;
+  color: var(--text);
+  border: 1px solid #435465;
+  border-radius: 6px;
+}
+#dependencies .dep-interface input {
+  margin-block: 8px;
+  width: 100%;
+}
+#dependencies[aria-busy="true"] .dep-bar {
+  opacity: 0.6;
+  cursor: progress;
+}
+#dependencies .binding-view {
+  width: min(90vw, 900px);
+  color: var(--text);
+  background: #111b23;
+  border: 1px solid #455968;
+  border-radius: 12px;
+  padding: 16px;
+}
+#dependencies .binding-view pre {
+  font:
+    13px/1.5 ui-monospace,
+    monospace;
+  max-height: 66dvh;
+  overflow: auto;
+}
+#dependencies .binding-view select {
+  flex: 1;
+  min-width: 90px;
 }

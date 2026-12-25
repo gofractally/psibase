@@ -53,11 +53,11 @@ function assert(value, message) {
   if (!value) throw Error(message);
 }
 // Keep the shared Web tools and lock descriptors for every installation.
-// The Cargo driver imports the C++ bridge's two small WASI modules even
+// The Cargo driver imports two small shared WASI modules even
 // when the selected service implementation uses Rust.
 function required(path, sdk) {
   if (sdk === "cpp")
-    return !path.startsWith("sdk/rust/") && !path.startsWith("sdk/cargo/");
+    return path === "sdk/cargo/psidk.json" || (!path.startsWith("sdk/rust/") && !path.startsWith("sdk/cargo/"));
   if (sdk === "rust" && path.startsWith("sdk/cpp/"))
     return path === "sdk/cpp/fs.mjs" || path === "sdk/cpp/wasi.mjs";
   return true;

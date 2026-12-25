@@ -171,6 +171,7 @@ const usage = `PsiDE   Psi Development Environment
   pside view DIR [FILE]
   pside edit DIR FILE
   pside build DIR [--out NEW_DIR] [--release] [--clean] [--clear-cache]
+  pside deps list|check|add|update|remove|bindings|export|vendor DIR [--account NAME] [--methods NAMES] [--network ORIGIN | --source DIR] [--out NEW_DIR]
   pside deploy RELEASE_DIR --node URL --account NAME [--sign KEYFILE] [--apply]
 Locked builds and agent checks share a compiler cache. Set PSIDE_CACHE_DIR to an absolute path to override its location.
 Use --clean to bypass the cache or --clear-cache to empty it before building. Verify always builds clean.
@@ -179,6 +180,7 @@ Additional deployment options include --psibase PATH, --ca PATH, --proxy URL and
 Set OPENAI_API_KEY in the terminal for --ai-model. Up to 12 billable requests per server session. This mode cannot deploy.
 Set EDITOR to an editor executable. Use Node 22+.`;
 async function main() {
+  if (process.argv[2] === "deps") return (await import("./dependencies-cli.mjs")).main(process.argv.slice(3));
   if(process.argv[2]==="agent") return (await import("./ai-cli.mjs")).main(process.argv.slice(3));
   if (process.argv[2] === "schema") {
     const { schemaCli } = await import("./schema.mjs");

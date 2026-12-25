@@ -29,7 +29,7 @@ test("Both Tickets ledgers use the same editable project and shared components",
   const files = await ticketFiles();
   const original = new Map(files);
   const groups = groupsFor(files);
-  assert.deepEqual([...groups.keys()].slice(0, 8), [
+  assert.deepEqual([...groups.keys()].slice(0, 9), [
     "Services",
     "Client",
     "User Interface",
@@ -37,6 +37,7 @@ test("Both Tickets ledgers use the same editable project and shared components",
     "App Store",
     "Generated",
     "Dependencies",
+    "Pinned Interfaces",
     "Build Configuration",
   ]);
   assert.equal(projectInfo(files).entry, "services/tickets.rs");

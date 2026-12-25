@@ -1,0 +1,226 @@
+{
+  "service": "verify-r1",
+  "types": {
+    "package": {
+      "name": "",
+      "version": "",
+      "attributes": []
+    },
+    "interfaces": [],
+    "worlds": [],
+    "uses": [],
+    "types": [
+      {
+        "name": "@0",
+        "type": {
+          "value": {
+            "Object": {
+              "members": [
+                {
+                  "name": "transactionHash",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "@1"
+                      }
+                    }
+                  },
+                  "attributes": []
+                },
+                {
+                  "name": "claim",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "Claim"
+                      }
+                    }
+                  },
+                  "attributes": []
+                },
+                {
+                  "name": "proof",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "@6"
+                      }
+                    }
+                  },
+                  "attributes": []
+                }
+              ],
+              "attributes": [
+                {
+                  "name": "tuple",
+                  "value": "named"
+                }
+              ]
+            }
+          }
+        },
+        "attributes": []
+      },
+      {
+        "name": "@1",
+        "type": {
+          "value": {
+            "Custom": {
+              "type": {
+                "value": {
+                  "Array": {
+                    "type": {
+                      "value": {
+                        "Type": {
+                          "type": "@2"
+                        }
+                      }
+                    },
+                    "len": 32
+                  }
+                }
+              },
+              "id": "hex"
+            }
+          }
+        },
+        "attributes": []
+      },
+      {
+        "name": "@2",
+        "type": {
+          "value": {
+            "Int": {
+              "bits": 8,
+              "isSigned": false
+            }
+          }
+        },
+        "attributes": []
+      },
+      {
+        "name": "Claim",
+        "type": {
+          "value": {
+            "Object": {
+              "members": [
+                {
+                  "name": "service",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "AccountNumber"
+                      }
+                    }
+                  },
+                  "attributes": []
+                },
+                {
+                  "name": "rawData",
+                  "type": {
+                    "value": {
+                      "Type": {
+                        "type": "@6"
+                      }
+                    }
+                  },
+                  "attributes": []
+                }
+              ],
+              "attributes": []
+            }
+          }
+        },
+        "attributes": []
+      },
+      {
+        "name": "AccountNumber",
+        "type": {
+          "value": {
+            "Custom": {
+              "type": {
+                "value": {
+                  "Object": {
+                    "members": [
+                      {
+                        "name": "value",
+                        "type": {
+                          "value": {
+                            "Type": {
+                              "type": "@5"
+                            }
+                          }
+                        },
+                        "attributes": []
+                      }
+                    ],
+                    "attributes": [
+                      {
+                        "name": "definitionWillNotChange",
+                        "value": ""
+                      }
+                    ]
+                  }
+                }
+              },
+              "id": "AccountNumber"
+            }
+          }
+        },
+        "attributes": []
+      },
+      {
+        "name": "@5",
+        "type": {
+          "value": {
+            "Int": {
+              "bits": 64,
+              "isSigned": false
+            }
+          }
+        },
+        "attributes": []
+      },
+      {
+        "name": "@6",
+        "type": {
+          "value": {
+            "Custom": {
+              "type": {
+                "value": {
+                  "List": {
+                    "type": {
+                      "value": {
+                        "Type": {
+                          "type": "@2"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "id": "hex"
+            }
+          }
+        },
+        "attributes": []
+      }
+    ],
+    "ir_version": 1
+  },
+  "actions": {
+    "verifySys": {
+      "params": {
+        "value": {
+          "Type": {
+            "type": "@0"
+          }
+        }
+      },
+      "result": null
+    }
+  },
+  "history": {},
+  "merkle": {},
+  "database": null
+}

@@ -26,7 +26,11 @@ for (const name of [
   "annotations.mjs",
   "schema-docs.mjs",
   "service-api.mjs",
-  "cpp-bridge.mjs",
+  "cpp-service.mjs",
+  "interface-project.mjs",
+  "interface-compat.mjs",
+  "interface-bindings.mjs",
+  "project-libraries.mjs",
   "cargo-driver.mjs",
   "cargo-opt.mjs",
   "cargo-schema.mjs",
@@ -42,6 +46,9 @@ async function script(name) {
     write: false,
     platform: "browser",
     format: "esm",
+    // The offline worker is a classic Blob worker. Shared AI tooling
+    // contains an import.meta URL in its separate hosted worker launcher.
+    define: name === "worker.mjs" ? { "import.meta.url": "self.location.href" } : {},
     target: "es2022",
     legalComments: "inline",
     external: ["node:*", "./sdk/deps/common-lib.js"],

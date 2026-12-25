@@ -7,6 +7,10 @@ import { safePath, fingerprint } from "./files.mjs";
 import { checkSDK, profile } from "./provenance.mjs";
 import { localInput } from "./project.mjs";
 import { extractSchemas, schemaNames } from "./schema.mjs";
+import { generateBindings } from "./interface-bindings.mjs";
+import { resolveInterfaces } from "./interface-project.mjs";
+import { pack, accountName } from "./interface-compat.mjs";
+import { groupLibraries, libraryPlan } from "./project-libraries.mjs";
 
 const UTF8 = new TextDecoder("utf-8", { fatal: true });
 const prefix = "source/";
@@ -282,6 +286,20 @@ function recipe(project) {
 // literal outputs. Compilers accept source text only and a fixed SDK.
 async function compile(project, manifest, log, previewCache, cache) {
   const { build } = await import("./engine.mjs");
+  const { generated: bindings, imports } = await resolveInterfaces(project);
+  const libraries = await libraryPlan(project);
+  const sources = groupLibraries(project);
+  const libKey = [...libraries];
+  if (bindings.size) {
+    log(
+      "Interfaces  Pinned " +
+        Object.keys(imports)
+          .map((a) => "@" + a)
+          .join(", "),
+    );
+    project = new Map([...project, ...bindings]);
+  }
+  if (libraries.size) log("Libraries  " + [...libraries.keys()].join(", "));
   let generated;
   let inputs = project;
   if (manifest.cargo !== undefined) {
@@ -313,11 +331,11 @@ async function compile(project, manifest, log, previewCache, cache) {
       log((kind === "cpp" ? "Clang" : "Rust") + "  Compiling " + source);
       const code = UTF8.decode(data);
       return kind === "cpp"
-        ? (await import("./cpp.mjs")).compileCpp(code)
-        : (await import("./rust.mjs")).compileRust(code);
+        ? (await import("./cpp.mjs")).compileCpp(code, project)
+        : (await import("./rust.mjs")).compileRust(code, libraries, sources);
     };
     const module = cache
-      ? await cache.run(source, ["module", kind, source], data, compile)
+      ? await cache.run(source, ["module", kind, source, libKey], data, compile)
       : await compile();
     modules.set(source, module);
     return module;
@@ -376,9 +394,7 @@ async function compile(project, manifest, log, previewCache, cache) {
               (p.role === "service" && p.language === manifest.implementation)),
         );
         const schemaPath =
-          "schema/" +
-          account.replace(/\+1$/, "-rpc") +
-          ".json";
+          "schema/" + account.replace(/\+1$/, "-rpc") + ".json";
         await document(code, schemaPath, parts);
       }
     for (const a of manifest.artifacts ?? [])
@@ -388,6 +404,63 @@ async function compile(project, manifest, log, previewCache, cache) {
           a.schemas + "/service.schema.json",
           [{ language: a.kind, source: a.source }],
         );
+  }
+  // Export bindings from the final linked custom section. Verification
+  // runs exactly this exporter again, without access to a network.
+  const modulesByPath = {};
+  for (const [path, code] of [...result.files]) {
+    if (!path.endsWith(".wasm")) continue;
+    modulesByPath[path] = await sha(code);
+    if (
+      !path.startsWith("server/") &&
+      !manifest.artifacts?.some((a) => a.path === path && a.schemas)
+    )
+      continue;
+    const embedded = extractSchemas(code).get("service.schema.json");
+    if (!embedded) continue;
+    const schema = JSON.parse(UTF8.decode(embedded));
+    const account = accountName((schema.schema ?? schema).service);
+    if (path.startsWith("server/"))
+      check(
+        path === "server/" + account + ".wasm",
+        "Wrong service identity in " + path,
+      );
+    const prefix = "interfaces/" + account + "/";
+    add(prefix + "service.schema.json", embedded);
+    const docs =
+      result.files.get(
+        "schema/" + account.replace(/\+1$/, "-rpc") + ".docs.json",
+      ) ??
+      result.files.get(
+        manifest.artifacts?.find((a) => a.path === path)?.schemas +
+          "/service.schema.docs.json",
+      );
+    if (docs) add(prefix + "service.docs.json", docs);
+    const exports = generateBindings(embedded, { vectors: true });
+    for (const [name, data] of exports) add(prefix + safePath(name), data);
+    add(
+      prefix + "interface.json",
+      pack({
+        format: 1,
+        account,
+        module: path,
+        wasm: modulesByPath[path],
+        schema: await sha(embedded),
+        bindings: await fingerprint(exports),
+      }),
+    );
+    log("Export  @" + account + " · Rust, C++ and TypeScript");
+  }
+  if (Object.keys(imports).length || libraries.size) {
+    add(
+      "interfaces/imports.json",
+      pack({
+        format: 1,
+        modules: modulesByPath,
+        interfaces: imports,
+        libraries: Object.fromEntries(libraries),
+      }),
+    );
   }
   result.files = copyTree(
     new Map([...result.files].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))),
@@ -414,8 +487,12 @@ export async function buildWithArtifacts(
     }
   }
   let cache;
-  if (options.clearCache || (!options.clean && options.sdk &&
-      (manifest.rust || manifest.cpp || manifest.cargo))) {
+  if (
+    options.clearCache ||
+    (!options.clean &&
+      options.sdk &&
+      (manifest.rust || manifest.cpp || manifest.cargo))
+  ) {
     const { compilerCache } = await import("./compiler-cache.mjs");
     cache = await compilerCache(options, log);
   }

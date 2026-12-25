@@ -75,6 +75,8 @@ const roles = new Map([
 ]);
 
 function category(path) {
+  if (path.startsWith("libraries/")) return "Libraries";
+  if (path.startsWith("deps/")) return "Pinned Interfaces";
   if (path.startsWith("docs/api/")) return "API Documentation";
   if (/(^|\/)tests?\/|\/tests\.rs$|\.test\./.test(path)) return "Tests";
   if (/(^|\/)(?:Cargo\.toml|package\.json|[^/]+\.lock)$/.test(path))
@@ -103,6 +105,8 @@ function category(path) {
 }
 
 function sourceName(path, part, role) {
+  if (path.startsWith("deps/")) return path.slice(5);
+  if (path.startsWith("libraries/")) return path.slice(10);
   const leaf = path.split("/").pop();
   if (part && role) {
     if (["service", "module", "query", "verify"].includes(part.role))
@@ -131,6 +135,8 @@ export function applicationGroups(
       "App Store",
       "Generated",
       "Dependencies",
+      "Pinned Interfaces",
+      "Libraries",
       "API Documentation",
       "Build Configuration",
       "Project",

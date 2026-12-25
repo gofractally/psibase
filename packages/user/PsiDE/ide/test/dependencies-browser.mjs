@@ -85,6 +85,38 @@ try {
         "nft",
       ]);
       await page.setViewportSize({ width: 1300, height: 850 });
+      await page.evaluate(() => {
+        window.picker();
+      });
+      await search.fill("@tokens");
+      await dialog.getByLabel("Required methods").fill("getToken,transfer");
+      await button("Add interface").click();
+      await dialog.waitFor({ state: "detached" });
+      assert.deepEqual(await page.evaluate(() => window.events.at(-1)), [
+        "dependencies.lock",
+        "tokens",
+      ]);
+      await page.evaluate(() => {
+        window.picker();
+      });
+      await search.fill("@tokens");
+      await button("Check compatibility").click();
+      await dialog.getByText(/@tokens · exact/).waitFor();
+      await button("View bindings").click();
+      const select = dialog.getByLabel("Generated file");
+      await select.selectOption("rust/src/lib.rs");
+      assert.match(
+        await dialog.locator(".binding-view pre").textContent(),
+        /fn getToken/,
+      );
+      await select.selectOption("cpp/include/services/user/Tokens.hpp");
+      assert.match(
+        await dialog.locator(".binding-view pre").textContent(),
+        /transfer/,
+      );
+      await button("Close").click();
+      await button("Unpin").click();
+      await dialog.waitFor({ state: "detached" });
       await page.click("#add-dependency");
       await search.fill("@tokens");
       await dialog.getByLabel("Purpose").fill("Accept payments");

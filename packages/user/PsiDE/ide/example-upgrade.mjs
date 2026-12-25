@@ -55,13 +55,60 @@ function moved(path, bytes) {
 // Only the built-in example can migrate. Stock manifests and the lock must
 // be recognizable. A conflicting path or a failed read leaves it untouched.
 export async function upgradeExample(item, files, read = localInput) {
+  if (
+    item?.folder === "tickets" &&
+    files.has("pside.lock") &&
+    (await digest(files.get("pside.lock"))) ===
+      "cf604ee193d5366d22438aeceb8fe2f42e306700b8edb94e3ee32d0e0d46a9f2"
+  ) {
+    // Replace the old C++ implementation and its two adapters as a unit.
+    // Imported projects, conflicting pins and local service edits stay intact.
+    const prior = {
+      "services/tickets.cpp":
+        "0456877a55735f69e7824930bf60ce34a903b574ea1087158ff0ec566bbd5f65",
+      "services/tickets.hpp":
+        "e608246a22e2466524bb60584a06f8e5f516c1bc057b2a8d8c1b5c5cf4d74972",
+      "services/tickets_bridge.rs":
+        "2747f33ba1acd982f24c9a31bb390896cd023c93cb4106f7457db76da0390e90",
+      "services/tickets_host.rs":
+        "fbf5d63a6ab125ad3fdb14541a88e2d828c32b333ab1a705825c67544d0193d5",
+    };
+    for (const [path, hash] of Object.entries(prior))
+      if (!files.has(path) || (await digest(files.get(path))) !== hash)
+        return 0;
+    const fresh = item.files.filter(
+      (p) => p.startsWith("deps/") || p === "dependencies.lock",
+    );
+    if (!fresh.length || fresh.some((p) => files.has(p))) return 0;
+    const staged = new Map();
+    for (const p of [
+      ...fresh,
+      "services/tickets.cpp",
+      "services/tickets.hpp",
+      "pside.lock",
+    ])
+      staged.set(p, await read(base + safePath(p)));
+    if (
+      files.has("README.md") &&
+      (await digest(files.get("README.md"))) ===
+        "9496e6992d8abb2b29b26c478740ba860f4c0349d761e3f67d17e8228da6fd4f"
+    )
+      staged.set("README.md", await read(base + "README.md"));
+    for (const path of Object.keys(prior)) files.delete(path);
+    for (const [path, data] of staged) files.set(path, data);
+    return staged.size;
+  }
   // Refresh only the stock lock of an existing built-in Tickets workspace.
   // Never silently repin an imported project or overwrite local edits.
-  if (item?.folder === "tickets" && files.has("psibase.json") &&
-      files.has("pside.lock") && [
-        "889c7a1dbd5fa06dcf53efc3c60a81a7dc92fe45cf7ef9e0f1f80adf80f2d4e6",
-        "b84f5e20ad3e95f06b4cc2cc51e89d31c6ae823028298fe4df2d0a535b0b5126",
-      ].includes(await digest(files.get("pside.lock")))) {
+  if (
+    item?.folder === "tickets" &&
+    files.has("psibase.json") &&
+    files.has("pside.lock") &&
+    [
+      "889c7a1dbd5fa06dcf53efc3c60a81a7dc92fe45cf7ef9e0f1f80adf80f2d4e6",
+      "b84f5e20ad3e95f06b4cc2cc51e89d31c6ae823028298fe4df2d0a535b0b5126",
+    ].includes(await digest(files.get("pside.lock")))
+  ) {
     files.set("pside.lock", await read(base + "pside.lock"));
     return 1;
   }

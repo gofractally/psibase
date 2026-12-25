@@ -9,6 +9,13 @@ const read = async (name) => new Uint8Array(await readFile(join(home, name)));
 const content = new Map();
 for (const path of [
   "engine.mjs",
+  "interface-project.mjs",
+  "interface-bindings.mjs",
+  "interface-compat.mjs",
+  "sdk/live-interfaces.json",
+  "project-libraries.mjs",
+  "verify.mjs",
+  "schema.mjs",
   "sdk/input.mjs",
   "sdk/swc.mjs",
   "sdk/swc.wasm",
@@ -27,7 +34,16 @@ for (const profile of ["web", "rust", "cpp", "cargo"]) {
   if (profile === "cargo") {
     // Cargo only loads Clang for a mixed-language build. Pin its digest in
     // the SDK alongside the Rust dependency manifest and verify it on use.
-    const clang = createHash("sha256").update(await read("sdk/cpp/clang.wasm")).digest("hex");
+    const toolDigests = {};
+    for (const file of ["clang.wasm", "wasm-ld.wasm", "service.pack"])
+      toolDigests[file] = createHash("sha256")
+        .update(await read("sdk/cpp/" + file))
+        .digest("hex");
+    await writeFile(
+      join(home, "sdk/cargo/psidk.json"),
+      JSON.stringify(toolDigests) + "\n",
+    );
+    const clang = toolDigests["clang.wasm"];
     await writeFile(join(home, "sdk/cargo/clang.sha256"), clang + "\n");
     // The manifest authenticates its content-addressed files during mounting.
     for (const name of [
@@ -37,7 +53,9 @@ for (const profile of ["web", "rust", "cpp", "cargo"]) {
       "annotations.mjs",
       "schema-docs.mjs",
       "service-api.mjs",
-      "cpp-bridge.mjs",
+      "cpp-service.mjs",
+      "sdk/cargo/psidk.json",
+      "sdk/cargo/workspace.json",
       "sdk/cargo/targets.json",
       "sdk/cargo/clang.sha256",
       "sdk/cpp/fs.mjs",

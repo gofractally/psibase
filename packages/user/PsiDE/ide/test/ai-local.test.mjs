@@ -366,3 +366,40 @@ test("a local vision redirect cannot forward a screenshot", async (t) => {
   assert.equal(requests.length, 1);
   assert.equal(second.requests.length, 0);
 });
+
+test("agent mode negotiates native tools and supports JSON-only endpoints", async (t) => {
+  const prompt =
+    "You are a developer in PsiDE. Respond with one JSON tool call.";
+  const { origin, requests } = await fixture(t, (_, res, data) => {
+    if (!data.tools) return chat;
+    if (requests.length > 1) {
+      res.statusCode = 422;
+      return { error: "unsupported tools" };
+    }
+    return {
+      choices: [
+        {
+          finish_reason: "tool_calls",
+          message: {
+            tool_calls: [
+              {
+                type: "function",
+                function: { name: "exec_command", arguments: '{"cmd":"pwd"}' },
+              },
+            ],
+          },
+        },
+      ],
+    };
+  });
+  const config = { origin, model: "coder", format: "openai" };
+  assert.deepEqual(JSON.parse(await askStudio(prompt, undefined, config)), {
+    tool: "exec_command",
+    cmd: "pwd",
+  });
+  assert.equal(requests[0].data.parallel_tool_calls, false);
+  assert(requests[0].data.tools.some((t) => t.function.name === "apply_patch"));
+  assert.equal(await askStudio(prompt, undefined, config), "ok");
+  assert.equal(requests.length, 3);
+  assert.equal(requests[2].data.tools, undefined);
+});

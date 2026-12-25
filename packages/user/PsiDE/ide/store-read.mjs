@@ -74,7 +74,7 @@ async function limited(reply, max) {
   return data;
 }
 
-function reader(network) {
+function reader(network, token) {
   const { base, local } = endpoint(network);
   async function ask(app, path, max, body, type) {
     const controller = new AbortController();
@@ -82,11 +82,16 @@ function reader(network) {
     try {
       let response;
       try {
+        const headers = body == null ? {} : { "Content-Type": type };
+        if (token)
+          headers.Authorization =
+            "Bearer " + token.trim().replace(/^bearer +/i, "");
         response = await fetch(base(app) + path, {
           method: body == null ? "GET" : "POST",
-          ...(body == null ? {} : { body, headers: { "Content-Type": type } }),
+          headers,
+          ...(body == null ? {} : { body }),
           // Browser-managed sessions stay on the selected network's own
-          // PsiDE host. No token or session is ever read by this module.
+          // PsiDE host. Only the native CLI can opt into bearer authentication.
           credentials: local ? "same-origin" : "omit",
           redirect: "error",
           cache: "no-store",
@@ -199,8 +204,60 @@ function reader(network) {
     );
     return result.folder;
   }
-  return { query, listed, page, file: (id, size) => ask("ipfs", "/ipfs/" + id, size) };
+  return {
+    query,
+    listed,
+    page,
+    file: (id, size) => ask("ipfs", "/ipfs/" + id, size),
+    contract: (account) =>
+      ask(
+        "packages",
+        "/schema?service=" + encodeURIComponent(account),
+        4 * MiB,
+      ),
+    querySchema: (account) => ask(account, "/pql-schema", 2 * MiB),
+  };
 }
+
+export const networkContracts = (network) => {
+  const env =
+    typeof process !== "undefined" &&
+    !globalThis.location &&
+    process.versions?.node
+      ? process.env
+      : undefined;
+  const login =
+    network &&
+    env?.CLPSI_LOGIN_NETWORK === network &&
+    /^https:\/\//.test(network)
+      ? env.CLPSI_LOGIN_TOKEN
+      : undefined;
+  const { contract, querySchema, page, file } = reader(network, login);
+  return {
+    contract,
+    querySchema,
+    async plugin(account) {
+      const folder = await page(account, "/site/client", "", "");
+      const item = folder?.entries?.find(
+        (entry) => entry.name === "client-plugin.wasm",
+      );
+      check(
+        item?.kind === "file" &&
+          /^baf[a-z2-7]{32,100}$/.test(item.handle) &&
+          item.size > 0 &&
+          item.size <= 8 * MiB,
+        "Missing client plugin for @" + account,
+      );
+      const data = await file(item.handle, Number(item.size));
+      check(
+        data.length === Number(item.size) &&
+          base32((await fileNode(data)).cid) === item.handle,
+        "Client plugin content mismatch",
+      );
+      return data;
+    },
+  };
+};
 
 // UnixFS v1 2025 exactly as in Ipfs/core. A raw chunk is at most 1 MiB.
 // At the verifier's 64 MiB limit a file has at most 64 of 1,024 links,
@@ -444,24 +501,42 @@ export async function readStore(network, account, log = () => {}) {
 }
 
 // Same-origin public App Store data only. Never send model-supplied queries.
-export async function catalogPages(network,signal) {
- const client=reader(network);
- const items=[],seen=new Set();
- let after="";
- for(let i=0;i<16;i++) {
+export async function catalogPages(network, signal) {
+  const client = reader(network);
+  const items = [],
+    seen = new Set();
+  let after = "";
+  for (let i = 0; i < 16; i++) {
     signal?.throwIfAborted();
-    const data=await client.query("appstore",'{apps(first:48,after:'+JSON.stringify(after)+'){edges{node{account name line category version}} hasNextPage endCursor}}');
-    const page=data.apps;
-    if(!Array.isArray(page?.edges)) throw Error("App Store catalog unavailable.");
-    for(const edge of page.edges){
-       const card=edge?.node;
-       if(!/^[a-z][a-z0-9-]{0,23}$/.test(card?.account)||seen.has(card.account))continue;
-       seen.add(card.account);
-       items.push({account:card.account,name:String(card.name).slice(0,96),line:String(card.line).slice(0,200),category:String(card.category).slice(0,48),version:String(card.version).slice(0,90)});
+    const data = await client.query(
+      "appstore",
+      "{apps(first:48,after:" +
+        JSON.stringify(after) +
+        "){edges{node{account name line category version}} hasNextPage endCursor}}",
+    );
+    const page = data.apps;
+    if (!Array.isArray(page?.edges))
+      throw Error("App Store catalog unavailable.");
+    for (const edge of page.edges) {
+      const card = edge?.node;
+      if (
+        !/^[a-z][a-z0-9-]{0,23}$/.test(card?.account) ||
+        seen.has(card.account)
+      )
+        continue;
+      seen.add(card.account);
+      items.push({
+        account: card.account,
+        name: String(card.name).slice(0, 96),
+        line: String(card.line).slice(0, 200),
+        category: String(card.category).slice(0, 48),
+        version: String(card.version).slice(0, 90),
+      });
     }
-    if(!page.hasNextPage)return {items,more:false};
-    if(!page.endCursor||after===page.endCursor)throw Error("Inconsistent App Store cursor.");
-    after=page.endCursor;
- }
- return {items,more:true};
+    if (!page.hasNextPage) return { items, more: false };
+    if (!page.endCursor || after === page.endCursor)
+      throw Error("Inconsistent App Store cursor.");
+    after = page.endCursor;
+  }
+  return { items, more: true };
 }

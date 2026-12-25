@@ -33,6 +33,19 @@ After a successful Cargo run, add `--reuse` to repeat the second stage and pack 
 
 The full pack retains all 300 files (404,764,303 bytes) and the seven application build recipes. Its reference manifest has SHA-256 `8357547c0c6ab53a4f031c9a9cac8d4f1e568a5b687da898914f97f6373c55d3`. Keep every file listed in the manifest, including Rust compiler metadata and optional libraries.
 
+## Prepare the C++ service pack
+
+Use the same Psibase checkout, a matching LLVM 21 PSIDK, the Wasm OpenSSL headers and the configured Psiserve LLVM/WASI build tree. Set `PSIDK` and `OPENSSL` to their install prefixes. Run both preparation steps before regenerating SDK locks.
+
+```sh
+PSISERVE_LLVM_ROOT="$PSISERVE" node "$PSIDE/prepare-cpp.mjs"
+python3 "$PSIDE/prepare-cpp-service.py" \
+  --checkout "$CHECKOUT" --psidk "$PSIDK" --openssl "$OPENSSL" \
+  --llvm-wasi "$PSISERVE/build/llvm-wasi" --destination "$PSIDE/sdk/cpp"
+```
+
+The second step relinks Clang with an 8 MiB stack for C++ reflection, builds the Wasm service archives and packages the headers and target libraries into `sdk/cpp/service.pack`. The clang build tree must retain its driver link command in `clang-wasi-build/tools/clang/tools/driver/CMakeFiles/clang.dir/link.txt`. The SDK lock command writes the C++ tool digests to `sdk/cargo/psidk.json`. A C++ Tickets release still needs the Rust inputs to generate the schema, query service, verifier and clients. After building both releases, run `node test/tickets-parity.mjs RUST_RELEASE CPP_RELEASE` from the installed SDK to compare the service calls, return values, event bytes and access checks.
+
 ## Profile the download
 
 Run `node profile-cargo.mjs` after installing the full pack and regenerating the SDK and template locks. It runs both Tickets implementations and the funding starter against the complete catalog. Pass project directories to measure a different set. Only successful runs replace `sdk/cargo/prefetch.json`. It contains sorted content hashes for files whose data was accessed. Directory listings and file size checks do not count as content reads.

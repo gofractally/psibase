@@ -1,0 +1,50 @@
+{
+  "format": 1,
+  "interfaces": {
+    "accounts": {
+      "sha256": "fb6792a9f45e35316fc6e475f5d70a78b3ecbc6d8305abb24d1e0a62a51f0f97",
+      "methods": [
+        "getAccount"
+      ]
+    },
+    "nft": {
+      "sha256": "e843c7ce32056c20bf04ca57979cd955c48924021db957290e78602eac3c7a9e",
+      "methods": [
+        "credit",
+        "debit",
+        "getCredRecord",
+        "getNft",
+        "getNotify",
+        "mint",
+        "setNotify"
+      ]
+    },
+    "tokens": {
+      "sha256": "fb996642dba075963a93d5dcb163d2ec78a0014e147ed43aa16230f2f0c8ce29",
+      "methods": [
+        "accept",
+        "canReceive",
+        "getEscrow",
+        "getToken",
+        "setOffer",
+        "transfer"
+      ],
+      "liveQueries": [
+        "query($ids:[Int!]!) { tokens(ids:$ids){ id label precision } }"
+      ]
+    },
+    "transact": {
+      "sha256": "79152b381463b80b1a6bb59329d94d47fc41c6789a40526385b0e86c62cd1818",
+      "methods": [
+        "getTransaction"
+      ]
+    },
+    "verify-r1": {
+      "sha256": "c7da75645a71435f8192a13c6afea47293acf99046a93f533cb08b2fbbcb0962",
+      "methods": [
+        "verifySys"
+      ]
+    }
+  },
+  "libraries": {}
+}

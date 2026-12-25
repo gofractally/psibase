@@ -17,7 +17,7 @@ const mib = bytes => bytes < 1048576
 const titles={web:"Editor, Git and web tools",cpp:"C++ SDK",rust:"Rust SDK",both:"both SDKs"};
 const descriptions={
   web:"Includes examples and local history",
-  cpp:"Freestanding Clang and wasm-ld. No Psibase service headers or Boost.",
+  cpp:"Clang, wasm-ld and C++23 service headers for Psibase, PSIO, Boost and libc++.",
   rust:"Rust compiler, Cargo and Psibase libraries",
 };
 function panel() {
@@ -38,7 +38,7 @@ function panel() {
   function describeProject(){
     const selected=document.body.dataset.projectSdk;
     current.textContent=selected==="both"
-      ? "C++ Tickets needs both SDKs. Its adapters and plugins use Rust."
+      ? "C++ Tickets needs both SDKs. Its query, verifier and plugins use Rust."
       : selected==="rust"||selected==="cpp"
         ? "This project uses the "+titles[selected]+"."
         : selected==="web"?"This project uses the included web tools.":"";

@@ -210,7 +210,7 @@ $("starter-type").onchange = () => {
       ? "React with TypeScript and CSS."
       : type === "rust"
         ? "React with a standalone Rust Wasm module. Uses the Rust SDK."
-        : "React with a freestanding C++20 Wasm module. The C++ SDK excludes system headers and Boost.";
+        : "React with a freestanding C++20 Wasm module. Use Tickets for a C++23 Psibase service with Boost.";
 };
 $("new-project").onclick = () => {
   $("starter-type").onchange();
@@ -774,6 +774,8 @@ function dependencyPicker() {
   showDependencies({
     files,
     parts,
+    current: (snapshot) => snapshot === files,
+    network: bridge.network,
     ...catalog,
     inspect(name) {
       openApi(lookup(name) || { name, methods: [], sources: [] });
@@ -781,7 +783,7 @@ function dependencyPicker() {
     changed(path, name) {
       const row = lookup(name);
       invalidate();
-      if (active === path || !row) openFile(path);
+      if (active === path || !row || !files.has(active) || active.startsWith("deps/")) openFile(path);
       tree();
       if (row) openApi(row);
       say(

@@ -740,7 +740,8 @@ export function attachAssistant({ snapshot, openCopy }) {
             tree: draft,
             ask,
             signal,
-            check: (tree) => checkDraft(tree, { signal, progress }),
+            check: (tree, options) =>
+              checkDraft(tree, { ...options, signal, progress }),
             progress: (s) => {
               if (!current()) return;
               progress(s);
@@ -908,6 +909,34 @@ export function attachAssistant({ snapshot, openCopy }) {
         from = "OpenAI · " + relay.model;
       }
       if (current()) receive(reply, question, from);
+    });
+  const typecheck = element("button", "Check TypeScript");
+  typecheck.type = "button";
+  typecheck.id = "ai-typecheck";
+  typecheck.title =
+    "Check this draft with the SDK TypeScript compiler. Uses local files only.";
+  $("context").after(typecheck);
+  typecheck.onclick = () =>
+    work(async (signal, current) => {
+      if (!valid())
+        throw Error("The project changed. Reopen the assistant to check it.");
+      say("Checking TypeScript locally…");
+      const report = await checkDraft(draft, {
+        signal,
+        typecheck: true,
+        artifacts: checked?.files,
+        progress: (s) => {
+          if (current()) say(s.slice(0, 155));
+        },
+      });
+      if (!current()) return;
+      log("TypeScript", report.message, report.ok ? "a-ok" : "a-fail");
+      say(
+        report.ok
+          ? "TypeScript check complete."
+          : "See TypeScript diagnostics in the conversation.",
+        !report.ok,
+      );
     });
   $("check").onclick = () =>
     work(async (signal, current) => {

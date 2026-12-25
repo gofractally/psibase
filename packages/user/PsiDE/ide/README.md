@@ -84,19 +84,19 @@ Install Home as a PWA and open PsiDE once while online. Wait for **Offline ready
 | React, TypeScript and web builds | Included with the editor |
 | Freestanding C++ starter | C++ SDK with Clang and wasm-ld |
 | Rust starter, Rust Tickets, funding | Rust SDK with Cargo and the pinned Psibase libraries |
-| C++ Tickets | Both SDKs for the C++ implementation and Rust adapters, plugins and services |
+| C++ Tickets | Both SDKs for the C++ ledger, Rust query service, verifier, client plugin and CLI |
 
 Check that the tools you need say **Ready**. Launch Home offline and select **Open PsiDE**, or launch the saved `/@pside/` route directly. Local edits and branches share the same browser storage as your online workspace. Keep the same browser profile. Check readiness again after an SDK update.
 
-The Cargo lock covers both Tickets implementations. It pins the Rust dependency manifest and a digest of Clang generated when the SDK is assembled. Only the mixed-language build loads Clang. The driver checks the compiler bytes against the installed digest before running them.
+The Cargo lock covers both Tickets implementations. It pins the Rust dependency manifest and the hashes of Clang, wasm-ld and the PSIDK service pack. The Rust ledger can build without downloading those C++ binaries. The C++ driver checks their bytes against the pins before compiling.
 
 The Rust offline installation retains the full set of 300 Cargo inputs. Builds prefetch the inputs seen in a representative build. Every dependency still has a directory entry and its original size. If the compiler or a macro needs a file outside that set, PsiDE retries the build once in a fresh filesystem with all inputs verified. This saves transfer and memory during typical builds without limiting which files can be read. Adding dependencies outside the installed Cargo graph still requires a new profile.
 
 ### C++ service support
 
-The C++ download currently provides **freestanding C++20** for standalone Wasm modules and the Tickets ledger object. It has no system include directory. The Rust adapters in Tickets provide the Psibase service interface. Selecting both downloads still leaves general C++ services that include `<psibase/dispatch.hpp>` or Boost unsupported.
+The C++ starter still builds a freestanding C++20 site module. The Tickets profile uses the network's C++23 PSIDK service pack. It includes target headers for Psibase, PSIO, Boost and libc++, native service wrappers, the service runtime and the libraries needed by Tickets. The linker exports the service entry points `start` and `called`.
 
-For general C++ services the network must also publish its matching **PSIDK**. The reference is the `Psibase::service` target in `libraries/psibase/sdk/psibase-config.cmake`. Its C++23 configuration includes Psibase, PSIO, service interfaces, Boost and the target's standard headers. The linker needs the matching Psibase core, service base, abort handling, WASI polyfill, C++ runtime, ABI replacements, allocator, compiler builtins and supporting libraries such as libcrypto. PSIO is header-only for guest builds. A service kit must pin the target, compiler flags, exported entry points and link order together with these files. Mixing headers and libraries from another network release can change the host calls a service expects.
+The compiler searches SDK headers first, followed by generated dependency headers under `deps/<account>/cpp/include` and project headers under `libraries/<name>/include`. The `generated/` prefix in `services/tickets.cpp` selects the schema-derived declarations alongside the SDK wrappers. Changes to either set of inputs invalidate the compiler cache. See [Preparing the dependency SDK](prepare-cargo-sdk.md) for the maintainer steps.
 
 The disconnected editor has no Home session, signing authority, Vault or network access. Review and commit locally. Return to Home when connected for GitHub, the App Store and network AI. Anyone with access to that browser profile can see local projects. Browser storage can be cleared or evicted. Keep a separate backup.
 
@@ -117,11 +117,13 @@ git -C hall fsck --full --strict
 
 In **Application** view, expand **Services**. The two @tickets rows open `services/tickets.rs` and `services/tickets.cpp`. Choose the active version from **Service** and press **Build**. The selector writes `implementation` in `pside.json`. Editing either file leaves the other available. The package always contains both sources and a single active event ledger. Switching the service gives the preview a fresh local chain.
 
-The C++20 implementation covers all nine ledger actions. The SDK runs Clang in Wasm, links a relocatable object against `tickets_bridge.rs` and `tickets_host.rs`, then optimizes the linked service with Binaryen. The Rust adapters handle Psibase dispatch, database access, serialization and cryptographic primitives. Both implementations use the same table definitions, RPC interface, admission verifier, client plugin, CLI, UI and test scenarios.
+The C++23 ledger implements all nine actions with PSIDK dispatch, tables and PSIO reflection. It calls Tokens and NFT directly through typed C++ service wrappers. At compile time, the generated interfaces check the full reflected Tickets API and the methods Tickets uses on Accounts, NFT, Tokens and Transact. Each dependency can add unrelated actions independently. The SDK runs Clang, wasm-ld and Binaryen in Wasm. Both ledgers use the same table layout, RPC service, admission verifier, client plugin, CLI, UI and test scenarios.
 
 Use **Files** to see the physical layout. Cargo finds each Rust library through an explicit path in its manifest. **Generated** opens read-only output files after a build. The editor remembers your view and Vim mode.
 
 ## Explore linked accounts
+
+See [Typed dependencies](Dependencies.md) for generated C++ and Rust interfaces, library imports, compatibility checks and CLI examples.
 
 In **Application**, expand **Dependencies** and select **+ Add dependency**. Search the installed SDK, read an API before adding it, and give the account a purpose for the listing. The picker edits the app manifest and marks the project changed. A rebuild includes the new declaration. Adding an account does not grant it permissions, import a Rust crate or install a service. To remove a declaration, reopen the picker and select **In project**. The sidebar keeps references required by a component or a package.
 
@@ -138,7 +140,7 @@ The list merges application component declarations, the dependencies and reasons
 PsiDE and `clpsi` share a JavaScript build driver. The project’s `pside.json` selects a recipe. The driver hashes the installed SDK inputs and checks them against `pside.lock` before using the persistent cache. The browser runs the driver in a worker. The CLI runs it in a restricted Node process. Both execute the same Wasm compilers against a virtual filesystem.
 
 * **Rust** uses a Cargo-compatible subset. SDK preparation resolves the external crates and features. The driver checks each Cargo manifest against that graph, orders the local crates, and runs `rustc` and its procedural macros. Adding new dependencies or changing features requires a new graph. General Cargo workspaces and arbitrary `build.rs` scripts are unsupported.
-* **C++** uses Clang and the Wasm linker directly. The standalone template builds a freestanding module. For Tickets, Clang builds a relocatable service object that the Rust adapter links into the service and schema generator. There is no CMake configure step.
+* **C++** uses Clang and the Wasm linker directly. The standalone template builds a freestanding module. For Tickets, Clang and wasm-ld build the service using the pinned PSIDK headers and libraries. There is no CMake configure step.
 * **Tickets** first builds the API with an empty schema. The generator reflects the service types and writes the real schemas. A second API pass consumes those bytes. The driver links the services, runs Binaryen, embeds and checks the schemas, prepares PQL queries and bundles the UI with SWC and Rollup.
 
 ## Compiler cache

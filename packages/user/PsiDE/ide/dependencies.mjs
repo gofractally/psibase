@@ -1,6 +1,14 @@
 // Runtime dependencies are public account names, never package installs.
-// Only the application's deployment manifest is editable here.
+// A runtime declaration and a pinned compile-time contract serve different purposes.
 import { linkedAccounts } from "./account-api.mjs";
+import {
+  dependencyTool,
+  readLock,
+  checkDependencies,
+  describeCheck,
+} from "./interface-project.mjs";
+import { vendorLibrary, libraryPlan } from "./project-libraries.mjs";
+import { safePath, fingerprint } from "./files.mjs";
 const object = (value) =>
   value && typeof value === "object" && !Array.isArray(value);
 const valid = (name) =>
@@ -237,6 +245,8 @@ export function showDependencies({
   parts,
   changed,
   inspect,
+  network,
+  current = () => true,
 }) {
   const dialog = el("dialog");
   dialog.id = "dependencies";
@@ -311,6 +321,219 @@ export function showDependencies({
     action,
   );
   dialog.append(toolbar, body, notice, footer);
+  const snapshot = new Map(files);
+  const actions = el("div", "dep-bar");
+  const origin = el("select");
+  origin.setAttribute("aria-label", "Interface source");
+  origin.add(new Option("SDK snapshot", ""));
+  if (network) origin.add(new Option("Connected network", network));
+  actions.append(
+    origin,
+    button("Check compatibility", "", () =>
+      run(async () => {
+        const check = await checkDependencies(files, { network: origin.value });
+        const libs = await libraryPlan(files);
+        const panel = el(
+          "pre",
+          "dep-report",
+          describeCheck(check) +
+            [...libs]
+              .map(
+                ([name, item]) =>
+                  "\n" +
+                  name +
+                  " · " +
+                  (item.publisher ? "@" + item.publisher : "workspace") +
+                  " · " +
+                  item.sha256.slice(0, 12),
+              )
+              .join(""),
+        );
+        panel.classList.toggle("failure", !check.ok);
+        report.replaceChildren(panel);
+      }),
+    ),
+    button("Add source library", "", libraryDialog),
+  );
+  const report = el("div", "dep-response");
+  report.setAttribute("role", "status");
+  dialog.insertBefore(actions, body);
+  dialog.insertBefore(report, body);
+  origin.onchange = () => {
+    report.replaceChildren();
+    const name = selected?.name;
+    render();
+    if (name && displayed.some((r) => r.name === name))
+      select(displayed.find((r) => r.name === name));
+  };
+  let pending = false;
+  async function run(fn) {
+    if (pending) return;
+    pending = true;
+    notice.textContent = "";
+    dialog.setAttribute("aria-busy", "true");
+    try {
+      await fn();
+    } catch (e) {
+      notice.textContent = e.message;
+    } finally {
+      pending = false;
+      dialog.removeAttribute("aria-busy");
+    }
+  }
+  function commit(next, id) {
+    if (!dialog.open) return;
+    requireValid(
+      current(files) &&
+        snapshot.size === files.size &&
+        [...snapshot].every(([path, b]) => files.get(path) === b),
+      "The project changed. Reopen dependencies to try again.",
+    );
+    for (const path of snapshot.keys()) if (!next.has(path)) files.delete(path);
+    for (const [path, b] of next) files.set(path, b);
+    dialog.close();
+    changed("dependencies.lock", id);
+  }
+  function libraryDialog() {
+    const folder = el("input"),
+      publisher = el("input");
+    folder.type = "file";
+    folder.webkitdirectory = true;
+    folder.setAttribute("aria-label", "Library directory");
+    publisher.placeholder = "Publisher account";
+    publisher.setAttribute("aria-label", publisher.placeholder);
+    const info = el(
+      "p",
+      "dep-muted",
+      "Select a folder containing library.json. Review its source first. Imported code runs with your app’s authority. The publisher label is supplied by you.",
+    );
+    const add = button("Import library", "primary", () =>
+      run(async () => {
+        const account = publisher.value.trim().replace(/^@/, "");
+        const inputs = new Map();
+        let size = 0;
+        for (const f of folder.files) {
+          const name = f.webkitRelativePath.split("/").slice(1).join("/");
+          if (name.split("/").some((n) => n.startsWith("."))) continue;
+          requireValid(
+            (size += f.size) <= 8388608 && inputs.size < 256,
+            "Choose up to 256 files and 8 MiB.",
+          );
+          inputs.set(safePath(name), new Uint8Array(await f.arrayBuffer()));
+        }
+        const next = await vendorLibrary(files, inputs, account);
+        if (
+          !confirm(
+            "Import " +
+              inputs.size +
+              " reviewed source files from @" +
+              account +
+              "?\nSHA-256 " +
+              (await fingerprint(inputs)),
+          )
+        )
+          return;
+        commit(next, account);
+      }),
+    );
+    const bar = el("div", "dep-bar");
+    bar.append(
+      folder,
+      publisher,
+      add,
+      button("Cancel", "plain", () => report.replaceChildren()),
+    );
+    report.replaceChildren(info, bar);
+  }
+  function interfaceTools(name) {
+    const pin = Object.hasOwn(readLock(files).interfaces, name)
+      ? readLock(files).interfaces[name]
+      : undefined;
+    const tools = el("div", "dep-interface");
+    const label = el(
+      "label",
+      "dep-label",
+      pin ? "Pinned · " + pin.sha256.slice(0, 12) : "Service interface",
+    );
+    if (pin) label.title = pin.sha256;
+    const methods = el("input");
+    methods.setAttribute("aria-label", "Required methods");
+    methods.value = pin?.methods.join(", ") ?? "";
+    methods.placeholder = "Required methods, blank for all";
+    const bar = el("div", "dep-bar");
+    function operate(action) {
+      return run(async () => {
+        const res = await dependencyTool(files, {
+          account: name,
+          action,
+          network: origin.value,
+          methods: methods.value.trim() || (pin ? undefined : null),
+        });
+        if (
+          action === "update" &&
+          !confirm(
+            "Update the pinned interface for @" +
+              name +
+              " from " +
+              origin.selectedOptions[0].text +
+              "?",
+          )
+        )
+          return;
+        commit(res.files, name);
+      });
+    }
+    bar.append(
+      button(pin ? "Update interface" : "Add interface", "", () =>
+        operate(pin ? "update" : "add"),
+      ),
+      button("View bindings", "plain", () =>
+        run(async () => {
+          const { bindings } = await dependencyTool(files, {
+            action: "bindings",
+            account: name,
+            network: origin.value,
+          });
+          if (selected?.name !== name || !dialog.open) return;
+          const viewer = el("dialog", "binding-view"),
+            tabs = el("div", "dep-bar"),
+            code = el("pre");
+          const names = el("select");
+          names.setAttribute("aria-label", "Generated file");
+          for (const path of bindings.keys()) names.add(new Option(path, path));
+          names.onchange = () => {
+            code.textContent = new TextDecoder().decode(
+              bindings.get(names.value),
+            );
+          };
+          names.onchange();
+          tabs.append(
+            el("strong", "", "@" + name),
+            names,
+            button("Close", "", () => viewer.close()),
+          );
+          viewer.append(tabs, code);
+          viewer.onclose = () => viewer.remove();
+          dialog.append(viewer);
+          viewer.showModal();
+        }),
+      ),
+    );
+    if (pin) bar.append(button("Unpin", "plain", () => operate("remove")));
+    tools.append(
+      label,
+      el(
+        "p",
+        "dep-muted",
+        "Generate typed calls in Rust, C++ and TypeScript. The service runs under @" +
+          name +
+          ".",
+      ),
+      methods,
+      bar,
+    );
+    detail.append(tools);
+  }
 
   function select(row) {
     selected = row;
@@ -344,6 +567,11 @@ export function showDependencies({
           inspect(name);
         }),
       );
+    try {
+      interfaceTools(name);
+    } catch (e) {
+      notice.textContent = e.message;
+    }
     if (sources.length) {
       const refs = el("div", "dep-refs");
       refs.append(el("span", "dep-label", "Required by"));
@@ -391,6 +619,7 @@ export function showDependencies({
       );
     }
     action.disabled = !available && !explicit;
+    action.hidden = !!row.lookup;
     detail.scrollTop = 0;
   }
   function render() {
@@ -405,6 +634,23 @@ export function showDependencies({
         ).some((s) => s?.toLowerCase().includes(term)),
     );
     if (term) displayed.sort((a, b) => score(b.name) - score(a.name));
+    if (
+      origin.value &&
+      !projectOnly &&
+      valid(term) &&
+      term.split("+")[0] !== model.account &&
+      !parts.some((p) => p.account === term) &&
+      !rows.some((r) => r.name === term)
+    ) {
+      displayed.push({
+        name: term,
+        lookup: true,
+        sources: [],
+        description:
+          "Read the installed service schema from the connected network.",
+      });
+      if (query.startsWith("@")) displayed.unshift(displayed.pop());
+    }
     function score(name) {
       return name === term ? 2 : name.startsWith(term) ? 1 : 0;
     }

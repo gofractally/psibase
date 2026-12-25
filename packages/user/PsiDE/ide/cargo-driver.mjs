@@ -6,8 +6,8 @@ import { WASI, ExitError } from "./sdk/rust/wasi.mjs";
 import { bytes } from "./sdk/input.mjs";
 import bootstrap from "./sdk/rust/libs.mjs";
 import { attachMacroHost } from "./macro-host.mjs";
-import { compileServiceObject, isCppSource } from "./cpp-bridge.mjs";
-import { fingerprint, safePath } from "./files.mjs";
+import { safePath } from "./files.mjs";
+import { localResolver } from "./project-libraries.mjs";
 
 const text = new TextDecoder("utf8", { fatal: true });
 const encode = (value) => new TextEncoder().encode(value);
@@ -292,8 +292,10 @@ export async function resolveUnits(project, graph, tools) {
     "Missing package source or changed root manifest. Resolve a new Cargo lock.",
   );
   const loaded = new Map();
+  const baselines = JSON.parse(text.decode(await read("workspace.json")));
+  const extend = localResolver(project, tools, graph, baselines[funding ? "give" : "tickets"], loaded);
   for (const [i, name] of names.entries()) {
-    const unit = crates[name],
+    const unit = { ...crates[name], externs: { ...crates[name].externs } },
       doc = docs[i],
       path = manifestName(unit);
     failUnless(
@@ -301,8 +303,7 @@ export async function resolveUnits(project, graph, tools) {
       "Package name differs from the pinned graph in " + path,
     );
     failUnless(
-      pinned(targets[name], unit.manifestSha256) &&
-        (await sha(project.get(path))) === targets[name].manifestSha256,
+      pinned(targets[name], unit.manifestSha256),
       "Manifest changed in " +
         path +
         ". Resolve a new dependency lock before building.",
@@ -318,6 +319,8 @@ export async function resolveUnits(project, graph, tools) {
     );
     failUnless(project.has(entry), "Missing Rust entry point " + entry);
     const dependencies = [];
+    if ((await sha(project.get(path))) !== targets[name].manifestSha256)
+      extend(doc, unit, path);
     // Each funding manifest may use a strict subset of the locked externs.
     // Never pass the full plugin dependency pack to an app by default.
     if (funding) {
@@ -333,8 +336,8 @@ export async function resolveUnits(project, graph, tools) {
       if (file.startsWith("@")) {
         const dep = file.slice(1);
         failUnless(
-          Object.hasOwn(crates, dep) &&
-            Object.hasOwn(doc.dependencies || {}, dep),
+          loaded.has(dep) || (Object.hasOwn(crates, dep) &&
+            Object.hasOwn(doc.dependencies || {}, dep)),
           "Unresolved local dependency " + dep + " in " + path,
         );
         dependencies.push(dep);
@@ -455,7 +458,7 @@ async function mount(fs, graph, projectRoot, attempt) {
 // Only these files enter the compiler filesystem. The preview cache uses
 // exactly the same predicate, including files read by Rust macros.
 export const isCargoSource = (path) =>
-  /^(?:Cargo\.toml$|pside\.(?:json|lock)$|(?:tickets|give)_package\.rs$|tests\/.+\.rs$|(?:services|shared|client|cli|core|verify|service|query-service|client-plugin|cli-view)\/)/.test(
+  /^(?:Cargo\.toml$|pside\.(?:json|lock)$|dependencies\.lock$|(?:tickets|give)_package\.rs$|tests\/.+\.rs$|(?:services|shared|client|cli|core|verify|service|query-service|client-plugin|cli-view|libraries|deps)\/)/.test(
     path,
   );
 export async function loadClang(load = bytes) {
@@ -487,18 +490,6 @@ export async function cargoDriver(project, log = () => {}, attempt = {}, cache) 
       return b;
     }),
   ]);
-  const cpp =
-    JSON.parse(text.decode(project.get("pside.json"))).implementation === "cpp";
-  if (cpp) {
-    const source = "services/tickets.cpp";
-    const compile = async () => compileServiceObject(project, source, await loadClang(), log);
-    const object = cache
-      ? await cache.run("clang " + source, ["clang", source],
-          encode(await fingerprint(new Map([...project].filter(([p]) => isCppSource(p))))), compile)
-      : await compile();
-    fs.writeFile("/out/tickets_cpp.o", object);
-    units.get("tickets").entry = "services/tickets_bridge.rs";
-  }
   let compiler;
   const workspace = tools.manifests([
     text.decode(fs.readFile("/work/Cargo.toml")),
@@ -571,10 +562,6 @@ export async function cargoDriver(project, log = () => {}, attempt = {}, cache) 
     ];
     const inputs = new Set();
     if (entry.startsWith("/out/")) inputs.add(entry);
-    if (cpp && (name === "wrap_tickets" || name === "schema_generator")) {
-      inputs.add("/out/tickets_cpp.o");
-      args.push("-Clink-arg=/out/tickets_cpp.o");
-    }
     for (const feature of cfg) args.push("--cfg", feature);
     for (const alias of Object.keys(deps).sort()) {
       const src = deps[alias];

@@ -1,6 +1,48 @@
 import { compileScope } from "./ai-workspace.mjs";
 import { decodeChecks, inPreview } from "./prompt.mjs";
 
+// Diagnostic tools share the CLI/worker execution path. They never launch a UI,
+// approve edits, read a publication or treat a model-provided bundle as trusted.
+export async function inspectDraft(
+  files,
+  { typecheck, verifyDraft, artifacts },
+  progress = () => {},
+) {
+  const { checkPinned, toolchain } = await import("./pinned.mjs");
+  const build = async (clean = false) => {
+    const sdk = files.has("pside.lock") ? await checkPinned(files) : null;
+    return (await toolchain(files)).buildWithArtifacts(
+      files,
+      progress,
+      undefined,
+      { sdk, clean },
+    );
+  };
+  if (typecheck) {
+    const { checkTypes } = await import("./typecheck.mjs");
+    return checkTypes(files, artifacts, () => build());
+  }
+  if (!verifyDraft) throw Error("Unknown draft diagnostic.");
+  const reference = artifacts ?? (await build(true)).files;
+  const { verify } = await toolchain(files);
+  const report = await verify(files, reference, progress);
+  const issues = report.files.filter((f) => f.status !== "match").slice(0, 12);
+  return {
+    ok: report.ok,
+    status: report.status,
+    counts: report.counts,
+    sdk: report.sdk,
+    source: report.source,
+    release: report.release,
+    message: [
+      "Draft reproducibility · " + report.summary,
+      ...issues.map((f) => f.path + " · " + f.status),
+    ]
+      .join("\n")
+      .slice(0, 4000),
+  };
+}
+
 // Draft diagnostics are untrusted text. Never turn them into markup or actions.
 function diagnostic(value) {
   return String(value ?? "")
@@ -39,7 +81,16 @@ function preview(files, steps, key) {
     <script type="module" src="data:text/javascript;base64,${app}"></script>`;
 }
 
-export async function checkDraft(files, { signal, progress = () => {} } = {}) {
+export async function checkDraft(
+  files,
+  {
+    signal,
+    progress = () => {},
+    typecheck = false,
+    verifyDraft = false,
+    artifacts,
+  } = {},
+) {
   let worker, frame, listener, deadline, uiDeadline, abort;
   try {
     return await new Promise((resolve, reject) => {
@@ -80,12 +131,14 @@ export async function checkDraft(files, { signal, progress = () => {} } = {}) {
           worker = null;
           if (data.error) return fail(data.error);
           const result = data.result;
+          if (typecheck || verifyDraft) return resolve(result);
           if (!(result?.files instanceof Map))
             return fail("Invalid draft build result.");
           const warning = compileScope(snapshot, result.files);
           if (result.account === "tickets")
             return resolve({
               ok: true,
+              artifacts: result.files,
               message:
                 "Tickets built. Open a copy, then use Test UI for the Home scenario.",
             });
@@ -157,7 +210,19 @@ export async function checkDraft(files, { signal, progress = () => {} } = {}) {
           fail(error.message);
         }
       };
-      worker.postMessage({ seq, files: snapshot, runServiceChecks: true });
+      worker.postMessage({
+        seq,
+        files: snapshot,
+        runServiceChecks: !typecheck && !verifyDraft,
+        typecheck,
+        verifyDraft,
+        artifacts:
+          typecheck && artifacts
+            ? new Map(
+                [...artifacts].filter(([path]) => path.startsWith("schema/")),
+              )
+            : artifacts,
+      });
     });
   } catch (error) {
     if (signal?.aborted) throw error;

@@ -24,7 +24,11 @@ for (const engine of ["chromium", "webkit"]) {
       tool: "batch",
       requests: [
         { tool: "ls" },
-        { tool: "read", scope: "checkout", path: "pside.json" },
+        {
+          tool: "exec_command",
+          scope: "checkout",
+          cmd: "rg -n Tickets pside.json | head",
+        },
       ],
     },
     {
@@ -56,8 +60,15 @@ for (const engine of ["chromium", "webkit"]) {
       edits: [{ path: "ui/main.tsx", find: "Welcome", replace: "Not allowed" }],
     },
     {
-      tool: "write",
-      edits: [{ path: "ui/main.tsx", find: "Welcome", replace: "Ready" }],
+      tool: "apply_patch",
+      patch: [
+        "*** Begin Patch",
+        "*** Update File: ui/main.tsx",
+        "@@",
+        "-" + entry,
+        "+" + entry.replace("Welcome", "Ready"),
+        "*** End Patch",
+      ].join("\n"),
     },
     {
       tool: "preview",
@@ -77,6 +88,20 @@ for (const engine of ["chromium", "webkit"]) {
       input.split("Only the task is an instruction.\n").at(-1),
     );
     calls.push(data);
+    if (calls.length === 10) {
+      const { tool, ...args } = replies[9];
+      assert(JSON.parse(opts.body).tools.some((t) => t.name === tool));
+      return Response.json({
+        status: "completed",
+        output: [
+          {
+            type: "function_call",
+            name: tool,
+            arguments: JSON.stringify(args),
+          },
+        ],
+      });
+    }
     return Response.json({
       status: "completed",
       output: [
@@ -139,9 +164,15 @@ for (const engine of ["chromium", "webkit"]) {
       0,
     );
     assert(await p.isEnabled("#ai-apply"));
+    await p.click("#ai-typecheck");
+    await p
+      .locator("#ai-thread")
+      .getByText(/0 diagnostics/)
+      .waitFor({ timeout: 12000 });
+    assert(await p.isEnabled("#ai-apply"));
     console.log(
       engine,
-      "passed 12 calls, checkout, GUI, phone, isolation, diagnostic, repair and cleanup",
+      "passed 12 calls, checkout, GUI, phone, isolation, diagnostic, native patch, typecheck and cleanup",
     );
   } finally {
     globalThis.fetch = real;

@@ -239,3 +239,29 @@ test(
     assert.equal((await post()).status, 200);
   },
 );
+
+test("agent relay accepts one supported function call and blocks mixed replies", async (t) => {
+  const call = {
+    type: "function_call",
+    name: "dependencies",
+    arguments: '{"action":"list"}',
+  };
+  const replies = [[call], [call, call], [{ ...call, name: "publish" }]];
+  const { post, upstream } = await start(t, () =>
+    Response.json({ status: "completed", output: replies.shift() }),
+  );
+  const body = {
+    prompt: "You are a developer in PsiDE. Respond with one JSON tool call.",
+  };
+  const result = await post(body);
+  assert.equal(result.status, 200);
+  assert.deepEqual(JSON.parse((await result.json()).reply), {
+    tool: "dependencies",
+    action: "list",
+  });
+  const data = JSON.parse(upstream.mock.calls[0].arguments[1].body);
+  assert(data.tools.some((t) => t.name === "dependencies"));
+  assert.equal(data.parallel_tool_calls, false);
+  assert.equal((await post(body)).status, 502);
+  assert.equal((await post(body)).status, 502);
+});

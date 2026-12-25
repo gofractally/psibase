@@ -83,7 +83,13 @@ for (const file of [
   "compiler-store.mjs",
   "annotations.mjs",
   "schema-docs.mjs",
-  "cpp-bridge.mjs",
+  "cpp-service.mjs",
+  "interface-project.mjs",
+  "interface-compat.mjs",
+  "interface-bindings.mjs",
+  "project-libraries.mjs",
+  "ai-tools.mjs",
+  "typecheck.mjs",
   "cargo-driver.mjs",
   "macro-host.mjs",
   "cargo-opt.mjs",
@@ -109,9 +115,10 @@ for (const file of [
 await cp(join(src, "sdk"), join(out, "site/sdk"), {
   recursive: true,
   filter: (p) => {
-    if (!rust && (p === join(src, "sdk/rust") || p === join(src, "sdk/cargo"))) return false;
+    if (!rust && p === join(src, "sdk/rust")) return false;
+    if (!rust && p.startsWith(join(src,"sdk/cargo")+"/")) return cpp && p === join(src,"sdk/cargo/psidk.json");
     if (cpp) return true;
-    // Rust's Cargo bridge statically imports the two shared WASI adapters.
+    // Rust's Cargo driver statically imports the two shared WASI adapters.
     const path = relative(join(src, "sdk/cpp"), p);
     return path.startsWith("..") || (rust && ["", "fs.mjs", "wasi.mjs"].includes(path));
   },

@@ -93,7 +93,16 @@ export function generateTicketSchemas(generator) {
 export function generateFundingSchemas(generator) {
   return generateSchemas(generator, fundingIndex, "give");
 }
-async function generateSchemas(generator, indexPaths, account) {
+// The ABI conformance probe only exports the reflected contracts of the
+// generated Rust wrappers. Reuse the same capability-free execution host.
+export function generateBindingSchemas(generator, services) {
+  return generateSchemas(generator, services.map(name => [name]), null, (i, data) => {
+    const schema = JSON.parse(text.decode(data));
+    if (schema?.service !== services[i] || !Array.isArray(schema.types?.types) || !schema.actions)
+      throw Error("Invalid binding schema for " + services[i]);
+  });
+}
+async function generateSchemas(generator, indexPaths, account, check = validate) {
   const mod = await WebAssembly.compile(generator);
   const wasi = Object.create(null);
   let memory;
@@ -161,7 +170,7 @@ async function generateSchemas(generator, indexPaths, account) {
     )
       throw Error("Invalid schema bounds for " + paths[0]);
     const bytes = new Uint8Array(memory.buffer, ptr, length);
-    validate(index, bytes, account, paths[0]);
+    check(index, bytes, account, paths[0]);
     for (const path of paths) result.set(path, bytes.slice());
   }
   return result;

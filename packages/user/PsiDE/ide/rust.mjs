@@ -41,7 +41,7 @@ async function toolchain() {
  * @param {string} source
  * @returns {Promise<Uint8Array>} The linked module. Errors include rustc diagnostics.
  */
-export async function compileRust(source) {
+export async function compileRust(source, plan = new Map(), sources = new Map()) {
   if (typeof source !== "string")
     throw new TypeError("Expected Rust source text.");
   const [compiler, libs] = await toolchain();
@@ -53,6 +53,27 @@ export async function compileRust(source) {
   );
   fs.writeFile("/work/lib.rs", source);
 
+  const crates = new Map();
+  for (const [name,lib] of plan) {
+    if(!lib.rust)continue;
+    const entry="/work/libraries/"+name+"/src/lib.rs";
+    for(const [path, data] of sources.get(name))
+      if(path.endsWith(".rs"))fs.writeFile("/work/libraries/"+name+"/"+path,data);
+    if(!fs.readFile(entry))throw Error("Missing "+entry);
+    const id=name.replaceAll("-","_");
+    const out="/work/lib"+id+".rlib";
+    const args=lib.features.flatMap(f=>["--cfg",'feature="'+f+'"']);
+    for(const dep of lib.dependencies) {
+      if(!crates.has(dep))throw Error("Missing Rust library "+dep);
+      args.push("--extern",crates.get(dep));
+    }
+    await compile(entry,out,id,args);
+    crates.set(name,id+"="+out);
+  }
+  return compile("/work/lib.rs","/work/lib.wasm",null,
+    [...crates.values()].flatMap(dep=>["--extern",dep]));
+
+  async function compile(entry,out,id,args) {
   let diagnostics = "";
   const collect = (line) => {
     diagnostics += line;
@@ -67,16 +88,18 @@ export async function compileRust(source) {
       "--edition",
       "2021",
       "--crate-type",
-      "cdylib",
+      ...(id?["rlib","--crate-name",id]:["cdylib"]),
       "--color",
       "never",
       "-Cpanic=abort",
       "-Copt-level=1",
       // A freestanding library needs no WASI startup object or libc.
       "-Clink-self-contained=no",
-      "/work/lib.rs",
+      ...(plan.size?["-Ldependency=/work"]:[]),
+      ...args,
+      entry,
       "-o",
-      "/work/lib.wasm",
+      out,
     ],
     env: [
       "RUST_SYSROOT=/sysroot",
@@ -113,8 +136,8 @@ export async function compileRust(source) {
   } finally {
     wasi._flush();
   }
-  const bytes = fs.readFile("/work/lib.wasm");
-  if (failure || !bytes || !WebAssembly.validate(bytes)) {
+  const bytes = fs.readFile(out);
+  if (failure || !bytes?.length || (!id && !WebAssembly.validate(bytes))) {
     throw new Error(
       diagnostics.trim() ||
         failure?.message ||
@@ -122,4 +145,5 @@ export async function compileRust(source) {
     );
   }
   return bytes;
+  }
 }

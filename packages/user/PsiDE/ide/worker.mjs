@@ -7,6 +7,14 @@ onmessage = async (e) => {
   if (e.data?.reply != null) return; // Dedicated listener handles embedded SDK reads.
   const { seq, files } = e.data;
   try {
+    if (e.data.typecheck || e.data.verifyDraft) {
+      const { inspectDraft } = await import("./ai-check.mjs");
+      const result = await inspectDraft(files, e.data, (line) =>
+        postMessage({ seq, line }),
+      );
+      postMessage({ seq, result });
+      return;
+    }
     if (e.data.verify) {
       const input = e.data.verify;
       const log = (progress) => postMessage({ progress });

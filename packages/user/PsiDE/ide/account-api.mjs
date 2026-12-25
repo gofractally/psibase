@@ -55,6 +55,11 @@ export function linkedAccounts(files, parts = [], index = {}) {
   for (const p of parts)
     if (Array.isArray(p.dependencies))
       for (const dep of p.dependencies) use(dep, p.source);
+  const pins = decode(files.get("dependencies.lock"))?.interfaces;
+  for (const [name, pin] of Object.entries(pins ?? {})) {
+    use(name, "dependencies.lock");
+    if (Array.isArray(pin?.methods)) for (const method of pin.methods) use(name, "dependencies.lock", {method});
+  }
   const deps = app?.dependencies;
   if (Array.isArray(deps)) for (const name of deps) use(name, manifest);
   else if (deps && typeof deps === "object")

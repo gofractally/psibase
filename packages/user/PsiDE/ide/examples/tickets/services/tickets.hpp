@@ -1,122 +1,160 @@
 #pragma once
 
-// Typed interface to Psibase in tickets_host.rs. The SDK owns serialization,
-// table indexes, contract calls and hash primitives. The ledger policy lives
-// in tickets.cpp. All references here are borrowed for the current call.
-namespace tickets {
-using u8 = unsigned char;
-using u32 = unsigned;
-using u64 = unsigned long long;
-using Account = u64;
+#include <psibase/psibase.hpp>
 
-struct Text {
-    const char* data;
-    u32 size;
-};
-struct Price {
-    u64 amount;
-    u32 token;
-};
-struct Prices {
-    Price entries[8];
-    u32 count;
+// This service and its Rust sibling share the same public action signatures,
+// PSSZ record order, dynamic data bounds, table numbers and secondary indexes.
+// The query service and client can therefore read a ledger written by either.
+namespace UserService
+{
+   using u8      = std::uint8_t;
+   using u32     = std::uint32_t;
+   using u64     = std::uint64_t;
+   using Account = psibase::AccountNumber;
 
-    bool contains(u32 token, u64 amount) const {
-        for (u32 i = 0; i < count && i < 8; ++i)
-            if (entries[i].token == token && entries[i].amount == amount) return true;
-        return false;
-    }
-};
-struct Event {
-    u64 id;
-    Account organizer;
-    u64 revision;
-    u32 starts, ends, sale, capacity, issued, admitted;
-    Prices prices;
-};
-struct Brochure {
-    Text title, venue, zone, markdown;
-};
-struct Ticket {
-    u64 event;
-    Account owner, recipient;
-    u64 revision;
-    u32 id, serial, used, offered, keySize;
-    u8 key[32];
-};
-struct Listing {
-    u64 event;
-    Account seller;
-    u64 revision;
-    u32 id;
-    Prices prices;
-};
-struct Nft { Account issuer, owner; };
-struct Offer { Account creditor, debitor; };
+   struct Price
+   {
+      u32 token;
+      u64 amount;
+   };
+   PSIO_REFLECT(Price, token, amount)
+   using Prices = std::vector<Price>;
 
-// The host decodes the current transaction once. A malformed transfer or
-// debit is reported as Other, so it cannot satisfy a checkout.
-struct Action {
-    enum : u32 { Other, Transfer, Debit };
-    Account sender;
-    u64 amount;
-    Account fromBeneficiary, toTrustee, toBeneficiary;
-    u64 tag;
-    u32 kind, id, type, current;
-};
-static_assert(sizeof(Prices) == 136 && sizeof(Event) == 184);
-static_assert(sizeof(Ticket) == 88 && sizeof(Listing) == 168 && sizeof(Action) == 64);
+   struct Event
+   {
+      u64         id;
+      Account     organizer;
+      std::string title, venue, zone;
+      u32         starts, ends, sale, capacity, issued;
+      u64         revision;
+      Prices      prices;
+   };
+   PSIO_REFLECT(Event, id, organizer, attr(title, utf8), attr(venue, utf8), attr(zone, utf8),
+                starts, ends, sale, capacity, issued, revision, prices, maxDynamicData(640))
 
-extern "C" {
-[[noreturn]] void tk_abort(const char* message, u32 size);
-bool tk_nonblank(const Text&);
-Account tk_sender();
-Account tk_issuer();
-Account tk_nft();
-u32 tk_now();
+   struct Ticket
+   {
+      u32                     id;
+      u64                     event;
+      u32                     serial;
+      Account                 owner;
+      std::optional<Account>  offered;
+      u64                     revision;
+      std::vector<u8>         key, context;
+      u32                     used;
+   };
+   PSIO_REFLECT(Ticket, id, event, serial, owner, offered, revision, key, context, used, maxDynamicData(128))
 
-u64 tk_latest();
-void tk_set_latest(u64 id);
-bool tk_event(u64 id, Event& out);
-void tk_insert_event(const Event&, const Brochure&);
-void tk_update_counts(const Event&);
-bool tk_assigned(u64 event, Account);
-bool tk_account_exists(Account);
-void tk_assign(u64 event, Account organizer, Account usher, bool active);
-bool tk_ticket(u32 id, Ticket& out);
-void tk_write(const Ticket&);
-void tk_erase(u32 id);
-bool tk_listing(u32 id, Listing& out);
-void tk_write_listing(const Listing&);
-void tk_erase_listing(u32 id);
-void tk_receipt(u64 event, u32 id, Account usher, u64 scan, u32 used);
+   struct Listing
+   {
+      u32     id;
+      u64     event;
+      Account seller;
+      u64     revision;
+      Prices  prices;
+   };
+   PSIO_REFLECT(Listing, id, event, seller, revision, prices, maxDynamicData(128))
 
-void tk_emit_event(u64 id);
-void tk_emit_stats(const Event&);
-void tk_emit_assigned(u64 event, Account organizer, Account usher, bool active);
-void tk_emit_ticket(const Ticket&, Account reader, bool incoming);
-void tk_emit_changed(u32 id);
-void tk_emit_lost(u32 id, Account reader);
-void tk_emit_listing(const Listing&);
-void tk_emit_unlisted(u32 id);
-void tk_emit_admitted(u32 id);
+   struct Receipt
+   {
+      u64     event;
+      u32     id;
+      Account usher;
+      u64     scan;
+      u32     used, block;
+   };
+   PSIO_REFLECT(Receipt, event, id, usher, scan, used, block)
 
-void tk_set_notify(u32 mask);
-u32 tk_notify();
-bool tk_get_nft(u32 id, Nft& out);
-bool tk_get_offer(u32 id, Offer& out);
-void tk_mint(u32 id);
-void tk_debit(u32 id);
-void tk_credit(u32 id, Account buyer);
+   struct EventRow
+   {
+      u64     id;
+      Account organizer;
+      Event   data;
+      u32     admitted;
+   };
+   PSIO_REFLECT(EventRow, id, organizer, data, admitted)
+   using EventTable = psibase::Table<EventRow, &EventRow::id,
+       psibase::CompositeKey<&EventRow::organizer, &EventRow::id>{}>;
 
-bool tk_token(u32 token, bool& cancelled, u32& proxies);
-void tk_accept(u32 token);
-void tk_set_terms(u32 token);
-bool tk_lands(u32 token, Account seller);
-bool tk_payment_lands(u32 token, Account buyer, Account seller);
-u64 tk_transfer(u32 token, u64 amount, Account buyer, Account seller);
-bool tk_escrow(u32 token, Account seller, u64 sequence);
-bool tk_scan_actions(Account buyer, u32 id, u32 token, u64 amount, bool checkout);
-bool tk_has_claim(const Ticket&, u32 issued);
-}
-} // namespace tickets
+   struct BrochureRow
+   {
+      u64         event, revision;
+      std::string markdown;
+   };
+   PSIO_REFLECT(BrochureRow, event, revision, attr(markdown, utf8))
+   using BrochureTable = psibase::Table<BrochureRow,
+       psibase::CompositeKey<&BrochureRow::event, &BrochureRow::revision>{}>;
+
+   struct TicketRow
+   {
+      u32     id;
+      Account owner, recipient;
+      Ticket  data;
+   };
+   PSIO_REFLECT(TicketRow, id, owner, recipient, data)
+   using TicketTable = psibase::Table<TicketRow, &TicketRow::id,
+       psibase::CompositeKey<&TicketRow::owner, &TicketRow::id>{},
+       psibase::CompositeKey<&TicketRow::recipient, &TicketRow::id>{}>;
+
+   struct ListingRow
+   {
+      u32     id;
+      Listing data;
+   };
+   PSIO_REFLECT(ListingRow, id, data)
+   using ListingTable = psibase::Table<ListingRow, &ListingRow::id>;
+
+   struct UsherRow
+   {
+      u64     event;
+      Account account, organizer;
+   };
+   PSIO_REFLECT(UsherRow, event, account, organizer)
+   using UsherTable = psibase::Table<UsherRow,
+       psibase::CompositeKey<&UsherRow::event, &UsherRow::account>{},
+       psibase::CompositeKey<&UsherRow::organizer, &UsherRow::event, &UsherRow::account>{},
+       psibase::CompositeKey<&UsherRow::account, &UsherRow::event>{}>;
+
+   struct ReceiptRow
+   {
+      u32     id;
+      Receipt data;
+   };
+   PSIO_REFLECT(ReceiptRow, id, data)
+   using ReceiptTable = psibase::Table<ReceiptRow, &ReceiptRow::id>;
+
+   struct SequenceRow { u64 latest; };
+   PSIO_REFLECT(SequenceRow, latest)
+   using SequenceTable = psibase::Table<SequenceRow, psibase::SingletonKey{}>;
+
+   class Tickets : public psibase::Service
+   {
+     public:
+      static constexpr auto service = Account("tickets");
+      using Tables = psibase::ServiceTables<EventTable, BrochureTable, TicketTable,
+                                            ListingTable, UsherTable, ReceiptTable, SequenceTable>;
+
+      void init();
+      u64  create(std::string title, std::string venue, std::string zone,
+                  u32 starts, u32 ends, u32 sale, u32 capacity, Prices prices, std::string brochure);
+      void assign(u64 event, Account account, bool active);
+      void open(u32 token);
+      void buy(u64 event, u32 id, u64 revision, bool resale, u32 token, u64 amount);
+      void list(u32 id, Prices prices);
+      void nftMoved(u32 nft_id, u8 what, Account from, Account to);
+      void bind(u32 id, u64 revision, std::vector<u8> key);
+      void consume(u64 event, u32 id, u32 issued, u64 scan);
+   };
+   PSIO_REFLECT(Tickets,
+                method(init),
+                method(create, attr(title, utf8), attr(venue, utf8), attr(zone, utf8),
+                       starts, ends, sale, capacity, prices, attr(brochure, utf8)),
+                method(assign, event, account, active),
+                method(open, token),
+                method(buy, event, id, revision, resale, token, amount),
+                method(list, id, prices),
+                method(nftMoved, nft_id, what, from, to),
+                method(bind, id, revision, key),
+                method(consume, event, id, issued, scan))
+   PSIBASE_REFLECT_TABLES(Tickets, Tickets::Tables)
+} // namespace UserService

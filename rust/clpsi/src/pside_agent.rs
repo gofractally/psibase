@@ -21,6 +21,11 @@ use std::{
   clpsi pside agent --network https://network.example --tool example --account @tickets --path ui/main.tsx
   clpsi pside agent --project ./my-app --tool tree
   clpsi pside agent --project ./my-app --tool rg --query donate
+  clpsi pside agent --project ./my-app --tool exec_command --query 'rg --files -g *.rs | head'
+  clpsi pside agent --project ./my-app --tool dependencies --action check
+  clpsi pside agent --project ./my-app --tool typecheck
+  clpsi pside agent --project ./my-app --tool verify
+  clpsi pside agent --tool tools
   clpsi pside agent --project ./my-app --tool sed --path ui/main.tsx --line 20 --lines 8
   clpsi pside agent --project ./my-app --tool test
   clpsi pside agent --project ./my-app --tool git-status
@@ -30,7 +35,8 @@ use std::{
   clpsi pside agent --project ./my-app --tool git-diff --from main --to feature/ui
   clpsi pside agent --project ./my-app --output ./draft 'Create a local branch, edit and test the app, then commit your changes.'
 
-These tools inspect source snapshots without invoking a shell. Searches use literal text.
+These tools inspect source snapshots without invoking a shell. The apply_patch tool
+accepts a patch in --query and requires a separate --output directory.
 Use example with --network and --account to list a public app's source. Add --path to read
 a file or --query to search. Check the source label for an unconfirmed SDK snapshot.
 Use clpsi pside build to write release files."
@@ -43,7 +49,7 @@ struct Args {
     #[arg(long, value_name = "DIR")]
     project: Option<PathBuf>,
     /// Save a draft to a new directory outside the project.
-    #[arg(long, value_name = "NEW_DIR", conflicts_with = "tool")]
+    #[arg(long, value_name = "NEW_DIR")]
     output: Option<PathBuf>,
     /// Network origin to consult. Omit to work from the local catalog.
     #[arg(long, value_name = "ORIGIN")]
@@ -53,9 +59,16 @@ struct Args {
     model: Option<String>,
     /// Run a single SDK tool without a model.
     #[arg(long, value_parser = ["list", "ls", "find", "tree", "search", "grep", "rg",
+        "exec_command", "apply_patch", "read_file", "tools", "dependencies", "typecheck", "verify",
         "read", "cat", "head", "tail", "sed", "api", "apps", "example", "docs", "skill", "build", "test",
         "git-status", "git-diff", "git-log", "git-show", "git-branches"])]
     tool: Option<String>,
+    /// Read an interface or check the pinned project dependencies.
+    #[arg(long, value_parser = ["list", "bindings", "check"])]
+    action: Option<String>,
+    /// Binding language for dependency inspection.
+    #[arg(long, value_parser = ["cpp", "rust"])]
+    language: Option<String>,
     /// Local branch or revision for git-log or git-show.
     #[arg(long = "ref", value_name = "REV")]
     revision: Option<String>,
@@ -89,6 +102,22 @@ struct Args {
 
 impl Args {
     fn validate(&self) -> Result<()> {
+        if self.tool.as_deref() == Some("apply_patch") {
+            ensure!(
+                self.output.is_some() && self.project.is_some() && self.query.is_some(),
+                "supply --project, --query and a new --output directory for apply_patch"
+            );
+        } else {
+            ensure!(
+                self.tool.is_none() || self.output.is_none(),
+                "--output requires an agent request or apply_patch"
+            );
+        }
+        ensure!(
+            (self.action.is_none() && self.language.is_none())
+                || self.tool.as_deref() == Some("dependencies"),
+            "--action and --language are for --tool dependencies"
+        );
         ensure!(
             self.revision.is_none() || matches!(self.tool.as_deref(), Some("git-log" | "git-show")),
             "use --ref with git-log or git-show"
@@ -152,6 +181,8 @@ impl Args {
             ("--network", &self.network),
             ("--model", &self.model),
             ("--tool", &self.tool),
+            ("--action", &self.action),
+            ("--language", &self.language),
             ("--path", &self.path),
             ("--account", &self.account),
             ("--query", &self.query),
@@ -320,11 +351,9 @@ fn agent(args: Args) -> Result<()> {
     if let Some(project) = &project {
         let mut remaining = 64 << 20;
         build::snapshot(project, &source, &mut remaining, 0)?;
-        if args
-            .tool
-            .as_deref()
-            .map_or(true, |name| name.starts_with("git-"))
-        {
+        if args.tool.as_deref().map_or(true, |name| {
+            name.starts_with("git-") || name == "exec_command"
+        }) {
             git_snapshot(project, &source)?;
         }
         cmd.arg(format!("--allow-fs-read={}", build::grant(&source)?));
@@ -334,7 +363,10 @@ fn agent(args: Args) -> Result<()> {
         cmd.arg(format!("--allow-fs-read={}", build::grant(&staging)?))
             .arg(format!("--allow-fs-write={}", build::grant(&staging)?));
     }
-    if matches!(args.tool.as_deref(), None | Some("build" | "test")) {
+    if matches!(
+        args.tool.as_deref(),
+        None | Some("build" | "test" | "typecheck")
+    ) {
         if let Err(e) = build::allow_cache(&mut cmd, &sdk, project.as_deref()) {
             eprintln!("Compiler cache unavailable ({e}). Building clean.");
         }
@@ -414,6 +446,46 @@ mod tests {
     use super::*;
 
     #[test]
+    fn snapshot_tools_keep_writes_in_a_new_draft() {
+        let base = ["agent", "--sdk", "/sdk", "--project", "app", "--tool"];
+        let args = |extra: &[&str]| {
+            Args::try_parse_from(base.into_iter().chain(extra.iter().copied())).unwrap()
+        };
+        assert!(args(&["apply_patch", "--query", "patch"])
+            .validate()
+            .is_err());
+        assert!(
+            args(&["apply_patch", "--query", "patch", "--output", "copy"])
+                .validate()
+                .is_ok()
+        );
+        assert!(args(&["exec_command", "--output", "copy"])
+            .validate()
+            .is_err());
+        let read = args(&["dependencies", "--action", "bindings", "--language", "cpp"]);
+        read.validate().unwrap();
+        let mut cmd = Command::new("node");
+        read.forward(&mut cmd);
+        assert_eq!(
+            cmd.get_args().collect::<Vec<_>>(),
+            [
+                "--tool",
+                "dependencies",
+                "--action",
+                "bindings",
+                "--language",
+                "cpp"
+            ]
+        );
+        assert!(Args::try_parse_from(base.into_iter().chain([
+            "dependencies",
+            "--action",
+            "remove"
+        ]))
+        .is_err());
+    }
+
+    #[test]
     fn exposed_tools_and_values_are_forwarded_as_separate_arguments() {
         for name in [
             "list",
@@ -434,6 +506,11 @@ mod tests {
             "tail",
             "sed",
             "build",
+            "verify",
+            "typecheck",
+            "read_file",
+            "exec_command",
+            "tools",
             "git-status",
             "git-diff",
             "git-log",

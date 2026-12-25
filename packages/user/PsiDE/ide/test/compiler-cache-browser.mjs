@@ -156,7 +156,13 @@ async function exercise({ variant, baseline }) {
     fingerprint(
       new Map(
         [...bundle].filter(
-          ([path]) => !path.startsWith("source/") && path !== service,
+          ([path]) =>
+            !path.startsWith("source/") &&
+            path !== service &&
+            ![
+              "interfaces/imports.json",
+              "interfaces/tickets/interface.json",
+            ].includes(path),
         ),
       ),
     );
@@ -166,6 +172,24 @@ async function exercise({ variant, baseline }) {
   );
   const before = warm.files.get(service);
   const after = changed.files.get(service);
+  for (const output of [warm, changed]) {
+    const digest = [
+      ...new Uint8Array(
+        await crypto.subtle.digest("SHA-256", output.files.get(service)),
+      ),
+    ]
+      .map((n) => n.toString(16).padStart(2, "0"))
+      .join("");
+    const metadata = (name) =>
+      JSON.parse(
+        new TextDecoder().decode(output.files.get("interfaces/" + name)),
+      );
+    check(
+      metadata("imports.json").modules[service] === digest &&
+        metadata("tickets/interface.json").wasm === digest,
+      "Stale interface metadata",
+    );
+  }
   check(
     before &&
       after &&

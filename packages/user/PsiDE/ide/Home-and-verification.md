@@ -6,7 +6,7 @@ Open **PsiDE.html** in a recent Chromium or WebKit browser. Select **Tickets** i
 
 In **Application** view, expand **Services**. The two @tickets rows open `services/tickets.rs` and `services/tickets.cpp`. Choose the active version from **Service** and press **Build**. The selector writes `implementation` in `pside.json`. Editing either file leaves the other available. The package always contains both sources and a single active event ledger. Switching the service gives the preview a fresh local chain.
 
-The C++20 implementation covers all nine ledger actions. The SDK runs Clang in Wasm, links a relocatable object against `tickets_bridge.rs` and `tickets_host.rs`, then optimizes the linked service with Binaryen. The Rust adapters handle Psibase dispatch, database access, serialization and cryptographic primitives. Both implementations use the same table definitions, RPC interface, admission verifier, client plugin, CLI, UI and test scenarios.
+The C++23 ledger implements all nine actions with PSIDK dispatch, tables and PSIO reflection. It calls Tokens and NFT directly through typed C++ service wrappers. At compile time, the generated interfaces check the full reflected Tickets API and the methods Tickets uses on Accounts, NFT, Tokens and Transact. Each dependency can add unrelated actions independently. The SDK runs Clang, wasm-ld and Binaryen in Wasm. Both ledgers use the same table layout, RPC service, admission verifier, client plugin, CLI, UI and test scenarios.
 
 Use **Files** to see the physical layout. Cargo finds each Rust library through an explicit path in its manifest. **Generated** opens read-only output files after a build. The editor remembers your view and Vim mode.
 

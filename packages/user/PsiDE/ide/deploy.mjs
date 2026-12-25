@@ -172,6 +172,7 @@ export async function deploy(
     ca,
     proxy,
     psibase = "psibase",
+    beforeRelease,
   } = {},
 ) {
   check(
@@ -256,6 +257,7 @@ export async function deploy(
   ]);
   const cid = stagedCid(upload, root, report);
   await inspect(root, account);
+  await beforeRelease?.();
   const action = {
     sender: account,
     service: "appstore",
