@@ -320,8 +320,13 @@ const foldSoon = () => {
         .catch((e) => complain("the notes could not be moved to the rows", e));
 };
 
-const HEX64 = /^[0-9a-f]{64}$/;
-const word = (value: unknown, most: number): string | undefined => (typeof value === "string" && value !== "" ? value.slice(0, most) : undefined);
+/**
+ * A SHA-256 as a reply writes it: 64 hex digits, IN EITHER CASE. A reply declares its ids as lower-case text, and the
+ * node writes a hash in upper case elsewhere (PUSH-LEVELS.md, "The proof": a reader takes both cases). What is kept
+ * is lower case, and everything after this compares lower case.
+ */
+const HEX64 = /^[0-9a-fA-F]{64}$/;
+const word =(value: unknown, most: number): string | undefined => (typeof value === "string" && value !== "" ? value.slice(0, most) : undefined);
 
 /**
  * What an answer is noted as: the facts of the node's word (`NotedAnswer`), read tolerantly (what is not there or not
@@ -366,10 +371,10 @@ export const replyOf = (status: number, body: unknown, at: number): NotedProof &
     if (level !== undefined) answer.level = level;
     const outcome = word(reply.outcome, 24);
     if (outcome !== undefined) answer.outcome = outcome;
-    if (typeof reply.id === "string" && HEX64.test(reply.id)) answer.id = reply.id;
+    if (typeof reply.id === "string" && HEX64.test(reply.id)) answer.id = reply.id.toLowerCase();
     const block = reply.block as { number?: unknown; id?: unknown } | null | undefined;
     if (block && typeof block === "object" && typeof block.number === "number" && Number.isSafeInteger(block.number) && block.number > 0 && block.number <= 0xffff_ffff && typeof block.id === "string" && HEX64.test(block.id))
-        answer.block = { number: block.number, id: block.id };
+        answer.block = { number: block.number, id: block.id.toLowerCase() };
     // A refusal is the body of a status 500 and the member `refusal` of a reply whose trial failed: `{ cause, text, error: { actionIndex, service, method, .. } }`.
     const refusal = (reply.refusal && typeof reply.refusal === "object" ? reply.refusal : reply.cause !== undefined ? reply : undefined) as
         | { cause?: unknown; text?: unknown; error?: unknown }

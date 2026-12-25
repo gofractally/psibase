@@ -371,20 +371,39 @@ describe("a withdrawn proof in the rows", () => {
     });
 });
 
-describe("a push's reply that names its block in upper case (as the node's JSON writes the block of an answer about a proof)", () => {
-    // (`PushReply` declares its block's id as text of 64 LOWER-case digits, and the seam keeps a block id of that form
-    // only: signed-log.ts `replyOf`. An answer to a request for a proof is never read as JSON here: it is asked for
-    // packed. This holds what the log makes of the other form, should a reply ever carry it.)
+describe("a push's reply that writes a hash in upper case (as the node's JSON writes the block of an answer about a proof)", () => {
+    // (`PushReply` declares its ids as text of lower-case digits; the node's own document says of a hash in JSON that
+    // a reader takes both cases. The seam takes either and KEEPS LOWER CASE: signed-log.ts `replyOf`. The first run
+    // against a node does not depend on which of the two a node writes.)
     const c = asking.answers.find((a) => a.proof !== null && a.json.block !== null)!;
-    const reply = (block: unknown) => replyOf(200, JSON.stringify({ level: "block", outcome: "ok", id: c.transactionId, block, proof: c.json.proof }), 1500);
-    it("the seam keeps no block of it, and the proof is refused: it is of no block the node named", () => {
-        const noted = reply(c.json.block);
-        expect(noted.answer.block).toBeUndefined();
-        expect(proofOf(noted, c.transactionId!, noted.answer.block, NOW)).toMatchObject({ proofRefused: { step: "blockId", at: NOW } });
+    const reply = (id: string, blockId: string) => replyOf(200, JSON.stringify({ level: "block", outcome: "ok", id, block: { number: c.json.block!.number, id: blockId }, proof: c.json.proof }), 1500);
+    /** Every second digit in the other case. */
+    const mixed = (text: string) => Array.from(text, (digit, i) => (i % 2 ? digit.toUpperCase() : digit.toLowerCase())).join("");
+    const ways = (text: string) =>
+        [
+            ["upper case", text.toUpperCase()],
+            ["lower case", text.toLowerCase()],
+            ["both cases within the one id", mixed(text)],
+        ] as const;
+    it("the file writes that block's id in upper case, and it has letters", () => {
+        expect([c.json.block!.id, c.json.block!.id === c.block!.id]).toStrictEqual([c.block!.id.toUpperCase(), false]);
     });
-    it("the same reply with that id in lower case: the block is kept, and the proof holds", () => {
-        const noted = reply({ ...c.json.block!, id: c.json.block!.id.toLowerCase() });
+    it.each(ways(c.block!.id))("the block is kept, with its id in lower case: %s", (_name, blockId) => {
+        expect(reply(c.transactionId!, blockId).answer.block).toStrictEqual(c.block);
+    });
+    it.each(ways(c.block!.id))("and the proof of that reply holds: %s", (_name, blockId) => {
+        const noted = reply(c.transactionId!, blockId);
         expect(proofOf(noted, c.transactionId!, noted.answer.block, NOW).proof?.block).toStrictEqual(c.block);
+    });
+    it.each(ways(c.transactionId!))("the id the node names for the transaction is kept in lower case, and is the id that was sent: %s", (_name, id) => {
+        expect(reply(id, c.block!.id).answer.id).toBe(c.transactionId);
+    });
+    it.each([
+        ["a digit short", c.block!.id.slice(1)],
+        ["a digit that is no hex digit", `g${c.block!.id.slice(1)}`],
+    ] as const)("what is not 64 hex digits is no block's id, and no transaction's: %s", (_name, not) => {
+        const noted = reply(not, not);
+        expect([noted.answer.block, noted.answer.id]).toStrictEqual([undefined, undefined]);
     });
 });
 
