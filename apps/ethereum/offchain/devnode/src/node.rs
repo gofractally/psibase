@@ -47,6 +47,10 @@ pub struct Node {
     /// EVIDENCE MODE: what else is on the test evidence's chain. None: a
     /// chain of this node's own, which has no vault.
     pub evidence: Option<Evidence>,
+    /// A TEST beacon chain around this node's blocks (`serve --beacon`):
+    /// the light client's routes are answered from it. None: the node
+    /// answers Ethereum's JSON-RPC only.
+    pub beacon: Option<crate::beacon::Beacon>,
     /// Where each transaction is: its block's number, and its place there.
     index: HashMap<B256, (u64, usize)>,
 }
@@ -76,6 +80,7 @@ fn evidence() -> (Node, Key) {
             vault: run.vault,
             refuser: run.refuser,
         }),
+        beacon: None,
         index: HashMap::new(),
     };
     for number in 0..node.chain.blocks.len() {
@@ -116,6 +121,7 @@ impl Node {
             test_coin,
             tether_like,
             evidence: None,
+            beacon: None,
             index: HashMap::new(),
         };
         for number in 0..node.chain.blocks.len() {
