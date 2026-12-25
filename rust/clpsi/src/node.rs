@@ -97,6 +97,89 @@ pub struct PushReply {
     pub refusal: Option<psibase::PushRefusal>,
 }
 
+impl PushReply {
+    /// WHAT THE ACTIONS AT `own` ANSWERED (gofractally/psibase#3303): for a
+    /// transaction this host pushed with `actions` actions, the answer of
+    /// the action at each position in `own`, in `own`'s order, as its
+    /// service packed it; empty for an action that returns nothing. EVERY
+    /// ONE OF THEM OR `None`: never a part of the list, never one moved.
+    ///
+    /// WHICH EXECUTION: only a reply at the level `block` or `final` whose
+    /// outcome is `ok`. Its trace is the block's own execution; a trial's
+    /// (`speculative`) is not what was applied.
+    ///
+    /// WHERE: the transaction's actions are INNER traces of one root, and
+    /// are never walked for answers. The root is Transact's own run of the
+    /// transaction: among the trace's top-level action traces, the one
+    /// whose action has NO sender and the service `transact` (its method
+    /// is not looked at). None such, or more than one: `None`. So a trace
+    /// that was replaced by a reduced one (one root in the push service's
+    /// name, or in nobody's) gives `None`. The answers are that root's own
+    /// return value: a packed list, one entry for each action of the
+    /// transaction in order. THE ROOT RETURNS NOTHING AT ALL when no action
+    /// returned anything: then every entry is empty, which is an answer
+    /// for each of `own`, not `None`.
+    ///
+    /// A list that is not as long as the transaction that was pushed, or
+    /// cannot be read, or a position in `own` that is outside it: `None`.
+    pub fn answers(&self, actions: usize, own: &[u32]) -> Option<Vec<Vec<u8>>> {
+        if self.outcome != "ok" || !matches!(self.level.as_str(), "block" | "final") {
+            return None;
+        }
+        let mut roots = self.trace.as_ref()?.action_traces.iter().filter(|root| {
+            root.action.sender == AccountNumber::default()
+                && root.action.service == psibase::TRANSACTION_SERVICE
+        });
+        let (Some(root), None) = (roots.next(), roots.next()) else {
+            return None;
+        };
+        let all: Vec<Vec<u8>> = match root.raw_retval.is_empty() {
+            true => vec![Vec::new(); actions],
+            false => psio::from_pssz(&root.raw_retval).ok()?,
+        };
+        if all.len() != actions {
+            return None;
+        }
+        own.iter()
+            .map(|at| all.get(*at as usize).cloned())
+            .collect()
+    }
+
+    /// THE FORM OF THIS REPLY, in words for whoever develops, where no
+    /// answers could be read from it ([`PushReply::answers`]): its level
+    /// and its outcome, and each top-level action trace of its trace by
+    /// who sent the action to which service, how many bytes it returned
+    /// and how many traces are under it. Names and lengths only: nothing
+    /// an action returned.
+    pub fn form(&self) -> String {
+        let traces = match &self.trace {
+            None => "no trace".to_string(),
+            Some(trace) if trace.action_traces.is_empty() => {
+                "a trace with no action trace".to_string()
+            }
+            Some(trace) => format!(
+                "top-level action traces: {}",
+                trace
+                    .action_traces
+                    .iter()
+                    .map(|root| format!(
+                        "`{}` to `{}` returned {} bytes and has {} inner traces",
+                        root.action.sender,
+                        root.action.service,
+                        root.raw_retval.len(),
+                        root.inner_traces.len()
+                    ))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            ),
+        };
+        format!(
+            "level `{}`, outcome `{}`, {traces}",
+            self.level, self.outcome
+        )
+    }
+}
+
 /// The level this client pushes at: answered when a block containing the
 /// transaction is published, with that block's number and id, or at once
 /// with why not (a failed trial ends the wait under every level).
@@ -1161,6 +1244,227 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
                 Some("The transaction expired before it was in a block.")
             )
         );
+    }
+
+    // ---- what a transaction's actions answered (`PushReply::answers`) ----
+    //
+    // EVERY REPLY HERE IS MADE BY HAND, from the library's own trace types:
+    // no reply of a node is kept in this tree. Its form is what the node
+    // and the Transact service were read to write (the root: psinode's
+    // `exec_process_transaction`; its return value: `processTransaction`
+    // of Transact, in both languages; the reduced trace: RTransact's
+    // `reducedTrace`), not what a node was seen to send.
+
+    /// The trace of one action: who sent it to whom, what it returned,
+    /// and what it called.
+    fn a_trace(
+        sender: &str,
+        service: &str,
+        returned: Vec<u8>,
+        inner: Vec<psibase::ActionTrace>,
+    ) -> psibase::ActionTrace {
+        psibase::ActionTrace {
+            // (An account by its name; the empty name is nobody.)
+            action: psibase::Action {
+                sender: AccountNumber::from_exact(sender).unwrap(),
+                service: AccountNumber::from_exact(service).unwrap(),
+                ..Default::default()
+            },
+            raw_retval: returned,
+            inner_traces: inner
+                .into_iter()
+                .map(|trace| psibase::InnerTrace {
+                    inner: psibase::InnerTraceEnum::ActionTrace(trace),
+                })
+                .collect(),
+            total_time: psio::time::Duration::from_ticks(0),
+            error: None,
+        }
+    }
+
+    /// The root of an applied transaction's trace: Transact's own run of
+    /// it, sent by nobody. Under it, for each action, Transact's call of
+    /// the sender's auth service and then the action itself, which
+    /// returned the entry of `returned` (so the n-th inner trace is not
+    /// the n-th action). The root's own return value is the packed list
+    /// of them all, or NOTHING where every entry is empty: as Transact
+    /// writes it.
+    pub(crate) fn a_root(returned: &[&[u8]]) -> psibase::ActionTrace {
+        let inner = returned
+            .iter()
+            .flat_map(|entry| {
+                [
+                    a_trace("transact", "auth-sig", Vec::new(), Vec::new()),
+                    a_trace("alice", "tokens", entry.to_vec(), Vec::new()),
+                ]
+            })
+            .collect();
+        let all: Vec<Vec<u8>> = returned.iter().map(|entry| entry.to_vec()).collect();
+        let packed = match all.iter().all(|entry| entry.is_empty()) {
+            true => Vec::new(),
+            false => psio::to_pssz(&all),
+        };
+        a_trace("", "transact", packed, inner)
+    }
+
+    /// The node's reply to a push, `outcome` at `level`, naming block 70,
+    /// whose trace has `roots` as its top-level action traces.
+    fn a_reply_with(
+        level: &str,
+        outcome: &str,
+        roots: Vec<psibase::ActionTrace>,
+    ) -> PushReply {
+        PushReply {
+            level: level.to_string(),
+            outcome: outcome.to_string(),
+            id: "ab".repeat(32),
+            head: None,
+            block: Some(PushBlock {
+                number: 70,
+                id: "7a".repeat(32),
+            }),
+            trace: Some(TransactionTrace {
+                action_traces: roots,
+                error: None,
+                cause: None,
+            }),
+            error: None,
+            refusal: None,
+        }
+    }
+
+    /// Applied in a block, its trace the block's: one root.
+    pub(crate) fn applied_with(root: psibase::ActionTrace) -> PushReply {
+        a_reply_with("block", "ok", vec![root])
+    }
+
+    fn entries(of: &[&[u8]]) -> Option<Vec<Vec<u8>>> {
+        Some(of.iter().map(|entry| entry.to_vec()).collect())
+    }
+
+    /// The answers handed on are those of the actions at the positions
+    /// given, in the order given: with another's action between two of
+    /// them, and with an action in front of them all (as what leads for
+    /// fuel is), each is still the answer of ITS position.
+    #[test]
+    fn the_answers_are_those_of_the_actions_at_the_positions_given_and_no_other() {
+        let reply = applied_with(a_root(&[b"zero", b"one", b"two"]));
+        assert_eq!(
+            [reply.answers(3, &[0, 2]), reply.answers(3, &[1, 2])],
+            [entries(&[b"zero", b"two"]), entries(&[b"one", b"two"])]
+        );
+    }
+
+    /// No action returned anything: the root has no return value at all,
+    /// and that is an empty answer for each action asked for, not "no
+    /// answers".
+    #[test]
+    fn a_root_that_returned_nothing_means_every_action_answered_nothing() {
+        let reply = applied_with(a_root(&[b"", b""]));
+        assert_eq!(reply.answers(2, &[0, 1]), entries(&[b"", b""]));
+    }
+
+    /// Only the second of three actions returned something: the first and
+    /// the third are there, empty, each in its place.
+    #[test]
+    fn an_action_that_returned_nothing_has_an_empty_answer_in_its_place() {
+        let reply = applied_with(a_root(&[b"", b"one", b""]));
+        assert_eq!(reply.answers(3, &[0, 1, 2]), entries(&[b"", b"one", b""]));
+    }
+
+    /// A trace too large or too deep to keep is replaced by the push
+    /// service with one root in its OWN name (sender and service
+    /// `transact+1`), which returned nothing: that is not the run of the
+    /// transaction, and no answers are read from it.
+    #[test]
+    fn a_trace_reduced_by_the_push_service_gives_no_answers() {
+        let reply = applied_with(a_trace("transact+1", "transact+1", Vec::new(), Vec::new()));
+        assert_eq!(reply.answers(2, &[0, 1]), None);
+    }
+
+    /// The same for the library's own cut trace (`TransactionTrace::cut`):
+    /// one root in nobody's name.
+    #[test]
+    fn a_trace_cut_by_the_library_gives_no_answers() {
+        let mut reply = applied_with(a_root(&[b"zero", b"one"]));
+        reply.trace = reply.trace.map(|trace| trace.cut("is too large"));
+        assert_eq!(reply.answers(2, &[0, 1]), None);
+    }
+
+    /// The root is in NOBODY's name: a top-level trace of an action that
+    /// somebody sent to `transact` is not the run of the transaction,
+    /// whatever it returned.
+    #[test]
+    fn an_action_somebody_sent_to_transact_is_not_the_run_of_the_transaction() {
+        let mut root = a_root(&[b"zero", b"one"]);
+        root.action.sender = AccountNumber::from_exact("alice").unwrap();
+        assert_eq!(applied_with(root).answers(2, &[0, 1]), None);
+    }
+
+    /// Two top-level traces that both look like Transact's run: which of
+    /// them is the transaction's cannot be said, and none is taken.
+    #[test]
+    fn two_roots_that_both_look_like_the_transactions_give_no_answers() {
+        let reply = a_reply_with(
+            "block",
+            "ok",
+            vec![a_root(&[b"zero", b"one"]), a_root(&[b"nil", b"uno"])],
+        );
+        assert_eq!(reply.answers(2, &[0, 1]), None);
+    }
+
+    /// A list that is not as long as the transaction that was pushed
+    /// (shorter, or longer) is not this transaction's: none of it is
+    /// handed on.
+    #[test]
+    fn a_list_that_is_not_as_long_as_the_transaction_gives_no_answers() {
+        let two = applied_with(a_root(&[b"zero", b"one"]));
+        let three = applied_with(a_root(&[b"zero", b"one", b"two"]));
+        assert_eq!(
+            [two.answers(3, &[0, 1]), three.answers(2, &[0, 1])],
+            [None, None]
+        );
+    }
+
+    /// A position outside the transaction: the whole of it is none, never
+    /// the part that could be read.
+    #[test]
+    fn a_position_outside_the_transaction_gives_no_answers_at_all() {
+        let reply = applied_with(a_root(&[b"zero"]));
+        assert_eq!(reply.answers(1, &[0, 1]), None);
+    }
+
+    /// A return value of the root that is not a packed list.
+    #[test]
+    fn a_return_value_that_cannot_be_read_gives_no_answers() {
+        let mut root = a_root(&[b"zero", b"one"]);
+        root.raw_retval = vec![9, 0, 0, 0, 1];
+        assert_eq!(applied_with(root).answers(2, &[0, 1]), None);
+    }
+
+    /// Only the block's own execution is read: a reply at the level
+    /// `block` or `final`. A trial's trace (`speculative`) has the same
+    /// form and is not what was applied.
+    #[test]
+    fn only_a_reply_at_block_or_final_gives_answers() {
+        let has = |level: &str| {
+            a_reply_with(level, "ok", vec![a_root(&[b"zero"])])
+                .answers(1, &[0])
+                .is_some()
+        };
+        assert_eq!(
+            ["none", "speculative", "block", "final"].map(has),
+            [false, false, true, true]
+        );
+    }
+
+    /// A transaction that failed when a block applied it has the block's
+    /// trace too, and its level is `block`: its outcome is not `ok`, and
+    /// nothing was applied to answer for.
+    #[test]
+    fn a_reply_whose_outcome_is_not_ok_gives_no_answers() {
+        let reply = a_reply_with("block", "failed", vec![a_root(&[b"zero"])]);
+        assert_eq!(reply.answers(1, &[0]), None);
     }
 
     #[test]
