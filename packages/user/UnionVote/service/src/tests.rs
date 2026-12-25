@@ -67,8 +67,11 @@ fn push(chain: &Chain, actions: Vec<Action>, keys: &[&SigningKey]) -> Transactio
         claims: keys.iter().map(|k| claim(k)).collect(),
     };
     chain.fill_tapos(&mut tx, 2);
+    tx.tapos.claimBudget = chain.signature_budget(keys.len());
     let bytes = psio::to_pssz(&tx);
-    let digest = psibase::sha256(&bytes);
+    // The keys sign for the block the header names (the head), by its
+    // whole id (gofractally/psibase#3275)
+    let digest = chain.signed_hash(&bytes);
     let proofs = keys.iter().map(|k| sign(k, &digest[..]).into()).collect();
     chain.push(&SignedTransaction {
         transaction: psio::pssz::Nested::unchecked(bytes),

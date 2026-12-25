@@ -893,6 +893,10 @@ mod tapos_tests {
         says(head_of_reply(200, Some(PACKED), &packed[..packed.len() - 1]));
         says(head_of_reply(200, Some(PACKED), b"<html>502</html>"));
         says(head_of_reply(500, Some("text/plain"), b"service unavailable"));
+        // Bytes after the record are not a head
+        let mut longer = packed.clone();
+        longer.push(0);
+        says(head_of_reply(200, Some(PACKED), &longer));
         // A record that does not name what it says: the index of another
         // block, a block above the head, an id of another number
         let good = a_head();

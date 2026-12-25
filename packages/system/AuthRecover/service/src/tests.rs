@@ -85,8 +85,11 @@ mod tests {
             claims,
         };
         chain.fill_tapos(&mut tx, 2);
+        tx.tapos.claimBudget = chain.signature_budget(keys.len());
         let transaction = psio::to_pssz(&tx);
-        let digest = psibase::sha256(&transaction);
+        // The keys sign for the block the header names (the head), by its
+        // whole id (gofractally/psibase#3275)
+        let digest = chain.signed_hash(&transaction);
         let proofs = keys
             .iter()
             .map(|key| {
