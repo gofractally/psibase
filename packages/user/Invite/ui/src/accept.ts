@@ -16,7 +16,8 @@
 //     this page the name and two PUBLIC keys; this page signs the creating
 //     transaction with the invite's key and sends it. That transaction is
 //     made only THEN, after the passkey's prompt, from the chain's head at
-//     that moment (create.ts): nothing signed waits on a person.
+//     that moment, and packed by this page itself (create.ts): nothing
+//     signed waits on a person.
 //   - The new account's first transaction (it takes the gift that waits
 //     for it) is signed by the vault with the account's own key and sent
 //     from here. Then the vault's window goes on to Home as the account.
@@ -26,11 +27,9 @@
 // the person was going before they signed up: arrival.ts). Nothing of
 // that is read from this page's own address. Nothing here is markup made
 // of the record: every word of it is set as text.
-// (This one module of the shared library, from its source: it imports nothing.)
-import { fetchHead } from "../../../CommonApi/common/packages/common-lib/src/tapos";
 import { arrivalPath, askNext, vaultWindow, wayWords } from "./arrival";
 import { drawFailure } from "./failure";
-import { type Node, OUT_OF_FUEL, type Sent, failedReply, pushAnswer, refusalOf, sendFresh } from "./create";
+import { type Node, OUT_OF_FUEL, type Sent, askHead, failedReply, pushAnswer, refusalOf, sendFresh } from "./create";
 import { identiconElement } from "./identicon";
 import { LABEL, RULE, WORDS, asTyped, leaveField, nameField } from "./name-field";
 import { fromB64url, open, sign, toHex } from "./link";
@@ -78,12 +77,6 @@ const ask = async <T>(query: string): Promise<T> => {
 /** Text inside a query's quotes: only what a name or a key is made of gets there. */
 const plain = (text: string) => (/^[A-Za-z0-9-]*$/.test(text) ? text : "");
 
-const packed = async (path: string, json: unknown): Promise<Uint8Array<ArrayBuffer>> => {
-    const reply = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(json), cache: "no-store" });
-    if (!reply.ok) throw new Error(`the network would not pack the transaction (${reply.status})`);
-    return new Uint8Array(await reply.arrayBuffer());
-};
-
 /** Sends a packed signed transaction and waits for the block it is in. What the chain said, if it refused. */
 const send = async (transaction: Uint8Array<ArrayBuffer>): Promise<Sent> => {
     let reply: Response;
@@ -111,12 +104,10 @@ const send = async (transaction: Uint8Array<ArrayBuffer>): Promise<Sent> => {
 let notShown: string[] = [];
 let warned = false;
 
-/** The node at this host and the invite's key, as the creating transaction needs them (create.ts). */
+/** The node at this host and the invite's key, as the creating transaction needs them (create.ts): the node is asked for its signing head and sent the transaction, and packs nothing. */
 const node = (key: CryptoKey): Node => ({
-    head: () => fetchHead(),
-    pack: (transaction) => packed("/common/pack/Transaction", transaction),
+    head: askHead,
     sign: (bytes) => sign(key, bytes),
-    packSigned: (signed) => packed("/common/pack/SignedTransaction", signed),
     send,
 });
 
