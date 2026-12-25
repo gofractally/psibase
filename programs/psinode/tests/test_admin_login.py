@@ -1662,6 +1662,37 @@ class TestAdminKey(unittest.TestCase):
         self.assertEqual(reply.status_code, 200, reply.text)
         self.assertEqual(told_of(key, reply), [])
 
+        # A CHANGE TO THE TEST NODE'S VAULT, FROM THE KEY'S SESSION. The vault
+        # says `development` and asks for no touch; the key that was set up
+        # here waits in it and unlocks nothing, so a touch of it would be
+        # none the vault takes. The admin page sends none on such a node,
+        # and the node asks for none: one secret is set, read back and
+        # taken away. (The fault: a touch asked of a session on a test
+        # node, 400, so that the admin who signed in can change nothing.)
+        self.assertEqual((view['state'], view['thisCredential']['status']), ('unlocked', 'waiting'))
+        self.assertEqual(view['secrets'], [])
+        change = {'label': 'x-signup.github', 'value': 'typed-by-the-admin'}
+        reply = admin.post('/vault/set-secret', change, session)
+        self.assertEqual(reply.status_code, 200, reply.text)
+        self.assertNotIn('typed-by-the-admin', reply.text)
+        self.assertEqual(reply.json()['secrets'], ['x-signup.github'])
+        self.assertEqual(admin.vault(session)['secrets'], ['x-signup.github'])
+        # (the node's one vault: its socket reads the same)
+        self.assertEqual(admin.vault()['secrets'], ['x-signup.github'])
+        # Only an admin: not a browser with no session, nor the session's
+        # cookie on a request that is not the admin page's own
+        gone = {'label': 'x-signup.github'}
+        self.assertEqual(admin.post('/vault/remove-secret', gone, REMOTE).status_code, 401)
+        self.assertIn(admin.post('/vault/remove-secret', gone, session, origin='https://evil.example').status_code,
+                      (401, 403))
+        self.assertEqual(admin.vault(session)['secrets'], ['x-signup.github'])
+        # A touch on a node that asks for none is no request of the page's
+        touched = dict(gone, touch={'nonce': 'AA', 'box': 'AA'})
+        self.assertEqual(admin.post('/vault/remove-secret', touched, session).status_code, 400)
+        reply = admin.post('/vault/remove-secret', gone, session)
+        self.assertEqual(reply.status_code, 200, reply.text)
+        self.assertEqual(admin.vault(session)['secrets'], [])
+
         # The admin is kept: the node starts without the password, and the key signs in
         restart(a, None)
         state = admin.state()
