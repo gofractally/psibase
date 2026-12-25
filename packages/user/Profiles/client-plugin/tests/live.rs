@@ -140,7 +140,8 @@ fn a_picture_shows_as_its_bytes_until_the_chain_has_it_and_then_as_its_address()
         ""
     );
     host.hold_transactions = true;
-    let bytes: Vec<u8> = vec![0, 255, 128, 7];
+    // (A PNG's first bytes, then bytes that are no text.)
+    let bytes: Vec<u8> = [&b"\x89PNG\r\n\x1a\n"[..], &[0, 255, 128, 7]].concat();
     host.send(
         "profiles",
         VIEW,
@@ -152,7 +153,7 @@ fn a_picture_shows_as_its_bytes_until_the_chain_has_it_and_then_as_its_address()
     let mine = &me.read(&item.answer)["data"]["me"];
     assert_eq!(
         mine["unsavedPicture"],
-        json!({"contentType": "image/png", "image": [0, 255, 128, 7]})
+        json!({"contentType": "image/png", "image": bytes})
     );
     assert_eq!(mine["picture"], "", "nothing serves it yet");
     host.applied();

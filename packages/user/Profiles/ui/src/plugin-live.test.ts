@@ -107,7 +107,7 @@ describe("the page's prepared queries", () => {
         expect(items[0].data?.displayName).toBe("Alice L.");
         const picture = items[0].data!.unsavedPicture!;
         expect(picture.image).toBeInstanceOf(Uint8Array);
-        expect([picture.contentType, [...picture.image]]).toEqual(["image/png", [0, 255, 128, 7]]);
+        expect([picture.contentType, [...picture.image]]).toEqual(["image/png", [137, 80, 78, 71, 13, 10, 26, 10, 0, 255, 128, 7]]);
     });
 
     it("read the apps allowed and said no to, with the day of each, and an app that asks with its reason", () => {

@@ -9,6 +9,7 @@
 
 use crate::queries::{decisions, me};
 use psibase_client_plugin::live::Live;
+use psibase_client_plugin::{apps, kind, Error};
 
 pub const HINT: &str =
     "e edit your profile   c choose a picture   p remove your picture   ↑↓ an app   x stop it reading   Esc leave";
@@ -21,6 +22,33 @@ pub const ASK_HINT: &str = "a allow   d don't allow";
 /// themselves.
 pub const NOT_FOLLOWED: &str =
     "Not updating by itself right now. It refreshes when you open this view or make a change.";
+
+/// The account of the network's resource app, where fuel is bought.
+const RESOURCES: &str = "vserver";
+
+/// WHETHER A FAILED SAVE WAS REFUSED BECAUSE THE ACCOUNT IS OUT OF FUEL,
+/// and what came with the refusal. THIS VIEW TELLS IT HERE AND NOWHERE ELSE.
+///
+/// It is told BY THE KIND of the failure: the client hands a transaction
+/// refused for want of fuel to a view as [`kind::OUT_OF_FUEL`], with a
+/// sentence of its own. The words are not read: the same words under
+/// another kind, or under none, are somebody's own sentence, and are shown
+/// as they came. (The client itself still knows this refusal by the
+/// words of the network's resource service. gofractally/psibase#2759 is
+/// where a refusal gets a mark a program reads; this stays the one place
+/// that reads it for this view.)
+pub fn out_of_fuel(failure: &Error) -> Option<&str> {
+    (failure.kind() == kind::OUT_OF_FUEL).then(|| failure.text())
+}
+
+/// What the person is told of it, whatever it was they saved. The app is
+/// named as the one list names it ([`apps`]): as the landing page lists it.
+pub fn no_fuel() -> String {
+    format!(
+        "Not saved: your account is out of fuel. Buy fuel, or turn auto-fill on, in {}.",
+        apps::name_of(RESOURCES)
+    )
+}
 
 /// The user's own profile, as last answered.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -78,13 +106,16 @@ pub enum Ask {
     Leave,
 }
 
-/// What became of it: done, or why not (in words).
+/// What became of it: done, or why not. The three that send a transaction
+/// (the words saved, a picture taken away, a picture chosen) bring the
+/// failure AS IT CAME, its kind with its words: [`out_of_fuel`] tells by
+/// the kind. The others bring the words.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Heard {
-    Saved(Result<(), String>),
-    PictureRemoved(Result<(), String>),
+    Saved(Result<(), Error>),
+    PictureRemoved(Result<(), Error>),
     /// True: a picture was set. False: nothing was chosen.
-    PictureChosen(Result<bool, String>),
+    PictureChosen(Result<bool, Error>),
     Granted {
         app: String,
         result: Result<(), String>,
@@ -154,6 +185,9 @@ pub struct Model {
     pub asking: Option<String>,
     pub message: String,
     pub failed: bool,
+    /// Under the message, dim: what came with a refusal that the message
+    /// says in plain words. Empty: there is no such line.
+    pub detail: String,
 }
 
 /// Days since 1970 to a date, for "since".
@@ -179,6 +213,26 @@ impl Model {
             Ok(text) => (text, false),
             Err(text) => (text, true),
         };
+        self.detail.clear();
+    }
+
+    /// What was said is said no more: something new was asked for.
+    fn unsay(&mut self) {
+        self.message.clear();
+        self.failed = false;
+        self.detail.clear();
+    }
+
+    /// A save that failed. Out of fuel: said in plain words, and what came
+    /// with the refusal goes under them. Anything else: as it came.
+    fn not_saved(&mut self, failure: &Error) {
+        match out_of_fuel(failure) {
+            Some(came) => {
+                self.say(Err(no_fuel()));
+                self.detail = came.to_string();
+            }
+            None => self.say(Err(failure.text().to_string())),
+        }
     }
 
     /// An answer of the live query of the user's own profile.
@@ -301,8 +355,7 @@ impl Model {
     /// The client brought this view to the front for a request.
     pub fn present(&mut self, request: &str) {
         self.asking = Some(request.to_string());
-        self.message.clear();
-        self.failed = false;
+        self.unsay();
     }
 
     pub fn press(&mut self, code: &str, ctrl: bool) -> Vec<Ask> {
@@ -328,8 +381,7 @@ impl Model {
                 "Enter" => {
                     let [display_name, bio] = fields.clone();
                     self.edit = None;
-                    self.message.clear();
-                    self.failed = false;
+                    self.unsay();
                     return vec![Ask::Save { display_name, bio }];
                 }
                 "Backspace" => {
@@ -348,14 +400,12 @@ impl Model {
             }
             "p" => {
                 if self.mine.as_ref().is_some_and(|mine| mine.has_picture) {
-                    self.message.clear();
-                    self.failed = false;
+                    self.unsay();
                     return vec![Ask::RemovePicture];
                 }
             }
             "c" => {
-                self.message.clear();
-                self.failed = false;
+                self.unsay();
                 return vec![Ask::ChoosePicture];
             }
             // An app pointed at: selected (x then takes a permission back;
@@ -399,9 +449,12 @@ impl Model {
     /// this: the live queries say.
     pub fn heard(&mut self, heard: Heard) {
         let said = match heard {
-            Heard::Saved(result) => result.map(|_| "Saved".to_string()),
-            Heard::PictureRemoved(result) => result.map(|_| "Your picture was removed".to_string()),
-            Heard::PictureChosen(result) => result.map(|set| match set {
+            Heard::Saved(Err(failure))
+            | Heard::PictureRemoved(Err(failure))
+            | Heard::PictureChosen(Err(failure)) => return self.not_saved(&failure),
+            Heard::Saved(Ok(())) => Ok("Saved".to_string()),
+            Heard::PictureRemoved(Ok(())) => Ok("Your picture was removed".to_string()),
+            Heard::PictureChosen(Ok(set)) => Ok(match set {
                 true => "Your picture was set".to_string(),
                 false => "No file was chosen".to_string(),
             }),
@@ -419,6 +472,19 @@ impl Model {
         };
         self.say(said);
     }
+}
+
+/// What the view says of what was done; and under a refusal said in plain
+/// words, dim, what came with it.
+fn said(model: &Model) -> Vec<Row> {
+    let mut rows = vec![row(
+        if model.failed { Kind::Bad } else { Kind::Good },
+        format!("  {}", model.message),
+    )];
+    if !model.detail.is_empty() {
+        rows.push(row(Kind::Dim, format!("  {}", model.detail)));
+    }
+    rows
 }
 
 /// The screen, line by line; and where the cursor is, if a field is typed into.
@@ -476,11 +542,8 @@ pub fn lines(model: &Model) -> (Vec<Row>, Option<(u16, u16)>) {
                 ..row(Kind::Bold, "  d   Don't allow")
             },
             row(Kind::Plain, ""),
-            row(
-                if model.failed { Kind::Bad } else { Kind::Good },
-                format!("  {}", model.message),
-            ),
         ]);
+        rows.extend(said(model));
         return (rows, None);
     }
     let mut rows = vec![row(
@@ -603,9 +666,6 @@ pub fn lines(model: &Model) -> (Vec<Row>, Option<(u16, u16)>) {
         }
     }
     rows.push(row(Kind::Plain, ""));
-    rows.push(row(
-        if model.failed { Kind::Bad } else { Kind::Good },
-        format!("  {}", model.message),
-    ));
+    rows.extend(said(model));
     (rows, cursor)
 }

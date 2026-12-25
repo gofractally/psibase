@@ -16,6 +16,7 @@ import { pictureAddress } from "./picture-address";
 import { shrink } from "./picture-file";
 import { plugin, watchMine } from "./plugin-live";
 import { proposedWords } from "./proposed";
+import { networkSaid, notEnough, wantOfResources } from "./refused";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const why = (e: unknown) => (e as Error)?.message ?? String(e);
@@ -36,9 +37,12 @@ let user = "";
 let saved: Mine | undefined;
 let saving = false;
 
-const say = (text: string, bad = false) => {
+/** The status line. `behind`: the network's own sentence for what the line says in plain words, shown under Details. */
+const say = (text: string, bad = false, behind = "") => {
     status.className = bad ? "fine bad" : "fine";
     status.textContent = text;
+    $("details").hidden = !behind;
+    $("network-said").textContent = behind && networkSaid(behind);
 };
 
 const drawWho = (state: ClientPluginState) => {
@@ -118,7 +122,10 @@ $("form").addEventListener("submit", (event) => {
             saving = false;
             drawWho(plugin.state());
             const proposed = proposedWords(e);
-            say(proposed ?? `Not saved: ${why(e)}`, !proposed);
+            // (For want of resources: said in plain words, and the chain's own under Details. refused.ts. The
+            // picture is sent first, and is still `chosen` where it was the one refused.)
+            const wanting = proposed === undefined ? wantOfResources(e) : undefined;
+            say(proposed ?? (wanting === undefined ? `Not saved: ${why(e)}` : notEnough(chosen ? "this picture" : "this change")), !proposed, wanting);
         }
     })();
 });

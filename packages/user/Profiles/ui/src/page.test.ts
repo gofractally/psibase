@@ -305,6 +305,21 @@ describe("your picture", () => {
         expect([p.dummy.calls, p.picture(), p.words("choose-picture")]).toEqual([["removePicture"], null, "Add a picture"]);
     });
 
+    // The picture is a file of the person's own files: changed there, its address no longer serves it until the
+    // person chooses a picture again. The page hears of that only as a picture that does not load.
+    it("a picture that does not load is drawn as none is, can still be changed or taken away, and another is tried", async () => {
+        const p = open({ mine: { ...ALICE, picture: "/avatar/alice", pictureBlock: 7 }, pick: async () => PICTURE });
+        expect(p.picture()).toBe("/avatar/alice?v=7");
+        p.at("face").querySelector("img")!.dispatchEvent(new Event("error"));
+        expect([p.picture(), p.root.querySelector("#letter")?.textContent]).toEqual([null, "A"]);
+        expect([p.words("choose-picture"), p.can("choose-picture"), p.can("remove-picture")]).toEqual(["Change picture", true, true]);
+        p.press("choose-picture");
+        await settled();
+        p.dummy.confirm();
+        await settled();
+        expect(p.picture()).toBe("/avatar/alice?v=101");
+    });
+
     // An account whose name does not fit an account number is written as the text of its number, `#` and thirteen
     // characters (gofractally/psibase#2718): where its picture is, is said with that text.
     it("the picture of a person whose name is hashed is shown from an address the node is asked for whole", () => {
@@ -330,6 +345,76 @@ describe("your picture", () => {
         dummy.confirm();
         await settled();
         expect(second.picture()).toBe("/avatar/alice?v=101");
+    });
+});
+
+// THE CHAIN REFUSES FOR WANT OF RESOURCES (refused.ts): the page says so as a person would, and the chain's own
+// sentence is under Details, never on the face of the page.
+describe("a send the chain refuses for want of resources", () => {
+    const PICTURE = { contentType: "image/jpeg", image: new Uint8Array([0, 255, 128, 7]) };
+    const REFUSAL = "chain: alice has insufficient resource balance";
+    const PLAIN = "Not saved: your account does not have enough resources for this picture yet.";
+    const BEHIND = "The network said: alice has insufficient resource balance";
+    /** Everything the page shows outside Details. */
+    const face = (p: ReturnType<typeof open>) => {
+        const copy = p.root.cloneNode(true) as HTMLElement;
+        copy.querySelector("#details")!.remove();
+        return copy.textContent ?? "";
+    };
+    const details = (p: ReturnType<typeof open>) => p.root.querySelector<HTMLDetailsElement>("#details")!;
+    const refusedPicture = async (words: string) => {
+        const p = open({ pick: async () => PICTURE });
+        p.press("choose-picture");
+        await settled();
+        p.dummy.refuse(words);
+        await settled();
+        return p;
+    };
+
+    it("a picture: plain words by the button, the chain's own sentence under Details and nowhere on the face of the page", async () => {
+        const p = await refusedPicture(REFUSAL);
+        expect([p.words("picture-status"), p.at("picture-status").className]).toEqual([PLAIN, "note bad"]);
+        expect(face(p)).not.toMatch(/chain:|insufficient|resource balance/);
+        expect([details(p).open, details(p).contains(p.at("network-said")), p.at("network-said").hidden, p.words("network-said")]).toEqual([false, true, false, BEHIND]);
+        // (Nothing was saved, and another can be chosen.)
+        expect([p.picture(), p.words("choose-picture"), p.can("choose-picture")]).toEqual([null, "Add a picture", true]);
+    });
+
+    it("another refusal of the chain is said as it was, and nothing is put under Details", async () => {
+        const p = await refusedPicture("chain: that file is not a picture");
+        expect(p.words("picture-status")).toBe("Not saved: chain: that file is not a picture");
+        expect([p.at("network-said").hidden, p.words("network-said")]).toEqual([true, ""]);
+    });
+
+    it("a Save: the same words, of a change; the sentence leaves Details when the line no longer says it", async () => {
+        const p = open();
+        p.type("display-name", "Alice L.");
+        p.press("save");
+        p.dummy.refuse(REFUSAL);
+        await settled();
+        expect(p.words("save-status")).toBe("Not saved: your account does not have enough resources for this change yet.");
+        expect([p.at("network-said").hidden, p.words("network-said")]).toEqual([false, BEHIND]);
+        p.press("save");
+        expect([p.words("save-status"), p.at("network-said").hidden, p.words("network-said")]).toEqual(["", true, ""]);
+        p.dummy.confirm();
+        await settled();
+        expect([p.words("save-status"), p.at("network-said").hidden]).toEqual(["Saved", true]);
+    });
+
+    it("the sentence stays under Details for as long as its line says the refusal: something else done does not take it away", async () => {
+        const p = await refusedPicture(REFUSAL);
+        p.type("display-name", "Alice L.");
+        p.press("save");
+        p.dummy.confirm();
+        await settled();
+        expect([p.words("save-status"), p.words("picture-status")]).toEqual(["Saved", PLAIN]);
+        expect([p.at("network-said").hidden, p.words("network-said")]).toEqual([false, BEHIND]);
+    });
+
+    it("another account signs in: nothing of the refusal stays", async () => {
+        const p = await refusedPicture(REFUSAL);
+        p.dummy.signIn("bob");
+        expect([p.words("picture-status"), p.at("network-said").hidden, p.words("network-said")]).toEqual(["", true, ""]);
     });
 });
 

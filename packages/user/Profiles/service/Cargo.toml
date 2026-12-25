@@ -12,6 +12,8 @@ data = [
     { src = "../ui/dist", dst = "/" },
     { src = "../client-plugin/dist", dst = "/" },
 ]
+# (A person's PICTURE is not part of the site: it is a file of the person's own files, in Files, which the query
+# service answers at `/avatar/<account>`. These PAGES are still kept in `sites`; that is left as it was.)
 # THE STORE'S LISTING (../listing: `profile.json` and `appstore/`) IS NOT CARRIED AND THE APP IS NOT LISTED: the
 # store lists an app whose site is in Files (packages/user/AppStore/STORE.md), and these pages are in `sites`.
 # When the site moves to Files: `{ src = "../listing", dst = "/" }` above, and `profiles` beside `tokens` in the
@@ -35,6 +37,11 @@ psibase.workspace = true
 psibase_service.workspace = true
 psibase_macros.workspace = true
 profiles-core = { path = "../core", version = "0.29.0" }
+# The file store's query service: `setAvatar` asks it what is at the picture's
+# path in the sender's own files (`resolve`) and reads that file (`serveAppFile`),
+# inside the transaction; the query service asks it the same for `avatar(account)`
+# and the picture's address.
+r-ipfs = { path = "../../Ipfs/query-service", version = "0.29.0" }
 async-graphql.workspace = true
 serde.workspace = true
 serde_json.workspace = true
