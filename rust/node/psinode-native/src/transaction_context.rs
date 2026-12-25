@@ -622,7 +622,12 @@ impl TransactionContext {
             .get(i)
             .cloned()
             .ok_or_else(|| Error::msg("proofs and claims must have same size"))?;
-        self.exec_verify_proof(&id, claim, self.signed_transaction.proofs[i].clone())
+        // What the keys signed is not the id but the hash over it and the
+        // id of the block the transaction names.
+        let signed = self
+            .block_context
+            .signed_hash_of(self.signed_transaction.transaction.bytes(), &id)?;
+        self.exec_verify_proof(&signed, claim, self.signed_transaction.proofs[i].clone())
     }
 
     pub fn exec_verify_proof(&self, id: &Checksum256, claim: Claim, proof: Vec<u8>) -> Result<()> {

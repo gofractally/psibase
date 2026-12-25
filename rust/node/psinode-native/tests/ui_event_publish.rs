@@ -146,7 +146,7 @@ fn signed(transaction: Transaction) -> SignedTransaction {
 fn transaction(n: u32) -> SignedTransaction {
     signed(Transaction {
         tapos: Tapos {
-            refBlockSuffix: n,
+            expiration: psibase::TimePointSec::from_ticks(i64::from(n)),
             ..Default::default()
         },
         actions: Vec::new(),
