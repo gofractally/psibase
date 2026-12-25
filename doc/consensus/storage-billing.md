@@ -75,14 +75,17 @@ as calls the same one.
 lengths: `key.len + value.len` that does not fit stays at 2^64 - 1, and
 `n + 136` that does not fit stays at 2^64 - 1. No write reaches this. A node
 refuses a key longer than `maxKeySize` and a value longer than
-`maxValueSize` before it counts the write (Rust
-`rust/node/psinode-native/src/native_functions.rs:1004-1014`, C++
-`libraries/psibase/native/src/NativeFunctions.cpp:1176-1177`), and it
-refuses a config row whose `maxKeySize` is over 128 or whose `maxValueSize`
-is over 15 MiB (Rust the same file, `:272-279`; C++ `:369-370`). So `n` is
-at most 128 + 15,728,640 = 15,728,768 for a row a service writes. The rule
-for larger sums exists so that the two nodes and every service agree on
-every input, not because the input occurs.
+`maxValueSize` before it counts the write (`key is too big`, `value is too
+big`: Rust `kv_put_impl` in
+`rust/node/psinode-native/src/native_functions.rs`, C++ the same texts in
+`libraries/psibase/native/src/NativeFunctions.cpp`), and it refuses a config
+row whose `maxKeySize` is over 128 or whose `maxValueSize` is over 15 MiB
+(Rust `verify_config_row`, the same file; C++ the same texts). So `n` is at
+most 128 + 15,728,640 = 15,728,768 for a row that is counted by its
+lengths. A row of stored code is counted by more than its length (below):
+for it `n` is at most 37 + 4 * 15,728,640 = 62,914,597. The rule for larger
+sums exists so that the two nodes and every service agree on every input,
+not because the input occurs.
 
 ## Which writes count
 
@@ -109,14 +112,24 @@ them):
 | `kvRemove` | nothing |
 
 **A row of stored code** (the row of `native` that holds code under its
-hash) is counted by what it states, not by its length. In every rule above
-its `value.len` is `4 * inflatedSize`: 4 times the size its code inflates
-to, which is a member of the row (`claims.md`, section 5). The compiled form
-a node keeps is about 4 times the module, whatever the compressed bytes come
-to. Nothing else of the row is counted: not the length of the compressed
-code, not its other members. The node has held `inflatedSize` to the code
-before it counts (next paragraph), and the stored row a removal takes off
-was held to it when it was written.
+hash: table 3, a key of 37 bytes) is counted by the larger of its length and
+what it states. In every rule above its `value.len` is
+
+```
+max( value.len, 4 * inflatedSize )
+```
+
+where `inflatedSize` is the member of the row that says what its code
+inflates to (`claims.md`, section 5, which has the row's bytes). The
+compiled form a node keeps is about 4 times the module, whatever the
+compressed bytes come to; and a compressed stream may be longer than 4 times
+what it inflates to (it can carry bytes that give no output), which is then
+counted as any stored bytes are. The node has held `inflatedSize` to the
+code before it counts (next paragraph), and the stored row a removal takes
+off was held to it when it was written. This holds for a row of the `native`
+database written in a transaction; a node's own code rows (the node-local
+database) are never counted, and the rows the first block's first action
+makes the node write are not counted.
 
 A `native` row is held to the node's checks of its content first and counted
 after; a row of another database is counted before it is written. A write
@@ -323,6 +336,16 @@ what the script writes.
 
 The numbers of `cost` and `costOfLengths` go up to 2^64 - 1. A reader takes
 them as unsigned 64-bit integers, not as floating point.
+
+What a row of stored code is counted as is in another file,
+`vectors/stored-code.json` (`counted`: rows on both arms of the `max`, on
+both arms of the cost, and at the limit; `row`: the bytes of one row), which
+`vectors/claim_vectors.py` writes. The Rust node runs it in
+`a_code_row_is_counted_as_four_times_what_it_inflates_to` and
+`a_code_row_is_held_to_the_size_stated_for_it`
+(`rust/node/psinode-native/tests/native_functions.rs`), the library in
+`rust/psibase/tests/claims_vectors.rs`. The C++ node has no rule for stored
+code yet.
 
 Each node runs them: Rust in
 `rust/node/psinode-native/tests/native_functions.rs`

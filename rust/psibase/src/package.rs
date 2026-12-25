@@ -774,10 +774,8 @@ impl<R: Read + Seek> PackagedService<R> {
     }
     pub fn get_genesis(&mut self, services: &mut Vec<GenesisService>) -> Result<(), anyhow::Error> {
         for (account, index, info) in &self.services {
-            // (Until a package holds its code compressed with its size,
-            // the module is compressed here. The package step of
-            // gofractally/psibase#2480 replaces this line: whoever boots
-            // then hands on what the package holds.)
+            // A package holds the module as it was built: whoever boots
+            // a chain from it compresses it and states its length.
             let module = read(&mut self.archive.by_index(*index)?)?;
             services.push(GenesisService::of_module(
                 *account,
@@ -1168,9 +1166,8 @@ impl<R: Read + Seek> PackagedService<R> {
             self.create_account(*account, sender, &mut group)?;
             let module = read(&mut self.archive.by_index(*index)?)?;
             if let Some(uploader) = &mut uploader {
-                // (the package step of gofractally/psibase#2480 replaces
-                // this: a package then holds its code compressed with its
-                // size, and nothing is compressed here)
+                // A package holds the module as it was built: it is
+                // compressed here and its length stated.
                 let inflated_size = u32::try_from(module.len()).expect("a module is under 4 GiB");
                 let code = crate::compress_code(&module);
                 // the hash code is known and staged by: of the compressed bytes

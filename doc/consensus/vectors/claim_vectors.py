@@ -743,17 +743,15 @@ def stored_code_file():
         refused("a metadata length written in two bytes where one holds it",
                 brotli_by_hand([("meta", b"skip", 0, 2), ("data", MODULE_1)])),
         refused("fill bits that are not zero before bytes that are not compressed",
-                brotli_by_hand([("data", MODULE_1)], fill=1),
-                "RFC 7932 has a decoder ignore these bits; the reference decoder refuses "
-                "them, and so does a node"),
+                brotli_by_hand([("data", MODULE_1)], fill=1)),
         refused("fill bits that are not zero before the bytes of metadata",
                 brotli_by_hand([("meta", b"skip"), ("data", MODULE_1)], fill=1)),
         accepted("fill bits that are not zero after the last meta-block",
                  brotli_by_hand([("data", MODULE_1)], last_fill=1), MODULE_1,
-                 "RFC 7932 has these bits zero and the reference decoder refuses the stream; "
-                 "the decoder both nodes run does not look at them, and what it says is the "
-                 "rule. The stream is code. A decoder that came to refuse it would change "
-                 "what a chain accepts"),
+                 "RFC 7932, section 9.2, has such a stream rejected; the decoder both nodes "
+                 "run does not look at these bits, and what it says is the rule. The stream "
+                 "is code. A decoder that came to refuse it would change what a chain "
+                 "accepts"),
         refused("a byte after the end of the stream", stored + b"\x00"),
         refused("the stream without its last byte", stored[:-1]),
         refused("the stream cut in the middle of the module", stored[:10]),
@@ -835,7 +833,7 @@ def stored_code_file():
                  "what is a stream is what one decoder says, the same one in both nodes "
                  "(the Rust crate brotli-decompressor, version 4.0.3): `streams` holds its "
                  "answer for each corner found, and the one place it is known to take what "
-                 "RFC 7932 does not is the bits left in the last byte after the last "
+                 "RFC 7932 has rejected is the bits left in the last byte after the last "
                  "meta-block, which it does not look at",
                  "whoever stores code states the size it inflates to; a node that is given the "
                  "code to store inflates it, never past the stated size, and refuses it unless "

@@ -136,7 +136,8 @@ impl GenesisService {
     }
 
     /// A service of the first block whose module is compressed here,
-    /// quickly ([`crate::compress_code_quick`]): for a test's chain.
+    /// quickly ([`crate::compress_code_quick`]): whoever boots a chain
+    /// makes the first block's code where it is used.
     pub fn of_module(service: AccountNumber, flags: u64, vm_version: u8, module: &[u8]) -> Self {
         let size = u32::try_from(module.len()).expect("a module is under 4 GiB");
         Self::of_code(

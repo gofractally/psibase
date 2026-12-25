@@ -119,10 +119,8 @@ pub fn set_auth_service_action(account: AccountNumber, auth_service: AccountNumb
 }
 
 /// `setCode` of `account` with the module `wasm` as it was built: the
-/// module is compressed here and its length stated.
-/// (The package step of gofractally/psibase#2480 replaces the compression
-/// for code that comes out of a package: a package then holds its code
-/// compressed with its size.)
+/// module is compressed here and its length stated. (A package holds its
+/// modules as they were built: whoever forms the upload compresses.)
 pub fn set_code_action(account: AccountNumber, wasm: Vec<u8>) -> Action {
     let inflated_size = u32::try_from(wasm.len()).expect("a module is under 4 GiB");
     setcode::Wrapper::pack_from(account).setCode(

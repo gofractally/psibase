@@ -377,9 +377,8 @@ fn load_local_packages(
     for package in packages {
         node.log(Level::Info, &format!("Loading {}", package.meta.name));
         for (account, code, info) in &package.services {
-            // (the package step of gofractally/psibase#2480: a package then
-            // holds the code compressed with its size, and nothing is
-            // compressed here)
+            // A package holds the module as it was built: whoever stores
+            // it compresses it and states its length.
             let code_by_hash = CodeByHashRow::of_module(code, 0, 0);
             let code_hash = code_by_hash.codeHash;
             let code_row = CodeRow {

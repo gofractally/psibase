@@ -2,7 +2,7 @@
  "about": "gofractally/psibase#3275 and #2480: code is stored as one Brotli stream, and its uploader states what it inflates to. Bytes are lower-case hex.",
  "rule": [
   "code is exactly one complete Brotli stream as RFC 7932 defines it: no byte after its end, not cut short, no dictionary given to the decoder, not the large-window extension",
-  "what is a stream is what one decoder says, the same one in both nodes (the Rust crate brotli-decompressor, version 4.0.3): `streams` holds its answer for each corner found, and the one place it is known to take what RFC 7932 does not is the bits left in the last byte after the last meta-block, which it does not look at",
+  "what is a stream is what one decoder says, the same one in both nodes (the Rust crate brotli-decompressor, version 4.0.3): `streams` holds its answer for each corner found, and the one place it is known to take what RFC 7932 has rejected is the bits left in the last byte after the last meta-block, which it does not look at",
   "whoever stores code states the size it inflates to; a node that is given the code to store inflates it, never past the stated size, and refuses it unless it is one stream that inflates to exactly that size",
   "the hash a code is known by, and its id, are of the compressed bytes",
   "the stated size is at most `limit` (the most a module may be on any chain), which a node checks before it inflates anything",
@@ -185,8 +185,7 @@
   {
    "name": "fill bits that are not zero before bytes that are not compressed",
    "code": "f000f00061736d010000000006046e6f74652a03",
-   "outcome": "refused",
-   "note": "RFC 7932 has a decoder ignore these bits; the reference decoder refuses them, and so does a node"
+   "outcome": "refused"
   },
   {
    "name": "fill bits that are not zero before the bytes of metadata",
@@ -199,7 +198,7 @@
    "outcome": "accepted",
    "inflatedSize": 16,
    "inflatedHash": "98a79e4eef215b729d0f5543a5ac04394766dd44f1ead41ac172840218ec8211",
-   "note": "RFC 7932 has these bits zero and the reference decoder refuses the stream; the decoder both nodes run does not look at them, and what it says is the rule. The stream is code. A decoder that came to refuse it would change what a chain accepts"
+   "note": "RFC 7932, section 9.2, has such a stream rejected; the decoder both nodes run does not look at these bits, and what it says is the rule. The stream is code. A decoder that came to refuse it would change what a chain accepts"
   },
   {
    "name": "a byte after the end of the stream",

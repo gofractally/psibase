@@ -375,9 +375,8 @@ impl Chain {
         let root_host = "\0";
         for mut package in packages {
             for (account, info, code) in package.services() {
-                // (the package step of gofractally/psibase#2480: a package
-                // then holds this row's code and size, and nothing is
-                // compressed here)
+                // A package holds the module as it was built: the row's
+                // code is compressed here and its length stated.
                 let code_by_hash_row = CodeByHashRow::of_module(&code, 0, 0);
                 let code_hash: Checksum256 = code_by_hash_row.codeHash.clone();
 
