@@ -183,27 +183,17 @@ struct LoginReply {
     access_token: String,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TaposHead {
-    pub ref_block_suffix: u32,
-    pub ref_block_index: u8,
-    /// The head block's number and time, of the same block as the
-    /// reference (gofractally/psibase#2512). A node that does not say them
-    /// gives no head: there is no other source of the chain's time.
-    pub block_num: u32,
-    pub time: psibase::BlockTime,
-}
+/// What a signing is told where the node has no head to give (its answer
+/// to `GET /common/tapos/head` is 404): the chain has no block yet.
+pub const NO_HEAD_YET: &str = "the network has no block yet: there is nothing to sign for";
 
-impl TaposHead {
-    pub fn head(&self) -> psibase::HeadTapos {
-        psibase::HeadTapos {
-            block_num: self.block_num,
-            time: psibase::seconds_of(self.time),
-            ref_block_suffix: self.ref_block_suffix,
-            ref_block_index: self.ref_block_index,
-        }
-    }
+/// The node's own words where the library's reading of
+/// `/common/tapos/head` failed on a 404 (`... (HTTP 404: <words>)`, as
+/// `psibase::get_signing_head` says it); none for any other failure.
+fn not_found_words(error: &str) -> Option<&str> {
+    const MARK: &str = "(HTTP 404: ";
+    let words = &error[error.find(MARK)? + MARK.len()..];
+    Some(words.strip_suffix(')').unwrap_or(words))
 }
 
 /// How the error of a sign-in begins when the node says the key is not the
@@ -244,11 +234,14 @@ pub fn refusal(reply: &str) -> Refusal {
     }
 }
 
-/// The login of `user` at `host`, made at `now`. Its expiry is a whole
-/// second, so the millisecond it is made in goes into a field of the
-/// reference block, which a login that is never broadcast has no other use
-/// for: two logins of one account in one second are not the same bytes
-/// (as the browser's plugin does, packages/system/Transact/plugin/transact).
+/// The login of `user` at `host`, made at `now`, before it is signed
+/// (`doc/consensus/claims.md`, section 3). It is never put in a block and
+/// names none: its index is 0, and it carries "do not broadcast", without
+/// which a node refuses it. Its expiry is a whole second and a login is
+/// accepted once, so the fraction of the second it is made in (in
+/// nanoseconds, which fit the 32 bits) is the `nonce` of its one action:
+/// two logins of one account made in one second are not the same bytes.
+/// Its budget is stated when it is signed ([`crate::vaultd::to_sign`]).
 pub fn login_transaction(
     user: AccountNumber,
     host: &str,
@@ -256,18 +249,18 @@ pub fn login_transaction(
 ) -> Result<Transaction> {
     let expiration = TimePointSec::from_chrono_floor(now + chrono::Duration::seconds(10))
         .ok_or_else(|| anyhow!("the clock is out of range"))?;
-    let made_at = (now.timestamp_millis() as u64 & 0xffff_ffff) as u32;
     Ok(Transaction {
         tapos: Tapos {
             expiration,
-            refBlockSuffix: made_at,
             flags: Tapos::DO_NOT_BROADCAST_FLAG,
             refBlockIndex: 0,
+            claimBudget: 0,
         },
         actions: vec![psibase::login_action(
             user,
             psibase::services::transact::SERVICE,
             host,
+            now.timestamp_subsec_nanos(),
         )],
         claims: vec![],
     })
@@ -392,16 +385,25 @@ impl Node {
         Ok(reply.json::<String>().await?.to_ascii_lowercase())
     }
 
-    pub async fn tapos_head(&self) -> Result<TaposHead> {
-        let reply = self
-            .client
-            .get(self.url("transact", "/common/tapos/head")?)
-            .send()
-            .await?
-            .error_for_status()?;
-        reply.json().await.map_err(|e| {
-            anyhow::anyhow!("the node's /common/tapos/head does not give the head's time ({e})")
-        })
+    /// What a signer reads from the node just before it signs
+    /// (`doc/consensus/claims.md`, section 8): the block to name with its
+    /// whole id, the head's time, and the pair the budget is counted in,
+    /// all of one answer and so of one state. ONE request, made as every
+    /// other request of this client is; the reply is read by the library
+    /// ([`psibase::get_signing_head`]), which takes the packed record and
+    /// nothing else: a node that does not give it is an error, never a
+    /// reason to sign for no block.
+    ///
+    /// A chain that has no block yet has no head, and the node answers 404
+    /// there: that is an outcome of its own ([`NO_HEAD_YET`]), said as
+    /// that with the node's words, not as a reply that could not be read.
+    pub async fn signing_head(&self) -> Result<psibase::SigningHead> {
+        psibase::get_signing_head(&self.url("transact", "/")?, self.client.clone())
+            .await
+            .map_err(|error| match not_found_words(&format!("{error:#}")) {
+                Some(said) => anyhow!("{NO_HEAD_YET} (the node: {said})"),
+                None => error,
+            })
     }
 
     /// A GraphQL query of a service, as the signed-in user. The answer's text.
@@ -746,11 +748,18 @@ impl Node {
     /// the key: a new login is made and sent, once. Only `Login failed`
     /// says the key is not the account's ([`KEY_REFUSED`] begins that
     /// error and no other); any other refusal is the reply's own text.
+    ///
+    /// A login names no block, and its budget is counted in the chain's
+    /// current pair: the head is asked for ONCE, before anything is
+    /// signed, and only the pair is taken of it
+    /// ([`crate::vaultd::SignFor::sign_in`]). `sign` is handed each login
+    /// with what it is signed for.
     pub async fn login(
         &self,
         user: AccountNumber,
-        mut sign: impl FnMut(Transaction) -> Result<Vec<u8>>,
+        mut sign: impl FnMut(Transaction, &crate::vaultd::SignFor) -> Result<Vec<u8>>,
     ) -> Result<String> {
+        let sign_for = crate::vaultd::SignFor::sign_in(self.signing_head().await?.pair());
         let mut again = true;
         loop {
             let transaction = login_transaction(user, self.root_host(), chrono::Utc::now())?;
@@ -759,7 +768,7 @@ impl Node {
                 .post(self.url("transact", "/login")?)
                 .header("Content-Type", "application/octet-stream")
                 .header("Accept", "application/json")
-                .body(sign(transaction)?)
+                .body(sign(transaction, &sign_for)?)
                 .send()
                 .await?;
             let status = reply.status();
@@ -775,7 +784,7 @@ impl Node {
             match refusal(&text) {
                 Refusal::AlreadyUsed if again => {
                     again = false;
-                    // (The next login is of another millisecond: other bytes.)
+                    // (The next login is made at another instant: another nonce, other bytes.)
                     tokio::time::sleep(std::time::Duration::from_millis(2)).await;
                 }
                 Refusal::NotTheKey => bail!("{KEY_REFUSED} ({status}): {text}"),
@@ -1296,6 +1305,51 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
         node_playing(move |_, _| (status, head.to_string(), body.as_bytes().to_vec())).await
     }
 
+    /// How a signer asks a node for the head it signs against.
+    pub(crate) const HEAD_LINE: &str = "GET /common/tapos/head HTTP/1.1";
+
+    /// The head a test's node gives a signer: the newest final block,
+    /// 387, three blocks behind its head, under the pair a chain boots
+    /// with.
+    pub(crate) fn a_signing_head() -> psibase::SigningHead {
+        let mut id = [0x5a; 32];
+        id[..4].copy_from_slice(&387u32.to_be_bytes());
+        psibase::SigningHead {
+            headNum: 390,
+            headTime: TimePointSec::from_ticks(1_800_000_000),
+            refBlockIndex: 3,
+            refBlockNum: 387,
+            refBlockId: id,
+            isFinal: true,
+            claimGasLimit: psibase::claim_gas::DEFAULT_LIMIT,
+            claimGasSetup: psibase::claim_gas::DEFAULT_SETUP,
+        }
+    }
+
+    /// What a node answers [`HEAD_LINE`] with: `head`, packed, as bytes.
+    pub(crate) fn head_answer(head: &psibase::SigningHead) -> (&'static str, String, Vec<u8>) {
+        (
+            "200 OK",
+            "Content-Type: application/octet-stream\r\n".to_string(),
+            psio::to_pssz(head),
+        )
+    }
+
+    /// A node that gives a signer its head ([`a_signing_head`]) and
+    /// answers every other request with `status` and `body`; it keeps the
+    /// request line of each.
+    async fn node_with_a_head_answering(
+        status: &'static str,
+        body: &'static str,
+    ) -> (Node, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        let (node, seen, _) = node_playing(move |line, _| match line {
+            HEAD_LINE => head_answer(&a_signing_head()),
+            _ => (status, String::new(), body.as_bytes().to_vec()),
+        })
+        .await;
+        (node, seen)
+    }
+
     /// A node that answers each request with what `play` says for it
     /// (given its request line and the whole of it): a status, header
     /// lines (each ended) and a body.
@@ -1347,7 +1401,12 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
                 let (status, head, body) = play(&line, &request);
                 lines.lock().unwrap().push(line);
                 requests.lock().unwrap().push(request);
-                let reply = format!("HTTP/1.1 {status}\r\nContent-Type: text/plain\r\n{head}Content-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                // (Text, unless the play says what its body is.)
+                let ty = match head.to_ascii_lowercase().contains("content-type:") {
+                    true => "",
+                    false => "Content-Type: text/plain\r\n",
+                };
+                let reply = format!("HTTP/1.1 {status}\r\n{ty}{head}Content-Length: {}\r\nConnection: close\r\n\r\n", body.len());
                 let _ = socket.write_all(reply.as_bytes()).await;
                 let _ = socket.write_all(&body).await;
                 let _ = socket.shutdown().await;
@@ -1834,8 +1893,8 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
         let user = AccountNumber::from_exact("alice").unwrap();
         // The key is not the account's: the object, and an older node's words.
         for body in [LOGIN_FAILED, "Login failed"] {
-            let (node, _) = node_answering("500 Internal Server Error", body).await;
-            let error = node.login(user, |_| Ok(vec![1])).await.unwrap_err();
+            let (node, _) = node_with_a_head_answering("500 Internal Server Error", body).await;
+            let error = node.login(user, |_, _| Ok(vec![1])).await.unwrap_err();
             assert_eq!(
                 error.to_string(),
                 format!("{KEY_REFUSED} (500 Internal Server Error): Login failed")
@@ -1848,21 +1907,131 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
                 .replace("4c6f67696e206661696c6564", "00")
                 .into_boxed_str(),
         );
-        let (node, seen) = node_answering("500 Internal Server Error", used).await;
-        let error = node.login(user, |_| Ok(vec![1])).await.unwrap_err();
+        let (node, seen) = node_with_a_head_answering("500 Internal Server Error", used).await;
+        let error = node.login(user, |_, _| Ok(vec![1])).await.unwrap_err();
         assert_eq!(
             error.to_string(),
             "the network did not sign in (500 Internal Server Error): Login already used"
         );
-        assert_eq!(seen.lock().unwrap().len(), 2);
+        // (The head is asked for once, before the first; not again for the second.)
+        const LOGIN_LINE: &str = "POST /login HTTP/1.1";
+        assert_eq!(*seen.lock().unwrap(), [HEAD_LINE, LOGIN_LINE, LOGIN_LINE]);
         // The service's own answer under its own status is passed as it is.
-        let (node, _) = node_answering("401 Unauthorized", "sign-in required").await;
+        let (node, _) = node_with_a_head_answering("401 Unauthorized", "sign-in required").await;
         assert_eq!(
-            node.login(user, |_| Ok(vec![1]))
+            node.login(user, |_, _| Ok(vec![1]))
                 .await
                 .unwrap_err()
                 .to_string(),
             "the network did not sign in (401 Unauthorized): sign-in required"
+        );
+    }
+
+    /// A sign-in in the new form (`doc/consensus/claims.md`, sections 3
+    /// and 8): the node is asked for the head once, before anything is
+    /// signed; what is handed to be signed names no block (index 0, the 32
+    /// zero bytes) under the pair that head gave, and carries "do not
+    /// broadcast"; what the signer returns is what is posted.
+    #[tokio::test]
+    async fn a_login_asks_for_the_head_once_and_is_signed_for_no_block_under_the_heads_pair() {
+        let user = AccountNumber::from_exact("alice").unwrap();
+        let head = psibase::SigningHead {
+            claimGasLimit: 9_000_000_000,
+            claimGasSetup: 70_000,
+            ..a_signing_head()
+        };
+        let (node, seen, whole) = node_playing(move |line, _| match line {
+            HEAD_LINE => head_answer(&head),
+            "POST /login HTTP/1.1" => (
+                "200 OK",
+                "Content-Type: application/json\r\n".to_string(),
+                br#"{"access_token":"t0ken","token_type":"bearer"}"#.to_vec(),
+            ),
+            _ => ("404 Not Found", String::new(), Vec::new()),
+        })
+        .await;
+        let mut handed = Vec::new();
+        let token = node
+            .login(user, |transaction, sign_for| {
+                handed.push((transaction, *sign_for));
+                Ok(b"what the signer made".to_vec())
+            })
+            .await
+            .unwrap();
+        assert_eq!(token, "t0ken");
+        assert_eq!(*seen.lock().unwrap(), [HEAD_LINE, "POST /login HTTP/1.1"]);
+        assert_eq!(handed.len(), 1);
+        let (transaction, sign_for) = &handed[0];
+        assert_eq!(
+            *sign_for,
+            crate::vaultd::SignFor {
+                ref_block_index: 0,
+                block_id: [0; 32],
+                pair: psibase::claim_gas::Pair {
+                    limit: 9_000_000_000,
+                    setup: 70_000
+                },
+            }
+        );
+        assert_eq!(transaction.tapos.flags, Tapos::DO_NOT_BROADCAST_FLAG);
+        assert_eq!(transaction.actions[0].sender, user);
+        assert_eq!(
+            body_of(&whole.lock().unwrap()[1]),
+            b"what the signer made".to_vec()
+        );
+    }
+
+    /// A node that does not give the packed head (an older node answers
+    /// JSON there) signs nobody in, and nothing is signed for it: there is
+    /// no pair to count a budget in, and none is guessed.
+    #[tokio::test]
+    async fn a_node_that_gives_no_signing_head_signs_nobody_in_and_nothing_is_signed() {
+        let user = AccountNumber::from_exact("alice").unwrap();
+        let (node, seen, _) = node_playing(|line, _| match line {
+            HEAD_LINE => (
+                "200 OK",
+                "Content-Type: application/json\r\n".to_string(),
+                br#"{"refBlockIndex":3,"refBlockSuffix":7,"blockNum":387,"time":"2027-01-15T08:00:00Z"}"#.to_vec(),
+            ),
+            _ => ("200 OK", String::new(), br#"{"access_token":"t0ken"}"#.to_vec()),
+        })
+        .await;
+        let mut signed = 0;
+        let error = node
+            .login(user, |_, _| {
+                signed += 1;
+                Ok(vec![1])
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{error:#}").contains(
+                "the node's /common/tapos/head does not give the head a signer needs (its reply is application/json"
+            ),
+            "{error:#}"
+        );
+        assert_eq!(signed, 0);
+        assert_eq!(*seen.lock().unwrap(), [HEAD_LINE]);
+    }
+
+    /// The head is asked for with one request and read as the node packs
+    /// it. A chain that has no block yet has none (the node's 404): said
+    /// as that, with the node's words. Any other failure is the library's
+    /// own account of the reply.
+    #[tokio::test]
+    async fn the_head_is_one_request_and_a_chain_with_no_block_yet_is_said_to_have_none() {
+        let (node, seen) = node_with_a_head_answering("404 Not Found", "").await;
+        assert_eq!(node.signing_head().await.unwrap(), a_signing_head());
+        assert_eq!(*seen.lock().unwrap(), [HEAD_LINE]);
+        let (node, _) = node_answering("404 Not Found", "The chain has no block yet\n").await;
+        assert_eq!(
+            format!("{:#}", node.signing_head().await.unwrap_err()),
+            "the network has no block yet: there is nothing to sign for (the node: The chain has no block yet)"
+        );
+        let (node, _) = node_answering("500 Internal Server Error", "service unavailable").await;
+        assert_eq!(
+            format!("{:#}", node.signing_head().await.unwrap_err()),
+            "Failed to read the head to sign for: the node's /common/tapos/head does not give the head a signer needs (HTTP 500: service unavailable)"
         );
     }
 
@@ -1954,10 +2123,23 @@ mod login_tests {
             psio::to_pssz(&later.tapos.expiration),
             "the same second"
         );
-        assert_ne!(first.tapos.refBlockSuffix, later.tapos.refBlockSuffix);
+        // The header is the same 13 bytes: what differs is the action's own number.
+        assert_eq!(psio::to_pssz(&first.tapos), psio::to_pssz(&later.tapos));
+        let said = |login: &Transaction| {
+            psio::from_pssz::<(String, u32)>(&login.actions[0].rawData).unwrap()
+        };
+        assert_eq!(said(&first), ("net.example".to_string(), 3_000_000));
+        assert_eq!(said(&later), ("net.example".to_string(), 4_000_000));
         assert_ne!(psio::to_pssz(&first), psio::to_pssz(&later));
         // Made at the same instant it is the same login: what was signed is what is sent.
         assert_eq!(psio::to_pssz(&at(3)), psio::to_pssz(&first));
+        // It is never broadcast and names no block; its budget is stated when it is signed.
         assert_eq!(first.tapos.flags, Tapos::DO_NOT_BROADCAST_FLAG);
+        assert_eq!((first.tapos.refBlockIndex, first.tapos.claimBudget), (0, 0));
+        assert_eq!(first.actions.len(), 1);
+        assert_eq!(
+            (first.actions[0].sender, first.actions[0].service),
+            (user, psibase::services::transact::SERVICE)
+        );
     }
 }
