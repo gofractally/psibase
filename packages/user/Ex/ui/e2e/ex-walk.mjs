@@ -61,260 +61,25 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { act as walletAct, heldFor } from "../../../Tokens/ui/e2e/groups.mjs";
-import { HOST, OUT, PORT, ROOT, handOff, keeper, originOf, pushAsProducer, cli } from "./chain-lib.mjs";
+import { HOST, OUT, PORT, ROOT, handOff, keeper, originOf, pushAsProducer } from "./chain-lib.mjs";
 import {
-    ENGINE, HOME, STOP, T, ZONE, askNode, check, choose, closeBrowser, counts, frameOf, freeName, homeAtRest, homeScreen, homeState, hostOf, inView, note, notes, openApp, person, press, red,
-    reds, shot, signIn, signOut, signUp, step, storeList, type, until, words, scrolled,
+    ENGINE, HOME, STOP, T, ZONE, askNode, check, closeBrowser, counts, frameOf, freeName, homeAtRest, homeScreen, homeState, hostOf, inView, note, notes, openApp, person, press, red,
+    reds, shot, signIn, signOut, signUp, step, type, until, words, scrolled,
 } from "./walk-lib.mjs"; // prettier-ignore
-import { atoms, chainIdOf, comesBackTo, historyAgainst, historyAnswer, marksOf, noteOf, readHistory, restingAgainst, shownOf, verdict, walletMoves } from "./walk-rules.mjs";
+import { pooled } from "./pooled.mjs";
+import {
+    PB, PQ, PLACES, SCALE, SETUP, addFromStore, addInStore, answerWallet, atoms, ex, gold, inWallet, moved, namedByHome, notNow, offers, own, sends, sent, sentence, silver, takeToken, tally,
+    tokens, walletAsk,
+} from "./ex-page.mjs"; // prettier-ignore
+import { comesBackTo, historyAgainst, historyAnswer, marksOf, restingAgainst, shownOf, verdict, walletMoves } from "./walk-rules.mjs";
 
 const EX_VEC = process.env.EX_VEC;
 if (!EX_VEC || !fs.existsSync(EX_VEC)) throw new Error("EX_VEC: the model's tool, built from this tree (cargo build -p ex-model --bin ex-vec)");
-const SETUP = path.join(OUT, "walk", "setup.json");
-const hand = handOff();
+handOff();
 // (The walk's own files: in the keeper's run folder, which has the place, or with another's chain in the walker's
 // own folder. After the hand-off was read: nothing is made where no chain is up.)
 fs.mkdirSync(path.join(OUT, "walk"), { recursive: true });
 const PAIR = "prod.aurum/prod.argent"; // (a token's name is its issuer's: the token service's way of saying it)
-// THE TWO TOKENS DIFFER IN PLACES: aurum has 4, argent 8. (A price in atoms is 10,000 times the price a person reads.)
-const PB = 4, PQ = 8, SCALE = 10 ** (PQ - PB); // prettier-ignore
-// (A figure a page shows, as atoms of a token of so many places: walk-rules.mjs, `atoms`.)
-const gold = (units) => atoms(units, PB), silver = (units) => atoms(units, PQ); // prettier-ignore
-/** The places of each token the walk reads a figure of (a pool's shares have its base token's). */
-const PLACES = new Map();
-const own = (who) => ({ trustee: who, beneficiary: who, kind: 0, tag: "0" });
-const sent = (token, from, to, amount) => ({ sender: "prod", service: "tokens", method: "transfer", data: { token_id: token, from, to, amount: { value: String(amount) }, memo: "", data: "", flags: 0, terms: 0 } });
-
-// ------------------------------------------------------------------ set-up, as the producer's account
-const retval = (said, service, method) => {
-    const trace = JSON.parse(said.slice(said.indexOf("{"), said.lastIndexOf("}") + 1));
-    let found;
-    const walk = (n) => {
-        if (Array.isArray(n)) return n.forEach(walk);
-        if (!n || typeof n !== "object") return;
-        if (n.action?.service === service && n.action?.method === method && n.retval !== undefined && n.retval !== null) found = n.retval;
-        Object.values(n).forEach(walk);
-    };
-    walk(trace);
-    return found;
-};
-const traced = async (actions) => {
-    const r = await cli(["push", "--sign", hand.keys.active, "--sequenced", "--trace", "json", "-"], JSON.stringify(actions));
-    if (r.code !== 0) throw new Error(`the chain refused ${actions.map((a) => `${a.service}.${a.method}`).join(", ")}: ${words(r.said).slice(-600)}`);
-    return r.said;
-};
-/** WHICH CHAIN THIS IS, as the node says it to anybody (the id every transaction of the chain carries). */
-const chainId = async () => {
-    const said = [];
-    for (const app of ["supervisor", "transact"]) {
-        const reply = await askNode(app, "/common/chainid").catch((e) => ({ status: 0, text: String(e?.message ?? e) }));
-        try {
-            return chainIdOf(reply.status, reply.text);
-        } catch (e) {
-            said.push(`at ${app}: ${e.message}`);
-        }
-    }
-    throw new Error(`THE NODE DOES NOT SAY WHICH CHAIN IT IS, so the walk's note cannot be held to it: ${said.join("; ")}`);
-};
-/**
- * The walk's two tokens: made once a chain (names are the issuer's, once), with more than 2^53 atoms to be had.
- * THE NOTE OF THEM IS OF ONE CHAIN, and carries its id (walk-rules.mjs, `noteOf`): with another's chain the note lies
- * in the walker's own folder and outlives the chain, and a note of another chain (its token numbers, its count of
- * runs, its first market) is refused, said, and not used.
- */
-const tokens = async () => {
-    const kept = noteOf(fs.existsSync(SETUP) ? fs.readFileSync(SETUP, "utf8") : undefined, await chainId(), `${SETUP} (EX_WALK_OUT names the folder)`);
-    for (const [key, name, precision] of [["base", "aurum", PB], ["quote", "argent", PQ]]) {
-        if (kept[key]) continue;
-        const said = await traced([{ sender: "prod", service: "tokens", method: "createNamed", data: { precision, max_issued: { value: "9000000000000000000" }, settings: 7, may_proxy: 0, name } }]);
-        kept[key] = Number(retval(said, "tokens", "createNamed"));
-        check(kept[key] > 0, `createNamed answered no token id: ${said.slice(0, 300)}`);
-        await pushAsProducer([{ sender: "prod", service: "tokens", method: "mint", data: { token_id: kept[key], amount: { value: "1000000000000000000" }, memo: "" } }]);
-        fs.writeFileSync(SETUP, JSON.stringify(kept));
-    } // prettier-ignore
-    return kept;
-};
-
-// ------------------------------------------------------------------ the wallet, as a person uses it
-/**
- * THE EXCHANGE ADDED IN THE STORE'S LIST (behind the App Store's icon on Home's home screen): "Add" beside it, one
- * press, after which its row says "Open". The row's words, as they stood before the press.
- */
-const addInStore = async (p) => {
-    const { page } = p;
-    await storeList(p);
-    const add = page.locator('#store [data-add="ex"]');
-    await add.waitFor({ state: "visible", timeout: T });
-    // (The store is a list: a person scrolls it to the app. Said, and no fault.)
-    const box = await add.boundingBox();
-    if (box && box.y + box.height > page.viewportSize().height) {
-        note(p.tag, `the store lists Exchange below the window (y ${Math.round(box.y)} of ${page.viewportSize().height}): scrolled to, as a list is`);
-        await add.scrollIntoViewIfNeeded();
-    }
-    const listed = words(await page.locator('#store [data-store-app="ex"]').innerText().catch(() => ""));
-    await press(p, page, page, add, "the store's list: Add beside Exchange");
-    await page.locator('#store [data-store-app="ex"] a.app-open[data-open="ex"]').waitFor({ state: "visible", timeout: T });
-    return listed;
-};
-/** Home's own way to a new app: the store's list, Add beside Exchange, and its icon on the home screen. The exchange's frame under the dock. */
-const addFromStore = async (p) => {
-    await addInStore(p);
-    await homeScreen(p);
-    const frame = await openApp(p, "ex");
-    await frame.locator("#strip #pair").waitFor({ timeout: T });
-    return frame;
-};
-/** SET-UP: the person takes a token the producer's account sent (it waits until they do): Activity, the token's screen, its one button. */
-const takeToken = async (p, token) => {
-    const { page } = p;
-    const frame = await openApp(p, "tokens");
-    // (SET-UP, IN THE WALLET, WHICH IS NOT WHAT THIS WALK WALKS: the presses of this function and of `inWallet` are the
-    // tool's own clicks, which scroll to the thing and wait for it by themselves, under none of the rules of a press.
-    // The wallet's pages have their own walk, Tokens ui/e2e.)
-    await frame.locator('[data-testid="tabbar"]').getByRole("link", { name: "Activity", exact: true }).first().click();
-    const row = frame.locator(`main [data-testid="waiting-for-you"] [data-testid="waiting"][data-token="${token}"]`);
-    await row.first().waitFor({ timeout: T });
-    // (The tool's own click, as above.)
-    await row.first().locator('[data-testid="review-token"]').click();
-    const first = heldFor(frame.locator("main"), "prod", { what: "waiting" });
-    await first.first().waitFor({ timeout: T });
-    const label = (await first.first().getByRole("button").allInnerTexts()).find((t) => /terms to claim/.test(t));
-    check(label, `the wallet's row offers ${JSON.stringify(await first.first().getByRole("button").allInnerTexts())}`);
-    // (The wallet's walk's own way through its sheet, Tokens ui/e2e/groups.mjs: the tool's own clicks, as above.)
-    await walletAct(frame, first.first(), label.trim(), { submit: "Accept token and claim" });
-    await frame.locator("[data-sonner-toast]").filter({ hasText: "It is in your balance" }).first().waitFor({ timeout: 90000 });
-};
-/** The wallet's own figure of a token, on its first screen, as atoms. */
-const inWallet = async (p, token) => {
-    const frame = await openApp(p, "tokens");
-    // (The tool's own click, as in `takeToken`: the wallet's own pages are not walked here.)
-    await frame.locator('[data-testid="tabbar"]').getByRole("link", { name: "Wallet", exact: true }).first().click();
-    const row = frame.locator(`main [data-testid="token-row"][data-token="${token}"]`);
-    await row.waitFor({ timeout: T });
-    return atoms(await row.locator('[data-testid="token-amount"]').innerText(), PLACES.get(token));
-};
-
-/** The wallet's own page for a request of an app: the frame Home shows over the app, or the tab itself at the wallet's address. */
-const walletAsk = (page) =>
-    page.frames().find((f) => {
-        try {
-            const u = new URL(f.url());
-            return u.host === `tokens.${ROOT}` && u.pathname === "/approve.html";
-        } catch {
-            return false;
-        }
-    });
-// UNDER THE DOCK THE WALLET MUST KNOW WHAT AN APP ASKED OF IT. Its word that it does not (met at the wallet's own
-// address in a browser that keeps the supervisor's storage apart under each address, before the exchange was used
-// in Home only) is said whole wherever it is met, and ends the step.
-const NOT_KNOWN = "This request is not known here";
-/** The person answers the wallet's page with its one button of that name. Answers what the page said. */
-const answerWallet = async (p, page, button, what) => {
-    const frame = await until("the wallet's own page", async () => walletAsk(page));
-    const scope = frame === page.mainFrame() ? page : frame;
-    const b = frame.getByRole("button", { name: button }).first();
-    const there = await until("the wallet's page: its button", async () => {
-        if (await b.isVisible().catch(() => false)) return { known: true };
-        const says = words(await frame.locator("body").innerText().catch(() => ""));
-        return says.includes(NOT_KNOWN) ? { known: false, says } : undefined;
-    });
-    check(there.known, `UNDER THE DOCK THE WALLET DOES NOT KNOW THE REQUEST: its page (${frame.url().slice(0, 120)}) says "${(there.says ?? "").slice(0, 300)}"`);
-    const says = words(await frame.locator("body").innerText());
-    // (Home covers the wallet's page for a moment after it shows, and the wallet's button is off for as long: a
-    // person sees it greyed and waits. Waited for here as what it is: the button on, and the page what the window shows.)
-    await until("the wallet's button is on and nothing covers it", async () => {
-        if (await b.isDisabled()) return false;
-        if (scope === page) return true;
-        const box = await b.boundingBox();
-        return !!box && (await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.tagName === "IFRAME", [box.x + box.width / 2, box.y + box.height / 2]));
-    });
-    await press(p, page, scope, b, what);
-    return says;
-};
-
-// HOME OFFERS TO BLOCK AN APP THAT ASKS AGAIN AT ONCE (less than two seconds after its request before was answered:
-// Home's own small bar, over the top of the app's page). Where it is met it is kept to be said, and the person says
-// "Not now": a press of theirs.
-const offers = [];
-const notNow = async (p, page, after) => {
-    const bar = page.locator("#block-offer");
-    if (!(await bar.isVisible().catch(() => false))) return 0;
-    offers.push(`${p.view} ${after}: "${words(await bar.innerText())}"`);
-    await press(p, page, page, '[data-do="block-no"]:visible', "Home's bar: Not now");
-    await bar.waitFor({ state: "hidden", timeout: T });
-    return 1;
-};
-
-// ------------------------------------------------------------------ the exchange's page, wherever it is shown
-/**
- * The exchange as one person has it: `scope` is the frame under Home's dock, or the tab at the app's own address.
- * Narrow (700 px and less) a section is behind its tab, which is pressed first.
- */
-const ex = (p, page, scope) => {
-    const narrow = page.viewportSize().width <= 700;
-    const x = {
-        p, page, scope, narrow,
-        press: (selector, what) => press(p, page, x.scope, selector, what, { scroll: true }),
-        // (Typed only into a field that took the press and has the keys: press.mjs, `type`.)
-        type: (selector, text, what) => type(p, page, x.scope, selector, text, what, { scroll: true }),
-        text: async (selector) => ((await x.scope.locator(selector).count()) ? words(await x.scope.locator(selector).first().innerText().catch(() => "")) : ""),
-        value: (selector) => x.scope.locator(selector).first().inputValue(),
-        count: (selector) => x.scope.locator(selector).count(),
-        section: async (name) => {
-            if (narrow && (await x.scope.locator("#app").getAttribute("data-ntab")) !== name) await x.press(`#ntabs [data-ntab="${name}"]`, `the page's tab: ${name}`);
-        },
-        atab: async (name) => {
-            await x.section("account");
-            if ((await x.scope.locator(`#atabs [data-atab="${name}"]`).getAttribute("aria-pressed")) !== "true") await x.press(`#atabs [data-atab="${name}"]`, `the account's tab: ${name}`);
-        },
-        // (Chosen only from a list that took the press: press.mjs, `choose`.)
-        choose: (selector, value, what) => choose(p, page, x.scope, selector, value, what, { scroll: true }),
-        toast: (text, ms = T) => until(`the page says "${text}"`, async () => (await x.text("#toast")).includes(text), ms),
-        /** A press that sends. (What the page said of the press before it has gone first: its words are not this one's.) */
-        send: async (selector, what) => {
-            await until("the page's last word has gone", async () => (await x.count("#toast")) === 0, 15000);
-            await x.press(selector, what);
-        },
-        /** The market shown is `id` (the picker, where it is another). */
-        shown: async () => Number(((await x.scope.locator("#detailtext").textContent().catch(() => "")) ?? "").match(/^market (\d+) /)?.[1] ?? 0),
-        market: async (id) => {
-            if ((await x.shown()) !== id) {
-                await x.section("chart");
-                await x.press("#pick", "the market's name");
-                await x.press(`#picker [data-mk="${id}"]`, `the picker: market ${id}`);
-            }
-            await until(`market ${id} shown`, async () => (await x.shown()) === id);
-        },
-        /** The order form: a side, limit or market, and its fields typed. */
-        order: async ({ side, kind, price, amount, worst }) => {
-            await x.section("order");
-            if ((await x.scope.locator(`.sides .${side === "SELL" ? "s" : "b"}`).getAttribute("aria-pressed")) !== "true") await x.press(`.sides .${side === "SELL" ? "s" : "b"}`, `the form: ${side === "SELL" ? "Sell" : "Buy"}`);
-            const nth = kind === "market" ? 2 : 1;
-            if ((await x.scope.locator(`.types button:nth-child(${nth})`).getAttribute("aria-pressed")) !== "true") await x.press(`.types button:nth-child(${nth})`, `the form: ${kind === "market" ? "Market" : "Limit"}`);
-            if (price !== undefined) await x.type("#price", price, "the form: the price");
-            await x.type("#amount", amount, "the form: the amount");
-            if (worst !== undefined) await x.type("#worst", worst, "the form: the worst price");
-        },
-        /** The Balances rows AS THEY ARE DRAWN NOW, looked at and nothing pressed: token id, Available, and every cell's words (the fourth: In wallet). */
-        rows: () =>
-            x.scope.locator("#acct tr[data-token]").evaluateAll((rows) =>
-                rows.map((row) => ({ token: Number(row.getAttribute("data-token")), available: row.querySelector("[data-available]")?.textContent ?? "", cells: [...row.querySelectorAll("td")].map((c) => c.textContent.trim()) })),
-            ),
-        /** The Balances tab's rows (the tab is pressed where another is shown). */
-        balances: async () => {
-            await x.atab("balances");
-            return x.rows();
-        },
-        /** The History tab AS IT IS DRAWN NOW, looked at and nothing pressed: its lines, its resting orders, its mark (walk-rules.mjs, `readHistory`). */
-        history: () => x.scope.locator("#acct").evaluate(readHistory),
-        available: async (token) => {
-            const row = (await x.balances()).find((r) => r.token === token);
-            return row ? atoms(row.available, PLACES.get(token) ?? PB) : null;
-        },
-    };
-    return x;
-};
 
 /**
  * THE EXCHANGE'S OWN ADDRESS, OPENED IN A TAB. The exchange is used in Home only: the tab is to end in Home with
@@ -367,10 +132,12 @@ const ownAddress = async (p, tab, place, name) => {
     const ended = await until("the tab comes to rest, in Home or at the network's sign-in page", async () => {
         const host = hostOf(tab);
         if (host === `ex.${ROOT}`) {
-            // AT THE EXCHANGE'S OWN ADDRESS: what the document there shows, each time it is looked at.
+            // AT THE EXCHANGE'S OWN ADDRESS: what the document there shows, each time it is looked at. (The document
+            // says its own address with what it shows: the tab is handed on at any moment, and what Home draws as it
+            // starts, read a moment after the tab's address was, is not the exchange's.)
             const entered = gate();
-            const seen = await tab.evaluate(() => ({ text: (document.body?.innerText ?? "").trim(), frames: document.querySelectorAll("iframe").length })).catch(() => null);
-            if (entered !== gate() || !seen) return undefined;
+            const seen = await tab.evaluate(() => ({ host: location.host, entering: location.pathname.startsWith("/common/"), text: (document.body?.innerText ?? "").trim(), frames: document.querySelectorAll("iframe").length })).catch(() => null);
+            if (!seen || seen.host !== `ex.${ROOT}` || seen.entering !== entered || entered !== gate()) return undefined;
             const text = seen.text.replace(/\s+/g, " ");
             if (!entered) {
                 if (text || seen.frames) drawn.push(`"${text.slice(0, 80)}"${seen.frames ? ` and ${seen.frames} frame(s)` : ""}`);
@@ -445,6 +212,18 @@ const stopHere = (name) => {
 };
 let stoppedAt;
 try {
+    // THIS WALK'S PREMISE: NOTHING OF THE EXCHANGE'S SECOND STAGE IS OPEN ON THE CHAIN. The model it replays beside
+    // the page has nothing open: no margin, no speed limit of the pool, no coarser grid far from the average. A part
+    // once open is never closed, and the margin walk opens them (ex-walk-margin.mjs, step 1): after it, Balances has
+    // a Margin column before "In wallet" and an order far from the average must be on the coarser grid, so this walk
+    // would call right figures wrong. ON ONE CHAIN THIS WALK RUNS BEFORE THE MARGIN WALK. Asked later it says so and
+    // walks nothing. (Asked of the walk's own keeper; with another's chain, which has none, it is not known here.)
+    const open = await keeper({ cmd: "ask", service: "ex", target: "/graphql", method: "POST", headers: { "Content-Type": "application/graphql" }, body: "{ public { config { open } } }" }).then((said) => JSON.parse(said.text).data?.public?.config?.open, () => undefined); // prettier-ignore
+    if (open) {
+        counts.fail += 1;
+        console.log(`FAIL NOT WALKED: parts of the exchange's second stage are open on this chain (the exchange says open ${open}; the margin walk opens them, and nothing closes them again). This walk replays a model with nothing open: run it on a chain where the margin walk has not run yet.`);
+        throw Object.assign(new Error("not walked"), { stopped: true });
+    }
     const kept = await tokens();
     const { base: GOLD, quote: SILVER } = kept;
     PLACES.set(GOLD, PB).set(SILVER, PQ);
@@ -560,50 +339,31 @@ try {
         }
         return { vector, said: said.join(", ") };
     };
-    /**
-     * After a press that sends: the page says `done`. Every page of the wallet's that comes first (Home shows it over
-     * ours) is answered with its one button, once each. What each of them said, in turn.
-     */
-    const sends = async (p, x, done, approve = /^Approve /) => {
-        const asked = [], answered = new Set(); // prettier-ignore
-        const got = await until(`the page says "${done}"`, async () => {
-            const frame = walletAsk(x.page);
-            if (frame) {
-                const says = words(await frame.locator("body").innerText().catch(() => ""));
-                if (says.includes(NOT_KNOWN)) return { unknown: `(${frame.url().slice(0, 120)}) says "${says.slice(0, 300)}"` };
-                const key = `${frame.url()} ${says.slice(0, 240)}`;
-                if (!answered.has(key) && (await frame.getByRole("button", { name: approve }).first().isVisible().catch(() => false))) {
-                    answered.add(key);
-                    asked.push(await answerWallet(p, x.page, approve, "the wallet's page: its button"));
-                }
-            }
-            return (await x.text("#toast")).includes(done);
-        }, 120000);
-        check(!got.unknown, `UNDER THE DOCK THE WALLET DOES NOT KNOW THE REQUEST: its page ${got.unknown}`);
-        asked.offered = await notNow(p, x.page, `after "${done}"`);
-        return asked;
-    };
-    /** The amount the wallet's page says it moves to the exchange, as atoms. */
-    const moved = (said, name, places) => walletMoves(said, "in", name, places);
-    const sentence = (said) => `"${(said ?? "").slice(Math.max(0, (said ?? "").indexOf("Move")), Math.max(0, (said ?? "").indexOf("Move")) + 110)}"`;
-    const tally = (p, pushes) => `passkey asked: ${p.prompts().join(", ") || "nothing"}; transactions: ${p.pushes.length - pushes}`;
-    /** Home names who asks through whom, over the wallet's own page, which is a frame of Home's. */
-    const namedByHome = async (page) => {
-        const frame = await until("the wallet's own page", async () => walletAsk(page));
-        const home = words(await page.locator("body").innerText());
-        check(home.includes('@ex ("Exchange") wants to act through @tokens ("Wallet")'), `Home says "${home.slice(0, 200)}"`);
-        check(frame.parentFrame() === page.mainFrame(), "the wallet's page is not a frame of Home's");
-    };
     /** The sheet's two tokens are the walk's: chosen where the sheet chose others. Presses made. */
     const twoTokens = async (x) => {
         let presses = 0;
         for (const [selector, token, what] of [["#m-base", GOLD, "Token"], ["#m-quote", SILVER, "Priced in"]]) {
-            if ((await x.value(selector)) === String(token)) continue;
-            await x.choose(selector, String(token), `the sheet: ${what}`);
+            if ((await x.chosen(selector)) === String(token)) continue;
+            // (the row's token is pressed, and its list stands under it: the token is pressed there)
+            await x.press(selector, `the sheet: ${what}`);
+            await x.press(`${selector}-list [data-v="${token}"]`, `the sheet: ${what}, the token in its list`);
             presses += 2;
         }
-        await until("the two tokens are chosen", async () => (await x.value("#m-base")) === String(GOLD) && (await x.value("#m-quote")) === String(SILVER));
+        await until("the two tokens are chosen", async () => (await x.chosen("#m-base")) === String(GOLD) && (await x.chosen("#m-quote")) === String(SILVER));
         return presses;
+    };
+    /**
+     * THE SHEET'S TWO TOKENS ARE STILL THE ONES IT STOOD WITH, once its fields are typed. Met on a node, in WebKit,
+     * 2026-12-21: the sheet, opened before the wallet's list had come, showed the two tokens the exchange holds for
+     * the person (aurum, argent); while the amounts were being typed the list came with a third token in it, and
+     * "Priced in" went to that one under the 200 typed: Create was then off, "Not enough psi". The sheet's rule
+     * since: two tokens it has shown stay until the person changes one, and the list, when it comes, adds to what
+     * can be chosen. (Whether the list comes before the sheet is looked at or after, the walk cannot see: the page's
+     * own test holds the list back, `src/app.test.tsx`.)
+     */
+    const tokensStood = async (x, when) => {
+        const now = [await x.chosen("#m-base"), await x.chosen("#m-quote")];
+        check(now.join() === [GOLD, SILVER].join(), `THE NEW MARKET SHEET CHANGED A TOKEN UNDER WHAT WAS TYPED: it stood with prod.aurum (token ${GOLD}) priced in prod.argent (token ${SILVER}); ${when} it shows "${await x.text("#m-base .hd")}" (token ${now[0]}) priced in "${await x.text("#m-quote .hd")}" (token ${now[1]}), and its line says "${await x.text("#dlg #dmsg")}"`);
     };
     const shareOf = async (x) => Number(((await x.scope.locator("#detailtext").textContent()) ?? "").match(/shares of token (\d+)/)?.[1] ?? 0);
     /**
@@ -628,7 +388,7 @@ try {
     // ---------------------------------------------------------------- B2: the network's first market, made on the page
     const bare = await until("the page: no market yet, or a market", async () => ((await exOne.count("#nomarkets")) ? "none" : (await exOne.count("#strip #pair")) ? "some" : undefined));
     if (bare === "none") {
-        await step(one, "B2 no market on the network yet: the page says so, with its one button; ONE makes the first from the page, of two tokens the wallet lists, paid in from the wallet with the market (1,000,000 aurum and 10 argent)", async () => {
+        await step(one, "B2 no market on the network yet: the page says so, with its one button; ONE makes the first from the page, of two tokens the wallet lists, paid in from the wallet with the market (1,000,000 aurum and 10 argent): the wallet asks TWICE, once for each token, for as long as it has no one question for the several transfers of one action (issue 3230)", async () => {
             const { page } = one;
             one.markPrompts();
             const pushes = one.pushes.length;
@@ -636,17 +396,16 @@ try {
             const says = await exOne.text("#nomarkets");
             await exOne.press("#firstmarket", "the page's one button: New market");
             await exOne.scope.locator("#dlg").waitFor({ timeout: T });
-            // NOTHING AT THE EXCHANGE, AND THE WALLET NOT SHOWN: the sheet's one button shows it. (Until the wallet has
-            // answered whether it lets the app read, the button is the sheet's own, and cannot be pressed.)
-            await until("the sheet's button, once the wallet answered", async () => (await exOne.text("#ok")) === "Show wallet" || !(await exOne.scope.locator("#ok").isDisabled()), 30000).catch(() => undefined);
-            check((await exOne.text("#dlg h3")) === "New market" && (await exOne.text("#ok")) === "Show wallet" && (await exOne.count("#m-b")) === 0, `the sheet is "${await exOne.text("#dlg h3")}" with the button "${await exOne.text("#ok")}"`);
-            await exOne.press("#ok", "the sheet: Show wallet");
+            // NOTHING AT THE EXCHANGE, AND THE WALLET NOT SHOWN: the press that opened the sheet is the person's ask, and
+            // the wallet is asked AT ONCE, with no second press. (No wallet's page by itself: this step ends here, red.)
             await namedByHome(page);
+            check((await exOne.text("#dlg h3")) === "New market" && (await exOne.count("#m-b")) === 0, `the sheet is "${await exOne.text("#dlg h3")}" with the button "${await exOne.text("#ok")}"`);
             const read = await answerWallet(one, page, /^Let @ex read these$/, "the wallet's page: Let @ex read these");
-            await until("the sheet lists the wallet's tokens", async () => (await exOne.text("#ok")) === "Create" && (await exOne.count("#m-base option")) >= 2);
+            await until("the sheet holds two of the wallet's tokens", async () => (await exOne.text("#ok")) === "Create" && !!(await exOne.chosen("#m-base")) && !!(await exOne.chosen("#m-quote")));
             check((await exOne.text("#dlg h3")) === "New market", "the sheet is not as it was");
-            const listed = await exOne.scope.locator("#m-base option").evaluateAll((all) => all.map((o) => o.textContent.trim()));
-            let presses = 3 + (await twoTokens(exOne)); // New market, Show wallet, the wallet's Let @ex read these
+            let presses = 2 + (await twoTokens(exOne)); // New market, the wallet's Let @ex read these
+            // (the two tokens as the sheet writes them, whole)
+            const listed = [await exOne.text("#m-base .hd"), await exOne.text("#m-quote .hd")];
             // WHAT THERE IS OF EACH is the wallet's own figure.
             const has = [await exOne.text("#m-bmax"), await exOne.text("#m-qmax")];
             check(atoms(has[0].split(" ")[0], PB) === purse.one.gold && atoms(has[1].split(" ")[0], PQ) === purse.one.silver, `the sheet says ${has.join(" and ")}; the wallet has ${purse.one.gold} and ${purse.one.silver} atoms`);
@@ -658,7 +417,11 @@ try {
             await exOne.send("#ok", "the sheet: Create");
             const asked = await sends(one, exOne, "Market created");
             presses += 1 + asked.length + asked.offered;
-            check(asked.length === 2 && moved(asked[0], "aurum", PB) === FIRST.gold && moved(asked[1], "argent", PQ) === FIRST.silver, `the wallet's pages said: ${asked.map(sentence).join(" then ") || "nothing"}`);
+            // TWO QUESTIONS OF THE WALLET FOR THE ONE ACTION, and so Home's offer to block may follow: the wallet's call
+            // takes one transfer, and the market's two tokens are two calls. ONE question is the rule (one wallet
+            // question for an action); it waits for the wallet's call that carries several transfers (issue 3230).
+            // When that call is used here this line is "exactly one", and two is the fault.
+            check(asked.length === 2 && moved(asked[0], "aurum", PB) === FIRST.gold && moved(asked[1], "argent", PQ) === FIRST.silver, `the wallet's pages said: ${asked.map(sentence).join(" then ") || "nothing"} (two are expected, one for each token: issue 3230)`);
             purse.one.gold -= FIRST.gold;
             purse.one.silver -= FIRST.silver;
             paidIn("one", 1, FIRST.gold);
@@ -667,7 +430,7 @@ try {
             HIST.one.push(poolLine("ENTER", [FIRST.gold, FIRST.silver])); // (a market made is its maker's entry)
             // THE MARKET STANDS, and is the one shown, with no other press.
             await exOne.scope.locator("#strip #pair").waitFor({ timeout: T });
-            await until(`the market's name, ${PAIR}`, async () => (await exOne.text("#pair")) === PAIR);
+            await until(`the market's name, ${PAIR}`, async () => (await exOne.pair()) === PAIR);
             M1 = await until("the market shown", async () => exOne.shown());
             const share = await shareOf(exOne);
             check(share > SILVER, `the market's share token is ${share}`);
@@ -681,11 +444,11 @@ try {
             kept.market = M1;
             fs.writeFileSync(SETUP, JSON.stringify(kept));
             one.read = true;
-            return `${left}; the page said "${says}"; the sheet's tokens, the wallet's: ${listed.join(", ")}; ${presses} PRESSES (New market, Show wallet, the wallet's Let @ex read these, ${presses - asked.offered > 6 ? "the tokens chosen, " : ""}Create, the wallet's Approve twice${asked.offered ? `, and Not now to Home's bar, which offered to block the app for asking twice at once: "${offers.at(-1)}"` : ""}); the wallet: "${read.slice(0, 90)}…", then ${asked.map(sentence).join(" and ")}; fee ${fee / 1e4}%; market ${M1}, its shares token ${share}; the model: ${said}; ${tally(one, pushes)}`;
+            return `${left}; the page said "${says}"; the sheet's tokens, the wallet's: ${listed.join(", ")}; ${presses} PRESSES (New market, the wallet's Let @ex read these, ${presses - asked.offered > 5 ? "the tokens chosen, " : ""}Create, the wallet's Approve twice (one question for each token: issue 3230)${asked.offered ? `, and Not now to Home's bar, which offered to block the app for asking twice at once: "${offers.at(-1)}"` : ""}); the wallet: "${read.slice(0, 90)}…", then ${asked.map(sentence).join(" and ")}; fee ${fee / 1e4}%; market ${M1}, its shares token ${share}; the model: ${said}; ${tally(one, pushes)}`;
         });
     } else note(one.tag, `the network has a market already (run ${kept.runs} on this chain): the page for a network with none, and the first market made from it, were not walked in this run`);
     await step(one, "B2 the page draws the market: its name, its price, its fee, Live", async () => {
-        await until(`the market's name, ${PAIR}`, async () => (await exOne.text("#pair")) === PAIR);
+        await until(`the market's name, ${PAIR}`, async () => (await exOne.pair()) === PAIR);
         for (const [selector, what] of [["#strip #pair", "the market's name"], ["#last", "the price"], ["#feestat", "the fee"], ["#live", "Live"], ["#go", "the form's button"]]) await inView(one.page, exOne.scope.locator(selector), what); // prettier-ignore
         check((await exOne.text("#live")) === "Live", `the page says "${await exOne.text("#live")}"`);
         M1 ||= await exOne.shown();
@@ -711,11 +474,14 @@ try {
         if (await exOne.count(`#acct tr[data-token="${SILVER}"] [data-fund="deposit"]`)) await exOne.press(`#acct tr[data-token="${SILVER}"] [data-fund="deposit"]`, "Balances: Deposit on argent");
         else await exOne.press("#firstdeposit", "Balances: Deposit");
         await exOne.scope.locator("#dlg").waitFor({ timeout: T });
-        check((await exOne.text("#dlg h3")) === "Deposit prod.argent", `the sheet is "${await exOne.text("#dlg h3")}"`);
+        // (THE DIALOG NAMES ITS TOKEN AS THE MARKET SHOWN DOES, as the row of Balances it was opened from does: the name
+        // the strip writes over the handle. The handle stands once on the page, in the strip.)
+        const argent = (await exOne.names())[1];
+        check((await exOne.text("#dlg h3")) === "Transfer" && (await exOne.text("#mv-from")) === "Wallet" && (await exOne.text("#mv-to")) === "Spot" && !!argent && (await exOne.text("#mv-unit")) === argent, `the dialog is "${await exOne.text("#dlg h3")}", from "${await exOne.text("#mv-from")}" to "${await exOne.text("#mv-to")}", of "${await exOne.text("#mv-unit")}"; the market's strip calls that token "${argent}"`);
         let says = "";
-        if (one.read) check((await exOne.count("#d-read")) === 0, 'THE WALLET WAS SHOWN when the first market was made, and the sheet offers "Show" again');
+        if (one.read) check((await exOne.count("#mv-read")) === 0, 'THE WALLET WAS SHOWN when the first market was made, and the sheet offers "Show" again');
         else {
-            await exOne.press("#d-read", "the sheet: Show");
+            await exOne.press("#mv-read", "the sheet: Show");
             await namedByHome(page);
             await shot(one, page, "b3-wallet-over-ours");
             says = await answerWallet(one, page, /^Let @ex read these$/, "the wallet's page: Let @ex read these");
@@ -724,22 +490,78 @@ try {
         // (What the page says on the way is kept: where the figure does not come, the failure says what came instead.)
         const seen = [];
         await until("the sheet says what is in the wallet", async () => {
-            const now = `${(await exOne.count("#d-read")) ? "Show" : await exOne.text("#d-max")} | ${await exOne.text("#dmsg")} | ${await exOne.text("#toast")}`;
+            const now = `${(await exOne.count("#mv-read")) ? "Show" : await exOne.text("#mv-avail")} | ${await exOne.text("#dmsg")} | ${await exOne.text("#toast")}`;
             if (seen.at(-1) !== now) seen.push(now);
-            return (await exOne.count("#d-max")) > 0 && atoms((await exOne.text("#d-max")).split(" ")[0], PQ) === purse.one.silver;
+            return (await exOne.count("#mv-avail")) > 0 && atoms((await exOne.text("#mv-avail")).split(" ")[0], PQ) === purse.one.silver;
         }).catch((e) => {
             throw new Error(`${e.message}; the wallet has ${purse.one.silver} atoms of argent; the sheet's wallet line | its word | the page's word, in turn: ${JSON.stringify(seen)}`);
         });
-        check((await exOne.text("#dlg h3")) === "Deposit prod.argent", "the sheet is not as it was");
-        return `${says ? `the wallet: "${says.slice(0, 120)}…"` : "the wallet was shown when the first market was made: no press here"}; the sheet: "${await exOne.text("#dlg .sum")}"; ${tally(one, pushes)}`;
+        check((await exOne.text("#dlg h3")) === "Transfer" && (await exOne.text("#mv-unit")) === argent, "the dialog is not as it was");
+        return `${says ? `the wallet: "${says.slice(0, 120)}…"` : "the wallet was shown when the first market was made: no press here"}; the dialog: "${await exOne.text("#mv-r-avail")}"; ${tally(one, pushes)}`;
     });
     stopHere("read");
+
+    // ---------------------------------------------------------------- E: a press that did not do its work, said by its kind
+    // THE WALLET'S QUESTION ENDS WITH NO APPROVAL, twice, each time in its own way: closed by Home's own "×" over it
+    // (nothing is decided), then answered with the wallet's own "Decline". The sheet says each in the page's own few
+    // words for that kind of ending (`src/lib/failure.ts`), stays open with what was typed, and its button asks again.
+    // THE TEXT AS IT CAME (written for a log: it names its kind, the wallet, a request and the amount) stands nowhere
+    // a person sees until "Details" beside those words is pressed. (What came back on a node when the question was
+    // closed was printed whole, 2026-12-20.)
+    // HOW A QUESTION ENDED WITH NO ANSWER is not read by the page yet (`src/plugin-live.ts`, `intent`: the common
+    // library says it from a later head on): until it is, the one plain line. With it, a question closed says "Not approved".
+    const UNANSWERED = "The wallet's question was not answered";
+    /** What the wallet's page over ours says, once it is drawn: its "Decline" is there to press. */
+    const walletSays = async (page) => {
+        const frame = await until("the wallet's own page", async () => walletAsk(page));
+        await frame.getByRole("button", { name: "Decline", exact: true }).first().waitFor({ state: "visible", timeout: T });
+        return words(await frame.locator("body").innerText());
+    };
+    /** The sheet's line says `text`, the page's words for how the press ended. Red with what it says instead. */
+    const sheetSays = (x, text) =>
+        until(`the sheet says "${text}"`, async () => (await x.text("#dlg #dmsg .said")) === text, 30000).catch(async () => {
+            throw new Error(`THE SHEET DOES NOT SAY "${text}": ${(await x.count("#dlg")) ? `its line says "${await x.text("#dlg #dmsg")}"` : "it is closed"}, and the foot of the page "${await x.text("#toast")}"`);
+        });
+    /** What a person sees now: the words of the exchange's page and of Home's own (what is folded away is not among them). */
+    const seen = async (x) => `${words(await x.scope.locator("body").innerText())} | ${words(await x.page.locator("body").innerText())}`;
+    await step(one, 'E a deposit that is not approved: the wallet\'s question closed by Home\'s "×", then answered "Decline"; the sheet says each in the page\'s own words, the text as it came is behind Details, and the sheet asks again with what was typed', async () => {
+        const { page } = one;
+        one.markPrompts();
+        const pushes = one.pushes.length;
+        await exOne.type("#mv-amt", "2000", "the sheet: the amount");
+        // ---- CLOSED, nothing decided: Home's own "×" over the wallet's page.
+        await exOne.send("#ok", "the dialog: Transfer");
+        const first = await walletSays(page);
+        const close = (await page.locator("#ask-x").getAttribute("aria-label")) ?? "";
+        await press(one, page, page, "#ask-x", "Home's window over the wallet's page: its ×");
+        await until("the wallet's page has gone", async () => !walletAsk(page));
+        await sheetSays(exOne, UNANSWERED);
+        // NOTHING OF THE TEXT AS IT CAME where a person sees it: looked at now, and compared once Details have said it.
+        const before = await seen(exOne);
+        await exOne.press("#dlg #dmsg .det", "the sheet's line: Details");
+        const came = await until("the text as it came, under Details", async () => (await exOne.text("#dlg #dmsg .raw")) || undefined, 10000).catch(() => "");
+        check(came.startsWith("needs-user: "), `DETAILS PRESSED DO NOT SHOW THE TEXT AS IT CAME, which names its kind (needs-user): they show "${came}"`);
+        const stood = came.split(": ").filter((part) => part.length > 3 && before.includes(part));
+        check(stood.length === 0, `THE TEXT AS IT CAME STOOD ON THE PAGE BEFORE DETAILS WERE PRESSED: ${JSON.stringify(stood)} of "${came}"`);
+        await shot(one, page, "e-not-answered");
+        // ---- ASKED AGAIN, with what was typed: answered with the wallet's own "Decline".
+        await exOne.send("#ok", "the dialog: Transfer, again");
+        const second = await answerWallet(one, page, /^Decline$/, "the wallet's page: Decline");
+        check(moved(second, "argent", PQ) === silver("2000"), `ASKED AGAIN, WHAT WAS TYPED (2,000 argent) DID NOT STAND: the wallet's page said ${sentence(second)}`);
+        await until("the wallet's page has gone", async () => !walletAsk(page));
+        await sheetSays(exOne, "Declined");
+        const offered = await notNow(one, page, 'after "Declined"');
+        const details = await exOne.count("#dlg #dmsg .det");
+        await shot(one, page, "e-declined");
+        return `the wallet: ${sentence(first)}; closed by Home's × ("${close}"): the sheet says "${UNANSWERED}", and behind Details "${came}"; asked again, the wallet: ${sentence(second)}; declined: the sheet says "Declined"${details ? ", with Details beside it" : ", with no Details (there is no more to it)"}${offered ? "; Home's bar offered to block the app for asking again at once: Not now" : ""}; ${tally(one, pushes)}`;
+    });
+    stopHere("said");
     await step(one, "B3 a deposit of 2,000 argent: ONE press of Deposit, the wallet's page over ours, Approve, and it is in", async () => {
         one.markPrompts();
         const pushes = one.pushes.length;
-        await exOne.type("#d-amt", "2000", "the sheet: the amount");
-        await exOne.send("#ok", "the sheet: Deposit");
-        const asked = await sends(one, exOne, "Deposited");
+        await exOne.type("#mv-amt", "2000", "the sheet: the amount");
+        await exOne.send("#ok", "the dialog: Transfer");
+        const asked = await sends(one, exOne, "Transferred");
         check(asked.length === 1 && moved(asked[0], "argent", PQ) === silver("2000"), `the wallet's page said ${asked.map(sentence).join(" then ") || "nothing"}`);
         paidIn("one", 2, silver("2000"));
         purse.one.silver -= silver("2000");
@@ -757,14 +579,18 @@ try {
         await exOne.press("#pick", "the market's name");
         await exOne.press("#newmk", "the picker: New market");
         await exOne.scope.locator("#dlg").waitFor({ timeout: T });
-        await until("the sheet's tokens", async () => (await exOne.text("#ok")) === "Create" && (await exOne.count("#m-base option")) >= 2);
+        await until("the sheet's tokens", async () => (await exOne.text("#ok")) === "Create" && !!(await exOne.chosen("#m-base")) && !!(await exOne.chosen("#m-quote")));
         let presses = 2 + (await twoTokens(exOne)); // the market's name, New market
         // WHAT THERE IS OF EACH: the wallet's and the exchange's together.
         const has = [await exOne.text("#m-bmax"), await exOne.text("#m-qmax")];
         check(atoms(has[0].split(" ")[0], PB) === purse.one.gold && atoms(has[1].split(" ")[0], PQ) === purse.one.silver + silver("2000"), `the sheet says ${has.join(" and ")}; the wallet has ${purse.one.gold} and ${purse.one.silver} atoms, the exchange 2,000 argent more`);
+        // (The first market's pool prices these two tokens: with the first amount typed the sheet proposes the second
+        // at that price. Typed over, both stand: the market starts at a price of its maker's own. NOT RUN on a node
+        // since the sheet changed.)
         await exOne.type("#m-b", "100", "the sheet: the token's amount");
         await exOne.type("#m-q", "200", "the sheet: the priced-in amount");
         await exOne.type("#m-fee", feeText, "the sheet: the fee");
+        await tokensStood(exOne, "with 100, 200 and the fee typed");
         await shot(one, one.page, "b2-new-market");
         await exOne.send("#ok", "the sheet: Create");
         const asked = await sends(one, exOne, "Market created");
@@ -797,9 +623,9 @@ try {
         one.markPrompts();
         const pushes = one.pushes.length;
         await exOne.press(`#acct tr[data-token="${GOLD}"] [data-fund="deposit"]`, "Balances: Deposit on aurum");
-        await exOne.type("#d-amt", "1000000000000.0001", "the sheet: the amount");
-        await exOne.send("#ok", "the sheet: Deposit");
-        const asked = await sends(one, exOne, "Deposited");
+        await exOne.type("#mv-amt", "1000000000000.0001", "the sheet: the amount");
+        await exOne.send("#ok", "the dialog: Transfer");
+        const asked = await sends(one, exOne, "Transferred");
         check(asked.length === 1 && moved(asked[0], "aurum", PB) === DEEP, `the wallet's page said ${asked.map(sentence).join(" then ") || "nothing"}`);
         paidIn("one", 1, DEEP);
         purse.one.gold -= DEEP;
@@ -820,16 +646,25 @@ try {
     });
 
     // ---------------------------------------------------------------- B4: a limit order by ONE
-    await step(one, "B4 ONE offers 10 aurum at 2.5: the form says where it rests, which is the model's grid price, and the order rests", async () => {
+    await step(one, "B4 ONE offers 10 aurum at 2.5: the price field, once left, holds the price the order rests at, which is the model's grid price; the order goes at that price and rests", async () => {
         one.markPrompts();
         const pushes = one.pushes.length;
         await exOne.market(M2);
         await exOne.order({ side: "SELL", kind: "limit", price: "2.5", amount: "10" });
-        // (2.5 argent an aurum is 25,000 atoms an atom, which is no grid price: the order rests at the next one above.)
-        const order = { order: { market: MM, mode: 0, side: 1, amount: String(gold("10")), limit: { quote: "25000", base: "1" }, kind: 0 } };
-        const g = would("one", "placeLimit", order).result.restsAt, grid = (g.m * 2 ** g.x) / SCALE; // prettier-ignore
-        await until(`it rests at ${grid}`, async () => Math.abs(Number((await exOne.text("#rests")).replace(/,/g, "")) - grid) < 1e-8);
-        const rests = await exOne.text("#rests");
+        // (2.5 argent an aurum is 25,000 atoms an atom, which is no grid price: a sale rests at the next one above.)
+        const typed = { order: { market: MM, mode: 0, side: 1, amount: String(gold("10")), limit: { quote: "25000", base: "1" }, kind: 0 } };
+        const g = would("one", "placeLimit", typed).result.restsAt, grid = (g.m * 2 ** g.x) / SCALE; // prettier-ignore
+        // A LIMIT ORDER IS AT ONE PRICE, THE GRID'S. The amount's field took the press, so the price's field was left:
+        // it takes the grid price, written as the form writes a price (to half of its last place), and "Rests at",
+        // which would say the field's own figure a second time, is gone. The order then goes with the grid price as
+        // its limit, not the figure typed (what is sent is held by the page's own tests): the model is told that order.
+        const held = async () => {
+            const text = (await exOne.value("#price")).replace(/,/g, ""), places = (text.split(".")[1] ?? "").length; // prettier-ignore
+            return text !== "2.5" && /^\d+(\.\d+)?$/.test(text) && Math.abs(Number(text) - grid) <= 0.5 / 10 ** places + 1e-9;
+        };
+        await until(`the price field holds ${grid} as the form writes a price, and "Rests at" is gone`, async () => (await held()) && (await exOne.count("#r-rests")) === 0);
+        const rests = await exOne.value("#price");
+        const order = { order: { ...typed.order, limit: g.x >= 0 ? { quote: String(BigInt(g.m) << BigInt(g.x)), base: "1" } : { quote: String(g.m), base: String(1n << BigInt(-g.x)) } } };
         await exOne.send("#go", "the form's button");
         await exOne.toast("Order placed");
         did("one", "placeLimit", order);
@@ -838,7 +673,7 @@ try {
         oneOrder = await exOne.scope.locator("#acct tr[data-mark]").first().getAttribute("data-mark");
         const row = await exOne.text("#acct tr[data-mark]");
         const { said } = await figures([["one", exOne]], "after the order is placed");
-        return `typed 2.5, "Rests at ${rests}" (the model: ${g.m} × 2^${g.x} atoms an atom, ${grid}); "${row}"; the model: ${said}; ${tally(one, pushes)}`;
+        return `typed 2.5, the field left: it holds "${rests}" (the model: ${g.m} × 2^${g.x} atoms an atom, ${grid}; told the order at ${order.order.limit.quote}/${order.order.limit.base}); "${row}"; the model: ${said}; ${tally(one, pushes)}`;
     });
 
     // ---------------------------------------------------------------- TWO, under Home's dock, 390 wide and dark
@@ -864,7 +699,7 @@ try {
         await exTwo.section("order");
         await until("the form knows the person", async () => !["", "Sign in"].includes(await exTwo.text("#go")), 30000);
         await shot(two, page, "b1-two-under-the-dock");
-        return `bar "${bar.text.slice(0, 60)}"; "${await exTwo.text("#pair")}", the form's button says "${await exTwo.text("#go")}", background ${drawn.bg}; ${tally(two, pushes)}`;
+        return `bar "${bar.text.slice(0, 60)}"; "${await exTwo.pair()}", the form's button says "${await exTwo.text("#go")}", background ${drawn.bg}; ${tally(two, pushes)}`;
     });
     await step(two, "B1 TWO opens the exchange's own address in a second tab, signed in at Home: the tab is handed to Home with the exchange open at the same place; nothing is drawn, framed or asked at the exchange's own address", async () => {
         const tab = await two.context.newPage();
@@ -904,12 +739,13 @@ try {
         if (await exTwo.count(`#acct tr[data-token="${SILVER}"] [data-fund="deposit"]`)) await exTwo.press(`#acct tr[data-token="${SILVER}"] [data-fund="deposit"]`, "Balances: Deposit on argent");
         else await exTwo.press("#firstdeposit", "Balances: Deposit");
         await exTwo.scope.locator("#dlg").waitFor({ timeout: T });
-        check((await exTwo.text("#dlg h3")) === "Deposit prod.argent", `the sheet is "${await exTwo.text("#dlg h3")}"`);
-        await until("the sheet says what is in the wallet", async () => (await exTwo.count("#d-max")) > 0 && atoms((await exTwo.text("#d-max")).split(" ")[0], PQ) === purse.two.silver);
-        const wallet = await exTwo.text("#dlg .sum");
-        await exTwo.type("#d-amt", "1000", "the sheet: the amount");
-        await exTwo.send("#ok", "the sheet: Deposit");
-        const asked = await sends(two, exTwo, "Deposited");
+        const argent = (await exTwo.names())[1];
+        check((await exTwo.text("#dlg h3")) === "Transfer" && (await exTwo.text("#mv-from")) === "Wallet" && (await exTwo.text("#mv-to")) === "Spot" && !!argent && (await exTwo.text("#mv-unit")) === argent, `the dialog is "${await exTwo.text("#dlg h3")}", from "${await exTwo.text("#mv-from")}" to "${await exTwo.text("#mv-to")}", of "${await exTwo.text("#mv-unit")}"; the market's strip calls that token "${argent}"`);
+        await until("the sheet says what is in the wallet", async () => (await exTwo.count("#mv-avail")) > 0 && atoms((await exTwo.text("#mv-avail")).split(" ")[0], PQ) === purse.two.silver);
+        const wallet = await exTwo.text("#mv-r-avail");
+        await exTwo.type("#mv-amt", "1000", "the sheet: the amount");
+        await exTwo.send("#ok", "the dialog: Transfer");
+        const asked = await sends(two, exTwo, "Transferred");
         check(asked.length === 1 && moved(asked[0], "argent", PQ) === silver("1000"), `the wallet's page said ${asked.map(sentence).join(" then ") || "nothing"}`);
         paidIn("two", 2, silver("1000"));
         purse.two.silver -= silver("1000");
@@ -1012,6 +848,7 @@ try {
         one.markPrompts();
         const pushes = one.pushes.length;
         await exOne.order({ side: "BUY", kind: "limit", price: "1.25", amount: "4" });
+        await exOne.advanced();
         await exOne.choose("#expires", "custom", "the form: Expires");
         // THE DEVICE'S TIME, not UTC's: the digits a person there would type. The device's zone is what the PAGE has
         // (the walk asks the browser for `ZONE`; where the app's frame under the dock is not given it, the frame has
@@ -1046,7 +883,7 @@ try {
     // ---------------------------------------------------------------- B6: the pool (TWO enters while ONE's order waits for its time)
     let shares = 0n;
     // (What TWO pooled, in atoms of aurum and of argent: going in, the model's word of the entry; coming out, what came back.)
-    const pooled = { in: null, out: null };
+    const poolSeen = { in: null, out: null };
     await step(two, "B6 TWO enters the pool with 100 argent: shares appear", async () => {
         two.markPrompts();
         const pushes = two.pushes.length;
@@ -1064,8 +901,8 @@ try {
         const { vector, said } = await figures([["two", exTwo]], "after entering the pool");
         shares = BigInt(vector.steps[steps.length - 1].expect.result.shares);
         const paidIn = vector.steps[steps.length - 1].expect.result.paidIn;
-        pooled.in = [BigInt(paidIn.base), BigInt(paidIn.quote)];
-        HIST.two.push(poolLine("ENTER", pooled.in));
+        poolSeen.in = [BigInt(paidIn.base), BigInt(paidIn.quote)];
+        HIST.two.push(poolLine("ENTER", poolSeen.in));
         check(shares > 0n && rowOf(vector, "two", MM + 2) === shares, `the model gives ${shares} shares`);
         await exTwo.atab("pool");
         await until("the pool tab says the shares", async () => atoms((await exTwo.text("#myshares")).split("·")[0], PB) === shares);
@@ -1110,38 +947,50 @@ try {
         const { vector, said } = await figures([["two", exTwo], ["one", exOne]], "after leaving the pool");
         const got = vector.steps[steps.length - 1].expect;
         check(got.refused === null && rowOf(vector, "two", MM + 2) === 0n, "the model keeps shares for TWO");
-        // (What the sheet said comes back: each amount in its own token's places.)
-        const back = /^([\d,.]+) prod\.aurum \+ ([\d,.]+) prod\.argent$/.exec(out);
+        // (What the sheet said comes back: each amount in its own token's places, each token called what the page
+        // calls it in this market: its short name there where the market has one, its handle where it has none.)
+        const called = await exTwo.names();
+        const back = pooled(out, called);
         const came = [(await exTwo.available(GOLD)) - had[0], (await exTwo.available(SILVER)) - had[1]];
-        if (!back || atoms(back[1], PB) !== came[0] || atoms(back[2], PQ) !== came[1]) red(two.tag, `LEAVING THE POOL, THE SHEET SAID "${out}" WOULD COME BACK; what came (the model's, to the atom) is ${came[0]} atoms of aurum and ${came[1]} of argent`);
-        pooled.out = came;
+        if (!back || atoms(back[0], PB) !== came[0] || atoms(back[1], PQ) !== came[1]) red(two.tag, `LEAVING THE POOL, THE SHEET SAID "${out}" WOULD COME BACK (the page calls the two tokens "${called.join('" and "')}"); what came (the model's, to the atom) is ${came[0]} atoms of aurum and ${came[1]} of argent`);
+        poolSeen.out = came;
         HIST.two.push(poolLine("EXIT", came));
         return `the sheet said "${out}"; what came back: ${came[0]} atoms of aurum and ${came[1]} of argent, the model's; the model: ${said}; ${tally(two, pushes)}`;
     });
 
-    // ---------------------------------------------------------------- B4: a press that is made at once is taken
-    await step(two, "B4 TWO types a bid of 10 aurum at 1.4 and presses the button at once, with no wait for the form to say where it rests: the press is taken, the order typed is the one placed, and Available moves with no other press", async () => {
+    // ---------------------------------------------------------------- B4: an order pressed as soon as the button is on
+    await step(two, "B4 TWO types a bid of 10 aurum at 1.4, a grid price: the button is not on before the form says what the bid pays (it is off meanwhile, saying the page is checking the order); the field keeps the figure as typed and no \"Rests at\" is said of it; pressed as soon as it is on, the order typed is the one placed, and Available moves with no other press", async () => {
         two.markPrompts();
         const pushes = two.pushes.length;
         await exTwo.market(M2);
         const before = await exTwo.available(SILVER);
         await until("the page's last word has gone", async () => (await exTwo.count("#toast")) === 0, 15000);
         await exTwo.order({ side: "BUY", kind: "limit", price: "1.4", amount: "10" });
-        // (NO WAIT, for "Rests at" or for anything else: the key that ends the amount, then the press.)
-        const rested = await exTwo.count("#rests");
-        const label = await exTwo.press("#go", "the form's button, at once");
+        // (ONE LOOK, right after the key that ends the amount: the button, what the form says the bid pays, the price's
+        // field and whether "Rests at" is drawn. 1.4 argent an aurum is 14,000 atoms an atom, 875 × 2^4: a grid price.
+        // The field keeps it as typed, and the line that would say it a second time is not drawn once it is read.)
+        const look = () => exTwo.scope.locator("#form").evaluate((form) => ({ off: form.querySelector("#go").disabled, says: form.querySelector("#go").textContent.replace(/\s+/g, " ").trim(), pays: form.querySelector("#est")?.textContent.replace(/\s+/g, " ").trim() ?? "", price: form.querySelector("#price").value, rests: form.querySelector("#r-rests")?.textContent.replace(/\s+/g, " ").trim() ?? null }));
+        const atOnce = await look();
+        // (off, it says the page is checking the order, or what the reading of the keys before left as its reason; on, the form says what the bid pays)
+        check(atOnce.off || /\d/.test(atOnce.pays), `RIGHT AFTER THE LAST KEY THE BUTTON WAS ON, saying "${atOnce.says}", OVER A FORM THAT DOES NOT SAY WHAT THE BID PAYS: "${atOnce.pays}"`);
+        // (the press: as soon as the button is on, and nothing else is waited for)
+        await until("the form's button is on", async () => !(await look()).off, 20000);
+        const ready = await look();
+        check(!ready.off && /\d/.test(ready.pays), `THE BUTTON CAME ON ("${ready.says}") OVER A FORM THAT DOES NOT SAY WHAT THE BID PAYS: "${ready.pays}"`);
+        check(ready.price === "1.4" && ready.rests === null, `1.4 IS A GRID PRICE, AND THE FORM DOES NOT KEEP IT AS TYPED WITH NO "Rests at": the field holds "${ready.price}", the line says "${ready.rests}"`);
+        const label = await exTwo.press("#go", "the form's button, as soon as it is on");
         await until('the page says "Order placed", or the form says why not', async () => (await exTwo.text("#toast")).includes("Order placed") || (await exTwo.text("#msg")) !== "");
         const word = `${await exTwo.text("#toast")}${await exTwo.text("#msg")}`;
-        check(word.includes("Order placed"), `THE PRESS AT ONCE WAS NOT TAKEN AS THE ORDER TYPED: the button said "${label}", the page says "${word}"`);
+        check(word.includes("Order placed"), `THE PRESS WAS NOT TAKEN AS THE ORDER TYPED: the button said "${label}", the page says "${word}"`);
         did("two", "placeLimit", { order: { market: MM, mode: 0, side: 0, amount: String(gold("10")), limit: { quote: "14000", base: "1" }, kind: 0 } });
-        const { vector, said } = await figures([["two", exTwo]], "after the bid pressed at once");
+        const { vector, said } = await figures([["two", exTwo]], "after the bid pressed as soon as the button was on");
         const answer = vector.steps[steps.length - 1].expect;
         const after = await exTwo.available(SILVER);
         check(answer.refused === null && two.pushes.length - pushes === 1 && after < before, `the model: ${JSON.stringify(answer.result ?? answer.refused)}; ${two.pushes.length - pushes} transactions; Available ${before} then ${after}`);
         REST.two.push({ side: "Buy", left: BigInt(answer.result.rested) });
         await exTwo.atab("orders");
         await until("the bid's row", async () => (await exTwo.count("#acct tr[data-mark]")) >= 1);
-        return `"Rests at" was ${rested ? "on the form already" : "not on the form yet"} when the button ("${label}") was pressed; Available ${before} then ${after} atoms of argent; the model: ${said}; "${await exTwo.text("#acct tr[data-mark]")}"; ${tally(two, pushes)}`;
+        return `right after the last key the button was ${atOnce.off ? `off ("${atOnce.says}")` : `on, over "You pay ${atOnce.pays}"`}; pressed ("${label}") over "You pay ${ready.pays}", the field holding "${ready.price}" and no "Rests at"; Available ${before} then ${after} atoms of argent; the model: ${said}; "${await exTwo.text("#acct tr[data-mark]")}"; ${tally(two, pushes)}`;
     });
     // ---------------------------------------------------------------- B7: the history
     // ONE OF TWO THINGS IS WALKED, and the step's line says which. WHERE THE NODE ANSWERS THE HISTORY: the page's lines
@@ -1149,7 +998,11 @@ try {
     // `historyAgainst`, `restingAgainst`): what it is, the amount to the atom, and, where the window shows them, the
     // market, a trade's price and its fee. WHERE IT DOES NOT (a node whose token service does not let it be read): not
     // read is not none, the page says so with its one button, and what the node said is behind Details.
-    const OF = { pair: PAIR, base: ["prod.aurum", PB], quote: ["prod.argent", PQ] };
+    // THE TWO TOKENS ARE CALLED WHAT THE PAGE CALLS THEM IN THE MARKET: the names its strip writes over their handles
+    // (pooled.mjs, `namesOf`), read from the page and never written into the walk; a line's market cell writes the two
+    // with " / " between them. The walk's two markets are of the same two tokens, and the page calls them the same in
+    // both. IN WEBKIT the words are compared with their spaces left out, in Chromium word for word (walk-rules.mjs,
+    // `spaceless`, says why): the engine is handed to the rule.
     for (const [p, x, who] of [[one, exOne, "one"], [two, exTwo, "two"]]) {
         await step(p, "B7 History: where the node answers it, its lines are what the person did, each compared with the model, and so are the orders that rest; where it does not, not read is not none (Not available, with Refresh), and what the node said is behind Details", async () => {
             await x.atab("history");
@@ -1158,10 +1011,13 @@ try {
             if ((await x.count("#acct #unread")) === 0) {
                 // ANSWERED. Newest first on the page. (The line of the person's last action comes with its block: looked at until it is there.)
                 const wanted = [...HIST[who]].reverse(), rests = [...REST[who]].reverse(); // prettier-ignore
+                const called = await x.names();
+                check(called.length === 2 && called.every(Boolean), `the market's strip does not name its two tokens: ${JSON.stringify(called)}`);
+                const OF = { pair: `${called[0]} / ${called[1]}`, base: [called[0], PB], quote: [called[1], PQ] };
                 const compared = async () => {
                     const drawn = await x.history();
-                    const against = historyAgainst(drawn.lines, wanted, OF);
-                    return { drawn, against, wrong: [...against.wrong, ...restingAgainst(drawn.resting, rests, OF)] };
+                    const against = historyAgainst(drawn.lines, wanted, OF, ENGINE);
+                    return { drawn, against, wrong: [...against.wrong, ...restingAgainst(drawn.resting, rests, OF, ENGINE)] };
                 };
                 const got = await until("the history says what the person did", async () => {
                     const now = await compared();
@@ -1192,7 +1048,7 @@ try {
     // shares (the argent given, less what was not used, part of it turned into aurum on the way), TWO's exit is what
     // came back, and ONE's is the people's market as it was made (a market made is its maker's entry).
     for (const [p, x, lines] of [
-        [two, exTwo, () => [["ENTER", "Enter pool", pooled.in], ["EXIT", "Exit pool", pooled.out]]],
+        [two, exTwo, () => [["ENTER", "Enter pool", poolSeen.in], ["EXIT", "Exit pool", poolSeen.out]]],
         [one, exOne, () => [["ENTER", "Enter pool", [gold("100"), silver("200")]]]],
     ]) {
         await step(p, `B7 History: ${p === two ? "the pool TWO entered and the pool TWO left are two lines, each" : "the market ONE made is a line of ONE's,"} with what was pooled of both tokens`, async () => {
@@ -1203,9 +1059,13 @@ try {
                 const row = x.scope.locator(`#hlines tr[data-what="${what}"]`).first();
                 await row.waitFor({ timeout: T });
                 const cells = (await row.locator("td").allInnerTexts()).map(words);
-                const both = cells.map((cell) => /^([\d,.]+) prod\.aurum \+ ([\d,.]+) prod\.argent$/.exec(cell)).find(Boolean);
-                check(cells[1] === word && both && atoms(both[1], PB) === want[0] && atoms(both[2], PQ) === want[1], `the history's newest ${word} line says "${cells.join('" | "')}"; what was pooled is ${want[0]} atoms of aurum and ${want[1]} of argent`);
-                said.push(`${word} ${both[0]}`);
+                // (The two amounts are read with the cell's spaces left out: where the line wraps between a figure and
+                // its token, WebKit's text of the cell has no space there. Met on a node, 1280 wide, 2026-12-21. Each
+                // token is called what the page calls it in this market: pooled.mjs.)
+                const called = await x.names();
+                const both = cells.map((cell) => pooled(cell, called)).find(Boolean);
+                check(cells[1] === word && both && atoms(both[0], PB) === want[0] && atoms(both[1], PQ) === want[1], `the history's newest ${word} line says "${cells.join('" | "')}" (the page calls the two tokens "${called.join('" and "')}"); what was pooled is ${want[0]} atoms of aurum and ${want[1]} of argent`);
+                said.push(`${word} ${both[0]} ${called[0]} + ${both[1]} ${called[1]}`);
             }
             return said.join("; ");
         }, { fatal: false });
@@ -1218,9 +1078,9 @@ try {
         const before = await exOne.available(SILVER);
         await exOne.press(`#acct tr[data-token="${SILVER}"] [data-fund="withdraw"]`, "Balances: Withdraw on argent");
         await exOne.scope.locator("#dlg").waitFor({ timeout: T });
-        await exOne.type("#d-amt", "50", "the sheet: the amount");
-        await exOne.send("#ok", "the sheet: Withdraw");
-        const asked = await sends(one, exOne, "Withdrawn");
+        await exOne.type("#mv-amt", "50", "the sheet: the amount");
+        await exOne.send("#ok", "the dialog: Transfer");
+        const asked = await sends(one, exOne, "Transferred");
         await until("50 argent fewer", async () => (await exOne.available(SILVER)) === before - silver("50"));
         out.set("one 2", silver("50"));
         purse.one.silver += silver("50");

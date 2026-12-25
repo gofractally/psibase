@@ -39,7 +39,10 @@ is not there stops the packing.
 
 - With the tools of `build/env.sh` only (no cmake build): `bash site.sh`
   builds the site, `bash tests/run.sh [filter]` calls it, packs `Ex.psi`
-  and runs the chain tests in psitest.
+  and runs the chain tests in psitest. `site.sh` finds the tree from where
+  it lies and names no folder of a machine: where the `node` found first is
+  not the tree's (`.nvmrc`), `EX_NODE_BIN` in `build/env.sh` names the
+  folder of the right one.
 - With cmake: the targets `Ex_js` (the page) and `ExClientPlugin` (the two
   modules) are dependencies of the package `Ex` (the block of `Ex` in the
   root `CMakeLists.txt`). These lines were written and never run here.
@@ -50,11 +53,14 @@ is not there stops the packing.
 | ex join | `bash tests/run.sh join::` | the same chain, with the client plugin and the terminal view's model linked in (`tests/src/join`); the played wallet's rows are read from the real token service |
 | ex plugin | `cargo test --target <host> -p ex-client-plugin -p ex-mock-backends` (in `packages/user`) | the mock, a played host and a played wallet that answer as the real ones do |
 | ex cli | `cargo test --target <host> -p ex-cli-view` | the plugin over the mock, key by key |
-| ex ui | in `ui`: `yarn tsc -b --noEmit && yarn lint && yarn vitest run` (Node 22) | the dummy hooks, and the plugin's recorded answers |
+| ex ui | in `ui`: `yarn tsc -b --noEmit && yarn lint && yarn vitest run` (Node 22; the type check and the tests were also seen to pass on Node 25.9.0; the lint step runs on 22 and 24, and on 25.9.0 it breaks in ESLint's config loader) | the dummy hooks, and the plugin's recorded answers |
 | ex model | in `model`: `cargo test --target <host>`, then `ex-vec check`, `faults`, `coverage` | the rules alone; the vectors are its output |
 
 The page with the dummy hooks, in one file: `yarn mock` in `ui`
-(`mock-dist/index.html`); its headless walk is `node e2e/ex-mock.mjs`.
+(`mock-dist/index.html`); its headless walk is `node e2e/ex-mock.mjs`,
+which is told two places of the machine and guesses neither:
+`EX_PLAYWRIGHT` (the `node_modules` folder that holds `playwright-core`)
+and `EX_SERVE` (a script that serves one file over https on loopback).
 The mock has an entry of its own (`src/main-mock.tsx`): it is on no
 network, has no Home, and is handed nowhere. `?markets=none` is a network
 with no market yet, `?show=nowallet` a wallet that has not been shown.
@@ -65,12 +71,14 @@ run folder (`/tmp/ex-walk-h5`), which the keeper removes when it stops.
 The tools are a built node and its packages, copied (`EX_TOOLS`); the
 walks load the Playwright that is cached on the machine (`PLAYWRIGHT`).
 
-| Walk | Command (in `ui/e2e`, Node 22) | What it does |
+| Walk | Command (in `ui/e2e`, Node 22; the walks were not yet run on a newer Node) | What it does |
 |---|---|---|
 | the chain | `node chain.mjs` (stays up); `node chain-ask.mjs install <Ex.psi> [--reinstall]`, `... stop` | boots the node with its gate on, hands the producer over by passkey (no test flag), installs the package |
 | ex walk production | `node production-people.mjs` | two people sign up and in with passkeys (Chromium's own authenticator) and each sends one transaction |
 | ex walk press rules chromium, ... webkit | `EX_PLAYWRIGHT=<folder> EX_ENGINES=chromium\|webkit node press-check.mjs` | no chain, no server: the rules of a press the node walk makes (`press.mjs`: in the window, on top, in the app's own frame, not cut off, not off; typed and chosen only after the press was taken), what Home has drawn and where a tab in it comes to rest, each on a small page of the check's own. What the walk decides with no browser (`walk-rules.mjs`) is tested in the page's unit gate |
-| ex walk chromium, ex walk webkit | `EX_VEC=<ex-vec> ENGINE=chromium\|webkit node ex-walk.mjs` (the engine is named: no other name, and none, is walked) | two people under Home's dock (1280 light; 390 dark), two tokens of different places (4 and 8): added in the store's list behind the App Store's icon and opened by its icon on Home's home screen, the network's first market made from the page and paid in from the wallet (on a chain that has none), wallet read and deposits, a market of their own and what the page then says is in the wallet (looked at, nothing pressed; `STOP=figure` ends the run there), a limit order and a take, collect, cancel by press and at its time (typed in the device's time, which is not UTC), the pool, a press made at once, history (the pool entered and left and the market made are lines, with what was pooled of both tokens), withdraw; the exchange's own address in a tab (signed in: handed to Home at the same place; signed out: the network's sign-in page, which names that place to come back to; another person signed in); sign out, another person in the same browser, and in again. Every figure is compared with the model's (`ex-vec`), to the atom |
+| ex walk chromium, ex walk webkit | `EX_VEC=<ex-vec> ENGINE=chromium\|webkit node ex-walk.mjs` (the engine is named: no other name, and none, is walked) | two people under Home's dock (1280 light; 390 dark), two tokens of different places (4 and 8): added in the store's list behind the App Store's icon and opened by its icon on Home's home screen, the network's first market made from the page and paid in from the wallet (on a chain that has none), wallet read and deposits, a deposit that is not approved (the wallet's question closed by Home's own ×, then answered Decline: the sheet says each in the page's own words, the text as it came is behind Details, and it asks again with what was typed; `STOP=said` ends the run there), a market of their own (the sheet's two tokens still stand once its fields are typed) and what the page then says is in the wallet (looked at, nothing pressed; `STOP=figure` ends the run there), a limit order and a take, collect, cancel by press and at its time (typed in the device's time, which is not UTC), the pool, an order typed and pressed as soon as the button is on (it is off, saying the page is checking the order, until the form says where the order rests), history (the pool entered and left and the market made are lines, with what was pooled of both tokens), withdraw; the exchange's own address in a tab (signed in: handed to Home at the same place; signed out: the network's sign-in page, which names that place to come back to; another person signed in); sign out, another person in the same browser, and in again. Every figure is compared with the model's (`ex-vec`), to the atom. A run that `STOP` ended is not the whole walk: its last line says so and it exits 3 |
+| ex margin node walk chromium, ex margin node walk webkit | `EX_VEC=<ex-vec> ENGINE=chromium\|webkit [EX_WHO=one\|two] node ex-walk-margin.mjs` | margin, as a person: three people under Home's dock (a lender and a borrower at 1280 light, a borrower at 390 dark). It opens margin on the chain if it is closed (as `ex`; "Opening margin on a network", below), makes a market from the page, the lender enters its pool; each borrower moves funds from the wallet to Margin with the Transfer dialog, buys on margin, is refused an order the 1.25x rule does not allow (the button is off before the press and says why), pays back part and all from the wallet, and moves everything out of Margin to the wallet (a No to the wallet's question first: nothing moves). Every figure the page shows is held against the model's for the same actions (`ex-vec owes`), the wallet's questions are counted (one an action), the wallet's own balance is read at the end, and a reload in the middle shows the same view at the same address. Forced covers and lend orders are not in the service and not walked (the walk's header). A chain on which margin was opened stays so: `ex-walk.mjs` wants a chain where it is closed, so it is run first. `STOP=<place>` ends the run at one of this walk's own places (`walk-rules.mjs`); such a run is not the whole walk: its last line says so and it exits 3 |
+| ex margin moving walk chromium, ex margin moving walk webkit; ex spot moving walk chromium, ex spot moving walk webkit (`EX_FORM=spot`) | `ENGINE=chromium\|webkit [EX_FORM=spot] [EX_LATE=<ms>] [EX_BEFORE=1] node ex-walk-moving.mjs` | the margin form while the market moves: an order of the producer's account is taken away and placed again once a second at one of two prices, so the best asking price moves once a second, and every answer of the client plugin reaches the page 300 ms late (the walk's doing, in the page's window). One person at 1280 light buys at the market on margin five times, each press at the place where the button stood, at a chosen instant after a move the page shows (four inside the 600 ms in which the page has asked and is not answered, one outside). Read at every frame the browser draws and held: the list of what the order does is as it stood, the button stands at one place and is on, every press sends one transaction and the page says "Bought", and the worst price sent is the one the form showed. `EX_BEFORE=1` looks at a page from before that mend with the same walk and says what it saw, holding nothing. `EX_FORM=spot`: the same walk at the spot form, which is built the same way: the person pays 100 argent in from the wallet (Balances, Deposit) and buys at the market from that balance, nothing borrowed; the list read is the spot form's |
 
 ON THE SHARED WALK CHAIN (the keeper of `packages/system/MultiAuth/ui/e2e`,
 https on port 8631; 2026-12-20, head 9a13cbc66c) the three walks were run
@@ -98,11 +106,13 @@ hand-off. With a keeper of this shape the admin's token is asked of it;
 with none, the hand-off's own `token` is given to the command line, or no
 token. The producer's account is `prod` in every case (the tokens the
 walk makes are named after it). The keeper and its asker refuse to run
-with these variables. NOT RUN ON A CHAIN THIS WAY: checked by syntax and
-by starts with no chain up (the default, a variable missing, the
-keeper's refusal, how the command line is called with and without a
-token and a proxy, and the walk as far as the tool's own refusal of a
-key file that is not there). `production-people.mjs` also needs, in
+with these variables. RUN THIS WAY on the shared walk chain (2026-12-21,
+head bb810134d4): `ex-walk.mjs` whole, in Chromium and in Playwright
+WebKit (which is not Safari), the proxy taken from `EX_WALK_PROXY_PORT`.
+One of the two people had a name of the hashed kind, given from outside
+by that chain's loader (the walk draws readable names only): under it
+the exchange was added, opened and used as under a readable one.
+`production-people.mjs` was NOT run this way: it also needs, in
 `EX_WALK_OUT/walk`, the copy of Home's walk library the keeper makes for
 its own chain, and a chain with no test flag.
 
@@ -196,13 +206,32 @@ the token service's words).
   open market, the person); the views say "Not live" from the answers'
   `followed`.
 
+## Opening margin on a network
+
+Margin is closed on a new network: the page shows Spot alone and the
+service refuses every margin action (`margin not open`). Only the account
+`ex` opens it, by its own action `setOpen(bits)` with bits 3 (1: margin;
+2: the price clock and the trade protections margin stands on, without
+which the answer is `missing part`). Whoever holds the authority of `ex`
+(on a network: its producers) does two things, in this order. FIRST `ex`
+is given fuel, as any account's fuel is bought: `ex` pays for its own
+action and holds none when the package is installed, and until it does
+`setOpen` is refused with `ex has insufficient resource balance`. THEN
+`setOpen` is sent with `ex` as its sender. A part that was opened is
+never closed again (`missing part`). Nothing is opened market by market:
+a market made after that has margin (`ui/e2e/ex-walk-margin.mjs` does
+exactly this on its own chain, and says which of the two it had to do).
+
 ## Not built
 
 - STAGE 2: margin and lending. The service refuses them (`margin not
   open`, `bad kind`); the page keeps them, and stops, behind its `stage2`
-  switch, which is off. `enterInProportion` (rule 4c) is built without
-  what stage 2 puts before its figure, the action's own clock step and
-  its covers: today nothing runs between its start and the figure.
+  switch, which is off. BUILT of the margin stage: part 1, a market's
+  price clock and the trade protections that stand on it (the speed
+  limit, the surcharge and its pot, the hand-over that knows the fee, the
+  grid by distance from the average), behind bit 2 of `open` (`setOpen`);
+  with the bit closed every action answers as before. `enterInProportion`
+  (rule 4c) makes the action's clock step before its figure.
 - THE PERSON'S DEPOSITS AND WITHDRAWALS ON A CHAIN READ EMPTY TODAY (OPEN,
   with the owner; 2026-12-19): `r-ex` asks the token service for the
   pair's transfers
@@ -212,12 +241,20 @@ the token service's words).
   and nothing is refused. `ex` opens its rows without the bit, so over a
   chain the history has the person's trades, payouts and pool entries and
   exits (the exchange's own lines of them, `me.history`) and no deposit
-  and no withdrawal.
+  and no withdrawal. THAT COVERS A TRANSFER OUT OF MARGIN TO THE WALLET
+  TOO: it is a move to the exchange balance and the person's own
+  withdrawal in one transaction, and over a chain its history is the one
+  line "Moved to spot", with no line of the withdrawal.
   (For a list that could NOT be read, whatever failed it, the page and
   the terminal view say "Not available" with Refresh; the node's words are behind Details: H3,
   2026-12-18.) What linking costs and touches:
   `service/CONTRACT-NOTES.md`, LINKS. The lines themselves are tested on
   the mock's token log.
+- `withdrawMargin` IS NO LONGER USED BY THE PAGE, the client plugin or
+  the terminal view (what `ex` itself pays into a person's own balance
+  waits in the wallet until they accept it). The action is still in the
+  service and the model: its removal from the model and the service is a
+  job of its own after the forced-covers model work.
 - THE COUNTERPARTY TERMS BIT on the rows `ex` opens: the token service has
   it now (`Terms::LINKS`); `ex` does not set it
   (`service/CONTRACT-NOTES.md`).

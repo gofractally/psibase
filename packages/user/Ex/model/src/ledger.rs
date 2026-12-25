@@ -15,17 +15,24 @@ pub mod kind {
     pub const MARGIN: u8 = 17;
     pub const POOL: u8 = 18;
     pub const LEVEL: u8 = 19;
+    /// Stage 2 (2f): shares waiting to leave a pool, and retired ones not yet burnt.
+    pub const QUEUE: u8 = 21;
     pub const PAID: u8 = 22;
 }
 
 pub mod terms {
     pub const TRUSTEE: u8 = 0x01;
     pub const BENEFICIARY: u8 = 0x02;
+    /// Anyone may deposit into the row (tokens-contract.md A7).
+    pub const ANYONE: u8 = 0x04;
     pub const KEEP: u8 = 0x20;
     pub const SPOT: u8 = 0x23;
     pub const POOL: u8 = 0x21;
     pub const LEVEL: u8 = 0x01;
     pub const PAID: u8 = 0x21;
+    /// Stage 2 (STAGES-2.md D14): only `ex` withdraws, anyone may deposit.
+    pub const MARGIN: u8 = 0x25;
+    pub const QUEUE: u8 = 0x21;
     /// An account's own balance: it alone withdraws; kept at zero.
     pub const OWN: u8 = 0x23;
 }
@@ -87,6 +94,27 @@ impl Address {
             kind: kind::PAID,
             tag: market as u64,
         }
+    }
+    /// Stage 2: the person's margin account of a market, a row per token of the pair.
+    pub fn margin(a: &str, market: u32) -> Address {
+        Address {
+            trustee: EX.into(),
+            beneficiary: a.into(),
+            kind: kind::MARGIN,
+            tag: market as u64,
+        }
+    }
+    /// Stage 2: the exit queue of a market, in its share token.
+    pub fn queue(market: u32) -> Address {
+        Address {
+            trustee: EX.into(),
+            beneficiary: EX.into(),
+            kind: kind::QUEUE,
+            tag: market as u64,
+        }
+    }
+    pub fn is_margin(&self) -> bool {
+        self.trustee == EX && self.kind == kind::MARGIN
     }
     pub fn issuer() -> Address {
         Address::wallet(EX)
@@ -272,7 +300,10 @@ impl Ledger {
                         return Err("Rejected".into());
                     }
                 } else {
-                    if caller != to.trustee && caller != to.beneficiary {
+                    if caller != to.trustee
+                        && caller != to.beneficiary
+                        && dst.terms & terms::ANYONE == 0
+                    {
                         return Err("NoDeposits".into());
                     }
                     if caller == to.trustee && terms != dst.terms {

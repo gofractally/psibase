@@ -1,0 +1,407 @@
+/* MARGIN: the form's header and lines, the Positions rows, the sheets (components/margin.tsx). The palette and the
+   controls are ex.css's; nothing here names a colour of its own. */
+
+/* the margin level: a small bar from 1x to 2x and over, with a mark at what is needed (1.25x) */
+.lvl{display:inline-flex;align-items:center;gap:8px;white-space:nowrap}
+.lvl .lb{position:relative;display:inline-block;width:72px;height:8px;border-radius:4px;background:var(--chip)}
+.lvl .lb i{display:block;height:100%;border-radius:4px;background:var(--up)}
+.lvl .lb u{position:absolute;top:-3px;bottom:-3px;width:2px;margin-left:-1px;border-radius:1px;background:var(--ink2)}
+.lvl.under .lb i,.lvl.near .lb i{background:var(--warn)}
+.lvl b{font-weight:600;min-width:40px;text-align:right}
+/* (each part of the bar says what it is where a pointer rests on it: the fill, the line and the two ends take the
+   pointer over more than their own few pixels; the ends and the line lie over the fill) */
+.lvl .lb i{position:relative}
+.lvl .lb i::after{content:"";position:absolute;inset:-7px 0}
+.lvl .lb u::after{content:"";position:absolute;inset:-4px -3px}
+.lvl .lb [data-end]{position:absolute;top:-7px;bottom:-7px;width:5px}
+.lvl .lb [data-end=from]{left:0} .lvl .lb [data-end=full]{right:0}
+/* THE MARGIN LEVEL ROW IS A BUTTON that opens the guide to its bar: the small sign beside its name says so */
+.lvrow{position:relative;text-align:left;border-radius:6px;cursor:pointer}
+.lvrow .q{display:inline-grid;place-items:center;width:14px;height:14px;margin-left:6px;border:1px solid currentColor;border-radius:50%;font-size:10px;font-weight:700;font-style:normal;line-height:1;vertical-align:1px}
+.lvrow .q::before{content:"i"}
+.lvrow:hover .q,.lvrow:focus-visible .q{color:var(--accent)}
+.lvrow:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+/* (pressed with a finger the row is 44 high; the line does not grow with it) */
+@media (pointer:coarse),(max-width:700px){ .lvrow::after{content:"";position:absolute;inset:calc((100% - 44px)/2) 0} }
+/* THE GUIDE: the same bar, larger, each part labelled where it stands */
+#lguide{width:min(380px,calc(100vw - 24px));font-size:13px;line-height:1.4}
+#lguide header{display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--line2)}
+#lguide h3{border:0}
+#lguide .lgx{min-width:44px;min-height:44px;margin-right:4px;border-radius:8px;font-size:20px;color:var(--ink2)}
+#lguide .lgx:hover{background:var(--chip)}
+#lguide .lgbar{display:grid;gap:6px;margin:14px 16px 10px;white-space:normal}
+#lguide .lgbar .lb{display:block;width:auto;height:12px;border-radius:6px}
+#lguide .lgbar .lb i{border-radius:6px}
+#lguide .lgbar .lb u{top:-4px;bottom:-4px}
+#lguide .lgbar b{min-width:0;text-align:left}
+#lguide .lgline{position:relative;justify-self:start;white-space:nowrap;color:var(--ink2)}
+#lguide .lgends{display:flex;justify-content:space-between;gap:12px;color:var(--ink2)}
+#lguide .lgline b,#lguide .lgends b{color:var(--ink)}
+#lguide .lgkey{list-style:none;margin:0 16px;padding:0;display:grid;gap:6px}
+#lguide .lgkey li{display:grid;grid-template-columns:12px 1fr;gap:8px;align-items:baseline}
+#lguide .sw{width:12px;height:8px;border-radius:4px;background:var(--up)}
+#lguide .sw.warn{background:var(--warn)}
+#lguide p{margin:8px 16px 0;color:var(--ink2)}
+#lguide p:last-child{margin-bottom:16px}
+#lguide p b{color:var(--ink);white-space:nowrap}
+.warnink{color:var(--warn)}
+
+/* a loan and what it costs now, one line: what is owed @ the rate it runs at (an APR) */
+.loan{font-weight:550}
+.loan .cost{font-weight:450;color:var(--ink2)}
+/* (a figure and its token stay together, and so "@" and its rate: a line breaks between the loan and its rate, never inside one) */
+.loan [data-owed],.loan .cost{white-space:nowrap}
+/* A LOAN AND ITS RATE ARE ONE LINE (the head's Borrowed; of an order that borrows, Borrows; a position's Borrowed):
+   the rate beside the loan, and under it only where the two do not fit beside each other in their place (names at
+   their limit, large figures). */
+.loan.stack{display:flex;flex-direction:row;flex-wrap:wrap;align-items:baseline;justify-content:flex-end;gap:0 5px;line-height:1.3;text-align:right}
+/* the liq. price; in a position's row, under it, small, where a day's interest moves it to */
+.liq{display:inline-flex;flex-direction:column;align-items:flex-end;line-height:1.2}
+/* (words to be read, not a faint note: the ink of a loan's interest, in a cell whose own small print is fainter) */
+.liq [data-drift]{font-size:11px;font-weight:450;color:var(--ink2)}
+.stat .liq{align-items:flex-start}
+
+/* the form: how the account stands, above the order.
+   THE HEAD'S HEIGHT IS ONE CONSTANT (margin.tsx): its lines are always there, each is ONE LINE OF TEXT of the one
+   height `--line`, and the balance is two of them, a token each. Nothing a press changes adds a line, takes one
+   away or makes one taller, so nothing under the head moves.
+   NO LINE TAKES A SECOND LINE OF TEXT, at any width. A line is one row of pieces: its name, then (pushed to the
+   right) a figure, its token, a loan's rate. Where the row has not the room, THE TOKEN'S NAME GIVES WAY FIRST, cut
+   with "…" down to its first letters (the whole of it is the token's tip, under the pointer and at a press:
+   token.tsx; a name of five letters or fewer is never cut); only then the line's own name gives way. A FIGURE AND
+   A LOAN'S RATE NEVER GIVE WAY and nothing hides a part of them.
+   (So that the pieces of a figure with its token, and of a loan with its rate, are pieces of the line itself and
+   give way in that order, what groups them has no box of its own here: `display:contents`.) */
+.mhead{--line:22px;--gap:2px;margin:6px 12px 0;padding:4px 10px;border:1px solid var(--line2);border-radius:8px;display:grid;grid-template-columns:minmax(0,1fr);gap:var(--gap);font-size:13px;background:var(--bg)}
+.mhead>.mbal{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--gap)}
+.mhead>div:not(.mbal),.mhead>.lvrow,.mhead>.mbal>div{display:flex;align-items:center;height:var(--line);min-width:0;white-space:nowrap}
+.mhead>div>span:first-child,.mhead>.lvrow>span:first-child,.mhead>.mbal>div>span:first-child{flex:0 1 auto;min-width:0;margin-right:auto;padding-right:10px;overflow:hidden;text-overflow:ellipsis;color:var(--ink2)}
+.mhead .mlv{display:inline-flex;align-items:center;gap:8px;flex:none}
+.mhead .liq,.mhead .dim,.mhead .loan .cost{flex:none}
+.mhead .of,.mhead .loan,.mhead .loan [data-owed]{display:contents}
+.mhead .of{font-weight:550}
+.mhead .tok{flex:0 1000000 auto;min-width:calc(1.25em + .3em + 3ch);margin-left:.3em}
+.mhead .tok:has(>.nm.short){flex:none;min-width:0}
+.mhead .loan .cost{margin-left:5px}
+/* (a line of the head with nothing to say, a token the account has none of: no figure, and not written as one) */
+.mhead .dim{font-weight:400}
+/* ON A PHONE THE HEAD IS AS LOW AS IN THE SHORTEST WINDOW OF THREE COLUMNS (the denser form, below, is for three
+   columns under a pointer that hits small things; this is everywhere else). Its five lines always stand, and a
+   phone's height is short of them: with the head lower an order's lines keep room in the window. No press area is
+   made lower by it: a token and the margin level are pressed over 44 px whatever the line's height. */
+@media (max-width:1100px),(pointer:coarse),(pointer:none){ .mhead{--line:20px;--gap:0px;padding-top:3px;padding-bottom:3px} }
+.mhead[data-standing=near]{border-color:var(--warn);background:var(--warn-soft)}
+.mhead[data-standing=under]{border-color:color-mix(in srgb,var(--warn) 50%,var(--line))}
+/* THE AMOUNT'S LABEL ROW IS ONE LINE HIGH WHATEVER IT SAYS: "Max" and its figure are a row of their own, each piece
+   at the row's middle. (Set in a line of text, a token's coin stands at the middle of the letters and makes the line
+   a little higher than a dash does: the amount under it would step each time the most is asked again.) */
+#form .fld>.lrow{display:flex;justify-content:space-between;gap:10px;white-space:nowrap}
+#form .fld>.lrow>span+span,#form .lrow b{display:flex;align-items:center;gap:.3em;min-width:0}
+#form .lrow b{color:var(--ink);font-weight:550}
+.sum .lvl{color:var(--ink)}
+#form .sum .lvl .lb{width:56px}
+#form .sum b{text-align:right}
+/* (ex.css dims every span of the summary: what is owed is a figure, its cost the smaller line under it) */
+#form .sum .loan [data-owed]{color:var(--ink)}
+#form .sum .loan .cost{font-size:12px}
+.mhead .loan{line-height:1.2}
+.mhead .loan .cost{font-size:11.5px}
+#form[data-mode=margin] .sum>div>span:first-child{white-space:nowrap}
+/* (with its header and the line under Max the margin form is taller than the spot one: its summary is set closer, so the
+   Limit tab with the fold closed is all in a 900 px window) */
+#form[data-mode=margin] .sum{margin-top:6px;padding-top:6px;gap:2px}
+/* THE LINES OF WHAT THE ORDER DOES HAVE THEIR PLACES (margin.tsx), AND EACH IS ONE LINE OF TEXT OF ONE HEIGHT whatever
+   it says: a dash, a figure, a figure with its coin and a rate, the level's bar. So the room of the lines is that of
+   the kind of order and not of its figures, and nothing under them moves when figures come, change or go. A line too
+   long for its place takes no second one: the token's name gives way, cut with "…" (the whole of it under the
+   pointer and at a press), then the line's own name; the figure and the rate never. (As the lines of the head.) */
+#form[data-mode=margin] #mlines{--mline:18px;grid-template-columns:minmax(0,1fr)}
+#form[data-mode=margin] #mlines>div:not(.note){align-items:center;height:var(--mline);min-width:0;gap:0;margin-top:0;white-space:nowrap}
+#form[data-mode=margin] #mlines>div:not(.note)>span:first-child{flex:0 1 auto;min-width:0;margin-right:auto;padding-right:10px;overflow:hidden;text-overflow:ellipsis}
+#form[data-mode=margin] #mlines>div:not(.note)>b,#form[data-mode=margin] #mlines .loan [data-owed]{display:contents}
+#form[data-mode=margin] #mlines .tok{flex:0 1000000 auto;min-width:calc(1.25em + .3em + 3ch);margin-left:.3em}
+#form[data-mode=margin] #mlines .tok:has(>.nm.short){flex:none;min-width:0}
+#form[data-mode=margin] #mlines .cost,#form[data-mode=margin] #mlines .tail,#form[data-mode=margin] #mlines .dim,#form[data-mode=margin] #mlines .lvl{flex:none}
+#form[data-mode=margin] #mlines .cost{margin-left:5px}
+#form[data-mode=margin] #mlines .tail{margin-left:.3em;color:inherit}
+#form[data-mode=margin] #mlines .dim{font-weight:400}
+/* THE LINES GIVE WAY BEFORE THE FORM LEAVES THE WINDOW (form.tsx `useHeldLines`, lib/held.ts): held to the room there
+   is, they scroll inside their own height. Nothing of this where the form fits. ONE RULE AT EVERY WIDTH, in both
+   forms (the spot form's list, `#lines`, is held only to its own places, when a line that is seldom there stands).
+   THE LINES THAT SAY WHAT THE ORDER COSTS ARE THE LAST TO LEAVE THE VIEW (which they are, and in what order: the
+   form's own list, margin.tsx and form.tsx `KEEPS`; the form marks them, `data-kept`).
+   WITH ROOM FOR ANOTHER LINE BESIDES THEM (`data-keeps=foot`) they stay at the foot of the list and the others pass
+   under them: what an order costs is in view with the button whatever the lines are scrolled to, and a line that is
+   brought into view is brought over the kept lines, not under them (`--kept-lines`: the room they take with the gap
+   over them; `--kept-top`: where the first of them begins, from the box's foot). A SURCHARGE'S LINE IS PART OF THE
+   FEE (it says why the fee is what it is): the two are kept or leave together, the surcharge right under the fee.
+   WHERE THEY ARE ALL THE ROOM HAS (`data-keeps=first`) no place is held for the others: the list begins with the
+   kept lines, in the list's own order, nothing is kept at its foot, and every other line is a scroll of the list
+   away, under them.
+   THE SIGN THAT MORE LINES ARE A SCROLL AWAY NEVER LIES OVER A LINE'S LETTERS, and darkens the panel in both schemes
+   (on the dark scheme a shade of the ink's colour is a light band, and reads as a fault). The box ends at the foot of
+   a line: a shade laid over its edge would lie over the line there. So what says that more lines are below is the
+   kept lines' own top edge, 2 px of the shade's tone in the gap over the first of them (no more than that gap); and
+   what says that more are above stands in the box's own room over its first line. Both go at the end they speak
+   of. WHERE THE LIST BEGINS WITH THE KEPT LINES there is ONE sign, the same 2 px, over the first line in view, in
+   the box's own room over it. It stands as long as the list is held, at its top and scrolled (a line is a scroll
+   away, one way or the other), and NOTHING is drawn under the last line in view: the button's box follows it. */
+:is(#mlines,#lines)[data-held]{overflow:hidden auto;overscroll-behavior:contain;align-content:start;scroll-padding:var(--pad) 0 var(--kept-lines);
+  background:linear-gradient(var(--panel),var(--panel)) top/100% 9px no-repeat local,linear-gradient(var(--panel),var(--panel)) left 0 bottom var(--kept-top)/100% 9px no-repeat local,
+    linear-gradient(var(--shade),transparent) top/100% 4px no-repeat scroll,linear-gradient(var(--shade),var(--shade)) left 0 bottom var(--kept-top)/100% min(2px,var(--lgap)) no-repeat scroll}
+:is(#mlines,#lines)[data-held][data-keeps=first]{background:linear-gradient(var(--shade),var(--shade)) left 0 top calc(var(--pad) - 2px)/100% 2px no-repeat scroll}
+:is(#mlines,#lines)[data-held]:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+:is(#mlines,#lines)[data-keeps=foot]>[data-kept]{position:sticky;z-index:2;background:var(--panel);box-shadow:0 var(--lgap) 0 var(--panel)}
+:is(#mlines,#lines)[data-keeps=first]>[data-kept]{order:-1}
+/* (a kept line is a layer of its own: the whole of a token pressed in it opens over the button's box, as from any other line) */
+:is(#mlines,#lines)[data-held]>div:has(.tok.turned){z-index:4}
+/* (A HELD LIST ENDS AT THE FOOT OF ITS LAST LINE: a token of that line is pressed over its 44 px from the line's foot
+   upward. Nothing of it then reaches under the list's end, and the list scrolls no further than its lines: scrolled to
+   its end it shows its last lines whole, the first of the kept lines among them.) */
+#form.panel :is(#mlines,#lines)[data-held]>div:last-child .tok::before,
+#form.panel :is(#mlines,#lines)[data-keeps=first]>div:nth-last-child(1 of :not([data-kept])) .tok::before{top:auto;bottom:0;transform:translateX(-50%)}
+/* (the list is held to the room over the button's box, to the pixel where that room is just its lines: it stands
+   over the box by its own measure. The few points the page keeps free over the box, for the ring of a field that has
+   the focus, are not asked of the list nor of its last line: brought into view, neither moves the page. Where the
+   list begins with the kept lines nothing is kept at its foot, and a line brought into view comes to stand at the
+   box's own foot: it asks those few points of the page no more than the box does, and of its own box all of itself.) */
+:is(#mlines,#lines)[data-held],:is(#mlines,#lines)[data-held]>div:last-child{scroll-margin-bottom:-4px}
+:is(#mlines,#lines)[data-held][data-keeps=first]{scroll-padding-bottom:4px}
+:is(#mlines,#lines)[data-keeps=first]>div{scroll-margin-bottom:-4px}
+#form[data-mode=margin] .sides{padding-top:8px}
+#form[data-mode=margin] #go{margin-top:9px}
+/* THE BUTTON IS OF ONE HEIGHT, WHATEVER IT SAYS. The reason it is off is words, not a short label, and may take two
+   lines: two lines stand within the button's least height in every layout (no space is added over and under them),
+   and words that would take more end with "…" on the second (all of them are the button's tip). So the market, which
+   can turn an order that would go into one the exchange would refuse, changes neither where the button stands nor how
+   high it is, nor where the room under it stands. */
+#form[data-mode=margin] #go.why{padding-top:0;padding-bottom:0}
+#form[data-mode=margin] #go .says{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+/* THE ROOM UNDER THE BUTTON (margin.tsx `#under`) IS OF ONE HEIGHT, WHATEVER STANDS IN IT, and nothing stands between
+   the lines and the button: so the button, and what is under it, stay where they are when the market turns an order
+   that would go into one the exchange would refuse, and back. What a refusal offers (the most that passes, the
+   nearest prices: presses under the button, which is off) is ONE LINE there; where nothing is offered, the page's
+   words of the last press. The two have the one cell: an offer is shown in place of those words, which keep their
+   room (they may be longer than a line) and are seen again when the offer has gone.
+   `--uline`: the line's height; `--upress`: the height a press of the offer takes, the line at its middle;
+   `--ugap`: THE CLEAR SPACE BETWEEN THE BUTTON AND THAT PRESS, which a finger does not miss: the press of the offer
+   begins 8 px under the button's lower edge and ends at the foot of the box kept at the window's edge (the box's own
+   12 px under the line), and no part of it lies on the button's. THE PAGE'S WORDS OF THE LAST PRESS are a line of
+   that height too (their own line-height): "Details" beside them, 44 px to a finger and on the words' own baseline,
+   then begins 8 px under the button as an offer does. (The spot form keeps the same room under its button, so that
+   the button stands at one place in both: ex.css.) */
+#form[data-mode=margin] #under{--uline:20px;--upress:44px;--ugap:8px;display:grid;grid-template-columns:minmax(0,1fr);margin:calc(var(--ugap) + (var(--upress) - var(--uline))/2) 12px 0;min-height:var(--uline)}
+#form[data-mode=margin] #under>*{grid-area:1/1;min-width:0}
+#form[data-mode=margin] #under>#msg{margin:0;line-height:var(--uline)}
+#form[data-mode=margin] #under>#offers+#msg{visibility:hidden}
+#form .offers{display:flex;align-items:center;align-self:start;gap:0 10px;height:var(--uline);font-size:13px;color:var(--ink2);white-space:nowrap}
+/* (the press begins at the form's left edge, where every label of the form begins: its own padding stands outside the
+   line, so that the most and what it borrows have the whole line for themselves; what it borrows gives way where the
+   line has not the width for both) */
+#form .offers .mini{flex:none;min-height:var(--upress);margin:calc((var(--uline) - var(--upress))/2) 0 calc((var(--uline) - var(--upress))/2) -10px}
+#form .offers>span{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
+/* A DENSER MARGIN FORM IN A SHORT WINDOW. With its head and its lines the margin form with a position is taller than
+   a window of 800 has room for under the strip (and under Home's bar: a frame of 756). `--d` is what a press area
+   gives up: nothing in a window 940 high or higher (the form is as it was), 10 px in one of 760 or lower, in
+   proportion between; each height and gap gives up its share of it. Three columns and a pointer that hits small
+   things, only: where the form is pressed with a finger nothing is made lower (44 px stays the least). The Spot form
+   is not changed. */
+@media (min-width:1101px) and (pointer:fine){
+  #form[data-mode=margin]{--d:clamp(0px,calc((940px - 100vh)/18),10px)}
+  #form[data-mode=margin] .modes{margin-top:calc(12px - var(--d)*.4)}
+  #form[data-mode=margin] .modes button,#form[data-mode=margin] .sides button,#form[data-mode=margin] .types button,#form[data-mode=margin] .check{min-height:calc(44px - var(--d))}
+  #form[data-mode=margin] .mhead{--line:calc(22px - var(--d)*.2);--gap:calc(2px - var(--d)*.1);margin-top:calc(6px - var(--d)*.2);padding-top:calc(4px - var(--d)*.2);padding-bottom:calc(4px - var(--d)*.2)}
+  #form[data-mode=margin] .sum{gap:calc(2px - var(--d)*.1)}
+  #form[data-mode=margin] .mhead .mini{margin-top:calc(-9px - var(--d)*.2);margin-bottom:calc(-9px - var(--d)*.2)}
+  #form[data-mode=margin] .sides{padding-top:calc(8px - var(--d)*.2)}
+  #form[data-mode=margin] .types{padding-top:calc(8px - var(--d)*.4)}
+  #form[data-mode=margin]>.fld,#form[data-mode=margin] .pct{margin-top:calc(8px - var(--d)*.2)}
+  #form[data-mode=margin] .fld>span{margin-bottom:calc(4px - var(--d)*.1)}
+  #form[data-mode=margin] .inp,#form[data-mode=margin] .kind select{min-height:calc(46px - var(--d)*.8)}
+  #form[data-mode=margin] .inp input{height:calc(44px - var(--d)*.8)}
+  #form[data-mode=margin] .kind .info{height:calc(46px - var(--d)*.8)}
+  #form[data-mode=margin] .pct button,#form[data-mode=margin] .fold{min-height:calc(44px - var(--d)*1.4)}
+  #form[data-mode=margin] .fold{margin-top:calc(6px - var(--d)*.2)}
+  #form[data-mode=margin] .sum{margin-top:calc(6px - var(--d)*.2);padding-top:calc(6px - var(--d)*.2)}
+  #form[data-mode=margin] #go{margin-top:calc(9px - var(--d)*.3);min-height:calc(48px - var(--d)*.8)}
+  /* (the room under the button: the line 18 px, and a press of the offer 26 px, 4 px over the line and 4 px under it) */
+  #form[data-mode=margin] #under{--uline:18px;--upress:26px;margin-top:calc(8px - var(--d)*.4)}
+  /* (under the button: the form's own foot and the kept box's, which are one and the same 12 px) */
+  #form[data-mode=margin]{padding-bottom:calc(12px - var(--d)*.4)}
+  #form[data-mode=margin] .gobox{padding-bottom:calc(12px - var(--d)*.4);margin-bottom:calc(var(--d)*.4 - 12px)}
+}
+/* the button says why it is off, or what it offers in place: words, not a short label */
+#go.why,#go.offer{font-size:14px;line-height:1.25;white-space:normal;padding:6px 12px}
+#go.why:disabled{color:var(--ink2);font-weight:600}
+
+/* positions: a row for each market in which the person owes */
+#positions{display:grid}
+/* (one column no wider than the pane: what a row holds gives way inside it, the row never grows past the window) */
+.pos{position:relative;display:grid;grid-template-columns:minmax(0,1fr);gap:10px;padding:12px 12px 10px;border-bottom:1px solid var(--line2)}
+/* a close of the position is still being worked: a bar along the row's bottom edge, under its buttons (the item that
+   was pressed; it takes no room and covers no press) */
+.pos .pwork{position:absolute;left:0;right:0;bottom:0;height:3px;overflow:hidden;pointer-events:none;background:color-mix(in srgb,var(--accent) 24%,transparent)}
+.pos .pwork::after{content:"";position:absolute;top:0;bottom:0;left:0;width:35%;background:var(--accent);animation:pwork 1.1s linear infinite}
+@keyframes pwork{from{transform:translateX(-100%)}to{transform:translateX(286%)}}
+@media (prefers-reduced-motion:reduce){.pos .pwork::after{animation:none;width:100%}}
+.pos[data-standing=near]{box-shadow:inset 3px 0 0 var(--warn)}
+.pos header{display:flex;align-items:center;gap:6px 10px;flex-wrap:wrap}
+/* (the market's two names side by side: where both are longer than names are shown and the window is narrow, they give
+   way as names do) */
+.pos .pm{font-size:16px;min-width:0}
+.pos .psize{font-weight:550}
+.pos .sp{flex:1}
+.pos .ppl{display:flex;flex-direction:column;align-items:flex-end;line-height:1.2}
+.pos .ppl small{font-size:11px;color:var(--ink3)}
+.pos .ppl b{font-size:15px;font-weight:600;white-space:nowrap}
+.pos .ppl i{font-style:normal;font-weight:500;font-size:12.5px;margin-left:4px}
+.plevel{display:flex;align-items:center;gap:6px 10px;flex-wrap:wrap;font-size:13px}
+.plevel>span:first-child{color:var(--ink2)}
+.plevel .lvl .lb{width:150px}
+.pgrid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px 12px}
+.pgrid .stat b{font-size:14px;overflow-wrap:anywhere}
+.pgrid .stat.wide{grid-column:span 2}
+/* AN AMOUNT WIDER THAN ITS CELL (a figure of eight places under a long name, in the narrowest window of three columns):
+   THE NAME GIVES WAY, cut with "…" (the whole of it under the pointer and at a press, as a token's is everywhere);
+   THE FIGURE NEVER. The amount is a row of its own of two pieces, of which the token is the one that may shrink. */
+.pgrid .stat .of,.pgrid .stat .loan [data-owed]{display:inline-flex;align-items:center;gap:.3em;min-width:0;max-width:100%;vertical-align:middle}
+.pgrid .loan .cost{font-size:11.5px}
+/* (in a cell the loan starts at the cell's left edge, as every figure of the row does) */
+.stat .loan.stack{justify-content:flex-start;text-align:left;line-height:1.2}
+/* a waiting order that carries a loan */
+.pwait{display:flex;align-items:center;gap:6px 18px;flex-wrap:wrap;font-size:13px;padding:7px 10px;border:1px solid var(--line2);border-radius:8px}
+.pwait .pwo{font-weight:550}
+.pacts{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.pacts .ghost:disabled{color:var(--ink3);border-style:dashed;cursor:not-allowed}
+.pwhy{font-size:12.5px;color:var(--warn);background:var(--warn-soft);padding:3px 9px;border-radius:999px;white-space:nowrap}
+#acct th small{display:block;font-weight:400;white-space:normal}
+/* open orders: under an order of the margin account, the loan it carries and what its cancel repays */
+tr:has(+tr.oloan) td{border-bottom:0}
+/* (history: under a line of the margin account, what it borrowed, repaid, and the interest in that) */
+tr:has(+tr.hloan) td{border-bottom:0}
+#acct tr.hloan td{height:auto;padding-top:0;padding-bottom:7px;font-size:12.5px;color:var(--ink2)}
+#acct tr.oloan td{height:auto;padding:0 12px 9px;text-align:left;white-space:normal;font-size:12.5px;color:var(--ink2)}
+.oloan .oline{display:flex;justify-content:space-between;gap:2px 18px;flex-wrap:wrap}
+.oloan b{color:var(--ink);font-weight:550}
+
+/* the sheets */
+.mdlg .fld>span i{font-style:normal;font-weight:550;float:right}
+.mdlg .sum .lvl .lb{width:96px}
+.mdlg .mini:disabled{color:var(--ink3);cursor:not-allowed}
+/* TRANSFER: From, To and Amount on one grid, the labels one column and the boxes one width; between From and To the
+   press that turns the two round; the token is chosen at the amount; under it what the From place has, and Max */
+.tgrid{display:grid;grid-template-columns:max-content minmax(0,1fr);align-items:center;gap:6px 12px;margin:12px 12px 4px}
+.tgrid .lbl{font-size:13px;color:var(--ink2)}
+.tgrid .place{display:flex;align-items:center;gap:.4em;min-width:0;min-height:48px;padding:0 12px;border:1px solid var(--line2);border-radius:8px;font-weight:550}
+.tgrid .swap{grid-column:2;justify-self:center;display:grid;place-items:center;min-width:44px;min-height:44px;margin:-8px 0;border-radius:8px;color:var(--accent)}
+.tgrid .swap:hover{background:var(--chip)}
+.tgrid .seg{margin:0}
+.tgrid .tamt{display:flex;flex-wrap:wrap;gap:6px;min-width:0}
+.tgrid .tamt .inp{flex:1 1 104px;min-width:0;min-height:48px}
+.tgrid .tamt .seg{flex:0 1 auto;min-width:0}
+.tgrid .tamt .seg button{flex:1 1 auto;min-width:44px}
+.tgrid .avail{grid-column:2;display:flex;align-items:center;justify-content:flex-end;gap:8px;min-height:24px;font-size:13px;color:var(--ink2)}
+.tgrid .avail span{margin-right:auto}
+.tgrid .avail b{color:var(--ink);font-weight:550}
+.tgrid .avail .mini{margin:-10px -10px -10px 0}
+
+@media (max-width:700px){
+  .pgrid{grid-template-columns:1fr 1fr}
+  .plevel .lvl .lb{width:110px}
+  .pacts .close,.pacts .ghost{flex:1 1 40%}
+  .pos .ppl{align-items:flex-start;flex:1 1 100%}
+  .pos .sp{display:none}
+}
+
+/* The two borrow rates now, among the Pool tab's figures. */
+#brates{font-size:12px;color:var(--ink2);padding:2px 12px 0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#brates span{margin-right:10px}
+#brates b{font-weight:550;color:var(--ink);margin-right:10px}
+
+/* THE MARGIN FORM ON A PHONE (with ex.css's, of both forms).
+   THE HEAD IS LOWER STILL: its lines 18 px each, close under the row of Spot / Margin and Buy / Sell. No press
+   area is made lower by it (a token and the margin level are pressed over 44 px whatever the line's height).
+   "MARGIN LEVEL" AND "LIQ. PRICE" SHARE ONE LINE OF IT WHERE THE TWO FIT (`data-pairs=one`, which the head measures:
+   margin.tsx `useHeadFit`): two pairs, each its name and then its figure, the first from the left edge, the second
+   ending at the right edge, a gap between the two at least. Neither names a token, so the line fits whatever the
+   market's tokens are called; the order's lines under the head have a line more of the window for it. Where the two
+   do not fit one line they are two lines, name left and figure right as every line of the head: nothing is cut and
+   no type is smaller. (No piece of these two lines gives way on a phone, on one line or on two: so the head's
+   measure of what they take does not depend on how they then stand.)
+   THE LEVEL'S BAR IS HALF AS WIDE HERE (36 px, in the head's own line and nowhere else: the guide a press opens
+   draws it large) and its figure takes its own width and no more: so a loan's level, with its bar, and a price of six digits before the point fit one line with
+   the other in a window 390 wide. The words of a level that does not hold ("Near liq. price", "Under 1.25x") do
+   not: such a head is two lines there.
+   THE ROW OF PARTS IS FOUR PRESSES OF ONE WIDTH, 25% / 50% / 75% / Max, as in Spot: the most of an order is worked
+   out when one of them is pressed and stands nowhere before (margin.tsx).
+   (WHERE THE LINES ARE HELD TO THEIR ROOM, which lines stay in view, and the signs: the one rule of every width, above.) */
+@media (max-width:700px){
+  #form .mhead{--line:18px;margin-top:4px;padding-top:2px;padding-bottom:2px;column-gap:12px}
+  #form .mhead>.mpair>*{flex:none}
+  #form .mhead>.mpair>span:first-child{overflow:visible;padding-right:6px}
+  #form .mhead>.mpair .lvl{gap:6px}
+  #form .mhead>.mpair .lvl .lb{width:36px}
+  #form .mhead>.mpair .lvl b{min-width:0}
+  #form .mhead[data-pairs=one]{grid-template-columns:minmax(0,1fr) auto}
+  #form .mhead[data-pairs=one]>:not(.mpair){grid-column:1/-1}
+  #form .mhead[data-pairs=one]>.mpair>span:first-child{margin-right:0}
+  /* (the shared line is the head's last, and under the head the row of the kinds of order begins: there the level's
+     row is pressed over its 44 px from the head's foot upward, and takes nothing of that row's own height) */
+  #form .mhead[data-pairs=one]>.lvrow::after{inset:auto 0 -2px;height:44px}
+  /* THE HEAD IN A SHORT PHONE WINDOW (`data-fold`; margin.tsx `HeadPress`, lib/use.ts `useShort`) OPENS CLOSED: its
+     line of the margin level and the liq. price, the head 44 px high with that line at its middle (one line where the
+     two fit it beside the chevron, else two lines of 19 px), and at the line's right end the chevron of the head's
+     own press, drawn as the Advanced fold's. THE PRESS IS THE HEAD'S OWN BOX, those 44 px from edge to edge and
+     nothing outside them: a finger anywhere on the closed head opens it. THE MARGIN LEVEL'S ROW KEEPS ITS OWN PRESS,
+     which lies over that one and never under it, the head's 44 px high and nothing of it outside the head: from the
+     head's left edge to the end of the row. Where the two share the line the row ends before "Liq. price", and
+     that pair and the chevron are the head's press; where they are two lines the lines end 44 px before the head's
+     right edge, and that strip with the chevron in it is the head's press, 44 px each way.
+     (`--chev`: what the chevron takes of a shared line after the gap; margin.tsx reads it when it measures whether
+     the two fit one line.) OPEN, what is borrowed and the balance's two lines stand under that line, in place; the
+     line and its press stay where they were. */
+  #form .mhead[data-fold]{--chev:6px;position:relative;grid-template-columns:minmax(0,1fr) calc(var(--chev) + 15px);grid-template-rows:19px 19px;grid-auto-rows:auto}
+  #form .mhead[data-fold]>[hidden]{display:none}
+  #form .mhead[data-fold]>.mpair{grid-column:1;height:19px}
+  #form .mhead[data-fold]>:not(.mpair,.hfold){grid-column:1/-1}
+  #form .mhead[data-fold][data-pairs=one]{grid-template-columns:minmax(0,1fr) auto var(--chev);grid-template-rows:38px}
+  #form .mhead[data-fold][data-pairs=one]>.mpair{grid-column:auto;height:38px}
+  #form .mhead[data-fold]>.lvrow{z-index:1}
+  #form .mhead[data-fold]>.lvrow::after{inset:-3px 0 auto -11px;height:44px}
+  #form .mhead[data-fold]>.hfold{position:absolute;grid-area:auto;inset:-1px -1px auto;height:44px;display:flex;align-items:center;justify-content:flex-end;padding:0 12.5px 0 0;border-radius:8px;color:var(--ink2)}
+  #form .mhead[data-fold]>.hfold:hover{color:var(--ink)}
+  #form .mhead[data-fold]>.hfold::before{content:"";width:7px;height:7px;border-right:2px solid currentColor;border-bottom:2px solid currentColor;transform:translateY(-30%) rotate(45deg)}
+  #form .mhead[data-fold]>.hfold[aria-expanded=true]::before{transform:translateY(20%) rotate(225deg)}
+  #form .mhead[data-fold]>.hfold:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+  /* WITH NOTHING OWED THE HEAD IN A SHORT PHONE WINDOW IS THE BALANCE ALONE (`data-only`; margin.tsx `Balance`,
+     `balanceLines`): its name at the left and what the account holds at the right, written as the open head writes
+     it. The head is the same 44 px, and it has NO PRESS AND NO CHEVRON: the lines a press would open say nothing
+     there. THE CHEVRON'S ROOM STAYS EMPTY (the head's last 44 px): the balance has the room that the two lines of a
+     loan's head have, at every width, whatever it holds.
+     HOW IT STANDS (`data-lines`, said by the form once it has measured the pieces; before that, and as they are
+     measured, the pieces stand at their own widths and nothing gives way):
+      - `one`: the name and the one or two amounts on one line, wherever one line holds them;
+      - `under`: the second amount under the first, each at its line's right end, the name beside the first;
+      - `over`: the name on the first line, the amount (or the two, side by side) under it.
+     Two lines are 19 px each in the same 44, as "Margin level" and "Liq. price" have where those two do not fit one.
+     NO FIGURE IS EVER CUT, and where two lines hold everything nothing is. Where they do not, THE NAME GIVES WAY
+     beside the first amount (`under`), after it a token's long name, as everywhere on the page.
+     (`--amounts`: the gap between two amounts on one line; the form reads it as it measures.) */
+  #form .mhead[data-only]{--chev:6px;grid-template-columns:minmax(0,1fr) calc(var(--chev) + 15px);grid-template-rows:38px}
+  #form .mhead[data-only]>.mbal{--amounts:12px;grid-column:1;display:flex;flex-flow:row wrap;align-items:center;align-content:center;justify-content:flex-end;column-gap:var(--amounts);height:38px}
+  #form .mhead[data-only]>.mbal>div{flex:none;height:19px;justify-content:flex-end}
+  #form .mhead[data-only]>.mbal>div:first-child{flex:1 0 auto}
+  #form .mhead[data-only]>.mbal>div>span:first-child{flex:none}
+  #form .mhead[data-only]>.mbal>div+div>span:first-child{display:none}
+  #form .mhead[data-only] .of{display:flex;align-items:center;justify-content:flex-end;flex:none}
+  #form .mhead[data-only][data-lines=one]>.mbal{flex-wrap:nowrap}
+  #form .mhead[data-only][data-lines=under]>.mbal{flex-flow:column nowrap;justify-content:center;align-items:stretch}
+  #form .mhead[data-only][data-lines=under]>.mbal>div{flex:none}
+  #form .mhead[data-only][data-lines=under]>.mbal>div>span:first-child{flex:0 1000000 auto}
+  #form .mhead[data-only][data-lines=under] .of{flex:0 1 auto}
+  #form .mhead[data-only][data-lines=over]>.mbal{display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-rows:19px 19px;column-gap:0}
+  #form .mhead[data-only][data-lines=over]>.mbal>div{display:contents}
+  #form .mhead[data-only][data-lines=over]>.mbal>div>span:first-child{grid-area:1/1/2/3;justify-self:start;padding-right:0}
+  #form .mhead[data-only][data-lines=over]>.mbal>div>:last-child{grid-area:2/1;justify-self:end}
+  #form .mhead[data-only][data-lines=over]>.mbal>div+div>:last-child{grid-area:2/2;margin-left:var(--amounts)}
+}

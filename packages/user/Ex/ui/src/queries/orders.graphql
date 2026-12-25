@@ -1,1 +1,1 @@
-query($market: Int) { orders(market: $market) { id market side kind price { m x } remaining claimable open expires auto } }
+query($market: Int) { orders(market: $market) { id market side kind price { m x } remaining claimable open expires auto mode cancelRepays claimRepays } }

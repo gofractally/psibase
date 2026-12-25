@@ -43,12 +43,14 @@
 //! `too few shares`.
 
 use ex_model::check::{check_invariants, check_state};
+use ex_model::clock::slow_at;
 use ex_model::fault::{Fault, Faults};
 use ex_model::ledger::{flags, terms};
 use ex_model::math::{back, can_buy, cmp_price_ratio, ASK, BID, BUY, PRICES};
 use ex_model::model::{
     Action, Answer, EnterResult, Event, Gen, Level, Market, Order, OrderInput, Outcome,
 };
+use ex_model::stage2::{Market2, Queue};
 use ex_model::wide::w;
 use ex_model::{Address, Ledger, Model, Pair, Price, Ratio, Token};
 use std::collections::BTreeMap;
@@ -133,11 +135,15 @@ fn planted(rng: &mut Rng) -> Model {
             y,
             fx,
             fy,
+            sx: 0,
+            sy: 0,
             t,
             k: x as u128 * y as u128,
             unclaimed: [0, 0],
             last: None,
             next_g: 0,
+            base_name: String::new(),
+            quote_name: String::new(),
         };
         // Three places for bids at and under a centre, three for asks over
         // it; the centre anywhere from four grid prices under the pool's
@@ -216,6 +222,22 @@ fn planted(rng: &mut Rng) -> Model {
     m.next_order = orders.len() as u64 + 1;
     m.max_levels = [1, 2, 32][rng.below(3) as usize];
     (m.markets, m.levels, m.orders) = (markets, levels, orders);
+    // Stage 2: a market has its figures from its creation (actions-2.md rule 3):
+    // the defaults, the clock at the pool's own price, no queue.
+    let params = m.s2.defaults;
+    for (id, market) in &m.markets {
+        m.s2.markets.insert(
+            *id,
+            Market2 {
+                params,
+                time: TIME,
+                slow: slow_at(market.x, market.y),
+                dev: ex_model::clock::Deviation::at(market.x, market.y, TIME),
+                exit_due: [0, 0],
+                queue: Queue::default(),
+            },
+        );
+    }
     m.at_block(1);
     check_state(&m).unwrap_or_else(|t| panic!("a planted state is no state: {t}"));
     m
@@ -251,6 +273,8 @@ fn built(rng: &mut Rng) -> Model {
                 base_amount: x0,
                 quote_amount: y0,
                 fee_ppm: FEES[rng.below(5) as usize],
+                base_name: String::new(),
+                quote_name: String::new(),
             },
         )
         .expect("a market");

@@ -312,7 +312,21 @@ impl Rig {
                 base_amount,
                 quote_amount,
                 fee_ppm,
-            } => b.create_market(sender, *base, *quote, *base_amount, *quote_amount, *fee_ppm),
+                base_name,
+                quote_name,
+            } => {
+                // The model writes no name as the empty text.
+                b.create_market_named(
+                    sender,
+                    *base,
+                    *quote,
+                    *base_amount,
+                    *quote_amount,
+                    *fee_ppm,
+                    (!base_name.is_empty()).then_some(base_name.as_str()),
+                    (!quote_name.is_empty()).then_some(quote_name.as_str()),
+                )
+            }
             A::EnterPool {
                 market,
                 base,
@@ -370,6 +384,8 @@ impl Rig {
                 to,
                 amount,
             } => return b.transfer(sender, *token, real(from), real(to), *amount),
+            A::Two(model::stage2::Action2::SetOpen { bits }) => b.set_open(sender, *bits),
+            A::Two(model::stage2::Action2::Poke { market }) => b.poke(sender, *market),
             other => panic!("the rig does not play {other:?}"),
         };
         done.refused
@@ -479,8 +495,19 @@ impl Rig {
             .expect("the mock's open block")
             .events;
         let packed: Vec<Vec<u8>> = said.iter().map(ex_mock_backends::ex::packed).collect();
-        if packed.len() != ours.len() || packed.iter().zip(&ours).any(|(p, e)| *p != e.event) {
-            let theirs: Vec<String> = ours.iter().map(|e| hex(&e.event)).collect();
+        // (The protections' events, 8 and above, are not the mock's yet: it
+        // says stage 1's. They are left out of THIS comparison and are
+        // still delivered below, as a node delivers them.)
+        let stage1: Vec<&&EmittedEvent> = ours
+            .iter()
+            .filter(|e| {
+                event_wire::unpack(&e.event)
+                    .and_then(|(_, body)| event_wire::unpack_body(body))
+                    .is_some_and(|(_, index, _)| index < crate::ui::CLOCK_CHANGED)
+            })
+            .collect();
+        if packed.len() != stage1.len() || packed.iter().zip(&stage1).any(|(p, e)| *p != e.event) {
+            let theirs: Vec<String> = stage1.iter().map(|e| hex(&e.event)).collect();
             let mine: Vec<String> = said
                 .iter()
                 .zip(&packed)
@@ -718,7 +745,12 @@ impl Rig {
             .into_iter()
             .map(|token| (token, self.held_of(&user, token)))
             .collect();
-        played::wallet_live_answer(query, !user.is_empty(), Some(Ok(rows)))
+        // (Where the wallet cannot say the rows, `fail_held`, it says so in its words: issue 3015.)
+        let rows = match &self.wallet.fail_held {
+            Some(words) => Err(words.clone()),
+            None => Ok(rows),
+        };
+        played::wallet_live_answer(query, !user.is_empty(), Some(rows))
     }
 
     /// A live query on the wallet's plugin, as the real one serves it: its

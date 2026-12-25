@@ -25,15 +25,16 @@ import { softPasskeys } from "../../../Vault/e2e/soft-passkey.mjs";
 import { firstContact } from "../../../Supervisor/ui/e2e/first-contact.mjs";
 import { CA, HOST, ONLY_THIS_MACHINE, OUT, PORT, PROXY, PROXY_PORT, ROOT, handOff, originOf } from "./chain-lib.mjs";
 import { T, check, counts, keysInto, press, restInHome, type, until, words } from "./press.mjs";
-import { engineOf, stopOf } from "./walk-rules.mjs";
+import { engineOf, stopOf, stopsOf } from "./walk-rules.mjs";
 
 export { PATIENCE, T, check, choose, counts, homeDrawn, inView, keysInto, note, notes, press, red, reds, scrolled, type, until, words } from "./press.mjs";
 
 // A RUN NAMES ITS ENGINE, and where it is to stop if anywhere, AND BOTH ARE HELD TO THEIR NAMES BEFORE ANYTHING IS
 // ASKED OF A CHAIN (walk-rules.mjs): a name that is neither engine is not walked as Chromium, and a name that is no
-// place of the walk's is not walked past.
+// place of the walk's is not walked past. EACH WALK HAS ITS OWN PLACES (`stopsOf`, by the file node was started
+// with): the exchange's walk and the margin walk are stopped each at its own, and a walk that has none at none.
 export const ENGINE = engineOf(process.env.ENGINE);
-export const STOP = stopOf(process.env.STOP);
+export const STOP = stopOf(process.env.STOP, stopsOf(process.argv[1]));
 export const HOME = originOf("home");
 export const WWW = originOf("www");
 export const SHOTS = path.join(OUT, "shots");

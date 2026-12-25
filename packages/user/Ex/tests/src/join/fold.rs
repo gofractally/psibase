@@ -31,7 +31,7 @@ const QUERIES: [&str; 4] = [
 
 /// A fresh read of everything the plugin holds, from the REAL query
 /// service, by the plugin's own queries and parsers.
-fn fresh(rig: &mut Rig) -> Picture {
+pub(super) fn fresh(rig: &mut Rig) -> Picture {
     let block = rig.head();
     let base = wire::base(rig.ask(None, &wire::base_query()).as_bytes(), block).unwrap();
     let open = wire::open(rig.ask(None, &wire::open_query(1, 100)).as_bytes(), block)
@@ -318,6 +318,8 @@ fn every_intents_bytes_are_accepted_by_the_service_and_do_what_the_intent_means(
             base_amount: 10_000_000,
             quote_amount: 20_000_000,
             fee_ppm: 3000,
+            base_name: String::new(),
+            quote_name: String::new(),
         }],
     );
     let market = 1u32;
@@ -533,122 +535,107 @@ fn every_intents_bytes_are_accepted_by_the_service_and_do_what_the_intent_means(
 
 /// The page's query files with the variables a page sends (a u64 as its
 /// decimal text, as `ui/src/hooks-live.ts` writes it).
-const PAGE: [(&str, &str, &str); 23] = [
-    (
-        "auto-permission",
-        include_str!("../../../ui/src/queries/auto-permission.graphql"),
-        "{}",
-    ),
-    (
-        "balances",
-        include_str!("../../../ui/src/queries/balances.graphql"),
-        "{}",
-    ),
-    (
-        "balances of two",
-        include_str!("../../../ui/src/queries/balances.graphql"),
-        r#"{"tokens":[1,3]}"#,
-    ),
-    (
-        "book",
-        include_str!("../../../ui/src/queries/book.graphql"),
-        r#"{"market":1}"#,
-    ),
-    (
+/// One query of the page: what it is called here, ITS FILE in
+/// `ui/src/queries` (without `.graphql`), the file's text, the variables.
+macro_rules! page {
+    ($label:expr, $file:literal, $variables:expr) => {
+        (
+            $label,
+            $file,
+            include_str!(concat!("../../../ui/src/queries/", $file, ".graphql")),
+            $variables,
+        )
+    };
+}
+
+// The query files of the page's folder, by name: fixed when this is
+// built (`service/build.rs`; a test module is given no folder listing).
+include!(concat!(env!("OUT_DIR"), "/page_queries.rs"));
+
+/// EVERY QUERY FILE OF THE PAGE IS IN `PAGE`. A file the page gets and
+/// this list does not name was held to nothing here, in silence. (It
+/// reads the folder's file NAMES; what a file asks is opened below.)
+#[test]
+fn every_query_file_of_the_page_is_in_the_joins_list() {
+    let named: std::collections::BTreeSet<&str> = PAGE.iter().map(|q| q.1).collect();
+    let found: std::collections::BTreeSet<&str> = PAGE_QUERY_FILES.iter().copied().collect();
+    assert!(
+        found.len() > 20,
+        "the page's folder was not listed: {found:?}"
+    );
+    let unnamed: Vec<&&str> = found.difference(&named).collect();
+    assert!(
+        unnamed.is_empty(),
+        "query files of ui/src/queries that the join's PAGE list does not name: {unnamed:?}"
+    );
+}
+
+const PAGE: [(&str, &str, &str, &str); 28] = [
+    page!("auto-permission", "auto-permission", "{}"),
+    page!("balances", "balances", "{}"),
+    page!("balances of two", "balances", r#"{"tokens":[1,3]}"#),
+    page!("book", "book", r#"{"market":1}"#),
+    page!(
         "candles",
-        include_str!("../../../ui/src/queries/candles.graphql"),
-        r#"{"market":1,"interval":60,"last":50}"#,
+        "candles",
+        r#"{"market":1,"interval":60,"last":50}"#
     ),
-    (
+    page!(
         "candles of a day",
-        include_str!("../../../ui/src/queries/candles.graphql"),
-        r#"{"market":1,"interval":86400}"#,
+        "candles",
+        r#"{"market":1,"interval":86400}"#
     ),
-    (
-        "has-permission",
-        include_str!("../../../ui/src/queries/has-permission.graphql"),
-        r#"{"token":1}"#,
-    ),
-    (
-        "market",
-        include_str!("../../../ui/src/queries/market.graphql"),
-        r#"{"id":1}"#,
-    ),
-    (
-        "markets",
-        include_str!("../../../ui/src/queries/markets.graphql"),
-        r#"{"first":100}"#,
-    ),
-    (
-        "orders",
-        include_str!("../../../ui/src/queries/orders.graphql"),
-        "{}",
-    ),
-    (
-        "orders of a market",
-        include_str!("../../../ui/src/queries/orders.graphql"),
-        r#"{"market":2}"#,
-    ),
-    (
+    page!("has-permission", "has-permission", r#"{"token":1}"#),
+    page!("market", "market", r#"{"id":1}"#),
+    page!("markets", "markets", r#"{"first":100}"#),
+    page!("orders", "orders", "{}"),
+    page!("orders of a market", "orders", r#"{"market":2}"#),
+    page!(
         "parse-price",
-        include_str!("../../../ui/src/queries/parse-price.graphql"),
-        r#"{"market":1,"side":"BUY","text":"1.95"}"#,
+        "parse-price",
+        r#"{"market":1,"side":"BUY","text":"1.95"}"#
     ),
-    (
+    page!(
         "pool-entry",
-        include_str!("../../../ui/src/queries/pool-entry.graphql"),
-        r#"{"market":1,"base":"30000","quote":"70000"}"#,
+        "pool-entry",
+        r#"{"market":1,"base":"30000","quote":"70000"}"#
     ),
-    (
+    page!(
         "pool-history",
-        include_str!("../../../ui/src/queries/pool-history.graphql"),
-        r#"{"market":1,"interval":60,"last":50}"#,
+        "pool-history",
+        r#"{"market":1,"interval":60,"last":50}"#
     ),
-    (
+    page!(
         "quote",
-        include_str!("../../../ui/src/queries/quote.graphql"),
-        r#"{"market":1,"side":"BUY","amount":"50000","limitQuote":"205","limitBase":"100","kind":"STANDARD"}"#,
+        "quote",
+        r#"{"market":1,"side":"BUY","amount":"50000","limitQuote":"205","limitBase":"100","kind":"STANDARD"}"#
     ),
-    (
+    page!(
         "quote of a market order",
-        include_str!("../../../ui/src/queries/quote.graphql"),
-        r#"{"market":1,"side":"SELL","amount":"50000","limitQuote":"1","limitBase":"1000","atLeast":"0"}"#,
+        "quote",
+        r#"{"market":1,"side":"SELL","amount":"50000","limitQuote":"1","limitBase":"1000","atLeast":"0"}"#
     ),
-    (
-        "rate-history",
-        include_str!("../../../ui/src/queries/rate-history.graphql"),
-        r#"{"market":1,"token":1,"interval":60}"#,
+    page!("side-pools-of", "side-pools-of", r#"{"market":1}"#),
+    page!("stamp", "stamp", "{}"),
+    page!("stops", "stops", "{}"),
+    page!("trades", "trades", r#"{"market":1,"last":50}"#),
+    page!("margin-market", "margin-market", r#"{"market":1}"#),
+    page!(
+        "margin-move",
+        "margin-move",
+        r#"{"market":1,"token":1,"amount":"1000","from":"SPOT","to":"MARGIN"}"#
     ),
-    (
-        "side-pools-of",
-        include_str!("../../../ui/src/queries/side-pools-of.graphql"),
-        r#"{"market":1}"#,
+    page!("positions", "positions", "{}"),
+    page!("positions of a market", "positions", r#"{"market":1}"#),
+    page!(
+        "order-most",
+        "order-most",
+        r#"{"market":1,"side":"SELL","limitQuote":"1","limitBase":"1000","taking":true}"#
     ),
-    (
-        "stamp",
-        include_str!("../../../ui/src/queries/stamp.graphql"),
-        "{}",
-    ),
-    (
-        "stops",
-        include_str!("../../../ui/src/queries/stops.graphql"),
-        "{}",
-    ),
-    (
-        "trades",
-        include_str!("../../../ui/src/queries/trades.graphql"),
-        r#"{"market":1,"last":50}"#,
-    ),
-    (
-        "history-state",
-        include_str!("../../../ui/src/queries/history-state.graphql"),
-        "{}",
-    ),
-    (
-        "history",
-        include_str!("../../../ui/src/queries/history.graphql"),
-        r#"{"last":20}"#,
-    ),
+    page!("wallet-tokens", "wallet-tokens", "{}"),
+    // (The person's history is the LAST: the test below reads it there.)
+    page!("history-state", "history-state", "{}"),
+    page!("history", "history", r#"{"last":20}"#),
 ];
 
 #[psibase::test_case(packages("Tokens", "Ex"))]
@@ -682,7 +669,7 @@ fn the_pages_queries_are_answered_by_the_plugin_over_the_chain_as_over_the_mock(
     rig.sign_in(ALICE);
     let opened: Vec<Query> = PAGE
         .iter()
-        .map(|(_, text, variables)| rig.open(text, variables))
+        .map(|(_, _, text, variables)| rig.open(text, variables))
         .collect();
     rig.roll();
     let over_chain: Vec<Value> = opened.iter().map(|query| rig.latest(query)).collect();
@@ -693,7 +680,7 @@ fn the_pages_queries_are_answered_by_the_plugin_over_the_chain_as_over_the_mock(
     host.sign_in(ALICE);
     let prepared: Vec<(Prepared, u64)> = PAGE
         .iter()
-        .map(|(_, text, variables)| {
+        .map(|(_, _, text, variables)| {
             let prepared = Prepared::new(text);
             let watch = host.watch(prepared.request(variables));
             (prepared, watch)
@@ -708,7 +695,7 @@ fn the_pages_queries_are_answered_by_the_plugin_over_the_chain_as_over_the_mock(
         .collect();
 
     let mut differences = Vec::new();
-    for (((name, _, _), chain), mock) in PAGE.iter().zip(&over_chain).zip(&over_mock) {
+    for (((name, _, _, _), chain), mock) in PAGE.iter().zip(&over_chain).zip(&over_mock) {
         assert!(
             chain.get("data").is_some_and(|d| !d.is_null()),
             "{name}: the plugin answers nothing over the chain: {chain}"
@@ -982,7 +969,24 @@ fn the_services_quote_and_the_plugins_own_say_the_same(chain: Chain) -> Result<(
         ("BUY", 1, 150, 100, "STANDARD", None),
     ];
     const FIELDS: &str =
-        "base quote fee atMost levels restsAt { m x } rests returned minimum leastTake reach { m x } refused";
+        "base quote fee atMost levels restsAt { m x } rests returned minimum leastTake reach { m x } refused surcharge";
+    // THE PLUGIN'S OWN: what the page's `quote` also selects and the
+    // service's quote does not say; the plugin works each out itself, so
+    // nothing here holds it to the chain. Each with a selection of it
+    // (asked of the service below). THE DAY THE SERVICE SAYS ONE, THIS
+    // TEST IS RED until it is compared here like the rest.
+    const PLUGINS_OWN: [(&str, &str); 2] = [
+        ("refusal", "refusal { kind }"),
+        ("margin", "margin { uses }"),
+    ];
+    for (name, selection) in PLUGINS_OWN {
+        let asked = format!("query {{ public {{ quote(order: {{ market: 1, side: BUY, amount: 500, limit: {{ quote: 1000, base: 1 }}, kind: STANDARD }}, atLeast: 0) {{ {selection} }} }} }}");
+        let service: Value = serde_json::from_str(&rig.ask(None, &asked)).unwrap();
+        assert!(
+            service.get("errors").is_some_and(|e| !e.is_null()) && service["data"]["public"]["quote"].get(name).is_none(),
+            "the service's quote now says `{name}`: it is no longer the plugin's own, compare it here: {service}"
+        );
+    }
     let mut differences = Vec::new();
     for (side, amount, quote, base, kind, at_least) in orders {
         let least = at_least
@@ -999,10 +1003,20 @@ fn the_services_quote_and_the_plugins_own_say_the_same(chain: Chain) -> Result<(
         );
         let plugin = rig.now(text, &variables);
         assert!(plugin.get("errors").is_none(), "{variables}: {plugin}");
+        // The plugin's own are there (the page selects them and is
+        // answered), and are taken out of what is held to the service.
+        let mut plugins = plugin["data"]["quote"].clone();
+        for (name, _) in PLUGINS_OWN {
+            let own = plugins.as_object_mut().and_then(|o| o.remove(name));
+            assert!(
+                own.is_some(),
+                "{variables}: the plugin's quote does not answer `{name}`: {plugin}"
+            );
+        }
         parted(
             &format!("{side} {amount} at {quote}/{base} {kind} {at_least:?}"),
             &service["data"]["public"]["quote"],
-            &plugin["data"]["quote"],
+            &plugins,
             &mut differences,
         );
     }

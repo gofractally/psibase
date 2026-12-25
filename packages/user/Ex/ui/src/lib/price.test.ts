@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 
 import type { Level, Price, Ratio } from "../hooks";
 import { clean, fieldText, parseAmount } from "./num";
-import { U64_MAX, compare, fit, gridRatio, leastTake, minimumBase, parsePrice, reach, restsAt, step, tooSmall, withinReach } from "./price";
+import { U64_MAX, compare, fit, gridRatio, leastTake, minimumBase, onGrid, outsideGrid, parsePrice, reach, restsAt, step, tooSmall, withinReach } from "./price";
 
 const value = (p: Price) => p.m * 2 ** p.x;
 const level = (m: number, x: number, remaining = 5n): Level => ({ side: "SELL", price: { m, x }, remaining });
@@ -96,6 +96,32 @@ describe("rests at: the grid position back from the limit", () => {
     });
     it("outside the grid there is no resting price", () => {
         expect(restsAt({ quote: 1n, base: U64_MAX }, "BUY")).toBeNull();
+    });
+});
+
+describe("a grid price, the grid's two ends, and a figure typed outside them", () => {
+    // (BTC against USD, 8 and 4 places: the grid's highest price, 1023 * 2^64 quote atoms a base atom, as a price of that market: 27 digits)
+    const HIGHEST = String(1023n * (1n << 64n) * 10_000n);
+    it("a limit is a grid price where it is that price exactly: an order with it rests at the very price it names, bought or sold", () => {
+        // 63,984.375 USD a BTC is 819 * 2^-7 quote atoms a base atom. 64,000 lies between two grid prices, and so does
+        // that grid price written with two places, rounded up or cut.
+        const at: Price = { m: 819, x: -7 };
+        expect([onGrid(parsePrice("63984.375", 8, 4, "BUY")!, at), onGrid(parsePrice("63984.375", 8, 4, "SELL")!, at)]).toEqual([true, true]);
+        expect([onGrid(parsePrice("64000", 8, 4, "BUY")!, at), onGrid(parsePrice("63984.38", 8, 4, "SELL")!, at), onGrid(parsePrice("63984.37", 8, 4, "BUY")!, at)]).toEqual([false, false, false]);
+    });
+    it("above the highest price: said of a figure over it by one unit, by one of its last place typed, or by many digits; the highest price itself is not outside", () => {
+        expect([outsideGrid(HIGHEST, 8, 4), outsideGrid(String(BigInt(HIGHEST) + 1n), 8, 4), outsideGrid(HIGHEST + ".0001", 8, 4), outsideGrid("2" + "0".repeat(26), 8, 4)]).toEqual([null, "above", "above", "above"]);
+    });
+    it("below the lowest price, 512 * 2^-64: a token of 55 places priced in one of none says that price exactly, as 5^55; one unit under it is below, and it is not", () => {
+        const LOWEST = 5n ** 55n;
+        expect([outsideGrid(String(LOWEST), 55, 0), outsideGrid(String(LOWEST - 1n), 55, 0), outsideGrid("27", 18, 0), outsideGrid("28", 18, 0)]).toEqual([null, "below", "below", null]);
+    });
+    it("nothing typed and nought are no figure, and a figure inside the grid is not outside it", () => {
+        expect([outsideGrid("", 8, 4), outsideGrid("0", 8, 4), outsideGrid("0.000", 8, 4), outsideGrid("64000", 8, 4), outsideGrid("0.0001", 8, 4)]).toEqual([null, null, null, null, null]);
+    });
+    it("it is the figure as typed that is held against the grid, not what an order could carry of it: a purchase's figure over the highest price is read back to a price far under it", () => {
+        const far = "2" + "0".repeat(26);
+        expect([outsideGrid(far, 8, 4), restsAt(parsePrice(far, 8, 4, "BUY")!, "BUY")]).toEqual(["above", { m: 542, x: 54 }]);
     });
 });
 

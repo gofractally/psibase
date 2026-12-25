@@ -89,7 +89,8 @@ table!(HistoryState, persistent, String, |row| row.key.clone());
 
 /// A page of closed records (older trades; candles and pool points before
 /// the open interval) as the node gave it: it never changes, so it is
-/// never read again. `key`: what was asked.
+/// never read again, unless it is no answer any more ([`closed_page`]).
+/// `key`: what was asked.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct ClosedPage {
     pub key: String,
@@ -493,9 +494,13 @@ fn take(part: &Part, update: &host::Update, service: u64) -> std::result::Result
             Part::Base => w.picture.base = Some(wire::base(answer, update.block)?),
             Part::Open(market) => match wire::open(answer, update.block)? {
                 Some(open) => {
-                    // Fewer trades than a page: the node has none older.
+                    // WHETHER THE NODE HAS OLDER ROWS is said by the answer that makes the tape, each time:
+                    // fewer trades than a page, none older; a whole page, it may have. (What was said of the
+                    // tape this one takes the place of was said of that one.)
                     if open.tape.len() < 100 {
                         w.reached.trades.insert(*market);
+                    } else {
+                        w.reached.trades.remove(market);
                     }
                     opened(w, *market, open);
                 }
@@ -589,6 +594,12 @@ fn take(part: &Part, update: &host::Update, service: u64) -> std::result::Result
                                     w.bound.push((u.key, *order));
                                 }
                             }
+                        }
+                        // A FORCED COVER TOUCHED THE PERSON'S LOAN, in an action of anybody's: its line is in an
+                        // answer as of this block, and the index is to have taken that action's record of the
+                        // market (asked with the lines, as after an action of the person's own).
+                        Ev::Covered { account, market } if account == user => {
+                            w.lines.note(update.block, Some(*market));
                         }
                         _ => {}
                     }
@@ -708,7 +719,9 @@ async fn after(part: &Part) -> Result<()> {
                 let mut w = w.borrow_mut();
                 if let Some(mine) = &mut w.picture.mine {
                     for row in rows {
-                        mine.orders.entry(row.id).or_insert(row);
+                        if !mine.orders.contains_key(&row.id) {
+                            mine.put(row);
+                        }
                     }
                 }
                 w.orders_after = more;
@@ -1187,13 +1200,23 @@ fn held_said(asked: &[u32], user: u64, item: Result<Live>) {
                 Ok(None) => false,
                 Ok(Some(rows)) => {
                     // (A token that was not asked before is not a balance that moved.)
+                    // (A margin account's row is of a token that was asked, or it is not said.)
                     let moved = held
                         .answered
                         .iter()
-                        .any(|token| held.spot.get(token) != rows.get(token));
+                        .any(|token| held.spot.get(token) != rows.spot.get(token))
+                        || held
+                            .margin
+                            .iter()
+                            .any(|(at, amount)| rows.margin.get(at) != Some(amount))
+                        || rows.margin.iter().any(|(at, _)| {
+                            held.answered.contains(&at.1) && !held.margin.contains_key(at)
+                        });
                     held.answered = asked.iter().copied().collect();
-                    held.spot = rows;
+                    held.spot = rows.spot;
+                    held.margin = rows.margin;
                     held.heard = true;
+                    held.block = live.block;
                     held.followed = live.followed;
                     held.failed = None;
                     moved
@@ -1613,21 +1636,32 @@ fn closed_key(want: &Want) -> Option<String> {
     })
 }
 
-/// A page of closed records: from the device if it was ever read, else
-/// from the node, once, and then kept.
-async fn closed_page(want: &Want, text: String) -> Result<Vec<u8>> {
+/// A page of closed records, read by `rows`: from the device if it was
+/// ever read, else from the node, once, and then kept.
+///
+/// A PAGE KEPT ON THE DEVICE THAT IS NO ANSWER ANY MORE (it was kept under
+/// an earlier form of the read) is dropped and asked of the node again,
+/// ONCE. What the node then says is the answer: a page that can be read
+/// is kept in the other's place; one that cannot is the query's failure,
+/// and nothing is kept of it. Nothing is asked a second time here: the
+/// failure stands until the person or a navigation asks again.
+async fn closed_page<T>(
+    want: &Want,
+    text: String,
+    rows: fn(&[u8]) -> std::result::Result<T, String>,
+) -> Result<T> {
     let key = closed_key(want).expect("a page of closed records");
-    if let Some(page) = Table::<ClosedPage>::new().get(&key).await? {
-        return Ok(page.body);
+    let kept = Table::<ClosedPage>::new();
+    if let Some(page) = kept.get(&key).await? {
+        if let Ok(page) = rows(&page.body) {
+            return Ok(page);
+        }
+        kept.erase(&key).await?;
     }
     let (body, _) = read(text, 0).await?;
-    Table::<ClosedPage>::new()
-        .put(&ClosedPage {
-            key,
-            body: body.clone(),
-        })
-        .await?;
-    Ok(body)
+    let page = rows(&body).map_err(Error::new)?;
+    kept.put(&ClosedPage { key, body }).await?;
+    Ok(page)
 }
 
 /// The parts of the subscription that hold what is wanted. (The person's
@@ -1705,9 +1739,12 @@ async fn hold(want: &Want, user: u64) -> Result<()> {
             }
         }
         Want::Candles(market, interval, Some(before)) => {
-            let body =
-                closed_page(want, wire::candles_query(*market, *interval, Some(*before))).await?;
-            let rows = wire::candles(&body).map_err(Error::new)?;
+            let rows = closed_page(
+                want,
+                wire::candles_query(*market, *interval, Some(*before)),
+                wire::candles,
+            )
+            .await?;
             let mut w = w.borrow_mut();
             if rows.len() < 500 {
                 w.reached.candles.insert((*market, *interval));
@@ -1737,9 +1774,12 @@ async fn hold(want: &Want, user: u64) -> Result<()> {
             }
         }
         Want::Points(market, interval, Some(before)) => {
-            let body =
-                closed_page(want, wire::points_query(*market, *interval, Some(*before))).await?;
-            let rows = wire::points(&body).map_err(Error::new)?;
+            let rows = closed_page(
+                want,
+                wire::points_query(*market, *interval, Some(*before)),
+                wire::points,
+            )
+            .await?;
             let mut w = w.borrow_mut();
             if rows.len() < 500 {
                 w.reached.points.insert((*market, *interval));
@@ -1756,8 +1796,8 @@ async fn hold(want: &Want, user: u64) -> Result<()> {
             }
         }
         Want::Trades(market, before) => {
-            let body = closed_page(want, wire::trades_query(*market, *before)).await?;
-            let rows = wire::trades(&body).map_err(Error::new)?;
+            let rows =
+                closed_page(want, wire::trades_query(*market, *before), wire::trades).await?;
             let mut w = w.borrow_mut();
             if rows.len() < 100 {
                 w.reached.trades.insert(*market);
@@ -1899,6 +1939,8 @@ async fn evaluate(query: &[u8], selects: &mut Selects) -> Result<Live> {
     // (In how many rounds of this answer each want was held, and held without a failure.)
     let mut held_in: BTreeMap<Want, u32> = BTreeMap::new();
     loop {
+        // (Taken before the query is run: a change that is announced from here on is not missed below.)
+        let changed = CHANGED.with(Signal::wait);
         let user = names::me();
         let now = now_s();
         {
@@ -1949,6 +1991,17 @@ async fn evaluate(query: &[u8], selects: &mut Selects) -> Result<Live> {
             Vec::new()
         };
         if wants.is_empty() || (round > ROUNDS && stuck.is_empty()) {
+            // AN ANSWER WORKED OUT OF THE PERSON'S MARGIN ACCOUNT (the wallet's rows) AND WHAT THEY OWE (the
+            // picture) WHILE THE TWO ARE NOT OF ONE BLOCK IS NOT SAID (`World::one_block`): the view keeps the
+            // whole answer it has, and a view that opens the query now is answered when they are. Nothing is
+            // asked and no clock is: the query is run again when either source says something (the wallet's
+            // answer, the subscription's next update or its end), which is the only thing that can make them one.
+            if !touched.apart.is_empty() {
+                changed.await;
+                round = 0;
+                held_in.clear();
+                continue;
+            }
             let w = w.borrow();
             // Followed: every part held is, and the balances are where a view selected them (those at the
             // exchange, and what is in the wallet).
@@ -2285,6 +2338,7 @@ async fn send_stop(id: String) -> Result<()> {
     let result = send_permitted(
         vec![take_action(
             stop.market,
+            0,
             stop.side,
             stop.amount,
             (stop.worst_quote, stop.worst_base),
@@ -2360,12 +2414,20 @@ async fn send_permitted(actions: Vec<Act>, words: String, market: Option<u32>) -
     }
 }
 
-fn take_action(market: u32, side: u8, amount: u64, worst: (u64, u64), at_least: u64) -> Act {
+/// `mode`: 0 from the exchange balance, 1 from the margin account of the market.
+fn take_action(
+    market: u32,
+    mode: u8,
+    side: u8,
+    amount: u64,
+    worst: (u64, u64),
+    at_least: u64,
+) -> Act {
     (
         "take",
         psio::to_pssz(&(
             market,
-            0u8,
+            mode,
             side,
             amount,
             wire::Ratio {
@@ -2377,8 +2439,30 @@ fn take_action(market: u32, side: u8, amount: u64, worst: (u64, u64), at_least: 
     )
 }
 
+/// The service's refusal: its own text, and its kind where it is one of
+/// `api::refusal`'s.
 fn refusal(error: &Error) -> Receipt {
-    Receipt::refused(error.text())
+    Receipt {
+        kind: preview::kind_of(error.text()).map(str::to_string),
+        ..Receipt::refused(error.text())
+    }
+}
+
+/// A move into or out of the person's margin account of a market: one
+/// action of the person's own press.
+async fn margin_move(
+    method: &'static str,
+    market: u32,
+    token: u32,
+    amount: u64,
+) -> Result<Receipt> {
+    own_view_only()?;
+    signed_in()?;
+    Ok(submit(
+        vec![(method, psio::to_pssz(&(market, token, amount)))],
+        Some(market),
+    )
+    .await)
 }
 
 /// What the wallet's plugin failed a call with: its refusal, as a
@@ -2448,8 +2532,14 @@ async fn submit(actions: Vec<Act>, market: Option<u32>) -> Receipt {
     announce();
     match result {
         Ok(done) => {
-            applied(done.block.as_ref().map(|b| b.number), market).await;
-            Receipt::applied(done.id)
+            // (The block as the host said it, or none: what `applied` reckons where the host named none is
+            // not said to the view.)
+            let block = done.block.as_ref().map(|b| b.number);
+            applied(block, market).await;
+            Receipt {
+                block,
+                ..Receipt::applied(done.id)
+            }
         }
         Err(error) => refusal(&error),
     }
@@ -2599,8 +2689,12 @@ async fn through_wallet(steps: Vec<Step>) -> Result<Receipt> {
     announce();
     Ok(match result {
         Ok(done) => {
-            applied(done.block.as_ref().map(|b| b.number), None).await;
-            Receipt::applied(done.id)
+            let block = done.block.as_ref().map(|b| b.number);
+            applied(block, None).await;
+            Receipt {
+                block,
+                ..Receipt::applied(done.id)
+            }
         }
         Err(error) => refusal(&error),
     })
@@ -2692,15 +2786,23 @@ impl ApiHandler for Ex {
         token: u32,
         amount: u64,
         target: String,
-        _market: Option<u32>,
+        market: Option<u32>,
         standing: bool,
     ) -> Result<Receipt> {
         own_view_only()?;
         let user = signed_in()?;
-        if target != "SPOT" {
-            return Ok(Receipt::refused(api::MARGIN_NOT_OPEN));
+        let mut steps: Vec<Step> = pays_in(token, amount, &user, standing).into();
+        match (target.as_str(), market) {
+            ("SPOT", _) => {}
+            // Into the margin account of a market: the same transaction moves it on.
+            ("MARGIN", Some(market)) => steps.push(Step::Act((
+                "toMargin",
+                psio::to_pssz(&(market, token, amount)),
+            ))),
+            ("MARGIN", None) => return Ok(Receipt::refused("no market")),
+            _ => return Ok(Receipt::refused("bad target")),
         }
-        through_wallet(pays_in(token, amount, &user, standing).into()).await
+        through_wallet(steps).await
     }
 
     async fn withdraw(&self, token: u32, amount: u64) -> Result<Receipt> {
@@ -2729,36 +2831,58 @@ impl ApiHandler for Ex {
         base_amount: u64,
         quote_amount: u64,
         fee_ppm: u32,
+        base_name: Option<api::NameText>,
+        quote_name: Option<api::NameText>,
     ) -> Result<Receipt> {
         own_view_only()?;
         let user = signed_in()?;
+        // THE TWO SHORT NAMES are the action's last two fields, each optional, PACKED BOUNDED TO 8 BYTES (the
+        // service's declared type). A text that does not fit cannot be packed at all: it is refused here, in
+        // the service's words for a text that is no name and with their kind, before anybody is asked to pay.
+        let packed = |name: Option<api::NameText>| {
+            name.map(|text| api::ShortName::try_from_string(text.into_inner()))
+                .transpose()
+        };
+        let (Ok(base_name), Ok(quote_name)) = (packed(base_name), packed(quote_name)) else {
+            return Ok(Receipt {
+                kind: preview::kind_of(preview::BAD_NAME).map(str::to_string),
+                ..Receipt::refused(preview::BAD_NAME)
+            });
+        };
         let make: Act = (
             "createMarket",
-            psio::to_pssz(&(base, quote, base_amount, quote_amount, fee_ppm)),
+            psio::to_pssz(&(
+                base,
+                quote,
+                base_amount,
+                quote_amount,
+                fee_ppm,
+                base_name,
+                quote_name,
+            )),
         );
         // THE FIRST LIQUIDITY IS PAID FROM THE EXCHANGE BALANCE, AND WHAT THAT LACKS FROM THE WALLET, in the ONE
         // transaction that makes the market: so a market can be made of tokens no market lists yet (the first
         // market of a network), and either the market stands with its liquidity in it or nothing has moved.
         // What the exchange balance holds is the wallet's word (`heldBy`): asked for here where no view has
-        // it held yet; where the wallet cannot say it, it is taken as nothing, and the whole amount is paid
-        // in. (Two tokens the same: the service's refusal, and nobody is asked to pay for it first.)
+        // it held yet. A BALANCE THE WALLET COULD NOT SAY IS NOT "NOTHING THERE": the press is refused in the
+        // words of what failed the read, before a transaction is opened and before the wallet is asked for a
+        // token's places or a payment. A balance that was read and is nought is nought: the whole amount is
+        // paid in. (Two tokens the same: the service's refusal, and nobody is asked to pay for it first.)
         let mut steps = Vec::new();
         if base != quote {
             for token in [base, quote] {
                 if !world().borrow().held.answered.contains(&token) {
-                    let _ = hold(&Want::Held(Some(token)), names::me()).await;
+                    if let Err(unread) = hold(&Want::Held(Some(token)), names::me()).await {
+                        return Ok(refusal(&unread));
+                    }
                 }
             }
+            // (Each of the two was answered: no row of a token that was asked is nought of it.)
             let held = {
                 let w = world();
                 let w = w.borrow();
-                [base, quote].map(|token| {
-                    if w.held.answered.contains(&token) {
-                        w.held.spot.get(&token).copied().unwrap_or(0)
-                    } else {
-                        0
-                    }
-                })
+                [base, quote].map(|token| w.held.spot.get(&token).copied().unwrap_or(0))
             };
             for (token, amount, held) in
                 [(base, base_amount, held[0]), (quote, quote_amount, held[1])]
@@ -2845,6 +2969,7 @@ impl ApiHandler for Ex {
         amount: u64,
         worst_price: RatioInput,
         at_least: u64,
+        mode: Option<String>,
     ) -> Result<Receipt> {
         own_view_only()?;
         signed_in()?;
@@ -2855,6 +2980,7 @@ impl ApiHandler for Ex {
         Ok(submit(
             vec![take_action(
                 market,
+                preview::mode_number(mode.as_deref().unwrap_or("SPOT")),
                 side,
                 amount,
                 (worst_price.quote, worst_price.base),
@@ -3102,19 +3228,40 @@ impl ApiHandler for Ex {
         Ok(true)
     }
 
-    async fn to_margin(&self, _market: u32, _token: u32, _amount: u64) -> Result<Receipt> {
-        own_view_only()?;
-        Ok(Receipt::refused(api::MARGIN_NOT_OPEN))
+    async fn to_margin(&self, market: u32, token: u32, amount: u64) -> Result<Receipt> {
+        margin_move("toMargin", market, token, amount).await
     }
 
-    async fn to_spot(&self, _market: u32, _token: u32, _amount: u64) -> Result<Receipt> {
-        own_view_only()?;
-        Ok(Receipt::refused(api::MARGIN_NOT_OPEN))
+    async fn to_spot(&self, market: u32, token: u32, amount: u64) -> Result<Receipt> {
+        margin_move("toSpot", market, token, amount).await
     }
 
-    async fn withdraw_margin(&self, _market: u32, _token: u32, _amount: u64) -> Result<Receipt> {
+    /// ONE transaction: the exchange's own move out of the margin account into
+    /// the exchange balance (`toSpot`: what a loan needs cannot leave), then
+    /// the person's own transfer out of that balance into their own, which
+    /// the wallet's plugin adds (a withdrawal: the person approves it in the
+    /// wallet's view). It is in the person's balance when it is applied:
+    /// nothing waits to be accepted. Declined, or refused: nothing has moved.
+    async fn withdraw_margin(&self, market: u32, token: u32, amount: u64) -> Result<Receipt> {
         own_view_only()?;
-        Ok(Receipt::refused(api::MARGIN_NOT_OPEN))
+        let user = signed_in()?;
+        let own = wallet::Address {
+            trustee: user.clone(),
+            beneficiary: user.clone(),
+            ..wallet::Address::default()
+        };
+        through_wallet(vec![
+            Step::Act(("toSpot", psio::to_pssz(&(market, token, amount)))),
+            Step::Pay {
+                token,
+                amount,
+                from: spot_address(&user),
+                to: own,
+                memo: "withdraw",
+                standing: false,
+            },
+        ])
+        .await
     }
 }
 
