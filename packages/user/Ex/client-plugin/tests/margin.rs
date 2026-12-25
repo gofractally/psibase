@@ -3107,6 +3107,79 @@ fn a_cover_made_after_the_hand_over_in_the_same_action_is_not_missed() {
     block_and_compare(&mut host, 1, "after a cover that followed the hand-over");
 }
 
+/// The history's lines with every figure a forced cover's line has.
+const LINES: &str = "{ history(last: 100) { what market side order token amount incoming base quote fee feeToken avg { quote base } mode borrowed repaid interest loanToken to time } }";
+
+/// A FORCED COVER'S LINE IS KEPT BACK LIKE HER OTHER LINES WHILE HER
+/// TRANSFERS ARE NOT READ DOWN TO IT. Play (a), long, to her first cover;
+/// then sixty deposits of hers, and her transfers come a short page at a
+/// time (the token service walks so many records a call). A view that asks
+/// for 26 lines is given her 26 newest deposits, read page after page, and
+/// not the first short page of them with the cover's line put under it (a
+/// deposit that was not read yet belongs above that line). Once her
+/// transfers are read down to the oldest, the cover's line stands right
+/// under her sixty deposits, as the exchange says it.
+#[test]
+fn a_forced_covers_line_is_not_shown_above_deposits_that_were_not_read_yet() {
+    let mut host = play_world();
+    let _view = host.open(POSITION);
+    opens(&mut host, "long");
+    let (_, out) = to_her_first_cover(&mut host, "long");
+    host.block();
+    host.block_after(100);
+    for k in 0..60u64 {
+        host.chain
+            .transfer(
+                "alice",
+                BASE,
+                &Address::wallet("alice"),
+                &Address::spot("alice"),
+                1 + k,
+                "deposit",
+            )
+            .unwrap();
+        if k % 7 == 6 {
+            host.block();
+        }
+    }
+    host.block();
+    // What the exchange says of her covers: the hand-over's and, the newest, what waits.
+    let mut covers = her_covers(&out, QUOTE);
+    covers.extend(yet_to_hand_over(&host));
+    host.chain.tokens.walk_cap = 25;
+
+    let page = host.now("{ history(last: 26) { what amount } }");
+    let said: Vec<(String, u64)> = page["history"]
+        .as_array()
+        .unwrap_or_else(|| panic!("the history: {page}"))
+        .iter()
+        .map(|l| (l["what"].as_str().unwrap().to_string(), n(&l["amount"])))
+        .collect();
+    let newest: Vec<(String, u64)> = (0..26).map(|k| ("DEPOSIT".to_string(), 60 - k)).collect();
+    assert_eq!(said, newest, "her 26 newest deposits");
+
+    // All of it: her sixty deposits, and right under them the cover's line.
+    let whole = host.now(LINES);
+    let all = whole["history"]
+        .as_array()
+        .unwrap_or_else(|| panic!("the history: {whole}"));
+    let (above, under) = all.split_at(all.len().min(60));
+    let forced: Vec<Value> = under
+        .iter()
+        .take_while(|l| l["what"] == json!("FORCED_COVER"))
+        .cloned()
+        .collect();
+    assert_eq!(
+        (
+            above.iter().all(|l| l["what"] == json!("DEPOSIT")),
+            forced.is_empty(),
+            json!(forced)
+        ),
+        (true, false, json!(cover_lines(&covers, "SELL"))),
+        "{whole}"
+    );
+}
+
 // ------------------------------------------------------------- the tape
 
 const TAPE: &str = "{ trades(market: 1, last: 100) { seq side base quote px { m x } time cover } }";
