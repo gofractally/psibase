@@ -1,8 +1,17 @@
 // THE TRANSACTION'S BYTES, as doc/consensus/claims.md fixes them
 // (gofractally/psibase#3275, #3274): the 13-byte header, a claim that names
 // its checker by 8 bytes of its code's hash, the transaction's id, what a
-// key signs, the block one byte names, and the 16-bit budget for a
-// transaction's proofs.
+// key signs, the block one byte names, the 16-bit budget for a
+// transaction's proofs, the head a signer reads, and the outer record that
+// is pushed.
+//
+// A SIGNER'S ORDER (claims.md, section 8): the person says yes; then the
+// head is read, once (`readSigningHead` of what `GET /common/tapos/head`
+// answers); the transaction is built from it (`refBlockIndex`, an
+// expiration counted from `headTime`, `signatureBudget` of its pair);
+// `whatAKeySigns` of the packed transaction and the head's `refBlockId`;
+// one proof for each claim; `packSignedTransaction`; push. After a refusal
+// that names another block nothing is signed again without the person.
 //
 // Pure functions: nothing here asks a node, and this module imports
 // nothing (a page or a script that wants only this takes this file). It is
@@ -32,7 +41,18 @@ export type Claim = { verifier: Uint8Array; rawData: Uint8Array };
 export type Transaction = { tapos: Tapos; actions: Action[]; claims: Claim[] };
 
 export const TAPOS_BYTES = 13;
-const KNOWN_FLAGS = 1 | 2;
+/** The flag of a transaction that is never sent to the chain. A sign-in carries it. */
+export const DO_NOT_BROADCAST_FLAG = 1;
+/** The flag of a sequenced transaction. */
+export const SEQUENCED_FLAG = 2;
+const KNOWN_FLAGS = DO_NOT_BROADCAST_FLAG | SEQUENCED_FLAG;
+/**
+ * A hash-mode transaction expires this many seconds after the head's time
+ * (`SigningHead.headTime`, never this computer's clock): the one place the
+ * number is written. The chain takes none that expires more than 10 seconds
+ * after the block that takes it.
+ */
+export const HASH_SIGN_AHEAD_SECONDS = 8;
 /** The fixed part of each record: an action's three numbers and one offset, a claim's 8 bytes and one offset, a transaction's header and two offsets. */
 const ACTION_FIXED = 28;
 const CLAIM_FIXED = 12;
@@ -154,6 +174,18 @@ export const readTransaction = (packed: Uint8Array): Transaction => {
     return transaction;
 };
 
+/** The fixed part of the outer record: the offsets of the transaction and of the proofs. `subjectiveData`, absent, is not written. */
+const SIGNED_FIXED = 8;
+
+/**
+ * The packed `SignedTransaction` of a packed `Transaction` and its proofs
+ * (one for each claim, in the claims' order), with no `subjectiveData`:
+ * what is pushed. The record does not look inside the transaction it
+ * carries, so neither does this.
+ */
+export const packSignedTransaction = (transaction: Uint8Array, proofs: Uint8Array[]): Uint8Array =>
+    join([u32(SIGNED_FIXED), u32(SIGNED_FIXED), u32(SIGNED_FIXED + transaction.length), transaction, packList(proofs)]);
+
 // ---- the id, and what a key signs (sections 2 and 3) ----
 
 const sha256 = async (bytes: Uint8Array): Promise<Uint8Array> => new Uint8Array(await crypto.subtle.digest("SHA-256", bytes as BufferSource));
@@ -179,6 +211,28 @@ export const signedPreimage = (blockId: Uint8Array | null, id: Uint8Array): Uint
 
 /** What a key signs: SHA-256 of `signedPreimage`. A proof for a signature is the signature of this under the claim's key. */
 export const signedHash = async (blockId: Uint8Array | null, id: Uint8Array): Promise<Uint8Array> => sha256(signedPreimage(blockId, id));
+
+/**
+ * What a key signs for a PACKED transaction (section 8, step 4): its id,
+ * the 86 bytes, and their hash. A signer that hashes what it is given (as
+ * WebCrypto's ECDSA does) is given `preimage`; one that takes a digest,
+ * `signedHash`.
+ *
+ * `blockId` is the whole id of the block the transaction names (the head's
+ * `refBlockId`); null for a SIGN-IN, which is signed only if it carries
+ * flag 1 (do not broadcast) and names no block: a node refuses any other.
+ * Bytes that are not one transaction in its one form are never signed.
+ */
+export const whatAKeySigns = async (packed: Uint8Array, blockId: Uint8Array | null): Promise<{ id: Uint8Array; preimage: Uint8Array; signedHash: Uint8Array }> => {
+    const { tapos } = readTransaction(packed);
+    if (blockId === null) {
+        if (!(tapos.flags & DO_NOT_BROADCAST_FLAG)) throw new Error("a sign-in carries flag 1 (do not broadcast)");
+        if (tapos.refBlockIndex !== 0) throw new Error("a sign-in names no block: its index is 0");
+    }
+    const id = await transactionId(packed);
+    const preimage = signedPreimage(blockId, id);
+    return { id, preimage, signedHash: await sha256(preimage) };
+};
 
 // ---- the block one byte names (section 4) ----
 
@@ -260,6 +314,15 @@ export const claimBudgetFor = (limit: bigint, setup: bigint, needs: bigint[]): n
         needs.reduce((sum, need) => sum + setup + need, 0n),
     );
 
+/**
+ * The budget for a transaction with `signatures` claims, each the check of
+ * one signature by a standard checker; 0 with none. `limit` and `setup` are
+ * the head's pair (`SigningHead.claimGasLimit`, `claimGasSetup`). Null: the
+ * chain's limit does not cover that many.
+ */
+export const signatureBudget = (limit: bigint, setup: bigint, signatures: number): number | null =>
+    claimBudgetFor(limit, setup, new Array<bigint>(whole(signatures, 0xffff, "signatures")).fill(SIGNATURE_CHECK_GAS));
+
 /** What a node keeps of the chain's settings: the current pair, the previous one, and the block where they changed. */
 export type BudgetRecord = { limit: bigint; setup: bigint; previousLimit: bigint; previousSetup: bigint; changeBlock: number };
 
@@ -287,6 +350,62 @@ export const budgetOutcome = (limit: bigint, setup: bigint, pattern: number, use
     if (used.some((run) => run > most)) return refuse("a run is over the budget");
     if (used.reduce((sum, run) => sum + run, 0n) > most) return refuse("the runs together are over the budget");
     return { gas, refused: null, billed: gas };
+};
+
+// ---- the head a signer reads (section 8) ----
+
+/**
+ * What a node answers a signer (`GET /common/tapos/head`, packed, as
+ * `application/octet-stream`): the block to name, the head's time, and the
+ * pair the budget is counted in, all of ONE state. Read after the person
+ * said yes, once for one signing. Not consensus; it may gain members.
+ */
+export type SigningHead = {
+    headNum: number;
+    /** The head's time in whole seconds since 1970: an expiration or a sequence is counted from this. */
+    headTime: bigint;
+    /** The block to name: the newest final block while the chain's record still holds it, otherwise the head. */
+    refBlockIndex: number;
+    refBlockNum: number;
+    /** Its WHOLE id: what goes into `signedHash` (`whatAKeySigns`). */
+    refBlockId: Uint8Array;
+    /** Whether the named block is final. A signature for a block that is not final is no signature on a fork without it. */
+    isFinal: boolean;
+    /** The pair in force for a transaction that names that block; a sign-in reads the head for these alone. */
+    claimGasLimit: bigint;
+    claimGasSetup: bigint;
+};
+
+/** The size of the members this reader knows: 4 + 8 + 1 + 4 + 32 + 1 + 8 + 8. */
+const SIGNING_HEAD_KNOWN = 66;
+
+/**
+ * The head from its packed bytes: one byte, the size of the members that
+ * follow (66 today; more once the record gains members, which are passed
+ * over), then the members. Throws on bytes that are not one, and on a head
+ * that contradicts itself: an index that does not name its block under its
+ * own head (`namedBlock`), or an id that does not begin with its block's
+ * number (most significant byte first, as every block's id does).
+ */
+export const readSigningHead = (packed: Uint8Array): SigningHead => {
+    const NOT_ONE = "not a packed signing head";
+    if (packed.length < 1 || packed[0] < SIGNING_HEAD_KNOWN || packed.length < 1 + packed[0]) throw new Error(NOT_ONE);
+    const view = viewOf(packed.subarray(1));
+    const final = view.getUint8(49);
+    if (final > 1) throw new Error(NOT_ONE);
+    const head = {
+        headNum: view.getUint32(0, true),
+        headTime: view.getBigInt64(4, true),
+        refBlockIndex: view.getUint8(12),
+        refBlockNum: view.getUint32(13, true),
+        refBlockId: packed.slice(18, 50),
+        isFinal: final === 1,
+        claimGasLimit: view.getBigUint64(50, true),
+        claimGasSetup: view.getBigUint64(58, true),
+    };
+    if (namedBlock(head.headNum, head.refBlockIndex) !== head.refBlockNum) throw new Error("a signing head whose index does not name its block");
+    if (view.getUint32(17, false) !== head.refBlockNum) throw new Error("a signing head whose block's id does not begin with its number");
+    return head;
 };
 
 // ---- the id of verify code (section 5) ----
