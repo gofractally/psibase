@@ -20,9 +20,25 @@ under `doc/consensus/vectors/`.
 `doc/consensus/claims-build.md` is for builders of the nodes and services: the steps, and
 where each rule is enforced.
 
-**Not yet true of the code on this branch:** the libraries and both nodes still pack and check
-the OLD bytes (a 15-byte header, a claim that names an account). The table below says when
-that changes, member by member.
+**What the code on this branch does today (step 2 of five):** the libraries, both nodes,
+Transact and the terminal client pack the NEW header (13 bytes: expiration, flags, the index of
+the block it names, the budget). A key signs `signedHash`, the hash over the named block's
+whole id and the transaction's id, and the node keeps the record of recent blocks that the
+index is read from. A signer reads the head as 67 packed bytes from `GET /common/tapos/head`.
+
+**Not yet true of the code:** a claim still names an account (step 3 makes it the hash of the
+verify code and stores code compressed), and the budget is stated but not metered or billed
+(step 4). `doc/consensus/claims-build.md` has the steps.
+
+**What does not work at this tip.** The package set does not build: two crates still use the
+old header (Transact's `query-auth` and `admin` plugins); their switch is in work. The
+Supervisor signs the old bytes, so on a chain of this branch the browser's ordinary
+transactions and sign-in are refused; sign-up by passkey, invitations, the node's admin page
+and the terminal client use the new bytes. Two recorded files are stale and their readers red:
+the `BlockMessage` frame of `doc/consensus/vectors/peer-messages.json` (until it is captured
+again from a chain of the new form), and the list of action names in
+`libraries/psibase/common/tests/rust-twins.json` (until the C++ build writes it again: it
+still names Transact's `headTapos`).
 
 ## What is on it
 
@@ -36,7 +52,9 @@ that changes, member by member.
 | The compare tool: lines made anew in every run | #3295 | #3077 | whole |
 | The new bytes: document and vector files | to come | #3275, #3274 | whole |
 | The new rules as functions of the Rust library (`claims.rs`) | to come | #3275 | whole |
-| The header's new type in both libraries, both nodes, Transact | to come | #3275 | not yet |
+| The new header and `signedHash`: libraries, both nodes, Transact | to come | #3275 | whole |
+| The same: terminal client, Vault's and Invite's pages, the admin page | to come | #3275 | whole |
+| The same: the Supervisor and the plugins that sign | to come | #3275 | not yet |
 | Claims by code id; code stored compressed | to come | #3275, #2480 | not yet |
 | The budget metered and billed; the size claim of a `setCode` | to come | #3275, #2480 | not yet |
 | The browser's signers, refusals and edge cases, the whole test set | to come | #3275 | not yet |
@@ -47,6 +65,24 @@ that changes, member by member.
 |---|---|---|
 | the six members, merged | not yet | workspace-hack check: current; compare self-test: passed |
 | + the rules in the Rust library | `psibase` crate, macOS | `claims_vectors`: 8 of 8 passed |
+| + step 2, Rust half | Rust library, Rust node, macOS | see below |
+| + step 2, C++ half | not yet | vector reader alone: 20,801 assertions in 14 cases |
+| + step 2, terminal and pages | their crates and pages, macOS | their own unit tests (see below) |
+
+Step 2, Rust half, on macOS at the tip that was merged: library `claims_vectors` 14,
+`sign_for_block` 5, unit tests 223; node `system_services` 17, `state_deltas` 14,
+`index_threads` 36, `index_vectors` 2, `ui_event_publish` 4, psinode-net `block_sections` 1,
+psitest `index` 3, the consensus simulation 126 and `delta_join` 8, all passed. psinode-net
+`golden` 11 of 12 and the library's `psio_twins` 3 of 4 (the two stale files above). The
+signers outside the library and the service tests were compiled, not run. The files of recorded
+blocks were written again by the Rust node; the C++ readers of them have not run.
+
+Step 2, C++ half: written on the Linux build machine and never compiled as a whole (its vector
+reader was built alone). Its first build is of this branch.
+
+Step 2, terminal and pages, their builders' figures at their own tips: terminal client 299
+passed and 1 more with a vault peer; common-lib 378; Vault's pages 421; Invite's pages 100; the
+admin page 293 and its wasm crate 8. No node and no browser was run.
 
 Each member was built and tested at its own tip before it was merged here; the merged state is
 built on the Linux build machine and this table says what that showed.
