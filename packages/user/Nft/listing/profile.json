@@ -1,0 +1,8 @@
+{
+    "name": "Nifty",
+    "summary": "Your NFTs: make one, give it away, accept what you are offered.",
+    "category": "tools",
+    "links": {
+        "source": "https://github.com/gofractally/psibase/tree/main/packages/user/Nft"
+    }
+}

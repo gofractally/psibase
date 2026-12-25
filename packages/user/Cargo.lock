@@ -3688,7 +3688,7 @@ name = "nft"
 version = "0.29.0"
 dependencies = [
  "async-graphql",
- "event-wire",
+ "nft-core",
  "nft-pkg",
  "psibase",
  "psibase-user-workspace-hack",
@@ -3696,6 +3696,21 @@ dependencies = [
  "psibase_service",
  "psio",
  "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "nft-cli-view"
+version = "0.29.0"
+dependencies = [
+ "nft-client-api",
+ "nft-client-plugin",
+ "nft-core",
+ "psibase",
+ "psibase_client_plugin",
+ "psio",
+ "psio-pql-macros",
+ "ratatui",
  "serde_json",
 ]
 
@@ -3711,12 +3726,25 @@ dependencies = [
 name = "nft-client-plugin"
 version = "0.29.0"
 dependencies = [
+ "event-wire",
+ "nft",
  "nft-client-api",
+ "nft-core",
  "psibase",
  "psibase_client_plugin",
  "psio",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "nft-core"
+version = "0.29.0"
+dependencies = [
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psio",
+ "serde",
 ]
 
 [[package]]

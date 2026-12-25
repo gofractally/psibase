@@ -1,0 +1,28 @@
+[package]
+name = "nft-cli-view"
+description = "NFTs on a terminal (cli/cli.wasm): the NFTs the account owns, those offered to it, and the issuers whose NFTs it accepts at once"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+doctest = false
+
+[dependencies]
+psio.workspace = true
+# `pql_query!`: the view's query is prepared when it is built, against
+# the schema the plugin publishes (../client-plugin/api/schema.bin).
+psio-pql-macros = { path = "../../../../external/psio/rust/psio-pql-macros" }
+psibase_client_plugin = { path = "../../../../rust/psibase_client_plugin", features = ["view"] }
+nft-client-api = { path = "../client-plugin/api", version = "0.29.0" }
+ratatui = { version = "0.29", default-features = false }
+
+[dev-dependencies]
+# The tests open the view's prepared query on the plugin itself, behind
+# the host the plugin's own tests play (../client-plugin/tests/common).
+nft-client-plugin = { path = "../client-plugin", version = "0.29.0" }
+nft-core = { path = "../core", version = "0.29.0" }
+psibase.workspace = true
+serde_json.workspace = true

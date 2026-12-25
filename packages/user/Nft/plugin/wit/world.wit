@@ -61,11 +61,13 @@ interface user {
 interface user-config {
     use host:types/types.{error};
 
-    /// Enable or disable auto debit globally for the caller.
+    /// Enable or disable auto debit of one issuer's NFTs for the caller.
+    /// It is off for every issuer until the caller enables it.
     ///
     /// Arguments
+    /// * `issuer` - The account whose NFTs are accepted when sent
     /// * `enable` - `true` to enable auto debit, `false` to disable auto debit
-    enable-user-auto-debit: func(enable: bool) -> result<_, error>;
+    enable-user-auto-debit: func(issuer: string, enable: bool) -> result<_, error>;
 }
 
 /// Interface that makes authorized queries to this app's http server.

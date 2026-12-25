@@ -123,6 +123,7 @@ set(UI_PROJECTS
     system/AuthDelegate/ui:AuthDelegate_js
     user/Profiles/ui:Profiles_js
     user/Psi/ui:Psi_js
+    user/Nft/ui:Nft_js
     user/Forum/ui:Forum_js
     user/Chat/ui:Chat_js
     user/Mail/ui:Mail_js
@@ -440,6 +441,15 @@ psibase_page_queries(Psi_js
     SDL ${PSI_DIR}/client-plugin/api/schema.graphql
     QUERIES ${PSI_DIR}/ui/src/queries
     OUT ${PSI_DIR}/ui/src/generated
+)
+# Nifty, the nft app's page: its live query (packages/user/Nft/ui/src/queries),
+# prepared the same way against the schema nft's client plugin publishes.
+set(NFT_DIR ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Nft)
+psibase_page_queries(Nft_js
+    SCHEMA ${NFT_DIR}/client-plugin/api/schema.bin
+    SDL ${NFT_DIR}/client-plugin/api/schema.graphql
+    QUERIES ${NFT_DIR}/ui/src/queries
+    OUT ${NFT_DIR}/ui/src/generated
 )
 
 # The example and test of the step above (tools/page-queries-example): a

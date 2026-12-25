@@ -1,0 +1,20 @@
+# What the signed-in account has: the NFTs it owns (each with whom it is on
+# offer to, if it is), the NFTs on offer to it, the issuers whose NFTs it
+# accepts at once, and whether a list was cut. All the page shows.
+{
+    mine {
+        account
+        owned {
+            id
+            issuer
+            offeredTo
+        }
+        incoming {
+            id
+            issuer
+            from
+        }
+        autoAccept
+        more
+    }
+}

@@ -13,7 +13,7 @@ mod service {
     use nft::{
         service::NID,
         tables::{
-            CreditRecord, CreditTable, Nft, NftHolder, NftStatus, NftTable, UserPending,
+            AutoDebitTable, CreditRecord, CreditTable, Nft, NftStatus, NftTable, UserPending,
             UserPendingTable,
         },
     };
@@ -76,26 +76,40 @@ mod service {
         nftDetail: Option<NftDetail>,
     }
 
+    /// An NFT an account owns.
+    #[derive(psio::GraphqlObject)]
+    struct OwnedView {
+        nftId: NID,
+        /// The account that minted it.
+        issuer: AccountNumber,
+    }
+
     /// An offer of an NFT that has not been accepted or taken back.
     #[derive(psio::GraphqlObject)]
     struct OfferView {
         nftId: NID,
+        /// The account that minted the NFT.
+        issuer: AccountNumber,
         creditor: AccountNumber,
         debitor: AccountNumber,
     }
 
     /// Everything one account may see of the nft service, for a page that
     /// then keeps it current from the events the account is sent
-    /// (`nft::events::View`).
+    /// (`nft_core::ui::NftUi`).
     #[derive(psio::GraphqlObject)]
     struct AccountView {
         /// The NFTs the account owns, including ones it has on offer.
-        owned: Vec<NID>,
+        owned: Vec<OwnedView>,
         /// Offers the account is either side of.
         offers: Vec<OfferView>,
-        /// The account's stored choice about accepting offers at once;
-        /// null means the default applies.
-        autoAccept: Option<bool>,
+        /// The issuers whose NFTs the account accepts at once when one is
+        /// sent to it with `transfer`. An issuer not listed: its NFTs
+        /// wait until the account accepts them.
+        autoAccept: Vec<AccountNumber>,
+        /// Whether the account has more of any of the three than is
+        /// here: each list holds at most 1000.
+        more: bool,
     }
 
     struct Query {
@@ -166,7 +180,7 @@ mod service {
         }
 
         /// What `user` owns, the offers to and from `user`, and `user`'s
-        /// setting: the start of a live view. At most 1000 of each; an
+        /// choices: the start of a live view. At most 1000 of each; an
         /// account with more pages through `nfts`, `userCredits` and
         /// `userDebits`. The account itself only.
         fn accountView(&self, user: AccountNumber) -> Answer<AccountView> {
@@ -175,33 +189,61 @@ mod service {
             let service = psibase::services::nft::SERVICE;
             let lo = AccountNumber::new(0);
             let hi = AccountNumber::new(u64::MAX);
-            let owned = NftTable::with_service(service)
+            let nfts = NftTable::with_service(service);
+            // (One more than is answered is asked for: whether a list was
+            // cut is said, not guessed from its length.)
+            let mut owned: Vec<OwnedView> = nfts
                 .get_index_by_owner()
                 .range((user, lo, 0)..=(user, hi, NID::MAX))
-                .take(MOST)
-                .map(|nft| nft.id)
-                .collect();
-            let credits = CreditTable::with_service(service);
-            let by_creditor = credits.get_index_by_creditor();
-            let by_debitor = credits.get_index_by_debitor();
-            let offers = by_creditor
-                .range((user, 0)..=(user, NID::MAX))
-                .take(MOST)
-                .chain(by_debitor.range((user, 0)..=(user, NID::MAX)).take(MOST))
-                .map(|c| OfferView {
-                    nftId: c.nftId,
-                    creditor: c.creditor,
-                    debitor: c.debitor,
+                .take(MOST + 1)
+                .map(|nft| OwnedView {
+                    nftId: nft.id,
+                    issuer: nft.issuer,
                 })
                 .collect();
-            let autoAccept = nft::tables::NftHolderTable::with_service(service)
+            let credits = CreditTable::with_service(service);
+            let offer = |c: CreditRecord| OfferView {
+                nftId: c.nftId,
+                // (An offered NFT exists: an offer goes with its NFT.)
+                issuer: nfts
+                    .get_index_pk()
+                    .get(&c.nftId)
+                    .map_or(lo, |nft| nft.issuer),
+                creditor: c.creditor,
+                debitor: c.debitor,
+            };
+            let mut made: Vec<OfferView> = credits
+                .get_index_by_creditor()
+                .range((user, 0)..=(user, NID::MAX))
+                .take(MOST + 1)
+                .map(offer)
+                .collect();
+            let mut received: Vec<OfferView> = credits
+                .get_index_by_debitor()
+                .range((user, 0)..=(user, NID::MAX))
+                .take(MOST + 1)
+                .map(offer)
+                .collect();
+            let mut autoAccept: Vec<AccountNumber> = AutoDebitTable::with_service(service)
                 .get_index_pk()
-                .get(&user)
-                .map(|holder| holder.autodebit);
+                .range((user, lo)..=(user, hi))
+                .take(MOST + 1)
+                .map(|row| row.issuer)
+                .collect();
+            let more = owned.len() > MOST
+                || made.len() > MOST
+                || received.len() > MOST
+                || autoAccept.len() > MOST;
+            owned.truncate(MOST);
+            made.truncate(MOST);
+            received.truncate(MOST);
+            autoAccept.truncate(MOST);
+            made.append(&mut received);
             Ok(AccountView {
                 owned,
-                offers,
+                offers: made,
                 autoAccept,
+                more,
             })
         }
 
@@ -263,13 +305,6 @@ mod service {
                         .pql()
                 }
             }
-        }
-
-        /// Current NFT holder settings for `user` (no history). The user
-        /// only, as the service's own `getNftHolder`.
-        fn userConf(&self, user: AccountNumber) -> Answer<NftHolder> {
-            self.check_user_auth(user)?;
-            Ok(NftHolder::get_or_new(user))
         }
 
         /// Pending NFT credits/debits for `user`.

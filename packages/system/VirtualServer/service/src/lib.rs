@@ -234,7 +234,6 @@ mod service {
     use psibase::services::{
         accounts::Wrapper as Accounts,
         cpu_limit::Wrapper as CpuLimit,
-        nft::Wrapper as Nft,
         token_types::Quantity,
         tokens::Wrapper as Tokens,
         transact::Wrapper as Transact,
@@ -292,8 +291,6 @@ mod service {
         if InitRow::is_init() {
             return;
         }
-
-        Nft::call().setAutoDebit(Some(false));
 
         // Initialize network resource consumption tracking
         RateLimitPricing::initialize(Net, 5, 600, 1800, 8);

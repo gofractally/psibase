@@ -1,7 +1,7 @@
 #[psibase::service_tables]
 pub mod tables {
 
-    use psibase::services::{nft::Wrapper as Nft, transact::Wrapper as Transact};
+    use psibase::services::transact::Wrapper as Transact;
     use psibase::{Checksum256, *};
 
     #[table(name = "InitTable", index = 0)]
@@ -27,10 +27,6 @@ pub mod tables {
                 return;
             }
             table.put(&InitRow {}).unwrap();
-
-            Nft::call().setAutoDebit(Some(false));
-
-            Nft::call_as(crate::CRED_SYS).setAutoDebit(Some(false));
         }
     }
 

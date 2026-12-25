@@ -1,0 +1,366 @@
+/* Nifty. The colours and their names are the psi page's (Psi/ui/src/psi.css):
+   one accent hue carries the one thing to press, gray carries context. A
+   mark is a word as well as a colour. Light and dark are both chosen here
+   (the person's appearance answers `prefers-color-scheme`: common-lib,
+   preferences.ts). */
+
+:root {
+    color-scheme: light;
+    --plane: #f9f9f9;
+    --surface: #ffffff;
+    --ink: #191919;
+    --ink-2: #666666;
+    --hair: #e7e7e7;
+    --axis: #c2c2c2;
+    --border: rgba(11, 11, 11, 0.1);
+    --series-1: #257de0;
+    --accent: #1b64be; /* the button and the link: 5.9 to 1 on the surface */
+    --on-accent: #ffffff;
+    --accent-wash: #e8f1fd;
+    --notice: #fff6dd;
+    --notice-edge: #f2a600;
+    --notice-ink: #5c4200;
+    --refused: #b3261e;
+}
+@media (prefers-color-scheme: dark) {
+    :root {
+        color-scheme: dark;
+        --plane: #0b0b0b;
+        --surface: #191919;
+        --ink: #efefef;
+        --ink-2: #9c9c9c;
+        --hair: #303030;
+        --axis: #474747;
+        --border: rgba(255, 255, 255, 0.1);
+        --series-1: #338ced;
+        --accent: #6aabf1;
+        --on-accent: #0b0b0b;
+        --accent-wash: #14273d;
+        --notice: #2c2410;
+        --notice-edge: #d28e05;
+        --notice-ink: #f3d68a;
+        --refused: #eb6263;
+    }
+}
+
+* {
+    box-sizing: border-box;
+}
+body {
+    margin: 0;
+    background: var(--plane);
+    color: var(--ink);
+    font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+.wrap {
+    max-width: 720px;
+    margin: 0 auto;
+    padding: 16px 20px 48px;
+}
+[hidden] {
+    display: none !important;
+}
+h1 {
+    font-size: 24px;
+    margin: 0;
+}
+h2 {
+    font-size: 18px;
+    margin: 0;
+}
+p {
+    margin: 6px 0;
+}
+.muted {
+    color: var(--ink-2);
+}
+.small {
+    font-size: 13px;
+}
+
+/* ---- the frame */
+.top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    margin-bottom: 12px;
+}
+.who {
+    font-size: 14px;
+    color: var(--ink-2);
+}
+section {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 14px 16px;
+    margin: 0 0 12px;
+}
+.head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+}
+/* How many rows a list has: a figure beside its name. */
+h2 .count {
+    margin-left: 6px;
+    color: var(--ink-2);
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+}
+
+/* ---- names */
+.acct {
+    font-weight: 600;
+    background: var(--accent-wash);
+    border-radius: 4px;
+    padding: 1px 5px;
+    white-space: nowrap;
+}
+.id {
+    font-weight: 650;
+    font-variant-numeric: tabular-nums;
+}
+
+/* ---- marks: what the plugin says of its answer */
+.marks {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin: 0 0 12px;
+}
+.chip {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 10px;
+    border-radius: 999px;
+    background: var(--notice);
+    border: 1px solid var(--notice-edge);
+    color: var(--notice-ink);
+    font-size: 13px;
+    font-weight: 600;
+}
+.notice {
+    background: var(--notice);
+    border-left: 4px solid var(--notice-edge);
+    padding: 8px 12px;
+    border-radius: 6px;
+    margin: 0 0 12px;
+}
+.empty {
+    background: var(--surface);
+    border: 1px dashed var(--axis);
+    border-radius: 8px;
+    padding: 20px;
+    color: var(--ink-2);
+}
+.none {
+    margin: 10px 0 0;
+    color: var(--ink-2);
+}
+
+/* ---- what the plugin said of something it did not do: beside what caused it */
+.said {
+    flex: 1 0 100%;
+    margin: 4px 0 0;
+    font-size: 14px;
+    overflow-wrap: anywhere;
+}
+.said.refused {
+    color: var(--refused);
+}
+.said.refused::before {
+    content: "✕ ";
+}
+#state.said {
+    margin: 0 0 8px;
+}
+
+/* ---- rows */
+.rows {
+    margin-top: 8px;
+}
+.row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 12px;
+    padding: 8px 0;
+    border-top: 1px solid var(--hair);
+}
+.row:first-child {
+    border-top: 0;
+}
+.what {
+    flex: 1 1 12rem;
+    min-width: 0;
+    line-height: 1.9;
+}
+.do {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+}
+.ask {
+    font-weight: 600;
+}
+
+/* ---- buttons and fields */
+button {
+    font: inherit;
+    min-height: 36px;
+    border-radius: 6px;
+    padding: 6px 12px;
+    border: 1px solid var(--axis);
+    background: var(--surface);
+    color: var(--ink);
+    cursor: pointer;
+}
+button.primary {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: var(--on-accent);
+    font-weight: 600;
+}
+button.danger {
+    background: var(--refused);
+    border-color: var(--refused);
+    color: var(--surface);
+    font-weight: 600;
+}
+button:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+}
+input {
+    font: inherit;
+    min-height: 36px;
+    min-width: 0;
+    color: inherit;
+    background: var(--plane);
+    border: 1px solid var(--axis);
+    border-radius: 6px;
+    padding: 6px 10px;
+}
+button:focus-visible,
+input:focus-visible {
+    outline: 2px solid var(--series-1);
+    outline-offset: 2px;
+}
+form.give,
+form.inline {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+}
+form.give {
+    flex: 1 0 100%;
+}
+form.inline {
+    margin-top: 10px;
+}
+form.give input,
+form.inline input {
+    flex: 1 1 9rem;
+}
+form.give .count {
+    color: var(--ink-2);
+    font-size: 13px;
+    font-variant-numeric: tabular-nums;
+}
+form.give .count.bad {
+    color: var(--refused);
+    font-weight: 600;
+}
+
+/* ---- the "i": a sentence or two more. A screen keeps to names and figures;
+   what a word means is here, one step away. */
+.info-wrap {
+    position: relative;
+    display: inline-block;
+    margin-left: 7px;
+    vertical-align: middle;
+    font-size: 13px;
+    font-weight: 400;
+    line-height: 1.45;
+    letter-spacing: 0;
+    color: var(--ink);
+}
+.info {
+    position: relative;
+    display: block;
+    width: 18px;
+    height: 18px;
+    min-height: 0;
+    padding: 0;
+    border-radius: 50%;
+    border: 1px solid var(--axis);
+    background: transparent;
+    color: var(--ink-2);
+    font: italic 700 12px/16px Georgia, "Times New Roman", serif;
+    text-align: center;
+    cursor: pointer;
+}
+/* A finger's width to press, around a small mark: 44 by 44 (the mark's 16
+   inside its border, and 14 on every side). */
+.info::after {
+    content: "";
+    position: absolute;
+    inset: -14px;
+}
+.info:hover,
+.info[aria-expanded="true"] {
+    border-color: var(--series-1);
+    color: var(--series-1);
+}
+.info-tip {
+    position: absolute;
+    top: 100%;
+    left: 0;
+    z-index: 30;
+    width: max-content;
+    max-width: min(300px, calc(100vw - 16px));
+    padding-top: 6px;
+    text-align: left;
+    white-space: normal;
+}
+.info-box {
+    display: block;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 10px 12px;
+    box-shadow: 0 6px 20px rgb(0 0 0 / 0.16);
+}
+
+/* ---- a phone: a finger's size for everything pressed, and a row's buttons under its words */
+@media (max-width: 700px) {
+    .wrap {
+        padding: 12px 12px 40px;
+    }
+    section {
+        padding: 12px;
+    }
+    button,
+    input {
+        min-height: 44px;
+        min-width: 44px;
+    }
+    .info {
+        min-height: 0;
+        min-width: 0;
+    }
+    .do {
+        justify-content: flex-start;
+    }
+    form.give input,
+    form.inline input {
+        flex: 1 1 100%;
+    }
+}

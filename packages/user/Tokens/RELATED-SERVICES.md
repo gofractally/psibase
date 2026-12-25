@@ -74,11 +74,11 @@ An NFT is a number with an issuer (who minted it) and an owner. It carries nothi
 | Accept | `debit(nftId, memo)` | The account it was offered to |
 | Take back | `uncredit(nftId, memo)` | The owner who offered it |
 | Offer, accepted at once if the receiver allows | `transfer(nftId, debitor, memo)` | |
-| Accept automatically | `setAutoDebit(on?)` | Per account |
+| Accept an issuer's NFTs automatically | `setAutoDebit(issuer, on)` | Per account and issuer; off until the account turns it on |
 | Be told of movements | `setNotify(mask)`, `getNotify(issuer)` | An issuer's service is called (`nftMoved`) inside the action that moves an NFT it issued, and may refuse it |
-| Reads for services | `getNft`, `exists`, `getNftHolder`, `getCredRecord` | |
+| Reads for services | `getNft`, `exists`, `getAutoDebit`, `getCredRecord` | |
 
-Its events have readers (`packages/user/Nft/service/src/events.rs`): a change is told to the accounts it is to or from and to nobody else. The stored `ownerChange` event is still written beside them, for history.
+Its events have readers (`packages/user/Nft/core/src/lib.rs`): a change is told to the accounts it is to or from and to nobody else. The stored `ownerChange` event is still written beside them, for history.
 
 ## diff-adjust
 

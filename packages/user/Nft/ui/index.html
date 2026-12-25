@@ -1,0 +1,76 @@
+<!doctype html>
+<!--
+    Nifty: the page of the `nft` app, at nft.<network>, drawn in Home's frame.
+    The signed-in account's NFTs: the ones it owns, the ones on offer to it,
+    and the issuers whose NFTs it accepts at once.
+
+    A VIEW of the app's client plugin (/client/client-plugin.wasm, under the
+    supervisor): it WATCHES what the plugin answers (one live query,
+    src/queries/mine.graphql) and tells it what the person did. What is shown
+    changes because the watched answer changed, never because the page read
+    again. It makes no request of its own, keeps no figure and holds no
+    credential.
+
+    The frame of the one screen is in this file; the rows are drawn from the
+    watched answer (src/page.ts).
+-->
+<html lang="en">
+    <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+        <meta name="color-scheme" content="light dark" />
+        <meta name="referrer" content="no-referrer" />
+        <!-- This page uses only the host (shared-ui/lib/host-only.ts). -->
+        <meta name="psibase-plugins" content="host-only" />
+        <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%236b4fd8'/%3E%3Cpath d='M16 6l9 5v10l-9 5-9-5V11z' fill='none' stroke='%23fff' stroke-width='2.4' stroke-linejoin='round'/%3E%3Ccircle cx='16' cy='16' r='3' fill='%23fff'/%3E%3C/svg%3E" />
+        <title>Nifty</title>
+        <!-- The person's appearance (dark, auto, light), before the first picture. -->
+        <script src="/common/preferences.js"></script>
+        <link rel="modulepreload" href="/common/common-lib.js" />
+    </head>
+    <body>
+        <main class="wrap">
+            <!-- THE TITLE AND THE ACCOUNT are the dock's to show where the page is in the dock (its bar names the app
+                 and the account): the frame holds the app's content only. -->
+            <header class="top" data-dock-hide>
+                <h1>Nifty</h1>
+                <span id="who" class="who" data-testid="who" aria-live="polite">Connecting</span>
+            </header>
+            <div id="banner" class="notice" data-testid="banner" role="status" hidden></div>
+            <!-- What the plugin says of its answer: it has what the network has not confirmed yet; it is not kept current. -->
+            <p id="marks" class="marks" role="status" aria-live="polite">
+                <span class="chip" id="pending" data-testid="pending" hidden>Pending</span>
+                <span class="chip" id="not-live" data-testid="not-live" hidden>Not live</span>
+            </p>
+            <!-- While there is no answer to draw: waiting, nobody signed in, or why it could not be read. -->
+            <p id="state" class="empty" data-testid="state" aria-live="polite">…</p>
+            <p id="again" hidden><button type="button" id="retry" data-testid="retry">Try again</button></p>
+
+            <div id="lists" data-testid="lists" hidden>
+                <section aria-labelledby="yours-title">
+                    <div class="head">
+                        <h2 id="yours-title">Yours <span class="count" data-testid="yours-count"></span></h2>
+                        <button type="button" class="primary" id="mint" data-testid="mint">New NFT</button>
+                    </div>
+                    <p class="said" id="mint-said" data-testid="mint-said" role="status" hidden></p>
+                    <div id="owned" class="rows" data-testid="owned"></div>
+                </section>
+                <section aria-labelledby="offered-title">
+                    <h2 id="offered-title">Offered to you <span class="count" data-testid="offered-count"></span></h2>
+                    <div id="incoming" class="rows" data-testid="incoming"></div>
+                </section>
+                <section aria-labelledby="auto-title">
+                    <h2 id="auto-title">Accept at once <span id="auto-info"></span> <span class="count" data-testid="auto-count"></span></h2>
+                    <div id="issuers" class="rows" data-testid="issuers"></div>
+                    <form id="add-form" class="inline">
+                        <input id="issuer" name="issuer" data-testid="issuer" aria-label="Issuer" placeholder="issuer" autocomplete="off" autocapitalize="none" spellcheck="false" />
+                        <button id="add" data-testid="add" disabled>Add</button>
+                    </form>
+                    <p class="said" id="add-said" data-testid="add-said" role="status" hidden></p>
+                </section>
+                <p class="muted small" id="more" data-testid="more" hidden>Lists are cut at 1000.</p>
+            </div>
+        </main>
+        <script type="module" src="/src/main.ts"></script>
+    </body>
+</html>

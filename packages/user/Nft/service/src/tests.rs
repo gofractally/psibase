@@ -4,26 +4,111 @@
 
 #![allow(non_snake_case)]
 
-use crate::events::{self, Event, View};
-use crate::tables::{CreditTable, NftHolderTable, NftTable};
+use crate::tables::{AutoDebitTable, CreditTable, NftTable};
 use crate::Wrapper;
-use event_wire::Audience;
+use nft_core::ui::NftUi;
 use psibase::*;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// One account's picture of the nft service: what it owns, the offers it
+/// is either side of, and the issuers whose NFTs it accepts at once.
+/// Started by a read and kept current by applying the events the account
+/// is sent, and by nothing else.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+struct View {
+    me: AccountNumber,
+    /// The NFTs the account owns, including ones it has on offer: each
+    /// with its issuer.
+    owned: BTreeMap<u32, AccountNumber>,
+    /// Offers the account is either side of: NFT to (issuer, creditor,
+    /// debitor).
+    offers: BTreeMap<u32, (AccountNumber, AccountNumber, AccountNumber)>,
+    /// The issuers whose NFTs the account accepts at once.
+    auto: BTreeSet<AccountNumber>,
+}
+
+impl View {
+    fn apply(&mut self, event: &NftUi) {
+        let me = self.me;
+        match event {
+            NftUi::Minted { nft, issuer } => {
+                if *issuer == me {
+                    self.owned.insert(*nft, *issuer);
+                }
+            }
+            NftUi::Burned { nft, owner, .. } => {
+                if *owner == me {
+                    self.owned.remove(nft);
+                }
+            }
+            NftUi::Offered {
+                nft,
+                issuer,
+                creditor,
+                debitor,
+                ..
+            } => {
+                if *creditor == me || *debitor == me {
+                    self.offers.insert(*nft, (*issuer, *creditor, *debitor));
+                }
+            }
+            NftUi::Accepted {
+                nft,
+                issuer,
+                creditor,
+                debitor,
+                ..
+            } => {
+                if *creditor == me {
+                    self.offers.remove(nft);
+                    self.owned.remove(nft);
+                }
+                if *debitor == me {
+                    self.offers.remove(nft);
+                    self.owned.insert(*nft, *issuer);
+                }
+            }
+            NftUi::TakenBack {
+                nft,
+                creditor,
+                debitor,
+                ..
+            } => {
+                if *creditor == me || *debitor == me {
+                    self.offers.remove(nft);
+                }
+            }
+            NftUi::AutoDebitSet {
+                account,
+                issuer,
+                autodebit,
+            } => {
+                if *account == me {
+                    if *autodebit {
+                        self.auto.insert(*issuer);
+                    } else {
+                        self.auto.remove(issuer);
+                    }
+                }
+            }
+        }
+    }
+}
 
 /// What `me` would read now.
 fn query(chain: &Chain, me: AccountNumber) -> View {
     let lo = AccountNumber::new(0);
     let hi = AccountNumber::new(u64::MAX);
     let mut view = View {
-        me: me.value,
+        me,
         ..View::default()
     };
-    for nft in chain
-        .open::<_, NftTable>()
+    let nfts = chain.open::<_, NftTable>();
+    for nft in nfts
         .get_index_by_owner()
         .range((me, lo, 0)..=(me, hi, u32::MAX))
     {
-        view.owned.insert(nft.id);
+        view.owned.insert(nft.id, nft.issuer);
     }
     let credits = chain.open::<_, CreditTable>();
     let by_creditor = credits.get_index_by_creditor();
@@ -31,20 +116,46 @@ fn query(chain: &Chain, me: AccountNumber) -> View {
     let mut offers: Vec<_> = by_creditor.range((me, 0)..=(me, u32::MAX)).collect();
     offers.extend(by_debitor.range((me, 0)..=(me, u32::MAX)));
     for offer in offers {
+        let issuer = nfts.get_index_pk().get(&offer.nftId).unwrap().issuer;
         view.offers
-            .insert(offer.nftId, (offer.creditor.value, offer.debitor.value));
+            .insert(offer.nftId, (issuer, offer.creditor, offer.debitor));
     }
-    view.auto_accept = chain
-        .open::<_, NftHolderTable>()
+    view.auto = chain
+        .open::<_, AutoDebitTable>()
         .get_index_pk()
-        .get(&me)
-        .map(|h| h.autodebit);
+        .range((me, lo)..=(me, hi))
+        .map(|row| row.issuer)
+        .collect();
     view
 }
 
-/// The nft service's events of the blocks finished since the last call,
-/// with their readers.
-fn emitted(chain: &Chain) -> Vec<(Audience, Event)> {
+/// Who an event is for: the accounts whose picture of the service it
+/// changes, and the issuer where what it may list of its own NFTs (who
+/// holds each) changes.
+fn readers_of(event: &NftUi) -> BTreeSet<AccountNumber> {
+    match event {
+        NftUi::Minted { issuer, .. } => BTreeSet::from([*issuer]),
+        NftUi::Burned { issuer, owner, .. } => BTreeSet::from([*owner, *issuer]),
+        NftUi::Offered {
+            creditor, debitor, ..
+        }
+        | NftUi::TakenBack {
+            creditor, debitor, ..
+        } => BTreeSet::from([*creditor, *debitor]),
+        NftUi::Accepted {
+            issuer,
+            creditor,
+            debitor,
+            ..
+        } => BTreeSet::from([*creditor, *debitor, *issuer]),
+        NftUi::AutoDebitSet { account, .. } => BTreeSet::from([*account]),
+    }
+}
+
+/// The nft service's UI events of the blocks finished since the last
+/// call, each with its readers. Every one is to somebody, to each reader
+/// once, and to exactly the accounts [`readers_of`] says.
+fn emitted(chain: &Chain) -> Vec<(BTreeSet<AccountNumber>, NftUi)> {
     chain.finish_block();
     chain
         .take_events()
@@ -52,13 +163,23 @@ fn emitted(chain: &Chain) -> Vec<(Audience, Event)> {
         // What the service streams goes out as UI events. The block also
         // holds its history events, which the node stores and streams to
         // nobody.
-        .filter(|e| e.service == Wrapper::SERVICE && e.kind == event_wire::Kind::Ui as u32)
+        .filter(|e| e.service == Wrapper::SERVICE && e.kind == 0)
         .map(|e| {
-            let (audience, body) = event_wire::unpack(&e.event).expect("a packed event");
-            let (service, event) = events::unpack_body(body).expect("one of this service's events");
-            assert_eq!(service, Wrapper::SERVICE.value);
-            assert_eq!(audience, event.audience());
-            (audience, event)
+            let packed = psibase::unpack_event(&e.event).expect("a UI event");
+            let event = NftUi::decode(packed.r#type, &packed.data).expect("a declared event");
+            assert!(packed.data.len() <= nft_core::MAX_MOVE_DATA, "{event:?}");
+            let listed = packed
+                .readers
+                .unwrap_or_else(|| panic!("{event:?} is public"));
+            let readers: BTreeSet<AccountNumber> = listed.iter().copied().collect();
+            assert!(!readers.is_empty(), "{event:?} is to nobody");
+            assert_eq!(
+                readers.len(),
+                listed.len(),
+                "{event:?} names a reader twice"
+            );
+            assert_eq!(readers, readers_of(&event), "{event:?}");
+            (readers, event)
         })
         .collect()
 }
@@ -70,25 +191,22 @@ fn what_an_account_is_sent_keeps_its_view_current(
     let alice = account!("alice");
     let bob = account!("bob");
     let carol = account!("carol");
-    for account in [alice, bob, carol] {
+    let dave = account!("dave");
+    for account in [alice, bob, carol, dave] {
         chain.new_account(account)?;
     }
     emitted(&chain);
-    let people = [alice, bob, carol];
+    let people = [alice, bob, carol, dave];
     let mut views: Vec<View> = people.iter().map(|p| query(&chain, *p)).collect();
-    let mut kinds_seen = std::collections::BTreeSet::new();
+    let mut kinds_seen = BTreeSet::new();
 
     // After each step: deliver what was emitted to whoever may read it,
     // and compare with a fresh query.
     let mut settle = |views: &mut Vec<View>, step: &str| {
-        for (audience, event) in emitted(&chain) {
-            kinds_seen.insert(event.index());
-            let Audience::Accounts(readers) = &audience else {
-                panic!("{event:?} is public")
-            };
-            assert!(!readers.is_empty(), "{event:?} is to nobody");
+        for (readers, event) in emitted(&chain) {
+            kinds_seen.insert(event.ui_event_bit());
             for view in views.iter_mut() {
-                if audience.includes(Some(view.me)) {
+                if readers.contains(&view.me) {
                     view.apply(&event);
                 }
             }
@@ -100,6 +218,7 @@ fn what_an_account_is_sent_keeps_its_view_current(
 
     let a = Wrapper::push_from(&chain, alice);
     let b = Wrapper::push_from(&chain, bob);
+    let c = Wrapper::push_from(&chain, carol);
 
     let n1 = a.mint(None).get()?;
     settle(&mut views, "mint");
@@ -107,42 +226,79 @@ fn what_an_account_is_sent_keeps_its_view_current(
     settle(&mut views, "credit");
     b.debit(n1, "thanks".into()).get()?;
     settle(&mut views, "debit");
-    assert!(views[1].owned.contains(&n1) && !views[0].owned.contains(&n1));
+    assert!(views[1].owned.contains_key(&n1) && !views[0].owned.contains_key(&n1));
 
-    b.credit(n1, alice, "back".into()).get()?;
+    // An NFT that changes hands between two accounts that did not issue
+    // it: its issuer is told, and nothing of the issuer's own changes.
+    b.credit(n1, carol, "on".into()).get()?;
+    settle(&mut views, "credit on");
+    c.debit(n1, "".into()).get()?;
+    settle(&mut views, "debit by a third account");
+    assert_eq!(views[2].owned.get(&n1), Some(&alice));
+
+    c.credit(n1, bob, "back".into()).get()?;
     settle(&mut views, "credit back");
-    b.uncredit(n1, "changed my mind".into()).get()?;
+    c.uncredit(n1, "changed my mind".into()).get()?;
     settle(&mut views, "uncredit");
-    b.burn(n1).get()?;
+    c.burn(n1).get()?;
     settle(&mut views, "burn");
-    assert!(views[1].owned.is_empty());
+    assert!(views[2].owned.is_empty());
 
-    // `transfer` is an offer that the receiver's own setting may accept
-    // at once. A person accepts by default.
+    // `transfer` is an offer. An account that has said nothing accepts
+    // nothing by itself: the NFT waits for it.
     let n2 = a.mint(None).get()?;
     a.transfer(n2, bob, "".into()).get()?;
-    settle(&mut views, "transfer, accepted at once");
-    assert!(views[1].owned.contains(&n2) && views[1].offers.is_empty());
-
-    // Bob says he accepts by hand; the same action now only offers.
-    b.setAutoDebit(Some(false)).get()?;
-    settle(&mut views, "setAutoDebit off");
-    let n3 = a.mint(None).get()?;
-    a.transfer(n3, bob, "".into()).get()?;
     settle(&mut views, "transfer, waiting");
-    assert_eq!(views[1].offers.get(&n3), Some(&(alice.value, bob.value)));
-    assert!(views[0].owned.contains(&n3));
-
-    b.setAutoDebit(None).get()?;
-    settle(&mut views, "setAutoDebit default");
-    b.debit(n3, "".into()).get()?;
+    assert_eq!(views[1].offers.get(&n2), Some(&(alice, alice, bob)));
+    assert!(views[0].owned.contains_key(&n2) && !views[1].owned.contains_key(&n2));
+    b.debit(n2, "".into()).get()?;
     settle(&mut views, "debit");
 
-    // Carol was party to nothing and was told nothing.
+    // Bob says he accepts alice's NFTs at once; the same action now
+    // lands one of hers.
+    b.setAutoDebit(alice, true).get()?;
+    settle(&mut views, "setAutoDebit on, for alice");
+    assert_eq!(views[1].auto, BTreeSet::from([alice]));
+    let n3 = a.mint(None).get()?;
+    a.transfer(n3, bob, "".into()).get()?;
+    settle(&mut views, "transfer, accepted at once");
+    assert!(views[1].owned.contains_key(&n3) && views[1].offers.is_empty());
+
+    // It is said issuer by issuer: carol's NFT still waits for bob.
+    let n4 = c.mint(None).get()?;
+    c.transfer(n4, bob, "".into()).get()?;
+    settle(&mut views, "another issuer's transfer, waiting");
+    assert_eq!(views[1].offers.get(&n4), Some(&(carol, carol, bob)));
+    // And it is the NFT's issuer that counts, not who sends it: alice's
+    // NFT sent on by carol lands too.
+    b.credit(n3, carol, "".into()).get()?;
+    c.debit(n3, "".into()).get()?;
+    settle(&mut views, "alice's NFT to carol");
+    c.transfer(n3, bob, "".into()).get()?;
+    settle(&mut views, "alice's NFT sent by carol, accepted at once");
+    assert!(views[1].owned.contains_key(&n3));
+
+    // Saying it again changes nothing and tells nobody.
+    b.setAutoDebit(alice, true).get()?;
+    assert!(
+        emitted(&chain).is_empty(),
+        "a choice already made was told again"
+    );
+
+    // Bob takes it back: alice's NFTs wait again.
+    b.setAutoDebit(alice, false).get()?;
+    settle(&mut views, "setAutoDebit off");
+    assert!(views[1].auto.is_empty());
+    let n5 = a.mint(None).get()?;
+    a.transfer(n5, bob, "".into()).get()?;
+    settle(&mut views, "transfer, waiting again");
+    assert_eq!(views[1].offers.get(&n5), Some(&(alice, alice, bob)));
+
+    // Dave was party to nothing and was told nothing.
     assert_eq!(
-        views[2],
+        views[3],
         View {
-            me: carol.value,
+            me: dave,
             ..View::default()
         }
     );
@@ -151,6 +307,60 @@ fn what_an_account_is_sent_keeps_its_view_current(
         6,
         "every kind of event was emitted: {kinds_seen:?}"
     );
+    Ok(())
+}
+
+/// An account's choice is its own: it is told to that account and read
+/// by that account, and it is no row at all while it is off.
+#[psibase::test_case(packages("Nft"))]
+fn accepting_at_once_is_off_until_an_account_says_so_for_an_issuer(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let (alice, bob, carol) = (account!("alice"), account!("bob"), account!("carol"));
+    for account in [alice, bob, carol] {
+        chain.new_account(account)?;
+    }
+    let a = Wrapper::push_from(&chain, alice);
+    let b = Wrapper::push_from(&chain, bob);
+    let rows = |chain: &Chain| {
+        chain
+            .open::<_, AutoDebitTable>()
+            .get_index_pk()
+            .iter()
+            .count()
+    };
+
+    // Nobody has said anything: nothing is accepted at once, and nothing
+    // is stored.
+    assert_eq!(rows(&chain), 0);
+    assert!(!b.getAutoDebit(bob, alice).get()?);
+    let n = a.mint(None).get()?;
+    a.transfer(n, bob, "".into()).get()?;
+    assert_eq!(a.getNft(n).get()?.unwrap().owner, alice);
+    b.debit(n, "".into()).get()?;
+    assert_eq!(a.getNft(n).get()?.unwrap().owner, bob);
+
+    // On for one issuer: one row, and only that issuer's NFTs land.
+    b.setAutoDebit(alice, true).get()?;
+    assert_eq!(rows(&chain), 1);
+    assert!(b.getAutoDebit(bob, alice).get()?);
+    assert!(!b.getAutoDebit(bob, carol).get()?);
+
+    // Nobody else is told what an account chose.
+    let refusal = a
+        .getAutoDebit(bob, alice)
+        .trace
+        .error_text()
+        .unwrap_or_default();
+    assert!(refusal.contains("not authorized"), "{refusal}");
+
+    // Off again: the row is gone.
+    b.setAutoDebit(alice, false).get()?;
+    assert_eq!(rows(&chain), 0);
+    assert!(!b.getAutoDebit(bob, alice).get()?);
+    // Turning off what is off writes nothing.
+    b.setAutoDebit(carol, false).get()?;
+    assert_eq!(rows(&chain), 0);
     Ok(())
 }
 
@@ -185,7 +395,10 @@ fn an_nft_is_looked_up_by_anybody_and_listed_only_for_its_owner_or_issuer(
     let a = Wrapper::push_from(&chain, alice);
     let kept = a.mint(None).get()?;
     let given = a.mint(None).get()?;
-    a.transfer(given, bob, "".into()).get()?;
+    a.credit(given, bob, "".into()).get()?;
+    Wrapper::push_from(&chain, bob)
+        .debit(given, "".into())
+        .get()?;
     chain.finish_block();
 
     let by_owner = |who: AccountNumber| {
@@ -287,8 +500,9 @@ fn an_offer_is_told_to_its_two_accounts_and_the_issuer(
     // owner. Bob offers it to carol, and the offer waits.
     let id = Wrapper::push_from(&chain, alice).mint(None).get()?;
     Wrapper::push_from(&chain, alice)
-        .transfer(id, bob, "".into())
+        .credit(id, bob, "".into())
         .get()?;
+    Wrapper::push_from(&chain, bob).debit(id, "".into()).get()?;
     assert_eq!(
         Wrapper::push(&chain)
             .getNft(id)
@@ -525,7 +739,7 @@ fn every_query_is_answered_as_pql_and_as_text_through_the_node(
     }
     let a = Wrapper::push_from(&chain, alice);
     let b = Wrapper::push_from(&chain, bob);
-    b.setAutoDebit(Some(false)).get()?;
+    b.setAutoDebit(account!("carol"), true).get()?;
     let first = a.mint(None).get()?;
     let second = a.mint(None).get()?;
     let third = a.mint(None).get()?;
@@ -697,24 +911,39 @@ fn every_query_is_answered_as_pql_and_as_text_through_the_node(
     // One account's whole view, its setting, and one NFT's state.
     let view = data(
         Some(bob),
-        r#"{ accountView(user: "bob") { owned offers { nftId creditor debitor } autoAccept } userConf(user: "bob") { account autodebit } }"#,
+        r#"{ accountView(user: "bob") { owned { nftId issuer } offers { nftId issuer creditor debitor } autoAccept more } }"#,
     );
     assert_eq!(view["accountView"]["owned"], json(serde_json::json!([])));
     assert_eq!(
-        view["accountView"]["offers"].as_array().unwrap().len(),
-        2,
+        view["accountView"]["offers"],
+        json(serde_json::json!([
+            { "nftId": first, "issuer": "alice", "creditor": "alice", "debitor": "bob" },
+            { "nftId": second, "issuer": "alice", "creditor": "alice", "debitor": "bob" },
+        ])),
         "{view}"
     );
-    assert_eq!(view["accountView"]["autoAccept"], false, "{view}");
     assert_eq!(
-        view["userConf"],
-        json(serde_json::json!({ "account": "bob", "autodebit": false }))
+        view["accountView"]["autoAccept"],
+        json(serde_json::json!(["carol"])),
+        "{view}"
     );
-    assert!(data(
+    assert_eq!(view["accountView"]["more"], false, "{view}");
+    let hers = data(
         Some(alice),
-        r#"{ accountView(user: "alice") { autoAccept owned } }"#
-    )["accountView"]["autoAccept"]
-        .is_null());
+        r#"{ accountView(user: "alice") { autoAccept owned { nftId issuer } } }"#,
+    );
+    assert_eq!(
+        hers["accountView"]["autoAccept"],
+        json(serde_json::json!([]))
+    );
+    assert_eq!(
+        hers["accountView"]["owned"],
+        json(serde_json::json!([
+            { "nftId": first, "issuer": "alice" },
+            { "nftId": second, "issuer": "alice" },
+            { "nftId": third, "issuer": "alice" },
+        ]))
+    );
     let status = |id: u32| {
         data(None, &format!("{{ nftStatus(nftId: {id}) {{ state nftDetail {{ id owner {{ account authService }} issuer {{ account authService }} }} }} }}"))["nftStatus"].clone()
     };
@@ -790,7 +1019,6 @@ fn every_query_is_answered_as_pql_and_as_text_through_the_node(
         "ownerChanges(",
         "accountView(",
         "nfts(",
-        "userConf(",
         "userPending(",
         "firstAvailableId(",
         "nftDetails(",

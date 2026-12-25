@@ -156,11 +156,12 @@ impl User for NftPlugin {
 }
 
 impl UserConfig for NftPlugin {
-    fn enable_user_auto_debit(enable: bool) -> Result<(), Error> {
+    fn enable_user_auto_debit(issuer: String, enable: bool) -> Result<(), Error> {
         trust::assert_authorized(trust::FunctionName::enable_user_auto_debit)?;
 
         let packed_args = psio::to_pssz(&Nft::action_structs::setAutoDebit {
-            autodebit: Some(enable),
+            issuer: issuer.parse().unwrap(),
+            autodebit: enable,
         });
 
         add_action_to_transaction(

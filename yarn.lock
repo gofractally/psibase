@@ -2482,6 +2482,20 @@ __metadata:
   languageName: unknown
   linkType: soft
 
+"@psibase/nft-ui@workspace:packages/user/Nft/ui":
+  version: 0.0.0-use.local
+  resolution: "@psibase/nft-ui@workspace:packages/user/Nft/ui"
+  dependencies:
+    "@types/node": "npm:^22.15.0"
+    eslint: "npm:^9.15.0"
+    happy-dom: "npm:^21.0.4"
+    psio: "workspace:*"
+    typescript: "npm:^5.7.3"
+    vite: "npm:^5.4.1"
+    vitest: "npm:2.1.9"
+  languageName: unknown
+  linkType: soft
+
 "@psibase/page-queries-example-ui@workspace:tools/page-queries-example/ui":
   version: 0.0.0-use.local
   resolution: "@psibase/page-queries-example-ui@workspace:tools/page-queries-example/ui"

@@ -38,42 +38,6 @@
   "symbol": "pub fn pack(audience: &Audience, event: &Event) -> Vec<u8>"
  },
  {
-  "service": "nft",
-  "what": "the emit site",
-  "path": "packages/user/Nft/service/src/events.rs",
-  "line": 186,
-  "symbol": "pub fn emit(event: &Event)"
- },
- {
-  "service": "nft",
-  "what": "the events",
-  "path": "packages/user/Nft/service/src/events.rs",
-  "line": 17,
-  "symbol": "pub enum Event {"
- },
- {
-  "service": "nft",
-  "what": "the number of each event",
-  "path": "packages/user/Nft/service/src/events.rs",
-  "line": 56,
-  "symbol": "pub fn index(&self) -> u8"
- },
- {
-  "service": "nft",
-  "what": "who may read each event",
-  "path": "packages/user/Nft/service/src/events.rs",
-  "line": 75,
-  "symbol": "pub fn audience(&self) -> Audience"
- },
- {
-  "service": "nft",
-  "what": "the bytes of each event, as the packer writes them",
-  "path": "packages/user/Nft/service/src/events.rs",
-  "line": 92,
-  "symbol": "pub fn data(&self) -> Vec<u8>",
-  "max": 80
- },
- {
   "service": "chat",
   "what": "the emit site: the readers are the caller's argument",
   "path": "packages/user/Chat/service/src/lib.rs",

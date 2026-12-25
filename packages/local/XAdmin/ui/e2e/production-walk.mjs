@@ -1527,7 +1527,7 @@ export const partOne = async (options = {}) => {
         // (`chat`, `teams`, `mail`, `forum`: the four apps a network made by Create has from its boot.)
         // (STORE_WITHOUT=<accounts>: a chain made on purpose with a package of before, which did not list itself.)
         const WITHOUT = (process.env.STORE_WITHOUT ?? "").split(",").filter(Boolean);
-        const carried = ["appstore", "auth-multi", "chat", "cli", "config", "contacts", "favor", "forum", "invite", "ipfs", "mail", "mining", "teams", "tokens", "verify-384", "vserver", ...(set === "dev" ? ["union-vote"] : [])].filter((account) => !WITHOUT.includes(account)).sort();
+        const carried = ["appstore", "auth-multi", "chat", "cli", "config", "contacts", "favor", "forum", "invite", "ipfs", "mail", "mining", "nft", "teams", "tokens", "verify-384", "vserver", ...(set === "dev" ? ["union-vote"] : [])].filter((account) => !WITHOUT.includes(account)).sort();
         const listed = async () => {
             const reply = await ask(`appstore.${host}`, "/graphql", { method: "POST", headers: { "Content-Type": "application/graphql", Accept: "application/json" }, body: "query { apps(first: 48) { edges { node { account name } } } }" });
             expect(reply.status === 200, `the store's own host answered a visitor ${reply.status}: ${reply.text.slice(0, 200)}`);

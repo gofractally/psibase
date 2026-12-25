@@ -162,30 +162,31 @@ SCENARIO("Transferring NFTs")
       auto b = bob.to<Nft>();
       auto c = charlie.to<Nft>();
 
-      THEN("Bob has auto-debit enabled by default")
+      THEN("Bob has auto-debit disabled by default, for every issuer")
       {
-         CHECK(b.getNftHolder(bob).returnVal().autodebit == true);
+         CHECK(b.getAutoDebit(bob, alice).returnVal() == false);
+         CHECK(b.getAutoDebit(bob, charlie).returnVal() == false);
       }
       THEN("A service account has auto-debit disabled by default")
       {
          // (An account's settings are told to the account itself.)
-         CHECK(t.from(Nft::service).to<Nft>().getNftHolder(Nft::service).returnVal().autodebit == false);
+         CHECK(t.from(Nft::service).to<Nft>().getAutoDebit(Nft::service, alice).returnVal() == false);
       }
       THEN("An account's settings are told to nobody else")
       {
-         CHECK(a.getNftHolder(bob).failed("not authorized"));
-         CHECK(a.getNftHolder(Nft::service).failed("not authorized"));
+         CHECK(a.getAutoDebit(bob, alice).failed("not authorized"));
+         CHECK(a.getAutoDebit(Nft::service, alice).failed("not authorized"));
       }
-      THEN("Bob is able to set auto-debit")
+      THEN("Bob is able to set auto-debit, issuer by issuer")
       {
-         CHECK(b.setAutoDebit(false).succeeded());
-         CHECK(b.getNftHolder(bob).returnVal().autodebit == false);
-         CHECK(b.setAutoDebit(true).succeeded());
-         CHECK(b.getNftHolder(bob).returnVal().autodebit == true);
-         // Clearing the stored choice falls back to the user default.
-         CHECK(b.setAutoDebit(false).succeeded());
-         CHECK(b.setAutoDebit(std::nullopt).succeeded());
-         CHECK(b.getNftHolder(bob).returnVal().autodebit == true);
+         CHECK(b.setAutoDebit(alice, true).succeeded());
+         CHECK(b.getAutoDebit(bob, alice).returnVal() == true);
+         CHECK(b.getAutoDebit(bob, charlie).returnVal() == false);
+         // Saying it again changes nothing.
+         CHECK(b.setAutoDebit(alice, true).succeeded());
+         CHECK(b.getAutoDebit(bob, alice).returnVal() == true);
+         CHECK(b.setAutoDebit(alice, false).succeeded());
+         CHECK(b.getAutoDebit(bob, alice).returnVal() == false);
       }
 
       THEN("Alice is unable to credit, transfer, uncredit, or debit a non-existent NFT")
@@ -220,6 +221,7 @@ SCENARIO("Transferring NFTs")
          }
          THEN("Credit does not move the NFT when auto-debit is enabled")
          {
+            CHECK(b.setAutoDebit(alice, true).succeeded());
             CHECK(a.credit(nft.id, bob, "memo").succeeded());
             CHECK(bob.id != b.getNft(nft.id).returnVal().value().owner);
          }
@@ -228,24 +230,41 @@ SCENARIO("Transferring NFTs")
             CHECK(a.transfer(nft.id, Nft::service, "memo").succeeded());
             CHECK(alice.id == a.getNft(nft.id).returnVal().value().owner);
          }
-         WHEN("Alice transfers the NFT to Bob")
+         WHEN("Bob enables auto-debit of Alice's NFTs")
          {
-            CHECK(a.transfer(nft.id, bob, "memo").succeeded());
+            b.setAutoDebit(alice, true);
 
-            THEN("Bob immediately owns the NFT")
+            AND_WHEN("Alice transfers the NFT to Bob")
             {
-               auto newNft = b.getNft(nft.id).returnVal().value();
-               CHECK(newNft.owner == bob.id);
-            }
-            THEN("Alice has no chance to uncredit the NFT")
-            {
-               CHECK(a.uncredit(nft.id, "memo").failed(uncreditRequiresCredit));
+               CHECK(a.transfer(nft.id, bob, "memo").succeeded());
+
+               THEN("Bob immediately owns the NFT")
+               {
+                  auto newNft = b.getNft(nft.id).returnVal().value();
+                  CHECK(newNft.owner == bob.id);
+               }
+               THEN("Alice has no chance to uncredit the NFT")
+               {
+                  CHECK(a.uncredit(nft.id, "memo").failed(uncreditRequiresCredit));
+               }
             }
          }
-         WHEN("Bob opts out of auto-debit")
+         WHEN("Bob enables auto-debit of another issuer's NFTs only")
          {
-            b.setAutoDebit(false);
+            b.setAutoDebit(charlie, true);
 
+            AND_WHEN("Alice transfers the NFT to Bob")
+            {
+               CHECK(a.transfer(nft.id, bob, "memo").succeeded());
+
+               THEN("The NFT is not yet owned by Bob")
+               {
+                  CHECK(bob.id != b.getNft(nft.id).returnVal().value().owner);
+               }
+            }
+         }
+         WHEN("Bob has not enabled auto-debit")
+         {
             AND_WHEN("Alice transfers the NFT to Bob")
             {
                CHECK(a.transfer(nft.id, bob, "memo").succeeded());

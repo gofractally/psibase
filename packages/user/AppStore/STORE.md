@@ -164,11 +164,12 @@ the new site.
 Each of the network's own apps keeps its listing in its package
 (`<package>/listing`: `profile.json` and `appstore/`), carried into its
 site, and lists itself this way: Cli, Contacts, Favor, Forum,
-Invite. Three cannot name AppStore, and for them the call is in the
-AppStore package's own scripts, sent as `tokens`, `ipfs` and `vserver`
-beside the store's own (`service/Cargo.toml`); each still carries its
-listing in its own site. Each is a package that AppStore itself depends
-on (the dependency would run both ways): Tokens, Ipfs, VirtualServer.
+Invite. Four cannot name AppStore, and for them the call is in the
+AppStore package's own scripts, sent as `tokens`, `ipfs`, `vserver` and
+`nft` beside the store's own (`service/Cargo.toml`); each still carries
+its listing in its own site. Each is a package that AppStore itself
+depends on (the dependency would run both ways): Tokens, Ipfs,
+VirtualServer, and Nft (which VirtualServer needs).
 
 A script names the sender of each of its actions, and nothing ties a
 sender to the package (the build checks only that the service named is an
@@ -176,18 +177,18 @@ account name): a boot sends the actions as whoever they name, and an
 install is signed by an account that may act for them (the producers'
 `root`, which owns every package's accounts).
 
-**What that asks of the three.** `tokens`, `ipfs` and `vserver` are
+**What that asks of the four.** `tokens`, `ipfs`, `vserver` and `nft` are
 listed by AppStore's own scripts, not by their own, so nothing lists
 one of them again when its package ALONE is installed again. Listed by
 `/site`, the app was then out of the store (and off Home) until AppStore
 was installed again: every new build changes the site, and a row counts
-only while the folder it named is what it was. So each of the three keeps
+only while the folder it named is what it was. So each of the four keeps
 its listing in a folder of its own inside its site, `/site/listing`
 (`profile.json` and `appstore/` under it), and AppStore's scripts list
 that folder: the row stays true while the listing itself is unchanged,
 whatever else of the site changed.
 
-What is left: a CHANGED listing of one of the three (another icon, other
+What is left: a CHANGED listing of one of the four (another icon, other
 words in `listing.md`) is not shown until AppStore is installed again or
 the app's account sends `list`; until then the app is out of the store.
 The six that list themselves do not have this: their own postinstall

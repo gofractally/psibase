@@ -22,3 +22,4 @@ vserver | Resources | Your fuel, and what the network charges for it.
 chat | Chat | Private messages and small groups, sealed end to end.
 teams | Teams | Channels, direct messages and threads for a team, kept in your own files.
 mail | Mail | Letters to people on this network, sealed so that only the two of you can read them.
+nft | Nifty | Your NFTs: make one, give it away, accept what you are offered.
