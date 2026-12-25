@@ -5,7 +5,7 @@
 import { sha256 } from "@noble/hashes/sha256";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { transactionBytes } from "@psibase/common-lib";
 
@@ -138,7 +138,13 @@ describe("one signing holds one reading of the head", () => {
 });
 
 describe("the node is asked for the head by one synchronous request of the host's own", () => {
-    afterEach(() => vi.unstubAllGlobals());
+    /** Where the frame that asks is: the supervisor's own host. */
+    const at = (url: string) => (window as unknown as { happyDOM: { setURL(url: string): void } }).happyDOM.setURL(url);
+    beforeEach(() => at("https://supervisor.net.example/host.html"));
+    afterEach(() => {
+        vi.unstubAllGlobals();
+        at("about:blank");
+    });
     /** A browser's request that answers `status` and `text`; what was asked of it is written to `seen`. */
     const stub = (status: number, text: string, seen: unknown[], fails = false) =>
         vi.stubGlobal(
@@ -148,6 +154,9 @@ describe("the node is asked for the head by one synchronous request of the host'
                 responseText = "";
                 open(...args: unknown[]) {
                     seen.push(["open", ...args]);
+                }
+                setRequestHeader(name: string, value: string) {
+                    seen.push(["header", name, value]);
                 }
                 overrideMimeType(type: string) {
                     seen.push(["type", type]);
@@ -163,15 +172,24 @@ describe("the node is asked for the head by one synchronous request of the host'
     /** Bytes as a browser hands them over under the charset that keeps every byte: 128 and above in the private range. */
     const kept = (bytes: Uint8Array) => Array.from(bytes, (b) => String.fromCharCode(b < 0x80 ? b : 0xf700 | b)).join("");
 
-    it("a GET, synchronous, read so that every byte survives: the status and the body's bytes as they are", () => {
+    it("a GET, synchronous, that says it wants no answer out of the browser's cache, read so that every byte survives: the status and the body's bytes as they are", () => {
         const seen: unknown[] = [];
         stub(200, kept(PACKED), seen);
         const answer = askNode("/common/tapos/head");
         expect([seen, answer.status, toHex(answer.body ?? new Uint8Array(0))]).toEqual([
-            [["open", "GET", "/common/tapos/head", false], ["type", "text/plain; charset=x-user-defined"], ["send", null]],
+            [["open", "GET", "/common/tapos/head", false], ["header", "Cache-Control", "no-cache"], ["type", "text/plain; charset=x-user-defined"], ["send", null]],
             200,
             file.signingHead[0].packed,
         ]);
+    });
+    it("THE HEADER GOES ONLY TO THIS ORIGIN'S OWN NODE, however its address is written: to another host of the network it would put a request of the browser's own before the one for the head, and none is sent", () => {
+        const headers = (uri: string) => {
+            const seen: [string, ...unknown[]][] = [];
+            stub(200, kept(PACKED), seen);
+            askNode(uri);
+            return seen.filter(([what]) => what === "header");
+        };
+        expect([headers("https://supervisor.net.example/common/tapos/head"), headers("https://transact.net.example/common/tapos/head")]).toEqual([[["header", "Cache-Control", "no-cache"]], []]);
     });
     it("a 404 comes back as a 404, which is the chain having no head", () => {
         stub(404, "Not found", []);

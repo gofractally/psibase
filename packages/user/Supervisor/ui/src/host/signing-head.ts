@@ -101,14 +101,24 @@ export class Signing {
     }
 }
 
+/** Whether an address is at the origin of the frame that asks. */
+const atThisOrigin = (uri: string): boolean => new URL(uri, window.location.href).origin === window.location.origin;
+
 /**
  * The node asked for its head by one synchronous request of the host's own (a plugin's call cannot wait). Throws
  * if the request cannot be made. The body is read through a text that keeps every byte: a synchronous request
  * cannot ask for an array buffer.
+ *
+ * NEVER OUT OF THE BROWSER'S CACHE: a head kept from before may name a block the chain has left behind. A
+ * synchronous request has no cache mode to set, so the request says it itself (`Cache-Control: no-cache`), beside
+ * what the node says of its answer. ONLY TO THIS ORIGIN'S OWN NODE: to another host the header would make the
+ * browser put a request of its own (a preflight) before every reading of the head, and the reading would then
+ * depend on how that host answers it.
  */
 export const askNode = (uri: string): HeadAnswer => {
     const xhr = new XMLHttpRequest();
     xhr.open("GET", uri, false);
+    if (atThisOrigin(uri)) xhr.setRequestHeader("Cache-Control", "no-cache");
     xhr.overrideMimeType("text/plain; charset=x-user-defined");
     xhr.send(null);
     return { status: xhr.status, body: Uint8Array.from(xhr.responseText ?? "", (c) => c.charCodeAt(0) & 0xff) };
