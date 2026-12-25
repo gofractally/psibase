@@ -170,17 +170,22 @@ namespace
          return transaction(key, service, alice);
       }
 
+      // `trx` as it is pushed, without its proof: the tester states the
+      // budget for the check of its claim
+      SignedTransaction stated(const Transaction& trx) { return t.signTransaction(trx); }
+
+      // What a key signs: the hash over the transaction's id and the id
+      // of the block it names
       Bytes sign(const Transaction& trx, const PrivateKeyInfo& key)
       {
-         auto packed = psio::to_pssz(trx);
-         return SystemService::AuthSig::sign(key, sha256(packed.data(), packed.size()));
+         return SystemService::AuthSig::sign(key, t.hashToSign(stated(trx)));
       }
 
       TraceResult push(const Transaction& trx, const Bytes& proof)
       {
-         return TraceResult(t.pushTransaction(
-             SignedTransaction{.transaction = psio::shared_pssz<Transaction>{trx},
-                               .proofs      = {{proof.begin(), proof.end()}}}));
+         auto signedTrx   = stated(trx);
+         signedTrx.proofs = {{proof.begin(), proof.end()}};
+         return TraceResult(t.pushTransaction(signedTrx));
       }
    };
 }  // namespace
