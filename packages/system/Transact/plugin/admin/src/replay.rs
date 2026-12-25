@@ -1,8 +1,58 @@
 //! Replay protection as this signer applies it (gofractally/psibase#2512):
 //! which of the two modes a transaction is signed in, the sequence of a
 //! sequenced one, and which of the node's refusals say that the sequence
-//! was used. Nothing here calls the host: `types.rs` reads the head and
-//! keeps the memory, `lib.rs` decides what the person is told.
+//! was used; and the header of either mode and what its proofs are over
+//! (gofractally/psibase#3275). Nothing here calls the host: `types.rs`
+//! reads the head and keeps the memory, `lib.rs` decides what the person
+//! is told.
+
+use psibase::{SigningHead, Tapos};
+
+/// THE HEADER of a transaction with `claims` claims, made for `head`. It
+/// names the head's block, counts its expiration or its sequence from the
+/// head's time, and states the budget for its proofs: one check of a
+/// signature for EVERY claim, under the head's pair.
+///
+/// `sequenced`: `None` for the hash mode. For a sequenced transaction, the
+/// last sequence this browser signed for its account (`None` in it: none).
+/// The header's sequence is handed back with it, and to `signed`, which
+/// writes the memory.
+///
+/// `None`: the chain's limit for proofs does not cover the claims. No
+/// header is made, so nothing is signed, and `signed` is NOT called: a
+/// sequence is remembered only for a transaction that is made.
+pub fn header(
+    head: &SigningHead,
+    claims: usize,
+    sequenced: Option<Option<u32>>,
+    signed: impl FnOnce(u32),
+) -> Option<(Tapos, Option<u32>)> {
+    let Some(last_signed) = sequenced else {
+        return Some((head.hash_tapos_for(claims)?, None));
+    };
+    let budget = head.signature_budget(claims)?;
+    let sequence = next_sequence(head.headTime.ticks(), last_signed);
+    signed(sequence);
+    Some((
+        Tapos {
+            claimBudget: budget,
+            ..Tapos::sequenced(sequence, head.refBlockIndex)
+        },
+        Some(sequence),
+    ))
+}
+
+/// WHAT THE PROOFS OF A TRANSACTION ARE OVER: the hash a key signs for the
+/// packed transaction and the block of `head`, whose whole id is in it. Not
+/// the transaction's id, and not the 86 bytes that hash is of.
+///
+/// `None` where the transaction's header does not name the head's block
+/// (`psibase::NOT_THE_HEADS_BLOCK`): a signature for one block under a
+/// header that names another is refused by every node, so none is made.
+pub fn proof_input(head: &SigningHead, packed: &[u8]) -> Option<[u8; 32]> {
+    head.bytes_to_sign(packed)
+        .map(|bytes| psibase::sha256(&bytes))
+}
 
 /// A sequence may be at most this far above the block's time in seconds
 /// (`SystemService::maxSequenceAhead`).
@@ -185,5 +235,149 @@ mod tests {
         // No account on either side is nobody's.
         assert!(!sequenced("", Some("")));
         assert!(!sequenced("", None));
+    }
+
+    // -----------------------------------------------------------------
+    // The header and what is signed (gofractally/psibase#3275), held to
+    // the vector file both nodes and the browser library read.
+
+    // (The head of the vectors: 390 at 1,800,000,000, naming block 387 with
+    // the index 3; under a pair that gives the budgets the vectors'
+    // transactions state, 0x2000 for one claim and 0x4000 for two.)
+    use crate::signing_head::tests::{case, head_of_the_vectors_budgets as head, unhex, vectors};
+
+    /// The header a case of the vectors' transactions is written with.
+    fn header_of(name: &str) -> Tapos {
+        let tapos = &case(&vectors(), "transactions", name)["tapos"];
+        let number = |member: &str| tapos[member].as_u64().unwrap();
+        Tapos {
+            expiration: psibase::TimePointSec::from_ticks(
+                tapos["expiration"].as_str().unwrap().parse().unwrap(),
+            ),
+            flags: number("flags") as u16,
+            refBlockIndex: number("refBlockIndex") as u8,
+            claimBudget: number("claimBudget") as u16,
+        }
+    }
+
+    fn no_memory(_: u32) {
+        panic!("the sequence memory was written for a transaction that has no sequence")
+    }
+
+    /// THE FAULT: a hash-mode header that states no budget (0: the node
+    /// then runs no check and refuses the first claim), a budget for one
+    /// claim whatever the transaction carries, or an expiration or an
+    /// index that are not the head's.
+    #[test]
+    fn a_hash_mode_header_is_the_heads_with_the_budget_for_every_claim() {
+        assert_eq!(
+            [0, 1, 2].map(|claims| header(&head(), claims, None, no_memory)),
+            [
+                "no claim",
+                "one action, one claim, a recent block",
+                "two actions, two claims"
+            ]
+            .map(|name| Some((header_of(name), None)))
+        );
+    }
+
+    /// THE FAULT: a sequenced header without the budget, or naming another
+    /// block than the head's, or with a sequence that is not the one after
+    /// the memory's; and a memory that is not told the sequence signed.
+    #[test]
+    fn a_sequenced_header_names_the_heads_block_and_its_sequence_is_remembered() {
+        // (The vectors' sequenced case names an old block, by the index
+        // 129, with the sequence 1,800,000,008.)
+        let old = SigningHead {
+            refBlockIndex: 129,
+            ..head()
+        };
+        let mut remembered = vec![];
+        let made = header(&old, 1, Some(Some(1_800_000_007)), |sequence| {
+            remembered.push(sequence)
+        });
+        assert_eq!(
+            (made, remembered),
+            (
+                Some((header_of("sequenced, an old block"), Some(1_800_000_008))),
+                vec![1_800_000_008]
+            )
+        );
+        // Nothing remembered: the head's time in seconds.
+        assert_eq!(
+            header(&head(), 2, Some(None), |_| ()),
+            Some((
+                Tapos {
+                    claimBudget: 16384,
+                    ..Tapos::sequenced(1_800_000_000, 3)
+                },
+                Some(1_800_000_000)
+            ))
+        );
+    }
+
+    /// A head under whose pair no signature can be paid for.
+    fn poor() -> SigningHead {
+        SigningHead {
+            claimGasLimit: 1,
+            ..head()
+        }
+    }
+
+    /// THE FAULT: a hash-mode transaction made with a budget of 0, or of
+    /// what the limit happens to allow, where the chain's limit does not
+    /// cover its claims: signed, sent and refused.
+    #[test]
+    fn no_hash_mode_header_where_the_limit_does_not_cover_the_claims() {
+        assert_eq!(header(&poor(), 1, None, no_memory), None);
+    }
+
+    /// THE FAULT: the same for a sequenced one; and its sequence written to
+    /// the memory although no transaction is made: the next one signed for
+    /// the account would skip a sequence nothing used.
+    #[test]
+    fn no_sequenced_header_and_no_memory_where_the_limit_does_not_cover_the_claims() {
+        let mut remembered = vec![];
+        let made = header(&poor(), 1, Some(None), |sequence| remembered.push(sequence));
+        assert_eq!((made, remembered), (None, vec![]));
+    }
+
+    /// THE FAULT: the transaction's id handed down to the auth plugins and
+    /// the host's key (as before gofractally/psibase#3275), or a hash that
+    /// leaves the block's id out: the node checks every proof against the
+    /// hash for the named block and refuses.
+    #[test]
+    fn the_proofs_are_over_the_signed_hash_for_the_heads_block() {
+        let file = vectors();
+        let signed: Vec<_> = [
+            "one action, one claim, a recent block",
+            "the same transaction on a fork with another block 387",
+            "two actions, two claims",
+        ]
+        .iter()
+        .map(|name| {
+            let written = case(&file, "transactions", name);
+            let on = SigningHead {
+                refBlockId: unhex(&written["blockId"]).try_into().unwrap(),
+                ..head()
+            };
+            (
+                proof_input(&on, &unhex(&written["transaction"])).map(|hash| hash.to_vec()),
+                Some(unhex(&written["signedHash"])),
+            )
+        })
+        .collect();
+        assert_eq!(
+            signed.iter().map(|(made, _)| made).collect::<Vec<_>>(),
+            signed.iter().map(|(_, written)| written).collect::<Vec<_>>()
+        );
+    }
+
+    /// THE FAULT: a signature made for the head's block under a header
+    /// that names another block.
+    #[test]
+    fn a_transaction_whose_header_names_another_block_gets_no_proof() {
+        let written = case(&vectors(), "transactions", "sequenced, an old block");
+        assert_eq!(proof_input(&head(), &unhex(&written["transaction"])), None);
     }
 }
