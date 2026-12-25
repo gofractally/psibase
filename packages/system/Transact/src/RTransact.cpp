@@ -2635,15 +2635,6 @@ namespace
              acceptWeight(headers, "application", "octet-stream");
    }
 
-   // What a sign-in says: the host it is for, and a number that tells two
-   // sign-ins of one second apart (its value is not looked at).
-   struct LoginData
-   {
-      std::string   rootHost;
-      std::uint32_t nonce = 0;
-   };
-   PSIO_REFLECT(LoginData, rootHost, nonce)
-
    struct LoginTokenData
    {
       AccountNumber sub;
@@ -3686,6 +3677,8 @@ std::optional<HttpReply> RTransact::serveSys(psio::pssz_view<psibase::HttpReques
          return make400("Expected a login transaction");
       if (!(trx.transaction->tapos().flags() & Tapos::do_not_broadcast_flag))
          return make400("Login transaction must be do_not_broadcast");
+      if (trx.transaction->tapos().refBlockIndex() != 0)
+         return make400(loginNamesBlock);
       auto loginAct = trx.transaction->actions()[0];
       auto sender   = loginAct.sender().unpack();
       auto app      = loginAct.service().unpack();

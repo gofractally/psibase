@@ -310,19 +310,45 @@ TEST_CASE("Test login")
       CHECK(static_cast<int>(reply.status) >= 400);
    }
    // Signed as a transaction for a block is signed (the hash with a
-   // block's id, here the head's): no sign-in. A sign-in names no block.
+   // block's id, here one the record holds): no sign-in. What a sign-in's
+   // key signs has 32 zero bytes in the block's place.
    {
+      Transaction scratch = trx;
+      t.fillTapos(scratch, 10);
+      const auto row =
+          t.kvGet<RecentBlockRow>(RecentBlockRow::db, recentBlockKey(scratch.tapos.refBlockIndex));
+      REQUIRE(row.has_value());
       Transaction named = trx;
       named.actions     = {login.loginSys("psibase.io", 5)};
-      t.fillTapos(named, 10);
-      // (as the sign-in above in all but the block it names)
-      named.tapos.expiration = trx.tapos.expiration;
-      named.tapos.flags      = Tapos::do_not_broadcast_flag;
-      REQUIRE(t.kvGet<RecentBlockRow>(RecentBlockRow::db, recentBlockKey(named.tapos.refBlockIndex))
-                  .has_value());
-      SignedTransaction strx{t.signTransaction(named, {aliceKeys})};
-      auto reply = t.post(Transact::service, "/login", PsszBody{std::move(strx)});
+      SignedTransaction strx{t.signLogin(named, {aliceKeys})};
+      const auto id    = sha256(strx.transaction.data(), strx.transaction.size());
+      const auto proof = sign(aliceKeys.second, signedHash(row->blockId, id));
+      strx.proofs[0]   = {proof.begin(), proof.end()};
+      auto reply       = t.post(Transact::service, "/login", PsszBody{std::move(strx)});
       CHECK(static_cast<int>(reply.status) >= 400);
+   }
+   // A sign-in whose header has another index than 0 is refused, though
+   // its signature is right (the index is not part of what is signed for
+   // a sign-in, so each index would be one more spelling of it)
+   for (std::uint8_t index : {std::uint8_t{1}, std::uint8_t{0x80}, std::uint8_t{0xff}})
+   {
+      Transaction named         = trx;
+      named.actions             = {login.loginSys("psibase.io", 6)};
+      named.tapos.refBlockIndex = index;
+      SignedTransaction strx{t.signLogin(named, {aliceKeys})};
+      auto reply = t.post(Transact::service, "/login", PsszBody{std::move(strx)});
+      CHECK(static_cast<int>(reply.status) == 400);
+      const std::string body{reply.body.begin(), reply.body.end()};
+      CHECK(body.find(loginNamesBlock) != std::string::npos);
+   }
+   // (the same sign-in with index 0 is taken: the refusals above did not
+   // spend it)
+   {
+      Transaction named = trx;
+      named.actions     = {login.loginSys("psibase.io", 6)};
+      SignedTransaction strx{t.signLogin(named, {aliceKeys})};
+      auto reply = t.post(Transact::service, "/login", PsszBody{std::move(strx)});
+      CHECK(static_cast<int>(reply.status) == 200);
    }
    // Signed over the transaction's id alone, as a sign-in was before
    {

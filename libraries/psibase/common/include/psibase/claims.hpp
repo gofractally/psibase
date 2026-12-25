@@ -19,6 +19,7 @@
 #include <cstring>
 #include <optional>
 #include <span>
+#include <string>
 #include <string_view>
 #include <utility>
 
@@ -32,6 +33,20 @@ namespace psibase
    /// What stands in place of a block's id for a transaction that names no
    /// block: a sign-in, which is never put in a block. No block has this id.
    inline constexpr Checksum256 noBlockId = {};
+
+   /// What a sign-in's one action (loginSys) carries: the host it is for,
+   /// and a number that tells two sign-ins of one second apart (its value
+   /// is not looked at).
+   struct LoginData
+   {
+      std::string   rootHost;
+      std::uint32_t nonce = 0;
+   };
+   PSIO_REFLECT(LoginData, rootHost, nonce)
+
+   /// A sign-in's header has index 0: what is signed does not depend on
+   /// the index, so any other would be a second spelling of one sign-in.
+   inline constexpr std::string_view loginNamesBlock = "Login transaction must name no block";
 
    /// The bytes whose SHA-256 is `signedHash`: the tag, the whole id of the
    /// block the transaction names, the transaction's id. 86 bytes.

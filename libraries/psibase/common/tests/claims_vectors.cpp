@@ -272,6 +272,47 @@ TEST_CASE("claims: the head a signer reads packs to the 67 bytes of the vectors,
    CHECK(finals.size() == 2);
 }
 
+// What a sign-in's one action carries (LoginData) and the action's name
+TEST_CASE("claims: a sign-in's own data packs to the bytes of the vectors, each way")
+{
+   const auto  file = load("signed-transaction.json");
+   const auto& list = cases(file, "loginData");
+   REQUIRE(list.Size() >= 4);
+   std::set<std::vector<char>> distinct;
+   for (const auto& c : list.GetArray())
+   {
+      const std::string host{text(member(c, "rootHost"))};
+      INFO(host << " " << n32(member(c, "nonce")));
+      const LoginData data{.rootHost = host, .nonce = n32(member(c, "nonce"))};
+      const auto      packed = unhex(member(c, "packed"));
+      CHECK(psio::to_pssz(data) == packed);
+      REQUIRE(psio::validate_pssz<LoginData>(packed).ok());
+      const auto read = psio::from_pssz<LoginData>(packed);
+      CHECK(read.rootHost == data.rootHost);
+      CHECK(read.nonce == data.nonce);
+      CHECK(psio::to_pssz(MethodNumber{"loginSys"}) == unhex(member(c, "method")));
+      distinct.insert(packed);
+   }
+   CHECK(distinct.size() == list.Size());
+   // The sign-in among the transactions is that action whole, with the
+   // first case's data, and its header names no block
+   bool found = false;
+   for (const auto& c : cases(file, "transactions").GetArray())
+   {
+      if (!member(c, "namedBlock").IsNull())
+         continue;
+      const auto packed = unhex(member(c, "transaction"));
+      const auto trx    = psio::from_pssz<Transaction>(packed);
+      REQUIRE(trx.actions.size() == 1);
+      CHECK(trx.actions[0].method == MethodNumber{"loginSys"});
+      CHECK(trx.actions[0].rawData == unhex(member(list[0], "packed")));
+      CHECK(trx.tapos.refBlockIndex == 0);
+      CHECK((trx.tapos.flags & Tapos::do_not_broadcast_flag) != 0);
+      found = true;
+   }
+   CHECK(found);
+}
+
 // The block a node names for a signer (doc/consensus/claims.md, section
 // 8): the newest final block while the record still holds it (the head is
 // less than 128 blocks past it), otherwise the head, not final.
