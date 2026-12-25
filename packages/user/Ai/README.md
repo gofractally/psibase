@@ -4,13 +4,29 @@
 
 ## Add models and choose what to share
 
-1. Sign in to Home, unlock Vault and open **AI**. Choose OpenAI, Claude, Gemini or Grok and enter the exact model ID. Review the destination and allowed routes in Vault and enter the provider key there. For local inference, enter the loopback address, port and model ID of an OpenAI-compatible server with browser access and no authentication on that endpoint.
-2. Use **Add model** to connect another provider or **Use saved key** for another model at the same provider. You can have one Vault connection per provider and one loopback address. Replacing a key clears access for models using that key. Changing the local address removes models at the old address.
+1. Sign in to Home, unlock Vault and open **AI**. Choose OpenAI, Claude, Gemini or Grok. Check the destination and routes in Vault before entering the provider key. For a local server such as LM Studio or Ollama, enter its loopback address including the port. Allow browser access from Supervisor and use a keyless OpenAI-compatible endpoint.
+2. AI loads the provider’s model list. Search by name or ID, check one or more models and choose **Add selected**. Use **Add model** later to browse a saved connection or connect another provider. A connection created before model discovery needs one-time permission to read the list. Choose **Allow model discovery** and review the new GET route in Vault.
 3. In **Share with an app**, choose an account or enter its name. Check the models that app may discover and save. Existing connections start private. You can also close AI, open an app and choose **Refresh models** to review the first sharing request in Home. Share only the models you want the app to know about.
 4. Choose a shared model in the calling app. Home asks separately before use. Check the app, purpose, capabilities, model, call count, time limit and optional token budget. The user can share a coding model with PsiDE and a different chat model with Cryptopoly, or let either choose from several.
 5. In AI, **Revoke app** ends inference grants for the app. To stop discovery too, clear the model selection and save. **Disconnect** disables one model and clears its shares. Removing a model leaves the provider key in Vault. **Forget** removes that provider connection and all its models from this device. Revoke the key at its provider to invalidate it elsewhere.
 
 Model selections and sharing persist across Home sessions for this account on this device. Inference approval and counters last only for the current session. A saved connection indicates a matching Vault policy. Only a provider request tests key acceptance, model availability and access.
+
+## Model discovery
+
+Only AI’s settings view can use `list_models` and `add_models`. Opening the picker for a connected provider loads that provider’s directory. Use **Refresh** to check for changes. AI keeps the directory in the view and saves only explicit selections. The device holds one connection per provider and one loopback address. Changing that address removes the previous local models. Replacing a provider key clears sharing for its models. Extending the same key to allow listing keeps sharing and preserves the existing Vault expiry and request allowance.
+
+The provider may list specialized models or deployments without chat, tool or image support. Listing does not run a test prompt. Each page uses one Vault HTTP request if you have set a connection limit. Discovery spends no inference approvals. If the server lacks a directory or the key lacks listing access, use **Enter a model ID manually**.
+
+| Connection | Read-only inventory |
+| --- | --- |
+| [OpenAI](https://developers.openai.com/api/reference/resources/models/methods/list) | `GET /v1/models` |
+| [Claude](https://platform.claude.com/docs/en/api/models/list) | `GET /v1/models` with Anthropic browser headers |
+| [Gemini](https://ai.google.dev/gemini-api/docs/openai) | `GET /v1beta/openai/models` |
+| [Grok](https://docs.grok.com/developers/rest-api-reference/inference/models) | `GET /v1/models` |
+| [LM Studio](https://lmstudio.ai/docs/developer/openai-compat/models) and [Ollama](https://docs.ollama.com/api/openai-compatibility) | `GET /v1/models` on the approved loopback server |
+
+The [plugin](client-plugin/src/discovery.rs) verifies the exact origin, route, auth scheme and credential version. It encodes pagination cursors and never follows provider-supplied URLs. The picker stops after 16 pages or 2,048 models and flags partial results. The saved catalog holds up to 64 models.
 
 ## Add another application
 
@@ -108,10 +124,10 @@ The [meter](client-plugin/src/meter.rs) counts [Claude cache reads and writes](h
 ## Provider boundaries
 
 * OpenAI uses bearer authentication to `https://api.openai.com` for `POST /v1/chat/completions` and `POST /v1/responses`. The plugin sets `store: false`. Provider privacy and retention terms still apply.
-* Claude uses `x-api-key` for `POST https://api.anthropic.com/v1/messages`. Supervisor adds the version and browser opt-in headers for this route only. Check [Anthropic’s browser rules](https://platform.claude.com/docs/en/manage-claude/authentication). The plugin converts chat messages, images and app-defined tools to the native format.
+* Claude uses `x-api-key` for `POST https://api.anthropic.com/v1/messages`. Supervisor adds the version and browser opt-in headers for Messages and the model list only. Check [Anthropic’s browser rules](https://platform.claude.com/docs/en/manage-claude/authentication). The plugin converts chat messages, images and app-defined tools to the native format.
 * [Gemini](https://ai.google.dev/gemini-api/docs/openai) uses bearer authentication for `POST https://generativelanguage.googleapis.com/v1beta/openai/chat/completions`.
 * [Grok](https://docs.grok.com/developers/rest-api-reference/inference/chat-completions.md) uses bearer authentication for `POST https://api.x.ai/v1/chat/completions`.
-* Local mode allows only `http://localhost:<port>` or `http://127.0.0.1:<port>` and `POST /v1/chat/completions`. The browser and server must both permit the connection. Limit access to your own device and trusted browser origins.
+* Local mode allows only `http://localhost:<port>` or `http://127.0.0.1:<port>` with `GET /v1/models` and `POST /v1/chat/completions`. The browser and server must both permit the connection. Limit access to your own device and trusted browser origins.
 * Requests are self-contained and nonstreaming. Supported features include text, inline PNG, JPEG or WebP images, app-defined function tools, structured output and model-specific reasoning options. Hosted tools, conversation and file references, arbitrary headers and remote image URLs are excluded. The API limits request and response sizes to 1 MiB each. Output defaults to 4,096 tokens and is capped at 16,384.
 * The user trusts the device, Home, Supervisor, Vault, the deployed AI account and plugin, and the selected provider. The AI plugin sees requests and replies and can spend through the approved connection. Protect the AI deployment account. A compromised provider or a malicious app can misuse data the user authorizes. Use a dedicated provider project with a restricted key.
 
@@ -134,3 +150,5 @@ The release contains the manifest, listing, icon, screenshot, terms, site, appro
 The optional [Home integration test](test/home.mjs) targets the disposable development network. It uses the installed apps and a simulated provider response so a live key and billable prompts are unnecessary.
 
 Use `--provider claude`, `--provider gemini`, `--provider grok` or `--provider openai` with `--panel` or `--game`. Add `--catalog` to exercise two shared models and a third visible only to the other app. In direct mode, use `--budget` for overshoot, `--unreported` for missing counters, or `--switch` to exercise saved keys.
+
+Run with `--loopback` to exercise the model list and inference on an actual HTTP fixture. Run with `--fallback` to check manual selection when the directory is unavailable.

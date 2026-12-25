@@ -1,3 +1,4 @@
+import { modelBrowser } from "./discovery.js";
 import { clientPlugin } from "/common/common-lib.js";
 
 import {
@@ -34,45 +35,80 @@ const button = (text, action, secondary = true) => {
   if (secondary) item.className = "secondary";
   return item;
 };
-for (const [provider, info] of Object.entries(cloud)) {
-  picker.add(new Option(info.name, provider));
-  const box = document.createElement("div");
-  const model = document.createElement("input");
-  const label = document.createElement("label");
-  label.textContent = "Model ID";
-  label.htmlFor = model.id = provider + "-model";
-  model.defaultValue = info.model;
-  model.autocomplete = "off";
-  model.autocapitalize = "off";
-  model.maxLength = 160;
-  model.spellcheck = false;
-  box.append(label, model);
-  $("cloud-models").append(box);
-  const add = button("", () => connect(provider), false);
+const providers = [...Object.keys(cloud), "local"];
+const browse = modelBrowser(call, perform, () => {
+  editing = false;
+  $("active").scrollIntoView({ block: "start" });
+});
+const address = () => $("origin").value.trim().replace(/\/$/, "");
+for (const provider of providers) {
+  picker.add(
+    new Option(
+      provider === "local" ? "Local server" : providerName(provider),
+      provider,
+    ),
+  );
+  const add = button("", () => configure(provider), false);
   add.id = "connect-" + provider;
-  const replace = button("Replace key", () => connect(provider, true));
-  replace.id = "replace-" + provider;
-  $("cloud-actions").append(add, replace);
-}
-function choose() {
-  for (const [provider, info] of Object.entries(cloud)) {
-    const selected = picker.value === provider;
-    const reuse = saved(provider);
-    $(provider + "-model").parentElement.hidden = !selected;
-    const add = $("connect-" + provider);
-    add.hidden = !selected;
-    add.textContent = reuse
-      ? "Use saved key"
-      : "Connect " + info.name.split(" · ")[0];
-    $("replace-" + provider).hidden = !selected || !reuse;
-    if (selected) {
-      $("key-state").textContent = reuse ? "KEY SAVED" : "VIA VAULT";
-      $("destination").textContent = "API destination · " + info.origin;
-      $("switch-note").hidden = !reuse;
-    }
+  $("cloud-actions").prepend(add);
+  if (provider !== "local") {
+    const replace = button("Replace key", () => configure(provider, true));
+    replace.id = "replace-" + provider;
+    $("replace-actions").append(replace);
   }
 }
+function choose() {
+  const provider = picker.value;
+  const local = provider === "local";
+  const origin = local ? address() : cloud[provider].origin;
+  const record = state?.discovery?.[provider];
+  const discovery = record && record.origin === origin ? record : undefined;
+  const existing =
+    saved(provider) && (!local || state.savedOrigins?.local === origin);
+  const legacy = existing && !discovery;
+  for (const key of providers) {
+    $("connect-" + key).hidden = provider !== key || !!discovery;
+    if (key !== "local")
+      $("replace-" + key).hidden = provider !== key || !existing;
+  }
+  $("connect-" + provider).textContent = legacy
+    ? "Allow model discovery"
+    : local
+      ? "Connect local server"
+      : "Connect " + cloud[provider].name.split(" · ")[0];
+  $("local-settings").hidden = !local;
+  $("use-local").hidden = local || !!discovery || legacy;
+  $("cloud-actions").hidden = !!discovery;
+  $("key-state").textContent = local
+    ? "ON THIS DEVICE"
+    : existing
+      ? "KEY SAVED"
+      : "VIA VAULT";
+  $("destination").hidden = local;
+  $("destination").textContent = local ? "" : origin;
+  $("switch-note").hidden = local || !existing;
+  const note = $("connection-note");
+  note.hidden = !!discovery;
+  note.textContent = legacy
+    ? "Review a one-time request in Vault to let AI read the list of models on this connection."
+    : local
+      ? "Connect to see the models your server offers."
+      : "Enter your API key in Vault. AI will fetch the models available to your key so you can choose which to add.";
+  const hint = $("setup-note");
+  hint.hidden = local && !saved("local");
+  hint.textContent = local
+    ? "Changing servers removes the previous server’s models and sharing."
+    : "Cloud calls can incur charges. Check your provider’s spending limits and browser access.";
+  // Polling settings must never refetch an unchanged provider list.
+  browse(provider, $("setup").hidden ? undefined : discovery, state?.models);
+}
 picker.onchange = choose;
+$("origin").oninput = choose;
+$("use-local").onclick = () => {
+  picker.value = "local";
+  choose();
+  $("origin").focus();
+};
 const target = $("share-app");
 const choices = $("share-models");
 const appName = () => target.value.trim().replace(/^@/, "");
@@ -164,7 +200,7 @@ function modelList() {
     const args = { station: item.id };
     const action = item.connected
       ? button("Disconnect", () => perform(() => call("disconnect", args)))
-      : button("Reconnect", () => connect(item.provider, false, item));
+      : button("Reconnect", () => reconnect(item));
     if (latest) action.id = item.connected ? "disconnect" : "resume";
     action.setAttribute("aria-label", action.textContent + " " + item.model);
     const remove = button("Remove", () =>
@@ -189,7 +225,7 @@ function modelList() {
   selectApp();
 }
 function keysList() {
-  const keys = [...Object.keys(cloud), "local"].filter(saved);
+  const keys = providers.filter(saved);
   $("saved").hidden = !keys.length;
   const signature = JSON.stringify([state?.provider, keys]);
   if (signature === savedKeys) return;
@@ -226,7 +262,7 @@ function controls() {
   modelList();
   keysList();
   for (const button of document.querySelectorAll(
-    "button:not(#share-controls button)",
+    "button:not(#share-controls button, #setup button)",
   ))
     button.disabled = busy || !!state?.pending;
 }
@@ -241,21 +277,20 @@ function reset() {
   $("activity").hidden = true;
   $("usage").replaceChildren();
   picker.value = "openai";
-  for (const p of Object.keys(cloud)) $(p + "-model").value = cloud[p].model;
   controls();
 }
 function setState(current) {
-  const updated = state?.id !== current.id;
+  const initial = !state;
   state = current;
   $("retry").hidden = true;
-  if (updated && current.id) {
-    if (current.provider === "local") {
-      $("origin").value = current.origin;
-      $("model").value = current.model;
-    } else {
-      picker.value = current.provider;
-      $(current.provider + "-model").value = current.model;
-    }
+  if (initial || current.setupProvider) {
+    picker.value =
+      current.setupProvider ||
+      current.provider ||
+      current.savedProviders?.[0] ||
+      "openai";
+    $("origin").value =
+      current.savedOrigins?.local || current.discovery?.local?.origin || "";
   }
   say(
     current.models?.some((item) => item.connected && !item.ready)
@@ -366,8 +401,7 @@ function permissions(encoded) {
     wrap.append(box);
   }
 }
-// Refresh the settings and permissions view only. No prompt, model answer
-// or provider-side operation ever travels through this page.
+// The settings timer checks local state. Inference runs in the calling app.
 async function refresh(epoch) {
   clearTimeout(timer);
   try {
@@ -425,41 +459,35 @@ async function perform(action, done, failed) {
     }
   }
 }
-function connect(provider, replace = false, resume = false) {
+function configure(provider, replace = false) {
   const local = provider === "local";
-  const model = resume
-    ? resume.model
-    : $(local ? "model" : provider + "-model").value.trim();
-  if (!model || /^(?:sk-|xai-|AIza)/.test(model))
-    return say("Enter a model ID. API keys belong only in Vault.");
-  const origin = local
-    ? resume
-      ? resume.origin
-      : $("origin").value.trim().replace(/\/$/, "")
-    : cloud[provider].origin;
-  const reuse = !!(
+  const origin = local ? address() : cloud[provider].origin;
+  if (local && !/^http:\/\/(localhost|127\.0\.0\.1):[1-9]\d{0,4}$/.test(origin))
+    return say("Enter your local server’s HTTP address and port.");
+  const upgrade =
     !replace &&
-    (local
-      ? state.models.some(
-          (item) =>
-            item.provider === "local" && item.saved && item.origin === origin,
-        )
-      : saved(provider))
-  );
-  const config = JSON.stringify({ provider, model, origin, reuse });
+    saved(provider) &&
+    !state.discovery?.[provider] &&
+    (!local || origin === state.savedOrigins?.local);
+  const config = JSON.stringify({
+    provider,
+    origin,
+    ...(upgrade ? { upgrade: true } : {}),
+  });
   return perform(() => {
-    say(reuse ? "Connecting…" : "Review your connection in Vault.");
-    const epoch = serial;
-    return call("connect", { config }).then(() => {
-      if (serial === epoch) editing = false;
-    });
+    say("Review your connection in Vault.");
+    return call("connect", { config });
   });
 }
-$("connect-local").onclick = () => connect("local");
+function reconnect({ provider, origin, model, saved: reuse }) {
+  const config = JSON.stringify({ provider, origin, model, reuse });
+  return perform(() => call("connect", { config }));
+}
 $("retry").onclick = () => refresh(++serial);
 $("edit").onclick = () => {
   editing = true;
   controls();
+  $("setup").scrollIntoView({ block: "start" });
   $("cloud-provider").focus();
 };
 $("back").onclick = () => {

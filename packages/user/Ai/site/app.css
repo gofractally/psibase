@@ -196,11 +196,6 @@ button:focus-visible {
 [hidden] {
   display: none !important;
 }
-.fields {
-  display: grid;
-  grid-template-columns: minmax(180px, 2fr) minmax(220px, 3fr);
-  gap: 14px;
-}
 #cloud-provider {
   font-weight: 600;
   background: #f0f5ec;
@@ -238,10 +233,6 @@ button:focus-visible {
   margin: 10px 0 14px;
 }
 @media (max-width: 500px) {
-  .fields {
-    grid-template-columns: 1fr;
-    gap: 0;
-  }
   #cloud-actions button {
     flex: 1 1 150px;
   }
@@ -367,4 +358,84 @@ button:focus-visible {
   .session h2 {
     font-size: 22px;
   }
+}
+#cloud-actions {
+  margin-top: 14px;
+}
+#destination {
+  color: #527066;
+  margin-top: 6px;
+}
+#discovery {
+  margin-top: 18px;
+  border-top: 1px solid var(--edge);
+  padding-top: 18px;
+}
+#discovery-list {
+  max-height: min(37vh, 320px);
+  overflow-y: auto;
+  margin: 10px 0 14px;
+  border: 1px solid var(--edge);
+  border-radius: 12px;
+}
+#discovery-list label {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  min-height: 49px;
+  font-size: 15px;
+}
+#discovery-list label + label {
+  border-top: 1px solid var(--edge);
+}
+#discovery-list label:has(input:disabled) {
+  color: #64756e;
+  background: #f8faf7;
+  cursor: default;
+}
+#discovery-list label:has(input:disabled) input {
+  cursor: default;
+}
+#discovery-list label:has(input:enabled):hover {
+  background: #eff6e7;
+}
+#discovery-list .model-id {
+  font:
+    13px/1.5 ui-monospace,
+    monospace;
+  color: #42655a;
+}
+#selection-count {
+  font-weight: 550;
+  font-size: 14px;
+}
+#manual {
+  font-size: 14px;
+  margin-top: 14px;
+}
+#manual summary {
+  font-weight: 600;
+  cursor: pointer;
+  padding-block: 5px;
+}
+#discovery-error {
+  color: #962f22;
+}
+#discovery-error:empty {
+  display: none;
+}
+@media (max-width: 400px) {
+  #discovery-search {
+    flex-basis: 115px;
+  }
+}
+
+#switch-note {
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px solid var(--edge);
+}
+#switch-note p {
+  flex: 1 1 200px;
+  margin: 0;
 }

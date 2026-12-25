@@ -39,6 +39,15 @@ function harness() {
 }
 
 describe("Supervisor HTTP credential broker", () => {
+    it("forwards a request to reuse a saved key only from the owner", async () => {
+        const { run, vault } = harness();
+        const reuse = { ...setup, reuse: true };
+        await expect(run(reuse, delegated)).rejects.toThrow();
+        await expect(run({ ...setup, reuse: "yes" })).rejects.toThrow();
+        expect(vault).not.toHaveBeenCalled();
+        await run({ ...reuse, secret, extension: "ignore" });
+        expect(vault).toHaveBeenCalledWith(expect.objectContaining({ request: { name, ...reuse } }));
+    });
     it("derives owner and account from broker context, strips untrusted fields and never returns Vault secrets", async () => {
         const { run, vault, show } = harness();
         vault.mockResolvedValueOnce({ ok: true, value: { name, state: "pending", secret } });
@@ -256,6 +265,31 @@ describe("HTTP credential transport", () => {
             const attached = new Headers(send.mock.calls.at(-1)?.[1]?.headers);
             expect(attached.has(optIn)).toBe(false);
             expect(attached.has("anthropic-version")).toBe(false);
+        }
+    });
+    it("allows Claude browser headers only on the explicitly approved models path, including pagination", async () => {
+        const route = { method: "GET", path: "/v1/models" };
+        const bound = { ...policy, origin: "https://api.anthropic.com", auth: "x-api-key", routes: [route] };
+        const send = vi.fn(async (_url: RequestInfo | URL, _init?: RequestInit) => new Response("ok"));
+        for (const path of [route.path, route.path + "?after_id=claude-example&limit=100"]) {
+            await credentialFetch(bound, { method: "GET", path }, secret, signal, send);
+            const [url, init] = send.mock.calls.at(-1)!;
+            expect(String(url)).toBe(bound.origin + path);
+            expect(init?.method).toBe("GET");
+            expect(init?.body).toBeUndefined();
+            const headers = new Headers(init?.headers);
+            expect(headers.get("anthropic-dangerous-direct-browser-access")).toBe("true");
+            expect(headers.get("anthropic-version")).toBe("2023-06-01");
+            expect(headers.get("x-api-key")).toBe(secret);
+        }
+        for (const patch of [
+            { origin: "https://api.anthropic.com.example.org" },
+            { auth: "bearer" },
+            { routes: [{ ...route, path: "/v1", prefix: true }] },
+            { routes: [{ ...route, prefix: true }] },
+        ]) {
+            await credentialFetch({ ...bound, ...patch }, route, secret, signal, send);
+            expect(new Headers(send.mock.calls.at(-1)?.[1]?.headers).has("anthropic-dangerous-direct-browser-access")).toBe(false);
         }
     });
     it("uses bearer authorization for Gemini and Grok without Claude-specific headers", async () => {

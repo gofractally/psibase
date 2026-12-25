@@ -4,8 +4,8 @@
 
 ## Connect a local model
 
-1. In LM Studio, open **Developer** and start your local server. Copy its loopback address and the exact loaded model ID.
-2. In AI, enter the origin, including the port, and the model ID. Approve the connection in Vault. Local connections use HTTP on localhost or 127.0.0.1 with an explicit port and no credential.
+1. In LM Studio, open **Developer** and start your local server. Copy its loopback address, including the port.
+2. In AI, select **Local server**, enter the server address and approve the connection in Vault. Choose from the models AI finds and click **Add selected**. Local connections use HTTP on localhost or 127.0.0.1 with an explicit port and no credential.
 3. The local server must support browser access from the Supervisor origin and Chat Completions. Browser network permissions may also apply. Keep the model server running when you want to use that model.
 4. To start without app code, choose **New app · empty project** and check the zero file count. To edit, leave the current project selected. Enter a request and press **Send** or **⌘ Enter**.
 
@@ -44,7 +44,7 @@ To replay without a model, run `clpsi pside agent --project ./my-app --tool chai
 ## Share models through the AI app
 
 1. Sign in to Home. In the PsiDE assistant choose **Connect in AI** or open [AI](https://home.tix31.localhost:9657/@ai/) directly. Install AI in this Home account if prompted.
-2. Add model IDs for OpenAI, Claude, Gemini, Grok or your local server. For cloud providers, verify the destination and routes in Vault, then enter the key there. Supervisor attaches it to approved requests. You can add several models using the same provider key.
+2. Connect OpenAI, Claude, Gemini, Grok or your local server. For cloud providers, verify the destination and routes in Vault, then enter the key there. Supervisor attaches it to approved requests. Search the provider list, check the models you want and choose **Add selected**. An older connection needs a one-time approval to read the model list. Manual entry is available for servers without a model directory.
 3. Close AI and return to PsiDE. Opening the assistant checks the models already shared with PsiDE. **Refresh models** can request access when none are shared. Use **Manage AI** to change the selection. Another app can have a different list.
 4. Choose the model and provider marked **@ai**. Review the prompt before sending. Approve the app, model, purpose, capabilities, call allowance and duration. A token limit is optional. It counts input and output together for this approval. AI caps the requested output using the remaining allowance. The last call can exceed the limit because usage arrives after the request. Missing usage stops further calls under a token limit.
 5. A task stays on the chosen connection. To change models, reset the chat and start a new task. Stop a running task in PsiDE or revoke access in AI. Inspect usage in AI by app and model. Subsequent turns can include source, diagnostics, test results and debugger values. Provider charges can vary by model and by token type.

@@ -5,6 +5,7 @@
 //! The settings page has no part in executing any inference request.
 mod anthropic;
 mod catalog;
+mod discovery;
 use catalog::{current, edit, Catalog, Sharing};
 mod meter;
 mod provider;
@@ -119,8 +120,14 @@ table!(Station, persistent, u8, |_row| 0);
 
 impl Station {
     fn from_config(v: &Value) -> Result<Self> {
+        let mut station = Self::connection(v)?;
+        station.model = label(v, "model", 160)?;
+        Ok(station)
+    }
+    // Setup may connect a provider before a model has been chosen. An
+    // empty model here is never inserted into the persistent catalog.
+    fn connection(v: &Value) -> Result<Self> {
         let provider = label(v, "provider", 12)?;
-        let model = label(v, "model", 160)?;
         let origin = match provider.as_str() {
             "openai" => OPENAI.to_string(),
             "claude" => "https://api.anthropic.com".into(),
@@ -146,7 +153,7 @@ impl Station {
         Ok(Self {
             id: id()?,
             provider,
-            model,
+            model: String::new(),
             origin,
             version: String::new(),
             connected: true,
@@ -161,6 +168,14 @@ impl Station {
         }
     }
     fn policy(&self) -> Value {
+        let mut p = self.inference_policy();
+        p["routes"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"method":"GET","path":self.list_path()}));
+        p
+    }
+    fn inference_policy(&self) -> Value {
         let mut routes = vec![json!({"method":"POST","path":self.route("chat")})];
         let (auth, label) = match self.provider.as_str() {
             "openai" => {
@@ -190,13 +205,16 @@ impl Station {
         reply["ready"] == true
             && p["origin"] == self.origin
             && p["auth"] == expected["auth"]
-            && p["routes"] == expected["routes"]
+            // Existing inference-only grants are valid for inference until
+            // the user approves discovery separately.
+            && (p["routes"] == expected["routes"] || p["routes"] == self.inference_policy()["routes"])
             && p["delegated"] == true
     }
 }
 struct Setup {
     ticket: String,
     proposed: Station,
+    upgrade_from: Option<String>,
     expires: u64,
 }
 
@@ -545,12 +563,19 @@ async fn credential(provider: &str, mut request: Value) -> Result<Value> {
 async fn abort(provider: &str, id: &str) {
     let _ = credential(provider, json!({"action":"cancel","job":id})).await;
 }
-async fn install(mut next: Station, status: &Value) -> Result<()> {
+async fn install(mut next: Station, status: &Value, upgrade_from: Option<&str>) -> Result<()> {
     if !next.matches(status) {
         return Err(denied("Vault did not approve this connection."));
     }
     next.version = label(status, "version", 160)?;
-    edit(|catalog| catalog.add(next)).await
+    edit(|catalog| {
+        if next.model.is_empty() {
+            catalog.bind(&next, upgrade_from)
+        } else {
+            catalog.add(next)
+        }
+    })
+    .await
 }
 // Running the network operation in the requester's poll keeps the original
 // page and its Home session at the root throughout the call. A timer or an
@@ -660,33 +685,53 @@ impl ApiHandler for Ai {
         }
         Ok(())
     }
+    async fn list_models(&self, provider: String) -> Result<String> {
+        owner()?;
+        discovery::list(&provider).await
+    }
+    async fn add_models(&self, config: String) -> Result<()> {
+        owner()?;
+        discovery::add(&parse(&config)?).await
+    }
     async fn connect(&self, config: String) -> Result<String> {
         owner()?;
         let v = parse(&config)?;
-        let next = Station::from_config(&v)?;
+        let next = if v.get("model").is_some() {
+            Station::from_config(&v)?
+        } else {
+            Station::connection(&v)?
+        };
         if v["reuse"] == true {
             let status = credential(&next.provider, json!({"action":"status"})).await?;
-            install(next, &status).await?;
+            install(next, &status, None).await?;
             return Ok(json!({"ready":true}).to_string());
         }
         let ticket = id()?;
-        let result = credential(
-            &next.provider,
-            json!({"action":"setup","ticket":ticket,"policy":next.policy()}),
-        )
-        .await?;
+        let mut request = json!({"action":"setup","ticket":ticket,"policy":next.policy()});
+        let upgrade_from = if v["upgrade"] == true {
+            let state = credential(&next.provider, json!({"action":"status"})).await?;
+            if !next.model.is_empty() || !next.matches(&state) || next.listing_allowed(&state) {
+                return Err(denied("This connection changed. Refresh your models."));
+            }
+            request["reuse"] = json!(true);
+            Some(label(&state, "version", 160)?)
+        } else {
+            None
+        };
+        let result = credential(&next.provider, request).await?;
         if result["pending"] == true {
             board(|b, now| {
                 b.setup = Some(Setup {
                     ticket,
                     proposed: next,
+                    upgrade_from,
                     expires: now + 5 * MINUTE,
                 });
                 Ok(())
             })?;
             return Ok(json!({"pending":true}).to_string());
         }
-        install(next, &result).await?;
+        install(next, &result, upgrade_from.as_deref()).await?;
         Ok(json!({"ready":true}).to_string())
     }
     async fn settings(&self) -> Result<String> {
@@ -696,6 +741,7 @@ impl ApiHandler for Ai {
                 .as_ref()
                 .map(|p| (p.ticket.clone(), p.proposed.provider.clone())))
         })?;
+        let mut setup_provider = None;
         if let Some((ticket, provider)) = token {
             let result = credential(&provider, json!({"action":"status","ticket":ticket})).await;
             if result.as_ref().is_ok_and(|v| v["pending"] == true) {
@@ -709,20 +755,23 @@ impl ApiHandler for Ai {
             })?;
             let status = result?;
             if status["ready"] == true {
-                install(setup.proposed, &status).await?;
+                install(setup.proposed, &status, setup.upgrade_from.as_deref()).await?;
+                setup_provider = Some(provider);
             }
         }
         let all = current().await?;
         let mut states = BTreeMap::new();
         let mut saved = vec![];
+        let mut discovery = json!({});
+        let mut origins = json!({});
         for provider in CLOUD.into_iter().chain(["local"]) {
             let state = credential(provider, json!({"action":"status"})).await?;
-            // An older installation could store a keyless loopback
-            // selection in the original OpenAI slot. Never present it as a key.
-            if state["ready"] == true
-                && (provider != "openai" || state["policy"]["origin"] == OPENAI)
-            {
+            if let Ok(s) = Station::saved_connection(provider, &state) {
                 saved.push(provider);
+                origins[provider] = json!(s.origin);
+                if s.listing_allowed(&state) {
+                    discovery[provider] = json!({"origin":s.origin,"version":s.version});
+                }
             }
             states.insert(provider, state);
         }
@@ -742,6 +791,9 @@ impl ApiHandler for Ai {
             .unwrap_or_else(|| json!({"ready":false}));
         result["models"] = json!(models);
         result["savedProviders"] = json!(saved);
+        result["savedOrigins"] = origins;
+        result["discovery"] = discovery;
+        result["setupProvider"] = json!(setup_provider);
         Ok(result.to_string())
     }
     async fn disconnect(&self, station: String) -> Result<()> {

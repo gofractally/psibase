@@ -33,6 +33,10 @@ psibase_client_plugin::interface! {
         fn remove_model(station: String);
         fn share(app: String, connections: String);
         fn decide_share(id: String, connections: String);
+        /// Read a provider's private inventory for the AI model picker.
+        fn list_models(provider: String) -> String;
+        /// Add selected model IDs to the private catalog in one transaction.
+        fn add_models(config: String);
     }
 }
 

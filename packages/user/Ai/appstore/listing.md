@@ -2,6 +2,10 @@
 
 Connect OpenAI, Claude, Gemini, Grok and a local OpenAI-compatible server. Keep several models ready at once, including multiple models on the same provider key. Enter each API key directly in Vault.
 
+## Find models
+
+AI asks the provider or local server for its model list. Search by name, select one or several models and choose **Add selected**. If a provider does not offer a list, you can still enter a model ID manually. Check that the model supports the chat and tools your app needs.
+
 ## Choose what each app sees
 
 Share your coding models with PsiDE and a different model with Cryptopoly. Each app can discover and choose from its own list. Sharing lasts across Home sessions on this device. Close AI and keep working or playing.

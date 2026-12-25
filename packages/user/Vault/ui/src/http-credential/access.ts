@@ -19,7 +19,7 @@ export interface Policy {
     maxCalls?: number;
 }
 type Request =
-    | { action: "setup"; name: string; ticket: string; policy: Policy }
+    | { action: "setup"; name: string; ticket: string; policy: Policy; reuse?: boolean }
     | { action: "status"; name: string; ticket?: string }
     | { action: "use"; name: string; version: string }
     | { action: "forget"; name: string };
@@ -50,7 +50,7 @@ interface Response {
 export interface RecordRow extends Scope {
     id: string;
     ticket?: string;
-    prompt?: { nonce: string; policy: Policy; until: number };
+    prompt?: { nonce: string; policy: Policy; until: number; reuseVersion?: string };
     declined?: boolean;
     sealed?: Uint8Array;
 }
@@ -153,6 +153,38 @@ async function open(key: Uint8Array, row: Scope, sealed: Uint8Array) {
     }
 }
 
+// A saved credential can be reused only to add an exact model-list GET
+// to the existing AI slot. Never accept a destination, authentication,
+// delegation, route prefix or quota change from the proposed upgrade.
+function checkDiscovery(app: string, saved: Grant, proposal: Policy) {
+    const { policy: old, remaining } = saved;
+    const path = old.origin === "https://generativelanguage.googleapis.com" ? "/v1beta/openai/models" : "/v1/models";
+    const route = proposal.routes.at(-1);
+    if (
+        app !== "ai" ||
+        old.origin !== proposal.origin ||
+        old.auth !== proposal.auth ||
+        old.delegated !== proposal.delegated ||
+        proposal.expires !== undefined ||
+        proposal.maxCalls !== undefined ||
+        old.routes.length + 1 !== proposal.routes.length ||
+        !old.routes.every(
+            (r, i) =>
+                r.method === "POST" &&
+                r.method === proposal.routes[i].method &&
+                r.path === proposal.routes[i].path &&
+                !r.prefix &&
+                !proposal.routes[i].prefix,
+        ) ||
+        route?.method !== "GET" ||
+        route.path !== path ||
+        route.prefix ||
+        (old.expires ?? Infinity) <= Date.now() ||
+        remaining === 0
+    )
+        invalid("Cannot add model discovery to this connection. Check the saved connection and limits in Vault.");
+}
+
 function pending(row: RecordRow): State | undefined {
     if (row.declined) return "declined";
     if (!row.prompt) return undefined;
@@ -178,7 +210,19 @@ export const credential = async (op: HttpCredentialOp, getKey: Key, store = stor
             checkTicket(request.ticket);
             if (await db.byTicket(request.ticket)) invalid("This request was already registered.");
             if ((request.policy.expires ?? Infinity) <= Date.now()) invalid("The requested access has expired.");
-            (await getKey(account, app)).fill(0);
+            if (request.reuse !== undefined && typeof request.reuse !== "boolean") invalid();
+            const key = await getKey(account, app);
+            let reuseVersion: string | undefined;
+            try {
+                if (request.reuse) {
+                    if (!existing?.sealed) return invalid("Connect this provider in Vault first.");
+                    const grant = await open(key, { app, account, name }, existing.sealed);
+                    checkDiscovery(app, grant, request.policy);
+                    reuseVersion = grant.version;
+                }
+            } finally {
+                key.fill(0);
+            }
             // A cancelled replacement never destroys a working grant.
             await db.put({
                 id,
@@ -187,7 +231,7 @@ export const credential = async (op: HttpCredentialOp, getKey: Key, store = stor
                 name,
                 sealed: existing?.sealed,
                 ticket: request.ticket,
-                prompt: { nonce: token(), policy: request.policy, until: Date.now() + 300000 },
+                prompt: { nonce: token(), policy: request.policy, until: Date.now() + 300000, reuseVersion },
             });
             return { state: "pending", name };
         }
@@ -227,6 +271,7 @@ export const credential = async (op: HttpCredentialOp, getKey: Key, store = stor
 export type Decision =
     | { action: "show"; ticket: string }
     | { action: "decline"; ticket: string; nonce: string }
+    | { action: "extend"; ticket: string; nonce: string }
     | { action: "approve"; ticket: string; nonce: string; secret: string; expires?: number; maxCalls?: number };
 
 export async function decide(request: Decision, getKey: Key, store = stored) {
@@ -240,20 +285,37 @@ export async function decide(request: Decision, getKey: Key, store = stored) {
             account,
             app,
             name,
-            prompt: { nonce, policy },
+            prompt: { nonce, policy, reuseVersion },
         } = row;
-        if (request.action === "show") {
-            checkPolicy(policy);
-            return { account, app, name, nonce, policy, replace: !!row.sealed };
-        }
-        if (nonce !== request.nonce) return;
+        if (request.action !== "show" && nonce !== request.nonce) return;
         if (request.action === "decline") {
             await db.put({ ...row, prompt: undefined, declined: true });
             return { done: true };
         }
+        checkPolicy(policy);
+        if (reuseVersion !== undefined) {
+            if (!row.sealed || (request.action !== "show" && request.action !== "extend")) return invalid();
+            const key = await getKey(account, app);
+            try {
+                // Reopen inside the storage lock. Calls made while the sheet
+                // was open must stay charged against the original allowance.
+                const grant = await open(key, row, row.sealed);
+                if (grant.version !== reuseVersion) return invalid("The saved connection changed. Try again.");
+                checkDiscovery(app, grant, policy);
+                const next = { ...grant.policy, routes: policy.routes };
+                if (request.action === "show") {
+                    return { account, app, name, nonce, policy: next, replace: false, reuse: true, remaining: grant.remaining };
+                }
+                const sealed = await seal(key, row, { ...grant, version: token(), policy: next });
+                await db.put({ ...row, prompt: undefined, sealed });
+                return { done: true };
+            } finally {
+                key.fill(0);
+            }
+        }
+        if (request.action === "show") return { account, app, name, nonce, policy, replace: !!row.sealed };
         if (request.action !== "approve") return invalid();
         const { secret, expires, maxCalls } = request;
-        checkPolicy(policy);
         checkLimits(request);
         if ((expires ?? Infinity) > (policy.expires ?? Infinity) || (maxCalls ?? Infinity) > (policy.maxCalls ?? Infinity))
             invalid("You can only reduce the requested limits.");

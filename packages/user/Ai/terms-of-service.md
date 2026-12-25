@@ -1,5 +1,7 @@
 # AI
 
+Opening a connected provider in the model picker requests its model list. These requests count toward any Vault request limit. The list stays in AI. Only models you add and share become visible to other apps.
+
 Sharing lets an app discover the provider and model names you select. Your choices persist on this device across sessions. The app needs separate permission to use each model. You can change sharing and revoke permissions in AI.
 
 Only connect providers you trust. Apps you authorize choose what to send within the approved scope. The app supplies its own description of the purpose. AI cannot verify that description or guarantee accurate or safe replies. Review generated content before acting on it.

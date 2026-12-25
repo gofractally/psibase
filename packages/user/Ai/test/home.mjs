@@ -4,6 +4,8 @@
 // --game runs a two-seat solo game. --panel or --debug exercise PsiDE.
 // --provider openai|claude|gemini|grok selects the cloud fixture (default
 // openai). --loopback instead runs the keyless local Chat Completions fixture.
+// --fallback denies model listing and tests manual entry. --catalog tests
+// multi-select. With --switch it uses models from different providers.
 // Add --github to also exercise a separate repository credential in PsiDE.
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
@@ -42,6 +44,10 @@ const gameMode = process.argv.includes("--game");
 if (gameMode && (panel || github))
   throw Error("Run --game separately from PsiDE tests.");
 const loopback = process.argv.includes("--loopback");
+const fallback = process.argv.includes("--fallback");
+if (fallback && (catalog || switching))
+  throw Error("Use --fallback with one provider.");
+if (switching && loopback) throw Error("Use --switch with a cloud provider.");
 if (loopback && panel)
   throw Error("The local fixture speaks Chat Completions only.");
 // --budget exercises a final overshoot, then tests refusal before dispatch.
@@ -94,8 +100,80 @@ const usage = claude
     : { prompt_tokens: 103, completion_tokens: 23, total_tokens: 126 };
 let action,
   authorized = false;
-const secret = "sk-test-" + crypto.randomUUID();
+const secrets = Object.fromEntries(
+  Object.keys(clouds).map((name) => [name, "sk-test-" + crypto.randomUUID()]),
+);
 const gitSecret = "github_pat_" + crypto.randomUUID().replaceAll("-", "");
+const allSecrets = [...Object.values(secrets), gitSecret];
+let discoveryOpen = true;
+const discoveries = new Map();
+const notAdded = {
+  openai: "gpt-4.1-mini",
+  claude: "claude-haiku-4-5",
+  gemini: "gemini-2.5-flash",
+  grok: "grok-4-fast",
+  local: "local-fixture-small",
+};
+function listing(name, url) {
+  assert(discoveryOpen, "Discovery is only expected during initial setup.");
+  assert(
+    page
+      .frames()
+      .some(
+        (f) =>
+          f.url().startsWith(network("ai") + "/") &&
+          !f.url().includes("/approve.html"),
+      ),
+  );
+  assert.equal(toolCalls, 0);
+  assert.equal(
+    url.pathname,
+    name === "gemini" ? "/v1beta/openai/models" : "/v1/models",
+  );
+  discoveries.set(name, (discoveries.get(name) ?? 0) + 1);
+  if (fallback)
+    return { status: 403, json: { error: "provider-private-diagnostic" } };
+  const target = name === "local" ? model : clouds[name][1];
+  const ids = [target];
+  if (catalog && !switching) ids.push(otherModel, hiddenModel);
+  if (name === "claude") {
+    // A successful test requires fetching the second page. The first
+    // page contains only a model the test account won't add.
+    if (!url.search) {
+      return {
+        status: 200,
+        json: {
+          data: [{ id: notAdded.claude, display_name: "Claude Haiku 4.5" }],
+          last_id: notAdded.claude,
+          has_more: true,
+        },
+      };
+    }
+    assert.deepEqual([...url.searchParams], [["after_id", notAdded.claude]]);
+    return {
+      status: 200,
+      json: {
+        data: ids.map((id) => ({
+          id,
+          display_name: id === target ? "Claude Sonnet 5.6" : id,
+        })),
+        last_id: ids.at(-1),
+        has_more: false,
+      },
+    };
+  }
+  assert.equal(url.search, "");
+  return {
+    status: 200,
+    json: {
+      object: "list",
+      data: [notAdded[name], ...ids].map((id) => ({
+        object: "model",
+        id: name === "gemini" ? "models/" + id : id,
+      })),
+    },
+  };
+}
 let gitCalls = 0,
   bridgeCalls = 0;
 const noAIView = () =>
@@ -135,7 +213,7 @@ try {
     server = createServer(async (req, res) => {
       if (
         req.headers.origin !== network("supervisor") ||
-        req.url !== "/v1/chat/completions"
+        !["/v1/chat/completions", "/v1/models"].includes(req.url)
       ) {
         res.writeHead(403).end();
         return;
@@ -143,14 +221,25 @@ try {
       const headers = {
         "access-control-allow-origin": network("supervisor"),
         "access-control-allow-headers": "content-type",
-        "access-control-allow-methods": "POST",
+        "access-control-allow-methods": "GET, POST",
         "access-control-allow-private-network": "true",
         "content-type": "application/json",
       };
       if (req.method === "OPTIONS") return res.writeHead(204, headers).end();
+      assert(
+        !req.headers.authorization &&
+          !req.headers.cookie &&
+          !req.headers["x-api-key"],
+      );
+      if (req.url === "/v1/models") {
+        assert.equal(req.method, "GET");
+        const result = listing("local", new URL(req.url, localOrigin));
+        return res
+          .writeHead(result.status, headers)
+          .end(JSON.stringify(result.json));
+      }
       noAIView();
       assert.equal(req.method, "POST");
-      assert(!req.headers.authorization && !req.headers.cookie);
       const chunks = [];
       for await (const chunk of req) chunks.push(chunk);
       const request = JSON.parse(Buffer.concat(chunks).toString());
@@ -196,18 +285,17 @@ try {
       bridgeCalls++;
       return route.abort();
     }
-    if (
-      Object.values(clouds).some(([host]) => host === url.origin) ||
-      url.origin === "https://api.github.com"
-    ) {
-      const isGit = url.origin === "https://api.github.com";
+    const name = Object.keys(clouds).find((k) => clouds[k][0] === url.origin);
+    const isGit = url.origin === "https://api.github.com";
+    if (name || isGit) {
       if (isGit) assert(github, "Unexpected GitHub request");
-      else assert.equal(url.origin, origin, "Wrong provider destination");
+      else if (!switching)
+        assert.equal(url.origin, origin, "Wrong provider destination");
       const headers = {
         "access-control-allow-origin": network("supervisor"),
         "access-control-allow-headers": isGit
           ? "Authorization, Content-Type, X-GitHub-Api-Version, Accept"
-          : claude
+          : name === "claude"
             ? "X-Api-Key, Anthropic-Version, Anthropic-Dangerous-Direct-Browser-Access, Content-Type, Accept"
             : "Authorization, Content-Type, Accept",
         "access-control-allow-methods": "POST, GET",
@@ -216,15 +304,16 @@ try {
         return route.fulfill({ headers, status: 204 });
       const h = route.request().headers();
       assert.equal(h.origin, network("supervisor"));
-      noAIView();
       assert(!h.cookie);
-      for (const key of [secret, gitSecret]) {
+      for (const key of allSecrets) {
         assert(!url.href.includes(key));
         assert(!route.request().postData()?.includes(key));
+        if (key !== (isGit ? gitSecret : secrets[name]))
+          assert(!JSON.stringify(h).includes(key));
       }
       if (isGit) {
+        noAIView();
         assert(h.authorization === "Bearer " + gitSecret);
-        assert(!JSON.stringify(h).includes(secret));
         assert.equal(route.request().method(), "GET");
         gitCalls++;
         const commit = "1".repeat(40),
@@ -244,18 +333,22 @@ try {
         assert.ok(url.pathname.startsWith("/repos/sample/demo/") && data);
         return route.fulfill({ headers, json: data });
       }
-      assert.equal(url.href, origin + endpoint);
-      assert(!JSON.stringify(h).includes(gitSecret));
-      if (claude) {
-        assert(h["x-api-key"] === secret);
+      if (name === "claude") {
+        assert(h["x-api-key"] === secrets[name]);
         assert.equal(h["anthropic-version"], "2023-06-01");
         assert.equal(h["anthropic-dangerous-direct-browser-access"], "true");
         assert(!h.authorization);
       } else {
-        assert(h.authorization === "Bearer " + secret);
+        assert(h.authorization === "Bearer " + secrets[name]);
         assert(!h["x-api-key"] && !h["anthropic-version"]);
         assert(!h["anthropic-dangerous-direct-browser-access"]);
       }
+      if (route.request().method() === "GET") {
+        assert.equal(route.request().postData(), null);
+        return route.fulfill({ headers, ...listing(name, url) });
+      }
+      noAIView();
+      assert.equal(url.href, origin + endpoint);
       const request = route.request().postDataJSON();
       assert.equal(request.model, model);
       if (provider === "openai") assert.equal(request.store, false);
@@ -338,7 +431,7 @@ try {
     ) {
       return route.abort();
     }
-    for (const key of [secret, gitSecret]) {
+    for (const key of allSecrets) {
       assert(!url.href.includes(key));
       assert(!JSON.stringify(route.request().headers()).includes(key));
       assert(!route.request().postData()?.includes(key));
@@ -393,7 +486,7 @@ try {
     if (
       (await page.locator('iframe[data-app="ai"]').count()) &&
       (await app
-        .locator("#connect-local")
+        .locator("#cloud-provider")
         .isVisible()
         .catch(() => false))
     )
@@ -417,79 +510,58 @@ try {
     }
     await page.waitForTimeout(180);
   }
-  if (loopback) {
-    await app.locator("#origin:enabled").fill(localOrigin);
-    await app.locator("#model").fill(model);
-    await app.locator("#connect-local").click();
-  } else {
-    await app.locator("#cloud-provider:enabled").selectOption(provider);
-    await app.locator("#" + provider + "-model:enabled").fill(model);
-    await app.locator("#connect-" + provider + ":enabled").click();
-  }
-  await setupVault.locator("#save:enabled").waitFor();
-  assert.equal(
-    await setupVault.locator("#origin").textContent(),
-    localOrigin || origin,
-  );
-  if (claude)
-    assert.match(
-      await setupVault.locator("#hint").innerText(),
-      /direct browser access/,
+
+  const providers = switching ? [provider, ...otherProviders] : [provider];
+  for (const name of providers) {
+    if (name !== provider) await app.locator("#edit:enabled").click();
+    await app.locator("#cloud-provider:enabled").selectOption(name);
+    if (loopback) await app.locator("#origin:enabled").fill(localOrigin);
+    await app.locator("#connect-" + name + ":enabled").click();
+    await setupVault.locator("#save:enabled").waitFor();
+    assert.equal(
+      await setupVault.locator("#origin").textContent(),
+      loopback ? localOrigin : clouds[name][0],
     );
-  await page.screenshot({ path: path.join(out, "vault-consent.png") });
-  if (loopback) assert(await setupVault.locator("#credential").isHidden());
-  else await setupVault.locator("#credential").fill(secret);
-  await setupVault.locator("#save:enabled").click();
-  await app.locator("#active").waitFor();
-  console.log(provider, model, "connected through Vault");
+    assert(
+      (await setupVault.locator("#routes").textContent()).includes(
+        name === "gemini" ? "GET /v1beta/openai/models" : "GET /v1/models",
+      ),
+    );
+    if (name === "claude")
+      assert.match(
+        await setupVault.locator("#hint").innerText(),
+        /direct browser access/,
+      );
+    if (name === provider)
+      await page.screenshot({ path: path.join(out, "vault-consent.png") });
+    if (loopback) assert(await setupVault.locator("#credential").isHidden());
+    else await setupVault.locator("#credential").fill(secrets[name]);
+    assert(
+      !discoveries.has(name),
+      "No request is allowed before Vault consent.",
+    );
+    await setupVault.locator("#save:enabled").click();
+    await pickModels(name, loopback ? model : clouds[name][1]);
+    assert.equal(toolCalls, 0);
+  }
   if (switching) {
-    assert(!loopback);
-    // Save each cloud credential, then return to the first provider without
-    // entering its credential again. The next real plugin call must attach
-    // the original key, never a value from one of the other Vault slots.
-    for (const next of [
-      ...Object.keys(clouds).filter((p) => p !== provider),
-      provider,
-    ]) {
-      await app.locator("#edit:enabled").click();
-      await app.locator("#cloud-provider").selectOption(next);
-      if (next === provider)
-        assert.match(
-          await app.locator("#connect-" + next).innerText(),
-          /Use saved key/,
-        );
-      await app.locator("#connect-" + next + ":enabled").click();
-      if (next !== provider) {
-        await setupVault.locator("#save:enabled").waitFor();
-        assert.equal(
-          await setupVault.locator("#origin").textContent(),
-          clouds[next][0],
-        );
-        await setupVault
-          .locator("#credential")
-          .fill("disposable-" + next + "-" + crypto.randomUUID());
-        await setupVault.locator("#save").click();
-      }
-      await app
-        .locator("#title")
-        .filter({ hasText: clouds[next][1] })
-        .waitFor();
-      await app.locator("#setup").waitFor({ state: "hidden" });
-    }
+    // The stored credential must fetch models again without asking for a key.
+    await app.locator("#edit:enabled").click();
+    await app.locator("#cloud-provider:enabled").selectOption(provider);
+    await choice(model).waitFor();
+    assert(await choice(model).isDisabled());
+    const reads = discoveries.get(provider);
+    await app.locator("#discovery-refresh:enabled").click();
+    await choice(model).waitFor();
+    assert(await choice(model).isDisabled());
+    assert(discoveries.get(provider) > reads);
+    await app.locator("#back").click();
+    await app.locator("#setup").waitFor({ state: "hidden" });
     await page.screenshot({ path: path.join(out, "saved-providers.png") });
     if (!catalog) await forgetOthers();
   }
   if (catalog) {
-    assert(!loopback && (panel || gameMode));
-    if (!switching)
-      for (const name of [otherModel, hiddenModel, model]) {
-        await app.locator("#edit:enabled").click();
-        await app.locator("#cloud-provider").selectOption(provider);
-        await app.locator("#" + provider + "-model").fill(name);
-        await app.locator("#connect-" + provider + ":enabled").click();
-        await app.locator("#title").filter({ hasText: name }).waitFor();
-        await app.locator("#setup").waitFor({ state: "hidden" });
-      }
+    assert(panel || gameMode);
     assert.equal(
       await app.locator("#models [data-model]").count(),
       switching ? 4 : 3,
@@ -497,6 +569,7 @@ try {
     await saveShare(gameMode ? "pside" : "cryptopoly", [hiddenModel]);
   }
   if (!gameMode && !panel) await saveShare("pside", [model]);
+  discoveryOpen = false;
   const vault = await openHome(gameMode ? "cryptopoly" : "pside");
   noAIView();
   if (gameMode) await testGame();
@@ -556,9 +629,67 @@ try {
   await rm(tmp, { recursive: true, force: true });
 }
 
+function choice(id) {
+  return app.locator('#discovery-list input[data-model="' + id + '"]');
+}
+async function pickModels(name, target) {
+  const additions =
+    catalog && !switching ? [target, otherModel, hiddenModel] : [target];
+  const row = (id) =>
+    app.locator(
+      '#models [data-provider="' + name + '"][data-model="' + id + '"]',
+    );
+  if (fallback) {
+    await app
+      .locator("#discovery-status")
+      .filter({ hasText: /load models/i })
+      .waitFor();
+    assert(
+      !(await app.locator("body").innerText()).includes(
+        "provider-private-diagnostic",
+      ),
+    );
+    assert.equal(await row(target).count(), 0);
+    await app.locator("#manual summary").click();
+    await app.locator("#model").fill(target);
+    await page.screenshot({ path: path.join(out, "manual.png") });
+    await app.locator("#manual-add").click();
+  } else {
+    await choice(target).waitFor();
+    assert.equal(
+      await row(target).count(),
+      0,
+      "Discovery must not add a model.",
+    );
+    assert.equal(await app.locator("#discovery-list input:checked").count(), 0);
+    assert(await app.locator("#discovery-add").isDisabled());
+    await choice(notAdded[name]).waitFor();
+    const search = app.locator("#discovery-search");
+    await search.fill(notAdded[name]);
+    await choice(target).waitFor({ state: "hidden" });
+    await choice(notAdded[name]).waitFor();
+    await search.clear();
+    for (const id of additions) await choice(id).check();
+    if (name === provider)
+      await page.screenshot({ path: path.join(out, "model-picker.png") });
+    await app.locator("#discovery-add:enabled").click();
+  }
+  assert.equal(discoveries.get(name), !fallback && name === "claude" ? 2 : 1);
+  await app.locator("#setup").waitFor({ state: "hidden" });
+  for (const id of additions)
+    await row(id).filter({ hasText: "Private" }).waitFor();
+  assert.equal(await row(notAdded[name]).count(), 0);
+  console.log(
+    name,
+    fallback ? "manual fallback PASS" : "model discovery PASS",
+    additions,
+  );
+}
 async function forgetOthers() {
   for (const name of otherProviders) {
-    const forget = app.locator("#forget-" + name);
+    const forget = app
+      .locator("#saved-keys")
+      .getByRole("button", { name: new RegExp("^Forget " + name, "i") });
     await forget.click();
     await forget.waitFor({ state: "detached" });
   }
@@ -581,6 +712,12 @@ async function chooseModels(frame, select) {
   const account = gameMode ? "cryptopoly" : "pside";
   assert((await ask.locator("#title").innerText()).includes("@" + account));
   assert(await ask.locator("#allow").isDisabled());
+  assert.equal(
+    await ask
+      .locator('#share-options input[data-model="' + notAdded[provider] + '"]')
+      .count(),
+    0,
+  );
   assert.equal(toolCalls, 0);
   for (const name of catalog ? [otherModel, model] : [model])
     await ask

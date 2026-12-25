@@ -36,6 +36,8 @@ The optional `expires` is an absolute Unix timestamp in milliseconds. The option
 
 Use up to 32 literal path rules for GET, POST, PUT, PATCH or DELETE. By default each rule is exact. A rule with `"prefix":true` also accepts descendants at a slash boundary. Query strings are excluded from path matching. Fragments, traversal, ambiguous encodings and redirects are refused. Validate query parameters and operation semantics inside the plugin.
 
+To upgrade a saved AI connection that allows inference only, the AI owner can send `"reuse":true` on a new setup request with the same name, origin, authentication, delegation and exact POST routes. Append a single exact GET route for `/v1/models` or, for Gemini, `/v1beta/openai/models`. Omit request limits and expiration from the proposal. Vault displays a separate approval, preserves the original expiration and remaining calls, and returns a new version on acceptance. Declining leaves the old connection intact. Each page of model results uses one HTTP request. Supervisor adds Anthropic browser headers only for explicitly approved Messages and Models requests.
+
 Only the owner can set up or forget a connection or check a setup ticket. With `delegated:true` the owning plugin may also use that connection when another app calls it. This does not transfer the credential to that app. The owning plugin is responsible for caller validation, consent, purpose and data minimization. The [AI plugin](../Ai/client-plugin/src/lib.rs) implements per-app approvals, cancellation and revocation. The [GitHub adapter](../PsiDE/client-plugin/src/github.rs) limits requests to a repository and keeps delegation disabled.
 
 ## Status and requests

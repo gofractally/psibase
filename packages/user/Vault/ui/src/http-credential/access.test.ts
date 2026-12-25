@@ -189,3 +189,87 @@ describe("Vault HTTP credentials", () => {
         expect((await send(status)).state).toBe("ready");
     });
 });
+
+describe("Vault discovery upgrade", () => {
+    const next = "b".repeat(32);
+    const get = { method: "GET", path: "/v1/models" } as const;
+    const expanded: Policy = { ...policy, routes: [...policy.routes, get] };
+    const upgrade = { ...setup, ticket: next, policy: expanded, reuse: true };
+    const extend = (nonce: string) => decide({ action: "extend", ticket: next, nonce }, key, storage);
+    it("needs a private decision and keeps the current key, expiry and remaining quota", async () => {
+        const expires = Date.now() + 60000;
+        await send(setup);
+        await approve(await show(ticket), fake, 3, expires);
+        const before = await send(status);
+        const oldUse = { action: "use", name, version: before.version! } as const;
+        await send(oldUse);
+        expect(await send(upgrade)).toMatchObject({ state: "pending" });
+        const review = await decide({ action: "show", ticket: next }, key, storage);
+        expect(review).toMatchObject({ reuse: true, policy: { routes: expanded.routes, expires }, remaining: 2 });
+        expect(JSON.stringify(review)).not.toContain(fake);
+        expect((await send(status)).policy?.routes).toEqual(policy.routes);
+        expect(await extend(ticket)).toBeUndefined();
+        const nonce = await show(next);
+        await expect(decide({ action: "approve", ticket: next, nonce, secret: "other" }, key, storage)).rejects.toThrow();
+        expect(await send(oldUse)).toMatchObject({ remaining: 1 });
+        expect(await extend(nonce)).toEqual({ done: true });
+        expect(await extend(nonce)).toBeUndefined();
+        const updated = await send({ ...status, ticket: next });
+        expect(updated.version).not.toBe(before.version);
+        expect(updated).toMatchObject({ state: "ready", remaining: 1, policy: { ...expanded, expires, maxCalls: 3 } });
+        expect(updated).not.toHaveProperty("secret");
+        await expect(send(oldUse)).rejects.toThrow(/changed/);
+        expect(await send({ ...oldUse, version: updated.version! })).toMatchObject({ secret: fake, remaining: 0 });
+        expect((await send(status)).state).toBe("exhausted");
+    });
+    it("rejects reuse beyond the single model list, account, app, slot and policy", async () => {
+        await expect(send(upgrade)).rejects.toThrow();
+        const use = await ready();
+        await expect(send(upgrade, "game")).rejects.toThrow();
+        await expect(send(upgrade, "ai", "bob")).rejects.toThrow();
+        await expect(send({ ...upgrade, name: "other" })).rejects.toThrow();
+        for (const patch of [
+            { origin: "https://other.example.org" },
+            { auth: "x-api-key" },
+            { delegated: false },
+            { maxCalls: 50 },
+            { expires: Date.now() + 10000 },
+            { routes: [get] },
+            { routes: [...policy.routes, { ...get, prefix: true }] },
+            { routes: [...policy.routes, { ...get, path: "/v1/anything" }] },
+            { routes: [...policy.routes, { ...get, method: "POST" }] },
+            { routes: [{ ...policy.routes[0], path: "/v1/other" }, get] },
+        ]) {
+            await expect(send({ ...upgrade, policy: { ...expanded, ...patch } as Policy })).rejects.toThrow();
+        }
+        expect((await send(status)).version).toBe(use.version);
+    });
+    it("keeps the previous policy if declined and cannot reactivate spent grants", async () => {
+        await send(setup);
+        await approve(await show(ticket), fake, 1);
+        const before = await send(status);
+        await send(upgrade);
+        await decide({ action: "decline", ticket: next, nonce: await show(next) }, key, storage);
+        expect(await send({ ...status, ticket: next })).toMatchObject({ state: "declined" });
+        expect(await send(status)).toEqual(before);
+        await send({ ...upgrade, ticket });
+        const nonce = await show(ticket);
+        await send({ action: "use", name, version: before.version! });
+        await expect(decide({ action: "extend", ticket, nonce }, key, storage)).rejects.toThrow();
+        expect((await send(status)).state).toBe("exhausted");
+    });
+    it("allows the Gemini path and a keyless local server with matching approvals", async () => {
+        for (const [origin, auth, path] of [
+            ["https://generativelanguage.googleapis.com", "bearer", "/v1beta/openai/models"],
+            ["http://127.0.0.1:31415", "none", "/v1/models"],
+        ] as const) {
+            rows.clear();
+            const existing = { ...policy, origin, auth };
+            await send({ ...setup, policy: existing });
+            await approve(await show(ticket), auth === "none" ? "" : fake);
+            await send({ ...upgrade, policy: { ...existing, routes: [...existing.routes, { ...get, path }] } });
+            expect(await extend(await show(next))).toEqual({ done: true });
+            expect((await send(status)).policy?.routes.at(-1)).toEqual({ ...get, path });
+        }
+    });
+});

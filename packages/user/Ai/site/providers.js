@@ -4,19 +4,16 @@ export const cloud = {
   openai: {
     name: "OpenAI",
     origin: "https://api.openai.com",
-    model: "gpt-5.4-mini",
   },
   claude: {
     name: "Claude · Anthropic",
     origin: "https://api.anthropic.com",
-    model: "claude-sonnet-5-6",
   },
   gemini: {
     name: "Gemini · Google",
     origin: "https://generativelanguage.googleapis.com",
-    model: "gemini-3.8-flash",
   },
-  grok: { name: "Grok · xAI", origin: "https://api.x.ai", model: "grok-4.7" },
+  grok: { name: "Grok · xAI", origin: "https://api.x.ai" },
 };
 export const providerName = (provider) =>
   cloud[provider]?.name || "Local model";

@@ -79,7 +79,7 @@ test("AI contracts distinguish client calls, scoped jobs and the provider's own 
   }
   assert.match(ai.get("submit").description, /"purpose"/);
   assert.match(ai.get("poll").description, /queued, running, done/);
-  for (const name of ["connect", "disconnect", "settings", "forget", "request", "decide", "decide_tokens", "usage", "remove_model", "share", "decide_share", "forget_provider", "grants", "revoke"])
+  for (const name of ["connect", "disconnect", "settings", "forget", "request", "decide", "decide_tokens", "usage", "list_models", "add_models", "remove_model", "share", "decide_share", "forget_provider", "grants", "revoke"])
     assert.match(ai.get(name).description, /AI view only/);
   assert.equal(ai.has("next") || ai.has("complete"), false);
   assert.match(

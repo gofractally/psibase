@@ -187,9 +187,32 @@ try {
     assert.equal((await send({ action: "status", name, ticket: second })).state, "declined");
     console.log("OK keyless prompt and cancellation from Home");
 
+    // Review an exact model-list GET. The Vault worker reuses the sealed
+    // key while retaining the original expiry and final remaining request.
+    const third = "c".repeat(32);
+    const expanded = { ...policy, routes: [...policy.routes, { method: "GET", path: "/v1/models" }] };
+    assert.equal((await send({ ...setup, ticket: third, policy: expanded, reuse: true })).state, "pending");
+    const review = await prompt(third);
+    assert.equal(await review.locator("#credential").isVisible(), false);
+    assert.equal(await review.locator("#credential").inputValue(), "");
+    assert.equal(await review.locator("#save").innerText(), "Allow model list");
+    assert.match(await review.locator("#reason").innerText(), /GET \/v1\/models/);
+    assert.match(await review.locator("#saved-limits").innerText(), /1 request left/);
+    assert.equal((await send({ action: "status", name })).version, status.version);
+    await review.locator("#save").click();
+    await done();
+    const updated = await send({ action: "status", name, ticket: third });
+    assert.equal(updated.state, "ready");
+    assert.notEqual(updated.version, status.version);
+    assert.equal(updated.remaining, 1);
+    assert.equal(updated.policy.expires, status.policy.expires);
+    assert.deepEqual(updated.policy.routes, expanded.routes);
+    assert.equal("secret" in updated, false);
+    console.log("OK model listing needs approval, keeps limits and requires no key reentry");
+
     await page.reload();
     const uses = await Promise.all(
-        ["pside", "cryptopoly"].map((caller, i) => send({ action: "use", name, caller, version: status.version }, i)),
+        ["pside", "cryptopoly"].map((caller, i) => send({ action: "use", name, caller, version: updated.version }, i)),
     );
     assert.deepEqual(uses.map((u) => u.state).sort(), ["exhausted", "ready"]);
     assert.equal(uses.find((u) => u.state === "ready").secret, "synthetic-test-only");

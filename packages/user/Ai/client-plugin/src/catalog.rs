@@ -49,8 +49,7 @@ impl Catalog {
         Ok(model.clone())
     }
 
-    pub(super) fn add(&mut self, next: Station) -> Result<()> {
-        let mut apps = vec![];
+    pub(super) fn bind(&mut self, next: &Station, upgrade_from: Option<&str>) -> Result<()> {
         // A provider slot holds one credential and destination. Never move
         // an existing approval onto a replacement key or local endpoint.
         self.models
@@ -58,11 +57,23 @@ impl Catalog {
         for m in &mut self.models {
             let s = &mut m.station;
             if s.provider == next.provider && s.version != next.version {
+                // A confirmed extension of the same Vault key keeps discovery
+                // preferences. A fresh key must be shared explicitly again.
+                if upgrade_from != Some(s.version.as_str()) {
+                    m.apps.clear();
+                }
                 s.version = next.version.clone();
                 s.id = id()?;
-                m.apps.clear();
             }
         }
+        Ok(())
+    }
+    pub(super) fn add(&mut self, next: Station) -> Result<()> {
+        if next.model.is_empty() {
+            return Err(reject());
+        }
+        self.bind(&next, None)?;
+        let mut apps = vec![];
         if let Some(i) = self
             .models
             .iter()

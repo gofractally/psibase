@@ -19,7 +19,7 @@ const duration = $("duration") as HTMLSelectElement;
 const text = (id: string, s: string) => {
     $(id).textContent = s;
 };
-type Review = { nonce: string; account: string; app: string; name: string; policy: Policy; replace: boolean };
+type Review = { nonce: string; account: string; app: string; name: string; policy: Policy; replace: boolean; reuse?: boolean; remaining?: number };
 let review: Review | undefined;
 let worker: Worker;
 let ended = false;
@@ -48,6 +48,12 @@ function decline() {
 function approve() {
     if (!review || busy || ended) return;
     const { policy, nonce } = review;
+    if (review.reuse) {
+        busy = cancel.disabled = save.disabled = true;
+        send({ action: "extend", ticket, nonce });
+        text("status", "Saving in Vault…");
+        return;
+    }
     const expires = Math.min(policy.expires ?? Infinity, Number(duration.value) ? Date.now() + Number(duration.value) : Infinity);
     if (!document.querySelector("form")!.reportValidity()) return;
     busy = cancel.disabled = save.disabled = true;
@@ -93,6 +99,22 @@ function render(r: Review) {
             return p;
         }),
     );
+    if (r.reuse) {
+        text("title", "Allow @ai to list models?");
+        text("reason", "Add GET " + policy.routes.at(-1)!.path + (keyless ? " to this local connection." : " using your saved key."));
+        const expires = policy.expires ? "Access ends " + new Date(policy.expires).toLocaleString() + "." : "Access continues until revoked.";
+        const limit = r.remaining === undefined
+            ? "No request limit."
+            : r.remaining + (r.remaining === 1 ? " request left." : " requests left.") + " Listing models counts toward this limit.";
+        text("saved-limits", expires + " " + limit);
+        $("saved-limits").hidden = false;
+        document.querySelector("form")!.hidden = true;
+        text("save", "Allow model list");
+        $("review").hidden = false;
+        text("status", "");
+        save.disabled = false;
+        return;
+    }
     text("key-label", label);
     if (github) text("hint", "Use a fine-grained token for this repository. Vault encrypts the token on this device.");
     if (policy.origin === "https://api.anthropic.com" && policy.auth === "x-api-key") {

@@ -25,67 +25,84 @@
       <button id="retry" hidden>Try again</button>
       <fieldset id="setup" disabled>
         <button class="secondary" id="back" hidden>Back to models</button>
-        <section aria-labelledby="cloud-title">
+        <section aria-labelledby="browse-title">
           <div class="topline">
-            <h2 id="cloud-title">Cloud model</h2>
-            <small id="key-state" role="status"></small>
+            <h2 id="browse-title">Find models</h2>
+            <small id="key-state"></small>
           </div>
-          <div class="fields">
-            <div>
-              <label for="cloud-provider">Provider</label>
-              <select id="cloud-provider"></select>
-            </div>
-            <div id="cloud-models"></div>
-          </div>
-          <p class="hint" id="destination"></p>
-          <p>
-            Enter your API key only in Vault. Apps receive model replies while
-            your key stays out of their code.
-          </p>
-          <div id="cloud-actions" class="row"></div>
-          <p class="hint">
-            Cloud calls may incur charges. Review your provider’s spending
-            limits. Your browser must allow requests to its API.
-          </p>
-          <p id="switch-note" class="hint" hidden>
-            Replacing a key resets sharing and permissions for every model that
-            uses it.
-          </p>
-        </section>
-        <section>
-          <div class="topline">
-            <h2>Local model</h2>
-            <small>ON THIS DEVICE</small>
-          </div>
-          <p>
-            Use an OpenAI-compatible server running on this device. Copy its
-            loopback address, port and exact model ID.
-          </p>
-          <label for="origin">Server address</label>
-          <input
-            id="origin"
-            type="url"
-            spellcheck="false"
-            autocomplete="off"
-            autocapitalize="off"
-            placeholder="http://localhost:port"
-          />
-          <label for="model">Model ID</label>
-          <div class="row">
+          <label for="cloud-provider">Provider</label>
+          <select id="cloud-provider"></select>
+          <div id="local-settings" hidden>
+            <label for="origin">Local server address</label>
             <input
-              id="model"
+              id="origin"
+              type="url"
               spellcheck="false"
               autocomplete="off"
               autocapitalize="off"
-              placeholder="Model ID shown by your server"
+              placeholder="http://localhost:port"
             />
-            <button id="connect-local">Connect model</button>
+            <p class="hint">
+              Use the address and port shown by your OpenAI-compatible server.
+              Allow browser requests from Supervisor and local access without a
+              key.
+            </p>
           </div>
-          <p class="hint">
-            Requires browser access through CORS and a server that accepts local
-            requests without a key. Changing the server removes the previous
-            server’s models and sharing.
-          </p>
+          <p class="hint" id="destination"></p>
+          <p id="connection-note"></p>
+          <div id="cloud-actions" class="row">
+            <button id="use-local" class="secondary">Use a local server</button>
+          </div>
+          <div id="discovery" hidden>
+            <div class="row">
+              <input
+                type="search"
+                id="discovery-search"
+                aria-label="Search available models"
+                placeholder="Search models"
+                autocomplete="off"
+                spellcheck="false"
+              />
+              <button id="discovery-refresh" class="secondary">Refresh</button>
+            </div>
+            <p id="discovery-status" class="hint" role="status"></p>
+            <div
+              id="discovery-list"
+              role="group"
+              aria-label="Available models"
+            ></div>
+            <div class="row" id="discovery-actions">
+              <button id="discovery-add" disabled>Add selected</button>
+              <span id="selection-count" role="status"></span>
+            </div>
+            <details id="manual">
+              <summary>Enter a model ID manually</summary>
+              <label for="model">Model ID</label>
+              <div class="row">
+                <input
+                  id="model"
+                  maxlength="160"
+                  spellcheck="false"
+                  autocomplete="off"
+                  autocapitalize="off"
+                />
+                <button id="manual-add" class="secondary">Add model</button>
+              </div>
+            </details>
+            <p class="hint" id="discovery-error" role="alert"></p>
+            <p class="hint">
+              Models stay private until you share them. Some may lack chat or
+              tool support. Loading the list uses your Vault request allowance.
+            </p>
+          </div>
+          <p class="hint" id="setup-note"></p>
+          <div id="switch-note" class="row" hidden>
+            <span id="replace-actions"></span>
+            <p class="hint">
+              Replacing a key resets sharing and permissions for every model
+              that uses it.
+            </p>
+          </div>
         </section>
       </fieldset>
       <div id="active" hidden>

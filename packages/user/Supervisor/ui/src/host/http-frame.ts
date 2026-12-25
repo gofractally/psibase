@@ -49,8 +49,8 @@ export function makeCredentialDoor({ vault, show, send }: Trust): CredentialDoor
                 remaining: Number.isSafeInteger(v.remaining) ? v.remaining : undefined,
             });
         if (action === "setup") {
-            if (!owner || !validId(ticket)) return denied();
-            const result = await ask({ action, ticket, policy: checkedPolicy(req.policy) });
+            if (!owner || !validId(ticket) || (req.reuse !== undefined && typeof req.reuse !== "boolean")) return denied();
+            const result = await ask({ action, ticket, policy: checkedPolicy(req.policy), ...(req.reuse ? { reuse: true } : {}) });
             if (result.state === "pending") await show(who, ticket);
             return status(result);
         }

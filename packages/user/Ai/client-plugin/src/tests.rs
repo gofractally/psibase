@@ -173,11 +173,11 @@ fn provider_destinations_and_vault_policy() {
     assert_eq!(p["auth"], "bearer");
     assert_eq!(
         p["routes"],
-        json!([{"method":"POST","path":"/v1/chat/completions"},{"method":"POST","path":"/v1/responses"}])
+        json!([{"method":"POST","path":"/v1/chat/completions"},{"method":"POST","path":"/v1/responses"},{"method":"GET","path":"/v1/models"}])
     );
     let local = station("local");
     assert_eq!(local.policy()["auth"], "none");
-    assert_eq!(local.policy()["routes"].as_array().unwrap().len(), 1);
+    assert_eq!(local.policy()["routes"].as_array().unwrap().len(), 2);
     let mut status = json!({"ready":true,"policy":p,"version":"one"});
     assert!(o.matches(&status));
     assert!(!local.matches(&status));
