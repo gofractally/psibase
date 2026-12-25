@@ -28,6 +28,35 @@ The provider may list specialized models or deployments without chat, tool or im
 
 The [plugin](client-plugin/src/discovery.rs) verifies the exact origin, route, auth scheme and credential version. It encodes pagination cursors and never follows provider-supplied URLs. The picker stops after 16 pages or 2,048 models and flags partial results. The saved catalog holds up to 64 models.
 
+## Find models that fit a task
+
+The picker and app API use provider metadata first. Where a directory supplies only an ID, AI checks the [published model catalog](client-plugin/src/model-catalog.json) for the exact provider and ID. It never assigns the price of a similar name. Refreshing the directory updates provider observations. Updating the bundled catalog requires an AI release.
+
+Apps can call `find_models(requirements)` after sharing. It silently filters the calling app’s own list. It never asks for a larger selection or authorizes inference. For example, a coding assistant might need chat, tool calls, at least 32,000 tokens of context and limits of $2 per million input tokens and $10 per million output tokens.
+
+```js
+const requirements = JSON.stringify({
+  chat: true, tools: true, minContextWindow: 32000,
+  maxInputPrice: 2, maxOutputPrice: 10
+});
+const { ready, models } = JSON.parse(
+  await plugin.call("ai_find_models", { requirements })
+);
+```
+
+| Row fields | Matching rules |
+| --- | --- |
+| `capabilities` | Request any of `chat`, `tools`, `vision`, `structuredOutput` and `reasoning` as top-level booleans. Unknown values fail explicit requirements, including `false`. |
+| `contextWindow`, `maxInputTokens`, `maxOutputTokens` | Use `minContextWindow`, `minInputTokens` and `minOutputTokens` for the corresponding bounds. A model may publish only some limits. A local model can have an active window below its advertised `maxContextWindow`. |
+| `pricing.input`, `pricing.output` | Use `maxInputPrice` and `maxOutputPrice` in USD per million standard text tokens. Include `minInputTokens` to apply a published long-context tier when the requested input reaches its threshold. An unknown rate fails a price filter. |
+| `metadataSource`, `observedAt`, `pricing.source`, `pricing.asOf` | Inspect the origin, provider observation time in Unix milliseconds and publication reference when available. |
+
+Every supplied constraint must match. Leave a constraint out to tolerate missing information. Prices are estimates. Caching, billing tiers, media, individual contracts and changes to provider rates may affect the invoice. Price filtering does not enforce a spending limit. An app must still choose a compatible request format and handle provider errors.
+
+For local discovery you may approve [LM Studio](https://lmstudio.ai/docs/developer/rest/list) to read `GET /api/v1/models`, or [Ollama](https://docs.ollama.com/api-reference/show-model-details) to read `GET /api/ps` and `POST /api/show` for up to 64 models. These additional routes stay on the chosen loopback origin. Generic OpenAI-compatible mode needs only the base routes. Changing local protocols requires new consent and clears the old local shares.
+
+To run different players, save a separate selected `connection` per seat. Send that connection on each submission and handle approval or refusal for the affected player. Use a separate purpose for each seat that should have its own grant. Validate each response against the available legal moves.
+
 ## Add another application
 
 Declare a dependency on `ai` in the consuming app's `psibase.json`, with a reason that describes the actual use. For example, a game may say “Ask your model to choose one of the legal moves you provide.” App installation and inference approval are separate decisions.
@@ -48,6 +77,11 @@ async fn ai_status(&self) -> Result<String> {
 async fn ai_models(&self) -> Result<String> {
     own_view()?;
     ai_client_api::provider().models().await
+}
+
+async fn ai_find_models(&self, requirements: String) -> Result<String> {
+    own_view()?;
+    ai_client_api::provider().find_models(requirements).await
 }
 
 async fn ai_submit(&self, request: String) -> Result<String> {
@@ -71,7 +105,8 @@ The caller must preserve the structured error from `submit` or `infer`. Home use
 | AI plugin method | Meaning |
 | --- | --- |
 | `status()` | Silently return a JSON string with `ready` and `models`. Each shared model has `provider`, `model`, `formats`, `connection` and `remaining`. The first entry is also available at the top level. |
-| `models()` | Same result. If nothing is shared and models are available, ask the user to select models in Home. |
+| `find_models(requirements)` | Silently return `{ready, models}` with matching shared entries. Pass a JSON object encoded as a string. |
+| `models()` | Same result as `status()`. If nothing is shared and models are available, ask the user to select models in Home. |
 | `submit(request)` | Validate a JSON request string, ask for permission if needed and return an opaque job ID. Successful submission reserves one use. |
 | `poll(id)` | The first poll starts the provider call and waits for its result. A concurrent poll can see `running`. The terminal JSON string contains `state: "done"` and a JSON string in `reply`, or `state: "failed"` and a safe message in `error`. Only the requesting app can read it, once. |
 | `cancel(id)` | Discard the caller’s job and request cancellation of any in-flight work. A provider may already have received the request. |
@@ -127,7 +162,7 @@ The [meter](client-plugin/src/meter.rs) counts [Claude cache reads and writes](h
 * Claude uses `x-api-key` for `POST https://api.anthropic.com/v1/messages`. Supervisor adds the version and browser opt-in headers for Messages and the model list only. Check [Anthropic’s browser rules](https://platform.claude.com/docs/en/manage-claude/authentication). The plugin converts chat messages, images and app-defined tools to the native format.
 * [Gemini](https://ai.google.dev/gemini-api/docs/openai) uses bearer authentication for `POST https://generativelanguage.googleapis.com/v1beta/openai/chat/completions`.
 * [Grok](https://docs.grok.com/developers/rest-api-reference/inference/chat-completions.md) uses bearer authentication for `POST https://api.x.ai/v1/chat/completions`.
-* Local mode allows only `http://localhost:<port>` or `http://127.0.0.1:<port>` with `GET /v1/models` and `POST /v1/chat/completions`. The browser and server must both permit the connection. Limit access to your own device and trusted browser origins.
+* Local mode allows only `http://localhost:<port>` or `http://127.0.0.1:<port>` with `GET /v1/models`, `POST /v1/chat/completions` and the optional discovery routes described above. The browser and server must both permit the connection. Limit access to your own device and trusted browser origins.
 * Requests are self-contained and nonstreaming. Supported features include text, inline PNG, JPEG or WebP images, app-defined function tools, structured output and model-specific reasoning options. Hosted tools, conversation and file references, arbitrary headers and remote image URLs are excluded. The API limits request and response sizes to 1 MiB each. Output defaults to 4,096 tokens and is capped at 16,384.
 * The user trusts the device, Home, Supervisor, Vault, the deployed AI account and plugin, and the selected provider. The AI plugin sees requests and replies and can spend through the approved connection. Protect the AI deployment account. A compromised provider or a malicious app can misuse data the user authorizes. Use a dedicated provider project with a restricted key.
 
@@ -152,3 +187,5 @@ The optional [Home integration test](test/home.mjs) targets the disposable devel
 Use `--provider claude`, `--provider gemini`, `--provider grok` or `--provider openai` with `--panel` or `--game`. Add `--catalog` to exercise two shared models and a third visible only to the other app. In direct mode, use `--budget` for overshoot, `--unreported` for missing counters, or `--switch` to exercise saved keys.
 
 Run with `--loopback` to exercise the model list and inference on an actual HTTP fixture. Run with `--fallback` to check manual selection when the directory is unavailable.
+
+Use `--lmstudio` or `--ollama` separately to exercise the optional discovery routes and strict filters. Run `--duel` with the multi-player solo preview of Cryptopoly installed to verify independent approvals, two provider connections and legal turns in a single round.

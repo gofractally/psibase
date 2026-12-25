@@ -1,5 +1,11 @@
 // The provider directory belongs to this settings view. Only explicitly
 // added models enter the user's catalog, and all begin private.
+import {
+  features,
+  meetsRequirements,
+  modelChoice,
+  rateSummary,
+} from "./model-info.js";
 import { selectedModels } from "./providers.js";
 
 export function modelBrowser(call, perform, added) {
@@ -8,43 +14,103 @@ export function modelBrowser(call, perform, added) {
   const search = $("discovery-search");
   const error = $("discovery-error");
   const status = $("discovery-status");
+  const filters = $("discovery-filters");
+  const context = $("min-context");
+  const inputPrice = $("max-input-price");
+  const outputPrice = $("max-output-price");
+  const minInput = $("min-input-tokens");
+  const minOutput = $("min-output-tokens");
+  const bounds = [context, minInput, minOutput, inputPrice, outputPrice];
+  const featuresList = Object.keys(features).map((key) => {
+    const label = document.createElement("label");
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.id = "require-" + key;
+    box.value = key;
+    label.append(box, features[key]);
+    $("requirements").append(label);
+    return box;
+  });
+  function resetFilters() {
+    for (const field of bounds) field.value = "";
+    for (const box of featuresList) box.checked = false;
+    $("filter-count").textContent = "";
+  }
+  function bound(field) {
+    return field.value === "" ? null : field.valueAsNumber;
+  }
   let active;
 
   function count() {
     const size = selectedModels(list).length;
-    $("selection-count").textContent = size + " selected";
+    const hidden = list.querySelectorAll("[hidden] input:checked").length;
+    $("selection-count").textContent =
+      size + " selected" + (hidden ? " · " + hidden + " hidden" : "");
     $("discovery-add").disabled = size === 0;
   }
 
   function filter() {
     if (!active?.models) return;
     const term = search.value.trim().toLowerCase();
-    let matches = 0;
+    const requirements = {
+      capabilities: featuresList
+        .filter((box) => box.checked)
+        .map((box) => box.value),
+      context: bound(context),
+      minInput: bound(minInput),
+      minOutput: bound(minOutput),
+      input: bound(inputPrice),
+      output: bound(outputPrice),
+    };
+    const invalid = bounds.some((field) => !field.validity.valid);
+    const filterCount =
+      requirements.capabilities.length +
+      bounds.filter((field) => field.value !== "").length;
+    $("filter-count").textContent = filterCount ? " · " + filterCount : "";
+    let matches = 0,
+      i = 0;
     for (const row of list.children) {
-      row.hidden = !row.dataset.search.includes(term);
-      if (!row.hidden) matches++;
+      const item = active.models[i++];
+      row.hidden =
+        invalid ||
+        !row.dataset.search.includes(term) ||
+        (filterCount > 0 && !meetsRequirements(item, requirements));
+      if (!row.hidden) {
+        matches++;
+        if (item.pricing?.longContext) {
+          const summary = row.querySelector(".model-rates summary");
+          const text = rateSummary(item.pricing, requirements.minInput);
+          if (summary.textContent !== text) summary.textContent = text;
+        }
+      }
     }
     list.hidden = !matches;
+    count();
     const total = active.models.length;
     const caption = total === 1 ? "1 model" : total + " models";
     status.textContent =
       (!total
         ? "The provider returned no models. Try refreshing or enter a model ID."
-        : !matches
-          ? "No matching models."
-          : term
-            ? matches + " of " + caption
-            : caption + " from this provider") +
-      (active.truncated ? " Showing a partial list." : "");
+        : invalid
+          ? "Enter positive whole tokens and nonnegative prices."
+          : !matches
+            ? "No matching models."
+            : term || filterCount
+              ? matches + " of " + caption
+              : caption + " from this provider") +
+      (active.truncated ? " Showing a partial list." : "") +
+      (active.partialMetadata
+        ? " Some local model details are unavailable."
+        : "");
   }
 
   function render(checked) {
     const rows = document.createDocumentFragment();
-    for (const { id, name } of active.models) {
+    for (const item of active.models) {
+      const { id, name } = item;
       const existing = active.existing.has(id);
       const row = document.createElement("label");
       row.className = "model-option";
-      row.dataset.search = [id, name].join(" ").toLowerCase();
       const box = document.createElement("input");
       box.type = "checkbox";
       box.dataset.model = box.value = id;
@@ -66,11 +132,12 @@ export function modelBrowser(call, perform, added) {
         badge.textContent = "Added";
         row.append(badge);
       }
-      rows.append(row);
+      const choice = modelChoice(row, text, item);
+      choice.dataset.search = [id, name].join(" ").toLowerCase();
+      rows.append(choice);
     }
     list.replaceChildren(rows);
-    $("discovery-actions").hidden = !active.models.length;
-    count();
+    filters.hidden = $("discovery-actions").hidden = !active.models.length;
     filter();
   }
 
@@ -82,7 +149,7 @@ export function modelBrowser(call, perform, added) {
     status.textContent = "Loading models…";
     request.models = undefined;
     list.replaceChildren();
-    list.hidden = $("discovery-actions").hidden = true;
+    list.hidden = filters.hidden = $("discovery-actions").hidden = true;
     $("discovery-refresh").disabled = true;
     try {
       const data = JSON.parse(
@@ -94,6 +161,7 @@ export function modelBrowser(call, perform, added) {
         throw Error("Your connection changed. Reopen the provider to refresh.");
       request.models = data.models;
       request.truncated = data.truncated;
+      request.partialMetadata = data.partialMetadata;
       render(checked);
     } catch (e) {
       if (request !== active) return;
@@ -128,6 +196,11 @@ export function modelBrowser(call, perform, added) {
 
   list.onchange = count;
   search.oninput = filter;
+  filters.oninput = filter;
+  $("clear-filters").onclick = () => {
+    resetFilters();
+    filter();
+  };
   $("discovery-refresh").onclick = load;
   $("discovery-add").onclick = () => add(selectedModels(list));
   $("manual-add").onclick = () => add([$("model").value.trim()]);
@@ -156,6 +229,8 @@ export function modelBrowser(call, perform, added) {
     }
     if (!active && !connection) return;
     active = undefined;
+    resetFilters();
+    filters.open = false;
     list.replaceChildren();
     $("manual").open = false;
     $("model").value =

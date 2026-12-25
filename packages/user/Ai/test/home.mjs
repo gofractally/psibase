@@ -1,6 +1,7 @@
 // Run after deploying AI and PsiDE or Cryptopoly to the disposable network. Use only an existing
 // local smoke-test login. The copy is removed on exit. The only simulated
 // components are the external HTTP endpoints. Never send a real prompt.
+// --duel watches two independent seats using OpenAI and Gemini.
 // --game runs a two-seat solo game. --panel or --debug exercise PsiDE.
 // --provider openai|claude|gemini|grok selects the cloud fixture (default
 // openai). --loopback instead runs the keyless local Chat Completions fixture.
@@ -35,15 +36,22 @@ assert.equal(WALK_NAME, "marina42");
 assert.equal(PROFILE, path.resolve(PSIBASE_CA, "..", "profile"));
 let toolCalls = 0;
 // --catalog makes two shared models and one private model on the same key.
-const catalog = process.argv.includes("--catalog");
-const switching = process.argv.includes("--switch");
+const duel = process.argv.includes("--duel");
+const catalog = duel || process.argv.includes("--catalog");
+const switching = duel || process.argv.includes("--switch");
 const debug = process.argv.includes("--debug");
 const panel = debug || process.argv.includes("--panel");
 const github = process.argv.includes("--github");
-const gameMode = process.argv.includes("--game");
+const gameMode = duel || process.argv.includes("--game");
 if (gameMode && (panel || github))
   throw Error("Run --game separately from PsiDE tests.");
-const loopback = process.argv.includes("--loopback");
+const localApi = process.argv.includes("--lmstudio")
+  ? "lmstudio"
+  : process.argv.includes("--ollama")
+    ? "ollama"
+    : "compatible";
+const native = localApi !== "compatible";
+const loopback = native || process.argv.includes("--loopback");
 const fallback = process.argv.includes("--fallback");
 if (fallback && (catalog || switching))
   throw Error("Use --fallback with one provider.");
@@ -68,12 +76,26 @@ const clouds = {
 const selected = providerArg < 0 ? "openai" : process.argv[providerArg + 1];
 if (!Object.hasOwn(clouds, selected))
   throw Error("--provider requires openai, claude, gemini or grok.");
+if (duel && selected !== "openai")
+  throw Error("Run --duel with the default provider.");
 const provider = loopback ? "local" : selected;
 const [origin, model] = loopback ? [null, "local-fixture"] : clouds[provider];
-const otherProviders = Object.keys(clouds).filter((p) => p !== provider);
-const [otherModel, hiddenModel] = switching
+const otherProviders = duel
+  ? ["gemini"]
+  : Object.keys(clouds).filter((p) => p !== provider);
+const [otherModel, hiddenModel = "private-fixture"] = switching
   ? otherProviders.map((p) => clouds[p][1])
   : ["alternate-fixture", "private-fixture"];
+const duelSeats = [
+  { player: "Vega", provider: "openai", picker: "#ai-model-0" },
+  { player: "Nova", provider: "gemini", picker: "#ai-model" },
+].map((seat, actor) => ({
+  ...seat,
+  actor,
+  model: clouds[seat.provider][1],
+  approved: false,
+  actions: [],
+}));
 const claude = provider === "claude";
 const responses = provider === "openai" && panel;
 const endpoint = claude
@@ -135,6 +157,7 @@ function listing(name, url) {
     return { status: 403, json: { error: "provider-private-diagnostic" } };
   const target = name === "local" ? model : clouds[name][1];
   const ids = [target];
+  if (duel && name === provider) ids.push(hiddenModel);
   if (catalog && !switching) ids.push(otherModel, hiddenModel);
   if (name === "claude") {
     // A successful test requires fetching the second page. The first
@@ -213,7 +236,15 @@ try {
     server = createServer(async (req, res) => {
       if (
         req.headers.origin !== network("supervisor") ||
-        !["/v1/chat/completions", "/v1/models"].includes(req.url)
+        ![
+          "/v1/chat/completions",
+          "/v1/models",
+          ...(localApi === "lmstudio"
+            ? ["/api/v1/models"]
+            : localApi === "ollama"
+              ? ["/api/ps", "/api/show"]
+              : []),
+        ].includes(req.url)
       ) {
         res.writeHead(403).end();
         return;
@@ -237,6 +268,37 @@ try {
         return res
           .writeHead(result.status, headers)
           .end(JSON.stringify(result.json));
+      }
+      if (req.url.startsWith("/api/")) {
+        assert(discoveryOpen);
+        const send = (data) =>
+          res.writeHead(200, headers).end(JSON.stringify(data));
+        if (req.url === "/api/v1/models")
+          return send({
+            models: [
+              {
+                key: model,
+                loaded_instances: [
+                  { id: model, config: { context_length: 8192 } },
+                ],
+                max_context_length: 131072,
+                capabilities: { vision: false, trained_for_tool_use: true },
+              },
+            ],
+          });
+        if (req.url === "/api/ps")
+          return send({ models: [{ model, context_length: 8192 }] });
+        assert.equal(req.method, "POST");
+        const pieces = [];
+        for await (const chunk of req) pieces.push(chunk);
+        const query = JSON.parse(Buffer.concat(pieces).toString());
+        assert([model, notAdded.local].includes(query.model));
+        return send({
+          capabilities:
+            query.model === model ? ["completion", "tools"] : ["embedding"],
+          model_info: { "abc.context_length": 131072 },
+          template: "server-private-template",
+        });
       }
       noAIView();
       assert.equal(req.method, "POST");
@@ -348,24 +410,39 @@ try {
         return route.fulfill({ headers, ...listing(name, url) });
       }
       noAIView();
-      assert.equal(url.href, origin + endpoint);
+      const seat = duel && duelSeats.find((s) => s.provider === name);
+      if (duel) assert(seat, "Unexpected duel provider");
+      const secondSeat = seat && seat.actor === 1;
+      const limitField = secondSeat ? "max_tokens" : outputLimit;
+      assert.equal(
+        url.href,
+        secondSeat
+          ? clouds.gemini[0] + "/v1beta/openai/chat/completions"
+          : origin + endpoint,
+      );
       const request = route.request().postDataJSON();
-      assert.equal(request.model, model);
-      if (provider === "openai") assert.equal(request.store, false);
+      assert.equal(request.model, seat ? seat.model : model);
+      if (name === "openai") assert.equal(request.store, false);
       else assert(!request.store);
       assert.equal(route.request().method(), "POST");
-      assert(authorized, "The provider must wait for approval.");
-      assert(request[outputLimit] > 0, "Missing " + outputLimit);
+      assert(
+        seat ? seat.approved : authorized,
+        "The provider must wait for its own approval.",
+      );
+      assert(request[limitField] > 0, "Missing " + limitField);
       for (const field of [
         "max_output_tokens",
         "max_completion_tokens",
         "max_tokens",
       ]) {
-        if (field !== outputLimit) assert.equal(request[field], undefined);
+        if (field !== limitField) assert.equal(request[field], undefined);
       }
       if (gameMode) {
         toolCalls++;
-        return route.fulfill({ headers, json: gameReply(request) });
+        return route.fulfill({
+          headers,
+          json: gameReply(request, seat, limitField),
+        });
       }
       if (panel) {
         const prompt = promptText(request);
@@ -515,7 +592,10 @@ try {
   for (const name of providers) {
     if (name !== provider) await app.locator("#edit:enabled").click();
     await app.locator("#cloud-provider:enabled").selectOption(name);
-    if (loopback) await app.locator("#origin:enabled").fill(localOrigin);
+    if (loopback) {
+      await app.locator("#origin:enabled").fill(localOrigin);
+      await app.locator("#local-api").selectOption(localApi);
+    }
     await app.locator("#connect-" + name + ":enabled").click();
     await setupVault.locator("#save:enabled").waitFor();
     assert.equal(
@@ -527,6 +607,14 @@ try {
         name === "gemini" ? "GET /v1beta/openai/models" : "GET /v1/models",
       ),
     );
+    if (native) {
+      const routes = await setupVault.locator("#routes").textContent();
+      assert(
+        routes.includes(
+          localApi === "ollama" ? "POST /api/show" : "GET /api/v1/models",
+        ),
+      );
+    }
     if (name === "claude")
       assert.match(
         await setupVault.locator("#hint").innerText(),
@@ -564,7 +652,7 @@ try {
     assert(panel || gameMode);
     assert.equal(
       await app.locator("#models [data-model]").count(),
-      switching ? 4 : 3,
+      switching && !duel ? 4 : 3,
     );
     await saveShare(gameMode ? "pside" : "cryptopoly", [hiddenModel]);
   }
@@ -572,7 +660,8 @@ try {
   discoveryOpen = false;
   const vault = await openHome(gameMode ? "cryptopoly" : "pside");
   noAIView();
-  if (gameMode) await testGame();
+  if (duel) await testDuel();
+  else if (gameMode) await testGame();
   else await testPsiDE(vault);
   assert.equal(bridgeCalls, 0);
   console.log("AI E2E PASS");
@@ -634,7 +723,11 @@ function choice(id) {
 }
 async function pickModels(name, target) {
   const additions =
-    catalog && !switching ? [target, otherModel, hiddenModel] : [target];
+    duel && name === provider
+      ? [target, hiddenModel]
+      : catalog && !switching
+        ? [target, otherModel, hiddenModel]
+        : [target];
   const row = (id) =>
     app.locator(
       '#models [data-provider="' + name + '"][data-model="' + id + '"]',
@@ -664,6 +757,19 @@ async function pickModels(name, target) {
     assert.equal(await app.locator("#discovery-list input:checked").count(), 0);
     assert(await app.locator("#discovery-add").isDisabled());
     await choice(notAdded[name]).waitFor();
+    if (native || name === "claude") {
+      await app.locator("#discovery-filters > summary").click();
+      await app.locator("#require-tools").check();
+      await app.locator("#min-context").fill(native ? "8000" : "400000");
+      await choice(notAdded[name]).waitFor({ state: "hidden" });
+      await choice(target).waitFor();
+      if (native) {
+        await app.locator("#max-input-price").fill("10");
+        await choice(target).waitFor({ state: "hidden" });
+      }
+      await app.locator("#clear-filters").click();
+      await app.locator("#discovery-filters > summary").click();
+    }
     const search = app.locator("#discovery-search");
     await search.fill(notAdded[name]);
     await choice(target).waitFor({ state: "hidden" });
@@ -828,6 +934,41 @@ async function testPsiDE(vault) {
     );
     assert(
       !visible.origin && !visible.models[0].apps && !visible.models[0].origin,
+    );
+    const info = visible.models[0];
+    const find = async (requirements) =>
+      JSON.parse(
+        await agent("ai_find_models", {
+          requirements: JSON.stringify(requirements),
+        }),
+      ).models;
+    assert.deepEqual(await find({}), visible.models);
+    assert.equal((await find({ maxInputPrice: 0 })).length, 0);
+    if (native) {
+      assert.equal(info.contextWindow, 8192);
+      assert.equal(info.maxContextWindow, 131072);
+      assert.equal(info.capabilities.tools, true);
+      assert.equal(info.pricing.input, null);
+      assert.equal(
+        (await find({ tools: true, minContextWindow: 8192 })).length,
+        1,
+      );
+      assert.equal((await find({ minContextWindow: 8193 })).length, 0);
+      assert(!JSON.stringify(info).includes("server-private-template"));
+    } else if (!loopback) {
+      assert(info.pricing.input > 0 && info.pricing.output > 0);
+      assert.equal(
+        (await find({ tools: true, maxOutputPrice: info.pricing.output }))
+          .length,
+        1,
+      );
+    }
+    console.log(
+      "Model details and requirements PASS",
+      localApi,
+      info.model,
+      info.contextWindow,
+      info.metadataSource,
     );
     req.connection = visible.models[0].connection;
     console.log("Private model selection survived closing Home", model);
@@ -1055,20 +1196,40 @@ function modelReply(text, name, args) {
 
 // Respond to the live game with an index into its submitted legal moves.
 // No player names, Home account or event history may leave the browser.
-function gameReply(request) {
-  assert.equal(request[outputLimit], 256);
+function gameReply(request, seat, limitField = outputLimit) {
+  assert.equal(request[limitField], 256);
   assert.equal(request.tools, undefined);
   const board = JSON.parse(promptText(request));
-  assert.equal(board.actor, 1);
+  assert.equal(board.actor, seat ? seat.actor : 1);
   assert.equal(board.tiles.length, 40);
   assert(board.moves.length > 1);
-  assert(!JSON.stringify(board).includes("Nova"));
+  const encoded = JSON.stringify(board);
+  for (const player of duelSeats) {
+    assert(!encoded.includes(player.player));
+    if (duel) assert(!encoded.includes(player.model));
+  }
+  if (duel) {
+    assert.equal(board.seats.length, 2);
+    assert(!encoded.includes(hiddenModel));
+    assert(board.seats.every((s) => !("name" in s) && !("account" in s)));
+  }
   assert(!JSON.stringify(board).includes(WALK_NAME));
   assert(!("log" in board));
   let i = board.moves.findIndex((x) =>
     ["bid", "buy", "end", "roll", "decline"].includes(x.type),
   );
   if (i < 0) i = 0;
+  if (seat) {
+    // Prefer immediate purchases to long bidding loops in watch mode.
+    for (const preferred of ["buy", "end", "roll", "pass", "decline"]) {
+      const index = board.moves.findIndex((move) => move.type === preferred);
+      if (index >= 0) {
+        i = index;
+        break;
+      }
+    }
+    seat.actions.push(board.moves[i]);
+  }
   action ??= board.moves[i];
   console.log(
     "AI received anonymous",
@@ -1080,7 +1241,9 @@ function gameReply(request) {
     board.moves[i],
   );
 
-  return modelReply(JSON.stringify({ index: i }));
+  const reply = modelReply(JSON.stringify({ index: i }));
+  if (seat) reply.model = seat.model;
+  return reply;
 }
 
 async function testGame() {
@@ -1165,5 +1328,139 @@ async function testGame() {
     "Game E2E PASS • browser provider requests:",
     toolCalls,
     "• AI settings closed • no companion",
+  );
+}
+
+async function testDuel() {
+  const game = page.frameLocator('iframe[data-app="cryptopoly"]');
+  const ask = page.frameLocator("#ask-body iframe");
+  await game.locator("[data-do=new]").click({ timeout: 18000 });
+  await game.locator("#count").selectOption("2");
+  await game.locator("#opponent").selectOption("watch");
+  await chooseModels(game, duelSeats[0].picker);
+
+  for (const seat of duelSeats) {
+    const field = game.locator(seat.picker);
+    const names = await field.locator("option").allTextContents();
+    assert.equal(
+      names.length,
+      3,
+      "Expected two shared models and the offline option",
+    );
+    assert(!names.some((n) => n.includes(hiddenModel)));
+    const label = names.find((n) => n.includes(seat.model));
+    assert(label);
+    await field.selectOption({ label });
+  }
+  await page.screenshot({ path: path.join(out, "duel-select.png") });
+  await game.locator("[data-do=start]:enabled").click();
+  await game.locator("dialog").waitFor({ state: "hidden" });
+  const run = game.locator("#decision [data-do=ai-round]");
+  const round = async () =>
+    Number(await game.locator("#round b").textContent());
+  async function checkSeats() {
+    for (const seat of duelSeats) {
+      const row = game.locator('#seats [data-id="' + seat.actor + '"]');
+      assert((await row.innerText()).includes(seat.player));
+      assert(
+        (await row.locator(".model-name").textContent()).includes(seat.model),
+        seat.player + " changed model or fell back to built-in play",
+      );
+    }
+  }
+  await run.waitFor();
+  assert.match(await game.locator("#mode").textContent(), /Watch.*AI via Home/);
+  await checkSeats();
+  noAIView();
+  assert.equal(toolCalls, 0);
+  const startRound = await round();
+  // Each click authorizes a bounded round. Forced moves use no AI call,
+  // so a seat may only get its first choice on a later roll.
+  for (
+    let attempt = 0;
+    attempt < 6 && duelSeats.some((s) => !s.actions.length);
+    attempt++
+  ) {
+    const before = await round();
+    await run.click();
+    await game.locator("#decision [data-do=ai-pause]").waitFor();
+    const deadline = Date.now() + 45000;
+    while (!(await run.isVisible())) {
+      assert(Date.now() < deadline, "Watch mode did not pause after a round");
+      if (await ask.locator("#allow:enabled").isVisible()) {
+        const purpose = await ask.locator("#purpose").textContent();
+        const seat = duelSeats.find(
+          (s) =>
+            purpose ===
+            "Choose one legal move for solo Cryptopoly seat " +
+              (s.actor + 1) +
+              " from an anonymous board.",
+        );
+        assert(seat, "Unexpected duel approval scope");
+        assert(
+          !seat.approved && !seat.actions.length,
+          "Duplicate or late seat approval",
+        );
+        const title = await ask.locator("#title").innerText();
+        assert(title.includes("@cryptopoly") && title.includes(seat.model));
+        assert(
+          (await ask.locator("#details").innerText()).includes(
+            clouds[seat.provider][0],
+          ),
+        );
+        assert.doesNotMatch(
+          await ask.locator("#scope").textContent(),
+          /function definitions|inline images/,
+        );
+        await ask.locator("#calls").selectOption("72");
+        await ask.locator("#seconds").selectOption("300");
+        await page.screenshot({
+          path: path.join(out, "duel-approval-" + seat.actor + ".png"),
+        });
+        noAIView();
+        seat.approved = true;
+        await ask.locator("#allow").click();
+        console.log("Approved", seat.player, seat.model);
+      }
+      await page.waitForTimeout(120);
+    }
+    await checkSeats();
+    assert.equal(
+      await round(),
+      before + 1,
+      "Expected one completed round per click",
+    );
+  }
+  for (const seat of duelSeats) {
+    assert(
+      seat.approved && seat.actions.length > 0,
+      "No approved choice for " + seat.player,
+    );
+    if (seat.actions.some((move) => move.type === "buy"))
+      assert(
+        (await game.locator("#feed").textContent()).includes(
+          seat.player + " bought",
+        ),
+        "The selected purchase must appear in the live activity feed",
+      );
+  }
+  const pausedCalls = toolCalls;
+  assert.equal(
+    pausedCalls,
+    duelSeats.reduce((count, s) => count + s.actions.length, 0),
+  );
+  await page.waitForTimeout(950);
+  assert.equal(
+    toolCalls,
+    pausedCalls,
+    "Watch mode continued calling models while paused",
+  );
+  await page.screenshot({ path: path.join(out, "duel-board.png") });
+  noAIView();
+  console.log(
+    "Duel E2E PASS",
+    (await round()) - startRound,
+    "rounds",
+    duelSeats.map((s) => [s.player, s.model, s.actions.map((a) => a.type)]),
   );
 }

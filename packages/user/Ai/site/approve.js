@@ -1,3 +1,4 @@
+import { specs, rates } from "./model-info.js";
 import { clientPlugin } from "/common/common-lib.js";
 import { cloud, modelOptions, selectedModels } from "./providers.js";
 const $ = (name) => document.getElementById(name);
@@ -36,7 +37,7 @@ plugin.onState(async (state) => {
     if (sharing) {
       $("title").textContent = "Which models can @" + scope.app + " see?";
       $("details").textContent =
-        "Only the models you select will appear in this app. You'll approve requests to use them separately.";
+        "This app can see the selected models, their capabilities and prices. You’ll approve requests to use them separately.";
       $("inference").hidden = true;
       choices.hidden = false;
       modelOptions(
@@ -60,6 +61,9 @@ plugin.onState(async (state) => {
       return close("Check the model connection in AI and try again.");
     $("title").textContent =
       "Let @" + scope.app + " use " + connection.model + "?";
+    if (connection.capabilities || connection.pricing) {
+      $("model-info").replaceChildren(specs(connection), rates(connection));
+    }
     $("purpose").textContent = scope.purpose;
     $("details").textContent = provider
       ? `Data goes to ${provider.name} (${provider.origin}). Each call may cost money. Token limits do not cap spending.`

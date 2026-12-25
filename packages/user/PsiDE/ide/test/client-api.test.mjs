@@ -68,7 +68,7 @@ test("native and component clients preserve arguments, results and live fields",
 
 test("AI contracts distinguish client calls, scoped jobs and the provider's own controls", () => {
   const ai = new Map(accounts.ai.methods.map((m) => [m.name, m]));
-  for (const name of ["status", "models", "submit", "poll", "cancel", "infer"]) {
+  for (const name of ["status", "models", "find_models", "submit", "poll", "cancel", "infer"]) {
     const proxy = accounts.pside.methods.find(
       (m) => m.name === (name === "infer" ? "ai" : "ai_" + name),
     );

@@ -1,3 +1,4 @@
+import { specs, rates } from "./model-info.js";
 import { modelBrowser } from "./discovery.js";
 import { clientPlugin } from "/common/common-lib.js";
 
@@ -40,6 +41,7 @@ const browse = modelBrowser(call, perform, () => {
   editing = false;
   $("active").scrollIntoView({ block: "start" });
 });
+const localApi = $("local-api");
 const address = () => $("origin").value.trim().replace(/\/$/, "");
 for (const provider of providers) {
   picker.add(
@@ -62,10 +64,13 @@ function choose() {
   const local = provider === "local";
   const origin = local ? address() : cloud[provider].origin;
   const record = state?.discovery?.[provider];
-  const discovery = record && record.origin === origin ? record : undefined;
+  const sameType =
+    !local || (record?.localApi ?? "compatible") === localApi.value;
+  const discovery =
+    record && record.origin === origin && sameType ? record : undefined;
   const existing =
     saved(provider) && (!local || state.savedOrigins?.local === origin);
-  const legacy = existing && !discovery;
+  const legacy = existing && !record && sameType;
   for (const key of providers) {
     $("connect-" + key).hidden = provider !== key || !!discovery;
     if (key !== "local")
@@ -95,14 +100,16 @@ function choose() {
       ? "Connect to see the models your server offers."
       : "Enter your API key in Vault. AI will fetch the models available to your key so you can choose which to add.";
   const hint = $("setup-note");
-  hint.hidden = local && !saved("local");
+  hint.hidden = local && (!saved("local") || (existing && sameType));
   hint.textContent = local
-    ? "Changing servers removes the previous server’s models and sharing."
+    ? existing
+      ? "Changing the server type requires approval in Vault and clears sharing and permissions for local models."
+      : "Changing servers removes the previous server’s models and sharing."
     : "Cloud calls can incur charges. Check your provider’s spending limits and browser access.";
   // Polling settings must never refetch an unchanged provider list.
   browse(provider, $("setup").hidden ? undefined : discovery, state?.models);
 }
-picker.onchange = choose;
+picker.onchange = localApi.onchange = choose;
 $("origin").oninput = choose;
 $("use-local").onclick = () => {
   picker.value = "local";
@@ -161,15 +168,7 @@ function modelList() {
   const models = state?.models ?? [];
   const signature = JSON.stringify([
     state?.id,
-    models.map(({ id, model, provider, connected, ready, saved, apps }) => [
-      id,
-      model,
-      provider,
-      connected,
-      ready,
-      saved,
-      apps,
-    ]),
+    models.map(({ remaining, ...model }) => model),
   ]);
   if (catalog === signature) return;
   catalog = signature;
@@ -196,7 +195,7 @@ function modelList() {
         : "Disconnected";
     const notes = document.createElement("p");
     notes.textContent = provider + " · " + status;
-    description.append(heading, notes);
+    description.append(heading, notes, specs(item), rates(item));
     const args = { station: item.id };
     const action = item.connected
       ? button("Disconnect", () => perform(() => call("disconnect", args)))
@@ -277,6 +276,7 @@ function reset() {
   $("activity").hidden = true;
   $("usage").replaceChildren();
   picker.value = "openai";
+  localApi.value = "compatible";
   controls();
 }
 function setState(current) {
@@ -289,6 +289,7 @@ function setState(current) {
       current.provider ||
       current.savedProviders?.[0] ||
       "openai";
+    localApi.value = current.discovery?.local?.localApi ?? "compatible";
     $("origin").value =
       current.savedOrigins?.local || current.discovery?.local?.origin || "";
   }
@@ -468,10 +469,13 @@ function configure(provider, replace = false) {
     !replace &&
     saved(provider) &&
     !state.discovery?.[provider] &&
-    (!local || origin === state.savedOrigins?.local);
+    (!local ||
+      (origin === state.savedOrigins?.local &&
+        localApi.value === "compatible"));
   const config = JSON.stringify({
     provider,
     origin,
+    ...(local ? { localApi: localApi.value } : {}),
     ...(upgrade ? { upgrade: true } : {}),
   });
   return perform(() => {
@@ -480,7 +484,15 @@ function configure(provider, replace = false) {
   });
 }
 function reconnect({ provider, origin, model, saved: reuse }) {
-  const config = JSON.stringify({ provider, origin, model, reuse });
+  const config = JSON.stringify({
+    provider,
+    origin,
+    model,
+    reuse,
+    ...(provider === "local"
+      ? { localApi: state.discovery?.local?.localApi ?? "compatible" }
+      : {}),
+  });
   return perform(() => call("connect", { config }));
 }
 $("retry").onclick = () => refresh(++serial);

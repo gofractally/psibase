@@ -304,19 +304,23 @@ button:focus-visible {
 #share-models {
   margin: 18px 0;
 }
+.model-choice {
+  border: 1px solid var(--edge);
+  border-radius: 10px;
+  margin: 8px 0;
+  overflow-wrap: anywhere;
+}
+.model-choice:has(input:checked) {
+  border-color: #5b7851;
+  background: #f3f9e6;
+}
 .model-option {
   display: flex;
   align-items: center;
   gap: 12px;
-  border: 1px solid var(--edge);
-  border-radius: 10px;
-  padding: 10px 13px;
-  margin: 8px 0;
+  padding: 10px 13px 3px;
+  margin: 0;
   cursor: pointer;
-}
-.model-option:has(input:checked) {
-  border-color: #5b7851;
-  background: #f3f9e6;
 }
 .model-option input {
   width: 19px;
@@ -378,6 +382,11 @@ button:focus-visible {
   border: 1px solid var(--edge);
   border-radius: 12px;
 }
+#discovery-list .model-choice {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+}
 #discovery-list label {
   margin: 0;
   border: 0;
@@ -385,10 +394,10 @@ button:focus-visible {
   min-height: 49px;
   font-size: 15px;
 }
-#discovery-list label + label {
+#discovery-list .model-choice + .model-choice {
   border-top: 1px solid var(--edge);
 }
-#discovery-list label:has(input:disabled) {
+#discovery-list .model-choice:has(input:disabled) {
   color: #64756e;
   background: #f8faf7;
   cursor: default;
@@ -396,7 +405,7 @@ button:focus-visible {
 #discovery-list label:has(input:disabled) input {
   cursor: default;
 }
-#discovery-list label:has(input:enabled):hover {
+#discovery-list .model-choice:has(input:enabled):hover {
   background: #eff6e7;
 }
 #discovery-list .model-id {
@@ -438,4 +447,150 @@ button:focus-visible {
 #switch-note p {
   flex: 1 1 200px;
   margin: 0;
+}
+
+.server-fields,
+#price-limits {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr));
+}
+.server-fields {
+  grid-template-columns: 3fr 2fr;
+}
+.server-fields label,
+#price-limits label {
+  min-width: 0;
+  margin-bottom: 0;
+}
+.server-fields input,
+.server-fields select,
+#price-limits input {
+  margin-top: 6px;
+  font-size: 16px;
+  font-weight: 400;
+}
+.model-specs {
+  display: block;
+  flex-basis: 100%;
+  font-size: 13px;
+  font-weight: 450;
+  line-height: 1.45;
+}
+.model-rates {
+  font-size: 13px;
+  color: #2d6254;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.model-choice .model-rates {
+  padding: 0 13px 8px 44px;
+}
+.model-rates summary,
+#discovery-filters summary {
+  cursor: pointer;
+  font-weight: 575;
+  padding-block: 3px;
+  min-height: 24px;
+}
+.model-rates summary:hover,
+#discovery-filters summary:hover {
+  text-decoration: underline;
+}
+.model-rates dl {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 4px 12px;
+  margin: 6px 0;
+}
+.model-rates dt {
+  font-weight: 600;
+}
+.model-rates dd {
+  margin: 0;
+}
+.model-rates p {
+  font-size: 13px;
+  margin: 8px 0 4px;
+}
+.session .model-specs {
+  margin: 5px 0;
+  color: white;
+}
+.session .model-rates {
+  color: var(--pale);
+}
+.session .model-rates dl {
+  color: white;
+}
+#model-info:not(:empty) {
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: #f5f7f3;
+}
+#discovery-filters {
+  font-size: 14px;
+  margin-top: 10px;
+}
+#discovery-filters[open] {
+  border-bottom: 1px solid var(--edge);
+  padding-bottom: 12px;
+}
+#requirements {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+#requirements label {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  padding: 6px 9px;
+  border: 1px solid var(--edge);
+  border-radius: 8px;
+  font-size: 13px;
+  line-height: 1.35;
+  margin: 0;
+  cursor: pointer;
+}
+#requirements label:has(input:checked) {
+  background: #f3f9e6;
+  border-color: #5b7851;
+}
+#requirements input {
+  flex: none;
+  min-height: 0;
+  height: 15px;
+  width: 15px;
+  margin: 0;
+  accent-color: var(--green);
+}
+#discovery-filters .row {
+  margin-top: 12px;
+}
+#discovery-filters .hint {
+  flex: 1 1 230px;
+  margin: 0;
+  font-size: 13px;
+}
+#clear-filters {
+  min-height: 36px;
+  padding-block: 7px;
+}
+@media (max-width: 550px) {
+  .server-fields {
+    grid-template-columns: 1fr;
+    gap: 0;
+  }
+  #price-limits {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0 8px;
+  }
+  #price-limits label:first-child {
+    grid-column: 1 / -1;
+  }
+  #price-limits input {
+    padding: 9px;
+  }
 }

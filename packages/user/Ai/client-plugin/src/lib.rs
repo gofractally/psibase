@@ -7,7 +7,10 @@ mod anthropic;
 mod catalog;
 mod discovery;
 use catalog::{current, edit, Catalog, Sharing};
+mod local;
+mod metadata;
 mod meter;
+use metadata::ModelFacts;
 mod provider;
 use ai_client_api::{api, api_dispatch, ApiHandler, SERVICE};
 use meter::{Counts, Meter};
@@ -207,7 +210,7 @@ impl Station {
             && p["auth"] == expected["auth"]
             // Existing inference-only grants are valid for inference until
             // the user approves discovery separately.
-            && (p["routes"] == expected["routes"] || p["routes"] == self.inference_policy()["routes"])
+            && (p["routes"] == expected["routes"] || p["routes"] == self.inference_policy()["routes"] || self.native_api(reply).is_some())
             && p["delegated"] == true
     }
 }
@@ -301,6 +304,7 @@ struct Job {
 struct Board {
     user: String,
     catalog: Catalog,
+    observations: BTreeMap<String, metadata::Observations>,
     editing: bool,
     sharing: BTreeMap<String, Sharing>,
     declined: BTreeMap<String, u64>,
@@ -685,6 +689,10 @@ impl ApiHandler for Ai {
         }
         Ok(())
     }
+    async fn find_models(&self, requirements: String) -> Result<String> {
+        let app = agent()?;
+        metadata::filter(&catalog::available(&app, false).await?, &requirements)
+    }
     async fn list_models(&self, provider: String) -> Result<String> {
         owner()?;
         discovery::list(&provider).await
@@ -707,7 +715,9 @@ impl ApiHandler for Ai {
             return Ok(json!({"ready":true}).to_string());
         }
         let ticket = id()?;
-        let mut request = json!({"action":"setup","ticket":ticket,"policy":next.policy()});
+        let local_api = v["localApi"].as_str().unwrap_or("compatible");
+        let mut request =
+            json!({"action":"setup","ticket":ticket,"policy":next.setup_policy(local_api)?});
         let upgrade_from = if v["upgrade"] == true {
             let state = credential(&next.provider, json!({"action":"status"})).await?;
             if !next.model.is_empty() || !next.matches(&state) || next.listing_allowed(&state) {
@@ -771,16 +781,22 @@ impl ApiHandler for Ai {
                 origins[provider] = json!(s.origin);
                 if s.listing_allowed(&state) {
                     discovery[provider] = json!({"origin":s.origin,"version":s.version});
+                    if provider == "local" {
+                        discovery[provider]["localApi"] =
+                            json!(s.native_api(&state).unwrap_or("compatible"));
+                    }
                 }
             }
             states.insert(provider, state);
         }
+        let facts = metadata::read().await?;
         let models: Vec<_> = all
             .models
             .iter()
             .map(|m| {
                 let s = &m.station;
                 let mut row = catalog::describe(s, &states[s.provider.as_str()], true);
+                metadata::annotate(&mut row, s, &facts);
                 row["apps"] = json!(m.apps);
                 row
             })
@@ -830,6 +846,10 @@ impl ApiHandler for Ai {
     async fn forget_provider(&self, provider: String) -> Result<()> {
         owner()?;
         credential(&provider, json!({"action":"forget"})).await?;
+        board(|b, _| {
+            b.observations.remove(&provider);
+            Ok(())
+        })?;
         edit(|catalog| {
             catalog.models.retain(|m| m.station.provider != provider);
             Ok(())
@@ -872,12 +892,19 @@ impl ApiHandler for Ai {
     }
     async fn request(&self, id: String) -> Result<String> {
         owner()?;
+        let facts = metadata::read().await?;
         board(|b, _| {
             if let Some(share) = b.sharing.get(&id) {
                 return Ok(json!({"kind":"share","scope":{"app":share.app},"user":b.user,"models":share.options}).to_string());
             }
             let pending = b.asks.get(&id).ok_or_else(reject)?;
-            Ok(json!({"scope":pending.scope.describe(),"user":b.user,"bytes":pending.bytes,"connection":b.catalog.get(&pending.scope.connection).ok_or_else(reject)?.config()}).to_string())
+            let station = b
+                .catalog
+                .get(&pending.scope.connection)
+                .ok_or_else(reject)?;
+            let mut connection = station.config();
+            metadata::annotate(&mut connection, station, &facts);
+            Ok(json!({"scope":pending.scope.describe(),"user":b.user,"bytes":pending.bytes,"connection":connection}).to_string())
         })
     }
     async fn decide(&self, id: String, calls: u32, seconds: u32) -> Result<()> {
@@ -941,7 +968,7 @@ impl ApiHandler for Ai {
 
 pcp::export! {
     interfaces:[api::Tag],
-    tables:[Station,Catalog],
+    tables:[Station,Catalog,ModelFacts],
     dispatch:|m:pcp::Incoming| async move { api_dispatch(&Ai,&m.method,&m.body).await },
 }
 

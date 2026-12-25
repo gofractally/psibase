@@ -165,7 +165,7 @@ pub(super) async fn edit(update: impl FnOnce(&mut Catalog) -> Result<()>) -> Res
     let result = async {
         let mut saved = current().await?;
         update(&mut saved)?;
-        Table::<Catalog>::new().put(&saved).await?;
+        metadata::save(&saved).await?;
         let active = board(|b, _| Ok(b.sync(saved)))?;
         for (provider, key) in active {
             abort(&provider, &key).await;
@@ -210,6 +210,7 @@ pub(super) async fn available(app: &str, ask: bool) -> Result<String> {
     } else {
         shared
     };
+    let facts = metadata::read().await?;
     let mut rows = Vec::new();
     let mut states = BTreeMap::new();
     for s in targets {
@@ -219,7 +220,8 @@ pub(super) async fn available(app: &str, ask: bool) -> Result<String> {
                 .unwrap_or_default();
             states.insert(s.provider.clone(), state);
         }
-        let row = describe(s, &states[&s.provider], prompt);
+        let mut row = describe(s, &states[&s.provider], prompt);
+        metadata::annotate(&mut row, s, &facts);
         if row["ready"] == true {
             rows.push(row);
         }

@@ -24,6 +24,8 @@ mod commands {
             fn ai_status() -> String;
             /// An explicit refresh may ask the user to share models in @ai.
             fn ai_models() -> String;
+            /// Filter only shared models. This never prompts or calls a provider.
+            fn ai_find_models(requirements: String) -> String;
             fn ai(request: String) -> String;
             fn ai_submit(request: String) -> String;
             fn ai_poll(id: String) -> String;
@@ -202,6 +204,11 @@ impl ApiHandler for PsiDE {
     async fn ai_models(&self) -> Result<String> {
         own_view()?;
         ai_client_api::provider().models().await
+    }
+
+    async fn ai_find_models(&self, requirements: String) -> Result<String> {
+        own_view()?;
+        ai_client_api::provider().find_models(requirements).await
     }
 
     async fn ai(&self, request: String) -> Result<String> {

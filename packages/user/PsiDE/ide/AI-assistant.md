@@ -6,7 +6,7 @@
 
 1. In LM Studio, open **Developer** and start your local server. Copy its loopback address, including the port.
 2. In AI, select **Local server**, enter the server address and approve the connection in Vault. Choose from the models AI finds and click **Add selected**. Local connections use HTTP on localhost or 127.0.0.1 with an explicit port and no credential.
-3. The local server must support browser access from the Supervisor origin and Chat Completions. Browser network permissions may also apply. Keep the model server running when you want to use that model.
+3. To load context and capability details, select the server type in AI. **LM Studio** and **Ollama** request additional local routes in Vault. Use the compatible mode for other servers. The local server must support browser access from the Supervisor origin and Chat Completions. Browser network permissions may also apply. Keep the model server running when you want to use that model.
 4. To start without app code, choose **New app · empty project** and check the zero file count. To edit, leave the current project selected. Enter a request and press **Send** or **⌘ Enter**.
 
 ## Start with an empty project
@@ -48,6 +48,8 @@ To replay without a model, run `clpsi pside agent --project ./my-app --tool chai
 3. Close AI and return to PsiDE. Opening the assistant checks the models already shared with PsiDE. **Refresh models** can request access when none are shared. Use **Manage AI** to change the selection. Another app can have a different list.
 4. Choose the model and provider marked **@ai**. Review the prompt before sending. Approve the app, model, purpose, capabilities, call allowance and duration. A token limit is optional. It counts input and output together for this approval. AI caps the requested output using the remaining allowance. The last call can exceed the limit because usage arrives after the request. Missing usage stops further calls under a token limit.
 5. A task stays on the chosen connection. To change models, reset the chat and start a new task. Stop a running task in PsiDE or revoke access in AI. Inspect usage in AI by app and model. Subsequent turns can include source, diagnostics, test results and debugger values. Provider charges can vary by model and by token type.
+
+PsiDE skips models known to lack chat or function calls. Unknown capabilities stay eligible for servers that supply only names. Pricing is an estimate in USD per million standard text tokens. See AI for the source, date, and long-context rates.
 
 The installed client plugin runs each request through Supervisor from the calling app. You can keep the AI settings view closed. No local companion is required. Inference approvals expire within 30 minutes. The installed integration supports native function schemas and structured replies. Model tools execute in the requesting app. Streaming and provider-hosted tools are unavailable. The standalone editor and the disconnected edition have no Home provider session.
 

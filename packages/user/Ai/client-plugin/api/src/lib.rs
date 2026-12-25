@@ -1,4 +1,4 @@
-//! Inter-app callers use status, submit, poll, cancel or infer. The remaining
+//! Inter-app callers use status, models, find_models, submit, poll, cancel or infer. The remaining
 //! methods require AI's own view, verified by the receiving plugin.
 //! Can also be used as a local module with the pinned PsiDE Rust SDK.
 pub const SERVICE: &str = "ai";
@@ -18,6 +18,8 @@ psibase_client_plugin::interface! {
         fn poll(id: String) -> String;
         /// Cancel only this caller's unfinished job.
         fn cancel(id: String);
+        /// Silently filter shared models by required capabilities, token limits and USD rates.
+        fn find_models(requirements: String) -> String;
         /// The following operations belong exclusively to AI's own pages.
         fn connect(config: String) -> String;
         fn disconnect(station: String);

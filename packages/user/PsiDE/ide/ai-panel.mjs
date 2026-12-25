@@ -388,6 +388,24 @@ export function attachAssistant({ snapshot, openCopy }) {
               ". The first request can take a minute to load.",
             device: "In this browser. First use may download the model.",
           }[choice] || "";
+    if (shared) {
+      const { contextWindow, maxInputTokens, pricing } = shared;
+      const limits = contextWindow
+        ? contextWindow.toLocaleString() + " context"
+        : maxInputTokens
+          ? maxInputTokens.toLocaleString() + " max input"
+          : "";
+      const cost =
+        Number.isFinite(pricing?.input) && Number.isFinite(pricing?.output)
+          ? "Est. $" +
+            pricing.input +
+            " input / $" +
+            pricing.output +
+            " output per 1M tokens"
+          : "Rates unknown";
+      $("privacy").textContent +=
+        " " + [limits, cost].filter(Boolean).join(" · ") + ".";
+    }
     task.placeholder =
       choice === "practice"
         ? 'Try Replace "One Seat" with "Workshop Pass"'

@@ -14,6 +14,7 @@ export function aiRequest(status, prompt, image) {
   if (
     image &&
     (status.provider !== "local" ||
+      status.capabilities?.vision === false ||
       !status.connection ||
       !/^data:image\/jpeg;base64,[A-Za-z0-9+/]+=*$/.test(image))
   ) {
@@ -163,6 +164,8 @@ export async function discoverAI(
       !item.connection ||
       seen.has(item.connection) ||
       !Object.hasOwn(providers, item.provider) ||
+      item.capabilities?.chat === false ||
+      item.capabilities?.tools === false ||
       !item.formats?.includes("chat")
     )
       continue;

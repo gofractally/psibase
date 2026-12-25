@@ -27,17 +27,20 @@ impl Station {
     }
 
     pub(super) fn listing_allowed(&self, state: &Value) -> bool {
-        self.matches(state) && state["policy"]["routes"] == self.policy()["routes"]
+        self.matches(state)
+            && (state["policy"]["routes"] == self.policy()["routes"]
+                || self.native_api(state).is_some())
     }
 }
 
-async fn connection(provider: &str) -> Result<Station> {
+async fn connection(provider: &str) -> Result<(Station, &'static str)> {
     let state = credential(provider, json!({"action":"status"})).await?;
     let s = Station::saved_connection(provider, &state)?;
     if !s.listing_allowed(&state) {
         return Err(denied("Allow model listing in Vault first."));
     }
-    Ok(s)
+    let api = s.native_api(&state).unwrap_or("compatible");
+    Ok((s, api))
 }
 
 // Send only an opaque, escaped cursor back to the same exact GET endpoint.
@@ -122,7 +125,12 @@ impl Listing {
             let name = label(row, "display_name", 200)
                 .or_else(|_| label(row, "name", 200))
                 .unwrap_or_else(|_| id.into());
-            self.rows.push(json!({"id":id,"name":name}));
+            let mut model = json!({"id":id,"name":name});
+            let facts = metadata::extract(&station.provider, row, pcp::now_ms());
+            if !facts.is_null() {
+                model["facts"] = facts;
+            }
+            self.rows.push(model);
         }
         if page["has_more"] != true {
             return Ok(None);
@@ -150,7 +158,7 @@ impl Listing {
 }
 
 pub(super) async fn list(provider: &str) -> Result<String> {
-    let station = connection(provider).await?;
+    let (station, api) = connection(provider).await?;
     let mut listing = Listing::default();
     let mut next = Some(station.list_path().to_owned());
     while let Some(path) = next {
@@ -159,10 +167,37 @@ pub(super) async fn list(provider: &str) -> Result<String> {
                 "Could not reach the model list. Check Vault access, the server address and browser permissions."))?;
         next = listing.page(&station, &reply)?;
     }
-    Ok(
-        json!({"models":listing.rows,"truncated":listing.truncated,"version":station.version})
-            .to_string(),
-    )
+    let complete = local::enrich(&station, api, &mut listing.rows, pcp::now_ms()).await;
+    let mut by_model = BTreeMap::new();
+    for row in &mut listing.rows {
+        let model = label(row, "id", 160)?;
+        let observed = row
+            .as_object_mut()
+            .unwrap()
+            .remove("facts")
+            .unwrap_or_default();
+        metadata::attach(row, provider, &model, &observed);
+        if !observed.is_null() {
+            by_model.insert(model, observed);
+        }
+    }
+    let selected = board(|b, _| {
+        b.observations.insert(
+            provider.into(),
+            metadata::Observations {
+                version: station.version.clone(),
+                by_model,
+            },
+        );
+        Ok(b.catalog
+            .models
+            .iter()
+            .any(|m| m.station.provider == provider && m.station.version == station.version))
+    })?;
+    if selected {
+        metadata::refresh().await?;
+    }
+    Ok(json!({"models":listing.rows,"truncated":listing.truncated,"partialMetadata":!complete,"version":station.version}).to_string())
 }
 
 fn select(config: &Value, s: &Station) -> Result<Vec<Station>> {
@@ -196,7 +231,7 @@ fn select(config: &Value, s: &Station) -> Result<Vec<Station>> {
 
 pub(super) async fn add(config: &Value) -> Result<()> {
     let provider = label(config, "provider", 12)?;
-    let station = connection(&provider).await?;
+    let (station, _) = connection(&provider).await?;
     let models = select(config, &station)?;
     // A manual ID follows exactly the same validation. Some providers only
     // list public names, and some local servers have no listing endpoint.

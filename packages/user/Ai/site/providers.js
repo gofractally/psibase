@@ -1,3 +1,4 @@
+import { modelChoice } from "./model-info.js";
 // Display and configuration defaults. The client plugin independently
 // determines the origin and permitted requests for each provider.
 export const cloud = {
@@ -37,7 +38,7 @@ export function modelOptions(list, models, app) {
       item.provider === "local" ? item.origin : providerName(item.provider);
     text.append(name, caption);
     label.append(check, text);
-    list.append(label);
+    list.append(modelChoice(label, text, item));
   }
 }
 export const selectedModels = (list) =>

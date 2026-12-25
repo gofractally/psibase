@@ -218,6 +218,8 @@ test("Discovery rejects stale account results and ignores unpinned, duplicate or
       model,
       model,
       { ...model, connection: "other", provider: "unknown" },
+      { ...model, connection: "embedding", capabilities: { chat: false } },
+      { ...model, connection: "no-tools", capabilities: { tools: false } },
     ],
   });
   plugin.call = async () => response;

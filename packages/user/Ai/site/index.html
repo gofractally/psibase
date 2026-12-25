@@ -33,19 +33,32 @@
           <label for="cloud-provider">Provider</label>
           <select id="cloud-provider"></select>
           <div id="local-settings" hidden>
-            <label for="origin">Local server address</label>
-            <input
-              id="origin"
-              type="url"
-              spellcheck="false"
-              autocomplete="off"
-              autocapitalize="off"
-              placeholder="http://localhost:port"
-            />
+            <div class="server-fields">
+              <label
+                >Local server address
+
+                <input
+                  id="origin"
+                  type="url"
+                  spellcheck="false"
+                  autocomplete="off"
+                  autocapitalize="off"
+                  placeholder="http://localhost:port"
+                />
+              </label>
+              <label
+                >Server type
+                <select id="local-api">
+                  <option value="compatible">OpenAI-compatible</option>
+                  <option value="lmstudio">LM Studio</option>
+                  <option value="ollama">Ollama</option>
+                </select>
+              </label>
+            </div>
             <p class="hint">
-              Use the address and port shown by your OpenAI-compatible server.
-              Allow browser requests from Supervisor and local access without a
-              key.
+              Allow keyless browser requests from Supervisor. Choose LM Studio
+              or Ollama for more model details. This can use additional
+              requests.
             </p>
           </div>
           <p class="hint" id="destination"></p>
@@ -65,6 +78,83 @@
               />
               <button id="discovery-refresh" class="secondary">Refresh</button>
             </div>
+            <details id="discovery-filters" hidden>
+              <summary>
+                Filter by capabilities, context and cost
+                <span id="filter-count"></span>
+              </summary>
+              <div
+                id="requirements"
+                role="group"
+                aria-label="Required capabilities"
+              ></div>
+              <div id="price-limits">
+                <label
+                  >Min context
+                  <input
+                    id="min-context"
+                    type="number"
+                    min="1"
+                    step="1"
+                    placeholder="Tokens"
+                    inputmode="numeric"
+                  />
+                </label>
+                <label
+                  >Min input
+                  <input
+                    id="min-input-tokens"
+                    type="number"
+                    min="1"
+                    step="1"
+                    placeholder="Tokens"
+                    inputmode="numeric"
+                  />
+                </label>
+                <label
+                  >Min output
+                  <input
+                    id="min-output-tokens"
+                    type="number"
+                    min="1"
+                    step="1"
+                    placeholder="Tokens"
+                    inputmode="numeric"
+                  />
+                </label>
+                <label
+                  >Max input price
+                  <input
+                    id="max-input-price"
+                    type="number"
+                    min="0"
+                    step="any"
+                    placeholder="USD per 1M"
+                    inputmode="decimal"
+                  />
+                </label>
+                <label
+                  >Max output price
+                  <input
+                    id="max-output-price"
+                    type="number"
+                    min="0"
+                    step="any"
+                    placeholder="USD per 1M"
+                    inputmode="decimal"
+                  />
+                </label>
+              </div>
+              <div class="row">
+                <p class="hint">
+                  Filters use confirmed values. Estimated USD rates per million
+                  text tokens reflect the minimum input length you specify.
+                </p>
+                <button id="clear-filters" class="secondary">
+                  Clear filters
+                </button>
+              </div>
+            </details>
             <p id="discovery-status" class="hint" role="status"></p>
             <div
               id="discovery-list"
@@ -120,8 +210,9 @@
         <section id="sharing" hidden>
           <h2>Share with an app</h2>
           <p>
-            The app can see your selection and ask to use those models. Sharing
-            stays in effect across Home sessions on this device.
+            The app can see the selected models, their capabilities and prices.
+            Using them requires separate approval. Sharing stays in effect
+            across Home sessions on this device.
           </p>
           <fieldset id="share-controls">
             <label for="share-app">App account</label>

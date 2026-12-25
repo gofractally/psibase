@@ -4,7 +4,7 @@ Connect OpenAI, Claude, Gemini, Grok and a local OpenAI-compatible server. Keep 
 
 ## Find models
 
-AI asks the provider or local server for its model list. Search by name, select one or several models and choose **Add selected**. If a provider does not offer a list, you can still enter a model ID manually. Check that the model supports the chat and tools your app needs.
+AI asks the provider or local server for its model list. Search by name or filter by capabilities, context window and estimated input or output price. Select one or several models and choose **Add selected**. If a provider does not offer a list, you can still enter a model ID manually. A model with an unknown value will stay out of results when you filter on that value. Expand the price line for limits and sources. Your provider determines the actual charges.
 
 ## Choose what each app sees
 
