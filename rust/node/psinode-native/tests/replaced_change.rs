@@ -395,6 +395,12 @@ fn names(header: &BlockHeader) -> usize {
     }
 }
 
+/// The hash a module is stored under: of its code, which is the module
+/// compressed as `verify_service` compresses it.
+fn stored_hash(module: &[u8]) -> psibase::Checksum256 {
+    CodeByHashRow::of_module(module, 0, 1).codeHash
+}
+
 /// Block 3 is asked for the producers `{a, b, c}` and for the verify
 /// service `verify-x`: it announces the producers alone. Block 4, while
 /// that change is pending, is asked for `verify-y`: it announces nothing.
@@ -485,7 +491,7 @@ fn a_block_asked_for_producers_and_a_verify_service_announces_the_producers() {
     assert_eq!(services(&header6), both_verify_services());
     let mut code = code_hashes(&header6).expect("the code of both");
     code.sort();
-    let mut both = vec![psibase::sha256(&x), psibase::sha256(&y)];
+    let mut both = vec![stored_hash(&x), stored_hash(&y)];
     both.sort();
     assert_eq!(code, both);
     assert_eq!(state6.next_producers_block_num, 6);
@@ -517,7 +523,7 @@ fn a_verify_service_installed_while_a_change_is_pending_is_announced_after_it() 
     let (header3, state3) = node.finish(bc);
     assert!(state3.is_some());
     assert_eq!(services(&header3), [account("verify-x")]);
-    assert_eq!(code_hashes(&header3), Some(vec![psibase::sha256(&x)]));
+    assert_eq!(code_hashes(&header3), Some(vec![stored_hash(&x)]));
     assert_eq!(header3.commitNum, 2);
 
     let bc = node.start_with(3);
@@ -533,7 +539,7 @@ fn a_verify_service_installed_while_a_change_is_pending_is_announced_after_it() 
     let (header5, state5) = node.finish(bc);
     assert!(state5.is_some(), "the producer refused its own block 5");
     assert_eq!(services(&header5), both_verify_services());
-    assert_eq!(code_hashes(&header5), Some(vec![psibase::sha256(&y)]));
+    assert_eq!(code_hashes(&header5), Some(vec![stored_hash(&y)]));
     assert_eq!(node.chain.get_head_state().block_num(), 5);
     assert_eq!(node.stored_head(), 5);
     node.follow(&state4, &header5).unwrap();
@@ -561,7 +567,7 @@ fn two_verify_services_with_the_first_change_ended_in_between() {
     node.put(&bc, &Producing::verify_service("verify-y", &y));
     let (header5, state5) = node.finish(bc);
     assert_eq!(services(&header5), both_verify_services());
-    assert_eq!(code_hashes(&header5), Some(vec![psibase::sha256(&y)]));
+    assert_eq!(code_hashes(&header5), Some(vec![stored_hash(&y)]));
     assert!(state5.is_some(), "the producer refused block 5");
     assert_eq!(node.chain.get_head_state().block_num(), 5);
 }
@@ -579,7 +585,7 @@ fn the_writes_of_a_service_that_would_change_both() {
     let code_row = |flags: u64| CodeRow {
         codeNum: account("verify-x"),
         flags,
-        codeHash: psibase::sha256(&x),
+        codeHash: stored_hash(&x),
         vmType: 0,
         vmVersion: 1,
     };
@@ -605,7 +611,7 @@ fn the_writes_of_a_service_that_would_change_both() {
     let with_service = Producing::ask(&bc, |consensus| {
         consensus.services.push(psibase::BlockHeaderAuthAccount {
             codeNum: account("verify-x"),
-            codeHash: psibase::sha256(&x),
+            codeHash: stored_hash(&x),
             vmType: 0,
             vmVersion: 1,
         })
@@ -679,7 +685,7 @@ fn the_writes_of_a_service_that_would_change_both() {
     // fork database takes the block.)
     let (header7, _) = node.finish(bc);
     assert_eq!(services(&header7), [account("verify-x")]);
-    assert_eq!(code_hashes(&header7), Some(vec![psibase::sha256(&other)]));
+    assert_eq!(code_hashes(&header7), Some(vec![stored_hash(&other)]));
 }
 
 /// What a node that is sent a header makes of its `newConsensus`
@@ -710,14 +716,15 @@ fn a_header_that_changes_both_is_refused() {
     assert_eq!(current.services.len(), 1);
     let service_y = psibase::BlockHeaderAuthAccount {
         codeNum: account("verify-y"),
-        codeHash: psibase::sha256(&y),
+        codeHash: stored_hash(&y),
         vmType: 0,
         vmVersion: 1,
     };
+    // A header carries code as it is stored: compressed.
     let code_y = psibase::BlockHeaderCode {
         vmType: 0,
         vmVersion: 1,
-        code: y.clone(),
+        code: CodeByHashRow::of_module(&y, 0, 1).code,
     };
     let row = |change: &dyn Fn(&mut Consensus), code: Option<Vec<psibase::BlockHeaderCode>>| {
         let mut header = header5.clone();
@@ -757,4 +764,23 @@ fn a_header_that_changes_both_is_refused() {
     )
     .unwrap_err();
     assert_eq!(error, CLAIM_WITHOUT_SERVICE);
+    // Verify code that a header carries is code as it is stored, one
+    // Brotli stream: the module as it was built, under its own hash, is
+    // refused (doc/consensus/claims.md, section 5).
+    let plain_y = psibase::BlockHeaderAuthAccount {
+        codeHash: psibase::sha256(&y),
+        ..service_y.clone()
+    };
+    let error = row(
+        &|c| c.services.push(plain_y.clone()),
+        Some(vec![psibase::BlockHeaderCode {
+            code: y.clone(),
+            ..code_y.clone()
+        }]),
+    )
+    .unwrap_err();
+    assert!(
+        error.starts_with("Wrong code: the code "),
+        "a header with a module that is not compressed: {error}"
+    );
 }
