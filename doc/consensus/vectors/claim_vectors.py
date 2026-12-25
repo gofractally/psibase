@@ -1,0 +1,442 @@
+#!/usr/bin/env python3
+"""Reference for the bytes of gofractally/psibase#3275 (changes 1 to 3) and the generator of
+three vector files beside it:
+
+    signed-transaction.json   the transaction's header, its id, what a key signs, the one byte
+                              that names a block
+    claim-gas.json            the 16-bit budget, the limit in force, the sum over a
+                              transaction's claims
+    code-id.json              the 64-bit id of verify code and the rule that binds it
+
+    claim_vectors.py OUTPUT_DIRECTORY
+
+It packs the few records it needs by itself (it imports neither node's library), so that the
+files are a third reading of the rules, not a copy of one implementation.
+"""
+import hashlib
+import json
+import os
+import struct
+import sys
+
+# ---------------------------------------------------------------------------------------------
+# The few packed records (PSSZ), as doc/consensus/vectors and rust-twins.json show them
+# ---------------------------------------------------------------------------------------------
+
+I64_MIN, I64_MAX = -(2**63), 2**63 - 1
+
+
+def sha256(b):
+    return hashlib.sha256(b).digest()
+
+
+def u32(n):
+    return struct.pack("<I", n)
+
+
+def tapos(expiration, flags, ref_block_index, claim_budget):
+    """13 bytes: expiration (i64 seconds), flags (u16), refBlockIndex (u8), claimBudget (u16)."""
+    return struct.pack("<qHBH", expiration, flags, ref_block_index, claim_budget)
+
+
+def action(sender, service, method, raw):
+    """sender, service, method: the 8 bytes of each number, least significant first."""
+    assert len(sender) == len(service) == len(method) == 8
+    return u32(28) + sender + service + method + u32(28) + raw
+
+
+def claim(code_id, raw):
+    assert len(code_id) == 8
+    return u32(12) + code_id + u32(12) + raw
+
+
+def packed_list(items):
+    """A list of records of varying size: one 4-byte offset for each, then the records."""
+    out, at = b"", 4 * len(items)
+    for item in items:
+        out += u32(at)
+        at += len(item)
+    return out + b"".join(items)
+
+
+def transaction(tapos_bytes, actions, claims):
+    a, c = packed_list(actions), packed_list(claims)
+    fixed = len(tapos_bytes) + 8
+    return u32(fixed) + tapos_bytes + u32(fixed) + u32(fixed + len(a)) + a + c
+
+
+TAG = b"psibase:transaction:v1"
+NO_BLOCK = bytes(32)
+
+
+def signed_hash(block_id, transaction_id):
+    assert len(TAG) == 22 and len(block_id) == 32 and len(transaction_id) == 32
+    pre = TAG + block_id + transaction_id
+    return pre, sha256(pre)
+
+
+def block_id(number, text):
+    """An id as a node forms it: the number in 4 bytes, most significant first, then 28 bytes
+    of a hash. The hash here is of a fixed text: these ids are made up, which is enough for a
+    function of the id's bytes."""
+    return struct.pack(">I", number) + sha256(text.encode())[4:]
+
+
+# ---------------------------------------------------------------------------------------------
+# The byte that names a block, and the record a node keeps
+# ---------------------------------------------------------------------------------------------
+
+FIRST_BLOCK = 2  # the block a chain is booted with
+
+
+def slots_written(number):
+    """The slots of the record written when block `number` becomes the head."""
+    out = [number & 0x7F]
+    if number & 0x1FFF == 0:
+        out.append(((number >> 13) & 0x7F) | 0x80)
+    return out
+
+
+def named_block(head, index):
+    """The block a transaction names with `index` when the head is `head`, or None if the slot
+    was never written."""
+    if index < 0x80:
+        n = head - ((head - index) & 0x7F)
+        return n if n >= FIRST_BLOCK else None
+    k = index & 0x7F
+    m = head >> 13                    # the newest multiple of 8,192 is m * 8192
+    q = m - ((m - k) & 0x7F)
+    return q << 13 if q >= 1 else None
+
+
+def check_named_block():
+    slots = {}
+    for head in list(range(FIRST_BLOCK, 700)) + [8191, 8192, 8193, 16384, 16385]:
+        pass
+    slots = {}
+    head = FIRST_BLOCK
+    checked = 0
+    stops = set(range(FIRST_BLOCK, 400)) | {8191, 8192, 8193, 16383, 16384, 24576, 1048575, 1048576,
+                                            1048577, 1056768, 2097152}
+    # walk only the blocks that write a slot we look at: every block writes a recent slot, so
+    # walk them all up to the last stop (2 million steps is quick)
+    last = max(stops)
+    while head <= last:
+        for s in slots_written(head):
+            slots[s] = head
+        if head in stops:
+            for index in range(256):
+                assert named_block(head, index) == slots.get(index), (head, index)
+                checked += 1
+        head += 1
+    return checked
+
+
+# ---------------------------------------------------------------------------------------------
+# The budget
+# ---------------------------------------------------------------------------------------------
+
+TOP = 1_048_512
+REACH = 1 << 20  # no block a transaction may name is this far behind the head
+
+
+def value(p):
+    assert 0 <= p <= 0xFFFF
+    e, m = p >> 13, p & 0x1FFF
+    return m if e == 0 else (8192 + m) << (e - 1)
+
+
+def gas(limit, p):
+    return limit * value(p) // TOP
+
+
+def smallest(limit, needed):
+    if gas(limit, 0xFFFF) < needed:
+        return None
+    lo, hi = 0, 0xFFFF
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if gas(limit, mid) >= needed:
+            hi = mid
+        else:
+            lo = mid + 1
+    return lo
+
+
+def in_force(record, named):
+    """record: (limit, setup, previousLimit, previousSetup, changeBlock). A transaction that
+    names no block (named is None) is held to the current pair."""
+    limit, setup, p_limit, p_setup, change = record
+    if named is None or named >= change:
+        return limit, setup
+    return p_limit, p_setup
+
+
+def may_change(record, block):
+    """May the pair change in block `block`?"""
+    limit, setup, p_limit, p_setup, change = record
+    return (limit, setup) == (p_limit, p_setup) or block - change >= REACH
+
+
+def changed(record, block, new_limit, new_setup):
+    limit, setup, _, _, _ = record
+    return (new_limit, new_setup, limit, setup, block)
+
+
+def budget_outcome(limit, setup, pattern, used):
+    """used: the gas each claim's run draws beyond its setup, in the order of the claims."""
+    g = gas(limit, pattern)
+    n = len(used)
+    if n == 0:
+        return g, ("accepted" if pattern == 0 else
+                   "refused: a transaction with no claim states the budget 0")
+    if n * setup > g:
+        return g, "refused: the budget is under the setup of its claims"
+    cap = g - n * setup
+    if any(u > cap for u in used):
+        return g, "refused: a run is over the budget"
+    if sum(used) > cap:
+        return g, "refused: the runs together are over the budget"
+    return g, "accepted"
+
+
+# ---------------------------------------------------------------------------------------------
+# The files
+# ---------------------------------------------------------------------------------------------
+
+ALICE = bytes.fromhex("00000000008f1709")
+TOKENS = bytes.fromhex("00000000f46aa61f")
+CREDIT = bytes.fromhex("000000000000483b")
+LOGIN_SERVICE = bytes.fromhex("000000b8f5f1d21f")   # transact
+EMPTY_MODULE = bytes.fromhex("0061736d01000000")
+KEY = bytes.fromhex("3036301006072a8648ce3d020106052b8104000a03220002207bba70bc66309baa582a6ac120fd52"
+                    "d68026c51f6326f8ccedcbd2c1b7eb82")
+
+
+def code_id(code):
+    return sha256(code)[:8]
+
+
+def hx(b):
+    return b.hex()
+
+
+def signed_transaction_file():
+    verifier = code_id(EMPTY_MODULE)
+    headers = []
+    for expiration in (0, 1, 2**32 - 1, 1_700_000_000, I64_MIN, I64_MAX):
+        headers.append((expiration, 0, 0, 0))
+    for flags in (0, 1, 2, 3):
+        headers.append((1_700_000_000, flags, 7, 0x2000))
+    for index in (0, 2, 127, 128, 255):
+        headers.append((1_700_000_000, 0, index, 0x2000))
+    for budget in (0, 1, 0x1FFF, 0x2000, 0x89AB, 0xFFFF):
+        headers.append((1_700_000_000, 0, 7, budget))
+    seen, header_cases = set(), []
+    for h in headers:
+        if h in seen:
+            continue
+        seen.add(h)
+        header_cases.append({"expiration": str(h[0]), "flags": h[1], "refBlockIndex": h[2],
+                             "claimBudget": h[3], "packed": hx(tapos(*h))})
+
+    def tx_case(name, tp, actions, claims, block_number, block, note=None):
+        packed = transaction(tapos(*tp), actions, claims)
+        tid = sha256(packed)
+        pre, digest = signed_hash(block, tid)
+        case = {"name": name,
+                "tapos": {"expiration": str(tp[0]), "flags": tp[1], "refBlockIndex": tp[2],
+                          "claimBudget": tp[3]},
+                "transaction": hx(packed), "id": hx(tid),
+                "namedBlock": block_number, "blockId": hx(block),
+                "preimage": hx(pre), "signedHash": hx(digest)}
+        if note:
+            case["note"] = note
+        return case
+
+    credit = action(ALICE, TOKENS, CREDIT, bytes.fromhex("00017f80ff"))
+    one_claim = [claim(verifier, KEY)]
+    b387 = block_id(387, "signed-transaction.json: block 387")
+    b387_other = block_id(387, "signed-transaction.json: block 387 on another fork")
+    b8192 = block_id(8192, "signed-transaction.json: block 8192")
+    tx = [
+        tx_case("one action, one claim, a recent block", (1_800_000_008, 0, 387 & 0x7F, 0x2000),
+                [credit], one_claim, 387, b387),
+        tx_case("the same transaction on a fork with another block 387",
+                (1_800_000_008, 0, 387 & 0x7F, 0x2000), [credit], one_claim, 387, b387_other,
+                "the id is the same; what a key signs is not"),
+        tx_case("sequenced, an old block", (1_800_000_008, 2, (8192 >> 13) | 0x80, 0x2000),
+                [credit], one_claim, 8192, b8192),
+        tx_case("two actions, two claims", (1_800_000_008, 0, 387 & 0x7F, 0x4000),
+                [credit, action(ALICE, TOKENS, CREDIT, b"")],
+                [claim(verifier, KEY), claim(code_id(b"another verifier"), b"\x01\x02")], 387, b387),
+        tx_case("no claim", (1_800_000_008, 0, 387 & 0x7F, 0), [credit], [], 387, b387,
+                "nothing signs it, and its budget is 0"),
+        tx_case("a sign-in: it names no block", (1_800_000_008, 0, 0, 0x2000),
+                [action(ALICE, LOGIN_SERVICE, CREDIT, bytes.fromhex("aabbccdd"))], one_claim,
+                None, NO_BLOCK,
+                "32 zero bytes stand where a block's id would; such a transaction is never in a block"),
+    ]
+    named = []
+    for head in (2, 3, 128, 129, 130, 386, 387, 8191, 8192, 8193, 16384, 1048575, 1048576, 1056768):
+        for index in (0, 1, 2, 3, 127, 128, 129, 130, 255):
+            named.append({"head": head, "refBlockIndex": index, "names": named_block(head, index)})
+    return {
+        "about": "gofractally/psibase#3275, change 3 (design: #3274): the transaction's header, "
+                 "its id, what a key signs, and the block one byte names. Bytes are lower-case "
+                 "hex; 64-bit integers are decimal text. The block ids are made up by the "
+                 "generator (doc/consensus/vectors/claim_vectors.py).",
+        "tag": TAG.decode(),
+        "rule": ["id = SHA-256(transaction)",
+                 "signedHash = SHA-256(tag | blockId | id): 22 + 32 + 32 = 86 bytes",
+                 "refBlockIndex under 128 names the newest block whose number has those low 7 "
+                 "bits; 128 or more names the newest multiple of 8,192 whose number / 8,192 has "
+                 "those low 7 bits; the first block of a chain is 2, and a slot never written "
+                 "names nothing"],
+        "header": header_cases,
+        "transactions": tx,
+        "namedBlock": named,
+    }
+
+
+def claim_gas_file():
+    patterns = sorted({0, 1, 2, 0x0FFF, 0x1FFE, 0x1FFF, 0x2000, 0x2001, 0x3FFF, 0x4000, 0x4001, 0x5FFF,
+                       0x6000, 0x7FFF, 0x8000, 0x9FFF, 0xA000, 0xBFFF, 0xC000, 0xDFFF, 0xE000, 0xE001,
+                       0xFFFE, 0xFFFF, 0x1234, 0x89AB, 0xCAFE, 0x7A31})
+    limits = [0, 1, TOP - 1, TOP, TOP + 1, 1_000_000_000, 2**32, 10**12, 2**63, 2**64 - 1]
+    needs = [0, 1, 2, 953, 954, 100_000, 3_000_000, 2**40]
+    rec0 = (1_000_000_000, 50_000, 1_000_000_000, 50_000, 0)
+    rec1 = changed(rec0, 5_000, 2_000_000_000, 60_000)
+    rec2 = changed(rec1, 5_000 + REACH, 3_000_000_000, 60_000)
+    force = []
+    for name, rec in (("never changed", rec0), ("changed in block 5,000", rec1),
+                      ("changed again", rec2)):
+        for named in (None, 2, rec[4] - 1, rec[4], rec[4] + 1):
+            if named is not None and named < FIRST_BLOCK:
+                continue
+            limit, setup = in_force(rec, named)
+            force.append({"record": name, "limit": str(rec[0]), "setup": str(rec[1]),
+                          "previousLimit": str(rec[2]), "previousSetup": str(rec[3]),
+                          "changeBlock": rec[4], "namedBlock": named,
+                          "limitInForce": str(limit), "setupInForce": str(setup)})
+    change = []
+    for name, rec, block in (("the first change, at any time", rec0, 5_000),
+                             ("a second change one block later", rec1, 5_001),
+                             ("a second change one block short of the reach", rec1, 5_000 + REACH - 1),
+                             ("a second change at the reach", rec1, 5_000 + REACH),
+                             ("a third change, counted from the second", rec2, 5_000 + REACH + 1),
+                             ("a third change at the reach of the second", rec2, 5_000 + 2 * REACH)):
+        change.append({"name": name, "limit": str(rec[0]), "setup": str(rec[1]),
+                       "previousLimit": str(rec[2]), "previousSetup": str(rec[3]),
+                       "changeBlock": rec[4], "block": block,
+                       "outcome": "accepted" if may_change(rec, block) else "refused"})
+    budget = []
+    L, S = 1_000_000_000, 50_000
+    for name, pattern, used in (
+            ("one claim, well inside", smallest(L, 400_000), [300_000]),
+            ("one claim, to the last unit", smallest(L, 400_000), None),
+            ("one claim, one unit over", smallest(L, 400_000), "over"),
+            ("no claim, budget 0", 0, []),
+            ("no claim, a budget stated anyway", 0x2000, []),
+            ("one claim, budget 0", 0, [0]),
+            ("two claims, the budget under two setups", smallest(L, 2 * S) - 1, [0, 0]),
+            ("two claims, exactly two setups, runs of nothing", smallest(L, 2 * S), [0, 0]),
+            ("three claims, each inside, together inside", smallest(L, 1_000_000), [200_000, 300_000, 100_000]),
+            ("three claims, each inside, together over", smallest(L, 1_000_000), [400_000, 400_000, 400_000]),
+            ("the whole limit", 0xFFFF, [L - S]),
+            ("the whole limit, one unit over", 0xFFFF, [L - S + 1])):
+        g = gas(L, pattern)
+        if used is None:
+            used = [g - S]
+        elif used == "over":
+            used = [g - S + 1]
+        g2, outcome = budget_outcome(L, S, pattern, used)
+        budget.append({"name": name, "limit": str(L), "setup": str(S), "claimBudget": pattern,
+                       "gas": str(g2), "used": [str(u) for u in used], "outcome": outcome,
+                       "billed": str(g2) if outcome == "accepted" else None})
+    return {
+        "about": "gofractally/psibase#3275, change 2: the transaction's 16-bit budget for the "
+                 "proofs of its claims. 64-bit integers are decimal text; patterns and values are "
+                 "JSON numbers. The limits and setups here are examples, not a chain's settings.",
+        "rule": ["e = pattern >> 13, m = pattern & 0x1fff; e == 0: value = m; "
+                 "e > 0: value = (8192 + m) << (e - 1)",
+                 "gas = limit * value / top, rounded down (the product needs more than 64 bits)",
+                 "a transaction that names a block at or after changeBlock, or no block, is held "
+                 "to (limit, setup); one that names an earlier block to the previous pair",
+                 "the pair may change in a block only if it never changed or the last change is "
+                 "at least 1,048,576 blocks back",
+                 "a transaction with no claim states the budget 0",
+                 "each claim's run draws `setup` and then what it uses; a run may use at most "
+                 "gas - claims * setup, and so may all runs together; accepted, the sender is "
+                 "billed `gas`"],
+        "top": TOP,
+        "reach": REACH,
+        "value": [{"pattern": p, "value": value(p)} for p in patterns],
+        "gas": [{"limit": str(l), "pattern": p, "gas": str(gas(l, p))}
+                for l in limits for p in (0, 1, 0x1FFF, 0x2000, 0x89AB, 0xFFFE, 0xFFFF)],
+        "smallest": [{"limit": str(l), "needed": str(n), "pattern": smallest(l, n)}
+                     for l in (TOP, 1_000_000_000, 10**12, 2**64 - 1) for n in needs],
+        "inForce": force,
+        "change": change,
+        "budget": budget,
+    }
+
+
+def code_id_file():
+    codes = [("the empty module", EMPTY_MODULE),
+             ("a module with one custom section", EMPTY_MODULE + bytes.fromhex("0005046e616d6501")),
+             ("not a module at all (the id is of the bytes, whatever they are)", b"another verifier")]
+    ids = []
+    for name, code in codes:
+        h = sha256(code)
+        ids.append({"name": name, "code": hx(code), "codeHash": hx(h), "codeId": hx(h[:8])})
+    h = sha256(EMPTY_MODULE)
+    other = h[:8] + sha256(b"other code that meets the same id")[8:]
+    zero = bytes(8) + h[8:]
+    binding = [
+        {"name": "an id that is free", "bound": None, "put": hx(h), "outcome": "accepted",
+         "after": {"codeId": hx(h[:8]), "codeHash": hx(h)}},
+        {"name": "the same code set again (its bytes were removed, or another account sets it)",
+         "bound": {"codeId": hx(h[:8]), "codeHash": hx(h)}, "put": hx(h), "outcome": "accepted",
+         "after": {"codeId": hx(h[:8]), "codeHash": hx(h)}},
+        {"name": "other code that meets a bound id",
+         "bound": {"codeId": hx(h[:8]), "codeHash": hx(other)}, "put": hx(h), "outcome": "refused",
+         "after": {"codeId": hx(h[:8]), "codeHash": hx(other)},
+         "note": "the hash in `bound` is made up: a test puts this entry in place and then sets "
+                 "the empty module"},
+        {"name": "code whose id is zero", "bound": None, "put": hx(zero), "outcome": "refused",
+         "after": None,
+         "note": "the hash is made up: 8 zero bytes are a claim that names no code"},
+    ]
+    return {
+        "about": "gofractally/psibase#3275, change 1: verify code is named by the first 8 bytes "
+                 "of its hash, and an id once bound to a hash is bound for good. Bytes are "
+                 "lower-case hex.",
+        "rule": ["codeHash = SHA-256(the code's bytes as they are stored)",
+                 "codeId = the first 8 bytes of codeHash, in order",
+                 "when code is stored: an id not bound yet is bound to the hash; an id bound to "
+                 "the same hash is accepted; an id bound to another hash is refused; 8 zero bytes "
+                 "are refused",
+                 "removing the code's bytes does not remove the entry"],
+        "ids": ids,
+        "binding": binding,
+    }
+
+
+def main():
+    out_dir = sys.argv[1]
+    checked = check_named_block()
+    assert value(0xFFFF) == TOP
+    assert all(value(p) < value(p + 1) for p in range(0xFFFF)), "strictly increasing"
+    assert tapos(1_700_000_000, 0, 7, 0).hex() == "00f15365000000000000070000"
+    for name, make in (("signed-transaction.json", signed_transaction_file),
+                       ("claim-gas.json", claim_gas_file),
+                       ("code-id.json", code_id_file)):
+        with open(os.path.join(out_dir, name), "w") as f:
+            json.dump(make(), f, indent=1)
+            f.write("\n")
+    sys.stderr.write("named-block checks against a walk of the record: %d\n" % checked)
+
+
+if __name__ == "__main__":
+    main()

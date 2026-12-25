@@ -1,0 +1,985 @@
+{
+ "about": "gofractally/psibase#3275, change 2: the transaction's 16-bit budget for the proofs of its claims. 64-bit integers are decimal text; patterns and values are JSON numbers. The limits and setups here are examples, not a chain's settings.",
+ "rule": [
+  "e = pattern >> 13, m = pattern & 0x1fff; e == 0: value = m; e > 0: value = (8192 + m) << (e - 1)",
+  "gas = limit * value / top, rounded down (the product needs more than 64 bits)",
+  "a transaction that names a block at or after changeBlock, or no block, is held to (limit, setup); one that names an earlier block to the previous pair",
+  "the pair may change in a block only if it never changed or the last change is at least 1,048,576 blocks back",
+  "a transaction with no claim states the budget 0",
+  "each claim's run draws `setup` and then what it uses; a run may use at most gas - claims * setup, and so may all runs together; accepted, the sender is billed `gas`"
+ ],
+ "top": 1048512,
+ "reach": 1048576,
+ "value": [
+  {
+   "pattern": 0,
+   "value": 0
+  },
+  {
+   "pattern": 1,
+   "value": 1
+  },
+  {
+   "pattern": 2,
+   "value": 2
+  },
+  {
+   "pattern": 4095,
+   "value": 4095
+  },
+  {
+   "pattern": 4660,
+   "value": 4660
+  },
+  {
+   "pattern": 8190,
+   "value": 8190
+  },
+  {
+   "pattern": 8191,
+   "value": 8191
+  },
+  {
+   "pattern": 8192,
+   "value": 8192
+  },
+  {
+   "pattern": 8193,
+   "value": 8193
+  },
+  {
+   "pattern": 16383,
+   "value": 16383
+  },
+  {
+   "pattern": 16384,
+   "value": 16384
+  },
+  {
+   "pattern": 16385,
+   "value": 16386
+  },
+  {
+   "pattern": 24575,
+   "value": 32766
+  },
+  {
+   "pattern": 24576,
+   "value": 32768
+  },
+  {
+   "pattern": 31281,
+   "value": 59588
+  },
+  {
+   "pattern": 32767,
+   "value": 65532
+  },
+  {
+   "pattern": 32768,
+   "value": 65536
+  },
+  {
+   "pattern": 35243,
+   "value": 85336
+  },
+  {
+   "pattern": 40959,
+   "value": 131064
+  },
+  {
+   "pattern": 40960,
+   "value": 131072
+  },
+  {
+   "pattern": 49151,
+   "value": 262128
+  },
+  {
+   "pattern": 49152,
+   "value": 262144
+  },
+  {
+   "pattern": 51966,
+   "value": 352192
+  },
+  {
+   "pattern": 57343,
+   "value": 524256
+  },
+  {
+   "pattern": 57344,
+   "value": 524288
+  },
+  {
+   "pattern": 57345,
+   "value": 524352
+  },
+  {
+   "pattern": 65534,
+   "value": 1048448
+  },
+  {
+   "pattern": 65535,
+   "value": 1048512
+  }
+ ],
+ "gas": [
+  {
+   "limit": "0",
+   "pattern": 0,
+   "gas": "0"
+  },
+  {
+   "limit": "0",
+   "pattern": 1,
+   "gas": "0"
+  },
+  {
+   "limit": "0",
+   "pattern": 8191,
+   "gas": "0"
+  },
+  {
+   "limit": "0",
+   "pattern": 8192,
+   "gas": "0"
+  },
+  {
+   "limit": "0",
+   "pattern": 35243,
+   "gas": "0"
+  },
+  {
+   "limit": "0",
+   "pattern": 65534,
+   "gas": "0"
+  },
+  {
+   "limit": "0",
+   "pattern": 65535,
+   "gas": "0"
+  },
+  {
+   "limit": "1",
+   "pattern": 0,
+   "gas": "0"
+  },
+  {
+   "limit": "1",
+   "pattern": 1,
+   "gas": "0"
+  },
+  {
+   "limit": "1",
+   "pattern": 8191,
+   "gas": "0"
+  },
+  {
+   "limit": "1",
+   "pattern": 8192,
+   "gas": "0"
+  },
+  {
+   "limit": "1",
+   "pattern": 35243,
+   "gas": "0"
+  },
+  {
+   "limit": "1",
+   "pattern": 65534,
+   "gas": "0"
+  },
+  {
+   "limit": "1",
+   "pattern": 65535,
+   "gas": "1"
+  },
+  {
+   "limit": "1048511",
+   "pattern": 0,
+   "gas": "0"
+  },
+  {
+   "limit": "1048511",
+   "pattern": 1,
+   "gas": "0"
+  },
+  {
+   "limit": "1048511",
+   "pattern": 8191,
+   "gas": "8190"
+  },
+  {
+   "limit": "1048511",
+   "pattern": 8192,
+   "gas": "8191"
+  },
+  {
+   "limit": "1048511",
+   "pattern": 35243,
+   "gas": "85335"
+  },
+  {
+   "limit": "1048511",
+   "pattern": 65534,
+   "gas": "1048447"
+  },
+  {
+   "limit": "1048511",
+   "pattern": 65535,
+   "gas": "1048511"
+  },
+  {
+   "limit": "1048512",
+   "pattern": 0,
+   "gas": "0"
+  },
+  {
+   "limit": "1048512",
+   "pattern": 1,
+   "gas": "1"
+  },
+  {
+   "limit": "1048512",
+   "pattern": 8191,
+   "gas": "8191"
+  },
+  {
+   "limit": "1048512",
+   "pattern": 8192,
+   "gas": "8192"
+  },
+  {
+   "limit": "1048512",
+   "pattern": 35243,
+   "gas": "85336"
+  },
+  {
+   "limit": "1048512",
+   "pattern": 65534,
+   "gas": "1048448"
+  },
+  {
+   "limit": "1048512",
+   "pattern": 65535,
+   "gas": "1048512"
+  },
+  {
+   "limit": "1048513",
+   "pattern": 0,
+   "gas": "0"
+  },
+  {
+   "limit": "1048513",
+   "pattern": 1,
+   "gas": "1"
+  },
+  {
+   "limit": "1048513",
+   "pattern": 8191,
+   "gas": "8191"
+  },
+  {
+   "limit": "1048513",
+   "pattern": 8192,
+   "gas": "8192"
+  },
+  {
+   "limit": "1048513",
+   "pattern": 35243,
+   "gas": "85336"
+  },
+  {
+   "limit": "1048513",
+   "pattern": 65534,
+   "gas": "1048448"
+  },
+  {
+   "limit": "1048513",
+   "pattern": 65535,
+   "gas": "1048513"
+  },
+  {
+   "limit": "1000000000",
+   "pattern": 0,
+   "gas": "0"
+  },
+  {
+   "limit": "1000000000",
+   "pattern": 1,
+   "gas": "953"
+  },
+  {
+   "limit": "1000000000",
+   "pattern": 8191,
+   "gas": "7812023"
+  },
+  {
+   "limit": "1000000000",
+   "pattern": 8192,
+   "gas": "7812976"
+  },
+  {
+   "limit": "1000000000",
+   "pattern": 35243,
+   "gas": "81387718"
+  },
+  {
+   "limit": "1000000000",
+   "pattern": 65534,
+   "gas": "999938961"
+  },
+  {
+   "limit": "1000000000",
+   "pattern": 65535,
+   "gas": "1000000000"
+  },
+  {
+   "limit": "4294967296",
+   "pattern": 0,
+   "gas": "0"
+  },
+  {
+   "limit": "4294967296",
+   "pattern": 1,
+   "gas": "4096"
+  },
+  {
+   "limit": "4294967296",
+   "pattern": 8191,
+   "gas": "33552383"
+  },
+  {
+   "limit": "4294967296",
+   "pattern": 8192,
+   "gas": "33556480"
+  },
+  {
+   "limit": "4294967296",
+   "pattern": 35243,
+   "gas": "349557591"
+  },
+  {
+   "limit": "4294967296",
+   "pattern": 65534,
+   "gas": "4294705135"
+  },
+  {
+   "limit": "4294967296",
+   "pattern": 65535,
+   "gas": "4294967296"
+  },
+  {
+   "limit": "1000000000000",
+   "pattern": 0,
+   "gas": "0"
+  },
+  {
+   "limit": "1000000000000",
+   "pattern": 1,
+   "gas": "953732"
+  },
+  {
+   "limit": "1000000000000",
+   "pattern": 8191,
+   "gas": "7812023133"
+  },
+  {
+   "limit": "1000000000000",
+   "pattern": 8192,
+   "gas": "7812976866"
+  },
+  {
+   "limit": "1000000000000",
+   "pattern": 35243,
+   "gas": "81387718976"
+  },
+  {
+   "limit": "1000000000000",
+   "pattern": 65534,
+   "gas": "999938961118"
+  },
+  {
+   "limit": "1000000000000",
+   "pattern": 65535,
+   "gas": "1000000000000"
+  },
+  {
+   "limit": "9223372036854775808",
+   "pattern": 0,
+   "gas": "0"
+  },
+  {
+   "limit": "9223372036854775808",
+   "pattern": 1,
+   "gas": "8796629925890"
+  },
+  {
+   "limit": "9223372036854775808",
+   "pattern": 8191,
+   "gas": "72053195722964990"
+  },
+  {
+   "limit": "9223372036854775808",
+   "pattern": 8192,
+   "gas": "72061992352890881"
+  },
+  {
+   "limit": "9223372036854775808",
+   "pattern": 35243,
+   "gas": "750669211355749050"
+  },
+  {
+   "limit": "9223372036854775808",
+   "pattern": 65534,
+   "gas": "9222809052539518847"
+  },
+  {
+   "limit": "9223372036854775808",
+   "pattern": 65535,
+   "gas": "9223372036854775808"
+  },
+  {
+   "limit": "18446744073709551615",
+   "pattern": 0,
+   "gas": "0"
+  },
+  {
+   "limit": "18446744073709551615",
+   "pattern": 1,
+   "gas": "17593259851780"
+  },
+  {
+   "limit": "18446744073709551615",
+   "pattern": 8191,
+   "gas": "144106391445929981"
+  },
+  {
+   "limit": "18446744073709551615",
+   "pattern": 8192,
+   "gas": "144123984705781761"
+  },
+  {
+   "limit": "18446744073709551615",
+   "pattern": 35243,
+   "gas": "1501338422711498100"
+  },
+  {
+   "limit": "18446744073709551615",
+   "pattern": 65534,
+   "gas": "18445618105079037694"
+  },
+  {
+   "limit": "18446744073709551615",
+   "pattern": 65535,
+   "gas": "18446744073709551615"
+  }
+ ],
+ "smallest": [
+  {
+   "limit": "1048512",
+   "needed": "0",
+   "pattern": 0
+  },
+  {
+   "limit": "1048512",
+   "needed": "1",
+   "pattern": 1
+  },
+  {
+   "limit": "1048512",
+   "needed": "2",
+   "pattern": 2
+  },
+  {
+   "limit": "1048512",
+   "needed": "953",
+   "pattern": 953
+  },
+  {
+   "limit": "1048512",
+   "needed": "954",
+   "pattern": 954
+  },
+  {
+   "limit": "1048512",
+   "needed": "100000",
+   "pattern": 37076
+  },
+  {
+   "limit": "1048512",
+   "needed": "3000000",
+   "pattern": null
+  },
+  {
+   "limit": "1048512",
+   "needed": "1099511627776",
+   "pattern": null
+  },
+  {
+   "limit": "1000000000",
+   "needed": "0",
+   "pattern": 0
+  },
+  {
+   "limit": "1000000000",
+   "needed": "1",
+   "pattern": 1
+  },
+  {
+   "limit": "1000000000",
+   "needed": "2",
+   "pattern": 1
+  },
+  {
+   "limit": "1000000000",
+   "needed": "953",
+   "pattern": 1
+  },
+  {
+   "limit": "1000000000",
+   "needed": "954",
+   "pattern": 2
+  },
+  {
+   "limit": "1000000000",
+   "needed": "100000",
+   "pattern": 105
+  },
+  {
+   "limit": "1000000000",
+   "needed": "3000000",
+   "pattern": 3146
+  },
+  {
+   "limit": "1000000000",
+   "needed": "1099511627776",
+   "pattern": null
+  },
+  {
+   "limit": "1000000000000",
+   "needed": "0",
+   "pattern": 0
+  },
+  {
+   "limit": "1000000000000",
+   "needed": "1",
+   "pattern": 1
+  },
+  {
+   "limit": "1000000000000",
+   "needed": "2",
+   "pattern": 1
+  },
+  {
+   "limit": "1000000000000",
+   "needed": "953",
+   "pattern": 1
+  },
+  {
+   "limit": "1000000000000",
+   "needed": "954",
+   "pattern": 1
+  },
+  {
+   "limit": "1000000000000",
+   "needed": "100000",
+   "pattern": 1
+  },
+  {
+   "limit": "1000000000000",
+   "needed": "3000000",
+   "pattern": 4
+  },
+  {
+   "limit": "1000000000000",
+   "needed": "1099511627776",
+   "pattern": null
+  },
+  {
+   "limit": "18446744073709551615",
+   "needed": "0",
+   "pattern": 0
+  },
+  {
+   "limit": "18446744073709551615",
+   "needed": "1",
+   "pattern": 1
+  },
+  {
+   "limit": "18446744073709551615",
+   "needed": "2",
+   "pattern": 1
+  },
+  {
+   "limit": "18446744073709551615",
+   "needed": "953",
+   "pattern": 1
+  },
+  {
+   "limit": "18446744073709551615",
+   "needed": "954",
+   "pattern": 1
+  },
+  {
+   "limit": "18446744073709551615",
+   "needed": "100000",
+   "pattern": 1
+  },
+  {
+   "limit": "18446744073709551615",
+   "needed": "3000000",
+   "pattern": 1
+  },
+  {
+   "limit": "18446744073709551615",
+   "needed": "1099511627776",
+   "pattern": 1
+  }
+ ],
+ "inForce": [
+  {
+   "record": "never changed",
+   "limit": "1000000000",
+   "setup": "50000",
+   "previousLimit": "1000000000",
+   "previousSetup": "50000",
+   "changeBlock": 0,
+   "namedBlock": null,
+   "limitInForce": "1000000000",
+   "setupInForce": "50000"
+  },
+  {
+   "record": "never changed",
+   "limit": "1000000000",
+   "setup": "50000",
+   "previousLimit": "1000000000",
+   "previousSetup": "50000",
+   "changeBlock": 0,
+   "namedBlock": 2,
+   "limitInForce": "1000000000",
+   "setupInForce": "50000"
+  },
+  {
+   "record": "changed in block 5,000",
+   "limit": "2000000000",
+   "setup": "60000",
+   "previousLimit": "1000000000",
+   "previousSetup": "50000",
+   "changeBlock": 5000,
+   "namedBlock": null,
+   "limitInForce": "2000000000",
+   "setupInForce": "60000"
+  },
+  {
+   "record": "changed in block 5,000",
+   "limit": "2000000000",
+   "setup": "60000",
+   "previousLimit": "1000000000",
+   "previousSetup": "50000",
+   "changeBlock": 5000,
+   "namedBlock": 2,
+   "limitInForce": "1000000000",
+   "setupInForce": "50000"
+  },
+  {
+   "record": "changed in block 5,000",
+   "limit": "2000000000",
+   "setup": "60000",
+   "previousLimit": "1000000000",
+   "previousSetup": "50000",
+   "changeBlock": 5000,
+   "namedBlock": 4999,
+   "limitInForce": "1000000000",
+   "setupInForce": "50000"
+  },
+  {
+   "record": "changed in block 5,000",
+   "limit": "2000000000",
+   "setup": "60000",
+   "previousLimit": "1000000000",
+   "previousSetup": "50000",
+   "changeBlock": 5000,
+   "namedBlock": 5000,
+   "limitInForce": "2000000000",
+   "setupInForce": "60000"
+  },
+  {
+   "record": "changed in block 5,000",
+   "limit": "2000000000",
+   "setup": "60000",
+   "previousLimit": "1000000000",
+   "previousSetup": "50000",
+   "changeBlock": 5000,
+   "namedBlock": 5001,
+   "limitInForce": "2000000000",
+   "setupInForce": "60000"
+  },
+  {
+   "record": "changed again",
+   "limit": "3000000000",
+   "setup": "60000",
+   "previousLimit": "2000000000",
+   "previousSetup": "60000",
+   "changeBlock": 1053576,
+   "namedBlock": null,
+   "limitInForce": "3000000000",
+   "setupInForce": "60000"
+  },
+  {
+   "record": "changed again",
+   "limit": "3000000000",
+   "setup": "60000",
+   "previousLimit": "2000000000",
+   "previousSetup": "60000",
+   "changeBlock": 1053576,
+   "namedBlock": 2,
+   "limitInForce": "2000000000",
+   "setupInForce": "60000"
+  },
+  {
+   "record": "changed again",
+   "limit": "3000000000",
+   "setup": "60000",
+   "previousLimit": "2000000000",
+   "previousSetup": "60000",
+   "changeBlock": 1053576,
+   "namedBlock": 1053575,
+   "limitInForce": "2000000000",
+   "setupInForce": "60000"
+  },
+  {
+   "record": "changed again",
+   "limit": "3000000000",
+   "setup": "60000",
+   "previousLimit": "2000000000",
+   "previousSetup": "60000",
+   "changeBlock": 1053576,
+   "namedBlock": 1053576,
+   "limitInForce": "3000000000",
+   "setupInForce": "60000"
+  },
+  {
+   "record": "changed again",
+   "limit": "3000000000",
+   "setup": "60000",
+   "previousLimit": "2000000000",
+   "previousSetup": "60000",
+   "changeBlock": 1053576,
+   "namedBlock": 1053577,
+   "limitInForce": "3000000000",
+   "setupInForce": "60000"
+  }
+ ],
+ "change": [
+  {
+   "name": "the first change, at any time",
+   "limit": "1000000000",
+   "setup": "50000",
+   "previousLimit": "1000000000",
+   "previousSetup": "50000",
+   "changeBlock": 0,
+   "block": 5000,
+   "outcome": "accepted"
+  },
+  {
+   "name": "a second change one block later",
+   "limit": "2000000000",
+   "setup": "60000",
+   "previousLimit": "1000000000",
+   "previousSetup": "50000",
+   "changeBlock": 5000,
+   "block": 5001,
+   "outcome": "refused"
+  },
+  {
+   "name": "a second change one block short of the reach",
+   "limit": "2000000000",
+   "setup": "60000",
+   "previousLimit": "1000000000",
+   "previousSetup": "50000",
+   "changeBlock": 5000,
+   "block": 1053575,
+   "outcome": "refused"
+  },
+  {
+   "name": "a second change at the reach",
+   "limit": "2000000000",
+   "setup": "60000",
+   "previousLimit": "1000000000",
+   "previousSetup": "50000",
+   "changeBlock": 5000,
+   "block": 1053576,
+   "outcome": "accepted"
+  },
+  {
+   "name": "a third change, counted from the second",
+   "limit": "3000000000",
+   "setup": "60000",
+   "previousLimit": "2000000000",
+   "previousSetup": "60000",
+   "changeBlock": 1053576,
+   "block": 1053577,
+   "outcome": "refused"
+  },
+  {
+   "name": "a third change at the reach of the second",
+   "limit": "3000000000",
+   "setup": "60000",
+   "previousLimit": "2000000000",
+   "previousSetup": "60000",
+   "changeBlock": 1053576,
+   "block": 2102152,
+   "outcome": "accepted"
+  }
+ ],
+ "budget": [
+  {
+   "name": "one claim, well inside",
+   "limit": "1000000000",
+   "setup": "50000",
+   "claimBudget": 420,
+   "gas": "400567",
+   "used": [
+    "300000"
+   ],
+   "outcome": "accepted",
+   "billed": "400567"
+  },
+  {
+   "name": "one claim, to the last unit",
+   "limit": "1000000000",
+   "setup": "50000",
+   "claimBudget": 420,
+   "gas": "400567",
+   "used": [
+    "350567"
+   ],
+   "outcome": "accepted",
+   "billed": "400567"
+  },
+  {
+   "name": "one claim, one unit over",
+   "limit": "1000000000",
+   "setup": "50000",
+   "claimBudget": 420,
+   "gas": "400567",
+   "used": [
+    "350568"
+   ],
+   "outcome": "refused: a run is over the budget",
+   "billed": null
+  },
+  {
+   "name": "no claim, budget 0",
+   "limit": "1000000000",
+   "setup": "50000",
+   "claimBudget": 0,
+   "gas": "0",
+   "used": [],
+   "outcome": "accepted",
+   "billed": "0"
+  },
+  {
+   "name": "no claim, a budget stated anyway",
+   "limit": "1000000000",
+   "setup": "50000",
+   "claimBudget": 8192,
+   "gas": "7812976",
+   "used": [],
+   "outcome": "refused: a transaction with no claim states the budget 0",
+   "billed": null
+  },
+  {
+   "name": "one claim, budget 0",
+   "limit": "1000000000",
+   "setup": "50000",
+   "claimBudget": 0,
+   "gas": "0",
+   "used": [
+    "0"
+   ],
+   "outcome": "refused: the budget is under the setup of its claims",
+   "billed": null
+  },
+  {
+   "name": "two claims, the budget under two setups",
+   "limit": "1000000000",
+   "setup": "50000",
+   "claimBudget": 104,
+   "gas": "99188",
+   "used": [
+    "0",
+    "0"
+   ],
+   "outcome": "refused: the budget is under the setup of its claims",
+   "billed": null
+  },
+  {
+   "name": "two claims, exactly two setups, runs of nothing",
+   "limit": "1000000000",
+   "setup": "50000",
+   "claimBudget": 105,
+   "gas": "100141",
+   "used": [
+    "0",
+    "0"
+   ],
+   "outcome": "accepted",
+   "billed": "100141"
+  },
+  {
+   "name": "three claims, each inside, together inside",
+   "limit": "1000000000",
+   "setup": "50000",
+   "claimBudget": 1049,
+   "gas": "1000465",
+   "used": [
+    "200000",
+    "300000",
+    "100000"
+   ],
+   "outcome": "accepted",
+   "billed": "1000465"
+  },
+  {
+   "name": "three claims, each inside, together over",
+   "limit": "1000000000",
+   "setup": "50000",
+   "claimBudget": 1049,
+   "gas": "1000465",
+   "used": [
+    "400000",
+    "400000",
+    "400000"
+   ],
+   "outcome": "refused: the runs together are over the budget",
+   "billed": null
+  },
+  {
+   "name": "the whole limit",
+   "limit": "1000000000",
+   "setup": "50000",
+   "claimBudget": 65535,
+   "gas": "1000000000",
+   "used": [
+    "999950000"
+   ],
+   "outcome": "accepted",
+   "billed": "1000000000"
+  },
+  {
+   "name": "the whole limit, one unit over",
+   "limit": "1000000000",
+   "setup": "50000",
+   "claimBudget": 65535,
+   "gas": "1000000000",
+   "used": [
+    "999950001"
+   ],
+   "outcome": "refused: a run is over the budget",
+   "billed": null
+  }
+ ]
+}
