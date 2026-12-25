@@ -660,6 +660,71 @@ fn stored_code_inflates_to_the_size_stated_for_it_or_is_refused() {
     assert_eq!(method!("setCode").value.to_le_bytes()[..], hex(&set["method"]));
 }
 
+/// A `setCode` as a tool sends it: the library's wrapper packs the vector
+/// file's example to exactly its data (the account, the kind and version
+/// of the code, what it inflates to, the compressed code), for the
+/// service and method the file names, and the data reads back.
+#[test]
+fn the_library_packs_a_set_code_as_the_vectors_say() {
+    use psibase::services::setcode;
+    use psibase::ServiceWrapper;
+    let file = vectors("stored-code.json");
+    let set = &file["setCode"];
+    let number = |v: &Value| u64::from_le_bytes(hex(v).try_into().unwrap());
+    let byte = |v: &Value| u8::try_from(v.as_u64().unwrap()).unwrap();
+    let account = psibase::AccountNumber::new(number(&set["account"]));
+    let action = setcode::Wrapper::pack_from(account).setCode(
+        account,
+        byte(&set["vmType"]),
+        byte(&set["vmVersion"]),
+        n32(&set["inflatedSize"]),
+        hex(&set["code"]).into(),
+    );
+    assert_eq!(action.sender, account);
+    assert_eq!(action.service.value, number(&set["service"]));
+    assert_eq!(action.method.value, number(&set["method"]));
+    let data: &[u8] = action.rawData.as_ref();
+    assert_eq!(data, hex(&set["data"]));
+    let read: setcode::action_structs::setCode = psio::from_pssz(data).unwrap();
+    assert_eq!(read.service, account);
+    assert_eq!(
+        (read.vmType, read.vmVersion, read.inflatedSize),
+        (
+            byte(&set["vmType"]),
+            byte(&set["vmVersion"]),
+            n32(&set["inflatedSize"])
+        )
+    );
+    let code: &[u8] = read.code.as_ref();
+    assert_eq!(code, hex(&set["code"]));
+    // The stated size is in the data, between the version and the code:
+    // another size is another data.
+    let other = setcode::Wrapper::pack_from(account).setCode(
+        account,
+        byte(&set["vmType"]),
+        byte(&set["vmVersion"]),
+        n32(&set["inflatedSize"]) + 1,
+        hex(&set["code"]).into(),
+    );
+    let other: &[u8] = other.rawData.as_ref();
+    assert_ne!(other, data);
+    assert_eq!(other.len(), data.len());
+    // Where each member is (the example has 0 for both the kind and the
+    // version, which would not tell them apart): the account at 4, the
+    // kind at 12, the version at 13, the size at 14, the code at 22.
+    let placed = setcode::Wrapper::pack_from(account).setCode(
+        account,
+        1,
+        2,
+        0x0403_0201,
+        vec![0xc0, 0xde].into(),
+    );
+    let mut expected = vec![0x12, 0, 0, 0];
+    expected.extend_from_slice(&account.value.to_le_bytes());
+    expected.extend_from_slice(&[1, 2, 0x01, 0x02, 0x03, 0x04, 0x12, 0, 0, 0, 0xc0, 0xde]);
+    assert_eq!(placed.rawData, expected);
+}
+
 /// What the library compresses, a node takes: the stream inflates back to
 /// the module at the module's own length, and to no other stated length;
 /// it does not ask for the large window; the same module gives the same

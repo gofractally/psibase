@@ -48,7 +48,6 @@ use chrono::Utc;
 use futures::executor::block_on;
 use psibase_macros::account_raw;
 use serde::{de::DeserializeOwned, Deserialize};
-use sha2::{Digest, Sha256};
 use std::cell::{Cell, RefCell};
 use std::fs::File;
 use std::io::BufReader;
@@ -848,9 +847,17 @@ impl Chain {
         let account = account.into();
         self.new_account(account)?;
         let account = account.number();
+        // (A test's service: its module is compressed quickly; the bytes
+        // are published nowhere.)
         // TODO: update setcode::setCode to not need a vec. Needs changes to the service macro.
         services::setcode::Wrapper::push_from(self, account)
-            .setCode(account, 0, 0, code.to_vec().into())
+            .setCode(
+                account,
+                0,
+                0,
+                u32::try_from(code.len()).expect("a module is under 4 GiB"),
+                crate::compress_code_quick(code).into(),
+            )
             .get()
     }
 
@@ -869,7 +876,8 @@ impl Chain {
                 account,
                 0,
                 0,
-                code.to_vec().into(),
+                u32::try_from(code.len()).expect("a module is under 4 GiB"),
+                crate::compress_code_quick(code).into(),
             ),
             services::setcode::Wrapper::pack().setFlags(account, flags),
         ];

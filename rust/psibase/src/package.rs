@@ -8,10 +8,10 @@ use crate::site_files::{remove_site_action, SitePlan};
 use crate::PackageHandle;
 use crate::{
     action_data_from_json, action_handlers_recording, nested_calls, new_account_owned_action,
-    preapprove_action, reg_server, set_code_action, solve_dependencies, version_match, AccountName,
-    AccountNumber, Action, AnyPublicKey, Checksum256, CodeRow, GenesisService, MethodNumber,
-    NullSchemaFetcher, PackageDisposition, PackageOp, PackagePreference, SchemaFetcher,
-    ServiceSchema, ServiceWrapper, Version,
+    preapprove_action, reg_server, remove_code_action, set_code_action, solve_dependencies,
+    version_match, AccountName, AccountNumber, Action, AnyPublicKey, Checksum256, CodeRow,
+    GenesisService, MethodNumber, NullSchemaFetcher, PackageDisposition, PackageOp,
+    PackagePreference, SchemaFetcher, ServiceSchema, ServiceWrapper, Version,
 };
 use anyhow::{anyhow, Context};
 use async_trait::async_trait;
@@ -1166,9 +1166,15 @@ impl<R: Read + Seek> PackagedService<R> {
             }
             let mut group = vec![];
             self.create_account(*account, sender, &mut group)?;
-            let code = read(&mut self.archive.by_index(*index)?)?;
-            let code_hash: [u8; 32] = Sha256::digest(&code).into();
+            let module = read(&mut self.archive.by_index(*index)?)?;
             if let Some(uploader) = &mut uploader {
+                // (the package step of gofractally/psibase#2480 replaces
+                // this: a package then holds its code compressed with its
+                // size, and nothing is compressed here)
+                let inflated_size = u32::try_from(module.len()).expect("a module is under 4 GiB");
+                let code = crate::compress_code(&module);
+                // the hash code is known and staged by: of the compressed bytes
+                let code_hash: [u8; 32] = Sha256::digest(&code).into();
                 uploader
                     .actions
                     .push(setcode::Wrapper::pack_from(uploader.sender).stageCode(
@@ -1176,6 +1182,7 @@ impl<R: Read + Seek> PackagedService<R> {
                         uploader.id.clone(),
                         0,
                         0,
+                        inflated_size,
                         code.into(),
                     ));
                 group.push(setcode::Wrapper::pack_from(*account).setCodeStaged(
@@ -1186,7 +1193,7 @@ impl<R: Read + Seek> PackagedService<R> {
                     code_hash.into(),
                 ));
             } else {
-                group.push(set_code_action(*account, code.into()));
+                group.push(set_code_action(*account, module));
             }
             let flags = translate_flags(&info.flags)?;
             if flags != 0 {
@@ -1686,7 +1693,7 @@ impl PackageManifest {
                 out.push_action(setcode::Wrapper::pack().setFlags(*service, 0))?;
             }
             if other_info.is_none() {
-                out.push_action(set_code_action(*service, vec![]))?;
+                out.push_action(remove_code_action(*service))?;
             }
         }
         for service in self.linked_services(new_linked_services) {
@@ -1714,7 +1721,7 @@ impl PackageManifest {
             if !info.flags.is_empty() {
                 out.push_action(setcode::Wrapper::pack().setFlags(*service, 0))?;
             }
-            out.push_action(set_code_action(*service, vec![]))?;
+            out.push_action(remove_code_action(*service))?;
         }
         for service in self.linked_services(HashSet::new()) {
             out.push_action(dyn_ld::Wrapper::pack_from(service).unlink(package_name.to_string()))?;
