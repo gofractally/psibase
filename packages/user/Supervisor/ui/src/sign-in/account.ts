@@ -239,7 +239,7 @@ export const runAccountStep = async (ctx: PageContext) => {
         links(guestLink, { label: "Manage accounts", run: () => ctx.go("manage") });
         setLinks($("acct-more"), [
             { label: "Recover an account", run: () => ctx.go("account", { intent: "recover" }) },
-            { label: "Import an account with its key", run: () => ctx.go("account", { intent: "import" }) },
+            { label: "Import a signing key (PEM or WIF)", run: () => ctx.go("account", { intent: "import" }) },
         ]);
     };
 
@@ -752,7 +752,7 @@ export const runAccountStep = async (ctx: PageContext) => {
             convert ? "Change it to your passkey" : "Import an account with its key",
             convert
                 ? "Paste the account's owner key. It is used once, to give your passkey the account's signing key, and is not kept. The owner key itself stays as it is."
-                : "For an account you control with a key file. The key is checked against the network and kept in this browser, so you can use the account here. The account is not changed: the key keeps working wherever else it is used.",
+                : "Paste the signing key from Export signing key. This browser keeps the key so it can sign as you. Your account and existing passkey won't change.",
         );
         const list = $("acct-list");
         list.textContent = "";
@@ -764,7 +764,7 @@ export const runAccountStep = async (ctx: PageContext) => {
         const key = document.createElement("textarea");
         key.className = "si-input si-textarea";
         key.id = "import-key";
-        key.placeholder = "The key: a base58 string (K… or L…), or a PEM key file";
+        key.placeholder = "WIF text (K… or L…) or the full PEM including BEGIN and END lines";
         key.spellcheck = false;
         key.autocapitalize = "none";
         const go = document.createElement("button");
