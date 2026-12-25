@@ -24,6 +24,7 @@ const {
     codeIdHex,
     codeIdOfHex,
     namedBlock,
+    packLoginData,
     packSignedTransaction,
     packTapos,
     packTransaction,
@@ -87,6 +88,7 @@ const ALICE = number("00000000008f1709");
 const TOKENS = number("00000000f46aa61f");
 const CREDIT = number("000000000000483b");
 const TRANSACT = number("000000b8f5f1d21f");
+const LOGIN_SYS = number("000000801be8b212");
 const credit = { sender: ALICE, service: TOKENS, method: CREDIT, rawData: bytes("00017f80ff") };
 // A secp256k1 key, claimed for the code whose id is the empty module's (code-id.json, the first id).
 const key = {
@@ -104,7 +106,8 @@ const HOLDS = {
         claims: [key, { verifier: bytes("191c49b64864b6ba"), rawData: bytes("0102") }],
     },
     "no claim": { actions: [credit], claims: [] },
-    "a sign-in: it names no block": { actions: [{ sender: ALICE, service: TRANSACT, method: CREDIT, rawData: bytes("aabbccdd") }], claims: [key] },
+    // Its one action is `loginSys` of transact, with the data of the file's first loginData case (psibase.io, nonce 0x01020304).
+    "a sign-in: it names no block": { actions: [{ sender: ALICE, service: TRANSACT, method: LOGIN_SYS, rawData: bytes("080000000800000004030201707369626173652e696f") }], claims: [key] },
 };
 const transactionOf = (c) => ({ tapos: taposOf(c.tapos), ...HOLDS[c.name] });
 
@@ -162,7 +165,8 @@ test("what a key signs takes a block's id and an id of 32 bytes, and never the z
 
 test("what a key signs is made from the packed transaction: its id, the 86 bytes and their hash, as the file has them", async () => {
     for (const c of signed.transactions) {
-        const made = await whatAKeySigns(bytes(c.transaction), c.namedBlock === null ? null : bytes(c.blockId));
+        // A case that names no block is a sign-in: it is signed for no head. Every other for the head that names its block.
+        const made = await whatAKeySigns(bytes(c.transaction), c.namedBlock === null ? null : { refBlockIndex: c.tapos.refBlockIndex, refBlockId: bytes(c.blockId) });
         assert.deepEqual({ id: hex(made.id), preimage: hex(made.preimage), signedHash: hex(made.signedHash) }, { id: c.id, preimage: c.preimage, signedHash: c.signedHash }, c.name);
     }
 });
@@ -175,7 +179,26 @@ test("a sign-in is signed only if it carries flag 1 and names no block; bytes th
     await assert.rejects(whatAKeySigns(signInWith({ flags: 2 }), null), /a sign-in carries flag 1/);
     await assert.rejects(whatAKeySigns(signInWith({ refBlockIndex: 3 }), null), /a sign-in names no block/);
     const first = signed.transactions[0];
-    await assert.rejects(whatAKeySigns(bytes(first.transaction).subarray(1), bytes(first.blockId)), /not a packed transaction/);
+    const head = { refBlockIndex: first.tapos.refBlockIndex, refBlockId: bytes(first.blockId) };
+    await assert.rejects(whatAKeySigns(bytes(first.transaction).subarray(1), head), /not a packed transaction/);
+});
+
+test("a transaction is signed only for the head its header names: a header built from one head is not signed with another's id", async () => {
+    const first = signed.transactions[0];
+    const other = { refBlockIndex: first.tapos.refBlockIndex + 1, refBlockId: bytes(first.blockId) };
+    await assert.rejects(whatAKeySigns(bytes(first.transaction), other), /names another block than the head it is signed for/);
+});
+
+test("a sign-in's data packs to the file's bytes: the host's text and the nonce", () => {
+    for (const c of signed.loginData) assert.equal(hex(packLoginData(c.rootHost, c.nonce)), c.packed, JSON.stringify(c));
+});
+
+test("a nonce that is not a whole number of 32 bits, and a text that is not well formed, are not packed", () => {
+    assert.throws(() => packLoginData("psibase.io", 0x1_0000_0000), /nonce/);
+    assert.throws(() => packLoginData("psibase.io", -1), /nonce/);
+    assert.throws(() => packLoginData("psibase.io", 1.5), /nonce/);
+    // Half of a pair of UTF-16 units is no character: it has no bytes of its own.
+    assert.throws(() => packLoginData("psibase\ud800.io", 0), /rootHost/);
 });
 
 test("the outer record is a packed transaction and its proofs, as bytes written out by hand", () => {
