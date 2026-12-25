@@ -392,6 +392,14 @@ mod service {
         unimplemented!()
     }
 
+    /// What a signer reads before it signs: the block to name, with its
+    /// whole id, the head's time and the pair its budget is counted in
+    /// ([`crate::SigningHead`]).
+    #[action]
+    fn signingHead() -> crate::SigningHead {
+        unimplemented!()
+    }
+
 
     /// Emitted at the start of each block
     #[event(history, public)]

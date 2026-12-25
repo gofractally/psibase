@@ -242,8 +242,18 @@ fn head_of_reply(
             content_type.unwrap_or("of no stated type")
         );
     }
-    psio::from_pssz::<SigningHead>(body)
-        .map_err(|e| anyhow::anyhow!("{NO_HEAD} (its {} bytes are not the record: {e:?})", body.len()))
+    let head = psio::from_pssz::<SigningHead>(body).map_err(|e| {
+        anyhow::anyhow!("{NO_HEAD} (its {} bytes are not the record: {e:?})", body.len())
+    })?;
+    if !head.names_its_block() {
+        anyhow::bail!(
+            "{NO_HEAD} (with head {} its index {} does not name block {}, or the id is not that block's)",
+            head.headNum,
+            head.refBlockIndex,
+            head.refBlockNum
+        );
+    }
+    Ok(head)
 }
 
 /// Reads what a signer needs from the node the transaction is then sent
@@ -883,6 +893,22 @@ mod tapos_tests {
         says(head_of_reply(200, Some(PACKED), &packed[..packed.len() - 1]));
         says(head_of_reply(200, Some(PACKED), b"<html>502</html>"));
         says(head_of_reply(500, Some("text/plain"), b"service unavailable"));
+        // A record that does not name what it says: the index of another
+        // block, a block above the head, an id of another number
+        let good = a_head();
+        assert!(good.names_its_block());
+        let mut other_id = good.refBlockId;
+        other_id[3] ^= 1;
+        for bad in [
+            SigningHead { refBlockIndex: 4, ..good },
+            SigningHead { refBlockNum: 259, ..good },
+            SigningHead { headNum: 386, ..good },
+            SigningHead { refBlockId: other_id, ..good },
+        ] {
+            assert!(!bad.names_its_block(), "{bad:?}");
+            assert!(says(head_of_reply(200, Some(PACKED), &psio::to_pssz(&bad)))
+                .contains("does not name block"));
+        }
         // A failed run of the service: the refusal's words, not the object
         let refused = r#"{"cause":"node","error":{"trxId":"","actionIndex":null,"service":null,"method":null,"bytes":"0a000000"},"text":"unknown service account: db"}"#;
         assert!(says(head_of_reply(500, Some("application/json"), refused.as_bytes()))

@@ -17,6 +17,11 @@ pub const TRANSACTION_TAG: &str = "psibase:transaction:v1";
 /// block: a sign-in, which is never put in a block. No block has this id.
 pub const NO_BLOCK_ID: Checksum256 = [0; 32];
 
+/// What a signer says in place of signing for one block under a header
+/// that names another ([`SigningHead::bytes_to_sign`]).
+pub const NOT_THE_HEADS_BLOCK: &str =
+    "the transaction's header does not name the block it would be signed for";
+
 /// What a node refuses a transaction with whose `refBlockIndex` names a
 /// slot of the record of recent blocks that was never written. The same
 /// text in both nodes.
@@ -351,6 +356,38 @@ impl SigningHead {
         }
     }
 
+    /// The head a node answers a signer with, from what it holds: the
+    /// head's number, id and time, the number of the newest final block
+    /// (the head's `commitNum`), and its record of recent blocks
+    /// (`id_at(slot)`: the id in that slot, or nothing).
+    ///
+    /// It names the newest final block while the record still holds it
+    /// (the head is less than 128 blocks past it), otherwise the head
+    /// itself, final only if the head is the final block.
+    pub fn of_chain(
+        head_num: u32,
+        head_id: &Checksum256,
+        head_time: TimePointSec,
+        final_num: u32,
+        pair: claim_gas::Pair,
+        id_at: impl FnOnce(u8) -> Option<Checksum256>,
+    ) -> Self {
+        let mut result = SigningHead {
+            isFinal: final_num == head_num,
+            ..Self::of_block(head_num, head_id, head_time, pair)
+        };
+        if final_num >= FIRST_BLOCK && final_num < head_num && head_num - final_num < 128 {
+            let slot = recent_block_slots(final_num).0;
+            if let Some(id) = id_at(slot) {
+                result.refBlockIndex = slot;
+                result.refBlockNum = final_num;
+                result.refBlockId = id;
+                result.isFinal = true;
+            }
+        }
+        result
+    }
+
     pub fn pair(&self) -> claim_gas::Pair {
         claim_gas::Pair { limit: self.claimGasLimit, setup: self.claimGasSetup }
     }
@@ -380,14 +417,31 @@ impl SigningHead {
         signed_hash(&self.refBlockId, transaction_id)
     }
 
+    /// Whether this head names what it says it names: its index names its
+    /// block under its own head, and that block's id begins with the
+    /// block's number (as every id does). A signer signs for no head that
+    /// does not ([`crate::get_signing_head`] refuses one).
+    pub fn names_its_block(&self) -> bool {
+        named_block(self.headNum, self.refBlockIndex) == Some(self.refBlockNum)
+            && self.refBlockId[..4] == self.refBlockNum.to_be_bytes()
+    }
+
     /// The 86 bytes a signer that hashes what it is given (every
     /// `Signer` of this library does, with SHA-256) is given for the
     /// packed transaction, so that what it signs is
     /// [`signed_hash`](Self::signed_hash). For a program that puts a
-    /// transaction together by itself; the header it packed must name this
-    /// head's block (`refBlockIndex`) and state its budget.
-    pub fn bytes_to_sign(&self, packed_transaction: &[u8]) -> [u8; 86] {
-        signed_hash_preimage(&self.refBlockId, &sha256(packed_transaction))
+    /// transaction together by itself.
+    ///
+    /// `None` where the packed transaction's header does not name this
+    /// head's block ([`NOT_THE_HEADS_BLOCK`]): a signature for one block
+    /// under a header that names another is refused by every node, so it
+    /// is not made.
+    pub fn bytes_to_sign(&self, packed_transaction: &[u8]) -> Option<[u8; 86]> {
+        // A packed transaction begins with the size of its fixed part
+        // (`15000000`) and its header, whose 11th byte is the index.
+        let names_it = packed_transaction.get(..4) == Some(&[0x15, 0, 0, 0][..])
+            && packed_transaction.get(14) == Some(&self.refBlockIndex);
+        names_it.then(|| signed_hash_preimage(&self.refBlockId, &sha256(packed_transaction)))
     }
 
     /// [`hash_tapos`](Self::hash_tapos) with the budget stated for
