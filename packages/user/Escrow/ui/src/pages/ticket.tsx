@@ -7,6 +7,8 @@ import { useTicket } from "@/hooks/use-escrow";
 import { type Ticket, amountText, ticketNumber } from "@/lib/deal";
 import { type Line } from "@/lib/queries";
 
+import { Button } from "@shared/shadcn/ui/button";
+
 const STEPS: Record<string, string> = {
     open: "opened the deal",
     release: "released",
@@ -60,15 +62,25 @@ const said = (line: Line, t: Ticket): React.ReactNode => {
 /** One ticket: what it is now, the steps the account may take, and its merged history. */
 export const TicketPage = () => {
     const { id = "" } = useParams();
-    const { data, isPending, error } = useTicket(id);
+    const { data, isPending, error, refetch, isFetching } = useTicket(id);
 
     if (ticketNumber(id) === null) return <p data-testid="no-ticket">This is not a ticket&apos;s number.</p>;
     if (isPending) return <p className="text-muted-foreground">Reading the ticket…</p>;
+    // A read that was refused is not asked for again by itself: the person asks.
+    const again = (
+        <Button variant="outline" size="sm" className="ml-2" data-testid="read-again" disabled={isFetching} onClick={() => void refetch()}>
+            {isFetching ? "Checking…" : "Check"}
+        </Button>
+    );
     if (error)
         return /being built/.test(error.message) ? (
-            <p className="text-muted-foreground" data-testid="indexing">The history is being indexed. This page asks again by itself.</p>
+            <p className="text-muted-foreground" data-testid="indexing">
+                The history is being indexed. {again}
+            </p>
         ) : (
-            <p className="text-destructive" data-testid="error">{error.message}</p>
+            <p className="text-destructive" data-testid="error">
+                {error.message} {again}
+            </p>
         );
     if (!data.ticket)
         return (

@@ -1,9 +1,12 @@
 import { Handshake } from "lucide-react";
-import { NavLink, Outlet } from "react-router-dom";
+import { useEffect } from "react";
+import { NavLink, Outlet, useLocation } from "react-router-dom";
 
 import { AccountName } from "@/components/account-name";
 
-import { ShownContext, useLive } from "@/hooks/use-escrow";
+import { ShownContext, useLive, useReadAt } from "@/hooks/use-escrow";
+
+import { asOf } from "@/lib/live";
 
 import { AccountMenu } from "@shared/components/account-menu";
 import { useConnectAccount } from "@shared/hooks/use-connect-account";
@@ -49,28 +52,69 @@ const SignInCard = () => {
     );
 };
 
-/** The pages of a signed-in account, with whether they are kept live. */
+/**
+ * The pages of a signed-in account, with whether they are kept live.
+ *
+ * NOT LIVE (the node is not sending this page the escrow's events): the
+ * mark the pages here have for what is not kept current, the time of the
+ * read shown, and Check. What is shown is read again when the page comes
+ * to the front, when the person goes to another place in it, and when
+ * they press Check: never because time passed (lib/live.ts).
+ */
 const Pages = ({ user }: { user: string }) => {
-    const live = useLive(user);
+    const { state, check } = useLive(user);
+    const readAt = useReadAt(user);
+    // Another place in the page: the person's moment.
+    const { key } = useLocation();
+    useEffect(() => check(), [key, check]);
     return (
-        <ShownContext.Provider value={{ user, live }}>
+        <ShownContext.Provider value={{ user }}>
             <div
-                className="text-muted-foreground mb-4 flex items-center justify-between text-xs"
+                className="text-muted-foreground mb-4 flex items-center justify-between gap-2 text-xs"
                 data-testid="whoami"
             >
                 <span>
                     Signed in as <AccountName name={user} />
                 </span>
                 <span
+                    className="flex items-center gap-2"
                     data-testid="live"
-                    data-live={live}
-                    title={
-                        live
-                            ? "This page is told of every step as it happens."
-                            : "The node is not sending this page events: it asks again every 10 seconds."
-                    }
+                    data-live={state === "live"}
+                    data-state={state}
                 >
-                    {live ? "Live" : "Not live: asking every 10 s"}
+                    {state === "live" && (
+                        <span title="This page is told of every step as it happens.">
+                            Live
+                        </span>
+                    )}
+                    {state === "not live" && (
+                        <span
+                            className="rounded border px-1.5 py-0.5"
+                            data-testid="not-live"
+                            title="The node is not sending this page updates. What is shown is read again when you come back to the page, go to another part of it, or press Check."
+                        >
+                            Not live
+                        </span>
+                    )}
+                    {state !== "live" && readAt !== null && (
+                        <time
+                            data-testid="as-of"
+                            dateTime={new Date(readAt).toISOString()}
+                        >
+                            {asOf(readAt)}
+                        </time>
+                    )}
+                    {state === "not live" && (
+                        <Button
+                            variant="outline"
+                            size="sm"
+                            className="h-6 px-2 text-xs"
+                            data-testid="check"
+                            onClick={check}
+                        >
+                            Check
+                        </Button>
+                    )}
                 </span>
             </div>
             <Outlet />
