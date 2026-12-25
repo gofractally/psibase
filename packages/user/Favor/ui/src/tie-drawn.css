@@ -1,0 +1,100 @@
+/* A tie, drawn (tie-drawn.tsx): the bar and the ring.
+
+   Two sides, neither of them bad: a blue for what they have shown you, an
+   orange for what you have shown them, a neutral mark where the two are
+   even. No red and no green: nothing here is a warning or a score. Text
+   never wears either hue; the side, the words under the drawing and the
+   place of the fill carry the meaning too (the orange is under 3:1 on the
+   light card, so it is never the only thing that says it).
+
+   The two hues are stepped for each scheme, not flipped. */
+:root {
+    --fd-them: #257de0;
+    --fd-you: #f47230;
+    --fd-track: #e7e7e7;
+    --fd-rule: #c2c2c2;
+    --fd-face: #f5f5f5;
+}
+@media (prefers-color-scheme: dark) {
+    :root {
+        --fd-them: #338ced;
+        --fd-you: #e76624;
+        --fd-track: #383838;
+        --fd-rule: #474747;
+        --fd-face: #262626;
+    }
+}
+
+/* ---- the bar: a lane between the two faces. The track sits in it and leaves room past your end to pull the knob out into. ---- */
+.fd-tie { padding: 4px 0 9px; }
+.fd-barline { display: flex; align-items: center; gap: 10px; }
+.fd-lane { position: relative; flex: 1; height: 44px; min-width: 0; }
+.fd-lane::before { content: ""; position: absolute; left: 0; right: 0; top: 21.5px; border-top: 1px dashed var(--fd-rule); opacity: 0.7; }
+.fd-track { position: absolute; top: 15px; height: 14px; background: var(--fd-track); border-radius: 7px; overflow: hidden; transition: left 0.45s ease, width 0.45s ease; }
+.fd-fill, .fd-over { position: absolute; top: 0; bottom: 0; transition: left 0.45s ease, width 0.45s ease, background-color 0.2s; }
+.fd-fill.fd-them { background: var(--fd-them); }
+.fd-fill.fd-you { background: var(--fd-you); }
+/* What stands beyond the good will now extended: the same hue, striped and outlined. Never a warning colour. */
+.fd-over.fd-you { background: repeating-linear-gradient(135deg, var(--fd-you) 0 3px, var(--card) 3px 6px); box-shadow: inset 0 0 0 1.5px var(--fd-you); }
+.fd-over.fd-them { background: repeating-linear-gradient(135deg, var(--fd-them) 0 3px, var(--card) 3px 6px); box-shadow: inset 0 0 0 1.5px var(--fd-them); }
+.fd-zero { position: absolute; top: 10px; bottom: 10px; width: 2px; margin-left: -1px; background: var(--text); border-radius: 1px; box-shadow: 0 0 0 2px var(--card); transition: left 0.45s ease; pointer-events: none; }
+/* Their end: theirs to set. A press says so. */
+.fd-end { position: absolute; top: 0; width: 28px; height: 44px; min-height: 0; margin-left: -14px; background: none; border: 0; padding: 0; cursor: help; border-radius: 8px; transition: left 0.45s ease; }
+/* Your end: the knob. 44 x 44 to take hold of, whatever it looks like. */
+.fd-grab { position: absolute; top: 0; width: 44px; height: 44px; margin-left: -22px; display: grid; place-items: center; cursor: ew-resize; touch-action: none; outline: none; transition: left 0.45s ease; -webkit-user-select: none; user-select: none; }
+.fd-grab i { width: 22px; height: 22px; border-radius: 50%; background: var(--text); border: 2px solid var(--bg); box-shadow: 0 0 0 1px var(--fd-rule), 0 1px 5px rgb(0 0 0 / 35%); display: grid; place-items: center; }
+.fd-grab i::before { content: ""; width: 4px; height: 8px; border-left: 2px solid var(--bg); border-right: 2px solid var(--bg); }
+/* Something stands beyond this end: said on the knob too, since a small part would hide under it. */
+.fd-past .fd-grab i { outline: 2px dashed var(--fd-you); outline-offset: 2px; }
+.fd-grab:focus-visible i { box-shadow: 0 0 0 3px var(--accent); }
+.fd-grab[aria-disabled], .fd-rgrab[aria-disabled] { cursor: progress; opacity: 0.55; }
+.fd-tip { position: absolute; top: -15px; transform: translateX(-50%); background: var(--text); color: var(--bg); font-size: 12px; font-weight: 600; padding: 2px 7px; border-radius: 6px; white-space: nowrap; pointer-events: none; opacity: 0; z-index: 2; }
+.fd-live .fd-tip { opacity: 1; }
+/* While the knob is pulled nothing eases: it is under the finger. */
+.fd-live .fd-track, .fd-live .fd-fill, .fd-live .fd-over, .fd-live .fd-zero, .fd-live .fd-grab, .fd-live .fd-end { transition: none; }
+
+/* ---- under a drawing: the words, Set and Cancel, what a press of their end said ---- */
+.fd-words { color: var(--dim); font-size: 0.85em; margin-top: 1px; }
+.fd-words b { color: var(--text); font-weight: 500; }
+.fd-ask { display: flex; gap: 8px; margin-top: 7px; }
+.fd-note { color: var(--text); font-size: 0.85em; margin-top: 5px; }
+
+/* ---- the ring: the same bar wrapped round, a square a person ---- */
+.fd-rings { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+.fd-ring { text-align: center; background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 8px 8px 10px; min-width: 0; }
+.fd-ring svg { display: block; width: 100%; max-width: 150px; margin: 0 auto; overflow: visible; }
+.fd-rim { fill: none; stroke: var(--line); stroke-width: 1; }
+.fd-rt, .fd-rf, .fd-ro { fill: none; stroke-width: 9; }
+.fd-rt { stroke: var(--fd-track); }
+.fd-rf.fd-them, .fd-them .fd-ro, .fd-them .fd-roe { stroke: var(--fd-them); }
+.fd-rf.fd-you, .fd-you .fd-ro, .fd-you .fd-roe { stroke: var(--fd-you); }
+.fd-ro { stroke-dasharray: 2.2 2.2; }
+.fd-roe { fill: none; stroke-width: 1.2; }
+.fd-zero-gap { stroke: var(--card); stroke-width: 6; stroke-linecap: round; }
+.fd-zero-mark { stroke: var(--text); stroke-width: 2.5; stroke-linecap: round; }
+.fd-middle { fill: var(--fd-face); stroke: var(--fd-rule); }
+.fd-rl { font-size: 19px; font-weight: 700; fill: var(--text); }
+/* While the knob is pulled the amount stands in the middle: a finger would cover a label at the knob. */
+.fd-rv { fill: var(--text); display: none; }
+.fd-rv1 { font-weight: 700; }
+.fd-rv2 { font-size: 8.5px; }
+.fd-ring.fd-live .fd-rv { display: inline; }
+.fd-ring.fd-live .fd-rl { display: none; }
+/* (A finger on it is a pull, not a scroll: tie-drawn.tsx refuses the touch's default there, since browsers do not
+   take `touch-action` from a part of an SVG.) */
+.fd-rgrab { cursor: grab; outline: none; }
+.fd-knob { fill: var(--text); stroke: var(--bg); stroke-width: 2; }
+.fd-halo { fill: none; stroke: var(--fd-you); stroke-width: 1.8; stroke-dasharray: 2.6 2.2; display: none; }
+.fd-ring.fd-past .fd-halo { display: inline; }
+.fd-rgrab:focus-visible .fd-knob { stroke: var(--accent); stroke-width: 3; }
+.fd-rend { fill: transparent; cursor: help; outline: none; }
+.fd-rend:focus-visible { stroke: var(--accent); stroke-width: 2; }
+.fd-name { font-size: 0.87em; margin-top: 2px; }
+.fd-name b { font-weight: 600; }
+.fd-unit { color: var(--dim); font-size: 0.88em; border: 1px solid var(--line); border-radius: 999px; padding: 0 7px; margin-left: 4px; white-space: nowrap; }
+.fd-ring .fd-words { margin-top: 4px; }
+.fd-ring .fd-ask { justify-content: center; }
+
+@media (prefers-reduced-motion: reduce) {
+    .fd-track, .fd-fill, .fd-over, .fd-zero, .fd-grab, .fd-end { transition: none; }
+}
