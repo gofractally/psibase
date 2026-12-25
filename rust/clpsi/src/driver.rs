@@ -822,6 +822,33 @@ impl OwnActions {
     fn answers(&self, reply: &crate::node::PushReply) -> Option<Vec<Vec<u8>>> {
         reply.answers(self.actions, self.own.as_deref()?)
     }
+
+    /// ONE LINE FOR WHOEVER DEVELOPS about an applied transaction (the
+    /// log, `$CLPSI_LOG`): how many actions were pushed, which of them the
+    /// broker said are the submitting plugin's own, and what that plugin
+    /// is handed, `answers`: how many answers and how many bytes each is;
+    /// or none, and then the form of the node's reply that none could be
+    /// read from ([`crate::node::PushReply::form`]). NO VALUE OF ANY ANSWER
+    /// is in it: an answer is a service's to the plugin that called it,
+    /// and a log is read by others.
+    fn said(&self, reply: &crate::node::PushReply, answers: &Option<Vec<Vec<u8>>>) -> String {
+        let own = match &self.own {
+            Some(own) => format!("{own:?}"),
+            None => "not said by the broker".to_string(),
+        };
+        let handed = match answers {
+            Some(answers) => format!(
+                "{}, of {:?} bytes",
+                answers.len(),
+                answers.iter().map(Vec::len).collect::<Vec<_>>()
+            ),
+            None => format!("none (the node's reply: {})", reply.form()),
+        };
+        format!(
+            "Actions pushed: {}; the submitting plugin's own: {own}; answers handed to it: {handed}",
+            self.actions
+        )
+    }
 }
 
 fn outcome_of(
@@ -906,11 +933,19 @@ fn outcome_of(
                     number: block.number,
                     id: block.id,
                 };
+                let answers = whose.answers(&reply);
+                // Once for an applied transaction, and with no answer's
+                // value ([`OwnActions::said`]).
+                crate::dev_log(&format!(
+                    "transaction {txid}: applied in block {}. {}",
+                    block.number,
+                    whose.said(&reply, &answers)
+                ));
                 (
                     Ok(psio::to_pssz(&host::Applied {
                         id: txid,
                         block: Some(block.clone()),
-                        answers: whose.answers(&reply),
+                        answers,
                     })),
                     Some(LastApplied { block }),
                 )
@@ -9349,6 +9384,56 @@ pub(crate) mod tests {
         assert_eq!(
             whose.answers(&applied_with(a_root(&[b"zero", b"one", b"two"]))),
             None
+        );
+    }
+
+    /// The log's line of an applied transaction says how many answers the
+    /// plugin is handed and how long each is, and has no answer in it.
+    #[test]
+    fn the_log_says_how_long_each_answer_handed_on_is_and_not_what_it_is() {
+        use crate::node::tests::{a_root, applied_with};
+        let whose = OwnActions {
+            actions: 3,
+            own: Some(vec![0, 2]),
+        };
+        let reply = applied_with(a_root(&[b"zero", b"", b"secret"]));
+        assert_eq!(
+            whose.said(&reply, &whose.answers(&reply)),
+            "Actions pushed: 3; the submitting plugin's own: [0, 2]; answers handed to it: 2, of [4, 6] bytes"
+        );
+    }
+
+    /// Where no answers are handed on, the line says so and what the
+    /// node's reply looked like, by names and lengths: a reply whose one
+    /// top-level trace is not Transact's run of the transaction, and a
+    /// good reply for a transaction the broker said nothing of.
+    #[test]
+    fn where_no_answers_are_handed_on_the_log_says_the_form_of_the_reply_and_nothing_it_holds() {
+        use crate::node::tests::{a_root, applied_with};
+        let returned = psio::to_pssz(&vec![b"zero".to_vec(), b"secret".to_vec()]).len();
+        let good = applied_with(a_root(&[b"zero", b"secret"]));
+        let mut another = a_root(&[b"zero", b"secret"]);
+        another.action.sender = AccountNumber::from_exact("alice").unwrap();
+        let another = applied_with(another);
+        let (said, unsaid) = (
+            OwnActions {
+                actions: 2,
+                own: Some(vec![0, 1]),
+            },
+            OwnActions {
+                actions: 2,
+                own: None,
+            },
+        );
+        assert_eq!(
+            [
+                said.said(&another, &said.answers(&another)),
+                unsaid.said(&good, &unsaid.answers(&good))
+            ],
+            [
+                format!("Actions pushed: 2; the submitting plugin's own: [0, 1]; answers handed to it: none (the node's reply: level `block`, outcome `ok`, top-level action traces: `alice` to `transact` returned {returned} bytes and has 4 inner traces)"),
+                format!("Actions pushed: 2; the submitting plugin's own: not said by the broker; answers handed to it: none (the node's reply: level `block`, outcome `ok`, top-level action traces: `` to `transact` returned {returned} bytes and has 4 inner traces)")
+            ]
         );
     }
 

@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """clpsi against a node of the new transaction form (gofractally/psibase#3275),
-with nobody at the keyboard: the smallest walk that shows a sign-in taken and
-one signed transaction applied.
+with nobody at the keyboard: the smallest walk that shows a sign-in taken, one
+signed transaction applied, and a plugin handed what its own actions answered
+(gofractally/psibase#3303) from a real node's reply.
 
 It starts a node of its own in a run folder of its own, boots a chain there,
-makes an account whose key is in a scratch vault, and shows three things:
+makes an account whose key is in a scratch vault, and shows four things:
 
   1. a sign-in signed by a key that is NOT the account's is refused by the
      node (so the walk is seen to tell refused from taken on this node);
@@ -16,7 +17,19 @@ makes an account whose key is in a scratch vault, and shows three things:
      itself serves, is applied: clpsi reads the node's signing head, makes
      the header for it and signs for the block the head names. That it is on
      the chain is read from the node afterwards by the walk itself, with
-     that token, not taken from clpsi.
+     that token, not taken from clpsi. clpsi's own log then says what the
+     plugin was handed for it: one answer for each action the plugin added,
+     each of 0 bytes (the action returns nothing, and then the node's reply
+     has no list at all: every answer is empty, which is not "no answers");
+  4. one more, whose action RETURNS a value (the tokens plugin's `create`:
+     the service gives the new token's number): clpsi's log says the plugin
+     was handed an answer longer than 0 bytes for it, read from the list in
+     the node's reply. That the token is there, and alice's, is read from
+     the node by the walk itself.
+
+What a plugin is handed is clpsi's to say and nobody else's: steps 3 and 4
+read it from the line clpsi writes in its log for every applied transaction
+(driver.rs, `OwnActions::said`), which has lengths and no answer's value.
 
 THE NODE IS A TEST-MODE NODE (--insecure-test-mode: its vault is open with no
 passkey and its socket is its admin) and listens on its unix socket ONLY: no
@@ -37,12 +50,13 @@ What it leaves: nothing. The run folder (mkdtemp under /tmp) holds the chain,
 the vault's home and the HOME every child is given; the node is ended by the
 handle it was started with, the vault by `clpsi vault stop`, and the folder
 is removed after the node has ended. Nothing of the home of whoever runs it
-is read or written. Exit 0: all three shown. Exit 1: one was not; the last
+is read or written. Exit 0: all four shown. Exit 1: one was not; the last
 lines say which, with the words that were given.
 """
 import http.client
 import json
 import os
+import re
 import secrets
 import shutil
 import socket
@@ -63,6 +77,13 @@ HOST = 'clpsi-new-form.localhost'
 LOG = os.environ.get('CLPSI_WALK_LOG')
 # Where alice stands with the network's token, as the tokens service says: no row until she accepts it.
 BALANCE = 'query { address(tokenId: 1, trustee: "alice", beneficiary: "alice", kind: 0, tag: "0") { amount } }'
+# A token's public record, by its number: null where there is none.
+TOKEN = 'query { token(tokenId: %d) { issuer precision } }'
+# clpsi's line in its own log for an applied transaction (driver.rs, `OwnActions::said`): the block, how many actions
+# were pushed, where the submitting plugin's own stand among them, and how many answers it was handed, of how many
+# bytes each. (Where it was handed none the line ends otherwise, with what the node's reply looked like.)
+HANDED = re.compile(r"transaction [0-9a-f]{64}: applied in block (\d+)\. Actions pushed: (\d+); the submitting plugin's own: "
+                    r"\[([0-9, ]*)\]; answers handed to it: (\d+), of \[([0-9, ]*)\] bytes$")
 
 
 class Failed(Exception):
@@ -175,6 +196,33 @@ class Walk:
             lines = []
         return [line for line in lines if word in line.lower()][-5:]
 
+    def token(self, number):
+        """The tokens service's public answer about the token of that number, asked by the walk itself as nobody."""
+        status, body = self.ask('tokens', 'POST', '/graphql', body=(TOKEN % number).encode(), headers={'Content-Type': 'application/graphql'})
+        return '%d %s' % (status, body.decode(errors='replace').strip())
+
+    def handed(self, applied, so_far):
+        """What clpsi's own log says the submitting plugin was handed for the transaction clpsi just told the person
+        of (`applied`: "clpsi: applied in block N"): where its own actions stand among those pushed, and how many
+        bytes each answer handed to it is. The log has one such line for each transaction applied through clpsi,
+        `so_far` of them by now. A line that says NO answers were handed on ends the walk, with the line: it says
+        what the node's reply looked like."""
+        lines = self.logged('answers handed to it')
+        for line in lines[-1:]:
+            say('      clpsi\'s log: ' + line)
+        if len(lines) != so_far:
+            raise Failed('clpsi\'s log has %d lines of what a plugin was handed; %d transactions were applied through it' % (len(lines), so_far))
+        found = HANDED.search(lines[-1])
+        if not found:
+            raise Failed('clpsi handed the plugin NO ANSWERS for an applied transaction: ' + lines[-1])
+        block, pushed, own, count, lengths = found.groups()
+        own, lengths = [int(n) for n in own.split(',') if n.strip()], [int(n) for n in lengths.split(',') if n.strip()]
+        if applied != 'clpsi: applied in block ' + block:
+            raise Failed('the line of clpsi\'s log is of block %s, and clpsi said: %s' % (block, applied))
+        if not own or len(lengths) != len(own) or int(count) != len(own) or max(own) >= int(pushed):
+            raise Failed('the plugin was not handed one answer for each action it added: ' + lines[-1])
+        return own, lengths
+
     def walk(self):
         self.until('its socket was there', lambda: os.path.exists(self.socket))
         source = ['--package-source', PACKAGES]
@@ -241,6 +289,37 @@ class Walk:
         if '"amount"' not in after:
             raise Failed('the node does not show the balance the transaction makes: ' + after)
         say('   APPLIED (%s), and the node shows the balance it made.' % applied[-1][len('clpsi: '):])
+        own, lengths = self.handed(applied[-1], 1)
+        if any(lengths):
+            raise Failed('`accept` returns nothing, and the plugin was handed an answer that is not empty: of %s bytes' % lengths)
+        say('   HANDED: %d, one for each action the plugin added (at %s of the transaction), each empty: the action returns' % (len(own), own))
+        say('   nothing. clpsi found the run of the transaction in the node\'s reply, which then has no list of answers.')
+
+        say()
+        say('4. A TRANSACTION WHOSE ACTION RETURNS A VALUE: clpsi call tokens create {"precision": 4, "max_issued": "1000"} --yes')
+        # The number the next token gets: the first the node says is no token's yet (asked by the walk itself).
+        number, answer = 0, ''
+        while '"token":null' not in answer.replace(' ', ''):
+            number += 1
+            answer = self.token(number)
+            if not answer.startswith('200 ') or '"errors"' in answer or number > 200:
+                raise Failed('the node did not answer about token %d: %s' % (number, answer))
+        say('   before, the node says of token %d, asked by the walk itself: %s' % (number, answer))
+        made = self.clpsi('call', 'tokens', 'create', json.dumps({'precision': 4, 'max_issued': '1000'}), '--yes')
+        say('   exit %d' % made.returncode)
+        said(made)
+        applied = [line for line in made.stderr.splitlines() if line.startswith('clpsi: applied in block ')]
+        if made.returncode != 0 or not applied:
+            raise Failed('the transaction was not applied')
+        there = self.until('the node showed the token', lambda: [now for now in [self.token(number)] if '"token":null' not in now.replace(' ', '')], 30)[0]
+        say('   after: ' + there)
+        if '"issuer":"alice"' not in there.replace(' ', ''):
+            raise Failed('the node does not show a token of alice\'s at that number: ' + there)
+        own, lengths = self.handed(applied[-1], 2)
+        if len(own) != 1 or lengths[0] == 0:
+            raise Failed('`create` returns the new token\'s number, and the plugin was not handed it: answers of %s bytes for its actions at %s' % (lengths, own))
+        say('   HANDED: an answer of %d bytes for the one action the plugin added (at %d of the transaction): what `create`' % (lengths[0], own[0]))
+        say('   returned, read from the list in the node\'s reply. Its value is not in the log.')
 
     def vault_gone(self, seconds=10):
         """The vault process of the scratch home, asked to stop: whether the pid it wrote for itself is gone."""
@@ -318,7 +397,8 @@ def main():
     if failed:
         say('FAILED: ' + failed)
     else:
-        say('RESULT: the sign-in under another key was refused; the sign-in was taken; one transaction was applied and is on the chain.')
+        say('RESULT: the sign-in under another key was refused; the sign-in was taken; one transaction was applied and is on the chain;')
+        say('the plugin was handed what its own actions answered, read from the node\'s replies: nothing, and a value.')
     return 0 if not failed and gone else 1
 
 

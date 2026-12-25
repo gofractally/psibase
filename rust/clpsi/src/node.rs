@@ -144,6 +144,40 @@ impl PushReply {
             .map(|at| all.get(*at as usize).cloned())
             .collect()
     }
+
+    /// THE FORM OF THIS REPLY, in words for whoever develops, where no
+    /// answers could be read from it ([`PushReply::answers`]): its level
+    /// and its outcome, and each top-level action trace of its trace by
+    /// who sent the action to which service, how many bytes it returned
+    /// and how many traces are under it. Names and lengths only: nothing
+    /// an action returned.
+    pub fn form(&self) -> String {
+        let traces = match &self.trace {
+            None => "no trace".to_string(),
+            Some(trace) if trace.action_traces.is_empty() => {
+                "a trace with no action trace".to_string()
+            }
+            Some(trace) => format!(
+                "top-level action traces: {}",
+                trace
+                    .action_traces
+                    .iter()
+                    .map(|root| format!(
+                        "`{}` to `{}` returned {} bytes and has {} inner traces",
+                        root.action.sender,
+                        root.action.service,
+                        root.raw_retval.len(),
+                        root.inner_traces.len()
+                    ))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            ),
+        };
+        format!(
+            "level `{}`, outcome `{}`, {traces}",
+            self.level, self.outcome
+        )
+    }
 }
 
 /// The level this client pushes at: answered when a block containing the
