@@ -54,7 +54,7 @@
 //      bytes only when one row is asked for. Taken back, the call is refused again.
 //      THE LEAVE IS WRITTEN BY THIS PROGRAM, in the supervisor's own frame (`signedLog.setReader`, which no page of an
 //      app can reach), STANDING IN FOR HOME'S SWITCH: Home asks, and shows a switch, only for an app it carries, and
-//      this page is at its own address. Steps 14 and 15 press Home's own question and Home's own switch.
+//      this page is at its own address. Steps 14 and 16 press Home's own question and Home's own switch.
 //  13. WITH LEAVE, THE APP IS TOLD WHAT IS PROVEN AND NEVER THE PROOF. The transfer's row says proven in the node's
 //      block. And EVERY member of what the page was given, at every depth, in the list and in the one row with its
 //      bytes, is looked through IN THE PAGE for the proof the node sent: the header, `proofHash`, the path and each
@@ -68,24 +68,41 @@
 //      yet, so HOME ASKS THE PERSON, in its own frame and its own words ("Let @activity see your activity?"), and
 //      says where the switch is (Home / Settings / Apps). "Not now" is pressed, once Home draws its two answers whole
 //      (it takes neither before). Activity then says it has not been given leave, and shows nothing of the log.
-//  15. THE SWITCH, WHERE THE QUESTION SAID IT IS. Home's account menu, "Settings", "Apps": Activity's switch "Can see
-//      your activity" is off; pressed, it is on. Back (the browser's own), Activity is in front again and lists what
-//      was sent: the "Add app" row and the transfer, each by what a person reads of it (the service and the method,
-//      the block). Where its page still says it has no leave (it reads again when its tab is shown again, or by a
-//      press), its own "Ask me again" is pressed, and the step's line says so. OF WHAT IS PROVEN ACTIVITY'S PAGE
-//      SHOWS NOTHING YET (its rows say the node's word): nothing is held of it here.
-//  16. Signed out, the log is not read (a page with nobody signed in is refused), and it is still there: the rows are
+//  15. HOME'S FIRST PAGE, BEFORE SETTINGS (gofractally/psibase#3293). Home may hold a WELCOME for a new account that
+//      waits for the next time the person is at Home's own first page: it waits where the account was on its way
+//      somewhere when it signed up, as this one was (to the wallet), and whether Home had kept one by the time this
+//      program took the tab on differs from run to run. While one waits, a press on "Settings" shows the welcome's
+//      first page and not Settings: that is the issue named, and it is Home's to mend. So the walk does here what a
+//      person in that state does: the bar's network button, then "Home". There it waits for one of two states of
+//      Home, never for a time: the landing page, or a step of the welcome in front. A step in front is answered by
+//      its own page's answer that skips it ("Not now"), each pressed by the rules of a press, until the landing page
+//      stands. The step's line says which it was: "a welcome had waited: N steps skipped" or "no welcome waited".
+//      HELD: that the landing page stands at the end, and nothing else of the welcome.
+//  16. THE SWITCH, WHERE THE QUESTION SAID IT IS. Home's account menu, "Settings", "Apps": Activity's switch "Can see
+//      your activity" is off; pressed, it is on. By Home's bar (the network button, and Activity's row among the open
+//      apps) Activity is in front again and lists what was sent: the "Add app" row and the transfer, each by what a
+//      person reads of it (the service and the method, the block). Where its page still says it has no leave (it
+//      reads again when its tab is shown again, or by a press), its own "Ask me again" is pressed, and the step's
+//      line says so. OF WHAT IS PROVEN ACTIVITY'S PAGE SHOWS NOTHING YET (its rows say the node's word): nothing is
+//      held of it here.
+//  17. Signed out, the log is not read (a page with nobody signed in is refused), and it is still there: the rows are
 //      the person's own and are kept.
 //
-// A PRESS IN HOME (steps 14 and 15) is made where the thing is drawn, once it is at rest, by the rules Home's own
+// A PRESS IN HOME (steps 14 to 16) is made where the thing is drawn, once it is at rest, by the rules Home's own
 // walks press by (packages/system/MultiAuth/ui/e2e/press.mjs); a thing that is not in the window, or has something
 // drawn over it, fails the step.
 //
 // NOT COVERED HERE (unit tests hold them; ../../SIGNED-LOG.md says what each is):
 //   - of the question Home puts: "Allow", a question closed with nothing pressed, an answer pressed too soon, and its
 //     one-a-minute bound; of the switch: a press that comes too soon, and the switch turned off again
-//     (signed-ask.test.ts, frame-signed-ask.test.ts, and Home's own walks). Steps 14 and 15 press "Not now" once and
+//     (signed-ask.test.ts, frame-signed-ask.test.ts, and Home's own walks). Steps 14 and 16 press "Not now" once and
 //     the switch once;
+//   - THE WELCOME ITSELF (which pages it has, what each asks, when it waits and when it is over): Home's to test
+//     (packages/user/Home/ui/e2e/home.mjs). Step 15 goes to Home's first page, and skips a welcome that waited for
+//     it, only because of gofractally/psibase#3293 (while a welcome waits, "Settings" shows the welcome): it holds
+//     that the landing page stands afterwards and nothing else. That "Settings" opens Settings while a welcome
+//     waits is NOT walked here, and neither is the browser's own Back out of Settings: step 16 comes back to
+//     Activity by Home's bar, since Back from Settings ends at the first page step 15 went to;
 //   - what the Activity app shows of a row that is proven (packages/user/Activity): its page shows the node's word;
 //   - WHICH ANSWER a node gave to the browser's question (`proof`, `unchanged` and the others), and a fork
 //     (signed-proofs.test.ts, signed-kept-replies.test.ts): step 10 hears the question and the answer's status and
@@ -904,6 +921,74 @@ await step("AN APP SHOWN INSIDE HOME, AND HOME'S QUESTION: Activity's address op
     return `${acts.join(", ")} for ${r.app}, shown in ${r.shell}, in block ${r.answer.block.number}; Home asked "${asked.title}" and said where the switch is (Home / Settings / Apps); while it asked, Activity said "${meanwhile.slice(0, 120)}"; after "Not now", Activity: "${says.slice(0, 240)}"${notLoaded}`;
 });
 
+/** What Home has, in its own words (`window.__home`) and as its page is drawn: for a line that says why a wait ran out. */
+const homeHas = () =>
+    page.evaluate(() => {
+        const h = window.__home;
+        const first = document.getElementById("desktop");
+        return JSON.stringify({ welcome: h?.welcome ?? null, active: h?.active ?? null, frames: h?.frames ?? [], welcomeKnown: h?.welcomeKnown, landing: !!first && !first.hidden && first.getClientRects().length > 0, at: location.pathname + location.hash });
+    });
+/** A wait that ran out is the step's failure, in a line that says what was waited for and what Home has. */
+const orSay = (wait, what) =>
+    wait.catch(async (e) => {
+        throw new Error(`${what} (${firstLine(e)}); Home has ${await homeHas().catch(() => "(not read)")}`);
+    });
+/**
+ * WHAT STANDS IN FRONT IN HOME, waited for as ONE OF TWO STATES of Home and never as a time. THE LANDING PAGE: no app
+ * in front, no welcome held (not one that waits either), Home's own first page drawn at its own address; answered as
+ * "". Or A STEP OF THE WELCOME: Home's itinerary stands at an app, and that app is in front with a frame; answered as
+ * the app. Neither in 30 s is the step's failure.
+ */
+const frontInHome = async () => {
+    const stands = await orSay(
+        page.waitForFunction(
+            () => {
+                const h = window.__home;
+                const first = document.getElementById("desktop");
+                const at = h?.welcome?.step?.app;
+                if (at) return h.active === at && h.frames.includes(at) ? { step: at } : null;
+                return h && !h.welcome && !h.active && h.welcomeKnown === "decided" && location.pathname === "/" && !location.hash && !!first && !first.hidden && first.getClientRects().length > 0 ? { step: "" } : null;
+            },
+            null,
+            { timeout: 30000 },
+        ),
+        "in 30 s neither Home's landing page nor a step of a welcome stood in front",
+    );
+    return (await stands.jsonValue()).step;
+};
+
+await step('HOME\'S FIRST PAGE, BEFORE SETTINGS (gofractally/psibase#3293): the bar\'s network button, then "Home"; a welcome that had waited for that page is gone through by its own pages\' "Not now"; the landing page stands', async () => {
+    // THE BAR'S HOME: the network's button (the bar's first), and "Home" in what drops down, drawn for good.
+    if (!(await page.locator("#panel-net.open").count())) await pressSeen(page, "#net", "Home's bar: the network's button");
+    await page.waitForSelector("#panel-net.open", { timeout: 30000 });
+    await menuDrawnForGood(page, "#panel-net.open", "Home's network menu");
+    const home = await pressSeen(page, '#panel-net.open [data-do="desktop"]:visible', 'the network menu: "Home"');
+    // (The menu goes with a fade: what is pressed next is pressed with the menu gone.)
+    await page.waitForFunction(() => getComputedStyle(document.getElementById("panel-net")).visibility === "hidden", null, { timeout: 20000 });
+    // ONE OF TWO: the landing page, or a step of a welcome that had waited for this page. A step is answered by its own
+    // page's answer that skips it (`#skip` in each app's welcome.html: "Not now", or "Continue" where the page has
+    // nothing to ask), and Home goes on: to the next step, or to the landing page. (No more turns than a welcome has
+    // pages, twice over: what is in front after that is said by the check below.)
+    const skipped = [];
+    let front = await frontInHome();
+    for (let turn = 0; front && turn < 6; turn += 1) {
+        const app = front;
+        // (Home draws an app's frame once its page has said hello, and the page's answers answer once the browser
+        // has loaded it whole: two states, of Home's page and of the app's.)
+        const drawn = await orSay(page.locator(`#stage > iframe[data-app="${app}"]:not([data-waiting])`).elementHandle({ timeout: 30000 }), `Home's welcome stands at ${app}, and in 30 s Home drew no frame of its page`);
+        const shown = await drawn.contentFrame();
+        await orSay(shown.waitForFunction(() => document.readyState === "complete" && !!document.getElementById("skip"), null, { timeout: 30000 }), `${app}'s page of the welcome was not loaded whole, with its answer that skips, in 30 s`);
+        const answer = await pressSeen(shown, "#skip", `${app}'s page of the welcome: the answer that skips it`);
+        await orSay(page.waitForFunction((one) => window.__home.welcome?.step?.app !== one, app, { timeout: 30000 }), `"${answer}" was pressed on ${app}'s page of the welcome, and 30 s later Home's welcome still stands at it`);
+        skipped.push(`${app}: "${answer}"`);
+        front = await frontInHome();
+    }
+    // HELD, and nothing else of the welcome: the landing page stands.
+    check(front === "", `the landing page does not stand: after ${skipped.length} answer(s) that skip (${skipped.join(", ")}), ${front}'s step of a welcome is in front`);
+    if (shots) await page.screenshot({ path: `${shots}/home-first-page.png` });
+    return `pressed: "${home}"; ${skipped.length ? `a welcome had waited: ${skipped.length} step${skipped.length === 1 ? "" : "s"} skipped (${skipped.join(", ")})` : "no welcome waited"}; the landing page stands`;
+});
+
 await step("THE SWITCH, WHERE THE QUESTION SAID IT IS (Home / Settings / Apps): Activity's \"Can see your activity\" is off; pressed, it is on; back in Activity, its page lists what was sent: the \"Add app\" row and the transfer, each by what a person reads of it", async () => {
     // HOME'S ACCOUNT MENU, drawn for good (Home draws its rows anew whenever what they say changes), then "Settings".
     if (!(await page.locator("#panel-me.open").count())) await pressSeen(page, "#me", "Home's bar: the account's button");
@@ -938,9 +1023,15 @@ await step("THE SWITCH, WHERE THE QUESTION SAID IT IS (Home / Settings / Apps): 
     const notKept = await page.evaluate(() => document.getElementById("signed-refused")?.textContent ?? "");
     check(on?.on === "true", `pressed, Activity's switch says ${JSON.stringify(on)}${notKept ? `, and Home says: "${notKept}"` : ""}`);
     if (shots) await page.screenshot({ path: `${shots}/settings-switch-on.png` });
-    // BACK TO THE APP, by the browser's own Back (Settings is at an address of Home's own).
-    await page.goBack({ waitUntil: "commit" });
+    // BACK TO THE APP, by Home's bar: the network's button, and Activity's row among the open apps. (The browser's own
+    // Back out of Settings ends at Home's first page, where the step before went: it is not the way back here.)
+    await pressSeen(page, "#net", "Home's bar: the network's button");
+    await page.waitForSelector("#panel-net.open", { timeout: 30000 });
+    await menuDrawnForGood(page, "#panel-net.open", "Home's network menu");
+    const back = await pressSeen(page, '#panel-net.open [data-open="activity"]:visible', "the network menu: Activity's row among the open apps");
     await page.waitForFunction(() => window.__home?.active === "activity", null, { timeout: 30000 });
+    // (The menu goes with a fade: what is pressed next, in Activity's page, is pressed with the menu gone.)
+    await page.waitForFunction(() => getComputedStyle(document.getElementById("panel-net")).visibility === "hidden", null, { timeout: 20000 });
     // ACTIVITY IN FRONT AGAIN. Its page reads the log again when its tab is shown again, or by a press: where it still
     // says it has no leave, its own "Ask me again" is pressed (once), and the line says so.
     const listed = () => frameAt("activity")?.locator("h1", { hasText: "Sent from this browser" });
@@ -973,7 +1064,7 @@ await step("THE SWITCH, WHERE THE QUESTION SAID IT IS (Home / Settings / Apps): 
     check(sentLine, `Activity's list has no line that reads ${reads(row)} (the transfer); its lines: ${JSON.stringify(shown.lines).slice(0, 800)}`);
     if (shots) await page.screenshot({ path: `${shots}/activity-with-leave.png` });
     const line = (each) => `"${each.title}, ${each.under}, ${each.right}"`;
-    return `pressed: ${way.map((each) => `"${each}"`).join(", ")}; the switch said "${off.says}", off; pressed, on; back in front, Activity ${again ? 'still said it had no leave, and its "Ask me again" was pressed' : "listed what was sent with nothing pressed"}; its page: "${shown.head}", "${shown.as}", ${shown.lines.length} lines, among them ${line(addLine)} and ${line(sentLine)}; of what is proven its lines say ${/proven/i.test(JSON.stringify(shown.lines)) ? "something" : "nothing"}; ${inHome.presses} presses in Home, each where the thing was drawn`;
+    return `pressed: ${way.map((each) => `"${each}"`).join(", ")}; the switch said "${off.says}", off; pressed, on; brought to the front again by the bar's "${back}", Activity ${again ? 'still said it had no leave, and its "Ask me again" was pressed' : "listed what was sent with nothing pressed"}; its page: "${shown.head}", "${shown.as}", ${shown.lines.length} lines, among them ${line(addLine)} and ${line(sentLine)}; of what is proven its lines say ${/proven/i.test(JSON.stringify(shown.lines)) ? "something" : "nothing"}; ${inHome.presses} presses in Home, each where the thing was drawn`;
 });
 
 await step("SIGNED OUT, the log is not read, and it is kept: the wallet's page is refused, and the rows are all there for the account", async () => {
