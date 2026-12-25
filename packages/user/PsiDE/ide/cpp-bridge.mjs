@@ -2,11 +2,9 @@
 // mounted, never the host include path, compiler cache or Node filesystem.
 import { MemFS } from "./sdk/cpp/fs.mjs";
 import { WASI, ExitError } from "./sdk/cpp/wasi.mjs";
-import { bytes } from "./sdk/input.mjs";
 import { safePath } from "./files.mjs";
 
-let clang;
-export async function compileServiceObject(files, source, log = () => {}) {
+export async function compileServiceObject(files, source, clangBytes, log = () => {}) {
   const fs = new MemFS();
   const preopens = ["/", "/work", "/tmp", "/sysroot"];
   for (const p of preopens) fs.mkdir(p);
@@ -42,8 +40,7 @@ export async function compileServiceObject(files, source, log = () => {}) {
     stderr: write,
   });
   log("Clang  " + source + " · C++20");
-  clang ??= WebAssembly.compile(await bytes("cpp/clang.wasm"));
-  const instance = await WebAssembly.instantiate(await clang, wasi.imports());
+  const { instance } = await WebAssembly.instantiate(clangBytes, wasi.imports());
   wasi.bind(instance);
   let error;
   try {

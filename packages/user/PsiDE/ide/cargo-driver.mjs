@@ -91,9 +91,17 @@ class CargoWasi extends WASI {
     return 0;
   }
   _writeFilestat(ptr, path, kind) {
-    if (path && this.fs.get(path)?.kind === "file")
-      this.fs.get(path).mtime_ns = date;
-    return super._writeFilestat(ptr, path, kind);
+    const entry = path && this.fs.get(path);
+    if (entry?.kind !== "file") return super._writeFilestat(ptr, path, kind);
+    entry.mtime_ns = date;
+    // rustc stats many candidates without opening their contents. WASI
+    // needs only byteLength here, already known from the locked manifest.
+    entry.statOnly = true;
+    try {
+      return super._writeFilestat(ptr, path, kind);
+    } finally {
+      delete entry.statOnly;
+    }
   }
 }
 function execute(module, fs, args, env = [], isCompiler = false) {
@@ -346,7 +354,54 @@ export async function resolveUnits(project, graph, tools) {
   names.forEach(plan);
   return done;
 }
-async function mount(fs, graph, projectRoot) {
+// Hints only affect the first attempt. No SDK file is deleted or hidden.
+// The compiler and nested macros use a synchronous WASI filesystem. On
+// demand for a deferred file, discard this attempt (including its writable
+// filesystem) and restart once with the complete verified dependency set.
+export async function withCargoInputs(build, log, observe, readHints = read) {
+  if (observe) return build({ observe });
+  let hints;
+  try {
+    hints = JSON.parse(text.decode(await readHints("prefetch.json")));
+  } catch {
+    return build({});
+  }
+  if (!Array.isArray(hints) || !hints.length) return build({});
+  const attempt = { prefetch: new Set(hints) };
+  try {
+    const result = await build(attempt);
+    if (!attempt.missing) return result;
+  } catch (error) {
+    if (!attempt.missing) throw error;
+  }
+  log("Cargo  Loading the full SDK for " + attempt.missing);
+  return build({});
+}
+
+export function mountInput(fs, file, data, attempt) {
+  const { path, size, sha256 } = file;
+  fs.writeFile(path, data ?? new Uint8Array());
+  if (data && !attempt.observe) return;
+  const entry = fs.get(path);
+  const demand = () => {
+    if (!data) {
+      attempt.missing ??= path;
+      throw Error("Deferred SDK input " + path);
+    }
+    attempt.observe(sha256, path);
+    Object.defineProperty(entry, "data", { value: data, writable: true });
+    return data;
+  };
+  Object.defineProperty(entry, "data", {
+    configurable: true,
+    get: () => entry.statOnly ? { byteLength: size } : demand(),
+    set(value) {
+      demand();
+      entry.data = value;
+    },
+  });
+}
+async function mount(fs, graph, projectRoot, attempt) {
   for (const lib of bootstrap)
     fs.writeFile(
       "/sysroot/lib/rustlib/" + target + "/lib/" + lib,
@@ -358,22 +413,28 @@ async function mount(fs, graph, projectRoot) {
   await Promise.all(
     Array.from({ length: 4 }, async () => {
       while (queue.length) {
-        const { path, sha256, size } = queue.shift();
+        const file = queue.shift();
+        const { path, sha256, size } = file;
         failUnless(
           /^\/(sysroot|work|deps)\//.test(path) &&
             !path.startsWith(projectRoot + "/") &&
             !paths.has(path) &&
+            Number.isSafeInteger(size) && size >= 0 &&
             /^[0-9a-f]{64}$/.test(sha256),
           "Bad SDK file entry " + path,
         );
         safePath(path.slice(1));
         paths.add(path);
+        if (attempt.prefetch && !attempt.prefetch.has(sha256)) {
+          mountInput(fs, file, null, attempt);
+          continue;
+        }
         const raw = await read("files/" + sha256);
         failUnless(
           raw.length === size && (await sha(raw)) === sha256,
           "Damaged Cargo SDK input " + path,
         );
-        fs.writeFile(path, raw);
+        mountInput(fs, file, raw, attempt);
       }
     }),
   );
@@ -385,16 +446,27 @@ export const isCargoSource = (path) =>
   /^(?:Cargo\.toml$|pside\.(?:json|lock)$|(?:tickets|give)_package\.rs$|tests\/.+\.rs$|(?:services|shared|client|cli|core|verify|service|query-service|client-plugin|cli-view)\/)/.test(
     path,
   );
-export async function cargoDriver(project, log = () => {}) {
+export async function loadClang(load = bytes) {
+  const clang = await load("cpp/clang.wasm");
+  failUnless(
+    (await sha(clang)) === text.decode(await load("cargo/clang.sha256")).trim(),
+    "Incorrect clang.wasm for the mixed-language SDK.",
+  );
+  return clang;
+}
+export async function cargoDriver(project, log = () => {}, attempt = {}) {
   const tools = await cargoTools();
   const graph = JSON.parse(text.decode(await read("manifest.json")));
   const units = await resolveUnits(project, graph, tools);
   const funding = units.has("give");
   const projectRoot = funding ? "/work/Give" : root;
   const fs = volume();
-  log("Cargo  Checking " + graph.files.length + " locked SDK inputs");
+  const count = attempt.prefetch
+    ? graph.files.filter(f => attempt.prefetch.has(f.sha256)).length
+    : graph.files.length;
+  log("Cargo  Loading " + count + " of " + graph.files.length + " locked SDK inputs");
   const [, compilerBytes] = await Promise.all([
-    mount(fs, graph, projectRoot),
+    mount(fs, graph, projectRoot, attempt),
     bytes("rust/rustc.wasm").then(async (b) => {
       failUnless(
         (await sha(b)) === graph.compilerSha256,
@@ -409,6 +481,7 @@ export async function cargoDriver(project, log = () => {}) {
     const object = await compileServiceObject(
       project,
       "services/tickets.cpp",
+      await loadClang(),
       log,
     );
     fs.writeFile("/out/tickets_cpp.o", object);

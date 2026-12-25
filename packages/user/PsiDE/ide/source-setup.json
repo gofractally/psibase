@@ -12,7 +12,7 @@
     },
     "client/client-plugin.wasm": {
       "bytes": 5388781,
-      "sha256": "2841693c78b1fc128d6c11c1673c8415b9b154273fa196d348901baccd82596e"
+      "sha256": "db14f2ff0c1a0968366b2a0578629467a2635bc3b73e1d5919c1525312f287fe"
     },
     "sdk/JSZIP-LICENSE.md": {
       "bytes": 33753,
@@ -43,12 +43,16 @@
       "sha256": "8a2bc8feba5372b20e960e7ce885247e0eaed48d7d04e806ddc92030e436dc16"
     },
     "sdk/cargo-inputs.json": {
-      "bytes": 2087,
-      "sha256": "944b0b02c932220578545b7cfc64ac02790b7463d44462b25f77380abbea5498"
+      "bytes": 2091,
+      "sha256": "77f7ce4155a972d921422449adf39bb54c248b7e6e168eddee5c66c3aab61374"
     },
     "sdk/cargo.lock": {
       "bytes": 161,
-      "sha256": "889c7a1dbd5fa06dcf53efc3c60a81a7dc92fe45cf7ef9e0f1f80adf80f2d4e6"
+      "sha256": "b84f5e20ad3e95f06b4cc2cc51e89d31c6ae823028298fe4df2d0a535b0b5126"
+    },
+    "sdk/cargo/clang.sha256": {
+      "bytes": 65,
+      "sha256": "ad08512a3893faf1d440cba96edf2ac8cbb31246b986f6625f1d459a20182807"
     },
     "sdk/cargo/files/005f6911b4ec386521acd4c1a99843aa18800e44bbb5fe96c8094a48c812fe82": {
       "bytes": 186270,
@@ -1252,11 +1256,15 @@
     },
     "sdk/cargo/manifest.json": {
       "bytes": 60119,
-      "sha256": "ac08a90759880539bc5f1666e6caa16796d1f57ccf912e8119ed27afa2fe8d9a"
+      "sha256": "8357547c0c6ab53a4f031c9a9cac8d4f1e568a5b687da898914f97f6373c55d3"
     },
     "sdk/cargo/polyfill.wasm": {
       "bytes": 1118,
       "sha256": "d543da81463bcc9fe22551fc2146c9dfcb9cc147a1f1d369a64f973975566eae"
+    },
+    "sdk/cargo/prefetch.json": {
+      "bytes": 14423,
+      "sha256": "3e6ba740c4bf562240fcab67251e98f553b6595099a292663d09c9598b6d7617"
     },
     "sdk/cargo/service.rs": {
       "bytes": 763,
@@ -1377,90 +1385,6 @@
     "sdk/legacy-tickets.json": {
       "bytes": 1433,
       "sha256": "e0682ebd7ffd9e60828beaba950ef8254981b041bcbb19d1377210040e73ad6c"
-    },
-    "sdk/legacy/cargo-driver.mjs": {
-      "bytes": 17480,
-      "sha256": "2852fe8bbd875fe9e839d43f925f7f7a2d3294fed7ff5ac058c9ec5d1e779e0e"
-    },
-    "sdk/legacy/cargo-opt.mjs": {
-      "bytes": 37,
-      "sha256": "2ed6b13eed73ae9b2e150df680fa48a0990e0058f0c59b1df3592ad24cb2e5e1"
-    },
-    "sdk/legacy/cargo-schema.mjs": {
-      "bytes": 5522,
-      "sha256": "d5930bb43ca87ec571720a399e9a421fdbb3b7c3d2e67fd0096be6ee715cf409"
-    },
-    "sdk/legacy/cargo.mjs": {
-      "bytes": 4491,
-      "sha256": "ebfcb5d245fdb29fe9bcbf158e1e504c7e80d3884b8a3dc02a2c9b6f4764367c"
-    },
-    "sdk/legacy/cpp-bridge.mjs": {
-      "bytes": 38,
-      "sha256": "a5bd627b4663a926dbbc8bbddffe1ccc7977b18c55fb1526714942d4e2b2818d"
-    },
-    "sdk/legacy/cpp.mjs": {
-      "bytes": 31,
-      "sha256": "10e4a512d56c2255d5b65eacf39278ab01c603c4ef81ad670aff1dcfae6c0b80"
-    },
-    "sdk/legacy/engine.mjs": {
-      "bytes": 34,
-      "sha256": "86733a5c0d03cb532594b56476b32316d2391fbd4f0a64237c4ebc0652e4e1bb"
-    },
-    "sdk/legacy/files.mjs": {
-      "bytes": 33,
-      "sha256": "350e1a0db2b4563c9b83f559d92a8779e094ab63e70c41d263ab89c3e15c7b7c"
-    },
-    "sdk/legacy/layout.mjs": {
-      "bytes": 34,
-      "sha256": "fb1f428506ec2e8319d490c36c3c1688473bb95b7a7a976513658099daa3160e"
-    },
-    "sdk/legacy/macro-host.mjs": {
-      "bytes": 38,
-      "sha256": "f8d8ba8883c1d782801974a10b857c6cad724fe3302604c388a8d00284739c11"
-    },
-    "sdk/legacy/project.mjs": {
-      "bytes": 280,
-      "sha256": "844cf4193ba4a22bd378bbcf9d6296f2ac56c4c26345ac6be018169ccb3c151a"
-    },
-    "sdk/legacy/provenance.mjs": {
-      "bytes": 204,
-      "sha256": "6e9133f586f5885ebbd20c6f8dc9d84ad8346687ee29b51181e5decbd99751d2"
-    },
-    "sdk/legacy/pside.lock": {
-      "bytes": 161,
-      "sha256": "7c83b0d92afe88ee33ed5c7af0b089308ee1af69d283c31d2fd9de544b9f022c"
-    },
-    "sdk/legacy/rust.mjs": {
-      "bytes": 32,
-      "sha256": "2079aa2afd5313da36dd5412eabdc27693e3bb2c532d9ff1a7642269266618fd"
-    },
-    "sdk/legacy/schema-docs.mjs": {
-      "bytes": 39,
-      "sha256": "033473dc0b94ffa13df2353cd1696cd32ded3e3e0dcf6f409624075da8c8c604"
-    },
-    "sdk/legacy/schema.mjs": {
-      "bytes": 34,
-      "sha256": "c3d71549c1a028234361eb133001fd3e2c5edd36b66771b2d2667223c0895e34"
-    },
-    "sdk/legacy/sdk/input.mjs": {
-      "bytes": 33,
-      "sha256": "04a1e636f2a2362a1becdc01f62b8c3050cb42b088d7e3a9f3271a397459c76a"
-    },
-    "sdk/legacy/sdk/rust/fs.mjs": {
-      "bytes": 38,
-      "sha256": "0aa19dbd92241d5c197484664681c1b2c153ef590df430276db4d3957ea5d5cc"
-    },
-    "sdk/legacy/sdk/rust/libs.mjs": {
-      "bytes": 50,
-      "sha256": "f8fb4f1da7b7893a6741d47bf4079e930455babf190b1a0a1445c562f4ff70c5"
-    },
-    "sdk/legacy/sdk/rust/wasi.mjs": {
-      "bytes": 40,
-      "sha256": "0fb418f85ef35e1a0fd36215a69b61493215203e1f4e503cfb46ab4ab2126530"
-    },
-    "sdk/legacy/verify.mjs": {
-      "bytes": 20118,
-      "sha256": "9d04a54c7971241fc92299bc400d832c4f923a95da67597ded82b299c9da0165"
     },
     "sdk/live-host.mjs": {
       "bytes": 889024,
@@ -1608,7 +1532,7 @@
     },
     "sdk/rust.lock": {
       "bytes": 160,
-      "sha256": "9915fb14fe459b3957b379893bd042cc386e43ef3b8218aa23b1a521049c1968"
+      "sha256": "5840e341b918afce330cc181d05a8fc94ea7b2ac915e7a881555ff0ba52ff76a"
     },
     "sdk/rust/fs.mjs": {
       "bytes": 3768,
@@ -1635,8 +1559,8 @@
       "sha256": "e78450b48d1c1046c77d24e34cb0f73e7f45fc98783cf17c82d7f2e4e1997e69"
     },
     "sdk/rust/rustc.wasm": {
-      "bytes": 168187616,
-      "sha256": "d4cb5dcf4604916ee928018ae2e362e042537469a9c5129a25aa2bf8e1ec1e0c"
+      "bytes": 92891818,
+      "sha256": "8b57a1067fe79fa4533efb9a7963fe5354bffb334265a38af2445703986867c4"
     },
     "sdk/rust/wasi.mjs": {
       "bytes": 26058,

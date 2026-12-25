@@ -30,6 +30,8 @@ def sha(path):
 
 def setup(serve, checkout):
     cfg = json.loads((serve / "build/rust-wasi/toolchain.json").read_text())
+    # Pin the same optimized executable the browser and CLI will use.
+    cfg["compiler"] = str(Path(__file__).resolve().parent / "sdk/rust/rustc.wasm")
     cfg.update(preopens=[str(WORK), str(checkout), str(Path.home()/".cargo/registry"), str(serve / "scripts")],
                source_cache=str(WORK / "overlays"), invocation_log=str(WORK / "rustc.jsonl"))
     (WORK / "config.json").write_text(json.dumps(cfg, indent=2))

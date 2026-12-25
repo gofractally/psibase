@@ -1,13 +1,11 @@
 // SDK-maintainer command. Fingerprint each executable input of the web build
 // independently of the editor UI and the example sources.
 import { readTree, home } from "./host.mjs";
-import { digest, fingerprint } from "./files.mjs";
-import { clangDigest } from "./provenance.mjs";
-import { readdir, readFile, writeFile } from "node:fs/promises";
+import { fingerprint } from "./files.mjs";
+import { readFile, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
 import { join } from "node:path";
 const read = async (name) => new Uint8Array(await readFile(join(home, name)));
-if (await digest(await read("sdk/cpp/clang.wasm")) !== clangDigest)
-  throw Error("Review the new Clang binary and update clangDigest in provenance.mjs before locking.");
 const content = new Map();
 for (const path of [
   "engine.mjs",
@@ -27,6 +25,10 @@ for (const profile of ["web", "rust", "cpp", "cargo"]) {
   const inputs = new Map(content);
   if (profile !== "web") inputs.set("layout.mjs", await read("layout.mjs"));
   if (profile === "cargo") {
+    // Cargo only loads Clang for a mixed-language build. Pin its digest in
+    // the SDK alongside the Rust dependency manifest and verify it on use.
+    const clang = createHash("sha256").update(await read("sdk/cpp/clang.wasm")).digest("hex");
+    await writeFile(join(home, "sdk/cargo/clang.sha256"), clang + "\n");
     // The manifest authenticates its content-addressed files during mounting.
     for (const name of [
       "cargo.mjs",
@@ -35,7 +37,7 @@ for (const profile of ["web", "rust", "cpp", "cargo"]) {
       "service-api.mjs",
       "cpp-bridge.mjs",
       "sdk/cargo/targets.json",
-      "sdk/cpp/clang.wasm",
+      "sdk/cargo/clang.sha256",
       "sdk/cpp/fs.mjs",
       "sdk/cpp/wasi.mjs",
       "cargo-driver.mjs",

@@ -88,7 +88,9 @@ Install Home as a PWA and open PsiDE once while online. Wait for **Offline ready
 
 Check that the tools you need say **Ready**. Launch Home offline and select **Open PsiDE**, or launch the saved `/@pside/` route directly. Local edits and branches share the same browser storage as your online workspace. Keep the same browser profile. Check readiness again after an SDK update.
 
-The current Cargo lock covers both Tickets implementations. For Rust builds the verifier includes the SDK's pinned Clang digest in the same file list without fetching the unused compiler. C++ builds always hash the actual Clang bytes. All four SDK locks remain unchanged.
+The Cargo lock covers both Tickets implementations. It pins the Rust dependency manifest and a digest of Clang generated when the SDK is assembled. Only the mixed-language build loads Clang. The driver checks the compiler bytes against the installed digest before running them.
+
+The Rust offline installation retains the full set of 300 Cargo inputs. Builds prefetch the inputs seen in a representative build. Every dependency still has a directory entry and its original size. If the compiler or a macro needs a file outside that set, PsiDE retries the build once in a fresh filesystem with all inputs verified. This saves transfer and memory during typical builds without limiting which files can be read. Adding dependencies outside the installed Cargo graph still requires a new profile.
 
 ### C++ service support
 
@@ -168,6 +170,9 @@ For a newly prepared dependency pack, see [the packaging tools](cargo-tools/READ
 node install-cargo.mjs /path/to/new/pack
 node lock-sdk.mjs
 cp sdk/cargo.lock examples/tickets/pside.lock
+cp sdk/cargo.lock templates/funding/pside.lock
+cp sdk/rust.lock templates/rust/pside.lock
+node profile-cargo.mjs
 node examples.mjs
 ```
 

@@ -55,8 +55,14 @@ function moved(path, bytes) {
 // Only the built-in example can migrate. Stock manifests and the lock must
 // be recognizable. A conflicting path or a failed read leaves it untouched.
 export async function upgradeExample(item, files, read = localInput) {
-  // For the built-in example only, replace exactly the last shipped
-  // lock and untouched services. Preserve any user's own source edits.
+  // Refresh only the stock lock of an existing built-in Tickets workspace.
+  // Never silently repin an imported project or overwrite local edits.
+  if (item?.folder === "tickets" && files.has("psibase.json") &&
+      files.has("pside.lock") && (await digest(files.get("pside.lock"))) ===
+        "889c7a1dbd5fa06dcf53efc3c60a81a7dc92fe45cf7ef9e0f1f80adf80f2d4e6") {
+    files.set("pside.lock", await read(base + "pside.lock"));
+    return 1;
+  }
   if (
     item?.folder === "tickets" &&
     files.has("psibase.json") &&

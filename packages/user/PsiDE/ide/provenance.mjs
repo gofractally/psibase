@@ -1,12 +1,7 @@
 // A detached statement about one reproducible web build. The eventual
 // listing must obtain and rebuild the source independently of the claimant.
 import { localInput } from "./project.mjs";
-import { digest, fingerprint, fingerprintInputs } from "./files.mjs";
-// The published Cargo lock covers both implementations. Keep its exact file
-// list and digest even on a Rust-only device. Only the unused Clang binary
-// can be represented by its SDK digest. Never take this value from a project.
-export const clangDigest =
-  "493a5ec54ee2c35618968d88209c3f716e231cf75baa6142cba66ab2357da81a";
+import { fingerprint, safePath } from "./files.mjs";
 const readJson = (b) =>
   JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(b));
 export function profile(files) {
@@ -30,12 +25,13 @@ export async function checkSDK(files, read = localInput) {
   )
     throw Error("Unsupported pside.lock.");
   const inputs = readJson(await read("sdk/" + kind + "-inputs.json"));
-  const rustOnly = kind === "cargo" &&
-    readJson(files.get("pside.json")).implementation === "rust";
-  const actual = await fingerprintInputs(inputs, async (path) => {
-    if (rustOnly && path === "sdk/cpp/clang.wasm") return clangDigest;
-    return digest(await read(path));
-  });
+  const actual = await fingerprint(
+    new Map(
+      await Promise.all(
+        inputs.map(async (path) => [safePath(path), await read(path)]),
+      ),
+    ),
+  );
   if (actual !== lock.sdk)
     throw Error(
       "The SDK differs from pside.lock. Restore the pinned inputs before release.",

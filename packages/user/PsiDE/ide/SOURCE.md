@@ -2,7 +2,7 @@
 
 Use Node 22.13 or newer. Start in `packages/user/PsiDE/ide` on the Psibase revision you want to test. A standalone copy of this directory works too.
 
-Git carries the IDE sources and [the input manifest](source-setup.json). A complete setup needs about 710 MiB of prepared files. The installer uses Node built-ins, reads no wallet or account credentials, and executes no code from the donor. There is no npm install step.
+Git carries the IDE sources and [the input manifest](source-setup.json). A complete setup needs about 637 MiB of prepared files. The installer uses Node built-ins, reads no wallet or account credentials, and executes no code from the donor. There is no npm install step.
 
 ## Restore from a trusted kit
 
@@ -22,7 +22,7 @@ node pside.mjs build examples/headcount --out /path/to/new/headcount-release
 node --test test/project.test.mjs test/chain.test.mjs test/example-sources.test.mjs
 ```
 
-The default check covers 420 files. There are 416 SDK inputs, two PsiDE command and client modules, and two native Tickets reference modules used by tests. The script checks each file's length and SHA-256, then recomputes the Web, Rust, C++ and Cargo profile locks including Git-tracked build drivers. The check works offline.
+The default check covers 401 files. There are 397 SDK inputs, two PsiDE command and client modules, and two native Tickets reference modules used by tests. The script checks each file's length and SHA-256, then recomputes the Web, Rust, C++ and Cargo profile locks including Git-tracked build drivers. The check works offline.
 
 ### Install one language
 
@@ -31,8 +31,8 @@ Use `--sdk cpp` or `--sdk rust` with either `--from` or `--site`. Both include W
 | Selection | Installed size | Builds |
 | --- | ---: | --- |
 | `--sdk cpp` | 104 MiB | Freestanding C++ projects with Clang and wasm-ld |
-| `--sdk rust` | 642 MiB | Rust projects, Cargo, Rust Tickets and the funding template |
-| `--sdk both` (default) | 709 MiB | Both languages and C++ Tickets, which uses Rust adapters and plugins |
+| `--sdk rust` | 570 MiB | Rust projects, Cargo, Rust Tickets and the funding template |
+| `--sdk both` (default) | 637 MiB | Both languages and C++ Tickets, which uses Rust adapters and plugins |
 
 Neither selection installs a general C++ service sysroot. See [C++ service support](README.md#c-service-support) for the Psibase libraries needed to build a standalone C++ service.
 
@@ -63,7 +63,7 @@ node source-setup.mjs --site https://pside.network.example --runtime-only
 node source-setup.mjs --check --runtime-only
 ```
 
-This installs all 418 runtime files. The two excluded fixtures belong to a particular historical Tickets build. For the complete tests, add the local `--tickets-from` directory shown above or use a Tickets site that still serves **exactly that build**. A more recent Tickets deployment can have different Wasm. Rerunning setup reuses every matching file.
+This installs all 399 runtime files. The two excluded fixtures belong to a particular historical Tickets build. For the complete tests, add the local `--tickets-from` directory shown above or use a Tickets site that still serves **exactly that build**. A more recent Tickets deployment can have different Wasm. Rerunning setup reuses every matching file.
 
 ```sh
 node source-setup.mjs --site https://pside.network.example \
@@ -71,7 +71,7 @@ node source-setup.mjs --site https://pside.network.example \
 node source-setup.mjs --check
 ```
 
-Only the requested app origins receive file requests. Redirects and embedded credentials are rejected. HTTP is available only on loopback. For a private CA, use Node's `NODE_EXTRA_CA_CERTS` with the trusted CA file. Check that the network permits direct downloads of large Wasm modules. The largest input is approximately 160 MiB.
+Only the requested app origins receive file requests. Redirects and embedded credentials are rejected. HTTP is available only on loopback. For a private CA, use Node's `NODE_EXTRA_CA_CERTS` with the trusted CA file. Check that the network permits direct downloads of large Wasm modules. The largest input is approximately 99 MiB.
 
 ## Terminal checks
 

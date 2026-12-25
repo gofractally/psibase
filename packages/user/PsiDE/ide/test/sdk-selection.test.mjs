@@ -1,47 +1,91 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
-import { checkSDK, clangDigest } from "../provenance.mjs";
-import { fingerprint } from "../files.mjs";
+import { MemFS } from "../sdk/rust/fs.mjs";
+import { checkSDK } from "../provenance.mjs";
+import { localInput } from "../project.mjs";
+import { loadClang, mountInput, sha, withCargoInputs } from "../cargo-driver.mjs";
 
-const clang = "sdk/cpp/clang.wasm";
-const rustc = "sdk/rust/rustc.wasm";
-const json = value => new TextEncoder().encode(JSON.stringify(value));
-const lock = sdk => json({
-  format: 1, profile: "pside-cargo", algorithm: "sha256-file-list-v1", sdk,
+test("Rust Cargo builds authenticate the SDK without loading either C++ binary", async () => {
+  const project = new Map();
+  for (const name of ["pside.json", "pside.lock"])
+    project.set(name, await localInput("examples/tickets/" + name));
+  const seen = new Set();
+  const read = path => {
+    assert.doesNotMatch(path, /^sdk\/cpp\/.*\.wasm$/);
+    seen.add(path);
+    return localInput(path);
+  };
+  assert.equal(await checkSDK(project, read), JSON.parse(new TextDecoder().decode(project.get("pside.lock"))).sdk);
+  assert.ok(seen.has("sdk/cargo/manifest.json"));
+  assert.ok(seen.has("sdk/cargo/clang.sha256"));
+  await assert.rejects(
+    checkSDK(project, path => path === "sdk/cargo/clang.sha256" ? new Uint8Array(64) : read(path)),
+    /differs from pside.lock/,
+  );
 });
 
-test("a Rust-only install reconstructs the published Cargo lock without Clang", async () => {
-  // Use reviewed file digests so this regression test also works without a kit.
-  const source = JSON.parse(await readFile(new URL("../source-setup.json", import.meta.url)));
-  assert.equal(clangDigest, source.files[clang].sha256);
-  const { createHash } = await import("node:crypto");
-  const rust = json("compiler");
-  const sdk = createHash("sha256").update(JSON.stringify([
-    [clang, source.files[clang].sha256],
-    [rustc, createHash("sha256").update(rust).digest("hex")],
-  ])).digest("hex");
-  const project = new Map([
-    ["pside.json", json({ cargo: "tickets-v2", implementation: "rust" })],
-    ["pside.lock", lock(sdk)],
-  ]);
-  const input = new Map([
-    ["sdk/cargo-inputs.json", json([rustc, clang])],
-    [rustc, rust],
-  ]);
-  const read = async path => {
-    if (!input.has(path)) throw Error("Missing " + path);
-    return input.get(path);
-  };
-  assert.equal(await checkSDK(project, read), sdk);
-  input.set(rustc, json("changed"));
-  await assert.rejects(checkSDK(project, read), /differs/);
-  input.set(rustc, rust);
-  project.set("pside.json", json({ cargo: "tickets-v2", implementation: "cpp" }));
-  await assert.rejects(checkSDK(project, read), /Missing sdk\/cpp\/clang/);
-  input.set(clang, json("changed"));
-  await assert.rejects(checkSDK(project, read), /differs/);
-  const cppSdk = await fingerprint(new Map([[clang, input.get(clang)], [rustc, rust]]));
-  project.set("pside.lock", lock(cppSdk));
-  assert.equal(await checkSDK(project, read), cppSdk);
+test("mixed builds check the actual Clang bytes against the SDK before compilation", async () => {
+  const inputs = JSON.parse(await readFile(new URL("../source-setup.json", import.meta.url)));
+  const clang = await loadClang();
+  assert.equal(await sha(clang), inputs.files["sdk/cpp/clang.wasm"].sha256);
+  await assert.rejects(
+    loadClang(path => path === "cpp/clang.wasm" ? new Uint8Array([0]) : localInput("sdk/" + path)),
+    /Incorrect clang.wasm/,
+  );
+});
+
+test("the full Cargo catalog includes files outside the prefetch list", async () => {
+  const inputs = JSON.parse(await readFile(new URL("../source-setup.json", import.meta.url)));
+  const graph = JSON.parse(new TextDecoder().decode(await localInput("sdk/cargo/manifest.json")));
+  const hints = new Set(JSON.parse(new TextDecoder().decode(await localInput("sdk/cargo/prefetch.json"))));
+  assert.equal(graph.files.length, 300);
+  assert.ok(hints.size > 0 && hints.size < graph.files.length);
+  const catalog = new Set(graph.files.map(f => f.sha256));
+  for (const hash of hints) assert.ok(catalog.has(hash));
+  assert.equal(graph.compilerSha256, inputs.files["sdk/rust/rustc.wasm"].sha256);
+  const actual = Object.keys(inputs.files).filter(path => path.startsWith("sdk/cargo/files/"));
+  assert.deepEqual(actual.sort(), graph.files.map(f => "sdk/cargo/files/" + f.sha256).sort());
+});
+
+const hints = async () => new TextEncoder().encode(JSON.stringify(["hot"]));
+test("a cold input has metadata, and a real read retries once in a clean volume", async () => {
+  const attempts = [];
+  const path = "/deps/optional.rlib";
+  const file = { path, sha256: "optional", size: 3 };
+  const bytes = new Uint8Array([1, 2, 3]);
+  const result = await withCargoInputs(async attempt => {
+    const fs = new MemFS();
+    attempts.push(fs);
+    mountInput(fs, file, attempt.prefetch ? null : bytes, attempt);
+    assert.ok(fs.get("/deps").children.has("optional.rlib"));
+    if (attempt.prefetch) {
+      const entry = fs.get(path);
+      entry.statOnly = true;
+      assert.equal(entry.data.byteLength, bytes.length);
+      delete entry.statOnly;
+      assert.equal(attempt.missing, undefined);
+      fs.writeFile("/partial", bytes);
+      // Even a macro catching an input error cannot publish partial results.
+      assert.throws(() => fs.readFile(path), /Deferred SDK input/);
+      return "partial result";
+    }
+    assert.equal(fs.readFile("/partial"), null);
+    return fs.readFile(path);
+  }, () => {}, null, hints);
+  assert.deepEqual(result, bytes);
+  assert.equal(attempts.length, 2);
+});
+
+test("missing hints load the full SDK and real compiler failures are never masked", async () => {
+  const absent = async () => { throw Error("no hints"); };
+  await withCargoInputs(async attempt => {
+    assert.equal(attempt.prefetch, undefined);
+  }, () => {}, null, absent);
+  let count = 0;
+  await assert.rejects(withCargoInputs(async () => {
+    count++;
+    throw Error("real compilation failure");
+  }, () => {}, null, hints), /real compilation failure/);
+  assert.equal(count, 1);
 });

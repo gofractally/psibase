@@ -1,7 +1,7 @@
 // Clean two-pass build of pinned app packages. The first API rlib breaks
 // the include_bytes! cycle. Only regenerated schemas feed the shipped code.
 import { optimizeService } from "./cargo-opt.mjs";
-import { cargoDriver, fundingProfile } from "./cargo-driver.mjs";
+import { cargoDriver, fundingProfile, withCargoInputs } from "./cargo-driver.mjs";
 import {
   schemaExterns,
   schemaPaths,
@@ -103,8 +103,13 @@ export function validateCargo(project, m, app) {
       );
   }
 }
-export async function buildCargo(project, log = () => {}) {
-  const driver = await cargoDriver(project, log);
+export async function buildCargo(project, log = () => {}, observe) {
+  return withCargoInputs(
+    attempt => compileCargo(project, log, attempt), log, observe,
+  );
+}
+async function compileCargo(project, log, attempt) {
+  const driver = await cargoDriver(project, log, attempt);
   const { root } = driver;
   const { account, modules, interfaces, paths, generator, generate, externs } =
     profile(driver.units.has("give"));
