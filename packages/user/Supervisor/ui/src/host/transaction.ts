@@ -12,7 +12,7 @@ import * as psio from "../../../../../../external/psio/js/src/index";
 import { actionMethod } from "../method-number";
 
 const { record, field, list, optional, nested } = psio;
-const { bytes, utf8, u8, u16, u32, u64, i64, bool } = psio;
+const { bytes, fixedBytes, utf8, u8, u16, u32, u64, i64, bool } = psio;
 
 /** An AccountNumber and a MethodNumber are their u64. */
 const account = u64;
@@ -129,6 +129,82 @@ export const transactionOfSigned = (packed: Uint8Array): Uint8Array => readSigne
 /** A packed `SignedTransaction` of a packed `Transaction` and its proofs. */
 export const packSignedTransaction = (transaction: Uint8Array, proofs: Uint8Array[]): Uint8Array =>
     SignedTransaction.encodeChecked({ transaction, proofs, subjectiveData: null });
+
+// ---- THE NEXT FORM (doc/consensus/claims.md; gofractally/psibase#3275, #3274) ----
+//
+// The header loses the 4 bytes of the named block's id and gains the 2 of the budget for the transaction's proofs
+// (13 bytes, so a `Transaction` begins `15000000`); a claim names its checker by the 8 bytes of its code's id, not
+// by an account. `Action` and `SignedTransaction` are what they were: the outer record does not look inside the
+// transaction it carries, so `signedOf`, `transactionOfSigned` and `packSignedTransaction` above serve both forms.
+//
+// NO NODE SPEAKS THESE BYTES YET, and nothing of the host calls what follows: the records stand beside the present
+// ones, held to doc/consensus/vectors/signed-transaction.json (transaction-next.test.ts), until every caller moves
+// in one change and the present form leaves.
+
+const NextTapos = record("Tapos", { expiration: i64, flags: u16, refBlockIndex: u8, claimBudget: u16 }, { fixed: true });
+const NextClaim = record("Claim", { verifier: fixedBytes(8), rawData: bytes });
+const NextTransaction = record("Transaction", { tapos: NextTapos, actions: list(Action), claims: list(NextClaim) });
+
+/** The next form's header. `flags`: 1 do not broadcast, 2 sequenced; the chain refuses any other bit. `claimBudget`: the 16-bit pattern of the budget for the proofs of the transaction's claims, 0 with no claim. */
+export type NextTapos = { /** Seconds since the epoch; of a sequenced transaction, its sequence. */ expiration: bigint; flags: number; refBlockIndex: number; claimBudget: number };
+/** One claim of the next form as the chain reads it: the 8 bytes of the id of the code that checks it, and the claim's bytes. */
+export type NextClaim = { verifier: Uint8Array; data: Uint8Array };
+
+const KNOWN_FLAGS = 1 | 2;
+
+/** The packed `Transaction` of the next form, as `packTransaction` packs the present one. Throws on flags the chain refuses and on a verifier that is not 8 bytes. */
+export const packNextTransaction = (
+    actions: { sender: string | bigint; service: string | bigint; method: string | bigint; data: Uint8Array }[],
+    tapos: NextTapos = { expiration: 0n, flags: 0, refBlockIndex: 0, claimBudget: 0 },
+    claims: NextClaim[] = [],
+): Uint8Array => {
+    const number = (account: string | bigint) => {
+        const n = typeof account === "bigint" ? account : accountNumber(account);
+        if (n === undefined) throw new Error(`not an account: ${account}`);
+        return n;
+    };
+    if (tapos.flags & ~KNOWN_FLAGS) throw new Error("flags with a bit the chain refuses");
+    if (claims.some((c) => c.verifier.length !== 8)) throw new Error("a claim's verifier is 8 bytes");
+    return NextTransaction.encodeChecked({
+        tapos,
+        actions: actions.map((a) => ({
+            sender: number(a.sender),
+            service: number(a.service),
+            method: actionMethod(a.method),
+            rawData: a.data,
+        })),
+        claims: claims.map((c) => ({ verifier: c.verifier, rawData: c.data })),
+    });
+};
+
+/** A packed `Transaction` of the next form, read strictly, as `read` reads the present one: its one form only, and no flags the chain refuses. The present form's bytes are not one. */
+const readNext = (packed: Uint8Array) => {
+    if (!NextTransaction.validate(packed).ok) throw new Error("not a packed transaction");
+    const tx = NextTransaction.decode(packed);
+    const again = NextTransaction.encodeChecked(tx);
+    if (again.length !== packed.length || again.some((b: number, i: number) => b !== packed[i])) throw new Error("not a packed transaction in its one form");
+    if (tx.tapos.flags & ~KNOWN_FLAGS) throw new Error("a transaction whose flags have a bit the chain refuses");
+    return tx;
+};
+
+/** The header of a packed `Transaction` of the next form. Throws on bytes that are not exactly one. */
+export const nextTaposOf = (packed: Uint8Array): NextTapos => {
+    const { tapos } = readNext(packed);
+    return { expiration: tapos.expiration, flags: tapos.flags, refBlockIndex: tapos.refBlockIndex, claimBudget: tapos.claimBudget };
+};
+
+/** The actions of a packed `Transaction` of the next form, in order. Throws as `nextTaposOf` does. */
+export const nextActionsOf = (packed: Uint8Array): PackedAction[] =>
+    readNext(packed).actions.map((a: { sender: bigint; service: bigint; method: bigint; rawData: Uint8Array }) => ({
+        sender: a.sender,
+        service: a.service,
+        method: a.method,
+        data: a.rawData,
+    }));
+
+/** The claims of a packed `Transaction` of the next form, in order. Throws as `nextTaposOf` does. */
+export const nextClaimsOf = (packed: Uint8Array): NextClaim[] =>
+    readNext(packed).claims.map((c: { verifier: Uint8Array; rawData: Uint8Array }) => ({ verifier: c.verifier, data: c.rawData }));
 
 // ---- the arguments of the two fuel actions ----
 
