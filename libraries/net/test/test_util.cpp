@@ -154,9 +154,6 @@ static Tapos getTapos(const BlockInfo& info)
 {
    Tapos result;
    result.expiration = std::chrono::time_point_cast<Seconds>(info.header.time) + Seconds(2);
-   std::memcpy(&result.refBlockSuffix,
-               info.blockId.data() + info.blockId.size() - sizeof(result.refBlockSuffix),
-               sizeof(result.refBlockSuffix));
    result.refBlockIndex = (info.header.blockNum) & 0x7f;
    return result;
 }
@@ -165,10 +162,6 @@ static Tapos getTapos(psibase::BlockContext* ctx)
 {
    Tapos result;
    result.expiration = std::chrono::time_point_cast<Seconds>(ctx->current.header.time) + Seconds(1);
-   std::memcpy(&result.refBlockSuffix,
-               ctx->current.header.previous.data() + ctx->current.header.previous.size() -
-                   sizeof(result.refBlockSuffix),
-               sizeof(result.refBlockSuffix));
    result.refBlockIndex = (ctx->current.header.blockNum - 1) & 0x7f;
    return result;
 }

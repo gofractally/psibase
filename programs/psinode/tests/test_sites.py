@@ -407,7 +407,7 @@ class TestSites(unittest.TestCase):
             tapos = a.get_tapos(timeout=seconds, flags=1)
             root = urllib3.util.parse_url(a.url).host
             return a.pack_signed_transaction(Transaction(tapos, actions=[
-                Action(account, 'transact', 'loginSys', rawData=psio.to_pssz((root,), tuple[str]))], claims=[]), [])
+                Action(account, 'transact', 'loginSys', rawData=psio.to_pssz((root, 0), tuple[str, psio.u32]))], claims=[]), [])
         def present(packed):
             return transact.post('/login', headers={'Content-Type': 'application/octet-stream', 'Accept': 'application/json'}, data=packed)
         once = signed_login('alice', 120)

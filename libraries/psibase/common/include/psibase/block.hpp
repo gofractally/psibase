@@ -117,9 +117,11 @@ namespace psibase
    // * Reference block's number must be either:
    //    * One of the most-recent 128 blocks. For this case, refBlockIndex = blockNum & 0x7f
    //    * A multiple of 8192. For this case, refBlockIndex = (blockNum >> 13) | 0x80
-   // * refBlockSuffix = last 4 bytes of the block ID, bit-casted to uint32_t.
+   // * The whole id of that block is part of what the transaction's keys
+   //   sign (psibase/claims.hpp, signedHash): a transaction signed for a
+   //   block verifies on no chain without that block.
    //
-   // Transact maintains block suffixes for:
+   // The node keeps the whole ids (its record of recent blocks) of:
    // * The most-recent 128 blocks. This allows transactions to depend on other recent transactions.
    // * The most-recent 128 blocks which have block numbers which are a multiple of 8192. This gives
    //   users which sign transactions offline plenty of time to do so.

@@ -7,7 +7,9 @@ an account and a method are 64-bit numbers on the wire and their names in
 text.
 '''
 
+import hashlib
 import json
+import struct
 from dataclasses import dataclass
 from typing import Annotated, Any, Optional
 
@@ -92,10 +94,69 @@ class Claim:
 @psio.record(definition_will_not_change=True)
 @dataclass
 class Tapos:
+    '''A transaction's header: 13 bytes (doc/consensus/claims.md)'''
     expiration: psio.TimePointSec
-    refBlockSuffix: u32
     flags: u16
     refBlockIndex: u8
+    claimBudget: u16
+
+# What a key signs, the head a signer reads and the budget for a
+# transaction's proofs (doc/consensus/claims.md). The twins of
+# libraries/psibase/common/include/psibase/claims.hpp and
+# rust/psibase/src/claims.rs, for the scripts that sign.
+
+TRANSACTION_TAG = b'psibase:transaction:v1'
+# In place of a block's id for a sign-in, which names no block
+NO_BLOCK_ID = bytes(32)
+
+def signed_hash(block_id, transaction_id):
+    '''What a key signs for a transaction: SHA-256 of the tag, the whole id
+    of the block it names and the transaction's id (86 bytes)'''
+    if len(block_id) != 32 or len(transaction_id) != 32:
+        raise ValueError('a block id and a transaction id are 32 bytes each')
+    return hashlib.sha256(TRANSACTION_TAG + bytes(block_id) + bytes(transaction_id)).digest()
+
+def unpack_signing_head(packed):
+    '''The answer of GET /common/tapos/head, 67 packed bytes, as a dict:
+    headNum, headTime (whole seconds), refBlockIndex, refBlockNum,
+    refBlockId (bytes), isFinal, claimGasLimit, claimGasSetup'''
+    packed = bytes(packed)
+    if len(packed) < 67 or packed[0] < 66 or len(packed) != 1 + packed[0]:
+        raise ValueError('not a packed SigningHead: %d bytes' % len(packed))
+    num, seconds, index, ref_num, ref_id, final, limit, setup = struct.unpack_from('<IqBI32sBQQ', packed, 1)
+    return {'headNum': num, 'headTime': seconds, 'refBlockIndex': index, 'refBlockNum': ref_num,
+            'refBlockId': ref_id, 'isFinal': final != 0, 'claimGasLimit': limit, 'claimGasSetup': setup}
+
+CLAIM_GAS_TOP = 1048512
+# PROVISIONAL, until the engines are measured: what the check of one
+# signature may use beyond its setup, for every standard checker
+SIGNATURE_CHECK_GAS = 50000000
+
+def claim_gas_value(pattern):
+    '''The share of CLAIM_GAS_TOP a 16-bit pattern stands for'''
+    e, m = pattern >> 13, pattern & 0x1fff
+    return m if e == 0 else (8192 + m) << (e - 1)
+
+def claim_gas(limit, pattern):
+    '''The gas a pattern states under the limit, rounded down'''
+    return limit * claim_gas_value(pattern) // CLAIM_GAS_TOP
+
+def claim_budget(limit, setup, needs):
+    '''The smallest pattern whose gas covers the setup and the need of
+    every claim; 0 for no claim; None where the whole limit does not'''
+    if not needs:
+        return 0
+    needed = len(needs) * setup + sum(needs)
+    if claim_gas(limit, 0xffff) < needed:
+        return None
+    lo, hi = 0, 0xffff
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if claim_gas(limit, mid) >= needed:
+            hi = mid
+        else:
+            lo = mid + 1
+    return lo
 
 @dataclass(init=False)
 class Transaction:

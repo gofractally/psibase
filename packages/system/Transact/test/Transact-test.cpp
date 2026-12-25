@@ -70,7 +70,10 @@ namespace
       KeyPair       key;
    };
 
-   SignedTransaction signTransaction(Transaction trx, const std::vector<KeyWithAccount>& keys)
+   // (each key signs what a key signs on the chain: TestChain::hashToSign)
+   SignedTransaction signTransaction(TestChain&                         t,
+                                     Transaction                        trx,
+                                     const std::vector<KeyWithAccount>& keys)
    {
       for (auto& [account, key] : keys)
          trx.claims.push_back({
@@ -79,7 +82,7 @@ namespace
          });
       SignedTransaction signedTrx;
       signedTrx.transaction = psio::shared_pssz<Transaction>{trx};
-      auto hash             = sha256(signedTrx.transaction.data(), signedTrx.transaction.size());
+      auto hash             = t.hashToSign(signedTrx);
       for (auto& [account, key] : keys)
       {
          auto proof = sign(key.second, hash);
@@ -171,9 +174,9 @@ namespace
 
 struct LoginInterface
 {
-   void loginSys(std::string rootHost);
+   void loginSys(std::string rootHost, std::uint32_t nonce);
 };
-PSIO_REFLECT(LoginInterface, method(loginSys, rootHost))
+PSIO_REFLECT(LoginInterface, method(loginSys, rootHost, nonce))
 
 namespace
 {
@@ -200,7 +203,7 @@ TEST_CASE("Test login")
                                  std::chrono::system_clock::now()) +
                              std::chrono::seconds(10),
                      .flags = Tapos::do_not_broadcast_flag};
-   Transaction trx{.tapos = tapos, .actions = {login.loginSys("psibase.io")}};
+   Transaction trx{.tapos = tapos, .actions = {login.loginSys("psibase.io", 1)}};
 
    // User with no key
    {
@@ -219,6 +222,38 @@ TEST_CASE("Test login")
       SignedTransaction strx{psio::shared_pssz<Transaction>{trx}};
       auto reply = t.post(Transact::service, "/login", PsszBody{std::move(strx)});
       CHECK(static_cast<int>(reply.status) == 400);
+   }
+
+   // Two sign-ins of one second: the same account, host and expiration,
+   // told apart by their number alone. The second is another sign-in and
+   // is taken; before the number was part of a sign-in it was the same
+   // bytes as the first and was refused as spent.
+   {
+      Transaction other{.tapos = tapos, .actions = {login.loginSys("psibase.io", 2)}};
+      REQUIRE(other.tapos.expiration == trx.tapos.expiration);
+      SignedTransaction strx{psio::shared_pssz<Transaction>{other}};
+      auto reply = t.post(Transact::service, "/login", PsszBody{std::move(strx)});
+      CHECK(static_cast<int>(reply.status) == 200);
+   }
+   // A sign-in without its number is not a sign-in
+   {
+      Action old{.sender  = alice,
+                 .service = getUser,
+                 .method  = MethodNumber{"loginSys"},
+                 .rawData = psio::to_pssz(std::tuple{std::string{"psibase.io"}})};
+      Transaction       without{.tapos = tapos, .actions = {old}};
+      SignedTransaction strx{psio::shared_pssz<Transaction>{without}};
+      bool              refused = false;
+      try
+      {
+         refused = static_cast<int>(
+                       t.post(Transact::service, "/login", PsszBody{std::move(strx)}).status) >= 400;
+      }
+      catch (std::exception&)
+      {
+         refused = true;
+      }
+      CHECK(refused);
    }
 
    // The same as JSON: another login (it expires a second later)
@@ -269,14 +304,42 @@ TEST_CASE("Test login")
    }
    // Claim without signature
    {
-      SignedTransaction strx{t.signTransaction(trx, {aliceKeys})};
+      SignedTransaction strx{t.signLogin(trx, {aliceKeys})};
       strx.proofs.clear();
       auto reply = t.post(Transact::service, "/login", PsszBody{std::move(strx)});
       CHECK(static_cast<int>(reply.status) >= 400);
    }
-   // Correct signature
+   // Signed as a transaction for a block is signed (the hash with a
+   // block's id, here the head's): no sign-in. A sign-in names no block.
    {
-      SignedTransaction strx{t.signTransaction(trx, {aliceKeys})};
+      Transaction named = trx;
+      named.actions     = {login.loginSys("psibase.io", 5)};
+      t.fillTapos(named, 10);
+      // (as the sign-in above in all but the block it names)
+      named.tapos.expiration = trx.tapos.expiration;
+      named.tapos.flags      = Tapos::do_not_broadcast_flag;
+      REQUIRE(t.kvGet<RecentBlockRow>(RecentBlockRow::db, recentBlockKey(named.tapos.refBlockIndex))
+                  .has_value());
+      SignedTransaction strx{t.signTransaction(named, {aliceKeys})};
+      auto reply = t.post(Transact::service, "/login", PsszBody{std::move(strx)});
+      CHECK(static_cast<int>(reply.status) >= 400);
+   }
+   // Signed over the transaction's id alone, as a sign-in was before
+   {
+      Transaction second = trx;
+      second.actions     = {login.loginSys("psibase.io", 3)};
+      SignedTransaction strx{t.signLogin(second, {aliceKeys})};
+      const auto id    = sha256(strx.transaction.data(), strx.transaction.size());
+      const auto proof = sign(aliceKeys.second, id);
+      strx.proofs[0]   = {proof.begin(), proof.end()};
+      auto reply       = t.post(Transact::service, "/login", PsszBody{std::move(strx)});
+      CHECK(static_cast<int>(reply.status) >= 400);
+   }
+   // Correct signature: the hash with 32 zero bytes in the block's place
+   {
+      Transaction second = trx;
+      second.actions     = {login.loginSys("psibase.io", 4)};
+      SignedTransaction strx{t.signLogin(second, {aliceKeys})};
 
       auto token = t.post<LoginReply>(Transact::service, "/login", PsszBody{std::move(strx)})
                        .access_token;
@@ -284,6 +347,78 @@ TEST_CASE("Test login")
       auto user   = client.get<std::optional<AccountNumber>>("/");
       CHECK(user == std::optional{alice});
    }
+}
+
+// What a signer reads before it signs (doc/consensus/claims.md, section
+// 8): GET /common/tapos/head, one packed record of 67 bytes. The block it
+// names is the newest final block, with the id the chain's record of
+// recent blocks holds for it; and a transaction built from the answer
+// alone, signed over the hash with that id, is applied.
+TEST_CASE("The head a signer reads names a block of the record, and what is signed for it is taken")
+{
+   DefaultTestChain t;
+   auto             alice = t.addAccount("alice", aliceKeys.first);
+   for (int i = 0; i < 3; ++i)
+      t.startBlock();
+   auto reply = t.asyncGet(Transact::service, "/common/tapos/head").get();
+   REQUIRE(reply.status == HttpStatus::ok);
+   CHECK(reply.contentType == "application/octet-stream");
+   CHECK(reply.body.size() == 67);
+   REQUIRE(psio::validate_pssz<SigningHead>(reply.body).ok());
+   const auto head = psio::from_pssz<SigningHead>(reply.body);
+
+   // The chain as its rows say it
+   const auto status = t.kvGet<StatusRow>(StatusRow::db, statusKey()).value();
+   REQUIRE(status.head.has_value());
+   CHECK(head.headNum == status.head->header.blockNum);
+   CHECK(head.headTime == std::chrono::floor<Seconds>(status.head->header.time));
+   // The newest final block: the head's commitNum, on this chain at most
+   // a block or two behind the head
+   const BlockNum finalNum = status.head->header.commitNum;
+   REQUIRE(finalNum >= 2);
+   REQUIRE(head.headNum - finalNum < 128);
+   CHECK(head.isFinal);
+   CHECK(head.refBlockNum == finalNum);
+   CHECK(head.refBlockIndex == finalNum % 128);
+   const auto row = t.kvGet<RecentBlockRow>(RecentBlockRow::db, recentBlockKey(finalNum % 128));
+   REQUIRE(row.has_value());
+   CHECK(head.refBlockId == row->blockId);
+   // (an id begins with its block's number, and the block log has the
+   // same id for that block)
+   for (int i = 0; i < 4; ++i)
+      CHECK(head.refBlockId[i] == static_cast<std::uint8_t>(finalNum >> (24 - 8 * i)));
+   if (finalNum == head.headNum)
+      CHECK(head.refBlockId == status.head->blockId);
+   // The provisional pair
+   CHECK(head.claimGasLimit == 4'294'967'296);
+   CHECK(head.claimGasSetup == 100'000);
+
+   // A signer that has the answer and nothing else
+   auto        accounts = transactor<Accounts>{alice, Accounts::service};
+   Transaction trx;
+   trx.tapos.expiration    = head.headTime + Seconds{5};
+   trx.tapos.refBlockIndex = head.refBlockIndex;
+   // (the smallest pattern whose gas covers one setup and one check of a
+   // signature: 50,100,000 of 4,294,967,296)
+   const auto budget = claim_gas::smallest(head.claimGasLimit, head.claimGasSetup + 50'000'000);
+   REQUIRE(budget.has_value());
+   trx.tapos.claimBudget = *budget;
+   trx.actions           = {accounts.setAuthServ(AuthAny::service)};
+   trx.claims            = {{.service = verifysig,
+                             .rawData = {aliceKeys.first.data.begin(), aliceKeys.first.data.end()}}};
+   SignedTransaction signedTrx;
+   signedTrx.transaction = psio::shared_pssz<Transaction>{trx};
+   const auto  id        = sha256(signedTrx.transaction.data(), signedTrx.transaction.size());
+   std::string bytes     = "psibase:transaction:v1";
+   bytes.append(reinterpret_cast<const char*>(head.refBlockId.data()), 32);
+   bytes.append(reinterpret_cast<const char*>(id.data()), id.size());
+   const auto proof = sign(aliceKeys.second, sha256(bytes.data(), bytes.size()));
+   signedTrx.proofs = {{proof.begin(), proof.end()}};
+   auto trace       = awaitTrace(t, t.asyncPost(Transact::service, "/push_transaction?wait_for=block",
+                                                PsszBody{std::move(signedTrx)}));
+   INFO(trace.error.value_or(""));
+   CHECK(!trace.error);
+   CHECK(t.from("alice"_a).to<Accounts>().getAuthOf(alice).returnVal() == AuthAny::service);
 }
 
 // The deepest path through this service that a node takes: a transaction
@@ -378,13 +513,78 @@ TEST_CASE("Test push_transaction")
          CHECK(t.from(Accounts::service).to<Accounts>().getAuthOf(alice).returnVal() ==
                AuthSig::AuthSig::service);
       }
+      // WHAT THE KEY SIGNS IS THE HASH WITH THE WHOLE ID OF THE BLOCK THE
+      // TRANSACTION NAMES (doc/consensus/claims.md; "Valid" above is the
+      // transaction signed so). The same key over anything else is no
+      // signature.
+      SECTION("Signed over the transaction's id alone")
+      {
+         const auto id    = sha256(trx.transaction.data(), trx.transaction.size());
+         const auto proof = sign(aliceKeys.second, id);
+         trx.proofs[0]    = {proof.begin(), proof.end()};
+         CHECK(httpPush(trx).failed("signature invalid"));
+         CHECK(t.from(Accounts::service).to<Accounts>().getAuthOf(alice).returnVal() ==
+               AuthSig::AuthSig::service);
+      }
+      SECTION("Signed for another block whose id ends with the same 4 bytes")
+      {
+         // (all a transaction said of its block before was those 4 bytes:
+         // this signature was taken)
+         const std::uint8_t slot  = trx.transaction->tapos().refBlockIndex();
+         const auto         named = t.kvGet<RecentBlockRow>(RecentBlockRow::db, recentBlockKey(slot));
+         REQUIRE(named.has_value());
+         auto other = named->blockId;
+         other[4] ^= 1;
+         REQUIRE(std::equal(other.end() - 4, other.end(), named->blockId.end() - 4));
+         const auto id = sha256(trx.transaction.data(), trx.transaction.size());
+         std::string bytes = "psibase:transaction:v1";
+         bytes.append(reinterpret_cast<const char*>(other.data()), other.size());
+         bytes.append(reinterpret_cast<const char*>(id.data()), id.size());
+         const auto proof = sign(aliceKeys.second, sha256(bytes.data(), bytes.size()));
+         trx.proofs[0]    = {proof.begin(), proof.end()};
+         CHECK(httpPush(trx).failed("signature invalid"));
+         CHECK(t.from(Accounts::service).to<Accounts>().getAuthOf(alice).returnVal() ==
+               AuthSig::AuthSig::service);
+      }
+      SECTION("Signed for the block it names, the hash written out byte by byte")
+      {
+         const std::uint8_t slot  = trx.transaction->tapos().refBlockIndex();
+         const auto         named = t.kvGet<RecentBlockRow>(RecentBlockRow::db, recentBlockKey(slot));
+         REQUIRE(named.has_value());
+         const auto  id    = sha256(trx.transaction.data(), trx.transaction.size());
+         std::string bytes = "psibase:transaction:v1";
+         bytes.append(reinterpret_cast<const char*>(named->blockId.data()), 32);
+         bytes.append(reinterpret_cast<const char*>(id.data()), id.size());
+         REQUIRE(bytes.size() == 86);
+         const auto proof = sign(aliceKeys.second, sha256(bytes.data(), bytes.size()));
+         trx.proofs[0]    = {proof.begin(), proof.end()};
+         CHECK(httpPush(trx).succeeded());
+         CHECK(t.from("alice"_a).to<Accounts>().getAuthOf(alice).returnVal() == AuthAny::service);
+      }
+      SECTION("Names a slot that was never written")
+      {
+         // (index 129 is block 8,192's)
+         auto naming                = t.makeTransaction({accounts.setAuthServ(AuthAny::service)});
+         naming.tapos.refBlockIndex = 0x81;
+         auto signedNaming          = t.signTransaction(naming, {aliceKeys});
+         // The chain's own check of its proofs
+         CHECK(Result<void>{t.pushTransaction(signedNaming)}.failed(
+             "the transaction names a block this chain does not hold"));
+         // Pushed to a node: refused before any run is started for it
+         auto reply = t.post(Transact::service, "/push_transaction?wait_for=block",
+                             PsszBody{std::move(signedNaming)});
+         CHECK(reply.status == HttpStatus::internalServerError);
+         ownRefusalOf(reply, "the transaction names a block this chain does not hold");
+         CHECK(t.from(Accounts::service).to<Accounts>().getAuthOf(alice).returnVal() ==
+               AuthSig::AuthSig::service);
+      }
    }
 
    SECTION("Not verify service")
    {
       auto accounts = transactor<Accounts>{Accounts::service, Accounts::service};
       auto act      = accounts.newAccount("alice"_a, AuthAny::service, NewAccountMode::requireNew);
-      auto trx      = signTransaction(t.makeTransaction({std::move(act)}, 5),
+      auto trx      = signTransaction(t, t.makeTransaction({std::move(act)}, 5),
                                       {{AccountNumber{"nop"}, aliceKeys}});
 
       CHECK(httpPush(trx).failed("cannot be used in verify"));
@@ -450,7 +650,7 @@ TEST_CASE("Test push_transaction")
       auto alice    = t.addAccount("alice", aliceKeys.first);
       auto accounts = transactor<Accounts>{alice, Accounts::service};
       auto act      = accounts.setAuthServ(AuthAny::service);
-      auto trx      = signTransaction(t.makeTransaction({std::move(act)}, 5),
+      auto trx      = signTransaction(t, t.makeTransaction({std::move(act)}, 5),
                                       {{verifysig, aliceKeys}, {verify2, bobKeys}});
 
       t.startBlock();
@@ -503,7 +703,7 @@ TEST_CASE("Test push_transaction")
       auto alice    = t.addAccount("alice", aliceKeys.first);
       auto accounts = transactor<Accounts>{alice, Accounts::service};
       auto act      = accounts.setAuthServ(AuthAny::service);
-      auto trx      = signTransaction(t.makeTransaction({std::move(act)}, 5),
+      auto trx      = signTransaction(t, t.makeTransaction({std::move(act)}, 5),
                                       {{verifysig, aliceKeys}, {verifysig, bobKeys}});
 
       // make the signatures invalid
@@ -557,7 +757,7 @@ TEST_CASE("Test push_transaction")
       {
          // Sanity check to ensure that the action fails because
          // it's forbidden in verify, not because of other errors.
-         auto act = makeVerify(strx, sha256(strx.transaction.data(), strx.transaction.size()), 0);
+         auto act = makeVerify(strx, t.hashToSign(strx), 0);
          // We need a valid sender when running in a transaction.
          // The sender is irrelevant for this particular test, so
          // just pick alice.
@@ -2005,7 +2205,9 @@ namespace
                                     std::chrono::system_clock::now()) +
                                 std::chrono::seconds(10),
                         .flags = Tapos::do_not_broadcast_flag};
-      Transaction trx{.tapos = tapos, .actions = {login.loginSys("psibase.io")}};
+      // (the number tells this sign-in from every other of its second)
+      static std::uint32_t nonce = 0;
+      Transaction trx{.tapos = tapos, .actions = {login.loginSys("psibase.io", ++nonce)}};
       SignedTransaction strx{psio::shared_pssz<Transaction>{trx}};
       return t.post<LoginReply>(Transact::service, "/login", PsszBody{std::move(strx)})
           .access_token;

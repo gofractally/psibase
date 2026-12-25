@@ -28,10 +28,10 @@ class TestPsibaseTypes(unittest.TestCase):
                 Action('alice', 'ink', text, '0000')
 
     def test_transaction(self):
-        tapos = {"expiration": "1970-01-01T00:00:00Z", "refBlockSuffix": 0, "refBlockIndex": 0, "flags": 0}
+        tapos = {"expiration": "1970-01-01T00:00:00Z", "flags": 0, "refBlockIndex": 0, "claimBudget": 0}
         trx = Transaction(tapos, [Action('alice', 'ink', 'foo', '0000')], [{"service": "verify-k1", "rawData": "02030405"}])
         self.assertEqual(psio.to_pssz(trx).hex().upper(),
-                         '17000000000000000000000000000000000000170000003D00000004000000'
+                         '1500000000000000000000000000000000150000003B00000004000000'
                          '1C00000000000000008F17090000000000C00B160000000000B0290C1C0000000000'
                          '040000000C0000000000FA8F55E487710C00000002030405')
         self.assertEqual(trx.claims, [Claim('verify-k1', bytes.fromhex('02030405'))])
