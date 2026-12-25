@@ -46,6 +46,7 @@ cpp  libraries/psibase/common/include/psibase/KvMerkle.hpp
 cpp  programs/snapshot/
 rust rust/psibase/src/block.rs
 rust rust/psibase/src/block_id.rs
+rust rust/psibase/src/transaction_tree.rs
 rust rust/psibase/src/merkle.rs
 rust rust/psibase/src/kv_merkle.rs
 rust rust/psibase/src/snapshot.rs
