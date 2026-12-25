@@ -226,8 +226,8 @@ TEST_CASE("transaction tree: the vectors", "[transaction-tree][vectors]")
 
    const auto& folds = doc["folds"];
    REQUIRE(folds.IsArray());
-   REQUIRE(folds.Size() == 23);
-   int isRoot = 0, another = 0, none = 0;
+   REQUIRE(folds.Size() == 27);
+   int isRoot = 0, another = 0, none = 0, noCase = 0;
    for (const auto& f : folds.GetArray())
    {
       INFO("fold: " << f["what"].GetString());
@@ -239,6 +239,24 @@ TEST_CASE("transaction tree: the vectors", "[transaction-tree][vectors]")
       const auto path   = pathOf(f["path"]);
       const auto folded = foldTransactionTreePath(previous, leaf, f["place"].GetUint(),
                                                   f["numberOfLeaves"].GetUint(), path);
+      // An entry without a case (`of` null): a number of leaves no file
+      // can hold a tree of. There is no root to compare with; what
+      // folding gives is in `folded`.
+      if (f["of"].IsNull())
+      {
+         CHECK(f["executionRoot"].IsNull());
+         CHECK(!f["isTheRoot"].GetBool());
+         CHECK(f["numberOfLeaves"].GetUint() > (std::uint32_t{1} << 31));
+         if (f["folded"].IsNull())
+            CHECK(!folded.has_value());
+         else
+         {
+            REQUIRE(folded.has_value());
+            CHECK(*folded == *treeHash(f["folded"]));
+         }
+         ++noCase;
+         continue;
+      }
       const auto root = roots.find(f["of"].GetString());
       REQUIRE(root != roots.end());
       CHECK(root->second == *treeHash(f["executionRoot"]));
@@ -260,4 +278,6 @@ TEST_CASE("transaction tree: the vectors", "[transaction-tree][vectors]")
    CHECK(isRoot > 0);
    CHECK(another > 0);
    CHECK(none > 0);
+   // and the four of trees of more than 2^31 leaves
+   CHECK(noCase == 4);
 }
