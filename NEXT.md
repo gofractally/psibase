@@ -30,17 +30,25 @@ index is read from. A signer reads the head as 67 packed bytes from `GET /common
 verify code and stores code compressed), and the budget is stated but not metered or billed
 (step 4). `doc/consensus/claims-build.md` has the steps.
 
-**What does not work at this tip.** The package set has not been built as a whole yet: its
-last two crates (Transact's `query-auth` and `admin` plugins) were switched and
-compile-checked alone. The Supervisor's own packer still writes the old bytes, so on a chain of
-this branch a transaction the Supervisor packs itself is refused; sign-in and what Transact's
-plugins pack, sign-up by passkey, invitations, the node's admin page and the terminal client
-use the new bytes. Which browser flows work end to end is not shown until a chain of this
-branch has been booted. Two recorded files are stale and their readers red:
-the `BlockMessage` frame of `doc/consensus/vectors/peer-messages.json` (until it is captured
-again from a chain of the new form), and the list of action names in
-`libraries/psibase/common/tests/rust-twins.json` (until the C++ build writes it again: it
-still names Transact's `headTapos`).
+**Where this tip stands.** The branch was built as a whole for the first time on 25 December
+on the Linux build machine (both nodes, every package, warnings denied), four merges before
+this tip; what those four merges add has not been built there yet (see "What was run").
+
+- The Supervisor and the browser library now pack and sign the new bytes too (unit tests
+  only). NO browser has run against a chain of this branch: which browser flows work end to
+  end is not shown.
+- No chain of this branch has been booted yet at this tip; one chain of each kind of node with
+  one signed transaction is the next thing run.
+- One recorded file is stale and its reader red in both languages: the `BlockMessage` frame of
+  `doc/consensus/vectors/peer-messages.json`, until it is captured again from a chain of the
+  new form.
+- A transaction that names a slot of the record never written is refused in two wordings: by
+  the node's check of proofs with "the transaction names a block this chain does not hold",
+  and when pushed over HTTP by Transact with "transaction references non-existing block". Both
+  nodes agree; one wording is to come.
+- Written down and NOT acted on by any node or service (step 3): what an upload of code
+  states (`doc/consensus/claims.md`, section 5; `vectors/stored-code.json`). A node of this
+  branch stores code as it is given, not compressed.
 
 ## What is on it
 
@@ -57,9 +65,10 @@ still names Transact's `headTapos`).
 | The new header and `signedHash`: libraries, both nodes, Transact | to come | #3275 | whole |
 | The same: terminal client, Vault's and Invite's pages, the admin page | to come | #3275 | whole |
 | The same: Transact's plugins that sign; a plugin's GET as bytes | to come | #3275 | whole |
-| The same: the Supervisor's own packer and its readers of the head | to come | #3275 | not yet |
+| The same: the Supervisor's own packer and its readers of the head | to come | #3275 | whole |
+| The upload rule (compressed code, stated size): rules and vectors | to come | #2480 | rules only |
 | Claims by code id; code stored compressed | to come | #3275, #2480 | not yet |
-| The budget metered and billed; the size claim of a `setCode` | to come | #3275, #2480 | not yet |
+| The budget metered and billed | to come | #3275 | not yet |
 | The browser's signers, refusals and edge cases, the whole test set | to come | #3275 | not yet |
 
 ## What was run
@@ -69,24 +78,35 @@ still names Transact's `headTapos`).
 | the six members, merged | not yet | workspace-hack check: current; compare self-test: passed |
 | + the rules in the Rust library | `psibase` crate, macOS | `claims_vectors`: 8 of 8 passed |
 | + step 2, Rust half | Rust library, Rust node, macOS | see below |
-| + step 2, C++ half | not yet | vector reader alone: 20,801 assertions in 14 cases |
+| + step 2, C++ half | whole, Linux, warnings denied | see below |
 | + step 2, terminal and pages | their crates and pages, macOS | their own unit tests (see below) |
+| + the browser core, the library's reader, the upload rule | not yet as a whole | see below |
 
 Step 2, Rust half, on macOS at the tip that was merged: library `claims_vectors` 14,
 `sign_for_block` 5, unit tests 223; node `system_services` 17, `state_deltas` 14,
 `index_threads` 36, `index_vectors` 2, `ui_event_publish` 4, psinode-net `block_sections` 1,
-psitest `index` 3, the consensus simulation 127 and `delta_join` 8, all passed. psinode-net
-`golden` 11 of 12 and the library's `psio_twins` 3 of 4 (the two stale files above). The
-signers outside the library and the service tests were compiled, not run. The files of recorded
-blocks were written again by the Rust node; the C++ readers of them have not run.
+psitest `index` 3, the consensus simulation 127 and `delta_join` 8, all passed.
 
-Step 2, C++ half: written on the Linux build machine and never compiled as a whole (its vector
-reader was built alone). Its first build is of this branch.
+The whole branch on the Linux build machine, 25 December (tip `692452e4db`, then with the
+C++ half's test mends `4d7f768259`): built, no compile error in either language. Its first
+pass failed in 6 package steps on files they had just made and passed when run again; the
+cause was not found (the machine was short of memory and a job had been stopped in the same
+tree). Of the 25 test entries of the new features 20 passed at once; three were tests that
+had to follow the tree (mended, then passed: the consensus simulation's BFT set, the storage
+layout, Transact's own tests); one is the stale frame; one was two stale headers in the Db
+test's copy of the recorded rows (mended in this tip, NOT run yet). The C++ two-fork test of
+the named block ran for the first time: 29 assertions passed. Rust there: `claims_vectors` 14,
+`psio_twins` 4, `sign_for_block` 5, `state_deltas` 14, `system_services` 17, `block_sections`
+1, the simulation's named-block test 1; `golden` 11 of 12 (the stale frame). NOT built there:
+the C++ tests of psitest (that tree is set up for the Rust tester).
 
 Step 2, terminal and pages, their builders' figures at their own tips: terminal client 299
-passed and 1 more with a vault peer; common-lib 378; Vault's pages 421; Invite's pages 100; the
-admin page 293 and its wasm crate 8; Transact's plugins 34 and 11, the plugins' GET 6. No node
-and no browser was run.
+passed and 1 more with a vault peer; common-lib 395 of 401 (6 to do); the Supervisor 2,678
+passed, 16 skipped; Vault's pages 421; Invite's pages 100; the admin page 293 and its wasm
+crate 8; Transact's plugins 32 and 9, the plugins' GET 6. No node and no browser was run.
+
+This tip on macOS: the library's `claims_vectors` 18 and `psio_twins` 4 passed. Nothing else
+of it was built here.
 
 Each member was built and tested at its own tip before it was merged here; the merged state is
 built on the Linux build machine and this table says what that showed.
