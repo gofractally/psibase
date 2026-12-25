@@ -213,11 +213,11 @@ export const terminalWalk = async (handOff, { person, name, other, otherName, li
                 const frame = frameOf(other.page, "tokens");
                 const row = frame?.locator(`main [data-testid="token-row"][data-token="${chain.tokenId}"]`);
                 if (row && (await row.isVisible().catch(() => false))) {
-                    // (The wallet's list has a line only for what is not zero, gofractally/psibase#2848: a row drawn
-                    // with no "Held for you" line says that none is held.)
-                    const held = row.locator('[data-testid="token-held-for-you"]');
+                    // (The wallet's row shows one short number and carries an amount in full only where it is not
+                    // zero, gofractally/psibase#2848: a row drawn with no `data-held-for-you` says that none is held.)
+                    const held = row.locator('[data-testid="token-total"][data-held-for-you]');
                     if ((await held.count().catch(() => 1)) === 0) return { frame, held: 0 };
-                    const figure = /([\d,]+\.\d{4})/.exec(await held.innerText().catch(() => ""))?.[1];
+                    const figure = /([\d,]+\.\d{4})/.exec((await held.getAttribute("data-held-for-you").catch(() => "")) ?? "")?.[1];
                     if (figure) return { frame, held: Number(figure.replace(/,/g, "")) };
                 }
                 if (Date.now() > end) throw new Error(`${otherName}'s wallet did not come up`);

@@ -1543,4 +1543,14 @@ type ListedToken {
   status: String!
   "The accounts written `@name` in `to_claim`."
   names: [String!]!
+  """
+  THE ONE NUMBER A LIST SHOWS OF THE TOKEN: all of it that is the
+  person's, wherever it is kept (Yours and Held for you; not Held by
+  you, which is somebody else's), at [`own_list::TOTAL_DIGITS`]
+  digits, cut down and never rounded up, so that it never says more
+  than there is: "98.00", "0.01500", "1,234", "90.00K", "1.234M";
+  "0" where nothing of it is the person's. `figures` has the
+  amounts in full, for the token's own screen.
+  """
+  total: String!
 }

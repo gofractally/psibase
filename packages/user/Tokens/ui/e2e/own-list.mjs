@@ -2,7 +2,8 @@
 // at a desk's width and at a phone's. One new account, which creates nine tokens (a list long enough to be searched)
 // and mints some of each:
 //
-//   1. the list: no count of the tokens, a line only for what is not zero, in the order of the tokens' numbers;
+//   1. the list: no count of the tokens, ONE NUMBER a token (a few digits, cut down; the amounts in full are told
+//      with it and none of them is zero), in the order of the tokens' numbers;
 //   2. a name of one's own for a token: given on the token's screen, shown at once in the list with the token's unique
 //      name under it, nothing loaded again; at most 24 characters; Escape leaves it; an empty name takes it away;
 //      nothing of it in the page's own storage; still there after the page is loaded again (the plugin keeps it);
@@ -62,14 +63,21 @@ const fits = async (what, tab = page) => {
 
 // THE LIST, AS IT IS DRAWN.
 const LIST = 'main [data-testid="token-list"]';
-/** Its rows in the order drawn: the token, the person's own name for it, its unique name, its figures. */
+/**
+ * Its rows in the order drawn: the token, the person's own name for it, its unique name, THE ONE NUMBER the row shows
+ * (`totals`: one is drawn), and the amounts in full that the number is told with (`figures`: those that are not zero, by their kind).
+ */
 const rows = (tab = page) =>
     tab.locator(`${LIST} [data-testid="token-row"]`).evaluateAll((els) =>
         els.map((el) => ({
             id: Number(el.getAttribute("data-token")),
             own: el.querySelector('[data-testid="token-own-name"]')?.textContent.trim() ?? "",
             unique: el.querySelector('[data-testid="token-name"]')?.textContent.trim() ?? "",
-            figures: [...el.querySelectorAll("[data-figure]")].map((f) => [f.getAttribute("data-figure"), f.querySelector("dd")?.textContent.trim() ?? ""]),
+            totals: [...el.querySelectorAll('[data-testid="token-total"]')].map((t) => t.textContent.trim()),
+            figures: ["yours", "held-for-you", "held-by-you"].flatMap((which) => {
+                const full = el.querySelector('[data-testid="token-total"]')?.getAttribute(`data-${which}`);
+                return full ? [[which, full]] : [];
+            }),
             link: el.tagName === "A",
         })),
     );
@@ -113,6 +121,13 @@ const nameIt = async (name, tab = page) => {
     await h.field.press("Enter");
     await h.form.waitFor({ state: "detached", timeout: T });
 };
+
+// WHAT IS MINTED OF EACH: ten times its place, and of the last a larger amount with more digits than a row shows, so
+// that the list's one number is seen CUT (not rounded up: 123,456.78 is "123.4K") and the amount in full beside it.
+const LARGE = NAMES.length - 1;
+const minted = (at) => (at === LARGE ? "123456.78" : String((at + 1) * 10));
+const inFull = (at) => (at === LARGE ? "123,456.78" : `${(at + 1) * 10}.00`);
+const oneNumber = (at) => (at === LARGE ? "123.4K" : `${(at + 1) * 10}.00`);
 
 /** The tokens this walk made, by their names: their numbers. */
 const made = new Map();
@@ -161,17 +176,17 @@ await step(p, `${A} creates ${NAMES.length} tokens and mints some of each: a lis
         made.set(name, id);
         await owned().and(page.locator(`[data-token="${id}"]`)).getByRole("button", { name: "Mint" }).click();
         const dialog = page.getByRole("dialog");
-        await dialog.locator("#amount-dialog-amount").fill(String((at + 1) * 10));
+        await dialog.locator("#amount-dialog-amount").fill(minted(at));
         await dialog.getByRole("button", { name: "Mint", exact: true }).click();
         await dialog.waitFor({ state: "detached", timeout: T });
         // (Said beside the list, under the tokens the account issues: how much of it is out.)
-        await main().locator(`[data-testid="issued-row"][data-token="${id}"]`).getByText(`${(at + 1) * 10}.00 of`).waitFor({ timeout: T });
+        await main().locator(`[data-testid="issued-row"][data-token="${id}"]`).getByText(`${inFull(at)} of`).waitFor({ timeout: T });
     }
     check(loads === 0, `the page was loaded again ${loads} time(s)`);
     return [...made].map(([name, id]) => `${name} #${id}`).join(", ");
 });
 
-await step(p, "the list says no number of tokens, has a line only for what is not zero, and is in the order of the tokens' numbers", async () => {
+await step(p, "the list says no number of tokens, has one number a token (cut to a few digits, none of zeros), and is in the order of the tokens' numbers", async () => {
     await nav("Wallet");
     const mine = [...made.values()];
     await until("the tokens made are not all listed", async () => {
@@ -186,13 +201,15 @@ await step(p, "the list says no number of tokens, has a line only for what is no
     const count = text.match(/\b\d+ tokens?\b/);
     check(!count, `the page counts the tokens: "${count?.[0]}"`);
     for (const r of drawn) {
+        check(r.totals.length === 1, `token ${r.id} is listed with ${r.totals.length} numbers, not one: ${r.totals.join(" | ")}`);
         check(r.figures.length > 0, `token ${r.id} is listed with no figure at all`);
         for (const [which, figure] of r.figures) check(/[1-9]/.test(figure), `token ${r.id} has a line of zeros: ${which} ${figure}`);
         check(r.own === "", `token ${r.id} has a name nobody gave it: ${r.own}`);
     }
     for (const [at, name] of NAMES.entries()) {
         const r = drawn.find((x) => x.id === made.get(name));
-        check(r.figures.length === 1 && r.figures[0][0] === "yours" && r.figures[0][1] === `${(at + 1) * 10}.00`, `${name} is listed with ${JSON.stringify(r.figures)}`);
+        check(r.figures.length === 1 && r.figures[0][0] === "yours" && r.figures[0][1] === inFull(at), `${name} is listed with ${JSON.stringify(r.figures)}`);
+        check(r.totals[0] === oneNumber(at), `${name}'s one number reads ${r.totals[0]}, not ${oneNumber(at)}`);
         check(r.unique.endsWith(`.${name}`), `${name} is called ${r.unique}`);
     }
     await page.screenshot({ path: `${shots}/own-list-desk.png`, fullPage: true });

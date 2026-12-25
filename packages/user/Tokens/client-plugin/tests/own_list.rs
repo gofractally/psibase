@@ -248,6 +248,9 @@ fn the_list_has_a_line_only_for_what_is_not_zero() {
     // psi keeps the bond for alice: nothing of it is in her own balance.
     assert_eq!(figure_labels(&list.token(5)), vec!["Held for you"]);
     assert_eq!(list.token(5)["figures"][0]["figure"], "5.0000");
+    // The one number of each: all of it that is alice's, wherever kept.
+    assert_eq!(list.token(1)["total"], "5.000");
+    assert_eq!(list.token(5)["total"], "5.000");
     assert_eq!(list.token(5)["ownName"], "");
     assert_eq!(list.token(5)["tokenName"], "psi.b2612201550");
     assert_eq!(list.token(5)["route"], "/token/5");
@@ -700,6 +703,109 @@ fn ids(list: &api::TokenList) -> Vec<Vec<u32>> {
         .iter()
         .map(|group| group.tokens.iter().map(|t| t.token.id).collect())
         .collect()
+}
+
+/// THE ONE NUMBER OF A TOKEN IN THE LIST (the owner, 2026-12-22: "these
+/// shoul be boiled down to 1 number with a fixed number of sig digites
+/// util you open them"): four digits, CUT DOWN. The faults this catches:
+/// a number rounded up (a list that says 10.00K of 9,999.9 says more
+/// than there is); every decimal place of a small amount; a large amount
+/// written out; places a token does not have; a count of digits under
+/// three (which no scale can be written in).
+#[test]
+fn the_one_number_is_four_digits_cut_down_and_never_rounded_up() {
+    use tokens_client_plugin::show::short_figure;
+    for (units, precision, said) in [
+        (0, 4, "0"),
+        (980_000, 4, "98.00"),
+        (1_500_000, 8, "0.01500"),
+        (15, 8, "0.00000015"),
+        (12_345_678, 4, "1,234"),
+        (99_999, 1, "9,999"),
+        (19_999_999, 4, "1,999"),
+        (900_000_000, 4, "90.00K"),
+        (999_999_999, 4, "99.99K"),
+        (12_345_678_912, 4, "1.234M"),
+        (1_234_567, 0, "1.234M"),
+        (999_999_999_999, 0, "999.9B"),
+        (5, 1, "0.5"),
+        (98, 0, "98"),
+        (u64::MAX, 0, "18.44Qi"),
+        (u64::MAX, 18, "18.44"),
+    ] {
+        assert_eq!(
+            short_figure(units, precision, TOTAL_DIGITS),
+            said,
+            "{units} units at {precision} places"
+        );
+    }
+    // Another count of digits; under three is three.
+    assert_eq!(short_figure(123_456, 0, 3), "123K");
+    assert_eq!(short_figure(123_456, 0, 2), "123K");
+    assert_eq!(short_figure(12_345_678_912, 4, 6), "1.23456M");
+    assert_eq!(short_figure(1_234_567, 1, 6), "123,456");
+    assert_eq!(short_figure(1_234_567, 1, 8), "123,456.7");
+    assert_eq!(short_figure(1_234_567, 6, 8), "1.234567");
+}
+
+/// WHICH NUMBER IT IS: all of the token that is the person's, in their
+/// own balance and in another's keeping together; what they keep for
+/// others is not theirs and is not counted. The faults this catches: the
+/// own balance alone (a bond psi keeps until it is due would read 0); a
+/// sum of all three (an escrow kept for somebody would read as owned).
+#[test]
+fn a_listed_tokens_one_number_is_all_of_it_that_is_the_persons() {
+    let row = |id: u32, yours: &str, for_you: &str, by_you: &str| {
+        let figure = |id: &str, label: &str, figure: &str| api::Figure {
+            id: id.to_string(),
+            label: label.to_string(),
+            figure: figure.to_string(),
+            zero: figure.bytes().all(|b| !b.is_ascii_digit() || b == b'0'),
+        };
+        api::TokenFigures {
+            token: api::TokenInfo {
+                id,
+                precision: 4,
+                issuer: "bob".to_string(),
+                label: format!("bob.t{id}"),
+                ..api::TokenInfo::default()
+            },
+            figures: vec![
+                figure(api::group::YOURS, "Yours", yours),
+                figure(api::group::HELD_FOR_YOU, "Held for you", for_you),
+                figure(api::group::HELD_BY_YOU, "Held by you", by_you),
+            ],
+            ..api::TokenFigures::default()
+        }
+    };
+    let list = own_list::arrange(
+        vec![
+            row(1, "98.0000", "0.0000", "0.0000"),
+            row(2, "0.0000", "90,000.0000", "0.0000"),
+            row(3, "1.0000", "2.0000", "500.0000"),
+            row(4, "0.0000", "0.0000", "7.0000"),
+        ],
+        false,
+        &OwnList::default(),
+    )
+    .expect("a list");
+    let said: Vec<(&str, Vec<&str>)> = list.groups[0]
+        .tokens
+        .iter()
+        .map(|token| {
+            let lines = token.figures.iter().map(|f| f.figure.as_str()).collect();
+            (token.total.as_str(), lines)
+        })
+        .collect();
+    assert_eq!(
+        said,
+        vec![
+            ("98.00", vec!["98.0000"]),
+            ("90.00K", vec!["90,000.0000"]),
+            ("3.000", vec!["1.0000", "2.0000", "500.0000"]),
+            ("0", vec!["7.0000"]),
+        ]
+    );
 }
 
 /// A TOKEN THAT IS NEW TO THE LIST APPEARS AT ITS END, and one that left

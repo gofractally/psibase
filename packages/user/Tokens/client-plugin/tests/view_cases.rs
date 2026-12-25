@@ -2122,23 +2122,21 @@ fn figures() -> Vec<Value> {
 }
 
 /// What the PAGE shows of the same tokens in the person's own list
-/// (gofractally/psibase#2848): the token's name, a figure only for what
-/// is not zero (`says_not`: the labels it leaves out), what waits to be
-/// claimed; and, last, a token the person gave a name of their own, whose
-/// unique name stays beside it.
+/// (gofractally/psibase#2848): the token's name, ONE NUMBER of it (the
+/// plugin's `total`; the owner, 2026-12-22: one number at a fixed count
+/// of digits until the token is opened), what waits to be claimed; and,
+/// last, a token the person gave a name of their own, whose unique name
+/// stays beside it. `says_not`: the labels of the three amounts, none of
+/// which a row draws (the amounts in full are on the token's own screen).
 fn listed() -> Vec<Value> {
     let of = |name: &str, f: api::TokenFigures, own: &OwnList| {
         let list = own_list::arrange(vec![f.clone()], false, own).expect("a list");
         let token = &list.groups[0].tokens[0];
-        let mut says = texts(&[&token.own_name, &token.token_name]);
-        for figure in &token.figures {
-            says.extend([figure.label.clone(), figure.figure.clone()]);
-        }
+        let mut says = texts(&[&token.own_name, &token.token_name, &token.total]);
         says.extend(texts(&[&token.to_claim, &token.status]));
         let left_out: Vec<String> = f
             .figures
             .iter()
-            .filter(|figure| !token.figures.iter().any(|kept| kept.id == figure.id))
             .map(|figure| figure.label.clone())
             .collect();
         json!({ "name": name, "me": group_cases::ME, "list": record(&list), "says": says, "says_not": left_out })

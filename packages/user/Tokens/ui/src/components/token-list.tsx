@@ -21,9 +21,9 @@ import { toast } from "@shared/shadcn/ui/sonner";
 /**
  * A token of the user's as the list shows it: the wallet's client
  * plugin's row (`tokenList`), under the person's own name where they gave
- * one, with a figure only for what is not zero. Which tokens are listed,
- * in which order and under which issuer, the figures and what waits to
- * be claimed are the plugin's.
+ * one, with ONE NUMBER of it. Which tokens are listed, in which order and
+ * under which issuer, the number, the amounts in full behind it and what
+ * waits to be claimed are the plugin's.
  */
 export type Row = ListedToken;
 
@@ -76,42 +76,33 @@ export const Banner = ({ wallet, user }: { wallet: Wallet; user: string }) => {
 };
 
 /**
- * A token's figures, each under the plugin's label: only those that are
- * not zero (the plugin leaves the rest out). The person's own balance
- * stands out; where none of the token is in their own balance, what is
- * held for them does.
+ * THE ONE NUMBER OF A TOKEN (the owner, 2026-12-22: one number at a fixed
+ * count of digits until the token is opened): the plugin's `total`, all
+ * of the token that is the person's, cut to a few digits. The amounts in
+ * full (Yours, Held for you, Held by you: those that are not zero, in the
+ * plugin's words) are on the token's own screen, which the row opens;
+ * here they are what a pointer held over the number is told, and what a
+ * walk reads (`data-yours`, `data-held-for-you`, `data-held-by-you`: each
+ * there only where the amount is not zero).
  */
-const Figures = ({ row }: { row: Row }) =>
-    row.figures.length === 0 ? null : (
-        <dl
-            className="col-start-2 grid grid-cols-[1fr_auto] items-baseline gap-x-2.5 text-[11.5px]"
-            data-testid="token-figures"
+const Total = ({ row }: { row: Row }) => {
+    const full = (id: string) => row.figures.find((figure) => figure.id === id)?.figure;
+    return (
+        <div
+            className="self-center whitespace-nowrap text-right text-[14.5px] font-bold tabular-nums"
+            data-testid="token-total"
+            data-yours={full("yours")}
+            data-held-for-you={full("held-for-you")}
+            data-held-by-you={full("held-by-you")}
+            title={
+                row.figures.map((figure) => `${figure.label} ${figure.figure}`).join(" · ") ||
+                undefined
+            }
         >
-            {row.figures.map((figure, at) => (
-                <div key={figure.id} className="contents" data-figure={figure.id}>
-                    <dt className="text-muted-foreground">{figure.label}</dt>
-                    <dd
-                        className={cn(
-                            "text-right tabular-nums",
-                            figure.id === "yours" ||
-                                (at === 0 && figure.id === "held-for-you")
-                                ? "text-[14.5px] font-bold"
-                                : "font-medium",
-                        )}
-                        data-testid={
-                            figure.id === "yours"
-                                ? "token-amount"
-                                : figure.id === "held-for-you"
-                                  ? "token-held-for-you"
-                                  : "token-held-by-you"
-                        }
-                    >
-                        {figure.figure}
-                    </dd>
-                </div>
-            ))}
-        </dl>
+            {row.total}
+        </div>
     );
+};
 
 /**
  * What a token is called in the list: the person's own name first, where
@@ -129,14 +120,14 @@ const Words = ({ row }: { row: Row }) => (
                     {row.own_name}
                 </div>
                 <div
-                    className="text-muted-foreground mt-0.5 break-all text-[11.5px] leading-snug"
+                    className="text-muted-foreground mt-0.5 text-[11.5px] leading-snug [overflow-wrap:anywhere]"
                     data-testid="token-unique"
                 >
                     <TokenName tokenId={row.token.id} name={row.token_name} />
                 </div>
             </>
         ) : (
-            <div className="break-all text-[14.5px] font-bold leading-tight">
+            <div className="text-[14.5px] font-bold leading-tight [overflow-wrap:anywhere]">
                 <TokenName tokenId={row.token.id} name={row.token_name} />
             </div>
         )}
@@ -231,9 +222,10 @@ type Drag = {
 
 /**
  * THE USER'S TOKENS: one row per token, in the person's own order, each
- * under the name they gave it, with a figure only for what is not zero;
- * grouped by issuer where they asked for that, each group under its
- * issuer and folded away by a press on it. "Arrange" turns the rows into
+ * under the name they gave it, with one number of it (the amounts in full
+ * are on the token's own screen, which the row opens); grouped by issuer
+ * where they asked for that, each group under its issuer and folded away
+ * by a press on it. "Arrange" turns the rows into
  * handles: a row is dragged by its grip or moved by its arrows, a group
  * by its arrows. A long list has a box to find a token in. A row opens
  * the token.
@@ -593,7 +585,7 @@ export const YourTokens = ({
                                                                 : undefined
                                                         }
                                                         className={cn(
-                                                            "hover:bg-muted/60 grid grid-cols-[2.5rem_minmax(0,1fr)] items-start gap-x-3 gap-y-1 rounded-2xl px-3.5 py-2.5",
+                                                            "hover:bg-muted/60 grid grid-cols-[2.5rem_minmax(0,1fr)_auto] items-start gap-x-3 gap-y-1 rounded-2xl px-3.5 py-2.5",
                                                             row.token.id === selected && "bg-muted",
                                                         )}
                                                     >
@@ -605,16 +597,16 @@ export const YourTokens = ({
                                                                 user,
                                                                 row.token.id,
                                                             )}
-                                                            className="row-span-2 size-10 text-[15px]"
+                                                            className="size-10 text-[15px]"
                                                         />
                                                         <Words row={row} />
-                                                        <Figures row={row} />
+                                                        <Total row={row} />
                                                         {/* Of a token not accepted yet: nothing of it is
                                                             the user's own, and this line, the row's whole
                                                             width, says where the rest is and what claims it. */}
                                                         {row.to_claim !== "" && (
                                                             <div
-                                                                className="text-muted-foreground col-span-2 text-xs tabular-nums"
+                                                                className="text-muted-foreground col-span-3 text-xs tabular-nums"
                                                                 data-testid="token-waiting"
                                                             >
                                                                 <Said

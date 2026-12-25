@@ -103,7 +103,13 @@ no name and no rule of its own.
   token they gave no place comes after those they did, by its number), each
   under THE NAME THEY GAVE IT (`own_name`; the unique name, `token_name`, is
   always there beside it: a name a person typed never stands for the token),
-  with A FIGURE ONLY FOR WHAT IS NOT ZERO, in one group or, where they asked
+  with A FIGURE ONLY FOR WHAT IS NOT ZERO and THE ONE NUMBER A LIST SHOWS OF
+  IT (`total`: all of the token that is the person's, in their own balance
+  and in another's keeping together, not what they keep for others; four
+  digits, `own_list::TOTAL_DIGITS`, cut down and never rounded up: "98.00",
+  "0.01500", "1,234", "90.00K", "1.234M"; the page draws this one number on
+  a token's row and leaves the figures in full to the token's own screen),
+  in one group or, where they asked
   for that, IN A GROUP FOR EACH ISSUER (in the person's order of the issuers;
   `folded`: the person folded the group away, and a view draws none of its
   tokens). There is no count of the tokens. `searchable`: the list has more

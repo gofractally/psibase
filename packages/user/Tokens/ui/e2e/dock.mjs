@@ -141,7 +141,7 @@ await step(p, "the wallet, from the dock: its own page in a frame, the account's
     // The invite's gift is the account's own (the sign-up accepted the token and took it: gofractally/psibase#2532):
     // 100.0000 on the token's row, and nothing waits.
     const row = f.locator('[data-testid="token-row"]', { has: f.locator('[data-testid="token-name"]', { hasText: NETWORK_TOKEN }) }).first();
-    await row.locator('[data-testid="token-amount"]').getByText(WELCOME, { exact: true }).waitFor({ timeout: T });
+    await row.locator(`[data-testid="token-total"][data-yours="${WELCOME}"]`).waitFor({ timeout: T });
     check(!(await row.locator('[data-testid="token-waiting"]').count()), "the token's row says something waits");
     check(!(await f.getByText(/waiting from @genesis/).count()), "the wallet says a payment waits from genesis");
     // WHOSE SUPERVISOR: the dock's one. The wallet's page makes none.

@@ -68,7 +68,9 @@ const walk = async (view) => {
             await p.page.waitForTimeout(300);
         }
     };
-    const amountOf = async (row) => Number((await row.locator('[data-testid="token-amount"]').innerText()).replace(/,/g, ""));
+    // (The wallet's row shows one short number; the amounts in full ride on it, each only where it is not zero:
+    // `data-yours`, `data-held-for-you`.)
+    const amountOf = async (row) => Number((await row.locator('[data-testid="token-total"][data-yours]').getAttribute("data-yours")).replace(/,/g, ""));
 
     /** 1 sent from the wallet. `when`: what put the signing key in this browser. */
     const sendOne = (when) => step(p, `[${ENGINE} ${view}] ${when}, ${A} sends 1 from the wallet: a transaction the network took, and the balance is one less`, async () => {

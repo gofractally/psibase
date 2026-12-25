@@ -943,7 +943,8 @@ if (process.env.AFTER_HANDOVER === "1") {
         let amount = "";
         for (const end = Date.now() + 90000; Date.now() < end; ) {
             const frame = frameOf(n.page, "tokens");
-            amount = frame ? (await frame.locator('main [data-testid="token-row"] [data-testid="token-amount"]').first().innerText().catch(() => "")).trim() : "";
+            // (The wallet's row shows one short number; the amount in full rides on it as `data-yours`.)
+            amount = frame ? ((await frame.locator('main [data-testid="token-row"] [data-testid="token-total"][data-yours]').first().getAttribute("data-yours").catch(() => "")) ?? "").trim() : "";
             if (amount === "10,000.0000") break;
             await n.page.waitForTimeout(500);
         }
