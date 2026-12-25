@@ -518,6 +518,7 @@ fn a_typed_name_is_sent_to_the_account_stored_under_it_and_refused_where_none_is
             psio::to_pssz(&host::Applied {
                 id: "ab".repeat(32),
                 block: None,
+                answers: None,
             }),
         );
         let out = sent();
