@@ -55,7 +55,7 @@ pub struct OwnList {
     /// The issuers (their numbers) whose groups are folded away.
     pub folded: Vec<u64>,
 }
-table!(OwnList, persistent, u64, |row| row.user);
+table!(OwnList, local, u64, |row| row.user);
 
 /// (It holds no account as text: there is nothing in it to name.)
 impl Named for OwnList {
