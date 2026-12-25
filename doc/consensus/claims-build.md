@@ -356,16 +356,78 @@ whose claim names an account and whose checker returns nothing: the node's
 `a_transaction_is_taken_only_on_the_fork_that_has_the_block_it_was_signed_for`
 (`consensus_sim`).
 
-### 3.3 The services (written out before it is built; in outline here)
+### 3.3 The services
 
-- The standard checkers return `true` from `verifySys`; nothing else in them changes.
-- An auth service stores, beside each key, the id of its checker (the member it has today
-  for the checker's account, 8 bytes either way) and accepts a claim only where `verifier`
-  and `rawData` are that pair. When a key is registered the id must be the id of the code
-  that a standard checker's account for that kind of key holds at that moment (the service
-  reads the account's code row): today's rule, by id. Replacing a standard checker's code
-  changes no stored pair.
-- One new call lets a service have a checker run by id inside a transaction.
+WRITTEN OUT, NOT BUILT. Nothing here is the node's: a service is replaced by a transaction.
+It is written as exactly as the node's parts because both languages must build the same
+services. Until the services a chain is started with have moved, no chain of this branch
+takes a signed transaction.
+
+**A checker returns `true`.** `verifySys(signedHash, claim, proof) -> bool`. Every verify
+service returns `true` where it returned, and every refusal stays an abort with its text:
+`verify-k1`, `verify-r1`, `verify-br1`, `verify-bls`, `verify-384`, the Falcon and ML-DSA
+checkers, the relay's (`verify-rly`). A caller by account gets the value; it may ignore it,
+because a refusal aborts. Verify code that calls verify code (`verify-rly`) names the
+callee by the id its claim's data carries, and takes the claim only where the callee
+returned `true`.
+
+**An auth service stores the id.** In `auth-sig` the member `verifier` of a stored key
+(`AuthKey { verifier, key, seq }`, in `owner`, `active` and each of `priorOwners`) holds
+the id of the key's checker: 8 bytes where the checker's account was, so the record's
+packed form is as it was. What a caller hands in does not change: `KeySpec.verifier` is
+still, optionally, the ACCOUNT of a standard checker. Every action that stores a key
+(`newAccount`, `newNamed`, `setKeys`, `setActive`, `requestOwnerChange`, `proposeRecovery`,
+`unfreezeWith`) settles it the same way, in this order:
+
+| # | Check | Refused with |
+|---|---|---|
+| K1 | the key is of a type that has a standard checker | `unsupported public key` |
+| K2 | the account named (the type's default where none is named) is one the table of verifiers allows for the type | `verifier is not allowed for this type of key` |
+| K3 | that account holds code the chain runs: its code row (native table 2) is there, its `codeHash` is not zero and its `vmType` is 0 | `this chain has no <account> service: <type> keys cannot be used here` |
+
+and the stored `verifier` is the first 8 bytes of that `codeHash`. The flag `isVerify` is
+not asked any more: it has no part in a transaction's claim. The table of verifiers
+(`psibase::verifier`, `psibase/verifier.hpp`) is unchanged: it names accounts.
+
+A claim counts for a stored key where its 8 bytes are the stored id and its `rawData` is
+the key. So:
+
+- replacing the code of a standard checker's account changes no stored pair: every key goes
+  on being checked by the code it was stored with, for as long as some account holds those
+  bytes (a new version of a checker goes to a new account, and the old one stays);
+- an account moves a key to the code its checker's account holds now by storing the key
+  again (any of the actions above);
+- `getRecord` and the service's queries answer the id.
+
+**A claim on its own** (a credential's key, a recovery key: `credentials`, `auth-recover`).
+Today such a claim must name an account the table allows for its key. By id: its 8 bytes
+must be the id of the code that one of those accounts holds at that moment
+(`is_current_checker`; at most two code rows are read). The texts are unchanged.
+
+**The library, both languages.** `checker_id(account)`: the id of the code an account
+holds, where it holds code the chain runs (K3); a service reads it from `native`, which
+every service may read. `current_checker_ids(key)` and `is_current_checker(id, key)` over
+the accounts the table allows for the key's type, the default first.
+
+**Not in this part:** the plugins and pages that show a key's `verifier` as an account's
+name, and everything that forms a claim (3.4); the node-local services that check a
+signature themselves by calling a checker's account (`RTransact`'s sign-in, `XSignup`,
+`XKeys`), which need a checker run by id from a service: written out as its own part
+before it is built.
+
+Tests (Rust; the node's `system_services` and `consensus_sim`, which run the built twins):
+
+1. The checkers, run as the node runs a claim's code: named by the id of their stored
+   code, with no account's flag, each case of the existing vectors accepted or refused as
+   before, and an accepted one only because `true` came back.
+2. `auth-sig`: a key is stored with the id of its checker's code; a transaction signed with
+   it is taken where its claim names that id, and refused where it names the checker's
+   account or the id of other code; the three refusals K1 to K3.
+3. After the checker's account is given other code, the stored pair is as it was and the
+   old key still signs (the old bytes are still stored under another holder); a key stored
+   again takes the new id.
+4. A transaction is taken only on the fork that has the block it was signed for
+   (`named_block`), its claim naming the checker's id.
 
 ### 3.4 The signers (the browser's and the terminal's hosts; the owner's answer is asked)
 
