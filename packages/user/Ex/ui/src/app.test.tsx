@@ -10,6 +10,7 @@ import type { Dummy } from "./hooks-dummy";
 import { first } from "./lib/history";
 import { readRows } from "./lib/rows";
 import { fieldText, gridNumber, amount as written } from "./lib/num";
+import { notDoneSaid } from "./view";
 
 // THE DEVICE'S ZONE here is one where neither the hour nor the day is UTC's (+14 h): a time shown or read as UTC's is seen.
 vi.hoisted(() => void (process.env.TZ = "Pacific/Kiritimati"));
@@ -2479,6 +2480,55 @@ describe("a press that did not do its work is said in the page's own words, by w
         await press(doc, "#go");
         await until(() => placed.mock.calls.length === 3 && !go().disabled);
         expect([line(doc, "#msg"), foot(doc)]).toEqual([["Declined", "calm", null], "Declined"]);
+    });
+
+    // COLLECTED, NOT DONE: the exchange took the press as a collection from covered borrowers and did nothing else of it.
+    it("the order form: an order taken as a collection only is said so, from how many, as an order that was not placed; what was typed stays, and the same button sends it again", async () => {
+        const doc = await page(""), mock = mockOf(), placed = vi.spyOn(mock, "place_limit"); // prettier-ignore
+        const go = () => doc.querySelector("#go") as HTMLButtonElement;
+        await type(field(doc, "#price"), "60000");
+        await type(field(doc, "#amount"), "0.01");
+        await until(() => !go().disabled);
+        const typed = [field(doc, "#price").value, field(doc, "#amount").value];
+        mock.collects(3);
+        await press(doc, "#go");
+        // (the press is over: the foot has its word, and the form its line or, were the order placed, no amount)
+        await until(() => !!doc.querySelector("#toast") && (doc.querySelector("#msg")?.textContent !== "" || field(doc, "#amount").value === ""));
+        const said = "Collected from 3 covered borrowers. Your order was not placed: send it again.";
+        expect([line(doc, "#msg"), foot(doc), go().textContent, go().disabled, field(doc, "#price").value, field(doc, "#amount").value]).toEqual([[said, "", null], said, "Buy BTC", false, ...typed]);
+        // (from one: a borrower)
+        mock.collects(1);
+        await press(doc, "#go");
+        await until(() => placed.mock.calls.length === 2 && !go().disabled);
+        expect([foot(doc), field(doc, "#amount").value]).toEqual(["Collected from 1 covered borrower. Your order was not placed: send it again.", typed[1]]);
+        // Pressed again, the order is placed, and the form is empty for the next one.
+        await press(doc, "#go");
+        await until(() => field(doc, "#amount").value === "");
+        expect([placed.mock.calls.length, doc.querySelector("#msg")?.textContent]).toEqual([3, ""]);
+    });
+
+    it("the margin order form: an order taken as a collection only is said the same way, with no price in it; what was typed stays and the button is to press again", async () => {
+        const doc = await page("margin=long&type=limit&amount=0.01"), mock = mockOf(), placed = vi.spyOn(mock, "place_limit"); // prettier-ignore
+        const go = () => doc.querySelector("#go") as HTMLButtonElement;
+        await until(() => doc.querySelector("#form")?.getAttribute("data-mode") === "margin" && !!go() && !go().disabled);
+        mock.collects(2);
+        await press(doc, "#go");
+        await until(() => placed.mock.calls.length === 1 && !!doc.querySelector("#toast") && (doc.querySelector("#msg")?.textContent !== "" || field(doc, "#amount").value !== "0.01"));
+        const said = "Collected from 2 covered borrowers. Your order was not placed: send it again.";
+        expect([line(doc, "#msg"), foot(doc), go().disabled, field(doc, "#amount").value]).toEqual([[said, "", null], said, false, "0.01"]);
+    });
+
+    it("a press that has no form (an order's Cancel) taken as a collection only: the word at the foot says from how many and that it did not go through, and the order is still there to cancel", async () => {
+        const doc = await page(""), mock = mockOf(); // prettier-ignore
+        const id = doc.querySelector("#acct [data-cancel]")!.getAttribute("data-cancel")!;
+        mock.collects(5);
+        await press(doc, `#acct [data-cancel="${id}"]`);
+        await until(() => !!doc.querySelector("#toast"));
+        expect([foot(doc), !!doc.querySelector(`#acct [data-cancel="${id}"]`)]).toEqual(["Collected from 5 covered borrowers. Your request did not go through: send it again.", true]);
+    });
+
+    it("a receipt whose action's answer could not be read is said as neither placed nor collected; one that says done, or says nothing of it, has nothing against the caller's word", () => {
+        expect([notDoneSaid({ state: "APPLIED", outcome: "UNREAD" }), notDoneSaid({ state: "APPLIED", outcome: "DONE" }), notDoneSaid({ state: "APPLIED" }), notDoneSaid({ state: "REFUSED" })]).toEqual([{ text: "Sent. The result could not be read: check your orders and balances.", calm: false, raw: null }, null, null, null]);
     });
 
     it("a margin sheet (a transfer into the account): its message line says a failed press the same way, and the sheet stays open with what was typed", async () => {

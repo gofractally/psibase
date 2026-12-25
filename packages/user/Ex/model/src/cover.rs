@@ -339,6 +339,20 @@ pub struct CoverLine {
     pub due_at: u32,
 }
 
+/// WHAT THE READ `coverLineAfter` ANSWERS of an action that would not be refused
+/// (`Model::cover_line_after`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum LineAfter {
+    /// The action WOULD BE DONE: the sender's line of the state it would leave (none:
+    /// he would owe nothing).
+    Line(Option<CoverLine>),
+    /// The action WOULD COLLECT ONLY (the owner, 25 Dec; `Run::at_the_limit`): at the
+    /// most it may collect it would be accepted as a collection only, handing over for
+    /// this many positions now, at least one. NO LINE is answered: none is the line
+    /// after what was asked, which would not be done.
+    Collects(u32),
+}
+
 /// ALL THAT THE COVER RULE READS for one position's forced-cover price, so
 /// that whoever holds these figures (the service's read, a client's picture
 /// of the market) asks [`forced_cover`] and works nothing out.
@@ -563,7 +577,7 @@ use crate::ledger::Address;
 use crate::margin::{self, ceil_atoms, counted, fp, owed, Step, FINE, LADDER_TICKS};
 use crate::math::{acc_step, all_base, base_limit, can_buy, quote_ceil, quote_limit};
 use crate::math::{Price, ASK, BID};
-use crate::model::{no, Data, Run, R};
+use crate::model::{no, Answer, Data, Run, R};
 use crate::stage2::PoolLeg;
 use crate::wide::{w, W};
 
@@ -1324,8 +1338,9 @@ impl Run {
     }
 
     /// Hand-overs in the collection's order as far as the most one action may make
-    /// (`collectMost`), whatever any payment needs. (The read of what the pool can pay
-    /// in one action, `Model::payable`; and the planted fault `CaRefusalCollects`.)
+    /// (`collectMost`), whatever any payment needs. (An action accepted as a collection
+    /// only, `at_the_limit`; and the read of what the pool can pay in one action,
+    /// `Model::payable`.)
     pub(crate) fn collect_to_the_most(&mut self, mk: u32) -> R<()> {
         let most = self.collect_most(mk);
         while self.x2.swept < most {
@@ -1340,24 +1355,60 @@ impl Run {
         Ok(())
     }
 
-    /// WHAT AN ACTION AT THE MOST DOES, its row still short (ONE PLACE; the owner's
-    /// fourth condition, 22 Dec): IT IS REFUSED WHOLE, and so leaves nothing, the
-    /// hand-overs it made among it. (But a claim, which is paid as far as its row
-    /// reaches and keeps what it collected: `claim_pays`.) With `text::TOO_LARGE` where
-    /// the pool's row holds something after them, so that a smaller payment goes; else with
-    /// `text::COLLECTING`: the row holds nothing (every hand-over went to the orders
-    /// first), or it is the row the orders are paid from, whose payments have no smaller
-    /// size.
+    /// WHAT AN ACTION AT THE MOST SAYS, its row still short (ONE PLACE; the owner's
+    /// fourth condition, 22 Dec): what was asked is not done in this action. (But a
+    /// claim, which is paid as far as its row reaches and keeps what it collected:
+    /// `claim_pays`.) With `text::TOO_LARGE` where the pool's row holds something after
+    /// the hand-overs, so that a smaller payment goes; else with `text::COLLECTING`: the
+    /// row holds nothing (every hand-over went to the orders first), or it is the row the
+    /// orders are paid from, whose payments have no smaller size. WHAT BECOMES OF THE
+    /// ACTION is `at_the_limit`'s: a collection only, or with nobody to hand over for a
+    /// refusal with this text.
     fn at_the_most(&self, row: &Address, token: u32) -> R<()> {
-        // PLANTED (CaOldRefusal): the old text.
-        if self.f().has(Fault::CaOldRefusal) {
-            return no(text::OWED);
-        }
         let pool = row.kind == crate::ledger::kind::POOL;
         if pool && self.m.ledger.balance(row, token) > 0 {
             return no(text::TOO_LARGE);
         }
         no(text::COLLECTING)
+    }
+
+    /// AN ACTION AT THE MOST IT MAY COLLECT, its row still short (the owner, 25 Dec; ONE
+    /// PLACE, for every action that names a market but a claim; a cancel and a pool exit
+    /// among them): IT IS ACCEPTED AS A COLLECTION ONLY. `stood`: the action as the
+    /// books stood before its collection and its own effect, the market's clock step made
+    /// (a cancel makes none of its own). `said`: what the action was refused with;
+    /// anything but the limit's two texts stays the refusal it was.
+    ///
+    /// KEPT: the clock step, and the collection's hand-overs in its own order
+    /// (`Book::late`) as far as the most one action may make. NOT KEPT: anything of what
+    /// was asked, nor the covers only the asked effect would have made due. The answer
+    /// says so in a shape of its own that nobody can take for done, `Answer::Collected`,
+    /// with how many positions were handed over for: sent again, the action finds that
+    /// many fewer behind.
+    ///
+    /// NOBODY TO HAND OVER FOR as the books stood (or the market collects nothing): there
+    /// is nothing to keep, and the action is refused whole with what it said. So
+    /// `Collected` always says at least one.
+    pub(crate) fn at_the_limit(&mut self, stood: Run, mk: u32, said: String) -> R<Answer> {
+        let f = self.f();
+        let limit = said == text::TOO_LARGE || said == text::COLLECTING;
+        // PLANTED (CaRefusedAtMost): refused whole, as before 25 Dec.
+        if !limit || f.has(Fault::CaRefusedAtMost) {
+            return Err(said);
+        }
+        *self = stood;
+        self.collect(mk)?;
+        self.collect_to_the_most(mk)?;
+        let handed = self.x2.handed.len() as u32;
+        // PLANTED (CaCollectedNone): a collection of nothing is accepted.
+        if handed == 0 && !f.has(Fault::CaCollectedNone) {
+            // PLANTED (CaOldRefusal): the old text.
+            if f.has(Fault::CaOldRefusal) {
+                return no(text::OWED);
+            }
+            return Err(said);
+        }
+        Ok(Answer::Collected(handed))
     }
 
     /// The charge on what a step's cover cost (`penaltyPpm`).
@@ -2197,14 +2248,15 @@ impl crate::model::Model {
 
     /// THE READ `coverLineAfter(account, market, the action)` at `time`: the
     /// line of the state the action would leave, were `account` to send it
-    /// now; or its refusal. Nothing is kept.
+    /// now; or that it would collect only, and for how many (no line then); or
+    /// its refusal. Nothing is kept.
     pub fn cover_line_after(
         &self,
         time: u32,
         account: &str,
         market: u32,
         action: &crate::model::Action,
-    ) -> Result<Option<CoverLine>, String> {
+    ) -> Result<LineAfter, String> {
         // PLANTED (JnQuoteFreeStep): the line he would have were a step free for him.
         if self.faults.has(Fault::JnQuoteFreeStep) {
             let mut free = self.clone();
@@ -2212,10 +2264,19 @@ impl crate::model::Model {
                 m2.params.pos.steps_max = m2.params.pos.steps_max.saturating_add(1);
             }
             let (next, _) = free.step(time, account, action)?;
-            return Ok(next.cover_line(account, market, time));
+            return Ok(LineAfter::Line(next.cover_line(account, market, time)));
         }
-        let (next, _) = self.step(time, account, action)?;
-        Ok(next.cover_line(account, market, time))
+        let (next, out) = self.step(time, account, action)?;
+        // AT THE MOST IT MAY COLLECT the action would be a collection only: the read
+        // says so, and how many; never the line of a state where what was asked is not
+        // done.
+        // PLANTED (CaReadCollected): that state's line, as if the action were done.
+        match out.result {
+            Answer::Collected(n) if !self.faults.has(Fault::CaReadCollected) => {
+                Ok(LineAfter::Collects(n))
+            }
+            _ => Ok(LineAfter::Line(next.cover_line(account, market, time))),
+        }
     }
 }
 

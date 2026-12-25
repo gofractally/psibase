@@ -24,7 +24,7 @@ real tokens of step 3 and the wallet's live queries (H2, 2026-12-18).
 | 10 | Shared bucket | Not built (the task says so). Expirations and stops are in the device bucket only; `Order.expires` is null for an order whose record another device made. |
 | 11 | `withdraw` | The wallet's transfer alone (the wallet's `request_payment` out of the spot row into the person's own balance, asked each time), in a transaction of one action: it needs nothing of `ex`, also when `ex` is frozen. A deposit is `ex.open` and the wallet's transfer, in one transaction. |
 | 12 | `Entry`; `historyState` | A line is the exchange's own line of the person (`me.history`: a trade as the taker, a payout) or, of their transfers, a deposit or a withdrawal: nothing is put together from the legs of an action (lists 16, 17 are replaced: 4). `price` and `legs` are gone from `Entry`. NEW: `historyState { behind failed }`. |
-| 13 | `Receipt`: `NEEDS_USER`, `ask` | plugin.schema has the plugin ANSWER `NEEDS_USER` with the wallet's page in `ask`. The real hosts do not work so (8, point 3): the plugin's own call must END in the wallet's `needs-user` failure for a host to take the person to the wallet. So the plugin passes that failure up as the wallet said it (`lib.rs::wallet_said`), and `NEEDS_USER` and `ask` are GONE from the plugin's receipt (`state` is APPLIED or REFUSED). The page's hooks keep a `NEEDS_USER` of their own, made from the library's `needsUser` (the wallet's sentence, and the hop its ONE button hands to `plugin.proceed`); the terminal view says the wallet's sentence. No address is built and no id is read on the page. |
+| 13 | `Receipt`: `NEEDS_USER`, `ask` | plugin.schema has the plugin ANSWER `NEEDS_USER` with the wallet's page in `ask`. The real hosts do not work so (8, point 3): the plugin's own call must END in the wallet's `needs-user` failure for a host to take the person to the wallet. So the plugin passes that failure up as the wallet said it (`lib.rs::wallet_said`), and `NEEDS_USER` and `ask` are GONE from the plugin's receipt (`state` is APPLIED or REFUSED; since 24, COLLECTED too). The page's hooks keep a `NEEDS_USER` of their own, made from the library's `needsUser` (the wallet's sentence, and the hop its ONE button hands to `plugin.proceed`); the terminal view says the wallet's sentence. No address is built and no id is read on the page. |
 | 14 | Margin (part 2) | Section 18: `marginMarket`, `positions`, `marginMove`; `Order.mode`, `cancelRepays`, `claimRepays`; `Quote.surcharge`, `refusal`, `margin`; `take` has a `mode` (14's remark that it has none is of before); `Receipt.kind`; `Entry.mode`, `borrowed`, `repaid`, `interest`, `to` and the lines BORROW and MOVE; the margin level, `Owes.level` and the two quotes' `levelAfter`. `rateHistory` and `RatePoint` are GONE. The forced-cover price is null until a read of the service says it. |
 | 15 | A market's short names | Section 19: `create_market` has two more arguments, last and optional (`base_name`, `quote_name`); `Market.baseName`, `quoteName` ("" where none); the refusal kind BAD_NAME. |
 | 16 | Forced covers on the tape | Section 22.6: `Trade.cover` (Boolean, the last field): true, the row of `trades` is a forced cover's. |
@@ -3538,3 +3538,90 @@ WHAT NO TEST TELLS APART:
   twenty-eight people). That fold is unproven.
 - A cover made after a hand-over in the same action is held in the
   plugin's own tests (23.5), not in the join.
+
+## 24. Applied is not done: a collection only (2026-12-25)
+
+THE SERVICE'S RULE. At the most one action may collect from covered
+borrowers (`collectMost`), its payment still short, an action that is
+not a claim is accepted AS A COLLECTION ONLY: it keeps its market's
+clock step and the hand-overs it made, does nothing else of what was
+asked, and ANSWERS so. Every such action answers `Outcome<T>`:
+`Done(T)` with the answer it had before, or `Collected(n)`, n at least
+1. With nobody to hand over for it is refused whole, as before. The
+transaction is in a block either way.
+
+WHAT THE PLUGIN SAYS OF IT (`api::Receipt`):
+
+- `state` gains `COLLECTED`, with `collected` (for how many it handed
+  over). No reader of `state` takes it for applied.
+- `outcome`, of an APPLIED receipt: `DONE` (the action's own answer
+  says so); `UNREAD` (an answer was handed that is not what the action
+  answers: nothing is said of what became of it); absent: NO ANSWER WAS
+  HANDED, and "applied" is all that is known.
+- ONE function makes it, `wire::receipt(applied, answer)`, from what
+  the host library's `Applied::answer::<wire::Outcome<T>>(k)` gives:
+  `Ok(Some(..))`, `Ok(None)`, `Err`.
+
+UNTIL THE HOST HANDS A PLUGIN ITS ACTIONS' ANSWERS THE PLUGIN IS HANDED
+NONE. `lib.rs::handed` is the one line that waits (its body becomes
+`done.answer::<wire::Outcome<T>>(k)`; nothing else changes), and every
+applied receipt says "applied" and no more. On this base a view cannot
+tell a collection only from an action that was done: its lists show
+that nothing of what was asked changed.
+
+WHAT THE VIEWS SAY of a `COLLECTED` receipt, the page and the terminal
+in the same words: "Collected from N covered borrowers. Your order was
+not placed: send it again." (an order), "... Your request did not go
+through: send it again." (anything else); said as a thing that did not
+happen, and the form keeps what was typed. Of `UNREAD`: "Sent. The
+result could not be read: check your orders and balances."
+
+WHAT IS NOT BUILT:
+
+- BEFORE THE SEND NOTHING WARNS. The picture does not learn how many
+  covered borrowers are behind and what they owe the pool's row, so the
+  plugin's preview cannot say that an order would collect only. (The
+  service's read `coverLineAfter` says it; the plugin asks no read for
+  a preview.)
+- The stops and the expiries the plugin sends by itself
+  (`send_permitted`) take an applied transaction for done. Once answers
+  are handed they are to read the outcome too.
+- `cancel_all`'s `more` is still the plugin's own read (12); it comes
+  from the action's answer once answers are handed.
+- A transaction through the wallet (a deposit and then `toMargin`;
+  `toSpot` and then a withdrawal) reads no answer: a move pays from the
+  person's own rows and does not come to the most an action may
+  collect. That is reasoning; no test holds it.
+
+TESTS. `tests/intents.rs`:
+`a_receipt_says_what_became_of_its_action_only_from_the_actions_own_answer`
+and `a_collection_only_is_a_receipt_of_its_own` (the model's own play
+`cover-collect-for-payment` on the played exchange, `Host::played`; the
+terminal view's test of the same play sends the sale again, and it is
+placed). The answers are the played host's stand-in
+for the host's `Applied.answers`, kept in one place
+(`tests/common/mod.rs`: `Host::answers`, `Host::answer`,
+`Host::handed`, `packed_answer`). ON THE REAL SERVICE the bytes every
+served action answers are read by the plugin's wire types and passed
+through `wire::receipt`, at every such action of every chain test
+(`tests/src/bench.rs`, `plugin_reads`).
+
+PLANTED, each run and put back, each red at an assertion of its own:
+
+- in `wire::receipt`: no answer handed is said as `DONE`; a done answer
+  says nothing; a collected answer is said as done; an answer that
+  cannot be read is said as `DONE` (`tests/intents.rs`, the two tests
+  above);
+- `wire::Outcome`'s two shapes in the other order (`plugin_reads`, on
+  the real service: the plugin cannot read where the service said done);
+- in the terminal view (`cli-view/tests/screen.rs`, the two tests of a
+  collection only): the `COLLECTED` receipt is not told apart (today's
+  view would say an empty refusal); it clears the form; it leaves the
+  form locked, so Enter sends nothing; every ask is worded as an order;
+  the `UNREAD` receipt is said as placed;
+- on the page (`ui/src/app.test.tsx`, `ui/src/hooks-live.test.ts`): a
+  `COLLECTED` receipt is taken for applied (the spot form, the margin
+  form and an order's Cancel each say done); a form that clears; one
+  borrower worded as many; the `UNREAD` words not said; the receipt's
+  count, `DONE`, or `UNREAD` not handed on by the mapping; a count that
+  was not said handed on.

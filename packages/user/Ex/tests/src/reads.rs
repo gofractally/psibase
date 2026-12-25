@@ -104,8 +104,9 @@ pub(super) struct Replay {
     fed: [usize; 2],
     /// `coverLineAfter`, by kind of action ([`ACTIONS`]): asked; refused
     /// as the action then was; a line said, and read again after the
-    /// action really done.
-    after: [[usize; 3]; 5],
+    /// action really done; answered "would collect only", as the action
+    /// then was (collected, not done).
+    after: [[usize; 4]; 5],
     /// The play is one in which a second's interest moves no line (its
     /// name begins `line-after-`): the chain's two answers are held to
     /// each other; and how often they were, by kind of action.
@@ -194,7 +195,7 @@ impl Replay {
             tape: [0; 2],
             blocks: BTreeSet::new(),
             fed: [0; 2],
-            after: [[0; 3]; 5],
+            after: [[0; 4]; 5],
             direct: vector["name"]
                 .as_str()
                 .is_some_and(|name| name.starts_with("line-after-")),
@@ -602,12 +603,13 @@ impl Replay {
         }
         let acted = ex_model::vector::action(action, args)
             .map_err(|e| format!("the model beside the chain: {e}"))?;
+        use ex_model::cover::LineAfter;
         let want = self.m.cover_line_after(time, &name, market, &acted);
-        if matches!(want, Ok(None)) && self.m.position(&name, market).is_none() {
+        if matches!(want, Ok(LineAfter::Line(None))) && self.m.position(&name, market).is_none() {
             return Ok(None);
         }
         let query = format!(
-            "{{ me(user: \"{who}\") {{ coverLineAfter(market: {market}, action: {{ {text} }}) {{ refused line {{ {LINE} }} }} }} }}"
+            "{{ me(user: \"{who}\") {{ coverLineAfter(market: {market}, action: {{ {text} }}) {{ refused collects line {{ {LINE} }} }} }} }}"
         );
         let got = self
             .asked(run, who, &query)
@@ -625,7 +627,8 @@ impl Replay {
         }
         match want {
             Err(refusal) => {
-                if got["refused"] != json!(refusal) || !line.is_null() {
+                if got["refused"] != json!(refusal) || !line.is_null() || !got["collects"].is_null()
+                {
                     return Err(format!(
                         "the line after the action: {name} is answered {got}, the model's own read says the refusal `{refusal}`"
                     ));
@@ -633,9 +636,21 @@ impl Replay {
                 self.after[kind][1] += 1;
                 Ok(None)
             }
-            Ok(l) => {
+            // WOULD COLLECT ONLY: how many, no refusal, and NO LINE (none is
+            // the line after what was asked).
+            Ok(LineAfter::Collects(n)) => {
+                if got["collects"] != json!(n) || !got["refused"].is_null() || !line.is_null() {
+                    return Err(format!(
+                        "the line after the action: {name} is answered {got}, the model's own read says it would collect only, for {n}"
+                    ));
+                }
+                self.after[kind][3] += 1;
+                Ok(None)
+            }
+            Ok(LineAfter::Line(l)) => {
                 let want = line_of(l);
-                let wrong = (!got["refused"].is_null() || !same(&want, &line)).then(|| {
+                let refused = !got["refused"].is_null() || !got["collects"].is_null();
+                let wrong = (refused || !same(&want, &line)).then(|| {
                     format!(
                         "the line after the action: {name} is answered {got}, the model's own read says the line {want} (at {time})"
                     )
@@ -843,7 +858,7 @@ impl Replay {
     pub(super) fn said(&self) -> String {
         let (h, a) = (self.held, self.after);
         format!(
-            "the reads held to the model's own: {} positions ({} behind a cover, {} covered whole), {} forced-cover lines, {} answers of what the pool can pay ({} with somebody behind), {} rows of the tape ({} of forced covers), {} candles of a minute and {} pool points with no cover in them; the line after an action (asked, refused, read again after the action): take {:?}, place {:?}, move in {:?}, move out to spot {:?}, cancel {:?}; the chain's two answers the same figures {:?}",
+            "the reads held to the model's own: {} positions ({} behind a cover, {} covered whole), {} forced-cover lines, {} answers of what the pool can pay ({} with somebody behind), {} rows of the tape ({} of forced covers), {} candles of a minute and {} pool points with no cover in them; the line after an action (asked, refused, read again after the action, would collect only): take {:?}, place {:?}, move in {:?}, move out to spot {:?}, cancel {:?}; the chain's two answers the same figures {:?}",
             h[0], h[1], h[2], h[3], h[4], h[5], self.tape[0], self.tape[1], self.fed[0], self.fed[1], a[0], a[1], a[2], a[3], a[4], self.shown
         )
     }

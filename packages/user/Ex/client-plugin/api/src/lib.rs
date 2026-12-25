@@ -31,6 +31,21 @@ pub const SPOT_KIND: u8 = 16;
 pub mod state {
     pub const APPLIED: &str = "APPLIED";
     pub const REFUSED: &str = "REFUSED";
+    /// COLLECTED, NOT DONE: in a block, and the action's OWN ANSWER says it
+    /// was accepted as a collection only (the service's `Outcome::Collected`).
+    /// Nothing of what was asked was done: the intent is to be sent again.
+    /// A state of its own, so that no reader takes it for done.
+    pub const COLLECTED: &str = "COLLECTED";
+}
+
+/// What the action's own answer said of an APPLIED intent
+/// ([`Receipt::outcome`]).
+pub mod outcome {
+    /// The action's own answer says it did what was asked.
+    pub const DONE: &str = "DONE";
+    /// An answer was handed and could not be read: nothing is said of what
+    /// became of the action. Never worded as done, nor as collected.
+    pub const UNREAD: &str = "UNREAD";
 }
 
 /// What the service answers to every margin action while margin is not open.
@@ -72,7 +87,20 @@ pub type NameText = psio::pssz::BoundedString<32>;
 pub const EXPIRED: &str = "expired";
 
 /// What became of an intent. APPLIED: in a block (`id`: its transaction).
-/// REFUSED: `refused` is the service's or the wallet's text.
+/// REFUSED: `refused` is the service's or the wallet's text. COLLECTED: in
+/// a block (`id`), and NOT DONE (below).
+///
+/// APPLIED IS NOT "DONE". An action that reaches the most it may collect
+/// from covered borrowers is accepted AS A COLLECTION ONLY, and only its
+/// own answer says so. So what became of an applied action is said by
+/// `outcome`, from that answer as the host hands it to the plugin:
+/// [`outcome::DONE`]; `None`: the host handed no answer, and the receipt
+/// says no more than "applied"; [`outcome::UNREAD`]: an answer was handed
+/// that could not be read. And where the answer says a collection only,
+/// the receipt's STATE is [`state::COLLECTED`] and `collected` says for how
+/// many covered borrowers it handed over (at least one): the view says
+/// "Collected, not done: send it again", and nothing is treated as placed,
+/// cancelled or moved.
 ///
 /// WHERE THE WALLET MUST ASK THE PERSON FIRST there is no receipt: the
 /// intent's call ENDS in the wallet's own failure (`needs-user: tokens
@@ -101,6 +129,12 @@ pub const EXPIRED: &str = "expired";
 /// that made no transaction of the plugin's own; or a host that named no
 /// block. It is never the plugin's own reckoning. (A trailing optional,
 /// added later.)
+///
+/// `collected`: of a COLLECTED intent, for how many covered borrowers its
+/// action handed over, AT LEAST ONE; `None` in every other state.
+/// `outcome`: of an APPLIED intent, what its action's own answer said
+/// ([`outcome`]); `None`: no answer was handed, or the intent made no
+/// transaction of the plugin's own. (Two trailing optionals, added later.)
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Receipt {
     pub state: String,
@@ -109,6 +143,8 @@ pub struct Receipt {
     pub more: Option<bool>,
     pub kind: Option<String>,
     pub block: Option<u32>,
+    pub collected: Option<u32>,
+    pub outcome: Option<String>,
 }
 
 impl Receipt {

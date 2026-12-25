@@ -230,6 +230,40 @@ pub struct CancelAllResult {
     pub more: bool,
 }
 
+/// WHAT AN ACTION THAT NAMES A MARKET ANSWERS (the owner, 25 Dec): ONE type
+/// of two shapes, on every action the rule of the most one action may
+/// collect serves (`cover::at_the_limit`): `enterPool`, `enterInProportion`,
+/// `exitPool`, `placeLimit`, `cancel`, `cancelAll`, `take`, `poke`,
+/// `setParams`, `toMargin`, `toSpot`. (Not `claim`: a claim is paid as far
+/// as its row reaches and is never a collection only.) No caller can take
+/// the second shape for the first: whoever reads the answer must say which
+/// it is.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+pub enum Outcome<T> {
+    /// WHAT WAS ASKED WAS DONE: what the action answers of it (nothing, for
+    /// an action that answers nothing).
+    Done(T),
+    /// COLLECTED, NOT DONE. At the most one action may collect
+    /// (`collectMost`), its payment still short, the action was accepted AS
+    /// A COLLECTION ONLY: it handed over for this many covered positions of
+    /// the market, AT LEAST ONE, kept that and the market's clock step, and
+    /// did nothing else of what was asked. Sent again it finds that many
+    /// fewer behind.
+    Collected(u32),
+}
+
 /// What `enterPool` did.
 #[derive(
     Debug,
@@ -1502,12 +1536,13 @@ pub mod tables {
 #[psibase::service(name = "ex", tables = "tables")]
 pub mod service {
     use crate::chain::OnChain;
+    use crate::cover::Did;
     use crate::math;
     use crate::rules::{self, OrderIn, R};
     use crate::trial::Trial;
     use crate::{
-        CancelAllResult, EnterResult, MarginParams, OrderInput, Pair, PlaceResult, Price, Ratio,
-        TakeResult,
+        CancelAllResult, EnterResult, MarginParams, OrderInput, Outcome, Pair, PlaceResult, Price,
+        Ratio, TakeResult,
     };
     use psibase::*;
 
@@ -1533,34 +1568,38 @@ pub mod service {
     /// the market's clock step with the covers time has made due, then the
     /// covers the action's own effect would make due, made before that
     /// effect. Answers what the rules answer, and how many covers the
-    /// action made.
-    fn covered<T>(market: u32, rules: impl Fn(&mut Trial<OnChain>) -> R<T>) -> (T, u32) {
-        tried(|w| {
-            let out = crate::cover::covered(w, market, crate::cover::Kind::Action, &rules)?;
-            Ok((out, w.notes().covers))
-        })
+    /// action made; or that it was a collection only (`Did::Collected`).
+    fn covered<T>(market: u32, rules: impl Fn(&mut Trial<OnChain>) -> R<T>) -> Did<(T, u32)> {
+        own(|w| crate::cover::covered(w, market, crate::cover::Kind::Action, &rules))
     }
 
     /// A TRADER'S OWN ACTION (`take`, `placeLimit`, a move, a cancel, a
     /// claim) is run by `cover`'s function of it, which the read
     /// `coverLineAfter` runs too: one code path. Answers what it answers,
-    /// and how many covers the action made.
-    fn own<T>(rules: impl FnOnce(&mut Trial<OnChain>) -> R<T>) -> (T, u32) {
+    /// and how many covers the action made; or that it was a collection
+    /// only.
+    fn own<T>(rules: impl FnOnce(&mut Trial<OnChain>) -> R<Did<T>>) -> Did<(T, u32)> {
         tried(|w| {
-            let out = rules(w)?;
-            Ok((out, w.notes().covers))
+            let did = rules(w)?;
+            let covers = w.notes().covers;
+            Ok(did.map(|out| (out, covers)))
         })
     }
 
-    /// A move into or out of the sender's margin row of a market.
-    fn moved(which: crate::margin::Move, market: u32, token: u32, amount: u64) {
-        own(|w| crate::cover::moved(w, which, market, token, amount)).0
+    /// WHAT THE ACTION ANSWERS (`Outcome`): what was asked, done, as
+    /// `answer` makes it of what the rules answered and the covers the
+    /// action made; or collected, not done.
+    fn said<T, V>(did: Did<(T, u32)>, answer: impl FnOnce(T, u32) -> V) -> Outcome<V> {
+        match did {
+            Did::Done((out, covers)) => Outcome::Done(answer(out, covers)),
+            Did::Collected(n) => Outcome::Collected(n),
+        }
     }
 
-    /// The cancel or the claim of an order, in the order's market
-    /// (`cover::settled`).
-    fn settled(order: u64, claim: bool) {
-        own(|w| crate::cover::settled(w, order, claim)).0
+    /// A move into or out of the sender's margin row of a market.
+    fn moved(which: crate::margin::Move, market: u32, token: u32, amount: u64) -> Outcome<()> {
+        let did = own(|w| crate::cover::moved(w, which, market, token, amount));
+        said(did, |(), _| ())
     }
 
     fn pair(p: (u64, u64)) -> Pair {
@@ -1629,13 +1668,11 @@ pub mod service {
 
     /// Rule 4. Enters the pool with one token or both, in any proportion.
     #[action]
-    fn enterPool(market: u32, base: u64, quote: u64, atLeast: u64) -> EnterResult {
-        entered(
-            covered(market, |w| {
-                rules::enter_pool(w, market, base, quote, atLeast)
-            })
-            .0,
-        )
+    fn enterPool(market: u32, base: u64, quote: u64, atLeast: u64) -> Outcome<EnterResult> {
+        let did = covered(market, |w| {
+            rules::enter_pool(w, market, base, quote, atLeast)
+        });
+        said(did, |out, _| entered(out))
     }
 
     /// Rule 4b, A READ. What of the market's other token goes with
@@ -1665,23 +1702,29 @@ pub mod service {
     /// the sender's rows, at most the two amounts (shares are whole);
     /// `returned` is `{0, 0}`: nothing beyond `paidIn` was taken.
     #[action]
-    fn enterInProportion(market: u32, token: u32, amount: u64, atMost: u64) -> EnterResult {
+    fn enterInProportion(
+        market: u32,
+        token: u32,
+        amount: u64,
+        atMost: u64,
+    ) -> Outcome<EnterResult> {
         let after =
             |w: &mut Trial<OnChain>| rules::enter_in_proportion(w, market, token, amount, atMost);
-        entered(covered(market, after).0)
+        said(covered(market, after), |out, _| entered(out))
     }
 
     /// Rule 5. Sells `shares` of the pool, paid at once.
     #[action]
-    fn exitPool(market: u32, shares: u64, atLeast: Pair) {
+    fn exitPool(market: u32, shares: u64, atLeast: Pair) -> Outcome<()> {
         let at_least = (atLeast.base, atLeast.quote);
-        covered(market, |w| rules::exit_pool(w, market, shares, at_least));
+        let did = covered(market, |w| rules::exit_pool(w, market, shares, at_least));
+        said(did, |_, _| ())
     }
 
     /// Rule 6. A limit order: it takes what its limit allows, and what is
     /// left rests at the limit rounded back onto the grid.
     #[action]
-    fn placeLimit(order: OrderInput) -> PlaceResult {
+    fn placeLimit(order: OrderInput) -> Outcome<PlaceResult> {
         let o = OrderIn {
             market: order.market,
             mode: order.mode,
@@ -1690,9 +1733,8 @@ pub mod service {
             limit: ratio(order.limit),
             kind: order.kind,
         };
-        let (mut out, covers) = own(|w| crate::cover::place_limit(w, &o));
-        out.covers = covers;
-        PlaceResult {
+        let did = own(|w| crate::cover::place_limit(w, &o));
+        said(did, |out, covers| PlaceResult {
             order: out.order,
             base: out.base,
             quote: out.quote,
@@ -1702,14 +1744,15 @@ pub mod service {
             returned: out.returned,
             borrowed: out.borrowed,
             repaid: out.repaid,
-            covers: out.covers,
-        }
+            covers,
+        })
     }
 
     /// Rule 7. Owner only.
     #[action]
-    fn cancel(order: u64) {
-        settled(order, false)
+    fn cancel(order: u64) -> Outcome<()> {
+        let did = own(|w| crate::cover::settled(w, order, false));
+        said(did, |(), _| ())
     }
 
     /// Rule 7b. The first 64 of the sender's orders of the market by id are
@@ -1719,18 +1762,20 @@ pub mod service {
     /// lies beyond the last one judged. `nothing done` only when that is
     /// false too.
     #[action]
-    fn cancelAll(market: u32) -> CancelAllResult {
-        let out = covered(market, |w| rules::cancel_all(w, market)).0;
-        CancelAllResult {
+    fn cancelAll(market: u32) -> Outcome<CancelAllResult> {
+        let did = covered(market, |w| rules::cancel_all(w, market));
+        said(did, |out, _| CancelAllResult {
             cancelled: out.cancelled,
             more: out.more,
-        }
+        })
     }
 
-    /// Rule 8. Owner only.
+    /// Rule 8. Owner only. (Never a collection only: a claim is paid as far
+    /// as the row the orders are paid from reaches, and keeps what it
+    /// collected.)
     #[action]
     fn claim(order: u64) {
-        settled(order, true)
+        own(|w| crate::cover::settled(w, order, true));
     }
 
     /// Rule 9. Trades `amount` of base now (side 0: buys it, 1: sells
@@ -1743,12 +1788,10 @@ pub mod service {
         amount: u64,
         worstPrice: Ratio,
         atLeast: u64,
-    ) -> TakeResult {
+    ) -> Outcome<TakeResult> {
         let worst = ratio(worstPrice);
-        let (mut o, covers) =
-            own(|w| crate::cover::take(w, market, mode, side, amount, worst, atLeast));
-        o.covers = covers;
-        TakeResult {
+        let did = own(|w| crate::cover::take(w, market, mode, side, amount, worst, atLeast));
+        said(did, |o, covers| TakeResult {
             base: o.base,
             quote: o.quote,
             fee: o.fee,
@@ -1757,8 +1800,8 @@ pub mod service {
             surcharge: o.surcharge,
             borrowed: o.borrowed,
             repaid: o.repaid,
-            covers: o.covers,
-        }
+            covers,
+        })
     }
 
     /// Rule 11. Only `ex` itself.
@@ -1775,8 +1818,8 @@ pub mod service {
 
     /// Rule 19. Anybody: the market's clock step and nothing else.
     #[action]
-    fn poke(market: u32) {
-        covered(market, |w| crate::two::poke(w, market)).0
+    fn poke(market: u32) -> Outcome<()> {
+        said(covered(market, |w| crate::two::poke(w, market)), |_, _| ())
     }
 
     /// Rule 20. Only `ex` itself. `bits`: the parts that are open from now
@@ -1791,15 +1834,16 @@ pub mod service {
     /// Rule 21. Only `ex` itself. A market's figures, after its clock step
     /// with the old ones; market 0: the defaults a new market takes.
     #[action]
-    fn setParams(market: u32, params: MarginParams) {
-        covered(market, |w| crate::two::set_params(w, market, params)).0
+    fn setParams(market: u32, params: MarginParams) -> Outcome<()> {
+        let did = covered(market, |w| crate::two::set_params(w, market, params));
+        said(did, |_, _| ())
     }
 
     /// Rule 12, margin part 2: `amount` of one of the market's two tokens
     /// from the sender's spot row into its margin row of the market. If
     /// the token is the one it owes, it pays back.
     #[action]
-    fn toMargin(market: u32, token: u32, amount: u64) {
+    fn toMargin(market: u32, token: u32, amount: u64) -> Outcome<()> {
         moved(crate::margin::Move::ToMargin, market, token, amount)
     }
 
@@ -1808,7 +1852,7 @@ pub mod service {
     /// (To the sender's own balance there is no action: from the spot row
     /// its own transfer takes the funds out.)
     #[action]
-    fn toSpot(market: u32, token: u32, amount: u64) {
+    fn toSpot(market: u32, token: u32, amount: u64) -> Outcome<()> {
         moved(crate::margin::Move::ToSpot, market, token, amount)
     }
 }

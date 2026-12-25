@@ -268,14 +268,15 @@ impl Run {
             "setMinTake" => b.set_min_take(sender, arg(args, "n")),
             "toMargin" | "toSpot" => {
                 let (m, t, a) = (arg(args, "market") as u32, tk("token"), arg(args, "amount"));
-                let trace = {
+                let r = {
                     let w = b.ex(sender);
                     match action {
-                        "toMargin" => w.toMargin(m, t, a).trace,
-                        _ => w.toSpot(m, t, a).trace,
+                        "toMargin" => w.toMargin(m, t, a),
+                        _ => w.toSpot(m, t, a),
                     }
                 };
-                b.done(trace, Value::Null)
+                let result = said(&r, |()| Value::Null);
+                b.done(r.trace, result)
             }
             // "reject": strangers' deposits into the sender's own balance fail.
             "tokens.setReject" => {

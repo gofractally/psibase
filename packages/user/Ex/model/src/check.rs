@@ -188,13 +188,25 @@ pub fn check_step(
     {
         return fail("4b: a read changed something, sent a transfer or an event".into());
     }
+    // COLLECTED, NOT DONE (the owner, 25 Dec): an action at the most it may collect is
+    // accepted as a collection only. Nothing of what was asked is there to be checked.
+    let collected = match out.result {
+        Answer::Collected(n) => Some(n),
+        _ => None,
+    };
+    if let Some(n) = collected {
+        collected_only(before, action, after, out, n)?;
+    }
     // Rule 4c is rule 4's entry of the two amounts, and no trade.
-    if let Action::EnterInProportion {
-        market,
-        token,
-        amount,
-        at_most,
-    } = action
+    if let (
+        None,
+        Action::EnterInProportion {
+            market,
+            token,
+            amount,
+            at_most,
+        },
+    ) = (collected, action)
     {
         entered_in_proportion(
             before,
@@ -205,7 +217,7 @@ pub fn check_step(
         )?;
     }
     // Rule 7b's bound on what it reads, and its answer (run 5, 19 Dec).
-    if let Action::CancelAll { market } = action {
+    if let (None, Action::CancelAll { market }) = (collected, action) {
         cancelled_all(before, sender, *market, after, out)?;
     }
     // I6: no row of another market changes.
@@ -555,6 +567,44 @@ fn entered_in_proportion(
             "4c: answered {} shares, paid in {:?}, returned {:?}; enterPool({base}, {quote}) mints {} for {:?}",
             r.shares, r.paid_in, r.returned, e.shares, e.paid_in
         ));
+    }
+    Ok(())
+}
+
+/// COLLECTED, NOT DONE (the owner, 25 Dec; `Run::at_the_limit`): what must hold of an
+/// action accepted AS A COLLECTION ONLY, whatever was asked. It says for how many
+/// positions it handed over, AT LEAST ONE (a collection of nothing is a refusal). Every
+/// transfer of it is a cover's own (a hand-over, and what the pool's row then pays the
+/// row the orders are paid from): nothing left or reached a row for what was asked. No
+/// order was made or removed, and every market's parameters are as they were.
+fn collected_only(
+    before: &Model,
+    action: &Action,
+    after: &Model,
+    out: &Outcome,
+    n: u32,
+) -> Result<(), String> {
+    let handed = out.more.handed.len();
+    if n == 0 || n as usize != handed {
+        return fail(format!(
+            "collected: answered {n} and handed over for {handed} ({action:?})"
+        ));
+    }
+    let cover = crate::cover::transfer::COVER.0;
+    if let Some(t) = out.transfers.iter().find(|t| t.data.w != cover) {
+        return fail(format!(
+            "collected: a transfer of the action's own: {} of {} from {} to {}",
+            t.data.w, t.amount, t.from, t.to
+        ));
+    }
+    if !before.orders.keys().eq(after.orders.keys()) || before.next_order != after.next_order {
+        return fail("collected: an order was made or removed".into());
+    }
+    let same = |(id, b): (&u32, &crate::stage2::Market2)| {
+        after.s2.markets.get(id).map(|a| a.params) == Some(b.params)
+    };
+    if !before.s2.markets.iter().all(same) {
+        return fail("collected: a market's parameters changed".into());
     }
     Ok(())
 }

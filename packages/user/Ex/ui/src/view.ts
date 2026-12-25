@@ -28,8 +28,11 @@ export type Page = {
      * said now, the caller says its word later by `toast`), or the page's words for the failure (`said`). Resolves to
      * what was said of the failure, or null. `collateral`: an amount of the collateral of the loan the intent is about,
      * for reading (a refusal of the exchange's that names such an amount is said with it).
+     * A RECEIPT THAT IS IN A BLOCK AND NOT DONE is said as a failure is, and resolves to what was said: a collection
+     * only (`collectedOnly`, with `notDone`: what is said of the thing asked; absent: `NOT_THROUGH`), and one whose
+     * action's answer could not be read (`RESULT_UNREAD`). `done` is said of neither.
      */
-    act(intent: Promise<Receipt>, done: string | ((applied: Receipt) => string | null), collateral?: (atoms: Quantity) => string): Promise<Said | null>;
+    act(intent: Promise<Receipt>, done: string | ((applied: Receipt) => string | null), collateral?: (atoms: Quantity) => string, notDone?: string): Promise<Said | null>;
     /** The wallet is asked to let this app read the balances: `act`, which says "Wallet shown". */
     read(): Promise<Said | null>;
     /** The market shown is changed. */
@@ -341,3 +344,20 @@ export const said = (receipt: Pick<Receipt, "refused" | "undecided" | "kind">, c
     };
     return known ? { text: known, calm: false, raw: null } : failureSaid(receipt.refused ?? "refused", receipt.undecided, sentence);
 };
+/**
+ * COLLECTED, NOT DONE (`Receipt.state` COLLECTED; the terminal's words too, cli-view): the exchange took the action
+ * as a collection from `count` covered borrowers and did nothing else of what was asked. It says from how many, and
+ * that what was asked did not happen (`notDone`: of an order, `NOT_PLACED`; of anything else, `NOT_THROUGH`), and
+ * never a price: the same thing sent again is done, or collects on.
+ */
+export const NOT_PLACED = "Your order was not placed";
+export const NOT_THROUGH = "Your request did not go through";
+export const collectedOnly = (count: number, notDone: string = NOT_THROUGH): string => `Collected from ${count} covered ${count === 1 ? "borrower" : "borrowers"}. ${notDone}: send it again.`;
+/** A receipt that is in a block whose action's own answer could not be read (`Receipt.outcome` UNREAD): what became of it is not said, either way. */
+export const RESULT_UNREAD = "Sent. The result could not be read: check your orders and balances.";
+/**
+ * WHAT THE PAGE SAYS OF A RECEIPT THAT IS IN A BLOCK AND NOT KNOWN TO BE DONE; null: nothing stands against saying
+ * the caller's word for it (it is applied, and its action's answer says done or was not handed).
+ */
+export const notDoneSaid = (receipt: Pick<Receipt, "state" | "collected" | "outcome">, notDone?: string): Said | null =>
+    receipt.state === "COLLECTED" ? { text: collectedOnly(receipt.collected ?? 0, notDone), calm: false, raw: null } : receipt.state === "APPLIED" && receipt.outcome === "UNREAD" ? { text: RESULT_UNREAD, calm: false, raw: null } : null;

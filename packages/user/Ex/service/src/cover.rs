@@ -47,6 +47,10 @@ pub struct Notes {
     /// How many positions the action has handed over for, whoever they
     /// belong to: all its covers and its own effect share the one count.
     pub swept: u32,
+    /// How many hand-overs the action made, each one that wrote something
+    /// (the model's `handed`): what an action accepted as a collection
+    /// only answers ([`at_the_limit`]).
+    pub handed: u32,
     /// How many covers (events 13) the action made.
     pub covers: u32,
     /// The accounts the action handed over for and said so (event 15), in
@@ -502,6 +506,9 @@ impl<'a, W: World> Act<'a, W> {
                 time: now.time,
                 seq: now.seq,
             });
+        }
+        if let Some(notes) = self.w.cover_notes() {
+            notes.handed += 1;
         }
         Ok(true)
     }
@@ -1098,7 +1105,8 @@ fn collect_most<W: World>(w: &mut W, market: u32) -> u32 {
 
 /// Hand-overs in the collection's own order ([`late`]) as far as the most
 /// one action may make, whatever any payment needs (the model's
-/// `collect_to_the_most`). For the read [`payable`] alone: no action
+/// `collect_to_the_most`). For an action accepted as a collection only
+/// ([`at_the_limit`]) and for the read [`payable`]: no action that is done
 /// collects more than its own payment needs.
 fn collect_to_the_most<U: World>(w: &mut Trial<U>, market: u32) -> R<()> {
     let most = collect_most(w, market);
@@ -1118,19 +1126,83 @@ fn collect_to_the_most<U: World>(w: &mut Trial<U>, market: u32) -> R<()> {
     act.done()
 }
 
-/// WHAT AN ACTION AT THE MOST DOES, its row still short (ONE PLACE; the
-/// model's `at_the_most`): it is refused whole, and so leaves nothing, the
-/// hand-overs it made among it. (But a claim, which is paid as far as its
-/// row reaches and keeps what it collected: [`Act::claim_pays`].) With
-/// `TOO_LARGE` where the pool's row holds something after them, so that a
-/// smaller payment goes; else with `COLLECTING`: the row holds nothing,
-/// or it is the row the orders are paid from, whose payments have no
-/// smaller size.
+/// WHAT AN ACTION AT THE MOST SAYS, its row still short (ONE PLACE; the
+/// model's `at_the_most`): what was asked is not done in this action. (But
+/// a claim, which is paid as far as its row reaches and keeps what it
+/// collected: [`Act::claim_pays`].) With `TOO_LARGE` where the pool's row
+/// holds something after the hand-overs, so that a smaller payment goes;
+/// else with `COLLECTING`: the row holds nothing, or it is the row the
+/// orders are paid from, whose payments have no smaller size. WHAT BECOMES
+/// OF THE ACTION is [`at_the_limit`]'s: a collection only, or with nobody
+/// to hand over for a refusal with this text.
 fn at_the_most<W: World>(w: &mut W, pool: bool, row: &Address, token: u32) -> R<()> {
     if pool && w.look(token, row).amount > 0 {
         return Err(model::text::TOO_LARGE);
     }
     Err(model::text::COLLECTING)
+}
+
+/// WHAT AN ACTION THAT NAMES A MARKET DID (the owner, 25 Dec): what was
+/// asked, with what its rules answer; or, at the most it may collect, A
+/// COLLECTION ONLY, with how many positions it handed over for (at least
+/// one). Two shapes, so that no caller takes the second for the first.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Did<T> {
+    Done(T),
+    Collected(u32),
+}
+
+impl<T> Did<T> {
+    /// What was answered, where what was asked was done.
+    pub fn done(self) -> Option<T> {
+        match self {
+            Did::Done(answer) => Some(answer),
+            Did::Collected(_) => None,
+        }
+    }
+
+    pub fn map<V>(self, f: impl FnOnce(T) -> V) -> Did<V> {
+        match self {
+            Did::Done(answer) => Did::Done(f(answer)),
+            Did::Collected(n) => Did::Collected(n),
+        }
+    }
+}
+
+/// AN ACTION AT THE MOST IT MAY COLLECT, its row still short (the model's
+/// `Run::at_the_limit`; ONE PLACE, for every action that names a market
+/// but a claim; a cancel and a pool exit among them): IT IS ACCEPTED AS A
+/// COLLECTION ONLY. `stood`: the action as the books stood before its
+/// collection and its own effect, the market's clock step made (a cancel
+/// makes none of its own). `said`: what the action was refused with;
+/// anything but the limit's two texts stays the refusal it was.
+///
+/// KEPT: the clock step, and the collection's hand-overs in its own order
+/// ([`late`]) as far as the most one action may make. NOT KEPT: anything
+/// of what was asked, nor the covers only the asked effect would have made
+/// due. ITS COST is one more collection of at most `collectMost`
+/// hand-overs, on the copy taken before the first.
+///
+/// NOBODY TO HAND OVER FOR as the books stood (or the market collects
+/// nothing): there is nothing to keep, and the action is refused whole
+/// with what it said. So `Collected` always says at least one.
+fn at_the_limit<'a, U: World, T>(
+    w: &mut Trial<'a, U>,
+    stood: Trial<'a, U>,
+    market: u32,
+    said: &'static str,
+) -> R<Did<T>> {
+    if said != model::text::TOO_LARGE && said != model::text::COLLECTING {
+        return Err(said);
+    }
+    let tried = core::mem::replace(w, stood);
+    w.learn(tried);
+    collect(w, market)?;
+    collect_to_the_most(w, market)?;
+    match w.notes().handed {
+        0 => Err(said),
+        handed => Ok(Did::Collected(handed)),
+    }
 }
 
 impl<W: World> Act<'_, W> {
@@ -1648,8 +1720,12 @@ fn positions_said<U: World>(w: &mut Trial<U>, market: u32) {
 /// How an action that names a market makes its covers.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
-    /// Every action but an order's cancel.
+    /// Every action but an order's cancel and its claim.
     Action,
+    /// An order's claim: an action as any other, but that it is never a
+    /// collection only. It is paid as far as its row reaches and keeps
+    /// what it collected ([`Act::claim_pays`]).
+    Claim,
     /// An order's cancel. `own_margin`: the order is the sender's own
     /// margin order.
     Cancel { own_margin: bool },
@@ -1666,36 +1742,56 @@ pub enum Kind {
 /// time has made due; any other cancel makes no clock step. `after`: the
 /// action's own effect. Where margin is not open, or the market is not
 /// there, `after` alone.
+///
+/// AT THE MOST IT MAY COLLECT, its row still short, the action is accepted
+/// AS A COLLECTION ONLY ([`at_the_limit`], [`Did::Collected`]): the copy
+/// goes back to where the books stood (after the clock step; before the
+/// collection, for a cancel) and hands over as far as the most. But a
+/// claim, which is never at the limit.
 pub fn covered<U: World, T>(
     w: &mut Trial<U>,
     market: u32,
     kind: Kind,
     after: &dyn Fn(&mut Trial<U>) -> R<T>,
-) -> R<T> {
+) -> R<Did<T>> {
     let there = w.market(market).is_some() && w.clock(market).is_some();
     if !two::is_open(w, two::part::MARGIN) || !there {
-        return after(w);
+        return after(w).map(Did::Done);
     }
-    let answer = match kind {
+    let did = match kind {
         Kind::Cancel { own_margin } => {
-            let answer = collected(w, market, &|w| {
+            let stood = w.clone();
+            let tried = collected(w, market, &|w| {
                 if own_margin {
                     clock_covers(w, market)?;
                 }
                 after(w)
-            })?;
-            if !failing(w, market)?.is_empty() {
-                return Err(part2::text::PAST_LINE);
+            });
+            match tried {
+                Ok(answer) => {
+                    if !failing(w, market)?.is_empty() {
+                        return Err(part2::text::PAST_LINE);
+                    }
+                    Did::Done(answer)
+                }
+                Err(said) => at_the_limit(w, stood, market, said)?,
             }
-            answer
+        }
+        Kind::Claim => {
+            clock_covers(w, market)?;
+            Did::Done(covers(w, market, model::ACTION, after)?)
         }
         Kind::Action => {
             clock_covers(w, market)?;
-            covers(w, market, model::ACTION, after)?
+            let stood = w.clone();
+            match covers(w, market, model::ACTION, after) {
+                Ok(answer) => Did::Done(answer),
+                Err(said) => at_the_limit(w, stood, market, said)?,
+            }
         }
     };
     positions_said(w, market);
-    Ok(answer)
+    Ok(did)
 }
 
 // ===== a trader's own actions ================================================
@@ -1715,7 +1811,7 @@ pub fn take<U: World>(
     amount: u64,
     worst: math::Ratio,
     at_least: u64,
-) -> R<crate::rules::TakeOut> {
+) -> R<Did<crate::rules::TakeOut>> {
     let after =
         |w: &mut Trial<U>| crate::rules::take(w, market, mode, side, amount, worst, at_least);
     covered(w, market, Kind::Action, &after)
@@ -1725,7 +1821,7 @@ pub fn take<U: World>(
 pub fn place_limit<U: World>(
     w: &mut Trial<U>,
     o: &crate::rules::OrderIn,
-) -> R<crate::rules::PlaceOut> {
+) -> R<Did<crate::rules::PlaceOut>> {
     let after = |w: &mut Trial<U>| crate::rules::place_limit(w, o);
     covered(w, o.market, Kind::Action, &after)
 }
@@ -1737,34 +1833,41 @@ pub fn moved<U: World>(
     market: u32,
     token: u32,
     amount: u64,
-) -> R<()> {
+) -> R<Did<()>> {
     let after = |w: &mut Trial<U>| margin::moved(w, which, market, token, amount);
     covered(w, market, Kind::Action, &after)
 }
 
 /// The cancel or the claim of an order, in the order's market. A cancel
 /// makes no cover of its own, and makes the market's clock step only where
-/// the order is the sender's own margin order ([`covered`]).
-pub fn settled<U: World>(w: &mut Trial<U>, order: u64, claim: bool) -> R<()> {
+/// the order is the sender's own margin order ([`covered`]). A claim is
+/// always `Did::Done`.
+pub fn settled<U: World>(w: &mut Trial<U>, order: u64, claim: bool) -> R<Did<()>> {
     let after = |w: &mut Trial<U>| crate::rules::cancel_or_claim(w, order, claim);
     match w.order(order) {
         Some(o) => {
             let own_margin = o.kind >= margin::KIND_ORDER && o.owner == w.sender();
             let kind = if claim {
-                Kind::Action
+                Kind::Claim
             } else {
                 Kind::Cancel { own_margin }
             };
             covered(w, o.market, kind, &after)
         }
-        None => after(w),
+        None => after(w).map(Did::Done),
     }
 }
 
 // ===== the reads =============================================================
 
-/// What the read `coverLine` answers (the model's own record).
-pub use ex_model::cover::CoverLine;
+/// What the read `coverLine` answers, and what `coverLineAfter` answers of
+/// an action that would not be refused (the model's own records).
+pub use ex_model::cover::{CoverLine, LineAfter};
+
+/// What a read that quotes a trade says where the trade would be a
+/// collection only: the limit's own text. (No such read reaches it: a dry
+/// run pays nothing and is never at the limit, [`Act::row_pays`].)
+pub const COLLECTS_ONLY: &str = model::text::COLLECTING;
 
 /// THE READ `payable` (the model's `Payable`): what the pool's row of one
 /// token can pay out, atoms.
@@ -1904,31 +2007,31 @@ pub enum Tried {
 /// time and as `w`'s sender; the caller drops the copy, so nothing is
 /// written. ITS COST is that action's, its covers among it, and the seven
 /// rows of [`cover_line`].
-pub fn cover_line_after<U: World>(
-    w: &mut Trial<U>,
-    market: u32,
-    action: &Tried,
-) -> R<Option<CoverLine>> {
-    match *action {
+///
+/// AN ACTION THAT WOULD COLLECT ONLY (at the most it may collect:
+/// [`at_the_limit`]) is answered so, with how many it would hand over for
+/// now, and NO LINE: none is the line after what was asked, which would
+/// not be done ([`LineAfter::Collects`]).
+pub fn cover_line_after<U: World>(w: &mut Trial<U>, market: u32, action: &Tried) -> R<LineAfter> {
+    let did = match *action {
         Tried::Take {
             mode,
             side,
             amount,
             worst,
             at_least,
-        } => {
-            take(w, market, mode, side, amount, worst, at_least)?;
-        }
-        Tried::Place(o) => {
-            place_limit(w, &crate::rules::OrderIn { market, ..o })?;
-        }
+        } => take(w, market, mode, side, amount, worst, at_least)?.map(|_| ()),
+        Tried::Place(o) => place_limit(w, &crate::rules::OrderIn { market, ..o })?.map(|_| ()),
         Tried::Move {
             which,
             token,
             amount,
         } => moved(w, which, market, token, amount)?,
         Tried::Cancel { order } => settled(w, order, false)?,
+    };
+    if let Did::Collected(n) = did {
+        return Ok(LineAfter::Collects(n));
     }
     let (account, time) = (w.sender(), w.now());
-    cover_line(w, account, market, time)
+    Ok(LineAfter::Line(cover_line(w, account, market, time)?))
 }

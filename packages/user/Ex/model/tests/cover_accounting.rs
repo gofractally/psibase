@@ -1547,7 +1547,13 @@ fn tried(
     with_most(m, most).step(now, who, a)
 }
 
-/// WHAT `a` NEEDS COLLECTED: the least `collectMost` at which it is accepted (at most all
+/// The step was accepted AND DID WHAT WAS ASKED: not refused, and not a collection only
+/// (`Answer::Collected`: collected, not done).
+fn done(step: &Result<(Model, Outcome), String>) -> bool {
+    matches!(step, Ok((_, out)) if !matches!(out.result, Answer::Collected(_)))
+}
+
+/// WHAT `a` NEEDS COLLECTED: the least `collectMost` at which it is done (at most all
 /// who are behind); or what it is refused with when everybody may be collected. (0: it
 /// needs no more than the one every action collects.)
 fn fewest(m: &Model, now: u32, who: &str, a: &Action) -> Result<u32, String> {
@@ -1556,7 +1562,7 @@ fn fewest(m: &Model, now: u32, who: &str, a: &Action) -> Result<u32, String> {
     let (mut lo, mut hi) = (0, all);
     while lo < hi {
         let mid = (lo + hi) / 2;
-        if tried(m, now, mid, who, a).is_ok() {
+        if done(&tried(m, now, mid, who, a)) {
             hi = mid;
         } else {
             lo = mid + 1;
@@ -1634,15 +1640,22 @@ fn a_lent_pool_owed(f: Faults) -> Result<Lent, String> {
 /// 1. A sale that needs the pool's row to pay more than it holds collects FIRST, from as
 ///    many as its payment needs and no more, and is then paid in full: the same amounts
 ///    as with nobody behind (held in `the_pools_price_is_its_books_whatever_its_row_holds`).
-/// 2. The most one action may collect set one under what the larger sale needs: it is
-///    refused whole with `order too large to fill in one go right now: a smaller one will
-///    go` (the pool's row holds something after that many); set to 8, with
-///    `pool is still collecting from covered borrowers: try again shortly` (every one of
-///    the eight hand-overs went to the orders' row first).
-/// 3. The refused action leaves nothing: the kept state is as it was, the hand-overs it
-///    made among it.
-/// 4. A smaller attempt then goes, and what it collected stays.
-/// 5. A sale that all the covered owe the row would not pay (the rest is lent) is refused
+/// 2. AT THE MOST ONE ACTION MAY COLLECT (the owner, 25 Dec), set one under what the larger
+///    sale needs, or to 8 for the smaller: the sale is ACCEPTED AS A COLLECTION ONLY. Its
+///    answer is `Collected` with how many it handed over for, the most; nothing of what
+///    was asked is done (no transfer reaches or leaves the seller's own row); and that
+///    many fewer are behind.
+/// 3. WHAT IT KEEPS is the market's clock step and those hand-overs, in the collection's
+///    own order, and nothing else: ten minutes on, the state it leaves is the state a poke
+///    leaves that hands over for as many.
+/// 4. IT IS KEPT: the same sale sent again gets further each time and is done in the end,
+///    having handed over in all for as many as it needs and no more.
+/// 5. WITH NOBODY TO HAND OVER FOR (a market that collects nothing: `sweep` 0 and
+///    `collectMost` 0) there is nothing to keep, and it is refused whole as before: with
+///    `order too large to fill in one go right now: a smaller one will go` where the
+///    pool's row holds something, else with `pool is still collecting from covered
+///    borrowers: try again shortly`. So `Collected` always says at least one.
+/// 6. A sale that all the covered owe the row would not pay (the rest is lent) is refused
 ///    `pool is lent out` at once, however few may be collected.
 fn collects_for_its_payment(f: Faults) -> Play {
     let c = a_lent_pool_owed(f)?;
@@ -1661,46 +1674,142 @@ fn collects_for_its_payment(f: Faults) -> Play {
             )
         })?;
     }
-    let label = "at the most an action is refused whole, with its own text";
-    for (most, a, text) in [
-        (c.many - 1, &c.large, ex_model::cover::text::TOO_LARGE),
-        (8, &c.small, ex_model::cover::text::COLLECTING),
-    ] {
-        let said = tried(m, now, most, "lp", a).map(|_| "accepted");
-        check(label, said == Err(text.to_string()), || {
-            format!("with at most {most} collected the sale is {said:?}; expected `{text}`")
+    let lp = Address::spot("lp");
+    let label = "at the most an action is accepted as a collection only";
+    for (most, a) in [(c.many - 1, &c.large), (8, &c.small)] {
+        let (next, out) = tried(m, now, most, "lp", a).map_err(|t| {
+            format!("[{label}] with at most {most} collected the sale is refused: {t}")
         })?;
+        let handed = out.more.handed.len() as u32;
+        // Nothing of the sale: no transfer reaches or leaves the seller's own row.
+        let his = out.transfers.iter().filter(|t| t.from == lp || t.to == lp);
+        let his = his.count();
+        check(
+            label,
+            out.result == Answer::Collected(most)
+                && handed == most
+                && his == 0
+                && behind(&next) + most == behind(m),
+            || {
+                format!(
+                    "with at most {most} collected the sale answers {:?}; it handed over for \
+                     {handed}; {his} transfers of the seller's own; {} were behind, {} are",
+                    out.result,
+                    behind(m),
+                    behind(&next)
+                )
+            },
+        )?;
     }
-    let mut kept = with_most(m, c.many - 1);
-    let before = kept.clone();
-    let said = kept.apply(now, "lp", &c.large).map(|_| "accepted");
+    // THE READ of the line the sale would leave says that it would collect only, and for
+    // how many: no line of a state where what was asked is not done.
+    let read = with_most(m, 8).cover_line_after(now, "lp", MK, &c.small);
     check(
-        "a refused action leaves nothing of its collection",
-        said.is_err() && kept == before,
+        "the read of the line after an action at the most says it would collect, and no line",
+        read == Ok(ex_model::cover::LineAfter::Collects(8)),
+        || format!("with at most 8 collected the read answers {read:?}"),
+    )?;
+    // THE CLOCK STEP IS KEPT, and nothing else is: ten minutes on, the state a sale at the
+    // most leaves is the state a poke leaves that hands over for as many.
+    let label = "a collection only is the market's clock step and its hand-overs, no more";
+    let later = now + 600;
+    let (next, out) = tried(m, later, 8, "lp", &c.small)
+        .map_err(|t| format!("[the play] ten minutes on the sale at the most is refused: {t}"))?;
+    let mut poked = with_most(m, 8);
+    let sweep = std::mem::replace(&mut cover_params(&mut poked).sweep, 8);
+    let poke = Action::Two(Action2::Poke { market: MK });
+    let by_poke = poked
+        .apply(later, "lp", &poke)
+        .map_err(|t| format!("[the play] the poke: {t}"))?;
+    cover_params(&mut poked).sweep = sweep;
+    let who =
+        |out: &Outcome| -> Vec<String> { out.more.handed.iter().map(|h| h.1.clone()).collect() };
+    check(
+        "the play",
+        out.result == Answer::Collected(8) && who(&by_poke) == who(&out),
         || {
             format!(
-                "the sale: {said:?}; {} were behind and {} are after it",
-                behind(&before),
-                behind(&kept)
+                "ten minutes on the sale answers {:?}, handing over for {:?}; the poke for {:?}",
+                out.result,
+                who(&out),
+                who(&by_poke)
             )
         },
     )?;
-    let out = kept
-        .apply(now, "lp", &c.small)
-        .map_err(|t| format!("[a smaller attempt goes and keeps what it collected] {t}"))?;
-    let handed = out.more.handed.len() as u32;
     check(
-        "a smaller attempt goes and keeps what it collected",
-        handed == c.few && behind(&kept) + c.few == behind(&before),
+        label,
+        next == poked && out.events == by_poke.events && out.more.events == by_poke.more.events,
         || {
             format!(
-                "it handed over for {handed} (it needs {}); {} were behind, {} are",
-                c.few,
-                behind(&before),
-                behind(&kept)
+                "after the sale and after the poke: the margin book and the ledger are the \
+                 same: {}; the market's clock and figures: {}; the events: {}, {}",
+                books(&next) == books(&poked),
+                next.s2.markets == poked.s2.markets,
+                out.events == by_poke.events,
+                out.more.events == by_poke.more.events
             )
         },
     )?;
+    // KEPT: the same sale sent again gets further each time, and is done in the end.
+    let label = "a collection is kept: sent again it gets further, and is done in the end";
+    let mut kept = with_most(m, 8);
+    let (mut sent, mut handed, mut paid) = (0u32, 0u32, 0u64);
+    while paid == 0 {
+        let were = behind(&kept);
+        let out = kept
+            .apply(now, "lp", &c.small)
+            .map_err(|t| format!("[{label}] sending {}: refused: {t}", sent + 1))?;
+        sent += 1;
+        let by_it = out.more.handed.len() as u32;
+        handed += by_it;
+        paid = from_the_pool(&out);
+        let collected = out.result == Answer::Collected(8) && by_it == 8 && paid == 0;
+        check(
+            label,
+            (collected || paid > 0) && behind(&kept) + by_it == were && sent <= c.few,
+            || {
+                format!(
+                    "sending {sent} answers {:?}, handed over for {by_it} and was paid {paid}; \
+                     {were} were behind, {} are",
+                    out.result,
+                    behind(&kept)
+                )
+            },
+        )?;
+    }
+    check(label, handed == c.few && sent == c.few.div_ceil(8), || {
+        format!(
+            "the sale needs {} collected: done at sending {sent}, {handed} handed over for \
+             in all",
+            c.few
+        )
+    })?;
+    // NOBODY TO HAND OVER FOR: the market collects nothing (`sweep` 0 and `collectMost` 0).
+    let label = "with nobody to hand over for it is refused whole, with its own text";
+    let mut some = with_most(m, c.many - 1);
+    some.apply(now, "lp", &c.large)
+        .map_err(|t| format!("[the play] the larger sale at the most: {t}"))?;
+    for (state, a, text) in [
+        (m, &c.small, ex_model::cover::text::COLLECTING),
+        (&some, &c.large, ex_model::cover::text::TOO_LARGE),
+    ] {
+        let mut none = with_most(state, 0);
+        cover_params(&mut none).sweep = 0;
+        let said = none.step(now, "lp", a).map(|(_, out)| out.result);
+        // (And the read of the line it would leave answers the same refusal.)
+        let read = none.cover_line_after(now, "lp", MK, a);
+        let holds = state.ledger.balance(&Address::pool(MK), QUOTE);
+        check(
+            label,
+            said == Err(text.to_string()) && read == Err(text.to_string()),
+            || {
+                format!(
+                    "nothing may be collected and the pool's row holds {holds}: the sale is \
+                     {said:?} and the read of its line {read:?}; expected `{text}`"
+                )
+            },
+        )?;
+    }
     let huge = take(0, SELL, 5_000_000);
     let all = behind(m);
     for most in [8, all] {
@@ -1715,7 +1824,7 @@ fn collects_for_its_payment(f: Faults) -> Play {
 }
 
 #[test]
-fn an_action_collects_for_its_own_payment_and_is_refused_whole_at_the_most() {
+fn an_action_collects_for_its_own_payment_and_at_the_most_is_a_collection_only() {
     let c = a_lent_pool_owed(Faults::NONE).unwrap_or_else(|t| panic!("{t}"));
     println!(
         "a lent pool that is owed: {} behind; the sale of 10,000 base needs {} collected, \
@@ -1739,15 +1848,31 @@ fn an_action_collects_for_its_own_payment_and_is_refused_whole_at_the_most() {
             ),
             (
                 Fault::CaCollectsPastMost,
-                "at the most an action is refused whole, with its own text",
+                "at the most an action is accepted as a collection only",
+            ),
+            (
+                Fault::CaRefusedAtMost,
+                "at the most an action is accepted as a collection only",
+            ),
+            (
+                Fault::CaReadCollected,
+                "the read of the line after an action at the most says it would collect, and no line",
+            ),
+            (
+                Fault::CaCollectedNoClock,
+                "a collection only is the market's clock step and its hand-overs, no more",
+            ),
+            (
+                Fault::CaCollectedNotKept,
+                "a collection is kept: sent again it gets further, and is done in the end",
+            ),
+            (
+                Fault::CaCollectedNone,
+                "with nobody to hand over for it is refused whole, with its own text",
             ),
             (
                 Fault::CaOldRefusal,
-                "at the most an action is refused whole, with its own text",
-            ),
-            (
-                Fault::CaRefusalCollects,
-                "a refused action leaves nothing of its collection",
+                "with nobody to hand over for it is refused whole, with its own text",
             ),
             (
                 Fault::CaLentNotAtOnce,
@@ -1757,11 +1882,74 @@ fn an_action_collects_for_its_own_payment_and_is_refused_whole_at_the_most() {
     );
 }
 
+/// THE STEP CHECK'S OWN LINES for an action accepted as a collection only
+/// (`check::collected_only`), each shown by an outcome or a state bent by hand: the count
+/// it says, a collection of nothing, a transfer of the action's own, an order made or
+/// removed, a market's parameters changed.
+#[test]
+fn the_step_check_holds_a_collection_only_to_its_word() {
+    let c = a_lent_pool_owed(Faults::NONE).unwrap_or_else(|t| panic!("{t}"));
+    let m = with_most(&c.m, 8);
+    let (next, out) = m.step(c.now, "lp", &c.small).expect("the sale at the most");
+    assert_eq!(out.result, Answer::Collected(8));
+    check_invariants(&m, "lp", &c.small, &next, &out).expect("as the model leaves it");
+    let reported = |after: &Model, out: &Outcome, text: &str| {
+        let trouble = ex_model::check::check_step(&m, "lp", &c.small, after, out)
+            .expect_err(&format!("nothing reported; expected `{text}`"));
+        assert!(trouble.starts_with(text), "{trouble}; expected `{text}`");
+    };
+    let bent = |f: &dyn Fn(&mut Outcome)| {
+        let mut o = out.clone();
+        f(&mut o);
+        o
+    };
+    let state = |f: &dyn Fn(&mut Model)| {
+        let mut after = next.clone();
+        f(&mut after);
+        after
+    };
+    for (o, text) in [
+        (
+            bent(&|o| o.result = Answer::Collected(9)),
+            "collected: answered 9 and handed over for 8",
+        ),
+        (
+            bent(&|o| {
+                o.result = Answer::Collected(0);
+                o.more.handed.clear();
+            }),
+            "collected: answered 0 and handed over for 0",
+        ),
+        (
+            bent(&|o| o.transfers[0].data.w = "exit"),
+            "collected: a transfer of the action's own: exit",
+        ),
+    ] {
+        reported(&next, &o, text);
+    }
+    for (after, text) in [
+        (
+            state(&|s| drop(s.orders.pop_first())),
+            "collected: an order was made or removed",
+        ),
+        (
+            state(&|s| s.next_order += 1),
+            "collected: an order was made or removed",
+        ),
+        (
+            state(&|s| cover_params(s).sweep += 1),
+            "collected: a market's parameters changed",
+        ),
+    ] {
+        reported(&after, &out, text);
+    }
+}
+
 /// THE READ `payable`, in the same case with the most one action may collect one under
 /// what the larger sale needs. `now` is what one action can have the pool's row pay: the
 /// smaller sale is paid no more than that out of the row and goes; the larger one would
-/// be paid more (its payment is the one it gets with nobody behind) and is refused at the
-/// most; and it is what the row holds after an action that collects the most. `once_all`
+/// be paid more (its payment is the one it gets with nobody behind) and at the most is a
+/// collection only; and it is what the row holds after an action that collects the most. `once_all`
 /// is what the row holds once everybody has handed over, to the atoms the group keeps
 /// for its members' roundings.
 fn the_read_of_what_the_pool_can_pay(f: Faults) -> Play {
@@ -1784,7 +1972,7 @@ fn the_read_of_what_the_pool_can_pay(f: Faults) -> Play {
             .map_err(|t| format!("[the play] with nobody behind the sale is refused: {t}"))
     };
     let (small, large) = (paid(&c.small)?, paid(&c.large)?);
-    let goes = |a: &Action| honest.step(now, "lp", a).is_ok();
+    let goes = |a: &Action| done(&honest.step(now, "lp", a));
     // An action that collects the most, and what the row then holds.
     let mut after = honest.clone();
     cover_params(&mut after).sweep = most;
@@ -1924,9 +2112,9 @@ fn how_long_an_order_waits_for_the_covered() {
 ///    could claim at the start, to the atom, and then a claim is `nothing done`.
 /// 4. A page that hears the events alone (the picture of live.md, event 18 with it) says
 ///    after every claim what the order may still claim.
-/// A CANCEL of the same order is another matter: it is paid in full or refused whole, as
-/// any payment (`pool is still collecting from covered borrowers: try again shortly`
-/// before the claims; it goes after them).
+/// A CANCEL of the same order is another matter: it is paid in full or, at the most, is a
+/// collection only, as any payment (before the claims it hands over for ten and the order
+/// stands, nothing paid; it goes after them).
 fn a_claim_in_part(f: Faults) -> Play {
     const MOST: u32 = 10;
     let c = a_covered_group_in(f, 40, 1, 10, true)?;
@@ -1941,11 +2129,28 @@ fn a_claim_in_part(f: Faults) -> Play {
         || format!("{} behind; the large order may claim {may}", behind(&m)),
     )?;
     let cancel = Action::Cancel { order: c.large };
-    let said = m.step(now, "cyd", &cancel).map(|_| "accepted");
+    let label = "at the most a cancel is accepted as a collection only";
+    let (next, out) = m
+        .step(now, "cyd", &cancel)
+        .map_err(|t| format!("[{label}] the cancel of the large order is refused: {t}"))?;
+    let handed = out.more.handed.len() as u32;
+    let from = out.transfers.iter().filter(|t| t.from == Address::paid(MK));
+    let pays: u64 = from.map(|t| t.amount).sum();
     check(
-        "at the most a cancel is refused whole",
-        said == Err(ex_model::cover::text::COLLECTING.to_string()),
-        || format!("the cancel of the large order, at most {MOST} collected: {said:?}"),
+        label,
+        out.result == Answer::Collected(MOST)
+            && handed == MOST
+            && pays == 0
+            && next.orders.get(&c.large) == m.orders.get(&c.large),
+        || {
+            format!(
+                "the cancel of the large order, at most {MOST} collected, answers {:?}; it \
+                 handed over for {handed} and the orders' row paid {pays}; the order is as it \
+                 was: {}",
+                out.result,
+                next.orders.get(&c.large) == m.orders.get(&c.large)
+            )
+        },
     )?;
     let mut picture = picture::Picture::read(&m);
     let (mut paid, mut claims) = (0u64, 0u32);
@@ -1994,14 +2199,14 @@ fn a_claim_in_part(f: Faults) -> Play {
         check("the play", claims < 40, || "forty claims".into())?;
     }
     let said = m.apply(now, "cyd", &claim).map(|_| "accepted");
-    let cancels = m.step(now, "cyd", &cancel).map(|_| "accepted");
+    let cancels = m.step(now, "cyd", &cancel);
     check(
         "the play",
-        claims > 1 && said == Err("nothing done".to_string()) && cancels.is_ok(),
+        claims > 1 && said == Err("nothing done".to_string()) && done(&cancels),
         || {
             format!(
-                "paid in full by {claims} claims; one more is {said:?}; the cancel then: \
-                 {cancels:?}"
+                "paid in full by {claims} claims; one more is {said:?}; the cancel then: {:?}",
+                cancels.as_ref().map(|(_, out)| &out.result)
             )
         },
     )?;
@@ -2063,9 +2268,12 @@ fn a_claim_is_paid_as_far_as_its_row_reaches_and_the_rest_stays_claimable() {
             ),
             (
                 Fault::CaCollectsPastMost,
-                "at the most a cancel is refused whole",
+                "at the most a cancel is accepted as a collection only",
             ),
-            (Fault::CaOldRefusal, "at the most a cancel is refused whole"),
+            (
+                Fault::CaRefusedAtMost,
+                "at the most a cancel is accepted as a collection only",
+            ),
         ],
     );
 }

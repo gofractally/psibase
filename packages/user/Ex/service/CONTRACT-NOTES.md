@@ -1392,10 +1392,13 @@ reads another's position.
   depends on what a row holds (a planted fault that took the funds away changed no quote of
   any play, and the read of them was taken out). COST: what the action costs, its covers
   among it, less its transfers.
-- `me.coverLineAfter(market, action)`: `refused line { token at { base quote } inADay { base
-  quote } dueAt }`. The model's read `coverLineAfter`: the line the person would have after an
-  action of their own in the market, sent now; or the action's refusal, in the action's own
-  words (and then no line). `action` is EXACTLY ONE of:
+- `me.coverLineAfter(market, action)`: `refused collects line { token at { base quote }
+  inADay { base quote } dueAt }`. The model's read `coverLineAfter`: the line the person
+  would have after an action of their own in the market, sent now; or the action's refusal,
+  in the action's own words (and then no line); or, since 25 Dec, `collects`: THE ACTION
+  WOULD COLLECT ONLY, for so many covered borrowers (at least 1, at most `collectMost`), and
+  then NO LINE and no refusal: none is the line after what was asked, which would not be
+  done (the section of 25 Dec below). `action` is EXACTLY ONE of:
   `take { mode side amount worstPrice { quote base } atLeast }`,
   `place { mode side amount limit { quote base } kind }`,
   `move { kind token amount }` with `kind` one of `TO_MARGIN`, `FROM_MARGIN`,
@@ -1572,6 +1575,69 @@ the new ones are written.
     step 21: the rate climbs past the ceiling);
   - the rate's step is given half the floor that is set (`rate-under-a-raised-floor`, step 8:
     the rate falls where the file says it is lifted to the floor).
+
+## At the most an action is a collection only: collected, not done (2026-12-25)
+
+The rule of 22 Dec ("at the most an action may collect, its payment still short, it is
+refused whole") is turned round, as in the model (its notes, the section of 25 Dec). ONE
+PLACE in the service, `cover::at_the_limit`, for every action that names a market but
+`claim`: `enterPool`, `enterInProportion`, `exitPool`, `placeLimit`, `cancel`, `cancelAll`,
+`take`, `poke`, `setParams`, `toMargin`, `toSpot`.
+
+- THE RULE. An action whose payment the pool's row cannot make, after it has handed over for
+  as many covered borrowers as one action may (`collectMost`, 64 at the most), is ACCEPTED AS
+  A COLLECTION ONLY. KEPT: the market's clock step, and the collection's hand-overs in its
+  own order as far as `collectMost`. NOT KEPT: anything of what was asked, nor a cover that
+  only the asked effect would have made due. Sent again, it finds that many fewer behind.
+- THE CORNER. Nobody to hand over for as the books stood (or `collectMost` 0): refused whole
+  with the text it had (`pool is still collecting from covered borrowers: try again
+  shortly`, or `order too large to fill in one go right now: a smaller one will go`). So an
+  accepted collection has always handed over for at least one.
+- NOT TOUCHED: `claim` (paid as far as its row reaches), and the refusal `pool is lent out`
+  (the pool's row is short for another reason than borrowers not yet handed over for).
+- THE ANSWER. Each of those actions answers `Outcome<T>`, pssz, one type of two shapes:
+  `Done(T)` with what the action answered before (`()` where it answered nothing), or
+  `Collected(u32)` with the number handed over for. No caller can take the second for the
+  first. A TRANSACTION THAT IS IN A BLOCK IS THEREFORE NOT PROOF THAT ITS ACTION WAS DONE:
+  the action's own answer is. No row and no event of its own says it: the hand-overs write
+  the rows and events they always wrote.
+- COST. One more collection of at most `collectMost` hand-overs, on the copy taken before
+  the first: nothing linear in the borrowers of a market.
+- THE READ `me.coverLineAfter` answers a third thing beside the line and the refusal:
+  `collects`, the number the action would hand over for now, with `line` and `refused` both
+  null. In the corner it answers the refusal, as the action would.
+- `public.quote` DOES NOT SEE THE LIMIT. A quote is the trade with no payment made, so it
+  never comes to the most one action may collect: it says the trade's figures where the
+  action, sent at that moment, would collect only. The chain test therefore asks no quote
+  before a step its vector says is a collection only (`tests/src/stage2.rs`); what is asked
+  before such a step is the line after it.
+- HELD BY: the model's vector `cover-collect-for-payment` (`stage2_cover_collect_for_payment`:
+  the corner refused with each of its two texts, a sale that collects for 1, then for 12,
+  and is done when sent again), and the
+  package's own `collect-for-a-cancel`, `collect-lent-out-at-once`,
+  `collect-lent-out-orders-first` (`own2_collect_*`). In `collect-lent-out-at-once` the
+  collected sale is THE FIRST STEP OF ITS BLOCK, which is the only place the replay asks the
+  read `coverLineAfter` (`tests/src/reads.rs`). Every answer of a served action, of every
+  test of the bench, is also read from its bytes by the client plugin's own types and passed
+  through the plugin's one function (`tests/src/bench.rs`, `plugin_reads`): the plugin must
+  say done where the service said done, and collected with the same count where it said
+  collected.
+- PLANTED, each run alone and put back, each red (the tester stops at the first red test, so
+  one fault a run):
+  - `at_the_limit` refuses whole at the most, the rule as it was (`cover-collect-for-payment`,
+    step 67, dave's sale: refused `pool is still collecting from covered borrowers: try again
+    shortly`, expected to succeed);
+  - a collection of nothing is accepted (the same play, step 65, the corner: succeeded where
+    the file has the refusal);
+  - the hand-overs up to the most are not made: only the one every action makes is kept (the
+    same play, step 70: answered `{"collected":1}` where the file says 12);
+  - the read `coverLineAfter` goes on to a line where the action would collect only
+    (`collect-lent-out-at-once`, dave's sale: answered no refusal, no `collects` and no line,
+    where the model's read says it would collect only, for 1);
+  - the plugin's type of the answer has its two shapes in the other order (`plugin_reads`,
+    at the first served action of the play: the plugin says the result could not be read
+    where the service said done).
+- A CHAIN IS MADE ANEW for this series: the actions' answers changed shape.
 
 ## Building and testing
 

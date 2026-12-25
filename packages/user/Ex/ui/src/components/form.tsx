@@ -13,7 +13,7 @@ import { gridRatio, onGrid, outsideGrid, quoteFloor, withinReach } from "../lib/
 import { first } from "../lib/history";
 import { unreadSaid } from "../lib/failure";
 import { useKept, useLive, useNarrow } from "../lib/use";
-import { CHECKING, type Pending, WHILE_ANY_DEVICE, WHILE_THIS_DEVICE, expiryWords, noBalances, prices, stopWords, tokenLabel, usePage, words } from "../view";
+import { CHECKING, NOT_PLACED, type Pending, WHILE_ANY_DEVICE, WHILE_THIS_DEVICE, expiryWords, noBalances, prices, stopWords, tokenLabel, usePage, words } from "../view";
 import { Answer, type Answered, calmly, useUnread } from "./answer";
 import { Figure } from "./figure";
 import { Tok } from "./token";
@@ -884,7 +884,8 @@ export function OrderForm(props: {
         const pendingKey = nextKey.current++;
         if (rests) props.onPending({ key: pendingKey, market: market.id, side, ...rests }, pendingKey);
         const done = does.base > 0n ? `${buy ? "Bought" : "Sold"} ${px.base(does.base)} ${base}` : "Order placed";
-        const refused = await page.act(type === "market" ? hooks.take(market.id, side, sent.amount, sent.limit, reading.atLeast ?? 0n) : hooks.place_limit({ ...sent, expires: type === "limit" ? expiry() : null }), done);
+        // (COLLECTED, NOT DONE is said as an order that was not placed; the form keeps what was typed: the same press sends it again)
+        const refused = await page.act(type === "market" ? hooks.take(market.id, side, sent.amount, sent.limit, reading.atLeast ?? 0n) : hooks.place_limit({ ...sent, expires: type === "limit" ? expiry() : null }), done, undefined, NOT_PLACED);
         if (rests) props.onPending(null, pendingKey);
         if (refused) return refused;
         setAmount(""); setTotal(""); setWorstTyped(false); // prettier-ignore

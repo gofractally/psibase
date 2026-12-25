@@ -2,7 +2,7 @@
   "v": 1,
   "name": "collect-for-a-cancel",
   "rules": ["CV1", "CV4"],
-  "note": "A CANCEL IS PAID IN FULL OR REFUSED. The steps of the model's own `cover-collect-for-payment` as far as the raise of the line: twenty-four borrowers of the base on one group, four borrowers of the quote, cyd's resting bid and ask on either side of the price, and a line raised so that the group is covered in part: the cover buys from cyd's ask, and what that ask earned is owed to the row the orders are paid from by the twenty-four, each of whom hands his part over when a collection reaches him. With one hand-over an action (`collectMost` 1) cyd cancels his ask: the row his proceeds come from holds less than the order earned, the one hand-over does not bring it, and the cancel is refused whole with `pool is still collecting from covered borrowers: try again shortly` (an order's payment has no smaller size). With sixteen an action the same cancel hands over for as many borrowers as bring the row what was missing, twelve, and is then paid everything: what was left of the order and all it earned. (INPUTS by the service's builder; every `expect` and `final` written by the model.)",
+  "note": "A CANCEL IS PAID IN FULL, OR IT IS A COLLECTION ONLY: COLLECTED, NOT DONE. The steps of the model's own `cover-collect-for-payment` as far as the raise of the line: twenty-four borrowers of the base on one group, four borrowers of the quote, cyd's resting bid and ask on either side of the price, and a line raised so that the group is covered in part: the cover buys from cyd's ask, and what that ask earned is owed to the row the orders are paid from by the twenty-four, each of whom hands his part over when a collection reaches him. With one hand-over an action (`collectMost` 1) cyd cancels his ask: the row his proceeds come from holds less than the order earned, the one hand-over does not bring it, and the cancel is ACCEPTED AS A COLLECTION ONLY: its answer is `{\"collected\": 1}`, the one hand-over is kept, and the order stands as it was, nothing of it paid (an order's payment has no smaller size). With sixteen an action the same cancel, SENT AGAIN, hands over for as many borrowers as bring the row what is still missing, eleven, and is then paid everything: what was left of the order and all it earned. (INPUTS by the service's builder; every `expect` and `final` written by the model.)",
   "config": { "max_levels": 32, "min_take": "10000", "open": 35 },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
@@ -3641,7 +3641,40 @@
         ]
       }
     },
-    { "time": 1663, "sender": "cyd", "action": "cancel", "args": { "order": "2" }, "expect": { "refused": "pool is still collecting from covered borrowers: try again shortly" } },
+    {
+      "time": 1663,
+      "sender": "cyd",
+      "action": "cancel",
+      "args": { "order": "2" },
+      "expect": {
+        "refused": null,
+        "result": { "collected": 1 },
+        "transfers": [
+          { "token": 2, "from": "ex.b04.17.1", "to": "ex.ex.18.1", "amount": "264762", "memo": "Forced cover", "data": { "v": 1, "w": "cover", "mk": 1 } },
+          { "token": 2, "from": "ex.ex.18.1", "to": "ex.ex.22.1", "amount": "264762", "memo": "Forced cover", "data": { "v": 1, "w": "cover", "mk": 1 } }
+        ],
+        "events": [
+          {
+            "name": "covered",
+            "fields": ["b04", 1, 1, "264762", "1758", "264", 2, 1661, "279172874240"]
+          },
+          {
+            "name": "positionChanged",
+            "fields": [
+              "b04",
+              1,
+              ["0", "13854803"],
+              1,
+              "1251438432",
+              654,
+              "19096",
+              "2856662",
+              "3728118939825388086575065420657590272"
+            ]
+          }
+        ]
+      }
+    },
     {
       "time": 1663,
       "sender": "ex",
@@ -3684,7 +3717,7 @@
         "refused": null,
         "result": null,
         "transfers": [
-          { "token": 2, "from": "ex.b04.17.1", "to": "ex.ex.18.1", "amount": "264762", "memo": "Forced cover", "data": { "v": 1, "w": "cover", "mk": 1 } },
+          { "token": 2, "from": "ex.b05.17.1", "to": "ex.ex.18.1", "amount": "264762", "memo": "Forced cover", "data": { "v": 1, "w": "cover", "mk": 1 } },
           { "token": 2, "from": "ex.ex.18.1", "to": "ex.ex.22.1", "amount": "264762", "memo": "Forced cover", "data": { "v": 1, "w": "cover", "mk": 1 } }
         ],
         "events": [
@@ -3727,16 +3760,16 @@
           },
           {
             "name": "covered",
-            "fields": ["b04", 1, 1, "264762", "1758", "264", 2, 1661, "279172874240"]
+            "fields": ["b05", 1, 1, "264762", "1758", "264", 2, 1661, "279172874240"]
           },
           {
             "name": "positionChanged",
             "fields": [
-              "b04",
+              "b05",
               1,
               ["0", "13854803"],
               1,
-              "1251438432",
+              "1251438429",
               654,
               "19096",
               "2856662",
@@ -3755,8 +3788,6 @@
         "refused": null,
         "result": null,
         "transfers": [
-          { "token": 2, "from": "ex.b05.17.1", "to": "ex.ex.18.1", "amount": "264762", "memo": "Forced cover", "data": { "v": 1, "w": "cover", "mk": 1 } },
-          { "token": 2, "from": "ex.ex.18.1", "to": "ex.ex.22.1", "amount": "264762", "memo": "Forced cover", "data": { "v": 1, "w": "cover", "mk": 1 } },
           { "token": 2, "from": "ex.b06.17.1", "to": "ex.ex.18.1", "amount": "264762", "memo": "Forced cover", "data": { "v": 1, "w": "cover", "mk": 1 } },
           { "token": 2, "from": "ex.ex.18.1", "to": "ex.ex.22.1", "amount": "264762", "memo": "Forced cover", "data": { "v": 1, "w": "cover", "mk": 1 } },
           { "token": 2, "from": "ex.b07.17.1", "to": "ex.ex.18.1", "amount": "264775", "memo": "Forced cover", "data": { "v": 1, "w": "cover", "mk": 1 } },
@@ -3790,10 +3821,6 @@
           {
             "name": "orderChanged",
             "fields": ["cyd", "2", 1, 1, 601, -2, 1, "50000000", "56515562461501362708", 0, false]
-          },
-          {
-            "name": "covered",
-            "fields": ["b05", 1, 1, "264762", "1758", "264", 2, 1661, "279172874240"]
           },
           {
             "name": "covered",
@@ -3838,20 +3865,6 @@
           {
             "name": "covered",
             "fields": ["b16", 1, 1, "264762", "1758", "264", 2, 1661, "279172874240"]
-          },
-          {
-            "name": "positionChanged",
-            "fields": [
-              "b05",
-              1,
-              ["0", "13854803"],
-              1,
-              "1251438429",
-              654,
-              "19096",
-              "2856662",
-              "3728118939825388086575065420657590272"
-            ]
           },
           {
             "name": "positionChanged",

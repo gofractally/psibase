@@ -12724,3 +12724,47 @@ move out, the hand-over first, the read `coverLineAfter`, what no group counts):
 of `toSpot`, and none of them is changed.
 
 A removed action is a changed shape: a chain that ran an `ex` that had it is made anew.
+
+## 25 Dec: AT THE MOST AN ACTION IS A COLLECTION ONLY: COLLECTED, NOT DONE (the rule of 22 Dec, 07:40, turned round)
+
+SETTLED on 25 Dec. The rule of 22 Dec refused an action whole at the most it may collect
+(`collectMost`) and left nothing: sent again it found the state it had found, and nobody got
+past more covered borrowers than `collectMost` by sending again. NOW an action that is not a
+claim (a cancel and a pool exit among them), at the most and its payment still short, is
+ACCEPTED AS A COLLECTION ONLY (`Run::at_the_limit`, the one place):
+
+- KEPT: its market's clock step, and the collection's hand-overs in its own order as far as
+  `collectMost`.
+- NOT KEPT: anything of what was asked, nor a cover that only the asked effect would have
+  made due.
+- ITS ANSWER says so in a shape of its own, `Answer::Collected(n)`, n the hand-overs it
+  kept (a vector's `"result": { "collected": n }`): nobody can take it for the answer of an
+  action that was done.
+- THE CORNER: nobody to hand over for as the books stood, or a market that collects nothing
+  (`sweep` 0 and `collectMost` 0). There is nothing to keep, and the action is refused
+  whole with the text it had. So "collected" always means at least one hand-over.
+- A CLAIM is as before: paid as far as its row reaches, never a collection only.
+- `pool is lent out` is as before: what all the hand-overs together would not bring is
+  refused at once, and nothing is collected for it.
+
+SENT AGAIN, the same action finds fewer behind, and after enough sendings it is done: in
+the play a sale that needs fifteen hand-overs collects twelve at `collectMost` 12 and, sent
+again, is done.
+
+THE READ `cover_line_after` has a third answer beside the line and the refusal,
+`cover::LineAfter::Collects(n)`: the action would collect only, for n, and NO LINE (none is
+the line after what was asked).
+
+HELD BY `tests/cover_accounting.rs`
+(`an_action_collects_for_its_own_payment_and_at_the_most_is_a_collection_only`,
+`the_step_check_holds_a_collection_only_to_its_word`) and by the vector
+`stage2/cover-collect-for-payment`, written again (no other file of the 211 moved).
+PLANTED (`fault.rs`): `CaRefusedAtMost` (the rule before: refused whole, nothing kept),
+`CaCollectedNone` (a collection of nothing is accepted), `CaCollectedNotKept` (it says how
+many and keeps none), `CaCollectedNoClock` (the hand-overs without the clock step),
+`CaReadCollected` (the read answers the line the collection leaves), and `CaOldRefusal`
+(the corner's text).
+
+A changed answer is a changed shape: every action of `ex` that names a market, but
+`claim`, now answers "done, with its answer" or "collected, for n". A chain that ran an
+`ex` before this is made anew.

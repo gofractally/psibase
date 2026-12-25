@@ -45,7 +45,7 @@ import { about, amount as exact, atMost, clean, fieldText, parseAmount, pct, sho
 import { baseFloor, quoteFloor } from "../lib/price";
 import { readRows, unreadOf } from "../lib/rows";
 import { useKept, useLive, useNarrow, useShort } from "../lib/use";
-import { CHECKING, NOT_AVAILABLE, type Pending, type Refused, WHILE_ANY_DEVICE, WHILE_THIS_DEVICE, expiryWords, namedIn, noBalances, prices, refusalSays, stopWords, tokenLabel, usePage, words } from "../view";
+import { CHECKING, NOT_AVAILABLE, NOT_PLACED, type Pending, type Refused, WHILE_ANY_DEVICE, WHILE_THIS_DEVICE, expiryWords, namedIn, noBalances, prices, refusalSays, stopWords, tokenLabel, usePage, words } from "../view";
 import { Answer, type Answered, Mark, calmly, useUnread } from "./answer";
 import { Figure } from "./figure";
 import { EXPIRIES, FeeLines, FoldPress, FoldSet, PriceLabel, dateTyped, expiryTime, outsideSays, useFoldInRow, useGridPrice, useHeldLines, useKeptBox, useMarketTotal, useShown } from "./form";
@@ -794,7 +794,8 @@ export function MarginForm(props: {
         if (rests) props.onPending({ key: pendingKey, market: market.id, side, ...rests }, pendingKey);
         const done = reads.base > 0n ? `${buy ? "Bought" : "Sold"} ${px.base(reads.base)} ${base}` : "Order placed";
         // (Market: what fits is filled and the rest returned; nothing of it waits.)
-        const refused = await page.act(type === "market" ? hooks.take(market.id, side, sent.amount, sent.limit, reading.atLeast ?? 0n, "MARGIN") : hooks.place_limit({ ...sent, expires: expiry() }), done, needs);
+        // (COLLECTED, NOT DONE is said as an order that was not placed; the form keeps what was typed: the same press sends it again)
+        const refused = await page.act(type === "market" ? hooks.take(market.id, side, sent.amount, sent.limit, reading.atLeast ?? 0n, "MARGIN") : hooks.place_limit({ ...sent, expires: expiry() }), done, needs, NOT_PLACED);
         if (rests) props.onPending(null, pendingKey);
         if (refused) return refused;
         setAmount(""); setTotal(""); setWorstTyped(false); // prettier-ignore

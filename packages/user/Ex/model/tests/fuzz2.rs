@@ -538,6 +538,9 @@ fn action(rng: &mut Rng, m: &Model, flavour: usize) -> (&'static str, Action, Op
     (who, act, then)
 }
 
+/// What an action accepted as a collection only is counted as (`Answer::Collected`).
+const COLLECTED: &str = "collected, not done";
+
 fn name(a: &Action) -> &'static str {
     match a {
         Action::Take { .. } => "take",
@@ -930,7 +933,12 @@ fn stream(
                 shadow
                     .promises(&m, who, &act, &next, &out, &mut seen)
                     .map_err(&said)?;
-                *seen.accepted.entry(name(&act)).or_default() += 1;
+                // (Accepted as a collection only is not the action done: counted apart.)
+                let kind = match out.result {
+                    Answer::Collected(_) => COLLECTED,
+                    _ => name(&act),
+                };
+                *seen.accepted.entry(kind).or_default() += 1;
                 if out.more.take.as_ref().is_some_and(|t| t.stopped == 3) {
                     seen.band_stops += 1;
                 }
@@ -1137,8 +1145,9 @@ fn kept_said(all: &Seen) -> String {
          units fewer in {} hand-overs, at most {}; collateral atoms fewer in {}, at most {}; \
          that way would have handed back {} times, at most {} atoms; principal or cost lower \
          by at most {}. THE OPEN POINT: the pool's row could not pay the orders at once in {} \
-         of {} actions with a cover, {} atoms in all, at most {} in one; actions refused at \
-         the most one action may collect: {}",
+         of {} actions with a cover, {} atoms in all, at most {} in one; actions at the most \
+         one action may collect: {} accepted as a collection only, {} refused with nobody \
+         to hand over for",
         k.parts,
         k.wholes,
         k.hand_overs,
@@ -1155,6 +1164,7 @@ fn kept_said(all: &Seen) -> String {
         k.covering,
         k.short_atoms,
         k.short_most,
+        all.accepted.get(COLLECTED).copied().unwrap_or(0),
         [
             ex_model::cover::text::TOO_LARGE,
             ex_model::cover::text::COLLECTING

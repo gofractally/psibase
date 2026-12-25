@@ -364,6 +364,8 @@ fn answer(a: &Answer) -> Value {
         Answer::Enter(e) => {
             json!({ "shares": s(e.shares), "sold": pair(e.sold), "bought": pair(e.bought), "fee": s(e.fee), "paidIn": pair(e.paid_in), "returned": pair(e.returned), "levels": e.levels })
         }
+        // (Its own shape: no reader takes it for what the action answers when it is done.)
+        Answer::Collected(n) => json!({ "collected": n }),
     }
 }
 

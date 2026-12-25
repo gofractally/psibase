@@ -12,7 +12,7 @@
 //! the word said of it; the lists change when the plugin's answers do.
 
 use crate::queries::{entry, history, list, market, mine, position, price, quote};
-use ex_client_api::{state, OrderInput, RatioInput, Receipt};
+use ex_client_api::{outcome, state, OrderInput, RatioInput, Receipt};
 use psibase_client_plugin::live::Live;
 use psibase_client_plugin::AccountNumber;
 
@@ -128,6 +128,10 @@ pub const MOVED_TO_SPOT: &str = "Moved to spot";
 pub const CANCELLED_ALL: &str = "Orders cancelled";
 pub const CANCELLED_MORE: &str = "Orders cancelled, more are still open";
 pub const MORE_OPEN: &str = "More orders are still open. Press C again.";
+/// A transaction that is in a block whose action's own answer could not be read (the page's words,
+/// ui/src/view.ts `RESULT_UNREAD`): what became of it is not said, either way.
+pub const RESULT_UNREAD: &str =
+    "Sent. The result could not be read: check your orders and balances.";
 
 /// A PAYOUT THAT PAID THE PERSON NOTHING AND PAID A LOAN BACK (a margin order cancelled before it earned
 /// anything: what it gave back went to the loan): what was paid back, and the loan's token. Such a line is
@@ -631,6 +635,23 @@ impl Ask {
             Ask::Refresh | Ask::Leave => "",
         }
     }
+
+    /// What is said of it where its action was accepted AS A COLLECTION ONLY ([`collected_only`]): what was
+    /// asked did not happen. The page's two sentences (ui/src/view.ts): an order's, and every other's.
+    pub fn not_done(&self) -> &'static str {
+        match self {
+            Ask::PlaceLimit(_) | Ask::Take { .. } => "Your order was not placed",
+            _ => "Your request did not go through",
+        }
+    }
+}
+
+/// COLLECTED, NOT DONE (the page's words, ui/src/view.ts `collectedOnly`): the exchange took the action as a
+/// collection from `count` covered borrowers and did nothing else of what was asked. It says how many and
+/// that what was asked did not happen, and never a price: the same thing sent again is done or collects on.
+pub fn collected_only(count: u32, not_done: &str) -> String {
+    let who = if count == 1 { "borrower" } else { "borrowers" };
+    format!("Collected from {count} covered {who}. {not_done}: send it again.")
 }
 
 /// What became of an [`Ask`]: the plugin's receipt, or why it could not be asked ([`failed`]).
@@ -699,6 +720,8 @@ pub struct Model {
     pub sending: bool,
     /// The word to say when what was asked is applied.
     pub done: &'static str,
+    /// What to say of it where it was a collection only ([`Ask::not_done`]).
+    pub not_done: &'static str,
     /// The device's clock, seconds, as the terminal said it with the last key: an order's time is counted from it.
     pub now: u32,
     /// The terminal's width in cells (0: not said). A list wider than it lets its lesser columns give way
@@ -1557,6 +1580,7 @@ impl Model {
         }
         self.sending = true;
         self.done = ask.done();
+        self.not_done = ask.not_done();
         self.message.clear();
         vec![ask]
     }
@@ -1683,6 +1707,12 @@ impl Model {
         self.sending = false;
         let all = self.all_sent.take();
         match heard {
+            // APPLIED, AND WHAT ITS ACTION ANSWERED COULD NOT BE READ (the receipt's `outcome::UNREAD`):
+            // nothing is said of what became of it, neither that it happened nor that it collected, and the
+            // form stays as it was typed.
+            Ok(r) if r.state == state::APPLIED && r.outcome.as_deref() == Some(outcome::UNREAD) => {
+                self.say(Err(RESULT_UNREAD.into()))
+            }
             Ok(r) if r.state == state::APPLIED => {
                 // (One "cancel all" cancels 32 orders at the most: its receipt says whether more are open.)
                 let left = all.filter(|_| r.more == Some(true));
@@ -1707,6 +1737,13 @@ impl Model {
                     Screen::Fund => self.screen = Screen::Balances,
                     _ => {}
                 }
+            }
+            // COLLECTED, NOT DONE (a state of its own of the plugin's receipt): the transaction is in a block
+            // and nothing of what was asked happened. Said as a thing that did not happen, and THE FORM STAYS
+            // AS IT WAS TYPED: Enter sends it again.
+            Ok(r) if r.state == state::COLLECTED => {
+                let count = r.collected.unwrap_or_default();
+                self.say(Err(collected_only(count, self.not_done)))
             }
             Ok(r) => self.say(Err(words(&r.refused.unwrap_or_default()))),
             Err(why) => self.say(Err(why)),

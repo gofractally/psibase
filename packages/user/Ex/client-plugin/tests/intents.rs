@@ -1599,3 +1599,94 @@ fn a_name_a_market_was_not_given_is_none_in_its_event_and_the_list_says_the_mark
         }
     }
 }
+
+/// APPLIED IS NOT DONE. What became of an applied action is said by the
+/// action's own answer, as the host hands it to the plugin, through ONE
+/// function (`wire::receipt`), and by nothing else: done; no answer handed
+/// (the receipt says applied and no more); or an answer that cannot be
+/// read (nothing is said of the outcome). The answers are the played
+/// host's stand-in of the host's `Applied.answers` (`Host::answer`).
+#[test]
+fn a_receipt_says_what_became_of_its_action_only_from_the_actions_own_answer() {
+    use ex_client_plugin::api::outcome;
+    use ex_client_plugin::wire::{self, CancelledAll, Outcome, Placed};
+    let mut host = Host::with_market();
+    let placed = host.intent("place_limit", ask(1, 40_000, 230, 100));
+    // THE PLUGIN IS HANDED NO ANSWER (the host's `Applied` carries none on this base): applied, no more.
+    assert_eq!(
+        (
+            placed.state.as_str(),
+            placed.outcome.as_deref(),
+            placed.collected
+        ),
+        (state::APPLIED, None, None),
+        "handed no answer, the receipt says applied and nothing of done"
+    );
+    // The action's own answer, as the host will hand it: done, with what was placed.
+    let read = host.answer::<Outcome<Placed>>(0);
+    let done = api::Receipt {
+        outcome: Some(outcome::DONE.into()),
+        ..placed.clone()
+    };
+    assert_eq!(
+        wire::receipt(placed.clone(), read),
+        done,
+        "an answer that says done: the receipt says so, and is applied as it was"
+    );
+    // AN ANSWER THAT CANNOT BE READ: nothing is said of the outcome, neither done nor collected.
+    let unread = api::Receipt {
+        outcome: Some(outcome::UNREAD.into()),
+        ..placed.clone()
+    };
+    let another_actions = host.answer::<Outcome<CancelledAll>>(0);
+    assert_eq!(
+        wire::receipt(placed.clone(), another_actions),
+        unread,
+        "bytes that are not what the action answers"
+    );
+}
+
+/// COLLECTED, NOT DONE (the owner's rule of 25 Dec): at the most one action
+/// may collect from covered borrowers, its payment still short, an action
+/// is accepted as a collection only. The model's own play of it
+/// (`cover-collect-for-payment`) on the played exchange, as far as the sale
+/// its vector says is a collection only; dave sends that sale through the
+/// plugin. The transaction IS applied; the action's own answer says it was
+/// not done, and the receipt made of that answer has A STATE OF ITS OWN
+/// with the count. (The same sale sent again and done: the terminal view's
+/// own test of this play, cli-view/tests/screen.rs.)
+#[test]
+fn a_collection_only_is_a_receipt_of_its_own() {
+    let collected = |step: &serde_json::Value| step["expect"]["result"]["collected"].is_number();
+    let mut host = Host::played("cover-collect-for-payment", collected, "dave");
+    let sale = psio::to_pssz(&(
+        1u32,
+        "SELL".to_string(),
+        10_000u64,
+        RatioInput {
+            quote: 1,
+            base: u64::MAX,
+        },
+        0u64,
+    ));
+    let first = host.intent("take", sale);
+    assert_eq!(
+        (
+            first.state.as_str(),
+            first.outcome.as_deref(),
+            first.collected
+        ),
+        (state::APPLIED, None, None),
+        "handed no answer, the receipt says applied and nothing of done"
+    );
+    // Handed the action's own answer (a collection only, for one), the plugin's receipt of it.
+    assert_eq!(
+        host.handed("take", first.clone()),
+        api::Receipt {
+            state: state::COLLECTED.into(),
+            collected: Some(1),
+            ..first.clone()
+        },
+        "a collection only: a state of its own with the count, and nothing said of done"
+    );
+}

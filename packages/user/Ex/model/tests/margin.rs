@@ -3164,7 +3164,7 @@ fn joining(f: Faults) -> Play {
     );
     check(
         "the forced-cover price she is shown before she confirms is the one she then has",
-        shown.is_some() && shown == has && has == beas,
+        has.is_some() && shown == ex_model::cover::LineAfter::Line(has) && has == beas,
         || format!("she was shown {shown:?}; she has {has:?}; Bea, of her group, has {beas:?}"),
     )?;
 

@@ -2522,7 +2522,7 @@ async fn margin_move(
 ) -> Result<Receipt> {
     own_view_only()?;
     signed_in()?;
-    Ok(submit(
+    Ok(submit::<()>(
         vec![(method, psio::to_pssz(&(market, token, amount)))],
         Some(market),
     )
@@ -2580,10 +2580,28 @@ async fn applied(block: Option<u32>, market: Option<u32>) {
     announce();
 }
 
+/// WHAT THE HOST HANDED OF THE PLUGIN'S OWN ACTION NUMBER `k` of the
+/// transaction `done` (the actions this plugin added, in the order it
+/// added them): the bytes that action answered, read as what a served
+/// action answers ([`wire::Outcome`]).
+///
+/// THE ONE LINE THAT WAITS. On the base this stands on the host's
+/// `Applied` does not carry its actions' answers: the plugin is handed
+/// NONE, and every applied receipt says "applied" and no more
+/// ([`wire::receipt`]). Where it carries them this body is
+/// `done.answer::<wire::Outcome<T>>(k)`, and nothing else changes.
+fn handed<T: wire::Packed>(_done: &host::Applied, _k: usize) -> Result<Option<wire::Outcome<T>>> {
+    Ok(None)
+}
+
 /// One transaction of the plugin's own actions, in `market` (where they
-/// have one). Nothing in the picture changes here: the service's events do
-/// that.
-async fn submit(actions: Vec<Act>, market: Option<u32>) -> Receipt {
+/// have one), sent: its receipt as applied with what the host said of it,
+/// or its refusal. Nothing in the picture changes here: the service's
+/// events do that.
+async fn sent(
+    actions: Vec<Act>,
+    market: Option<u32>,
+) -> std::result::Result<(Receipt, host::Applied), Receipt> {
     let w = world();
     w.borrow_mut().pending += 1;
     announce();
@@ -2600,12 +2618,35 @@ async fn submit(actions: Vec<Act>, market: Option<u32>) -> Receipt {
             // not said to the view.)
             let block = done.block.as_ref().map(|b| b.number);
             applied(block, market).await;
-            Receipt {
+            let receipt = Receipt {
                 block,
-                ..Receipt::applied(done.id)
-            }
+                ..Receipt::applied(done.id.clone())
+            };
+            Ok((receipt, done))
         }
-        Err(error) => refusal(&error),
+        Err(error) => Err(refusal(&error)),
+    }
+}
+
+/// One transaction whose FIRST action is one the rule of the most an
+/// action may collect serves (every action that names a market but
+/// `claim`). `T`: what that action answers where it is done. Its receipt
+/// says what the action's own answer says became of it ([`wire::receipt`]):
+/// applied is not done.
+async fn submit<T: wire::Packed>(actions: Vec<Act>, market: Option<u32>) -> Receipt {
+    match sent(actions, market).await {
+        Ok((receipt, done)) => wire::receipt(receipt, handed::<T>(&done, 0)),
+        Err(refused) => refused,
+    }
+}
+
+/// One transaction of an action that answers nothing of what became of it
+/// (`claim`, which is paid as far as its row reaches and is never a
+/// collection only; `createMarket`): applied is all its receipt says.
+async fn submit_plain(actions: Vec<Act>, market: Option<u32>) -> Receipt {
+    match sent(actions, market).await {
+        Ok((receipt, _)) => receipt,
+        Err(refused) => refused,
     }
 }
 
@@ -2755,6 +2796,10 @@ async fn through_wallet(steps: Vec<Step>) -> Result<Receipt> {
         Ok(done) => {
             let block = done.block.as_ref().map(|b| b.number);
             applied(block, None).await;
+            // (No answer is read here. The only actions of the exchange such a transaction carries that the
+            // rule of the most an action may collect serves are the moves into and out of a margin account:
+            // each pays from the person's own row, never from a row covered borrowers owe, so none of them
+            // reaches that most.)
             Receipt {
                 block,
                 ..Receipt::applied(done.id)
@@ -2958,7 +3003,7 @@ impl ApiHandler for Ex {
             }
         }
         if steps.is_empty() {
-            return Ok(submit(vec![make], None).await);
+            return Ok(submit_plain(vec![make], None).await);
         }
         steps.push(Step::Act(make));
         through_wallet(steps).await
@@ -3015,10 +3060,11 @@ impl ApiHandler for Ex {
             kind: preview::kind_number(&order.kind),
         };
         let market = Some(input.market);
-        let receipt = submit(vec![("placeLimit", psio::to_pssz(&(input,)))], market).await;
+        let placing = vec![("placeLimit", psio::to_pssz(&(input,)))];
+        let receipt = submit::<wire::Placed>(placing, market).await;
         if let Some(key) = unbound {
             if receipt.state != api::state::APPLIED {
-                // Nothing was placed: no record is left.
+                // Nothing was placed (refused, or collected and not done): no record is left.
                 world().borrow_mut().unbound.retain(|u| u.key != key);
                 Table::<Unbound>::new().erase(&key).await?;
             }
@@ -3041,7 +3087,7 @@ impl ApiHandler for Ex {
             Ok(side) => side,
             Err(refused) => return Ok(refused),
         };
-        Ok(submit(
+        Ok(submit::<wire::Taken>(
             vec![take_action(
                 market,
                 preview::mode_number(mode.as_deref().unwrap_or("SPOT")),
@@ -3059,14 +3105,15 @@ impl ApiHandler for Ex {
         own_view_only()?;
         signed_in()?;
         let market = order_market(order);
-        Ok(submit(vec![("cancel", psio::to_pssz(&(order,)))], market).await)
+        Ok(submit::<()>(vec![("cancel", psio::to_pssz(&(order,)))], market).await)
     }
 
     async fn cancel_all(&self, market: u32) -> Result<Receipt> {
         own_view_only()?;
         signed_in()?;
-        let mut receipt =
-            submit(vec![("cancelAll", psio::to_pssz(&(market,)))], Some(market)).await;
+        let cancelling = vec![("cancelAll", psio::to_pssz(&(market,)))];
+        let mut receipt = submit::<wire::CancelledAll>(cancelling, Some(market)).await;
+        // (Collected and not done: nothing was cancelled, and the receipt says so itself.)
         if receipt.state == api::state::APPLIED {
             receipt.more = orders_left(market).await;
         }
@@ -3077,7 +3124,7 @@ impl ApiHandler for Ex {
         own_view_only()?;
         signed_in()?;
         let market = order_market(order);
-        Ok(submit(vec![("claim", psio::to_pssz(&(order,)))], market).await)
+        Ok(submit_plain(vec![("claim", psio::to_pssz(&(order,)))], market).await)
     }
 
     async fn set_expiry(&self, order: u64, expires: Option<u32>, auto: bool) -> Result<Receipt> {
@@ -3225,7 +3272,7 @@ impl ApiHandler for Ex {
     ) -> Result<Receipt> {
         own_view_only()?;
         signed_in()?;
-        Ok(submit(
+        Ok(submit::<wire::Entered>(
             vec![("enterPool", psio::to_pssz(&(market, base, quote, at_least)))],
             Some(market),
         )
@@ -3241,7 +3288,7 @@ impl ApiHandler for Ex {
     ) -> Result<Receipt> {
         own_view_only()?;
         signed_in()?;
-        Ok(submit(
+        Ok(submit::<()>(
             vec![(
                 "exitPool",
                 psio::to_pssz(&(

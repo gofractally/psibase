@@ -23,6 +23,9 @@ struct Open {
     opened: Vec<Slot>,
     /// How many intents the view asked of its plugin.
     asked: usize,
+    /// THE PLUGIN IS HANDED ITS ACTIONS' ANSWERS (the played host's stand-in, `Host::handed`): a receipt says
+    /// what the action's own answer says became of it. Off: it is handed none, as on the host of today.
+    handed: bool,
 }
 
 impl Open {
@@ -41,6 +44,7 @@ impl Open {
             watches: Vec::new(),
             opened: Vec::new(),
             asked: 0,
+            handed: false,
         };
         open.model.signed_in(user);
         open.sync();
@@ -91,6 +95,9 @@ impl Open {
     /// model words them.
     fn intent(&mut self, method: &str, body: Vec<u8>) -> model::Heard {
         match self.host.view(method, body) {
+            Ok(receipt) if self.handed => {
+                Ok(self.host.handed(method, psio::from_pssz(&receipt).unwrap()))
+            }
             Ok(receipt) => Ok(psio::from_pssz(&receipt).unwrap()),
             Err(failure) => {
                 let (kind, text) = failure.split_once(": ").unwrap_or(("", failure.as_str()));
@@ -4041,5 +4048,125 @@ fn a_line_given_the_name_wallet_has_no_destination() {
             moved(None)
         ],
         ["Moved to margin", "Moved to spot", "MOVE", "MOVE", "MOVE"]
+    );
+}
+
+/// COLLECTED, NOT DONE (the owner's rule of 25 Dec). At the most one action
+/// may collect from covered borrowers, its payment still short, an order is
+/// accepted as a collection only. The model's own play of it
+/// (`cover-collect-for-payment`) as far as the sale its vector says is a
+/// collection only; dave types that sale as a market order. The plugin is
+/// handed its action's answer (`Open::handed`, the played host's stand-in).
+///
+/// - BEFORE THE SEND the form says what it says of any sale (nothing here
+///   holds that: its preview is the plugin's own reading of what it holds,
+///   and that holds nobody else's loans).
+/// - AFTER IT: from how many was collected, and that the order was not
+///   placed: said as a thing that did not happen, with no price, and THE
+///   FORM AS IT WAS TYPED.
+/// - Enter again (the most meanwhile raised) sends the same order, and it
+///   is placed.
+#[test]
+fn an_order_that_only_collected_says_so_keeps_what_was_typed_and_enter_sends_it_again() {
+    let collected = |step: &serde_json::Value| step["expect"]["result"]["collected"].is_number();
+    let host = Host::played("cover-collect-for-payment", collected, "dave");
+    let mut open = Open::over(host, "dave");
+    open.handed = true;
+    open.keys("Enter s t").typed("1").press("Tab").typed("0.01");
+
+    open.press("Enter");
+    assert_eq!(
+        (open.model.message.as_str(), open.model.failed),
+        (
+            "Collected from 1 covered borrower. Your order was not placed: send it again.",
+            true
+        )
+    );
+    let form = &open.model.order;
+    assert_eq!(
+        (
+            form.sell,
+            form.market,
+            form.amount.as_str(),
+            form.price.as_str()
+        ),
+        (true, true, "1", "0.01"),
+        "the form is as it was typed"
+    );
+
+    let mut params = open.host.chain.model.s2.markets[&1].params;
+    params.cover.collect_most = 64;
+    let set = ex_model::stage2::Action2::SetParams { market: 1, params };
+    open.host.act("ex", Action::Two(set)).unwrap();
+    open.block();
+    open.press("Enter");
+    assert_eq!(
+        (open.sent(), open.model.message.as_str(), open.model.failed),
+        (
+            vec!["take".to_string(), "take".to_string()],
+            "Order placed",
+            false
+        )
+    );
+}
+
+/// WHAT A COLLECTION ONLY IS SAID WITH, by what was asked and by how many
+/// (one borrower, or several); and A RESULT THAT COULD NOT BE READ (the
+/// receipt's `UNREAD`) is said as neither placed nor collected, the form
+/// as it was typed.
+#[test]
+fn a_collection_only_is_said_by_what_was_asked_and_an_unread_result_as_neither() {
+    use ex_client_plugin::api::outcome;
+    let order = api::OrderInput {
+        market: 1,
+        mode: "SPOT".into(),
+        side: "SELL".into(),
+        amount: 1,
+        limit: api::RatioInput { quote: 1, base: 1 },
+        kind: "STANDARD".into(),
+        expires: None,
+        auto: false,
+    };
+    let said = |ask: Ask, count: u32| model::collected_only(count, ask.not_done());
+    assert_eq!(
+        [
+            said(Ask::PlaceLimit(order), 12),
+            said(Ask::Cancel(7), 1),
+            said(
+                Ask::ExitPool {
+                    market: 1,
+                    shares: 1
+                },
+                64
+            ),
+        ],
+        [
+            "Collected from 12 covered borrowers. Your order was not placed: send it again.",
+            "Collected from 1 covered borrower. Your request did not go through: send it again.",
+            "Collected from 64 covered borrowers. Your request did not go through: send it again.",
+        ]
+    );
+
+    let mut open = Open::new();
+    open.keys("Enter s t").typed("2").press("Tab").typed("15");
+    // (The order is asked of the plugin; what the plugin then says of it is given here.)
+    let _asked = open.model.press("Enter");
+    open.model.heard(Ok(api::Receipt {
+        outcome: Some(outcome::UNREAD.into()),
+        ..api::Receipt::applied("tx")
+    }));
+    assert_eq!(
+        (
+            open.model.message.as_str(),
+            open.model.failed,
+            open.model.order.amount.as_str(),
+            open.model.order.price.as_str()
+        ),
+        (
+            "Sent. The result could not be read: check your orders and balances.",
+            true,
+            "2",
+            "15"
+        )
     );
 }

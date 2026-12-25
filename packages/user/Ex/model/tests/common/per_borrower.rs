@@ -899,7 +899,8 @@ pub fn no_later_no_smaller(
 pub type Sent = (Model, u32, String, Action);
 
 /// What a walk leaves: the state, the second, the reference, how far ahead its covers
-/// came, the actions refused at the most one action may collect, the covering actions
+/// came, the actions at the most one action may collect (accepted as a collection only,
+/// or refused where there was nobody to hand over for), the covering actions
 /// that were made a second time from the members' sum (the first few), and every action
 /// that was refused (who, what, the words).
 pub struct Walked {
@@ -933,6 +934,8 @@ pub fn walk_held(
         let r = reference.get_or_insert_with(|| Reference::read(m, market));
         match done {
             Ok((next, out)) => {
+                // (Accepted as a collection only: collected, not done.)
+                at_the_most += matches!(out.result, ex_model::model::Answer::Collected(_)) as u64;
                 let mut held = r.follow(m, next, who, out).and_then(|_| {
                     check_invariants(m, who, a, next, out).map_err(|t| format!("[invariants] {t}"))
                 });

@@ -22,7 +22,8 @@
 //! - `public.quote`: the order's own action run on a copy that is never
 //!   written out, the covers it makes first among it;
 //! - `me.coverLineAfter(market, action)`: the forced-cover line the
-//!   person would have after an action of their own, or its refusal: the
+//!   person would have after an action of their own, or that it would
+//!   collect only and for how many (no line), or its refusal: the
 //!   action run AS THE SERVICE'S ACTION RUNS IT (`ex::cover::take`,
 //!   `place_limit`, `moved`, `settled`), as that account, on a copy that
 //!   is never written out.
@@ -584,12 +585,18 @@ mod service {
         Cancel(CancelAction),
     }
 
-    /// What `coverLineAfter` answers: the action's refusal, in the
-    /// action's own words, and then no line; or the line the person would
-    /// have after it (none: nothing would be owed).
+    /// What `coverLineAfter` answers, ONE of three: the action's refusal,
+    /// in the action's own words, and then no line; or that the action
+    /// WOULD COLLECT ONLY (`collects`: at the most one action may collect
+    /// it would be accepted as a collection only, handing over for this
+    /// many covered positions now, at least one, and doing nothing else of
+    /// what was asked), and then no line either: none is the line after
+    /// what was asked; or the line the person would have after it (none,
+    /// with the two others none: nothing would be owed).
     #[derive(SimpleObject)]
     struct LineAfter {
         refused: Option<String>,
+        collects: Option<u32>,
         line: Option<CoverLine>,
     }
 
@@ -1506,7 +1513,12 @@ mod service {
                 act.done()?;
                 Ok(done)
             };
-            match ex::cover::covered(&mut trial, o.market, ex::cover::Kind::Action, &dry) {
+            // (A dry run pays nothing, so it is never at the most one action
+            // may collect, `Act::row_pays`: it is the trade, or its refusal.
+            // Were it ever a collection only, that is no quote of a trade.)
+            let tried = ex::cover::covered(&mut trial, o.market, ex::cover::Kind::Action, &dry);
+            let tried = tried.and_then(|did| did.done().ok_or(ex::cover::COLLECTS_ONLY));
+            match tried {
                 Ok(Done::Took(t)) => {
                     out.base = t.base;
                     out.quote = t.quote;
@@ -1941,7 +1953,9 @@ mod service {
         }
 
         /// THE FORCED-COVER LINE THE PERSON WOULD HAVE AFTER AN ACTION OF
-        /// THEIR OWN in `market`, sent now; or that action's refusal
+        /// THEIR OWN in `market`, sent now; or that the action would
+        /// collect only, and for how many (`collects`, no line: it is to
+        /// be sent, and sent again); or that action's refusal
         /// (`ex::cover::cover_line_after`). The action is run by the very
         /// function the service's action runs, as this account, at the
         /// time of the block the query answers at, on a copy that is never
@@ -1995,15 +2009,17 @@ mod service {
             };
             let world = RefCell::new(Reader::at(now()).with_funds().sent_by(self.user));
             let mut trial = Trial::new(&world);
-            match ex::cover::cover_line_after(&mut trial, market, &tried) {
-                Ok(line) => LineAfter {
-                    refused: None,
-                    line: line.map(line_of),
-                },
-                Err(why) => LineAfter {
-                    refused: Some(why.to_string()),
-                    line: None,
-                },
+            use ex::cover::LineAfter as After;
+            let (refused, collects, line) =
+                match ex::cover::cover_line_after(&mut trial, market, &tried) {
+                    Ok(After::Line(line)) => (None, None, line.map(line_of)),
+                    Ok(After::Collects(n)) => (None, Some(n), None),
+                    Err(why) => (Some(why.to_string()), None, None),
+                };
+            LineAfter {
+                refused,
+                collects,
+                line,
             }
         }
     }
