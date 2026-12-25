@@ -16,6 +16,7 @@ says otherwise. "PSSZ" is the packed form every record of the chain uses.
 | A key signs | the transaction's id | a hash over a tag, the block's WHOLE id, the id |
 | A claim's checker is named by | an account with the producers' flag | 8 bytes of its code's hash |
 | Uploading a checker | waits for the producers; changes consensus | an ordinary `setCode` |
+| Code on the chain | stored as uploaded | compressed; known by the hash of the compressed bytes |
 | Cost of a proof | not metered, not billed | gas, stated in the header, billed |
 
 Nothing old is kept: a chain is booted anew with these bytes.
@@ -94,7 +95,9 @@ One byte names a block the node still remembers:
   the 128 newest blocks.
 - `refBlockIndex` of 128 or more: the newest block whose number is a multiple of 8,192 and
   whose number / 8,192 has those low 7 bits. That reaches 128 old blocks, about 12 days at a
-  block a second; it is for a transaction signed offline, in the sequenced mode.
+  block a second; it is for a transaction signed offline, in the sequenced mode. No block has
+  the number 0: the chain's first block stands in its place (index 128) until block 1,048,576
+  takes that slot, so a young chain has an old block to name from its first block on.
 
 A node keeps the whole id of each: 256 entries of 32 bytes in a table of its own, written by
 the node as a block becomes the head, read by services. A slot that was never written names
@@ -108,7 +111,8 @@ signer can tell "another block than I signed" from "a bad signature".
 ## 5. Verify code is named by the hash of its code
 
 ```
-codeHash = SHA-256( the code's bytes as they are stored )      as in the code's row today
+code     = the WebAssembly module, compressed: one Brotli stream (below)
+codeHash = SHA-256( code )      the hash of the COMPRESSED bytes: how code is known and stored
 codeId   = the first 8 bytes of codeHash, in order
 ```
 
@@ -134,10 +138,29 @@ of an account and accepts a claim only if `verifier` and `rawData` are that pair
 to newer verify code is the account's own act; no upload by anyone else can reach an existing
 key.
 
+### The compressed form
+
+All code, of services and of checkers alike, is uploaded and stored compressed. A node
+inflates it when it compiles it.
+
+- `code` is exactly one complete Brotli stream as RFC 7932 defines it. Any encoder and any
+  quality; any window the RFC allows (up to 16 MiB). Not accepted: bytes after the end of the
+  stream, a stream that ends early, a custom or shared dictionary, the "large window" extension.
+- The same module compressed two ways is two codes with two ids. That is accepted: what must
+  hold is that two different codes never answer to one id. So keep the compressed file that
+  was uploaded; compressing again may give another id.
+- The inflated module may be at most a size the chain sets.
+- `setCode` is charged for 4 times the INFLATED size (the compiled form a node keeps is about
+  4 times the module). The uploader states the inflated size in one more claim of the same
+  transaction, with the empty proof; a standard checker reads the code from the transaction,
+  inflates it and checks the size, off the main thread, paid from the transaction's budget.
+  `setCode` only checks that this claim is there for the code it was given.
+
 ### Uploading verify code
 
 Nothing special: `setCode` on any account the uploader controls, as for any service. No flag,
-nobody's approval, no change of consensus. The id is known before the upload (hash the file).
+nobody's approval, no change of consensus. The id is known before the upload (hash the
+compressed file).
 Claims can name it from the block after the one that stored it, for as long as some account
 holds those bytes.
 
@@ -145,6 +168,11 @@ The standard checkers stay where they are (`verify-k1`, `verify-r1`, ...). The i
 the first 8 bytes of the `codeHash` in that account's code row; a wallet reads it when a key
 is registered, and afterwards reads the pair the auth service stored. Never build an id into
 a program: it changes whenever the checker is rebuilt.
+
+**Who keeps the bytes.** The account of a standard checker always holds the newest version for
+its kind of key. Before a release replaces it, the release sets the old code on an archive
+account of the system, so the old bytes stay and every key registered with them keeps working.
+Moving a key to the newer checker is offered to its owner, never forced.
 
 ## 6. What verify code is given and may do
 
@@ -155,8 +183,11 @@ sender 0, service = its own codeId as a 64-bit number, method "verifySys",
 rawData = VerifyArgs { signedHash: 32 bytes, claim: Claim, proof: bytes }
 ```
 
-and accepts by returning, refuses by aborting. The bytes of `VerifyArgs` are what they were
-(its first member was called `transactionHash`; it now holds `signedHash`).
+and accepts only by returning the value `true` from `verifySys` (packed: the one byte `01`).
+Returning nothing, returning anything else, or aborting refuses. So code that does not
+understand the call refuses: "did not refuse" can never be the result of "did not understand"
+(#3152), which matters now that a claim may name any code. The bytes of `VerifyArgs` are what
+they were (its first member was called `transactionHash`; it now holds `signedHash`).
 
 - No database, no clock, no randomness, no sockets: the answer depends on its arguments and
   on the code it calls, nothing else.
@@ -232,9 +263,11 @@ the libraries, measured on the one engine that meters).
 - the id of a transaction; the 86 bytes and the tag of `signedHash`; 32 zero bytes for a
   sign-in;
 - how one byte names a block, and that whole ids are kept for 128 new and 128 old blocks;
-- `codeId` = the first 8 bytes of the hash of the stored code; bound for good; zero is no code;
+- code is one Brotli stream (RFC 7932) and is known by the hash of the compressed bytes;
+  `codeId` = the first 8 bytes of that hash; bound for good; zero is no code;
 - the 16-bit pattern, `TOP`, the rounding; one budget for a transaction; billed as stated;
-- what verify code is given (`VerifyArgs`, the action) and that it has no database.
+- what verify code is given (`VerifyArgs`, the action), that it accepts only by returning
+  `true`, and that it has no database.
 
 **May still move** (none of it changes the bytes of a transaction):
 
@@ -243,10 +276,19 @@ the libraries, measured on the one engine that meters).
 - the form of the head's answer in step 2, and the names of the node's new calls (how a
   service asks for a checker to be run, the numbers of the node's three new tables);
 - the member names in section 2 (`claimBudget`, `verifier`, `signedHash`), if review asks;
-- what "the code's bytes as they are stored" are: today the WebAssembly module as uploaded.
-  Compressed code (#2480) will make it the compressed bytes, in a later boot; every id
-  changes then, which is one more reason not to build an id into a program;
-- how a wallet learns what a proof needs (constants now, data on the chain later).
+- the limit on a module's inflated size, and the gas the claim of a `setCode` needs;
+- how a wallet learns what a proof needs (constants now, data on the chain later);
+- how the bytes a stored key depends on are kept: a rule of each release now; later the auth
+  service holds a reference to the code of every key it stores, so that no replacement of
+  code by anyone can remove bytes a key depends on.
+
+**To come, bytes not written down yet** (each is added here when its member is on the
+branch):
+
+- the claim that states a module's inflated size: its bytes and the account of the standard
+  checker (#2480). Until then assume: `setCode` takes the compressed bytes, and the same
+  transaction carries one more claim for each `setCode`;
+- the call by which verify code reads the transaction it is checking a claim of.
 
 **Not in this set:** the producers' own signatures change only in that a producer's claim
 names its checker by `codeId`, which must be code of an account that carries the flag

@@ -1,7 +1,7 @@
 {
  "about": "gofractally/psibase#3275, change 1: verify code is named by the first 8 bytes of its hash, and an id once bound to a hash is bound for good. Bytes are lower-case hex.",
  "rule": [
-  "codeHash = SHA-256(the code's bytes as they are stored)",
+  "codeHash = SHA-256(the code's bytes as they are stored: the compressed module); the id does not look inside the bytes, and the `code` of the cases below is not compressed",
   "codeId = the first 8 bytes of codeHash, in order",
   "when code is stored: an id not bound yet is bound to the hash; an id bound to the same hash is accepted; an id bound to another hash is refused; 8 zero bytes are refused",
   "removing the code's bytes does not remove the entry"
