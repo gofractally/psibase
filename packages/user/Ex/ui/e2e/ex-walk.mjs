@@ -646,16 +646,25 @@ try {
     });
 
     // ---------------------------------------------------------------- B4: a limit order by ONE
-    await step(one, "B4 ONE offers 10 aurum at 2.5: the form says where it rests, which is the model's grid price, and the order rests", async () => {
+    await step(one, "B4 ONE offers 10 aurum at 2.5: the price field, once left, holds the price the order rests at, which is the model's grid price; the order goes at that price and rests", async () => {
         one.markPrompts();
         const pushes = one.pushes.length;
         await exOne.market(M2);
         await exOne.order({ side: "SELL", kind: "limit", price: "2.5", amount: "10" });
-        // (2.5 argent an aurum is 25,000 atoms an atom, which is no grid price: the order rests at the next one above.)
-        const order = { order: { market: MM, mode: 0, side: 1, amount: String(gold("10")), limit: { quote: "25000", base: "1" }, kind: 0 } };
-        const g = would("one", "placeLimit", order).result.restsAt, grid = (g.m * 2 ** g.x) / SCALE; // prettier-ignore
-        await until(`it rests at ${grid}`, async () => Math.abs(Number((await exOne.text("#rests")).replace(/,/g, "")) - grid) < 1e-8);
-        const rests = await exOne.text("#rests");
+        // (2.5 argent an aurum is 25,000 atoms an atom, which is no grid price: a sale rests at the next one above.)
+        const typed = { order: { market: MM, mode: 0, side: 1, amount: String(gold("10")), limit: { quote: "25000", base: "1" }, kind: 0 } };
+        const g = would("one", "placeLimit", typed).result.restsAt, grid = (g.m * 2 ** g.x) / SCALE; // prettier-ignore
+        // A LIMIT ORDER IS AT ONE PRICE, THE GRID'S. The amount's field took the press, so the price's field was left:
+        // it takes the grid price, written as the form writes a price (to half of its last place), and "Rests at",
+        // which would say the field's own figure a second time, is gone. The order then goes with the grid price as
+        // its limit, not the figure typed (what is sent is held by the page's own tests): the model is told that order.
+        const held = async () => {
+            const text = (await exOne.value("#price")).replace(/,/g, ""), places = (text.split(".")[1] ?? "").length; // prettier-ignore
+            return text !== "2.5" && /^\d+(\.\d+)?$/.test(text) && Math.abs(Number(text) - grid) <= 0.5 / 10 ** places + 1e-9;
+        };
+        await until(`the price field holds ${grid} as the form writes a price, and "Rests at" is gone`, async () => (await held()) && (await exOne.count("#r-rests")) === 0);
+        const rests = await exOne.value("#price");
+        const order = { order: { ...typed.order, limit: g.x >= 0 ? { quote: String(BigInt(g.m) << BigInt(g.x)), base: "1" } : { quote: String(g.m), base: String(1n << BigInt(-g.x)) } } };
         await exOne.send("#go", "the form's button");
         await exOne.toast("Order placed");
         did("one", "placeLimit", order);
@@ -664,7 +673,7 @@ try {
         oneOrder = await exOne.scope.locator("#acct tr[data-mark]").first().getAttribute("data-mark");
         const row = await exOne.text("#acct tr[data-mark]");
         const { said } = await figures([["one", exOne]], "after the order is placed");
-        return `typed 2.5, "Rests at ${rests}" (the model: ${g.m} × 2^${g.x} atoms an atom, ${grid}); "${row}"; the model: ${said}; ${tally(one, pushes)}`;
+        return `typed 2.5, the field left: it holds "${rests}" (the model: ${g.m} × 2^${g.x} atoms an atom, ${grid}; told the order at ${order.order.limit.quote}/${order.order.limit.base}); "${row}"; the model: ${said}; ${tally(one, pushes)}`;
     });
 
     // ---------------------------------------------------------------- TWO, under Home's dock, 390 wide and dark
@@ -950,22 +959,25 @@ try {
     });
 
     // ---------------------------------------------------------------- B4: an order pressed as soon as the button is on
-    await step(two, "B4 TWO types a bid of 10 aurum at 1.4: the button is not on before the form says where the bid rests (it is off meanwhile, saying the page is checking the order); pressed as soon as it is on, the order typed is the one placed, and Available moves with no other press", async () => {
+    await step(two, "B4 TWO types a bid of 10 aurum at 1.4, a grid price: the button is not on before the form says what the bid pays (it is off meanwhile, saying the page is checking the order); the field keeps the figure as typed and no \"Rests at\" is said of it; pressed as soon as it is on, the order typed is the one placed, and Available moves with no other press", async () => {
         two.markPrompts();
         const pushes = two.pushes.length;
         await exTwo.market(M2);
         const before = await exTwo.available(SILVER);
         await until("the page's last word has gone", async () => (await exTwo.count("#toast")) === 0, 15000);
         await exTwo.order({ side: "BUY", kind: "limit", price: "1.4", amount: "10" });
-        // (ONE LOOK, right after the key that ends the amount: the button, and what the form says of where the bid rests.)
-        const look = () => exTwo.scope.locator("#form").evaluate((form) => ({ off: form.querySelector("#go").disabled, says: form.querySelector("#go").textContent.replace(/\s+/g, " ").trim(), rests: form.querySelector("#rests")?.textContent.trim() ?? "" }));
+        // (ONE LOOK, right after the key that ends the amount: the button, what the form says the bid pays, the price's
+        // field and whether "Rests at" is drawn. 1.4 argent an aurum is 14,000 atoms an atom, 875 × 2^4: a grid price.
+        // The field keeps it as typed, and the line that would say it a second time is not drawn once it is read.)
+        const look = () => exTwo.scope.locator("#form").evaluate((form) => ({ off: form.querySelector("#go").disabled, says: form.querySelector("#go").textContent.replace(/\s+/g, " ").trim(), pays: form.querySelector("#est")?.textContent.replace(/\s+/g, " ").trim() ?? "", price: form.querySelector("#price").value, rests: form.querySelector("#r-rests")?.textContent.replace(/\s+/g, " ").trim() ?? null }));
         const atOnce = await look();
-        // (off, it says the page is checking the order, or what the reading of the keys before left as its reason; on, the form says where the bid rests)
-        check(atOnce.off || /\d/.test(atOnce.rests), `RIGHT AFTER THE LAST KEY THE BUTTON WAS ON, saying "${atOnce.says}", OVER A FORM THAT DOES NOT SAY WHERE THE BID RESTS: "${atOnce.rests}"`);
+        // (off, it says the page is checking the order, or what the reading of the keys before left as its reason; on, the form says what the bid pays)
+        check(atOnce.off || /\d/.test(atOnce.pays), `RIGHT AFTER THE LAST KEY THE BUTTON WAS ON, saying "${atOnce.says}", OVER A FORM THAT DOES NOT SAY WHAT THE BID PAYS: "${atOnce.pays}"`);
         // (the press: as soon as the button is on, and nothing else is waited for)
         await until("the form's button is on", async () => !(await look()).off, 20000);
         const ready = await look();
-        check(!ready.off && /\d/.test(ready.rests), `THE BUTTON CAME ON ("${ready.says}") OVER A FORM THAT DOES NOT SAY WHERE THE BID RESTS: "${ready.rests}"`);
+        check(!ready.off && /\d/.test(ready.pays), `THE BUTTON CAME ON ("${ready.says}") OVER A FORM THAT DOES NOT SAY WHAT THE BID PAYS: "${ready.pays}"`);
+        check(ready.price === "1.4" && ready.rests === null, `1.4 IS A GRID PRICE, AND THE FORM DOES NOT KEEP IT AS TYPED WITH NO "Rests at": the field holds "${ready.price}", the line says "${ready.rests}"`);
         const label = await exTwo.press("#go", "the form's button, as soon as it is on");
         await until('the page says "Order placed", or the form says why not', async () => (await exTwo.text("#toast")).includes("Order placed") || (await exTwo.text("#msg")) !== "");
         const word = `${await exTwo.text("#toast")}${await exTwo.text("#msg")}`;
@@ -978,7 +990,7 @@ try {
         REST.two.push({ side: "Buy", left: BigInt(answer.result.rested) });
         await exTwo.atab("orders");
         await until("the bid's row", async () => (await exTwo.count("#acct tr[data-mark]")) >= 1);
-        return `right after the last key the button was ${atOnce.off ? `off ("${atOnce.says}")` : `on, over "Rests at ${atOnce.rests}"`}; pressed ("${label}") over "Rests at ${ready.rests}"; Available ${before} then ${after} atoms of argent; the model: ${said}; "${await exTwo.text("#acct tr[data-mark]")}"; ${tally(two, pushes)}`;
+        return `right after the last key the button was ${atOnce.off ? `off ("${atOnce.says}")` : `on, over "You pay ${atOnce.pays}"`}; pressed ("${label}") over "You pay ${ready.pays}", the field holding "${ready.price}" and no "Rests at"; Available ${before} then ${after} atoms of argent; the model: ${said}; "${await exTwo.text("#acct tr[data-mark]")}"; ${tally(two, pushes)}`;
     });
     // ---------------------------------------------------------------- B7: the history
     // ONE OF TWO THINGS IS WALKED, and the step's line says which. WHERE THE NODE ANSWERS THE HISTORY: the page's lines
