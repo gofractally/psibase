@@ -5,10 +5,12 @@
 // This module is what the page does that is not on the screen: how the
 // answer about the account is read, when it asks once more, and the
 // sign-in it signs for the app.
-import { sha256 } from "@noble/hashes/sha256";
-
+// (The method's number from psio's own codec, and this one module of the shared library, from their sources: neither imports anything of a page.)
+import { methodToNumber } from "../../../../../../external/psio/js/src/compress-name";
+import { DO_NOT_BROADCAST_FLAG, packLoginData, packSignedTransaction, packTransaction, whatAKeySigns } from "../../../../CommonApi/common/packages/common-lib/src/transaction-bytes";
 import { toB64Url } from "../enter/transport";
-import { signDigest } from "./account-keys";
+import { VERIFIER, hexToBytes, signDigest } from "./account-keys";
+import { type AskHead, accountOf, oneSignatureBudget, verifierOf } from "./signing";
 
 export type FinaliseCode =
     | "name-taken"
@@ -62,53 +64,41 @@ export const createAccount = async (
 
 // --------------------------------------------------------- the sign-in
 
-const postForBytes = async (path: string, json: unknown): Promise<Uint8Array> => {
-    const reply = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(json), cache: "no-store" });
-    if (!reply.ok) throw new Error(`the network would not pack the sign-in (${reply.status})`);
-    return new Uint8Array(await reply.arrayBuffer());
-};
-
-const hex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
-const u32le = (n: number) => Uint8Array.of(n & 0xff, (n >>> 8) & 0xff, (n >>> 16) & 0xff, (n >>> 24) & 0xff);
-
-/** `loginSys`'s one argument, the network's root host, as the chain packs it: a record of one string. */
-export const loginData = (rootHost: string): Uint8Array => {
-    const text = new TextEncoder().encode(rootHost);
-    const out = new Uint8Array(8 + text.length);
-    out.set(u32le(4), 0);
-    out.set(u32le(4), 4);
-    out.set(text, 8);
-    return out;
-};
-
 export const LOGIN_SECONDS = 300;
-const DO_NOT_BROADCAST = 1;
+const LOGIN_SYS = methodToNumber("loginSys");
 
 /**
  * `account`'s sign-in to `app`, signed with its active key before the
  * account exists: one action (`loginSys`, as every sign-in is), never
  * broadcast, good for five minutes and, at the node, once. Returned packed,
- * in base64url, for the slot (transit.ts `login`). The node's own routes on
- * this host do the packing; the digest is signed here.
+ * in base64url, for the slot (transit.ts `login`).
+ *
+ * IT IS PACKED AND SIGNED HERE (doc/consensus/claims.md, sections 3 and 8).
+ * A sign-in is never put in a block and names none: its header's index is
+ * 0, it carries the flag "do not broadcast", and the key signs `signedHash`
+ * with 32 zero bytes where a block's id would be, so it can never be used
+ * as a transaction. The chain's head (`head`: signing.ts) is read FOR ITS
+ * PAIR ONLY (the limit and the setup the budget is counted in), once, after
+ * everything else this asks the network; the passkey was used before this
+ * is called. Its five minutes are this computer's clock's, and the
+ * millisecond it is made in is the number in its data: no two sign-ins are
+ * the same bytes.
  */
-export const signedLogin = async (account: string, app: string, activePublicHex: string, activeSecret: Uint8Array): Promise<string> => {
+export const signedLogin = async (account: string, app: string, activePublicHex: string, activeSecret: Uint8Array, head: AskHead): Promise<string> => {
+    const sender = accountOf(account);
+    const service = accountOf(app);
     // The network's root host as the node names it (no port): what a sign-in is checked against.
     const named = await fetch("/common/rootdomain", { cache: "no-store" }).then((r) => (r.ok ? r.json() : undefined));
     if (typeof named !== "string" || !named) throw new Error("the network did not say its name");
     const rootHost = named;
+    const claimBudget = oneSignatureBudget(await head());
     const now = Date.now();
-    const transaction = {
-        tapos: {
-            refBlockIndex: 0,
-            // (The millisecond it is made in: no two sign-ins are the same bytes.)
-            refBlockSuffix: now % 0x1_0000_0000,
-            flags: DO_NOT_BROADCAST,
-            expiration: new Date(now + LOGIN_SECONDS * 1000).toISOString().replace(/\.\d+Z$/, "Z"),
-        },
-        actions: [{ sender: account, service: app, method: "loginSys", rawData: hex(loginData(rootHost)) }],
-        claims: [{ service: "verify-k1", rawData: activePublicHex }],
-    };
-    const packed = await postForBytes("/common/pack/Transaction", transaction);
-    const proof = signDigest(sha256(packed), activeSecret);
-    return toB64Url(await postForBytes("/common/pack/SignedTransaction", { transaction, proofs: [proof] }));
+    const packed = packTransaction({
+        tapos: { expiration: BigInt(Math.floor(now / 1000) + LOGIN_SECONDS), flags: DO_NOT_BROADCAST_FLAG, refBlockIndex: 0, claimBudget },
+        actions: [{ sender, service, method: LOGIN_SYS, rawData: packLoginData(rootHost, now % 0x1_0000_0000) }],
+        claims: [{ verifier: verifierOf(VERIFIER.k1), rawData: hexToBytes(activePublicHex) }],
+    });
+    // (No head is handed to the signing: that is what makes it a sign-in's, signed for no block.)
+    const { signedHash } = await whatAKeySigns(packed, null);
+    return toB64Url(packSignedTransaction(packed, [hexToBytes(signDigest(signedHash, activeSecret))]));
 };
