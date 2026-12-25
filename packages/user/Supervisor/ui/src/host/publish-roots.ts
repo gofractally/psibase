@@ -22,6 +22,9 @@
 // and signed by its vault. No page, plugin or message supplies a byte of
 // it. EVERY OTHER WAY to send an action of `key-roots` stays closed: the
 // service is on the denylist of ./consent.ts.
+// (These two modules of the shared library, from their source: they import nothing, and the frame takes nothing else with them.)
+import { limitDoesNotCover } from "../../../../CommonApi/common/packages/common-lib/src/refusal";
+import { HASH_SIGN_AHEAD_SECONDS, type SigningHead, signatureBudget, whatAKeySigns } from "../../../../CommonApi/common/packages/common-lib/src/transaction-bytes";
 import { failure } from "./failure";
 import type { AppKeySaid } from "./app-keys";
 import { DOCK_APP } from "./origin";
@@ -78,11 +81,10 @@ export type RootsDoors = {
     rows(account: string): Promise<KeyRow[]>;
     /** The key the account signs with, as the chain has it: the verify service and the key (hex DER). */
     activeKey(account: string): Promise<{ verifier: string; der: string }>;
-    /** The head block as a signer needs it (`/common/tapos/head`). */
-    head(): Promise<{ refBlockIndex: number; refBlockSuffix: number; time: string }>;
+    /** The chain's head as a signer needs it (`GET /common/tapos/head`: the node's packed `SigningHead`), asked of the node now. Throws where it gave none. */
+    head(): Promise<SigningHead>;
     /** Sends the signed transaction and waits for its block. Throws with the node's reason. */
     push(signed: Uint8Array): Promise<void>;
-    sha256(bytes: Uint8Array): Promise<Uint8Array>;
     /** Whether the account has its own row (`key-roots`' `Account`: the first-contact key). Throws where that cannot be read. */
     accountRow(account: string): Promise<boolean>;
     /** The apps whose row the host marked as holding a key this device's passkey does not make (`ACCOUNT_ROW`: the account's own). */
@@ -111,9 +113,6 @@ export type RootsDoors = {
     now(): number;
 };
 
-/** A sequence signed in hash mode is good for this long after the head it names (common-lib tapos.ts, `HASH_SIGN_AHEAD_SECONDS`). */
-const AHEAD_SECONDS = 8;
-
 export type RootsWhose = { ok: true; account: string; press: boolean } | { ok: false; code: "refused" | "another-account"; message: string };
 /**
  * Whose keys a `key-rows` request is about and whether it carries the person's press, or why it is not taken.
@@ -134,18 +133,26 @@ export const rootsWhose = (sessionApp: string, channel: { app: string; shell?: s
  * asked for, and nothing else calls this. Hash mode (signed by the vault and sent at once). False: the vault did not
  * sign (it keeps no key for the one the chain has), and nothing was sent. Throws where the chain could not be read or
  * refused the transaction.
+ *
+ * THE ORDER (doc/consensus/claims.md, section 8): the press came first; the chain's head is read here, once; the
+ * transaction is built for it (the block its header names, 8 seconds of life from the head's time, the budget for
+ * its one signature); the vault signs the hash for that head's block and the transaction's id; the push. The vault
+ * asks the person nothing to sign: it signs or it does not.
  */
 const sendAlone = async (account: string, method: string, data: Uint8Array, doors: RootsDoors): Promise<boolean> => {
     const [key, head] = await Promise.all([doors.activeKey(account), doors.head()]);
     const verifier = accountNumber(key.verifier);
-    const seconds = Math.floor(Date.parse(head.time) / 1000);
-    if (verifier === undefined || !/^(?:[0-9a-f]{2})+$/.test(key.der) || !Number.isSafeInteger(seconds)) throw new Error(failure("host", "the account's key or the chain's head could not be read"));
+    if (verifier === undefined || !/^(?:[0-9a-f]{2})+$/.test(key.der)) throw new Error(failure("host", "the account's key could not be read"));
+    // (A budget of 0 with a claim is refused by every node: where the chain's limit gives none, nothing is signed.)
+    const claimBudget = signatureBudget(head.claimGasLimit, head.claimGasSetup, 1);
+    if (claimBudget === null) throw new Error(failure("host", `${limitDoesNotCover(1)}: nothing was signed`));
     const transaction = packTransaction(
         [{ sender: account, service: KEY_ROOTS, method, data }],
-        { expiration: BigInt(seconds + AHEAD_SECONDS), refBlockSuffix: head.refBlockSuffix, flags: 0, refBlockIndex: head.refBlockIndex },
+        { expiration: head.headTime + BigInt(HASH_SIGN_AHEAD_SECONDS), flags: 0, refBlockIndex: head.refBlockIndex, claimBudget },
         [{ service: verifier, data: fromHex(key.der) }],
     );
-    const signed = await doors.vault({ op: "ks/sign", digest: toHex(await doors.sha256(transaction)), publicKey: key.der });
+    const { signedHash } = await whatAKeySigns(transaction, head);
+    const signed = await doors.vault({ op: "ks/sign", digest: toHex(signedHash), publicKey: key.der });
     const signature = signed.ok ? (signed.value as { signature?: unknown } | undefined)?.signature : undefined;
     if (typeof signature !== "string" || !/^[0-9a-f]{128}$/.test(signature)) return false;
     await doors.push(packSignedTransaction(transaction, [fromHex(signature)]));

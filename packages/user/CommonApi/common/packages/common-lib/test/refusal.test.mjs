@@ -336,3 +336,41 @@ test("a refused push says the node's words too, where the node gave any", async 
     const trial = await pushed(200, REAL_TRIAL.replace(REAL_ABORT, REAL_NODE));
     assert.deepEqual([trial.message, trial.reply.outcome], ["unknown service account: alice", "trial_failed"]);
 });
+
+// ---- the refusals a signer meets for the block it names and its budget (doc/consensus/claims.md), told apart by their words ----
+
+const { signersRefusal } = await import("../src/refusal.ts");
+
+test("a header whose index names no block of this chain: the node's words and Transact's are one case", () => {
+    assert.deepEqual(
+        ["the transaction names a block this chain does not hold", "transaction references non-existing block"].map(signersRefusal),
+        ["names-no-block", "names-no-block"],
+    );
+});
+
+test("a limit for proofs that does not cover the signatures, for one and for several", () => {
+    assert.deepEqual(
+        ["the chain's limit for proofs does not cover one signature", "the chain's limit for proofs does not cover 3 signatures"].map(signersRefusal),
+        ["limit-covers-no-signature", "limit-covers-no-signature"],
+    );
+});
+
+test("a sign-in that names a block (the 400 of /login)", () => {
+    assert.equal(signersRefusal("Login transaction must name no block"), "sign-in-names-a-block");
+});
+
+test("the words are found inside what stands around them, as a plugin or a page hands them on", () => {
+    assert.equal(signersRefusal("chain: the transaction names a block this chain does not hold"), "names-no-block");
+});
+
+test("other refusals that speak of a block, a limit or a sign-in are none of these", () => {
+    const others = [
+        "transaction's reference block is more than 120 blocks old",
+        "transaction has expired",
+        "The transaction went over a limit of the network.",
+        "transaction sequence 1800000000 is not above the last of alice, 1800000000: this or a later transaction of the account was applied",
+        "sign-in required",
+        "",
+    ];
+    assert.deepEqual(others.map(signersRefusal), others.map(() => undefined));
+});

@@ -126,8 +126,8 @@ test("bytes that are not one transaction in its one form are refused", () => {
         nothing: new Uint8Array(0),
         "cut inside its fixed part": tx.subarray(0, 20),
         "cut inside its action": tx.subarray(0, 40),
-        // The present form: a 15-byte header (4 bytes of the named block's id, no budget), so a fixed part of 23.
-        "the present form": Uint8Array.from([...u32(23), ...tx.subarray(4, 12), 1, 2, 3, 4, ...tx.subarray(12, 15), ...u32(23), ...u32(64), ...tx.subarray(25)]),
+        // The form that left: a 15-byte header (4 bytes of the named block's id, no budget), so a fixed part of 23.
+        "the form that left": Uint8Array.from([...u32(23), ...tx.subarray(4, 12), 1, 2, 3, 4, ...tx.subarray(12, 15), ...u32(23), ...u32(64), ...tx.subarray(25)]),
         // A fixed part of 25: the three members, then 4 bytes of a member this reader does not know (a record may grow at its end).
         "a member this reader does not know": Uint8Array.from([...u32(25), ...tx.subarray(4, 17), ...u32(25), ...u32(66), ...u32(0), ...tx.subarray(25)]),
         // The same members, found by the same offsets, with one byte nobody reads between the fixed part and the actions.
@@ -186,7 +186,8 @@ test("a sign-in is signed only if it carries flag 1 and names no block; bytes th
 test("a transaction is signed only for the head its header names: a header built from one head is not signed with another's id", async () => {
     const first = signed.transactions[0];
     const other = { refBlockIndex: first.tapos.refBlockIndex + 1, refBlockId: bytes(first.blockId) };
-    await assert.rejects(whatAKeySigns(bytes(first.transaction), other), /names another block than the head it is signed for/);
+    // (The one sentence of both libraries: the Rust library's `NOT_THE_HEADS_BLOCK`.)
+    await assert.rejects(whatAKeySigns(bytes(first.transaction), other), /^Error: the transaction's header does not name the block it would be signed for$/);
 });
 
 test("a sign-in's data packs to the file's bytes: the host's text and the nonce", () => {
@@ -211,6 +212,10 @@ test("the outer record is a packed transaction and its proofs, as bytes written 
     assert.equal(hex(packSignedTransaction(bytes(transaction), [bytes("ccdd"), new Uint8Array(0)])), written);
     // No proof: the list is no bytes.
     assert.equal(hex(packSignedTransaction(bytes(transaction), [])), "08000000" + "08000000" + "21000000" + transaction);
+});
+
+test("the outer record packs to the file's bytes: every case of its list (no proof, one, two, an empty one, an empty one before another)", () => {
+    for (const c of signed.signedTransaction) assert.equal(hex(packSignedTransaction(bytes(c.transaction), c.proofs.map(bytes))), c.packed, c.name);
 });
 
 // ---- signed-transaction.json: the head a signer reads (claims.md, section 8) ----
@@ -269,6 +274,12 @@ test("a head that contradicts itself is refused: an index that does not name its
 
 test("an index names the block the file says: every head and index of its list", () => {
     for (const c of signed.namedBlock) assert.equal(namedBlock(c.head, c.refBlockIndex), c.names, `head ${c.head}, index ${c.refBlockIndex}`);
+});
+
+// Which block a node names in the head it answers is the node's business (the file's list `headNamed`); a signer
+// only reads the answer. What this reader holds an answer to is that its index names its block under its own head.
+test("the block a node names for a head is the one its index names under that head: every case of the file's list", () => {
+    for (const c of signed.headNamed) assert.equal(namedBlock(c.headNum, c.refBlockIndex), c.refBlockNum, c.name);
 });
 
 // And the RULE itself, by walking the record a node keeps as its chain grows: every block is written to the slot

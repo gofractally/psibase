@@ -72,6 +72,7 @@ import { type VaultAnswer, vaultPage, vaultRequest } from "./vault-client";
 import { asksVault, signed, signedButApart, takenUpKey } from "./signed-mark";
 import { DOCK_APP, underDock } from "./host/origin";
 import { MAY_ONLY_READ, markSent } from "./host/failure";
+import { HEAD_PATH, type HeadAnswer, NO_HEAD_READ, Signing, askNode, whyNoHead, whyNotForHead, whyTooLate } from "./host/signing-head";
 
 const toHex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 const fromHex = (hex: string) => Uint8Array.from(hex.match(/../g) ?? [], (b) => parseInt(b, 16));
@@ -794,9 +795,13 @@ export class Supervisor implements AppInterface {
             // is emptied where a round begins, so what the door reads is
             // what the round that pushes was given. With no such transaction
             // open (always, for a legacy page) this is one comparison and
-            // nothing else.
+            // nothing else. The DIGEST the key store was handed is kept
+            // beside them: the vault signs the 32 bytes as they are (it
+            // hashes nothing), so they are what the signature is over,
+            // and the door holds them to the hash for the head's block
+            // (host/signing-head.ts `whyNotForHead`).
             const guard = this.hostTx;
-            if (guard) guard.made.push({ key: der.slice(), signature: signature.slice() });
+            if (guard) guard.made.push({ key: der.slice(), signature: signature.slice(), digest: msg.slice() });
             return signature;
         }
         if (answer.code === "locked") {
@@ -1539,6 +1544,60 @@ export class Supervisor implements AppInterface {
         return this.hostTx?.sentFor;
     }
 
+    // THE HEAD A TRANSACTION IS SIGNED FOR (host/signing-head.ts; doc/consensus/claims.md, section 8).
+    //
+    // `signing`: the signing in progress, from just before the rounds of a `hostSubmit` or of a page's call
+    // (`lockedEntry`) to their end, and anew where a transaction is signed again for its sequence
+    // (`signedElsewhere`). It holds its ONE reading of the head across the rounds, so that a transaction made
+    // again is built for the head that was signed for; and it is gone when the rounds are over, so that nothing
+    // made later is held to it. `finishing`: this frame is inside the legacy plugin's `finish-tx` (`finishTx`),
+    // where the transaction is built, signed and pushed: only then is a signing IN HAND, and a plugin's GET of
+    // the chain's head answered by the signing's head (`headForSigning`; plugin/plugin-host.ts). Anywhere else
+    // that GET is the ordinary query it was (a plugin may read the head to show a time).
+    //
+    // `readHead`: what asks the node for its head: this origin's own node, by one request of the host's own
+    // (a test gives another). `signingClock`: the host's own clock, in ms, that a transaction's life is counted on.
+    readHead: () => HeadAnswer = () => askNode(HEAD_PATH);
+    signingClock: () => number = () => Date.now();
+    private signing: Signing | undefined;
+    private finishing = false;
+
+    /** A signing begins: its head is not read yet (it is read where the signer first asks for it, inside `finish-tx`). */
+    private beginSigning(): void {
+        this.signing = new Signing(this.readHead, this.signingClock);
+    }
+
+    /** A sentence of the host's own as its reader gets it: with the kind `host` for a client plugin's transaction, as a plain sentence for a page's call. */
+    private hostSays(words: string): string {
+        return this.hostTx ? `host: ${words}` : words.charAt(0).toUpperCase() + words.slice(1);
+    }
+
+    /**
+     * THE SIGNING'S HEAD, for a plugin that asks for the chain's head (plugin/plugin-host.ts `sendRequest`).
+     * undefined: no signing is in hand (this frame is not inside `finish-tx`), and the request is an ordinary
+     * query. Inside `finish-tx`: the node's own bytes as the signing read them, the first time by asking the
+     * node, after that as they are held. Where that reading gave no head the call ENDS HERE with the outcome's
+     * sentence (an Error, which the plugins' glue does not turn into a plugin's result): no plugin goes on to
+     * sign after it, and the node is not asked a second time.
+     */
+    headForSigning(): HttpResponse | undefined {
+        const signing = this.signing;
+        if (!signing || !this.finishing) return undefined;
+        const read = signing.head();
+        if (read.is !== "head") throw new Error(this.hostSays(whyNoHead(read)));
+        return { status: 200, headers: [{ key: "content-type", value: "application/octet-stream" }], body: { tag: "bytes", val: read.packed.slice() } };
+    }
+
+    /** The legacy plugin's `finish-tx`: the one stretch in which a signing is in hand. */
+    private finishTx(): any {
+        this.finishing = true;
+        try {
+            return this.supervisorCall(getCallArgs("transact", "admin", "admin", "finish-tx", []));
+        } finally {
+            this.finishing = false;
+        }
+    }
+
     // The node's answer to a request a plugin made (plugin/plugin-host.ts),
     // for one thing only: while a client plugin's transaction is being
     // signed, the block its push is in, which the plugin that submitted is
@@ -1607,10 +1666,19 @@ export class Supervisor implements AppInterface {
     //
     // THIS IS ON THE PATH OF EVERY REQUEST OF EVERY LEGACY PLUGIN, of every
     // legacy page. With no client plugin's transaction open (`hostTx`
-    // undefined: always, for a legacy page's call) it is ONE comparison
-    // and a return: it reads nothing of the request, allocates nothing,
-    // changes nothing and cannot throw. IT MUST STAY SO: anything added
-    // here goes below the first line.
+    // undefined: always, for a legacy page's call) and no head read for a
+    // signing (`signing`: none until a call's `finish-tx` asks for the
+    // chain's head) it is TWO comparisons and a return: it reads nothing
+    // of the request, allocates nothing, changes nothing and cannot throw.
+    // IT MUST STAY SO: anything added here goes below the first line.
+    //
+    // A PAGE'S CALL WHOSE SIGNING READ THE HEAD (host/signing-head.ts) is
+    // held to ONE thing where its transaction leaves: a hash-mode
+    // transaction whose signature came later than it can live is not
+    // pushed, and the page is answered that in one plain sentence
+    // (`whyTooLate`). Nothing else of a page's push is compared, and bytes
+    // that cannot be read as a transaction leave as they always did, for
+    // the node to answer.
     //
     // And it is a door a transaction must be SEEN to pass: `hostSubmit`
     // requires afterwards that exactly one push passed here. A legacy
@@ -1635,7 +1703,8 @@ export class Supervisor implements AppInterface {
             }
         }
         const guard = this.hostTx;
-        if (!guard) return;
+        const held = this.signing?.held();
+        if (!guard && !held) return;
         let path: string;
         try {
             path = new URL(req.uri, window.location.href).pathname;
@@ -1644,6 +1713,12 @@ export class Supervisor implements AppInterface {
         }
         if (!path.endsWith("/push_transaction")) return;
         const body = bytesOf(req.body?.val);
+        if (!guard) {
+            // A PAGE'S CALL: too late, or as it always was.
+            const late = held ? whyTooLate(body, held.head, held.sinceMs) : undefined;
+            if (late !== undefined) throw new Error(this.hostSays(late));
+            return;
+        }
         if (guard.seen++ > 0) throw new Error("host: one transaction is sent for a client plugin's request, not two");
         // (The words say what differs: an account that signs with something other than one key is told so.)
         const why = guard.why(body, guard.made);
@@ -1851,7 +1926,14 @@ export class Supervisor implements AppInterface {
                         // (Nothing passes before a round's check has answered.)
                         if (checked === undefined) return NOT_CHECKED;
                         try {
-                            return whyNotSigned(signed, checked, made);
+                            // What leaves is what was checked, AND it is signed for the head this signing read
+                            // (host/signing-head.ts): its header names the head's block, its claims have a budget,
+                            // what the key store signed is the hash for that block and this transaction, and its
+                            // signature did not come later than it can live. A transaction whose signing read no
+                            // head (its signer never asked for it inside `finish-tx`) is signed for none, and
+                            // does not leave.
+                            const held = this.signing?.held();
+                            return whyNotSigned(signed, checked, made) ?? (held ? whyNotForHead(signed, made, held.head, held.sinceMs) : NO_HEAD_READ);
                         } catch {
                             return NOT_CHECKED;
                         }
@@ -1859,6 +1941,10 @@ export class Supervisor implements AppInterface {
                 });
                 this.vaultAnswers.clear();
                 this.keyStoreWork.clear();
+                // ONE SIGNING: its head is read where `finish-tx` first asks for it, which in every round is after
+                // that round's check has answered (the check is the first thing a round does, `finish-tx` the
+                // last), and is held for every round that follows.
+                this.beginSigning();
                 let heldAt = Date.now();
                 let remade = 0;
                 // Whether the transaction was signed again for its sequence (`signedElsewhere`): once.
@@ -1947,7 +2033,7 @@ export class Supervisor implements AppInterface {
                                 // actions and empties them itself, also when it fails; only an add that failed leaves
                                 // an open transaction for this to empty.)
                                 finished = true;
-                                this.supervisorCall(getCallArgs("transact", "admin", "admin", "finish-tx", []));
+                                this.finishTx();
                                 // finish-tx returned as if all went well: then exactly ONE transaction passed the
                                 // door (`checkOutgoing`) in the whole submit, the checked one. None (the plugin sent
                                 // nothing, or sent it by a path the door does not see), or one that was refused there
@@ -1996,6 +2082,8 @@ export class Supervisor implements AppInterface {
                             remade = 0;
                             round = -1;
                             this.vaultAnswers.clear();
+                            // (A new signing: the chain's head is read once more for it.)
+                            this.beginSigning();
                             heldAt = Date.now();
                             holdPluginClock(heldAt);
                             this.plugins.disposeAll();
@@ -2151,6 +2239,7 @@ export class Supervisor implements AppInterface {
                 throw sent(e);
             } finally {
                 this.hostTx = undefined;
+                this.signing = undefined;
                 holdPluginClock(undefined);
                 endQueryRounds();
                 this.vaultAnswers.clear();
@@ -2415,6 +2504,9 @@ export class Supervisor implements AppInterface {
             // sent when the question is asked, so nothing is sent twice.
             this.vaultAnswers.clear();
             this.keyStoreWork.clear();
+            // ONE SIGNING for the call's transaction, if it makes one: its head is read where `finish-tx` first
+            // asks for it and held for the rounds that follow (see `signing`).
+            this.beginSigning();
             const began = performance.now();
             let asked = 0;
             let waited = 0;
@@ -2449,9 +2541,7 @@ export class Supervisor implements AppInterface {
                             if (this.roleCapture) this.roleCapture.result = result;
 
                             // Closes the current tx context. If actions were added, tx is submitted.
-                            const txResult = this.supervisorCall(
-                                getCallArgs("transact", "admin", "admin", "finish-tx", []),
-                            );
+                            const txResult = this.finishTx();
                             if (txResult !== null && txResult !== undefined) {
                                 console.warn(txResult);
                             }
@@ -2478,6 +2568,8 @@ export class Supervisor implements AppInterface {
                         remade = 0;
                         round = -1;
                         this.vaultAnswers.clear();
+                        // (A new signing: the chain's head is read once more for it.)
+                        this.beginSigning();
                         heldAt = Date.now();
                         holdPluginClock(heldAt);
                         this.plugins.disposeAll();
@@ -2576,6 +2668,7 @@ export class Supervisor implements AppInterface {
             this.replyToParent(id, result);
         } finally {
             progressOver();
+            this.signing = undefined;
             holdPluginClock(undefined);
             endQueryRounds();
             this.vaultAnswers.clear();

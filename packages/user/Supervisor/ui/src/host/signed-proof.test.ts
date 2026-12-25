@@ -54,7 +54,7 @@ const blockOfCase = (v: Proves) => ({ number: v.headerBlockNum, id: v.blockId })
 const CHAIN = "c0ffee";
 /** A signed transaction of `alice`: its packed transaction, its id, and what is sent. */
 const signed = () => {
-    const tx = packTransaction([{ sender: "alice", service: "tokens", method: "transfer", data: Uint8Array.of(1, 2, 3) }], { expiration: 1_800_000_000n, refBlockSuffix: 0xdeadbeef, flags: 0, refBlockIndex: 7 }, [
+    const tx = packTransaction([{ sender: "alice", service: "tokens", method: "transfer", data: Uint8Array.of(1, 2, 3) }], { expiration: 1_800_000_000n, flags: 0, refBlockIndex: 7, claimBudget: 0x2abc }, [
         { service: 0n, data: Uint8Array.of(9) },
     ]);
     return { tx, id: hex(sha256(tx)), bytes: packSignedTransaction(tx, [Uint8Array.of(4, 5, 6)]) };
@@ -320,7 +320,7 @@ describe("notes with a proof become rows", () => {
                 id,
                 actions: [{ sender: "alice", service: "tokens", method: "transfer", size: 3 }],
                 actionCount: 1,
-                tapos: { expiration: 1_800_000_000, refBlockIndex: 7, refBlockSuffix: 0xdeadbeef, flags: 0 },
+                tapos: { expiration: 1_800_000_000, flags: 0, refBlockIndex: 7, claimBudget: 0x2abc },
                 claims: 1,
                 proofs: 1,
                 size: bytes.length,

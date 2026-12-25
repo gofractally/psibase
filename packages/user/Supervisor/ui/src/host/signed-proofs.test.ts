@@ -77,7 +77,7 @@ const shown = (a: ProofAnswer | undefined) => a && { ...a, ...(a.proof ? { proof
 
 const up = (text: string) => text.toUpperCase();
 const CHAIN = "c0ffee";
-const TAPOS = { expiration: 1_800_000_000n, refBlockSuffix: 0xdeadbeef, flags: 0, refBlockIndex: 7 };
+const TAPOS = { expiration: 1_800_000_000n, flags: 0, refBlockIndex: 7, claimBudget: 0x2000 };
 /** A signed transaction with one action for each sender named: its id, and what is sent. */
 const signedBy = (...senders: string[]) => {
     const tx = packTransaction(

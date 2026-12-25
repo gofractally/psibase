@@ -6,7 +6,8 @@ import {
     signDigest,
 } from "./key-conversions";
 import { type Refusal, failedResponse, readRefusal, refusalWords } from "./refusal";
-import { fetchHead, hashTapos } from "./tapos";
+import { type SigningHead, budgetFor } from "./tapos";
+import { whatAKeySigns } from "./transaction-bytes";
 import { requireVerifierFor } from "./verifier";
 
 import { fetchAtLeast, isQuery } from "./read-floor";
@@ -353,17 +354,6 @@ export async function postArrayBufferGetJson(url: string, arrayBuffer: any) {
     return res.json();
 }
 
-/**
- * The header of a HASH-MODE transaction signed now against the node's head
- * (gofractally/psibase#2512): the reference block, `flags` 0, and an
- * `expiration` eight seconds after the HEAD BLOCK'S time. For a
- * transaction that is signed and sent at once. One that a person confirms
- * is sequenced: `sequencedTapos(await fetchHead(baseUrl), account)`.
- */
-export async function getTaposForHeadBlock(baseUrl = "") {
-    return hashTapos(await fetchHead(baseUrl));
-}
-
 export async function packAction(baseUrl: string, action: any) {
     let { sender, service, method, data, rawData } = action;
     if (!rawData) {
@@ -522,10 +512,23 @@ export async function packAndPushSignedTransactionToBlock(
     );
 }
 
+/**
+ * Signs `transaction` with `privateKeys` FOR `head` (doc/consensus/claims.md,
+ * section 8): the signing head the caller read once, after the person said
+ * yes, and built the header's time or sequence from (tapos.ts `fetchHead`,
+ * `hashTapos`, `sequencedTapos`). The header's index and budget are the
+ * head's, written here: the block it names is the head's, and the budget
+ * covers one signature for each key. Each key signs the hash for that
+ * block's id and the transaction's id (transaction-bytes.ts
+ * `whatAKeySigns`), never the bare id. Throws, and signs nothing, where the
+ * chain's limit does not cover the signatures and where the packed header
+ * does not name the head's block.
+ */
 export async function signTransaction(
     baseUrl: string,
     transaction: any,
     privateKeys: string[],
+    head: SigningHead,
 ) {
     const keys = (privateKeys || []).map((k) => {
         if (typeof k === "string") return privateStringToKeyPair(k);
@@ -538,16 +541,19 @@ export async function signTransaction(
             rawData: uint8ArrayToHex(der),
         };
     });
+    // (Stated before anything is packed: a limit that does not cover the signatures ends it here.)
+    const claimBudget = budgetFor(head, keys.length);
     // The signed transaction holds the transaction object; what is signed
-    // is the digest of its packed bytes.
+    // is the hash for the head's block and the id of its packed bytes.
     transaction = {
         ...transaction,
+        tapos: { ...transaction.tapos, refBlockIndex: head.refBlockIndex, claimBudget },
         actions: await packActions(baseUrl, transaction.actions),
         claims,
     };
     const packed = new Uint8Array(await packTransaction(baseUrl, transaction));
-    const digest = new (hashJs as any).sha256().update(packed).digest();
-    const proofs = keys.map((k) => uint8ArrayToHex(signDigest(k, digest)));
+    const { signedHash } = await whatAKeySigns(packed, head);
+    const proofs = keys.map((k) => uint8ArrayToHex(signDigest(k, Array.from(signedHash))));
     const result = { transaction, proofs };
     return result;
 }
@@ -558,11 +564,13 @@ export async function signTransaction(
  * @param {String} baseUrl - The URL endpoint to which to push the signed transaction
  * @param {Object} transaction - A JSON object that follows the transaction schema to define a collection of actions to execute
  * @param {Array} privateKeys - An array of strings that represent private keys used to sign this transaction
+ * @param {Object} head - The signing head the transaction's header was built from (`fetchHead`), read once for this signing
  */
 export async function signAndPushTransactionToBlock(
     baseUrl: string,
     transaction: any,
     privateKeys: string[],
+    head: SigningHead,
 ) {
     try {
         console.log("Signing transaction...", {
@@ -574,6 +582,7 @@ export async function signAndPushTransactionToBlock(
             baseUrl,
             transaction,
             privateKeys,
+            head,
         );
         console.log("Successfully signed transaction", { signedTransaction });
 

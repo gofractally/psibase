@@ -3,13 +3,18 @@
 import { Plugins } from "@/plugin/plugins";
 import { Supervisor } from "@/supervisor";
 import { TestPlugin } from "@/test/test-plugin";
+import { sha256 } from "@noble/hashes/sha256";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { transactionBytes } from "@psibase/common-lib";
 
 import { accountNumberFromString } from "../../../CommonApi/common/packages/common-lib/src/account-number";
 import { idbBackground } from "./host/background-store";
 import type { Evidence } from "./host/consent";
 import { fakeIndexedDb } from "./host/idb-fake";
-import { KEY_PLAIN, NO_ARGUMENTS, accountNumber, actionsOf, claimsOf, packPublishAccount, packPublishAppKey, packSetRoots, packSignedTransaction, packTransaction, packTransfer, signedOf, transactionOfSigned } from "./host/transaction";
+import { KEY_PLAIN, NO_ARGUMENTS, type Tapos, accountNumber, actionsOf, claimsOf, packPublishAccount, packPublishAppKey, packSetRoots, packSignedTransaction, packTransaction, packTransfer, signedOf, transactionOfSigned } from "./host/transaction";
 import { heldPluginClock } from "./component-loading/loader";
 import { methodNumber } from "./host/transaction";
 import { chainMoved, queryRoundsOpen } from "./plugin/plugin-host";
@@ -89,8 +94,55 @@ const KEY = spki("0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f8
 const OTHER_KEY = spki("02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5");
 const THIRD_KEY = spki("02f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9");
 const SIGNATURE = new Uint8Array([7, 7]);
-/** For a `finish` that does what the real path does not: the key store asked to sign (as host:crypto asks), and bytes sent as they are. */
-type Tools = { sign: (key?: Uint8Array) => Uint8Array; send: (body: Uint8Array) => void };
+
+// THE HEAD every transaction of this file is signed for, unless a case has the node answer otherwise: the vector
+// file's first (doc/consensus/vectors/signed-transaction.json; read, not copied). The node is stood in for by the
+// function the frame reads its head through (`Supervisor.readHead`). NO NODE SERVES THIS HEAD YET: nothing here is
+// a walk.
+const PACKED_HEAD = Uint8Array.from(
+    (JSON.parse(readFileSync(resolve(import.meta.dirname, "../../../../../doc/consensus/vectors/signed-transaction.json"), "utf8")) as { signingHead: { packed: string }[] }).signingHead[0].packed.match(/../g)!,
+    (b) => parseInt(b, 16),
+);
+const THE_HEAD = transactionBytes.readSigningHead(PACKED_HEAD);
+/** What a key signs for a packed `Transaction` built for that head: the hash for the head's block and the transaction's id. */
+const signsFor = (packed: Uint8Array) => sha256(transactionBytes.signedPreimage(THE_HEAD.refBlockId, sha256(packed)));
+/** Whether the test's `finish-tx` asks the host for the signing's head first, as every signer does. A case switches it off to show what then leaves: nothing. */
+const signer = { readsHead: true };
+afterEach(() => {
+    signer.readsHead = true;
+});
+/**
+ * The packed `Transaction` a signer builds of these actions for the head: its header (the head's block, 8 seconds of
+ * life from the head's time, a budget for the proofs of its claims), the key's claim, then the evidence's.
+ * `change`: what a case's header has otherwise.
+ */
+const transactionFor = (
+    actions: Added[],
+    evidence: { claim: { service: bigint; data: Uint8Array } }[] = [],
+    key: Uint8Array | null = KEY,
+    verifier = "verify-sig",
+    change: Partial<Tapos> = {},
+) => {
+    const claims = [...(key ? [{ service: accountNumber(verifier)!, data: key }] : []), ...evidence.map((e) => e.claim)];
+    return packTransaction(
+        actions,
+        {
+            expiration: THE_HEAD.headTime + 8n,
+            flags: 0,
+            refBlockIndex: THE_HEAD.refBlockIndex,
+            claimBudget: claims.length ? transactionBytes.signatureBudget(THE_HEAD.claimGasLimit, THE_HEAD.claimGasSetup, claims.length)! : 0,
+            ...change,
+        },
+        claims,
+    );
+};
+
+/**
+ * For a `finish` that does what the real path does not: the key store asked to sign (as host:crypto asks) the hash
+ * for the head's block and the packed transaction `of` (not given: the one a signer builds of what was added), and
+ * bytes sent as they are.
+ */
+type Tools = { sign: (key?: Uint8Array, of?: Uint8Array) => Uint8Array; send: (body: Uint8Array) => void };
 const supervisorWith = (
     user: string | null,
     failAt = -1,
@@ -100,6 +152,7 @@ const supervisorWith = (
 ) => {
     const calls: Call[] = [];
     const supervisor = new Supervisor();
+    supervisor.readHead = () => ({ status: 200, body: PACKED_HEAD });
     let adds = 0;
     const callerNow = () =>
         (supervisor as unknown as { context?: { stack: { peek(depth: number): { service: string } | undefined } } }).context?.stack.peek(1)
@@ -118,30 +171,42 @@ const supervisorWith = (
     /** What `add-evidence` was given, in order (the real plugin puts it after the key's claim and the signature). */
     let carried: Carried[] = [];
     const pushed: Uint8Array[] = [];
-    /** The key store is asked for a signature as the real path asks: host:crypto's `sign` is the supervisor's own. */
-    const sign = (key: Uint8Array = KEY) => supervisor.sign(new Uint8Array(32), key as unknown as string);
+    /**
+     * The key store is asked for a signature as the real path asks: host:crypto's `sign` is the supervisor's own,
+     * handed the hash for the head's block and the transaction `of`. (A round the vault's question cuts off is
+     * dropped from `calls`, except for the vault's own cases, which look at every round: `throughVault`.)
+     */
+    const sign = (key: Uint8Array = KEY, of: Uint8Array = transactionFor(added, carried)) => {
+        try {
+            return supervisor.sign(signsFor(of), key as unknown as string);
+        } catch (e) {
+            if (!throughVault && (e as Error)?.constructor?.name === "VaultSignal") calls.length = roundStart;
+            throw e;
+        }
+    };
     // (On this branch the signature is the vault's: the first time it is
     // asked for, the call is cut off (`VaultSignal`), the vault is asked and
     // the transaction is made again. The cases of the first group are head's
     // and are about ONE making of the transaction, so for them the cut-off
     // happens HERE, before the case's own `finish` runs: the key store is
-    // asked once for the signature `sign()` will ask for; the round in which
+    // asked once for the signature `sign()` will ask for (the one of the
+    // transaction a signer builds of what was added); the round in which
     // that is cut off is dropped from `calls`; in the round that follows the
     // answer is there, and what this asked is taken out of the record of
     // signatures made, so that the record is what the case's `finish` asked.
-    // The vault's own cases below look at every round: `throughVault`.)
+    // A case that pushes ANOTHER transaction has it signed in its own turn,
+    // and is cut off once more for that. The vault's own cases below look at
+    // every round: `throughVault`.)
     const askedAhead = () => {
         if (throughVault) return;
-        try {
-            sign();
-        } catch (e) {
-            if ((e as Error)?.constructor?.name === "VaultSignal") calls.length = roundStart;
-            throw e;
-        }
+        sign();
         (supervisor as unknown as { hostTx?: { made: unknown[] } }).hostTx?.made.pop();
     };
-    /** What the real path does at the end: the key store signs, and the signed transaction is POSTed through the supervisor's request hook. */
-    const push = (actions: Added[], evidence: Carried[] = carried) => send(signedTransaction(actions, evidence, KEY, sign()));
+    /** What the real path does at the end: the key store signs the transaction built for the head, and the signed transaction is POSTed through the supervisor's request hook. */
+    const push = (actions: Added[], evidence: Carried[] = carried) => {
+        const packed = transactionFor(actions, evidence);
+        send(packSignedTransaction(packed, [sign(KEY, packed), ...evidence.map((e) => e.proof)]));
+    };
     const send = (body: Uint8Array) => {
         const request = { uri: node.uri, method: "POST", headers: [], body: { tag: "bytes", val: body } };
         supervisor.checkOutgoing(request);
@@ -161,6 +226,10 @@ const supervisorWith = (
                 carried = [];
             }
             if (method === "finish-tx") {
+                // What every signer does first: it asks the host for the signing's head (a plugin's GET of
+                // /common/tapos/head inside `finish-tx` is handed to this: plugin/plugin-host.ts). Where the
+                // reading gave no head the call ends here.
+                if (signer.readsHead) supervisor.headForSigning();
                 // The legacy refill, asked as the real finish-tx asks it: of the SERVICE the plugin's
                 // namespace `virtual-server` maps to on a network (the account `vserver`), as seen on a chain.
                 askedAhead();
@@ -229,21 +298,14 @@ const tx = (
     opener: "tokens",
     ...(words.evidence ? { evidence: words.evidence } : {}),
 });
-/** A packed SignedTransaction of these actions, with the signer's tapos, the key's claim and its proof; then the evidence's. */
+/** A packed SignedTransaction of these actions, built for the head (`transactionFor`), with the key's claim and its proof; then the evidence's. */
 const signedTransaction = (
     actions: Added[],
     evidence: { claim: { service: bigint; data: Uint8Array }; proof: Uint8Array }[] = [],
     key: Uint8Array | null = KEY,
     signature: Uint8Array = SIGNATURE,
     verifier = "verify-sig",
-) =>
-    packSignedTransaction(
-        packTransaction(actions, { expiration: 1_800_000_000n, refBlockSuffix: 7, flags: 0, refBlockIndex: 3 }, [
-            ...(key ? [{ service: accountNumber(verifier)!, data: key }] : []),
-            ...evidence.map((e) => e.claim),
-        ]),
-        [...(key ? [signature] : []), ...evidence.map((e) => e.proof)],
-    );
+) => packSignedTransaction(transactionFor(actions, evidence, key, verifier), [...(key ? [signature] : []), ...evidence.map((e) => e.proof)]);
 const n = (name: string) => accountNumber(name)!;
 const refill = [
     {
@@ -987,10 +1049,13 @@ describe("Supervisor.hostSubmit", () => {
         ]);
         // The same when the first is refused where it is pushed: the second is still its own, whole.
         finished.length = 0;
-        let turn = 0;
-        const mixed = supervisorWith("alice", -1, (added, push) => {
+        const mixed = supervisorWith("alice", -1, (added, _push, _carried, { sign, send }) => {
+            // The first transaction (the one of `a1`) is pushed with an action more than was added.
+            const packed = transactionFor(added[0].method === "a1" ? [...added, { sender: "alice", service: "tokens", method: "extra", data: new Uint8Array([9]) }] : added);
+            // (The key store signs what will be pushed; the round its question cuts off is made again, and the list is recorded in the round that pushes.)
+            const signature = sign(KEY, packed);
             finished.push(added.map((a) => `${a.service}.${a.method}`));
-            push(turn++ === 0 ? [...added, { sender: "alice", service: "tokens", method: "extra", data: new Uint8Array([9]) }] : added);
+            send(packSignedTransaction(packed, [signature]));
         });
         const refused = mixed.supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens", "a1")]));
         const sent = mixed.supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens", "b1"), action("tokens", "b2")]));
@@ -1121,10 +1186,11 @@ const SIGNED = { ok: true, value: { signature: "ab".repeat(64) } };
  */
 const signingSupervisor = (user: string | null, tamper?: (added: Added[]) => Added[]) => {
     const signatures: string[] = [];
-    const made = supervisorWith(user, -1, (added, _push, carried, { send }) => {
-        const signature = made.supervisor.sign(DIGEST, PUBLIC_KEY);
+    const made = supervisorWith(user, -1, (added, _push, carried, { sign, send }) => {
+        const packed = transactionFor(tamper ? tamper(added) : added, carried, PUBLIC_KEY);
+        const signature = sign(PUBLIC_KEY, packed);
         signatures.push(hex(signature));
-        send(signedTransaction(tamper ? tamper(added) : added, carried, PUBLIC_KEY, signature));
+        send(packSignedTransaction(packed, [signature, ...carried.map((e) => e.proof)]));
     }, true);
     return { ...made, signatures };
 };
@@ -1162,7 +1228,8 @@ describe("Supervisor.hostSubmit, signed by the vault", () => {
         vault.request.mockResolvedValue(SIGNED);
         await supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens", "transfer"), action("tokens", "burn")]));
         expect(vault.request).toHaveBeenCalledTimes(1);
-        expect(vault.request).toHaveBeenCalledWith("host", "host", { op: "ks/sign", digest: hex(DIGEST), publicKey: hex(PUBLIC_KEY) });
+        // (What it is asked to sign: the hash for the head's block and the transaction that then left.)
+        expect(vault.request).toHaveBeenCalledWith("host", "host", { op: "ks/sign", digest: hex(signsFor(transactionOfSigned(pushed[0]))), publicKey: hex(PUBLIC_KEY) });
         // Cut off at the signature, then made again from the start and finished.
         expect(txCalls(calls)).toEqual([
             "start-tx",
@@ -1421,20 +1488,23 @@ describe("Supervisor.hostSubmit, signed by the vault", () => {
     });
 
     it("A SIGNATURE IS FOR ONE DIGEST: a round whose transaction differs asks the vault again, and the first answer is not used", async () => {
-        const digests = [new Uint8Array(32).fill(1), new Uint8Array(32).fill(2), new Uint8Array(32).fill(2)];
+        // The first round's transaction lives a second less than the one the rounds after it build.
+        const built: Uint8Array[] = [];
         const signatures: string[] = [];
-        let round = 0;
-        const made = supervisorWith("alice", -1, (added, _push, carried, { send }) => {
-            const signature = made.supervisor.sign(digests[round++], PUBLIC_KEY);
+        const made = supervisorWith("alice", -1, (added, _push, carried, { sign, send }) => {
+            const packed = transactionFor(added, carried, PUBLIC_KEY, "verify-sig", built.length === 0 ? { expiration: THE_HEAD.headTime + 7n } : {});
+            built.push(packed);
+            const signature = sign(PUBLIC_KEY, packed);
             signatures.push(hex(signature));
-            send(signedTransaction(added, carried, PUBLIC_KEY, signature));
+            send(packSignedTransaction(packed, [signature]));
         }, true);
         vault.request
             .mockResolvedValueOnce({ ok: true, value: { signature: "11".repeat(64) } })
             .mockResolvedValueOnce({ ok: true, value: { signature: "22".repeat(64) } });
         await made.supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]));
         expect(vault.request).toHaveBeenCalledTimes(2);
-        expect(vault.request.mock.calls.map((c) => (c[2] as { digest: string }).digest)).toEqual([hex(digests[0]), hex(digests[1])]);
+        // (Three rounds: the first is cut off for its own hash, the second for the other, the third pushes what the second built.)
+        expect(vault.request.mock.calls.map((c) => (c[2] as { digest: string }).digest)).toEqual([hex(signsFor(built[0])), hex(signsFor(built[1]))]);
         // The signature that was used is the one made for the transaction that was pushed.
         expect(signatures).toEqual(["22".repeat(64)]);
         expect(made.pushed).toHaveLength(1);
@@ -1730,5 +1800,351 @@ describe("Supervisor.hostSubmit: a transaction no page asked for (sent in the ba
         const off = submitted();
         expect(await off.failed).toEqual(['host: "Background transactions" is not switched on for tokens as alice on this device', undefined]);
         expect(off.pushed).toEqual([]);
+    });
+});
+
+// ---------------------------------------- the head a transaction is signed for
+//
+// doc/consensus/claims.md, section 8, the order a signer keeps: the person's yes; then the chain's head, read ONCE
+// for one signing and never out of what was remembered; the transaction built for that head; the key store asked
+// to sign the hash for that head's block; the push. After a refusal that names a block nothing signs again by
+// itself. The head is the vector file's (`PACKED_HEAD`, above). The node is stood in for by the function this frame
+// reads the head through (`Supervisor.readHead`), and the clock by the one it counts a transaction's life on
+// (`signingClock`). NO NODE SERVES THIS HEAD YET: nothing here is a walk.
+
+/** What a signer does otherwise than it should (nothing given: as it should). */
+type How = {
+    /** The header's index, where it is not the head's. */
+    index?: number;
+    budget?: number;
+    flags?: number;
+    expiration?: bigint;
+    /** What the key store is asked to sign, where it is not the hash for the head's block and the transaction's id. */
+    digest?: (id: Uint8Array, head: transactionBytes.SigningHead) => Uint8Array;
+    /** The actions the transaction is built of, where they are not the ones that were added. */
+    actions?: <T>(added: T[]) => T[];
+    /** The key the transaction's claim names, where it is not the one the key store is asked to sign with. */
+    claim?: Uint8Array;
+    /** What `finish-tx` does once its push was answered (a refusal it throws). */
+    then?: () => void;
+};
+/** A plugin's failure as the glue throws it: what the legacy `transact` plugin says when the node refused what it pushed. */
+const refusedBy = (message: string) => Object.assign(new Error("ComponentError"), { payload: { code: 0, message, producer: { service: "transact", plugin: "admin" } } });
+/**
+ * A supervisor whose `finish-tx` signs as a signer does: it asks the host for the signing's head (as the plugin's
+ * GET of /common/tapos/head does: plugin/plugin-host.ts), builds the transaction for the head IT WAS HANDED, has the
+ * key store sign the hash for that head's block, and pushes. `events`: the check answering, the node asked for its
+ * head, the key store asked, the push, in the order they happened. `nodeSays`: what the node answers for its head.
+ */
+const headSigner = (how: How = {}, nodeSays: () => { status: number; body?: Uint8Array } = () => ({ status: 200, body: PACKED_HEAD })) => {
+    const events: string[] = [];
+    const made = supervisorWith(
+        "alice",
+        -1,
+        (added, _push, _carried, { send }) => {
+            const head = transactionBytes.readSigningHead(made.supervisor.headForSigning()!.body!.val as Uint8Array);
+            const packed = packTransaction(
+                how.actions ? how.actions(added) : added,
+                {
+                    expiration: how.expiration ?? head.headTime + 8n,
+                    flags: how.flags ?? 0,
+                    refBlockIndex: how.index ?? head.refBlockIndex,
+                    claimBudget: how.budget ?? transactionBytes.signatureBudget(head.claimGasLimit, head.claimGasSetup, 1)!,
+                },
+                [{ service: accountNumber("verify-sig")!, data: how.claim ?? KEY }],
+            );
+            const id = sha256(packed);
+            const signature = made.supervisor.sign(how.digest ? how.digest(id, head) : sha256(transactionBytes.signedPreimage(head.refBlockId, id)), KEY);
+            send(packSignedTransaction(packed, [signature]));
+            events.push("push");
+            how.then?.();
+        },
+        true,
+    );
+    const state = { reads: 0, now: 1_000_000 };
+    made.supervisor.readHead = () => {
+        state.reads++;
+        events.push("head");
+        return nodeSays();
+    };
+    made.supervisor.signingClock = () => state.now;
+    const s = made.supervisor as unknown as { checkHostSubmit: (...a: unknown[]) => Promise<unknown> };
+    const check = s.checkHostSubmit.bind(made.supervisor);
+    vi.spyOn(s, "checkHostSubmit").mockImplementation(async (...a) => {
+        const answer = await check(...a);
+        events.push("checked");
+        return answer;
+    });
+    vault.request.mockClear();
+    vault.request.mockImplementation(async () => {
+        events.push("vault");
+        return SIGNED;
+    });
+    return { ...made, events, state };
+};
+/** How a submit ended, in one: its words ("done", or the failure's), how many transactions left, how often the key store was asked, and the node for its head. */
+const ended = async (made: ReturnType<typeof headSigner>) => [
+    await made.supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")])).then(
+        () => "done",
+        (e: Error) => e.message,
+    ),
+    made.pushed.length,
+    vault.request.mock.calls.length,
+    made.state.reads,
+];
+
+describe("Supervisor.hostSubmit: the head a transaction is signed for", () => {
+    beforeEach(() => {
+        node.status = 200;
+        node.headers = [];
+        node.reply = undefined;
+        node.uri = PUSH;
+        node.sentTo = [];
+        vi.clearAllMocks();
+        vault.request.mockReset();
+        sealed.users = {};
+        // (The test's supervisor asks which services each plugin's names map to: answered here, "no map", so that
+        // nothing leaves this process. The group before this one takes every stand-in of a global away when it ends.)
+        vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ data: { depsFor: null } }), { status: 200, headers: { "Content-Type": "application/json" } }));
+    });
+    afterEach(() => {
+        vi.unstubAllGlobals();
+        vi.restoreAllMocks();
+    });
+
+    it("THE ORDER: the check answers; then the head is read, once; the transaction is made again for the same head; the key store is asked once; one push", async () => {
+        const made = headSigner();
+        await made.supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]));
+        // (So it is in the real flow: in every round the check comes first and `finish-tx`, where the head is read, last.)
+        expect(made.events).toEqual(["checked", "head", "vault", "checked", "push"]);
+    });
+
+    it("A TRANSACTION WHOSE SIGNER NEVER ASKED FOR THE HEAD DOES NOT LEAVE, though it is the checked one and built and signed as for the block the chain is at: this signing read no head to hold it to", async () => {
+        signer.readsHead = false;
+        const made = supervisorWith("alice");
+        let reads = 0;
+        made.supervisor.readHead = () => (reads++, { status: 200, body: PACKED_HEAD });
+        vault.request.mockResolvedValue(SIGNED);
+        const said = await made.supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")])).then(
+            () => "done",
+            (e: Error) => e.message,
+        );
+        expect([said, made.pushed.length, reads]).toEqual(["host: the transaction about to be sent is signed for no head: its signing read none", 0, 0]);
+    });
+
+    it("THE HEAD IS ASKED OF THIS ORIGIN'S OWN NODE, at the address every node answers it, where nobody gave the frame another reader", () => {
+        const opened: unknown[] = [];
+        vi.stubGlobal(
+            "XMLHttpRequest",
+            class {
+                status = 0;
+                responseText = "";
+                open(...args: unknown[]) {
+                    opened.push(args);
+                }
+                overrideMimeType() {}
+                send() {
+                    this.status = 404;
+                }
+            },
+        );
+        expect([new Supervisor().readHead(), opened]).toEqual([{ status: 404, body: new Uint8Array(0) }, [["GET", "/common/tapos/head", false]]]);
+    });
+
+    it("OUTSIDE `finish-tx` NO SIGNING IS IN HAND: asked while an action is added, in the first round and in the round made again, the host says so and the node is not asked", async () => {
+        const made = headSigner();
+        const outside: unknown[] = [];
+        const call = made.supervisor.call.bind(made.supervisor);
+        vi.spyOn(made.supervisor, "call").mockImplementation((args) => {
+            if (args.method === "add-action-to-transaction") outside.push([made.supervisor.headForSigning(), made.state.reads]);
+            return call(args);
+        });
+        await made.supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]));
+        // Round one: before the head was read at all. Round two: after `finish-tx` was cut off for the signature.
+        expect(outside).toEqual([
+            [undefined, 0],
+            [undefined, 1],
+        ]);
+    });
+
+    it("WHAT THE KEY STORE IS ASKED TO SIGN is the hash for the head's block and the pushed transaction's id, handed to it as it is", async () => {
+        const made = headSigner();
+        await made.supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]));
+        const signs = sha256(transactionBytes.signedPreimage(THE_HEAD.refBlockId, sha256(transactionOfSigned(made.pushed[0]))));
+        expect(vault.request.mock.calls.map((c) => (c[2] as { digest: string }).digest)).toEqual([hex(signs)]);
+    });
+
+    it("WHAT IS NOT SIGNED FOR THE HEAD DOES NOT LEAVE: a signature over the bare id (as the form that left was signed); a header that names another block; claims with a budget of 0", async () => {
+        const NOT = "host: the transaction about to be sent is not signed for the head that was read: ";
+        const rows: [string, How, string][] = [
+            ["the bare id", { digest: (id) => id }, `${NOT}what the key store signed is not this transaction for the block its header names`],
+            ["a header that names another block", { index: 4 }, `${NOT}the transaction's header does not name the block it would be signed for`],
+            ["claims with a budget of 0", { budget: 0 }, `${NOT}it carries claims and states no budget for their proofs`],
+        ];
+        for (const [what, how, says] of rows) expect(await ended(headSigner(how)), what).toEqual([says, 0, 1, 1]);
+    });
+
+    it.each<[string, How, string]>([
+        ["an action the check did not see", { actions: (added) => [...added, added[0]] }, "its actions are not the checked actions"],
+        ["a claim of another key than the key store signed with", { claim: Uint8Array.from(KEY, (b, i) => (i === KEY.length - 1 ? b ^ 1 : b)) }, "its key claim is not the key the key store signed with"],
+    ])("SIGNED FOR THE HEAD, IT IS STILL HELD TO WHAT WAS CHECKED (%s): it does not leave", async (_name, how, why) => {
+        expect(await ended(headSigner(how))).toEqual([`host: the transaction about to be sent is not the one that was checked: ${why}`, 0, 1, 1]);
+    });
+
+    it.each([
+        ["the chain has no head yet (404)", { status: 404 }, "host: the chain has no head block yet: nothing was signed"],
+        ["the request failed", { status: 503 }, "host: the chain's head could not be read (the node answered 503): nothing was signed"],
+        ["the answer does not hold together", { status: 200, body: PACKED_HEAD.subarray(0, 66) }, "host: the node's answer for the chain's head does not hold together (not a packed signing head): nothing was signed"],
+    ])("NO HEAD, NO SIGNATURE (%s): the key store is not asked, nothing is pushed, and the node is not asked again", async (_name, answer, says) => {
+        expect(await ended(headSigner({}, () => answer))).toEqual([says, 0, 0, 1]);
+    });
+
+    it.each(["the transaction names a block this chain does not hold", "transaction references non-existing block"])(
+        "AFTER A REFUSAL THAT NAMES A BLOCK NOTHING SIGNS AGAIN BY ITSELF (%s): one head, one question to the key store, one push, and the person reads the refusal",
+        async (words) => {
+            const made = headSigner({
+                then: () => {
+                    throw refusedBy(words);
+                },
+            });
+            expect(await ended(made)).toEqual([`chain: ${words}`, 1, 1, 1]);
+        },
+    );
+
+    it("SIGNED ELSEWHERE IS A NEW SIGNING: after its own check the head is read once more for it", async () => {
+        let finishes = 0;
+        const made = headSigner({
+            then: () => {
+                if (finishes++ === 0) throw refusedBy("Another transaction of alice was signed elsewhere a moment ago: try again.");
+            },
+        });
+        await made.supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]));
+        expect(made.events).toEqual(["checked", "head", "vault", "checked", "push", "checked", "head", "vault", "checked", "push"]);
+    });
+
+    it("TOO LATE: a hash-mode transaction whose signature comes when its life is over is not pushed, is not signed a second time, and ends in one plain sentence", async () => {
+        const made = headSigner();
+        // The transaction lives 8 seconds from its head's time, and the key store takes 8 seconds of the host's clock to answer.
+        vault.request.mockImplementation(async () => {
+            made.state.now += 8_000;
+            return SIGNED;
+        });
+        expect(await ended(made)).toEqual(["host: the signature came later than this transaction can live; nothing was sent. Try again.", 0, 1, 1]);
+    });
+
+    it("a millisecond sooner it leaves; and a SEQUENCED transaction, whose header holds no time, leaves however late", async () => {
+        const made = headSigner();
+        vault.request.mockImplementation(async () => {
+            made.state.now += 7_999;
+            return SIGNED;
+        });
+        expect(await ended(made)).toEqual(["done", 1, 1, 1]);
+        const sequenced = headSigner({ flags: 2, expiration: 41n });
+        vault.request.mockImplementation(async () => {
+            sequenced.state.now += 1_000_000_000;
+            return SIGNED;
+        });
+        expect(await ended(sequenced)).toEqual(["done", 1, 1, 1]);
+    });
+
+    it.each([
+        ["locked", { ok: false, code: "locked", detail: { account: "alice" } }, "needs-user: alice's vault is locked. Use your passkey to unlock it, then try again."],
+        ["no key", { ok: false, code: "no-key", detail: { publicKey: "" } }, "needs-user: no key for alice is kept in this browser. Use your passkey to sign in to alice again, then try again."],
+    ])("THE KEY STORE DOES NOT SIGN (%s): the head was read once, nothing is pushed, and the signing ends there", async (_name, answer, says) => {
+        const made = headSigner();
+        vault.request.mockImplementation(async () => answer);
+        expect(await ended(made)).toEqual([says, 0, 1, 1]);
+    });
+
+    /** A push of a transaction built for that head: with a signing still in hand, long after, it would be found too late. */
+    const pushLater = (supervisor: Supervisor) =>
+        supervisor.checkOutgoing({
+            uri: PUSH,
+            method: "POST",
+            headers: [],
+            body: { tag: "bytes", val: packSignedTransaction(packTransaction([{ sender: "alice", ...action("tokens") }], { expiration: THE_HEAD.headTime + 8n, flags: 0, refBlockIndex: THE_HEAD.refBlockIndex, claimBudget: 0 }), []) },
+        });
+
+    it.each<[string, () => ReturnType<typeof headSigner>]>([
+        ["done", () => headSigner()],
+        [
+            "the key store refused",
+            () => {
+                const made = headSigner();
+                vault.request.mockImplementation(async () => ({ ok: false, code: "locked", detail: { account: "alice" } }));
+                return made;
+            },
+        ],
+        [
+            "refused by the node",
+            () =>
+                headSigner({
+                    then: () => {
+                        throw refusedBy("transaction references non-existing block");
+                    },
+                }),
+        ],
+    ])("NOTHING OF A SIGNING IS LEFT when the submit is over, however it ended (%s): a push made afterwards is not held to that head's time", async (_name, make) => {
+        const made = make();
+        await ended(made);
+        made.state.now += 1_000_000;
+        expect(() => pushLater(made.supervisor)).not.toThrow();
+    });
+
+    /**
+     * A legacy page's call (`entry`) whose `finish-tx` signs as a signer does, for the head; the key store answers
+     * after `late` ms of the host's clock. Answers what the page was answered, how many transactions left, how often
+     * the node was asked for its head, and what the page's own plugin was told when it asked for the signing's head.
+     * `later`: a push made long after the call is over (it throws what the door refuses it with).
+     */
+    const pageCall = async (late = 0, later?: (push: () => void) => void) => {
+        const { supervisor } = supervisorWith("alice");
+        const replies: unknown[] = [];
+        vi.spyOn(supervisor as unknown as { replyToParent: (id: string, result: unknown) => void }, "replyToParent").mockImplementation((_id, result) => void replies.push(result));
+        const state = { reads: 0, now: 5_000, pushed: 0, outside: [] as unknown[] };
+        supervisor.readHead = () => (state.reads++, { status: 200, body: PACKED_HEAD });
+        supervisor.signingClock = () => state.now;
+        vi.spyOn(supervisor as unknown as { call: (args: { service: string; plugin: string; method: string }) => unknown }, "call").mockImplementation((args) => {
+            if (args.service === "host" && args.plugin === "accounts") return "alice";
+            if (args.service === "tokens") {
+                state.outside.push(supervisor.headForSigning());
+                return "the call's answer";
+            }
+            if (args.service !== "transact" || args.method !== "finish-tx") return null;
+            const head = transactionBytes.readSigningHead(supervisor.headForSigning()!.body!.val as Uint8Array);
+            const packed = packTransaction(
+                [{ sender: "alice", ...action("tokens") }],
+                { expiration: head.headTime + 8n, flags: 0, refBlockIndex: head.refBlockIndex, claimBudget: transactionBytes.signatureBudget(head.claimGasLimit, head.claimGasSetup, 1)! },
+                [{ service: accountNumber("verify-sig")!, data: KEY }],
+            );
+            const signature = supervisor.sign(sha256(transactionBytes.signedPreimage(head.refBlockId, sha256(packed))), KEY);
+            supervisor.checkOutgoing({ uri: PUSH, method: "POST", headers: [], body: { tag: "bytes", val: packSignedTransaction(packed, [signature]) } });
+            state.pushed++;
+            return null;
+        });
+        vault.request.mockClear();
+        vault.request.mockImplementation(async () => {
+            state.now += late;
+            return SIGNED;
+        });
+        await supervisor.entry(ORIGIN, "id", { service: "tokens", plugin: "plugin", intf: "transfer", method: "send", params: [] });
+        state.now += 1_000_000;
+        later?.(() => pushLater(supervisor));
+        return [replies[0] instanceof Error ? replies[0].message : replies[0], state.pushed, state.reads, state.outside];
+    };
+
+    it("A PAGE'S CALL: the head is read once for its signing though its transaction is made twice, and only inside `finish-tx` is a signing in hand", async () => {
+        expect(await pageCall()).toEqual(["the call's answer", 1, 1, [undefined, undefined]]);
+    });
+
+    it("A PAGE'S CALL, TOO LATE: its transaction is not pushed, and the page is answered the plain sentence; a millisecond sooner it leaves", async () => {
+        expect(await pageCall(8_000)).toEqual(["The signature came later than this transaction can live; nothing was sent. Try again.", 0, 1, [undefined, undefined]]);
+        expect(await pageCall(7_999)).toEqual(["the call's answer", 1, 1, [undefined, undefined]]);
+    });
+
+    it("NOTHING OF A PAGE'S SIGNING IS LEFT when its call is over: a push made afterwards is not held to that head's time", async () => {
+        let push: (() => void) | undefined;
+        await pageCall(0, (later) => (push = later));
+        expect(push).not.toThrow();
     });
 });
