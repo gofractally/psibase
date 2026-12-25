@@ -563,6 +563,65 @@ test("a test node is signed in to from a browser by a secret key, and no passkey
     assert.equal((await client.state()).signedIn, false);
 });
 
+test("on a test node the key admin's session changes the vault from the page: no key is asked for, no touch is sent, and what is said is the development vault's notice", async () => {
+    // A test node's vault was opened by the node's test option and asks for no touch. A key that is set up there
+    // waits in that vault for good (nobody approves it), so the node must not ask its session for a touch: the
+    // page, which reads `development` in the vault's view, sends none.
+    const { standIn, b, keys, client } = armed();
+    standIn.state.vaultDevelopment = true;
+    standIn.state.vaultWaiting = true;
+    await keys.enrollKey(PASSWORD, await readKey(KEY_TEXT));
+    const state = await client.state();
+    const view = await client.vault();
+    assert.deepEqual([state.keyAdmin, state.signedIn], [true, true]);
+
+    // WHAT THE PERSON SEES: the admin pages, with the development vault's notice over them.
+    assert.equal(login.gateScreen(state, view), "admin");
+    assert.deepEqual(login.vaultBanner(view), { title: "Development vault", words: "Development vault secret in use." });
+    // The sentence about waiting for another admin is the sign-in screen's one sentence (`lockedWords`), for a
+    // visitor whose vault is NOT open. The gate draws what a sign-in was told there and nowhere else, so on a
+    // test node, whose vault is open, it is not shown. (The fault: the outcome of the sign-in drawn on the pages.)
+    const gate = readFileSync(new URL("../src/admin-login/gate.tsx", import.meta.url), "utf8").replace(/^\s*(\/\/|\*|\/\*).*$/gm, "");
+    assert.equal([...gate.matchAll(/\boutcome\b/g)].length, 3, "what a sign-in was told is used somewhere other than the two sign-in screens");
+    const signInScreens = gate.slice(gate.indexOf('if (state && screen === "sign-in")'), gate.indexOf("const notKnown"));
+    assert.equal(signInScreens.split("locked={lockedWords(state, outcome)}").length - 1, 2);
+    // (On a node that is not a test node the same answer is that screen's sentence, and it is true there.)
+    const locked = { state: "locked", development: false };
+    assert.equal(login.gateScreen(state, locked), "sign-in");
+    assert.equal(login.lockedWords(state, { answer: "waiting", words: login.KEY_WAITING }), login.KEY_WAITING);
+
+    // A CHANGE, as every page that changes the vault makes it: with what the vault's view says of `development`.
+    const vault = vaultAdmin(b.ask);
+    const contents = await vault.contents();
+    assert.deepEqual([contents.development, contents.secrets], [true, []]);
+    const typed = person();
+    let before = b.sent.length;
+    let after = await vault.change("set-secret", "x-signup.github", { key: typed.ask, development: contents.development, value: "typed-by-the-admin" });
+    assert.deepEqual(after.secrets, ["x-signup.github"]);
+    // One request: no challenge for a touch was asked for, no touch was sent, and nobody was asked for the key.
+    assert.deepEqual(b.sent.slice(before).map((r) => [r.method, r.path]), [["POST", "/vault/set-secret"]]);
+    assert.deepEqual(b.sent.at(-1).body, { label: "x-signup.github", value: "typed-by-the-admin" });
+    assert.equal(typed.given.length, 0, "the key was asked for on a test node");
+    // Read back, and taken away the same way.
+    assert.deepEqual((await vault.contents()).secrets, ["x-signup.github"]);
+    before = b.sent.length;
+    after = await vault.change("remove-secret", "x-signup.github", { key: typed.ask, development: contents.development });
+    assert.deepEqual(after.secrets, []);
+    assert.deepEqual(b.sent.slice(before).map((r) => [r.method, r.path, r.body]), [["POST", "/vault/remove-secret", { label: "x-signup.github" }]]);
+    assert.equal(typed.given.length, 0);
+
+    // ONLY AN ADMIN: signed out, the same change is refused and nothing is set.
+    await client.signOut();
+    await assert.rejects(vault.change("set-secret", "x-signup.github", { key: typed.ask, development: true, value: "v" }), (e) => e instanceof login.AdminLoginError && e.status === 401);
+    assert.equal(standIn.state.vaultSecrets.size, 0);
+    // ON A NODE THAT IS NOT A TEST NODE the session alone changes nothing: a change without a touch is refused.
+    const real = armed();
+    await real.keys.enrollKey(PASSWORD, await readKey(KEY_TEXT));
+    assert.deepEqual(await real.client.vault(), { state: "unlocked", development: false });
+    await assert.rejects(vaultAdmin(real.b.ask).change("set-secret", "x-signup.github", { key: typed.ask, development: true, value: "v" }), (e) => e.status === 400 && /"touch"/.test(e.message));
+    assert.equal(real.standIn.state.vaultSecrets.size, 0);
+});
+
 test("a node whose admin is a passkey, or that has none, refuses a key in words; a node that gives no vault challenge is set up without a box", async () => {
     const { standIn, keys } = armed();
     await assert.rejects(keys.signInKey(await readKey(KEY_TEXT)), (e) => e.status === 409 && e.message === "This node has no admin yet");

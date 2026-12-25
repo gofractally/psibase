@@ -26,6 +26,13 @@
 // of the node, or an admin's lock. The real vault's rules (admins,
 // approval, the master key) are not here.
 //
+// A CHANGE TO THE VAULT, AS FAR AS A TEST NODE'S PAGE NEEDS IT: `POST
+// /vault/set-secret` and `/vault/remove-secret`, with x-admin's rule of
+// who is asked for a touch (`touchAsked` below). The stand-in gives no
+// challenge for a touch, so a change that needs one is always refused
+// here: what it shows is a change that needs none. `GET /vault` lists the
+// names that are set.
+//
 // AN ADMIN WHOSE WAY IN IS A SECRET KEY (gofractally/psibase#3019): the four
 // `/admin-login/key/...` routes, as the node's are described: the one-time
 // password (the same five wrong tries as a passkey's enrolment), a
@@ -101,6 +108,8 @@ export const adminLoginStandIn = ({ host, rootHost, password }) => {
         vaultSilent: false,
         /** What `finish` said of the vault, each time. */
         vaultAnswers: [],
+        /** The names under which a secret is set. */
+        vaultSecrets: new Set(),
     };
     const armed = () => !!s.password && !s.passkey && s.wrong < 5;
     const json = (status, body, cookie) => ({ status, body: JSON.stringify(body), contentType: "application/json", ...(cookie !== undefined ? { cookie } : {}) });
@@ -188,14 +197,45 @@ export const adminLoginStandIn = ({ host, rootHost, password }) => {
     /** A challenge of this kind, taken: true once. */
     const taken = (made, kind) => s.challenges.get(made) === kind && s.challenges.delete(made);
 
+    /** What `GET /vault` answers, and a change to the vault after it. */
+    const vaultView = () => {
+        const state = s.vaultDevelopment || s.vaultUnlocked ? "unlocked" : s.vaultSecret ? "locked" : "none";
+        return { state, development: s.vaultDevelopment, admins: [], keys: [], secrets: [...s.vaultSecrets], thisCredential: null, canUnlock: false, why: null };
+    };
+
     /** Answers a request: `{ status, body, contentType?, cookie? }`. `headers`: lower-case names. */
     const handle = (method, path, headers, text) => {
         if (path === "/vault") {
             if (s.vaultAbsent) return refuse(404, "No such route");
             if (method !== "GET") return refuse(405, "GET only");
             if (!sessionOf(headers) && !s.authorizedOtherwise) return refuse(401, "Not authorized");
-            const state = s.vaultDevelopment || s.vaultUnlocked ? "unlocked" : s.vaultSecret ? "locked" : "none";
-            return { ...json(200, { state, development: s.vaultDevelopment, admins: [], keys: [], secrets: [], thisCredential: null, canUnlock: false, why: null }), cacheControl: "no-store" };
+            return { ...json(200, vaultView()), cacheControl: "no-store" };
+        }
+        if (path === "/vault/set-secret" || path === "/vault/remove-secret") {
+            if (s.vaultAbsent) return refuse(404, "No such route");
+            if (method !== "POST") return refuse(405, "POST only");
+            // An admin's session counts on a request of the admin page's own.
+            const session = headers.origin === origin ? sessionOf(headers) : undefined;
+            if (!session && !s.authorizedOtherwise) return refuse(401, "Not authorized");
+            if (!session && !s.vaultDevelopment) return refuse(403, "Only a session of an admin passkey, from the admin page, administers the node's vault");
+            // WHO IS ASKED FOR A TOUCH (x-admin, AdminLogin.cpp, `serveVault`): a session that a passkey or a secret
+            // key made, on every node; an admin by other means on a test node is asked for none.
+            const touchAsked = !!session || !s.vaultDevelopment;
+            const sets = path === "/vault/set-secret";
+            let body;
+            try {
+                body = JSON.parse(text);
+            } catch {
+                body = undefined;
+            }
+            const shape = `Expected {"label"${sets ? ', "value"' : ""}${touchAsked ? ', "touch": {"nonce", "box"}' : ""}} and nothing else`;
+            if (typeof body !== "object" || body === null || Object.keys(body).length !== 1 + (sets ? 1 : 0) + (touchAsked ? 1 : 0)) return refuse(400, shape);
+            if (typeof body.label !== "string" || sets !== (typeof body.value === "string") || touchAsked !== (body.touch !== undefined)) return refuse(400, shape);
+            // (No touch is one of the stand-in's: it gives no challenge for one.)
+            if (touchAsked) return refuse(403, VAULT_REFUSAL);
+            if (sets) s.vaultSecrets.add(body.label);
+            else s.vaultSecrets.delete(body.label);
+            return json(200, vaultView());
         }
         if (!path.startsWith("/admin-login/")) return undefined;
         if (path === "/admin-login/state") {
