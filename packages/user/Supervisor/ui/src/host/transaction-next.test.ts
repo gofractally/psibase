@@ -25,6 +25,7 @@ const ALICE = number("00000000008f1709");
 const TOKENS = number("00000000f46aa61f");
 const CREDIT = number("000000000000483b");
 const TRANSACT = number("000000b8f5f1d21f");
+const LOGIN_SYS = number("000000801be8b212");
 const credit: PackedAction = { sender: ALICE, service: TOKENS, method: CREDIT, data: fromHex("00017f80ff") };
 // A secp256k1 key, claimed for the code whose id is the empty module's (code-id.json, the first id).
 const key: NextClaim = {
@@ -42,7 +43,8 @@ const HOLDS: Record<string, { actions: PackedAction[]; claims: NextClaim[] }> = 
         claims: [key, { verifier: fromHex("191c49b64864b6ba"), data: fromHex("0102") }],
     },
     "no claim": { actions: [credit], claims: [] },
-    "a sign-in: it names no block": { actions: [{ sender: ALICE, service: TRANSACT, method: CREDIT, data: fromHex("aabbccdd") }], claims: [key] },
+    // Its one action is `loginSys` of transact, with the data of the file's first loginData case (psibase.io, nonce 0x01020304).
+    "a sign-in: it names no block": { actions: [{ sender: ALICE, service: TRANSACT, method: LOGIN_SYS, data: fromHex("080000000800000004030201707369626173652e696f") }], claims: [key] },
 };
 
 describe("the next form of a packed transaction (doc/consensus/claims.md)", () => {

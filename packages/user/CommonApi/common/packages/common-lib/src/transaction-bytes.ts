@@ -9,9 +9,10 @@
 // head is read, once (`readSigningHead` of what `GET /common/tapos/head`
 // answers); the transaction is built from it (`refBlockIndex`, an
 // expiration counted from `headTime`, `signatureBudget` of its pair);
-// `whatAKeySigns` of the packed transaction and the head's `refBlockId`;
-// one proof for each claim; `packSignedTransaction`; push. After a refusal
-// that names another block nothing is signed again without the person.
+// `whatAKeySigns` of the packed transaction and that same head; one proof
+// for each claim; `packSignedTransaction`; push. After a refusal that names
+// another block nothing is signed again without the person. A sign-in
+// (`packLoginData` in its one action, flag 1, index 0) is signed for no head.
 //
 // Pure functions: nothing here asks a node, and this module imports
 // nothing (a page or a script that wants only this takes this file). It is
@@ -201,6 +202,10 @@ const SIGNED_TAG = Uint8Array.from("psibase:transaction:v1", (letter) => letter.
  * transaction names, the transaction's id. `blockId` is null for a SIGN-IN,
  * which names no block (its `refBlockIndex` is 0): 32 zero bytes stand there,
  * and they are put there here, never handed in.
+ *
+ * For readers and tests, which have only an id. A SIGNER DOES NOT GO BY
+ * THIS: it goes by `whatAKeySigns`, which holds the transaction to the head
+ * it is signed for and a sign-in to its flag.
  */
 export const signedPreimage = (blockId: Uint8Array | null, id: Uint8Array): Uint8Array => {
     if (blockId !== null && blockId.length !== 32) throw new RangeError("a block's id is 32 bytes");
@@ -209,7 +214,7 @@ export const signedPreimage = (blockId: Uint8Array | null, id: Uint8Array): Uint
     return join([SIGNED_TAG, blockId ?? new Uint8Array(32), id]);
 };
 
-/** What a key signs: SHA-256 of `signedPreimage`. A proof for a signature is the signature of this under the claim's key. */
+/** What a key signs: SHA-256 of `signedPreimage`. A proof for a signature is the signature of this under the claim's key. (As `signedPreimage`: for readers and tests; a signer goes by `whatAKeySigns`.) */
 export const signedHash = async (blockId: Uint8Array | null, id: Uint8Array): Promise<Uint8Array> => sha256(signedPreimage(blockId, id));
 
 /**
@@ -218,20 +223,46 @@ export const signedHash = async (blockId: Uint8Array | null, id: Uint8Array): Pr
  * WebCrypto's ECDSA does) is given `preimage`; one that takes a digest,
  * `signedHash`.
  *
- * `blockId` is the whole id of the block the transaction names (the head's
- * `refBlockId`); null for a SIGN-IN, which is signed only if it carries
- * flag 1 (do not broadcast) and names no block: a node refuses any other.
- * Bytes that are not one transaction in its one form are never signed.
+ * THE ONE WAY A SIGNER GOES. `head` is the head the transaction was built
+ * from (`readSigningHead`): its `refBlockId` is the block's whole id, and a
+ * transaction whose header does not carry that head's `refBlockIndex` is
+ * not signed, so a header built from one head is never signed with
+ * another's id. `head` is null for a SIGN-IN, which is signed only if it
+ * carries flag 1 (do not broadcast) and names no block: a node refuses any
+ * other. Bytes that are not one transaction in its one form are never
+ * signed.
  */
-export const whatAKeySigns = async (packed: Uint8Array, blockId: Uint8Array | null): Promise<{ id: Uint8Array; preimage: Uint8Array; signedHash: Uint8Array }> => {
+export const whatAKeySigns = async (
+    packed: Uint8Array,
+    head: { refBlockIndex: number; refBlockId: Uint8Array } | null,
+): Promise<{ id: Uint8Array; preimage: Uint8Array; signedHash: Uint8Array }> => {
     const { tapos } = readTransaction(packed);
-    if (blockId === null) {
+    if (head === null) {
         if (!(tapos.flags & DO_NOT_BROADCAST_FLAG)) throw new Error("a sign-in carries flag 1 (do not broadcast)");
         if (tapos.refBlockIndex !== 0) throw new Error("a sign-in names no block: its index is 0");
-    }
+    } else if (tapos.refBlockIndex !== head.refBlockIndex) throw new Error("the transaction names another block than the head it is signed for");
     const id = await transactionId(packed);
-    const preimage = signedPreimage(blockId, id);
+    const preimage = signedPreimage(head === null ? null : head.refBlockId, id);
     return { id, preimage, signedHash: await sha256(preimage) };
+};
+
+// ---- a sign-in's data (section 3) ----
+
+/** The fixed part of a sign-in's data: the offset of the text, and the nonce. */
+const LOGIN_FIXED = 8;
+
+/**
+ * The data of a sign-in's one action (`loginSys` of transact): `rootHost`
+ * (text) and `nonce` (u32), in that order. A sign-in is accepted once and
+ * expires on a whole second, so `nonce` is any number two sign-ins of that
+ * second do not share (the fraction of the second, or a count). Throws on
+ * a nonce that is not a whole number of 32 bits, and on text that has no
+ * bytes of its own (half of a pair of UTF-16 units).
+ */
+export const packLoginData = (rootHost: string, nonce: number): Uint8Array => {
+    const text = new TextEncoder().encode(rootHost);
+    if (new TextDecoder("utf-8", { ignoreBOM: true }).decode(text) !== rootHost) throw new RangeError("rootHost is not well-formed text");
+    return join([u32(LOGIN_FIXED), u32(LOGIN_FIXED), u32(whole(nonce, 0xffffffff, "nonce")), text]);
 };
 
 // ---- the block one byte names (section 4) ----
