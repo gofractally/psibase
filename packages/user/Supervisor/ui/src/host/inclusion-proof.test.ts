@@ -13,7 +13,7 @@ import { bytesToHex as hex, hexToBytes as unhex } from "@noble/hashes/utils";
 import { describe, expect, it } from "vitest";
 
 import * as psio from "../../../../../../external/psio/js/src/index";
-import { BlockHeaderRecord, type InclusionProven, InclusionProofRecord, type InclusionRefused, type InclusionStep, checkInclusionProof, readHashedHeader } from "./inclusion-proof";
+import { BlockHeaderRecord, type InclusionProven, InclusionProofRecord, type InclusionRefused, type InclusionStep, LEAF_BYTES, NODE_BYTES, checkInclusionProof, pathOf, readHashedHeader } from "./inclusion-proof";
 
 type Fold = { level: number; index: number; side: "left" | "right"; other: string; value: string };
 type Proves = {
@@ -181,23 +181,25 @@ describe("a proof that a block holds a transaction: what is refused, and where",
     });
 
     it("one byte too many in the path, though the bytes before it are the path", () => {
+        // (Place 2 of 5 is joined by a lone leaf, a node and a lone leaf.)
         const middle = "the middle of five (an odd number of leaves)";
         const siblings = Uint8Array.from([...unhex(proves(middle).siblings), 0]);
         expect(checkInclusionProof(changed(middle, { siblings }), idOf(middle))).toEqual({
             proven: false,
             step: "path",
-            why: "the path of place 2 among 5 leaves is 3 hashes in 80 bytes, and the proof has 81 bytes",
+            why: `the path of place 2 among 5 leaves is 3 hashes in ${2 * LEAF_BYTES + NODE_BYTES} bytes, and the proof has ${siblings.length} bytes`,
         });
     });
 
     it("as many leaves as 32 bits can say, with a short path: refused at once, for the hashes it has not", () => {
         const second = "the second of two";
+        const has = unhex(proves(second).siblings).length;
         const began = performance.now();
         const answers = [0, 4294967294].map((place) => checkInclusionProof(changed(second, { place, leaves: 4294967295 }), idOf(second)));
         const took = performance.now() - began;
         expect(answers).toEqual([
-            { proven: false, step: "path", why: "the path of place 0 among 4294967295 leaves is 32 hashes in 528 bytes, and the proof has 32 bytes" },
-            { proven: false, step: "path", why: "the path of place 4294967294 among 4294967295 leaves is 31 hashes in 496 bytes, and the proof has 32 bytes" },
+            { proven: false, step: "path", why: `the path of place 0 among 4294967295 leaves is 32 hashes in ${LEAF_BYTES + 31 * NODE_BYTES} bytes, and the proof has ${has} bytes` },
+            { proven: false, step: "path", why: `the path of place 4294967294 among 4294967295 leaves is 31 hashes in ${31 * NODE_BYTES} bytes, and the proof has ${has} bytes` },
         ]);
         expect(took).toBeLessThan(1000);
     });
@@ -349,7 +351,7 @@ describe("a proof that a block holds a transaction: every place of every small t
     const tree = (previous: Uint8Array, leaves: Uint8Array[], a: number, b: number): Uint8Array => {
         if (b - a === 1) return leaves[a];
         const { k, level } = split(b - a);
-        return sha256(all(Uint8Array.of(1), previous, le32(level), le32(Math.floor(a / 2 ** level)), tree(previous, leaves, a, a + k), tree(previous, leaves, a + k, b))).subarray(0, 16);
+        return sha256(all(Uint8Array.of(1), previous, le32(level), le32(Math.floor(a / 2 ** level)), tree(previous, leaves, a, a + k), tree(previous, leaves, a + k, b))).subarray(0, NODE_BYTES);
     };
     /** The other sides of leaf `place`, from the leaf up. */
     const others = (previous: Uint8Array, leaves: Uint8Array[], place: number): Uint8Array[] => {
@@ -389,5 +391,41 @@ describe("a proof that a block holds a transaction: every place of every small t
                 if (count > 1) expect(checkInclusionProof(packed, ids[(place + 1) % count], blockId).proven, `${place} of ${count}, another leaf's id`).toBe(false);
             }
         }
+    });
+});
+
+describe("the nodes over a leaf (pathOf), where no tree can be built to try it: the edge of 32 bits", () => {
+    // Worked by hand from the rule's text, from the leaf up: [level, index, the side the leaf's own value is on, the
+    // bytes of the other side]. (The worked examples the node side writes for these places are held to the same.)
+    type Up = [number, number, "left" | "right", number][];
+    const up = (place: number, leaves: number): Up | undefined => pathOf(place, leaves)?.map((step) => [step.level, step.index, step.left ? "left" : "right", step.other]);
+
+    it("place 37 of 40, the last of 33, the last of 2^31 + 1, the last and the first of 2^32 - 1", () => {
+        expect({
+            "37 of 40": up(37, 40),
+            "32 of 33": up(32, 33),
+            "2^31 of 2^31 + 1": up(2 ** 31, 2 ** 31 + 1),
+            "2^32 - 2 of 2^32 - 1": up(2 ** 32 - 2, 2 ** 32 - 1),
+            "0 of 2^32 - 1": up(0, 2 ** 32 - 1),
+        }).toEqual({
+            // [36, 38) under [36, 40) under [32, 40) under [0, 40)
+            "37 of 40": [
+                [1, 18, "right", LEAF_BYTES],
+                [2, 9, "left", NODE_BYTES],
+                [3, 4, "right", NODE_BYTES],
+                [6, 0, "right", NODE_BYTES],
+            ],
+            // (a lone leaf beside a full tree of 32: one node, at the top)
+            "32 of 33": [[6, 0, "right", NODE_BYTES]],
+            "2^31 of 2^31 + 1": [[32, 0, "right", NODE_BYTES]],
+            // (31 nodes, levels 2 to 32, each the last of its level: index 2^(32 - level) - 1)
+            "2^32 - 2 of 2^32 - 1": Array.from({ length: 31 }, (_, i) => [i + 2, 2 ** (30 - i) - 1, "right", NODE_BYTES]),
+            // (32 nodes, levels 1 to 32, each the first of its level; the lowest has a lone leaf beside it)
+            "0 of 2^32 - 1": [[1, 0, "left", LEAF_BYTES], ...Array.from({ length: 31 }, (_, i) => [i + 2, 0, "left", NODE_BYTES])],
+        });
+    });
+
+    it("no such place: not among the leaves, no leaves, more leaves than 32 bits say, not a whole number", () => {
+        expect([pathOf(40, 40), pathOf(0, 0), pathOf(2 ** 32 - 1, 2 ** 32 - 1), pathOf(0, 2 ** 32), pathOf(-1, 4), pathOf(1.5, 4), pathOf(0, Number.NaN)]).toEqual(Array.from({ length: 7 }, () => undefined));
     });
 });

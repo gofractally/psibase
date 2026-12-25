@@ -15,6 +15,14 @@
 // block that was later forked out still checks; whoever keeps a proof keeps
 // the block's id with it.
 //
+// WHOM IT IS FOR: the sender of the transaction, as their own assurance that
+// the block of that id holds it; it is not made to be shown to anyone else.
+// A block's own producer could, with about 2^64 hashes inside its own turn of
+// blocks, build a second set of transactions under the same id (a node of the
+// tree is `NODE_BYTES` bytes), and the only one such a proof could fool is
+// the sender: so nothing that pays or convinces a third party may rely on it,
+// and proofs for another party belong to the merkle service's events.
+//
 // THE RULE (the node side states it in
 // packages/system/Transact/include/services/system/InclusionProof.hpp and
 // libraries/psibase/common/include/psibase/TransactionTree.hpp; the worked
@@ -27,11 +35,12 @@
 //   leaf      SHA-256(00, transaction id, SHA-256(list(subjective))), where
 //             list is the number of items in four bytes, low byte first,
 //             then each item as its length, the same way, and its bytes;
-//   node      the first 16 bytes of SHA-256(01, header.previous, le32(level),
-//             le32(index), left, right). `place` and `leaves` say how many
-//             nodes lie over the leaf, which side the reader's value is on at
-//             each, and how long the other side is: 32 bytes where it is a
-//             lone leaf, 16 where it is a node. The tree has RFC 6962's
+//   node      the first `NODE_BYTES` (16) bytes of SHA-256(01, header.previous,
+//             le32(level), le32(index), left, right). `place` and `leaves`
+//             say how many nodes lie over the leaf, which side the reader's
+//             value is on at each, and how long the other side is:
+//             `LEAF_BYTES` (32) where it is a lone leaf, `NODE_BYTES` where
+//             it is a node. The tree has RFC 6962's
 //             shape: over the leaves [a, b), with k the largest power of two
 //             smaller than b - a, the node of the tree over [a, a+k) and the
 //             tree over [a+k, b), with level = log2(k) + 1 and
@@ -50,6 +59,15 @@ import * as psio from "../../../../../../external/psio/js/src/index";
 
 const { record, list, optional, variant } = psio;
 const { bytes, fixedBytes, u8, u32, u64 } = psio;
+
+/** The length of a leaf of the block's tree: a whole SHA-256. */
+export const LEAF_BYTES = 32;
+/**
+ * THE LENGTH OF A NODE of the block's tree: the first so many bytes of its SHA-256. THE ONE PLACE THAT SAYS IT: the
+ * bytes a path must have and the cut of every node both come from here, and the check is right for any length up to
+ * a whole hash (with 32 a node is its whole hash, and every other side of a path is 32 bytes).
+ */
+export const NODE_BYTES = 16;
 
 /** A SHA-256, in line. */
 const hash = fixedBytes(32);
@@ -165,10 +183,10 @@ export type InclusionFoldStep = { level: number; index: number; side: "left" | "
 /** What a header that is taken says: the block's number and id, the id of the block before it, and `trxHash`. Ids are 64 lower-case hex digits. */
 export type HashedHeader = { blockNum: number; blockId: string; previous: string; trxHash: Uint8Array };
 
-/** What a proof that checks proves, and every value on the way to it. */
+/** What a proof that checks proves TO THE SENDER of the transaction (their own assurance: "WHOM IT IS FOR", above), and every value on the way to it. */
 export type InclusionProven = HashedHeader & {
     proven: true;
-    /** The top of the block's tree: the last node (16 bytes), or the leaf itself (32) in a tree of one leaf. */
+    /** The top of the block's tree: the last node (`NODE_BYTES`), or the leaf itself (`LEAF_BYTES`) in a tree of one leaf. */
     root: Uint8Array;
     /** What the transaction was billed: the items as the proof gives them. */
     subjective: Uint8Array[];
@@ -266,15 +284,17 @@ export const readHashedHeader = (header: Uint8Array): HashedHeader | InclusionRe
         return { blockNum: read.blockNum, blockId: bytesToHex(read.id), previous: bytesToHex(read.previous), trxHash: read.trxHash };
     });
 
-/** A node over the leaf: where it is, whether the leaf lies under its left, and how long its other side is. */
-type PathStep = { level: number; index: number; left: boolean; other: 32 | 16 };
+/** A node over the leaf: where it is, whether the leaf lies under its left, and how many bytes its other side is. */
+export type InclusionPathStep = { level: number; index: number; left: boolean; other: number };
 
 /**
- * The nodes over leaf `place` of `leaves` leaves (place < leaves), from the leaf up. At most 32 of them, whatever
- * the numbers: each node covers at most half of what the node above it covers.
+ * The nodes over leaf `place` of a tree of `leaves` leaves, from the leaf up; undefined where there is no such place
+ * (the numbers are not whole numbers of 32 bits with place < leaves). At most 32 of them, whatever the numbers: each
+ * node covers at most half of what the node above it covers.
  */
-const pathOf = (place: number, leaves: number): PathStep[] => {
-    const down: PathStep[] = [];
+export const pathOf = (place: number, leaves: number): InclusionPathStep[] | undefined => {
+    if (!(Number.isInteger(place) && Number.isInteger(leaves) && place >= 0 && place < leaves && leaves <= 0xffff_ffff)) return undefined;
+    const down: InclusionPathStep[] = [];
     let a = 0;
     let b = leaves;
     while (b - a > 1) {
@@ -284,7 +304,7 @@ const pathOf = (place: number, leaves: number): PathStep[] => {
         const left = place < a + k;
         // (the other side is a lone leaf where it covers one leaf, a node otherwise)
         const covered = left ? b - (a + k) : k;
-        down.push({ level: log + 1, index: Math.floor(a / 2 ** (log + 1)), left, other: covered === 1 ? 32 : 16 });
+        down.push({ level: log + 1, index: Math.floor(a / 2 ** (log + 1)), left, other: covered === 1 ? LEAF_BYTES : NODE_BYTES });
         if (left) b = a + k;
         else a += k;
     }
@@ -310,10 +330,10 @@ const check = (packed: Uint8Array, transactionId: Uint8Array, expectedBlockId: s
     if ("proven" in header) return header;
 
     at("place");
-    if (!(place < leaves)) return refused("place", `there is no place ${place} among ${leaves} leaves`);
+    const path = pathOf(place, leaves);
+    if (!path) return refused("place", `there is no place ${place} among ${leaves} leaves`);
 
     at("path");
-    const path = pathOf(place, leaves);
     let pathBytes = 0;
     for (const step of path) pathBytes += step.other;
     if (siblings.length !== pathBytes)
@@ -332,7 +352,7 @@ const check = (packed: Uint8Array, transactionId: Uint8Array, expectedBlockId: s
         const other = siblings.subarray(taken, taken + step.other);
         taken += step.other;
         const [left, right] = step.left ? [top, other] : [other, top];
-        const value = sha256(joined([NODE, header.previous, le32(step.level), le32(step.index), left, right])).subarray(0, 16);
+        const value = sha256(joined([NODE, header.previous, le32(step.level), le32(step.index), left, right])).subarray(0, NODE_BYTES);
         steps.push({ level: step.level, index: step.index, side: step.left ? "left" : "right", other, value });
         top = value;
     }
