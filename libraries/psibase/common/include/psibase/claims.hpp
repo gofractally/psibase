@@ -10,6 +10,8 @@
 // vector files both nodes read. The Rust twin is rust/psibase/src/claims.rs.
 
 #include <psibase/crypto.hpp>
+#include <psibase/time.hpp>
+#include <psio/reflect.hpp>
 
 #include <array>
 #include <cstddef>
@@ -229,6 +231,34 @@ namespace psibase
          friend bool   operator==(const Pair&, const Pair&) = default;
       };
 
+      /// PROVISIONAL, until the engines are measured: the pair a chain
+      /// boots with. A signer does not use these: it reads the pair in
+      /// force from the node (SigningHead).
+      inline constexpr std::uint64_t defaultLimit = 4'294'967'296;
+      inline constexpr std::uint64_t defaultSetup = 100'000;
+      inline constexpr Pair          defaultPair{.limit = defaultLimit, .setup = defaultSetup};
+
+      /// PROVISIONAL, until the engines are measured: what the check of
+      /// one signature may use beyond its setup, for every standard
+      /// checker.
+      inline constexpr std::uint64_t signatureCheck = 50'000'000;
+
+      /// The pattern a signer states for a transaction whose claims' runs
+      /// need `needs` beyond their setups: the smallest that covers every
+      /// setup and every need. Nothing where the chain's whole limit does
+      /// not.
+      constexpr std::optional<std::uint16_t> budget(Pair pair, std::span<const std::uint64_t> needs)
+      {
+         if (needs.empty())
+            return std::uint16_t{0};
+         unsigned __int128 total = static_cast<unsigned __int128>(needs.size()) * pair.setup;
+         for (const auto need : needs)
+            total += need;
+         if (total > ~std::uint64_t{0})
+            return std::nullopt;
+         return smallest(pair.limit, static_cast<std::uint64_t>(total));
+      }
+
       /// What a node keeps of the pair: the one in force, the one before
       /// it, and the number of the block in which it changed.
       struct Record
@@ -342,4 +372,89 @@ namespace psibase
          return {.gas = gas(pair.limit, pattern)};
       }
    }  // namespace claim_gas
+
+   /// What a signer reads from the node just before it signs
+   /// (`GET /common/tapos/head`, packed): the block to name, with its
+   /// whole id, the head's time, and the pair the budget is counted in.
+   /// All of one answer, so they are of one state.
+   ///
+   /// Not consensus: no node keeps it and it may gain members. 67 bytes
+   /// packed (doc/consensus/claims.md, section 8).
+   struct SigningHead
+   {
+      std::uint32_t headNum = 0;
+      /// The head's time, in whole seconds: an expiration or a sequence is
+      /// counted from it, never from this computer's clock.
+      TimePointSec headTime = {};
+      /// The block to name: the newest final block while the chain's
+      /// record of recent blocks still holds it, otherwise the head.
+      std::uint8_t  refBlockIndex = 0;
+      std::uint32_t refBlockNum   = 0;
+      Checksum256   refBlockId    = {};
+      /// Whether the named block is final. A signature for a block that is
+      /// not final is no signature on a fork without that block.
+      bool isFinal = false;
+      /// The pair in force for a transaction that names that block.
+      std::uint64_t claimGasLimit = 0;
+      std::uint64_t claimGasSetup = 0;
+
+      claim_gas::Pair pair() const { return {.limit = claimGasLimit, .setup = claimGasSetup}; }
+
+      /// What a key signs for the transaction of `transactionId` that
+      /// names this head's block.
+      Checksum256 signedHash(const Checksum256& transactionId) const
+      {
+         return psibase::signedHash(refBlockId, transactionId);
+      }
+
+      friend bool operator==(const SigningHead&, const SigningHead&) = default;
+      PSIO_REFLECT(SigningHead,
+                   headNum,
+                   headTime,
+                   refBlockIndex,
+                   refBlockNum,
+                   refBlockId,
+                   isFinal,
+                   claimGasLimit,
+                   claimGasSetup)
+   };
+
+   /// The head a node answers a signer with, from what it holds: the
+   /// head's number, id and time, the number of the newest final block
+   /// (the head's `commitNum`), and its record of recent blocks
+   /// (`idAt(slot)`: the id in that slot, or nothing).
+   ///
+   /// It names the newest final block while the record still holds it
+   /// (the head is less than 128 blocks past it), otherwise the head
+   /// itself, with `isFinal` false.
+   template <typename IdAt>
+   SigningHead signingHead(std::uint32_t      headNum,
+                           const Checksum256& headId,
+                           TimePointSec       headTime,
+                           std::uint32_t      finalNum,
+                           claim_gas::Pair    pair,
+                           IdAt&&             idAt)
+   {
+      SigningHead result{.headNum       = headNum,
+                         .headTime      = headTime,
+                         .refBlockIndex = recentBlockSlots(headNum).recent,
+                         .refBlockNum   = headNum,
+                         .refBlockId    = headId,
+                         .isFinal       = finalNum == headNum,
+                         .claimGasLimit = pair.limit,
+                         .claimGasSetup = pair.setup};
+      if (finalNum >= firstBlock && finalNum < headNum && headNum - finalNum < 128)
+      {
+         const std::uint8_t                slot = recentBlockSlots(finalNum).recent;
+         const std::optional<Checksum256> id   = idAt(slot);
+         if (id)
+         {
+            result.refBlockIndex = slot;
+            result.refBlockNum   = finalNum;
+            result.refBlockId    = *id;
+            result.isFinal       = true;
+         }
+      }
+      return result;
+   }
 }  // namespace psibase

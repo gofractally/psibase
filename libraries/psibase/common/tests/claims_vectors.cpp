@@ -234,6 +234,144 @@ TEST_CASE("claims: the header packs to the 13 bytes of the vectors, each way")
    CHECK(!psio::validate_pssz<Tapos>(longer).ok());
 }
 
+TEST_CASE("claims: the head a signer reads packs to the 67 bytes of the vectors, each way")
+{
+   const auto     file = load("signed-transaction.json");
+   std::set<bool> finals;
+   for (const auto& c : cases(file, "signingHead").GetArray())
+   {
+      INFO(nameOf(c));
+      const auto   written = text(member(c, "headTime"));
+      std::int64_t seconds = 0;
+      const auto   end = std::from_chars(written.data(), written.data() + written.size(), seconds);
+      REQUIRE(end.ec == std::errc{});
+      REQUIRE(end.ptr == written.data() + written.size());
+      const auto index = n32(member(c, "refBlockIndex"));
+      REQUIRE(index <= 0xff);
+      REQUIRE(member(c, "isFinal").IsBool());
+      const SigningHead head{.headNum       = n32(member(c, "headNum")),
+                             .headTime      = TimePointSec{Seconds{seconds}},
+                             .refBlockIndex = static_cast<std::uint8_t>(index),
+                             .refBlockNum   = n32(member(c, "refBlockNum")),
+                             .refBlockId    = hash(member(c, "refBlockId")),
+                             .isFinal       = member(c, "isFinal").GetBool(),
+                             .claimGasLimit = n64(member(c, "claimGasLimit")),
+                             .claimGasSetup = n64(member(c, "claimGasSetup"))};
+      const auto packed = unhex(member(c, "packed"));
+      CHECK(packed.size() == 67);
+      CHECK(psio::to_pssz(head) == packed);
+      REQUIRE(psio::validate_pssz<SigningHead>(packed).ok());
+      CHECK(psio::from_pssz<SigningHead>(packed) == head);
+      // The index it gives names the block it gives
+      CHECK(namedBlock(head.headNum, head.refBlockIndex) == std::optional{head.refBlockNum});
+      for (int i = 0; i < 4; ++i)
+         CHECK(head.refBlockId[i] == static_cast<std::uint8_t>(head.refBlockNum >> (24 - 8 * i)));
+      finals.insert(head.isFinal);
+   }
+   // one head names a final block, one does not
+   CHECK(finals.size() == 2);
+}
+
+// The block a node names for a signer (doc/consensus/claims.md, section
+// 8): the newest final block while the record still holds it (the head is
+// less than 128 blocks past it), otherwise the head, not final.
+TEST_CASE("claims: a node names the newest final block while its record holds it")
+{
+   auto idOf = [](std::uint32_t num)
+   {
+      Checksum256 id;
+      id.fill(0xc3);
+      for (int i = 0; i < 4; ++i)
+         id[i] = static_cast<std::uint8_t>(num >> (24 - 8 * i));
+      return id;
+   };
+   const TimePointSec    time{Seconds{1'800'000'000}};
+   const claim_gas::Pair pair{.limit = 77, .setup = 5};
+   // A record that holds every block from `from` to the head, as a node's
+   // does, and says which slot it was asked for
+   std::optional<std::uint8_t> asked;
+   auto headFor = [&](std::uint32_t head, std::uint32_t final, std::uint32_t from = 2)
+   {
+      asked.reset();
+      return signingHead(head, idOf(head), time, final, pair,
+                         [&](std::uint8_t slot) -> std::optional<Checksum256>
+                         {
+                            asked = slot;
+                            const auto named = namedBlock(head, slot);
+                            if (!named || *named < from)
+                               return std::nullopt;
+                            return idOf(*named);
+                         });
+   };
+   struct Expected
+   {
+      std::uint32_t head, final, from;
+      std::uint8_t  index;
+      std::uint32_t names;
+      bool          isFinal;
+   };
+   const Expected expected[] = {
+       // (3 blocks past the final block: it is named, by 387 mod 128)
+       {390, 387, 2, 3, 387, true},
+       // (127 past: the last head whose record holds it)
+       {514, 387, 2, 3, 387, true},
+       // (128 past: its slot holds the head; the head is named, 515 mod 128)
+       {515, 387, 2, 3, 515, false},
+       {390, 200, 2, 6, 390, false},
+       // (the head is final: it names itself, and is final)
+       {390, 390, 2, 6, 390, true},
+       // (the record does not hold the final block: the head)
+       {390, 387, 388, 6, 390, false},
+       // (no block is final yet: commitNum under the first block)
+       {5, 1, 2, 5, 5, false},
+       {5, 0, 2, 5, 5, false},
+       {5, 2, 2, 2, 2, true},
+   };
+   for (const auto& e : expected)
+   {
+      INFO("head " << e.head << ", final " << e.final << ", held from " << e.from);
+      const auto got = headFor(e.head, e.final, e.from);
+      CHECK(got == SigningHead{.headNum       = e.head,
+                               .headTime      = time,
+                               .refBlockIndex = e.index,
+                               .refBlockNum   = e.names,
+                               .refBlockId    = idOf(e.names),
+                               .isFinal       = e.isFinal,
+                               .claimGasLimit = 77,
+                               .claimGasSetup = 5});
+      CHECK(got.pair() == pair);
+      // What it names is what its index names on that chain
+      CHECK(namedBlock(e.head, got.refBlockIndex) == std::optional{got.refBlockNum});
+   }
+   // What a key signs for it is the hash with the named block's id
+   const auto  head = headFor(390, 387);
+   Checksum256 id;
+   id.fill(7);
+   CHECK(head.signedHash(id) == signedHash(idOf(387), id));
+
+   // The provisional numbers, and the pattern for one and two signatures
+   // under them: the smallest whose gas covers the setups and the checks
+   CHECK(claim_gas::defaultPair == claim_gas::Pair{.limit = 4'294'967'296, .setup = 100'000});
+   CHECK(claim_gas::signatureCheck == 50'000'000);
+   for (std::uint64_t signatures : {1u, 2u, 85u})
+   {
+      const std::vector<std::uint64_t> needs(signatures, claim_gas::signatureCheck);
+      const auto pattern = claim_gas::budget(claim_gas::defaultPair, needs);
+      REQUIRE(pattern.has_value());
+      const std::uint64_t needed = signatures * (100'000 + 50'000'000);
+      CHECK(claim_gas::gas(4'294'967'296, *pattern) >= needed);
+      CHECK(claim_gas::gas(4'294'967'296, static_cast<std::uint16_t>(*pattern - 1)) < needed);
+      // (and the transaction is then within its budget when each check
+      // uses all it may)
+      CHECK(claim_gas::settle(claim_gas::defaultPair, *pattern, needs));
+   }
+   // (86 signatures need more than the whole limit)
+   CHECK(claim_gas::budget(claim_gas::defaultPair,
+                           std::vector<std::uint64_t>(86, claim_gas::signatureCheck)) ==
+         std::nullopt);
+   CHECK(claim_gas::budget(claim_gas::defaultPair, {}) == std::optional{std::uint16_t{0}});
+}
+
 TEST_CASE("claims: each transaction of the vectors unpacks and packs back to its bytes")
 {
    const auto file = load("signed-transaction.json");
