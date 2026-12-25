@@ -14,19 +14,14 @@ use psibase::SigningHead;
 /// Where the head is asked for (`host:http`'s `get-bytes`).
 pub const ENDPOINT: &str = "/common/tapos/head";
 
-/// The head the node's answer gives, or why it gives none: the bytes are
-/// not the record, or the record does not name the block it says it names
-/// (`SigningHead::names_its_block`; nothing is signed for such a head).
+/// The head the node's answer gives, or why it gives none. The bytes go as
+/// they came to the library's one reader of them
+/// (`psibase::SigningHead::of_packed`): the whole body is the record, and
+/// the record names the block it says it names; nothing is signed for what
+/// it refuses. The reason comes back in the library's words, for each
+/// plugin to put into its own sentence.
 pub fn head_of(packed: &[u8]) -> Result<SigningHead, String> {
-    let head = psio::from_pssz::<SigningHead>(packed)
-        .map_err(|_| format!("its {} bytes are not the record", packed.len()))?;
-    if !head.names_its_block() {
-        return Err(format!(
-            "with head {} its index {} does not name block {}, or the id is not that block's",
-            head.headNum, head.refBlockIndex, head.refBlockNum
-        ));
-    }
-    Ok(head)
+    SigningHead::of_packed(packed).map_err(|why| why.to_string())
 }
 
 /// What is said where the chain's limit for a transaction's proofs does not
@@ -98,73 +93,26 @@ pub mod tests {
         }
     }
 
-    /// THE FAULT: the head read as something else than the packed record
-    /// of the vectors (as JSON, by hand, its members in another order): the
-    /// block signed for, or the pair, would not be the node's.
+    /// THE FAULT, at the one seam of ours between the node's bytes and the
+    /// library's reader: the bytes read here by another reader (one that
+    /// takes a head which does not name its block), or the library's
+    /// reason lost before a plugin puts it into its sentence. Which bytes
+    /// the reader refuses is held by the library's own tests; this holds
+    /// that the plugins read through it and hand its words on.
     #[test]
-    fn the_head_is_the_packed_record_of_the_vectors() {
-        let file = vectors();
-        let cases = file["signingHead"].as_array().unwrap();
-        let read: Vec<_> = cases
-            .iter()
-            .map(|case| {
-                let head = head_of(&unhex(&case["packed"])).unwrap();
-                (
-                    head.headNum as u64,
-                    head.headTime.ticks().to_string(),
-                    head.refBlockIndex as u64,
-                    head.refBlockNum as u64,
-                    head.refBlockId.to_vec(),
-                    head.isFinal,
-                    head.claimGasLimit.to_string(),
-                    head.claimGasSetup.to_string(),
-                )
-            })
-            .collect();
-        let written: Vec<_> = cases
-            .iter()
-            .map(|case| {
-                let text = |name: &str| case[name].as_str().unwrap().to_string();
-                (
-                    case["headNum"].as_u64().unwrap(),
-                    text("headTime"),
-                    case["refBlockIndex"].as_u64().unwrap(),
-                    case["refBlockNum"].as_u64().unwrap(),
-                    unhex(&case["refBlockId"]),
-                    case["isFinal"].as_bool().unwrap(),
-                    text("claimGasLimit"),
-                    text("claimGasSetup"),
-                )
-            })
-            .collect();
-        assert_eq!((read.len(), read), (2, written));
-    }
-
-    /// THE FAULT: an answer that is not the record (a part of its bytes,
-    /// nothing) taken for a head, with what is missing made up.
-    #[test]
-    fn what_is_not_the_record_gives_no_head() {
+    fn the_plugins_read_the_head_through_the_library_and_keep_its_reason() {
         let packed = packed_head();
-        let not_the_record = [&packed[..packed.len() - 1], &packed[..8], &[][..]];
+        let honest = SigningHead::of_packed(&packed).unwrap();
+        let longer = [&packed[..], &[0][..]].concat();
+        let another = psio::to_pssz(&SigningHead { refBlockIndex: 4, ..honest });
         assert_eq!(
-            not_the_record
-                .map(|bytes| head_of(bytes).map_err(|why| why.contains("not the record"))),
-            [Err(true), Err(true), Err(true)]
-        );
-    }
-
-    /// THE FAULT: a head believed whose index does not name the block whose
-    /// id it gives: the header would name one block and the signature be
-    /// for another.
-    #[test]
-    fn a_head_that_does_not_name_its_block_gives_no_head() {
-        let honest = head_of(&packed_head()).unwrap();
-        let another_index = SigningHead { refBlockIndex: 4, ..honest };
-        let another_id = SigningHead { refBlockId: [7; 32], ..honest };
-        assert_eq!(
-            [another_index, another_id]
-                .map(|head| head_of(&psio::to_pssz(&head)).map_err(|why| why.contains("does not name block 387"))),
-            [Err(true), Err(true)]
+            [&packed, &longer, &another].map(|body| head_of(body).map(|head| head.refBlockNum)),
+            [
+                Ok(387),
+                Err("its 68 bytes are not the record".to_string()),
+                Err("with head 390 its index 4 does not name block 387, or the id is not that block's"
+                    .to_string()),
+            ]
         );
     }
 
