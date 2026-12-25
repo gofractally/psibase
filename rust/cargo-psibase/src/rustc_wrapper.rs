@@ -803,6 +803,8 @@ pub struct Wrapped {
     pub argfile: Option<tempfile::NamedTempFile>,
     /// Said when the crate could not be given a value.
     pub warning: Option<String>,
+    /// Whether the compiler call enables the unstable wide-arithmetic feature.
+    pub filters_wide_arithmetic: bool,
 }
 
 /// Prepares one wrapper call. `args[0]` is the compiler. With `strict`, a
@@ -823,15 +825,23 @@ pub fn wrapped_command(
         .iter()
         .filter(|arg| arg.to_str().is_some_and(|arg| arg.starts_with('@')))
         .count();
-    let outcome = match expand_argfiles(given_args) {
+    let (filters_wide_arithmetic, outcome) = match expand_argfiles(given_args) {
         // Cargo passes one file. With more, what was on the command line
         // between them could not be put back in its place: such a call is
         // not rewritten, and says so.
-        Some(_) if argfiles > 1 => Rewrite::Failed(format!(
-            "the compiler call has {argfiles} @files of arguments; one is what cargo passes \
-             and what is handled"
-        )),
+        Some((expanded, _)) if argfiles > 1 => (
+            expanded
+                .iter()
+                .any(|arg| arg == crate::SERVICE_TARGET_FEATURES),
+            Rewrite::Failed(format!(
+                "the compiler call has {argfiles} @files of arguments; one is what cargo passes \
+                 and what is handled"
+            )),
+        ),
         Some((expanded, in_file)) => {
+            let filters = expanded
+                .iter()
+                .any(|arg| arg == crate::SERVICE_TARGET_FEATURES);
             let outcome = rewrite(&expanded, crate_env);
             if in_file.contains(&true) && matches!(outcome, Rewrite::Metadata { .. }) {
                 argfile = Some(
@@ -842,9 +852,14 @@ pub fn wrapped_command(
             }
             rustc_args = expanded;
             from_file = in_file;
-            outcome
+            (filters, outcome)
         }
-        None => Rewrite::Failed("an @file of arguments cannot be read".to_string()),
+        None => (
+            given_args
+                .iter()
+                .any(|arg| arg == crate::SERVICE_TARGET_FEATURES),
+            Rewrite::Failed("an @file of arguments cannot be read".to_string()),
+        ),
     };
     let of_another_cargo = matches!(outcome, Rewrite::NotInTable(_));
     match outcome {
@@ -982,6 +997,7 @@ pub fn wrapped_command(
         command,
         argfile,
         warning,
+        filters_wide_arithmetic,
     })
 }
 
@@ -1003,12 +1019,13 @@ pub fn run(args: &[OsString]) -> ! {
     let Wrapped {
         mut command,
         argfile,
+        filters_wide_arithmetic: filter,
         ..
     } = wrapped;
     // The process is replaced by the compiler where that is possible and
     // nothing has to be removed after it.
     #[cfg(unix)]
-    if argfile.is_none() {
+    if argfile.is_none() && !filter {
         use std::os::unix::process::CommandExt;
         let e = command.exec();
         eprintln!(
@@ -1017,7 +1034,11 @@ pub fn run(args: &[OsString]) -> ! {
         );
         std::process::exit(1);
     }
-    let status = command.status();
+    let status = if filter {
+        status_without_wide_arithmetic_warning(&mut command)
+    } else {
+        command.status()
+    };
     drop(argfile);
     match status {
         Ok(status) => std::process::exit(status.code().unwrap_or(1)),
@@ -1029,6 +1050,142 @@ pub fn run(args: &[OsString]) -> ! {
             std::process::exit(1);
         }
     }
+}
+
+/// rustc's warning for `+wide-arithmetic`, which it still calls unstable.
+/// It has no lint name, so no `-A` turns it off alone.
+const WIDE_ARITHMETIC_WARNING: &str =
+    "unstable feature specified for `-Ctarget-feature`: `wide-arithmetic`";
+
+/// rustc's trailing summary when WIDE_ARITHMETIC_WARNING was the only warning.
+const ONE_WARNING_EMITTED: &str = "1 warning emitted";
+
+enum JsonDiagnostic {
+    WideArithmeticWarning,
+    OneWarningEmitted,
+    Other,
+}
+
+/// Classifies a line of rustc's JSON diagnostics.
+fn classify_json_diagnostic(line: &[u8]) -> JsonDiagnostic {
+    #[derive(serde::Deserialize)]
+    struct Diagnostic<'a> {
+        #[serde(rename = "$message_type")]
+        message_type: &'a str,
+        level: &'a str,
+        message: &'a str,
+        #[serde(default)]
+        code: Option<serde::de::IgnoredAny>,
+    }
+    let Ok(d) = serde_json::from_slice::<Diagnostic>(line) else {
+        return JsonDiagnostic::Other;
+    };
+    if d.message_type != "diagnostic" || d.level != "warning" {
+        return JsonDiagnostic::Other;
+    }
+    if d.message == WIDE_ARITHMETIC_WARNING {
+        JsonDiagnostic::WideArithmeticWarning
+    } else if d.message == ONE_WARNING_EMITTED && d.code.is_none() {
+        JsonDiagnostic::OneWarningEmitted
+    } else {
+        JsonDiagnostic::Other
+    }
+}
+
+/// A line of rustc's human-readable output without its colors.
+fn without_ansi(line: &[u8]) -> Vec<u8> {
+    let mut plain = Vec::with_capacity(line.len());
+    let mut bytes = line.iter();
+    while let Some(&b) = bytes.next() {
+        if b == 0x1b {
+            for &c in bytes.by_ref() {
+                if c.is_ascii_alphabetic() {
+                    break;
+                }
+            }
+        } else {
+            plain.push(b);
+        }
+    }
+    plain
+}
+
+/// Drops WIDE_ARITHMETIC_WARNING from rustc's stderr: the JSON line of a
+/// compile, or the block (heading, `|` and `= note` lines, a blank line)
+/// that cargo's target query prints, which is not JSON, along with rustc's
+/// trailing "1 warning emitted" summary when no other warning was emitted.
+#[derive(Default)]
+struct WideArithmeticFilter {
+    in_block: bool,
+    drop_next_blank: bool,
+    dropped_wide_arithmetic: bool,
+}
+
+impl WideArithmeticFilter {
+    fn keeps(&mut self, line: &[u8]) -> bool {
+        if line.starts_with(b"{") {
+            self.in_block = false;
+            self.drop_next_blank = false;
+            return match classify_json_diagnostic(line) {
+                JsonDiagnostic::WideArithmeticWarning => {
+                    self.dropped_wide_arithmetic = true;
+                    false
+                }
+                JsonDiagnostic::OneWarningEmitted if self.dropped_wide_arithmetic => false,
+                _ => true,
+            };
+        }
+        let plain = without_ansi(line);
+        if self.drop_next_blank {
+            self.drop_next_blank = false;
+            if plain.is_empty() {
+                return false;
+            }
+        }
+        if self.in_block {
+            let trimmed = plain.trim_ascii_start();
+            if trimmed.starts_with(b"|") || trimmed.starts_with(b"= ") {
+                return false;
+            }
+            self.in_block = false;
+            if plain.is_empty() {
+                return false;
+            }
+        }
+        if plain.strip_prefix(b"warning: ") == Some(WIDE_ARITHMETIC_WARNING.as_bytes()) {
+            self.in_block = true;
+            self.dropped_wide_arithmetic = true;
+            return false;
+        }
+        if self.dropped_wide_arithmetic
+            && plain.strip_prefix(b"warning: ") == Some(ONE_WARNING_EMITTED.as_bytes())
+        {
+            self.drop_next_blank = true;
+            return false;
+        }
+        true
+    }
+}
+
+/// Runs the compiler with every line of its stderr passed on but
+/// WIDE_ARITHMETIC_WARNING.
+fn status_without_wide_arithmetic_warning(
+    command: &mut Command,
+) -> std::io::Result<std::process::ExitStatus> {
+    use std::io::{BufRead, Write};
+    command.stderr(std::process::Stdio::piped());
+    let mut child = command.spawn()?;
+    let stderr = child.stderr.take().expect("stderr is piped");
+    let mut out = std::io::stderr().lock();
+    let mut filter = WideArithmeticFilter::default();
+    for line in std::io::BufReader::new(stderr).split(b'\n') {
+        let line = line?;
+        if filter.keeps(&line) {
+            out.write_all(&line)?;
+            out.write_all(b"\n")?;
+        }
+    }
+    child.wait()
 }
 
 /// A wrapper named in configuration, as the program to start: a name with
@@ -1170,6 +1327,74 @@ mod tests {
 
     fn os(args: &[&str]) -> Vec<OsString> {
         args.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn only_the_wide_arithmetic_warning_is_dropped() {
+        let warning: &[u8] = br#"{"$message_type":"diagnostic","message":"unstable feature specified for `-Ctarget-feature`: `wide-arithmetic`","code":null,"level":"warning","spans":[],"children":[],"rendered":"warning"}"#;
+        let error: &[u8] = br#"{"$message_type":"diagnostic","message":"unstable feature specified for `-Ctarget-feature`: `wide-arithmetic`","code":null,"level":"error","spans":[],"children":[],"rendered":"error"}"#;
+        let summary: &[u8] = br#"{"$message_type":"diagnostic","message":"1 warning emitted","code":null,"level":"warning","spans":[],"children":[],"rendered":"warning: 1 warning emitted\n\n"}"#;
+        let other: &[u8] = br#"{"$message_type":"diagnostic","message":"unused import: `Mutex`","code":{"code":"unused_imports","explanation":null},"level":"warning","spans":[],"children":[],"rendered":"warning"}"#;
+        let artifact: &[u8] =
+            br#"{"$message_type":"artifact","artifact":"libl.rlib","emit":"link"}"#;
+        let panic: &[u8] = b"thread 'main' panicked";
+
+        // Without a preceding wide-arithmetic warning, "1 warning emitted" and errors are kept.
+        let mut filter = WideArithmeticFilter::default();
+        assert!(filter.keeps(error));
+        assert!(filter.keeps(other));
+        assert!(filter.keeps(summary));
+        assert!(filter.keeps(artifact));
+        assert!(filter.keeps(panic));
+
+        // After dropping the wide-arithmetic warning, the lone "1 warning emitted" is dropped too.
+        let mut filter = WideArithmeticFilter::default();
+        assert!(!filter.keeps(warning));
+        assert!(filter.keeps(artifact));
+        assert!(!filter.keeps(summary));
+        assert!(filter.keeps(error));
+    }
+
+    #[test]
+    fn the_target_querys_wide_arithmetic_block_is_dropped() {
+        let stderr: &[&[u8]] = &[
+            b"\x1b[1m\x1b[33mwarning\x1b[0m\x1b[1m: unstable feature specified for `-Ctarget-feature`: `wide-arithmetic`\x1b[0m",
+            b"  \x1b[1m\x1b[94m|\x1b[0m",
+            b"  \x1b[1m\x1b[94m= \x1b[0m\x1b[1mnote\x1b[0m: this feature is not stably supported; its behavior can change in the future",
+            b"  \x1b[1m\x1b[94m= \x1b[0m\x1b[1mnote\x1b[0m: for more information, see issue #162235",
+            b"",
+            b"\x1b[1m\x1b[33mwarning\x1b[0m\x1b[1m: 1 warning emitted\x1b[0m",
+            b"",
+            b"warning: unstable feature specified for `-Ctarget-feature`: `wide-arithmetic`",
+            b"  = note: this feature is not stably supported",
+            b"",
+            b"warning: 1 warning emitted",
+            b"",
+            b"___.wasm",
+            b"",
+            b"warning: unused variable: `x`",
+            b"  |",
+            b"error: unstable feature specified for `-Ctarget-feature`: `wide-arithmetic`",
+        ];
+        let mut filter = WideArithmeticFilter::default();
+        let kept: Vec<&[u8]> = stderr
+            .iter()
+            .copied()
+            .filter(|line| filter.keeps(line))
+            .collect();
+        let expected: &[&[u8]] = &[
+            b"___.wasm",
+            b"",
+            b"warning: unused variable: `x`",
+            b"  |",
+            b"error: unstable feature specified for `-Ctarget-feature`: `wide-arithmetic`",
+        ];
+        assert_eq!(kept, expected);
+
+        // Without a wide-arithmetic warning, "warning: 1 warning emitted" is kept.
+        let mut filter = WideArithmeticFilter::default();
+        assert!(filter.keeps(b"warning: 1 warning emitted"));
+        assert!(filter.keeps(b""));
     }
 
     /// A tree with one crate directory in it, under a temporary directory.

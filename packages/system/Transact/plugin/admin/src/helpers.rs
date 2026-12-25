@@ -141,7 +141,7 @@ pub fn take_open_actions() -> Result<Vec<psibase::Action>, HostTypes::Error> {
 /// The transaction of `actions`, with its header.
 ///
 /// ITS MODE OF REPLAY PROTECTION (gofractally/psibase#2512) is decided
-/// here and nowhere else (`replay::sequenced`): SEQUENCED when its first
+/// here and nowhere else (`replay::sequenced_account`): SEQUENCED when its first
 /// action is sent by the account this browser is signed in as, HASH when a
 /// plugin set another sender. No caller asks for a mode. Either way the
 /// header is counted from the HEAD BLOCK'S time, read with the reference

@@ -18,6 +18,9 @@
 //!   plugin's error of the kind `out-of-fuel`), the PERSON'S OWN signed
 //!   send, which they pay for (`pay-and-send`: a page calls it only after
 //!   the person pressed its offer).
+
+use psibase_plugin_workspace_hack as _;
+
 #[allow(warnings)]
 mod bindings;
 mod errors;

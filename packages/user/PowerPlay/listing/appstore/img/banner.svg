@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 500" role="img" aria-label="">
+<defs>
+<linearGradient id="felt" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#06231d"/><stop offset="1" stop-color="#126d4e"/></linearGradient>
+<linearGradient id="gold" x1="0" y1="0" x2="0.2" y2="1"><stop stop-color="#ffe6a1"/><stop offset="0.5" stop-color="#df9840"/><stop offset="1" stop-color="#ffd77c"/></linearGradient>
+<linearGradient id="reel" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#b5823f"/><stop offset="0.22" stop-color="#fff2ce"/><stop offset="0.68" stop-color="#fff8e1"/><stop offset="1" stop-color="#bc864b"/></linearGradient>
+</defs>
+<rect width="1200" height="500" fill="url(#felt)"/>
+<g stroke="#91ffcb" opacity=".08" fill="none">
+<circle cx="864" cy="256" r="296" stroke-width="42"/><circle cx="864" cy="256" r="346" stroke-width="6"/><circle cx="864" cy="256" r="390" stroke-width="4"/>
+</g>
+<path fill="#ffda88" d="M569 106q5 30 30 33-25 4-30 34-5-30-30-34 25-3 30-33m503-61q4 27 27 30-23 3-27 29-4-26-27-29 23-3 27-30M528 345q5 25 25 28-20 3-25 28-5-25-25-28 20-3 25-28m601 1q7 34 32 38-25 3-32 37-7-34-32-37 25-4 32-38"/>
+<g transform="translate(835 262) rotate(-6)">
+<path d="M176 87H258V-64" fill="none" stroke="url(#gold)" stroke-width="20" stroke-linejoin="round"/>
+<circle cx="258" cy="-79" r="35" fill="#9d2819"/><circle cx="258" cy="-84" r="33" fill="#f34931"/><ellipse cx="249" cy="-97" rx="12" ry="8" fill="#ffcba9"/>
+<path d="M-181-82Q-162-200 0-200T181-82" fill="#063124" stroke="url(#gold)" stroke-width="15"/>
+<path fill="#ffe49d" d="M0-181 11-159 35-156 17-139 22-115 0-126-22-115-17-139-35-156-11-159Z"/>
+<path fill="#eaa851" d="M49-134 98-162 105-152ZM58-126 128-141 130-129ZM-49-134-98-162-105-152ZM-58-126-128-141-130-129Z"/>
+<rect x="-215" y="-111" width="430" height="286" rx="39" fill="#04251c" stroke="url(#gold)" stroke-width="15"/>
+<rect x="-190" y="-85" width="380" height="156" rx="21" fill="url(#reel)" stroke="#bc7b2c" stroke-width="8"/>
+<path stroke="#66431d" stroke-width="4" d="M-61-84V70M61-84V70"/>
+<g fill="#d43429">
+<path d="M-124-56-83-33-124-11-165-33ZM-165-24-128-4V39L-165 18ZM-83-24-120-4V39L-83 18Z"/>
+<path d="M0-56 41-33 0-11-41-33ZM-41-24-4-4V39L-41 18ZM41-24 4-4V39L41 18Z"/>
+<path d="M124-56 165-33 124-11 83-33ZM83-24 120-4V39L83 18ZM165-24 128-4V39L165 18Z"/>
+</g>
+<g fill="#fff1cf"><path d="M-124-44-104-33-124-22-144-33ZM0-44 20-33 0-22-20-33ZM124-44 144-33 124-22 104-33Z"/></g>
+<rect x="-71" y="98" width="142" height="50" rx="25" fill="#ea4128" stroke="url(#gold)" stroke-width="6"/>
+<g fill="#ffe69a"><circle cx="-159" cy="123" r="8"/><circle cx="-120" cy="123" r="8"/><circle cx="159" cy="123" r="8"/><circle cx="120" cy="123" r="8"/></g>
+</g>
+</svg>

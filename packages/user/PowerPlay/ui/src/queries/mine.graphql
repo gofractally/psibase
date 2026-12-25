@@ -1,0 +1,27 @@
+# The signed-in person's own: what is earned and not yet paid, all they
+# were ever paid, and what they hold in rounds not yet credited, with
+# when each round closes and whether the chain has said it has. Asked
+# only while somebody is signed in (it fails for nobody).
+{
+    me {
+        account
+        number
+        token
+        earned
+        paid {
+            token
+            amount
+        }
+        rounds {
+            window
+            weight
+            token
+            share
+            sending
+            closesAt
+            closed
+        }
+        more
+        collecting
+    }
+}

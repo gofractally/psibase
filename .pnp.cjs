@@ -99,6 +99,10 @@ const RAW_RUNTIME_STATE =
       "reference": "workspace:packages/user/Evaluations/ui"\
     },\
     {\
+      "name": "@psibase/ex-ui",\
+      "reference": "workspace:packages/user/Ex/ui"\
+    },\
+    {\
       "name": "@psibase/explorer-ui",\
       "reference": "workspace:packages/user/Explorer/ui"\
     },\
@@ -137,6 +141,10 @@ const RAW_RUNTIME_STATE =
     {\
       "name": "@psibase/permissions-ui",\
       "reference": "workspace:packages/user/Permissions/ui"\
+    },\
+    {\
+      "name": "@psibase/powerplay-ui",\
+      "reference": "workspace:packages/user/PowerPlay/ui"\
     },\
     {\
       "name": "@psibase/profiles-ui",\
@@ -197,6 +205,7 @@ const RAW_RUNTIME_STATE =
     ["@psibase/escrow-ui", ["workspace:packages/user/Escrow/ui"]],\
     ["@psibase/ethereum-ui", ["workspace:apps/ethereum/site"]],\
     ["@psibase/evaluations-ui", ["workspace:packages/user/Evaluations/ui"]],\
+    ["@psibase/ex-ui", ["workspace:packages/user/Ex/ui"]],\
     ["@psibase/explorer-ui", ["workspace:packages/user/Explorer/ui"]],\
     ["@psibase/forum-ui", ["workspace:packages/user/Forum/ui"]],\
     ["@psibase/home-ui", ["workspace:packages/user/Home/ui"]],\
@@ -210,6 +219,7 @@ const RAW_RUNTIME_STATE =
     ["@psibase/page-queries-example-ui", ["workspace:tools/page-queries-example/ui"]],\
     ["@psibase/permissions-ui", ["workspace:packages/user/Permissions/ui"]],\
     ["@psibase/plugin-tester-ui", ["workspace:packages/user/CommonApi/common/packages/plugin-tester/ui"]],\
+    ["@psibase/powerplay-ui", ["workspace:packages/user/PowerPlay/ui"]],\
     ["@psibase/profiles-ui", ["workspace:packages/user/Profiles/ui"]],\
     ["@psibase/psi-ui", ["workspace:packages/user/Psi/ui"]],\
     ["@psibase/relay-ui", ["workspace:packages/user/Relay/ui"]],\
@@ -3402,6 +3412,25 @@ const RAW_RUNTIME_STATE =
         "linkType": "SOFT"\
       }]\
     ]],\
+    ["@psibase/ex-ui", [\
+      ["workspace:packages/user/Ex/ui", {\
+        "packageLocation": "./packages/user/Ex/ui/",\
+        "packageDependencies": [\
+          ["@psibase/ex-ui", "workspace:packages/user/Ex/ui"],\
+          ["@types/node", "npm:22.19.21"],\
+          ["@types/react", "npm:19.2.17"],\
+          ["@types/react-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:19.2.3"],\
+          ["eslint", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:9.39.4"],\
+          ["happy-dom", "npm:21.0.4"],\
+          ["react", "npm:19.2.7"],\
+          ["react-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:19.2.7"],\
+          ["typescript", "patch:typescript@npm%3A5.9.3#optional!builtin<compat/typescript>::version=5.9.3&hash=5786d5"],\
+          ["vite", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.4.21"],\
+          ["vitest", "virtual:391bfc03b612ef8bd889ace6cdda476adc08818b3af8850d2b2cd050a15ecfb773c718b1f665fce8fb21e83da1542a07a16551d0cbbcb1832c11a506b8d4ad31#npm:2.1.9"]\
+        ],\
+        "linkType": "SOFT"\
+      }]\
+    ]],\
     ["@psibase/explorer-ui", [\
       ["workspace:packages/user/Explorer/ui", {\
         "packageLocation": "./packages/user/Explorer/ui/",\
@@ -3661,6 +3690,27 @@ const RAW_RUNTIME_STATE =
           ["react-dom", "virtual:bc2f290286e5be1bf52891fe312f3ff10f8f822c15af1aa483050b84f77a949b2c4887ee4340bf0647c5de5eb23fa7c64fba936ef20d3a2bfcb62bdfdcf1641e#npm:18.3.1"],\
           ["typescript", "patch:typescript@npm%3A5.9.3#optional!builtin<compat/typescript>::version=5.9.3&hash=5786d5"],\
           ["vite", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.4.21"]\
+        ],\
+        "linkType": "SOFT"\
+      }]\
+    ]],\
+    ["@psibase/powerplay-ui", [\
+      ["workspace:packages/user/PowerPlay/ui", {\
+        "packageLocation": "./packages/user/PowerPlay/ui/",\
+        "packageDependencies": [\
+          ["@psibase/powerplay-ui", "workspace:packages/user/PowerPlay/ui"],\
+          ["@tanstack/react-query", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.101.0"],\
+          ["@types/node", "npm:22.19.21"],\
+          ["@types/react", "npm:19.2.17"],\
+          ["@types/react-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:19.2.3"],\
+          ["eslint", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:9.39.4"],\
+          ["lucide-react", "virtual:bd9972c0787bde0d61209236fb83e17e55fdd6d8518cdf5692ef838328441ccabe495950b472f304f278483227c827c5f8b3f7084ac3865f656bedff247b6738#npm:0.475.0"],\
+          ["psio", "workspace:packages/psio-pql-runtime"],\
+          ["react", "npm:19.2.7"],\
+          ["react-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:19.2.7"],\
+          ["typescript", "patch:typescript@npm%3A5.9.3#optional!builtin<compat/typescript>::version=5.9.3&hash=5786d5"],\
+          ["vite", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.4.21"],\
+          ["vitest", "virtual:bd9972c0787bde0d61209236fb83e17e55fdd6d8518cdf5692ef838328441ccabe495950b472f304f278483227c827c5f8b3f7084ac3865f656bedff247b6738#npm:2.1.9"]\
         ],\
         "linkType": "SOFT"\
       }]\

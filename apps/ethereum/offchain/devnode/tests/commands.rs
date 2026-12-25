@@ -179,7 +179,7 @@ fn any_origin_may_ask_and_only_what_http_allows_is_answered() {
         "{headers}"
     );
     assert!(
-        headers.contains("access-control-allow-methods: post, options"),
+        headers.contains("access-control-allow-methods: get, post, options"),
         "{headers}"
     );
     assert!(body.is_empty());

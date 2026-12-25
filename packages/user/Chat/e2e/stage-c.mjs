@@ -1,5 +1,5 @@
 // stage-c.mjs: Chat's stage C in a headless Chromium, through the Home dock, against the scratch chain
-// (~/agents/app/forum-build/chat/notes/README.md): DIRECT CHANNELS between devices (a WebRTC data channel that the
+// (made outside this repository; CHAT_LIB names its e2e library): DIRECT CHANNELS between devices (a WebRTC data channel that the
 // dock's introducer introduces, verified by the plugin's hello and proof), what goes over them with no transaction
 // (messages, delivered and read marks, typing, a large picture), the mailbox when the other side is away, two
 // devices of one account that become equal, two accounts that are not contacts, and the one fallback: a
@@ -20,19 +20,23 @@
 // what it does in any dock without one. A LARGE DESCRIPTION (C5) likewise: a script of the walk's makes the
 // browser's own `localDescription` longer by lines no browser reads.
 // "ZERO TRANSACTIONS" is said from a quiet chain: every block made meanwhile holds none, no device pushed one,
-// and nobody's fuel moved. Pictures: ~/agents/app/forum-build/chat/logs/stage-c/.
+// and nobody's fuel moved. Pictures: SHOTS, or the system's temporary folder under chat-e2e/stage-c.
 //
 // ONE MACHINE: every device here is a context of one browser, so the candidates are this machine's own addresses
 // and nothing is said of two networks, a NAT, STUN or TURN.
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import zlib from "node:zlib";
 import { execFileSync } from "node:child_process";
 
-import { launch, newDevice, signUp, signIn, openApp, appFrame, fund, testName, until, sleep, originOf } from "/Users/dlarimer/agents/app/forum-build/chat/notes/e2e/chat-lib.mjs";
+// The scratch chain's e2e library is not in this repository: CHAT_LIB names it (as Home/ui/e2e/peer.mjs does).
+const libPath = process.env.CHAT_LIB;
+if (!libPath) throw new Error("CHAT_LIB: the path of the scratch chain's e2e library (chat-lib.mjs)");
+const { launch, newDevice, signUp, signIn, openApp, appFrame, fund, testName, until, sleep, originOf } = await import(libPath);
 
 const HERE = path.dirname(new URL(import.meta.url).pathname);
-const SHOTS = process.env.SHOTS ?? "/Users/dlarimer/agents/app/forum-build/chat/logs/stage-c";
+const SHOTS = process.env.SHOTS ?? path.join(os.tmpdir(), "chat-e2e", "stage-c");
 fs.mkdirSync(SHOTS, { recursive: true });
 const UPTO = Number(process.env.UPTO ?? 99);
 

@@ -56,15 +56,11 @@ pub fn is_sequence_refusal(text: &str) -> bool {
 /// number's text is `#...` and never that name: the two texts are not
 /// compared (`rust/psibase_client_plugin/src/names.rs`,
 /// gofractally/psibase#2718).
-pub fn sequenced(first_sender: &str, signed_in: Option<&str>) -> bool {
-    sequenced_account(first_sender, signed_in).is_some()
-}
-
-/// The account a SEQUENCED transaction's sequence is of, by the name it
-/// signed in with: what the sequence memory is kept under, what the
+///
+/// Returns the account a SEQUENCED transaction's sequence is of, by the
+/// name it signed in with: what the sequence memory is kept under, what the
 /// account's last sequence is read from the chain by, and what the person
-/// is told. None: the transaction is signed in the hash mode
-/// ([`sequenced`]).
+/// is told. None: the transaction is signed in the hash mode.
 pub fn sequenced_account<'a>(first_sender: &str, signed_in: Option<&'a str>) -> Option<&'a str> {
     let number = |text: &str| {
         psibase::AccountNumber::from_exact(text)
@@ -78,6 +74,10 @@ pub fn sequenced_account<'a>(first_sender: &str, signed_in: Option<&'a str>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sequenced(first_sender: &str, signed_in: Option<&str>) -> bool {
+        sequenced_account(first_sender, signed_in).is_some()
+    }
 
     #[test]
     fn the_sequence_is_the_heads_time_or_one_above_the_last_signed() {

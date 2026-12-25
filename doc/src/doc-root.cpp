@@ -1,6 +1,7 @@
 #define GENERATING_DOCUMENTATION
 
 #include <psibase/psibase.hpp>
+#include <psibase/servePql.hpp>
 #include <services/local/XAdmin.hpp>
 #include <services/local/XHttp.hpp>
 #include <services/system/Accounts.hpp>

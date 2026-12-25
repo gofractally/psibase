@@ -23,9 +23,17 @@ export type Handlers = {
     present?(route: string, request: string): void;
     /** The host asks this page (the user's own files). */
     ask?(id: number, method: string, json: string): void;
+    /** One answer of the live query `id`: what it selects, packed, and as of when. More follow, until its end. */
+    live?(id: number, answer: { block: number; pending: boolean; followed: boolean; answer: Uint8Array }): void;
+    /** The live query `id` is over: its plugin ended it (no `why`), or why. */
+    liveEnd?(id: number, why?: string): void;
 };
 export interface Channel {
     call(id: number, method: string, args: string): void;
+    /** Opens the live query `query` (its bytes, as the view gave them) on the view's own app's plugin, as `id`. */
+    live(id: number, query: Uint8Array): void;
+    /** Lets go of the live query `id`: nothing more of it is heard. */
+    liveStop(id: number): void;
     answer(id: number, ok: boolean, json: string): void;
     /** What the frame or the host answers by `id`: `accounts`, the app's terminal view (`view-module`), which apps have one (`views`). */
     ask(action: "accounts" | "view-module" | "views", more?: Record<string, unknown>): Promise<Record<string, unknown> | undefined>;
@@ -80,6 +88,8 @@ export const connect = (doc: Document = document, win: Window = window, here: { 
                         post(channel, { action: "open", ...(view === undefined ? {} : { view }) });
                         return {
                             call: (id, method, args) => post(channel, { action: "call", id, method, args }),
+                            live: (id, query) => post(channel, { action: "live", id, query }),
+                            liveStop: (id) => post(channel, { action: "live-stop", id }),
                             answer: (id, ok, json) => post(channel, { action: "host-answer", id, ok, json }),
                             ask: (action, more = {}) =>
                                 new Promise((answered) => {
@@ -114,6 +124,8 @@ export const connect = (doc: Document = document, win: Window = window, here: { 
             else if (p.kind === "event") channel.handlers.event?.(p.name, p.json);
             else if (p.kind === "present") channel.handlers.present?.(p.route, p.request);
             else if (p.kind === "host-ask") channel.handlers.ask?.(p.id, p.method, p.json);
+            else if (p.kind === "live") channel.handlers.live?.(p.id, { block: p.block, pending: p.pending === true, followed: p.followed === true, answer: p.answer });
+            else if (p.kind === "live-end") channel.handlers.liveEnd?.(p.id, typeof p.message === "string" ? p.message : undefined);
             else if (typeof p.id === "number") {
                 const answered = channel.asked.get(p.id);
                 channel.asked.delete(p.id);

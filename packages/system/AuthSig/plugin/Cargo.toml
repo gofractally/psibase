@@ -10,7 +10,6 @@ psibase.workspace = true
 p256 = { version = "0.13", features = ["ecdsa", "pem", "ecdsa-core"] }
 k256 = { version = "0.13", default-features = false, features = ["ecdsa", "pkcs8", "pem", "std"] }
 pem = "3"
-seahash = "4.1"
 serde.workspace = true
 serde_json.workspace = true
 lazy_static = "1.4"

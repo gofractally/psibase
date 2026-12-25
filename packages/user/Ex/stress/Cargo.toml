@@ -1,0 +1,18 @@
+[package]
+name = "ex-stress"
+version = "0.29.0"
+edition = "2021"
+publish = false
+description = "The exchange `ex`, stage 1: the stress driver. Seeded adversaries that see all state, played against the pure model; failing traces are shrunk and written as vectors for every engine"
+
+# A workspace of its own, like the model's: no chain crate, and a lock that
+# holds only versions packages/user/Cargo.lock already has.
+[workspace]
+
+[dependencies]
+ex-model = { path = "../model" }
+serde_json = { version = "=1.0.145", features = ["preserve_order"] }
+
+[[bin]]
+name = "ex-stress"
+path = "src/bin/ex_stress.rs"

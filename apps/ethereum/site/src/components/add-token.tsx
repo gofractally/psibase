@@ -1,4 +1,4 @@
-import { type FormEvent, useId, useState } from "react";
+import { type FormEvent, useId, useRef, useState } from "react";
 
 import { useSession } from "@/hooks/use-session";
 import { type TokenSaid, refusalOf, walletAddToken, walletToken } from "@/lib/plugin";
@@ -18,21 +18,28 @@ export const AddToken = ({ account, onAdded, onClose }: { account: string; onAdd
     const id = useId();
     const [contract, setContract] = useState("");
     const [said, setSaid] = useState<TokenSaid>();
-    const [asked, setAsked] = useState<{ busy: boolean; refusal?: string }>({ busy: false });
+    const [asked, setAsked] = useState<{ busy: false | "ask" | "add"; refusal?: string }>({ busy: false });
+    // Which contract was asked last: what any other says is said of nothing on the screen.
+    const asking = useRef(0);
     const ask = (event: FormEvent) => {
         event.preventDefault();
-        setAsked({ busy: true });
+        const mine = ++asking.current;
+        setAsked({ busy: "ask" });
         walletToken(plugin, account, contract).then(
             (token) => {
+                if (asking.current !== mine) return;
                 setSaid(token);
                 setAsked({ busy: false });
             },
-            (error) => setAsked({ busy: false, refusal: refusalOf(error) }),
+            (error) => {
+                if (asking.current !== mine) return;
+                setAsked({ busy: false, refusal: refusalOf(error) });
+            },
         );
     };
     const add = () => {
         if (!said) return;
-        setAsked({ busy: true });
+        setAsked({ busy: "add" });
         walletAddToken(plugin, account, said.contract).then(
             () => {
                 onAdded();
@@ -52,9 +59,11 @@ export const AddToken = ({ account, onAdded, onClose }: { account: string; onAdd
                 placeholder="0x…"
                 value={contract}
                 onChange={(event) => {
+                    // (Another address: what was said, and what is on its way, is not of it.)
+                    asking.current++;
                     setContract(event.target.value);
                     setSaid(undefined);
-                    setAsked((now) => ({ busy: now.busy }));
+                    setAsked((now) => ({ busy: now.busy === "add" ? "add" : false }));
                 }}
                 data-testid="token-contract"
             />
@@ -88,11 +97,11 @@ export const AddToken = ({ account, onAdded, onClose }: { account: string; onAdd
             )}
             <div className="bar">
                 {said ? (
-                    <button type="button" className="b" disabled={asked.busy} onClick={add} data-testid="token-add">
+                    <button type="button" className="b" disabled={asked.busy !== false} onClick={add} data-testid="token-add">
                         Add
                     </button>
                 ) : (
-                    <button type="submit" className="b" disabled={asked.busy} data-testid="token-ask">
+                    <button type="submit" className="b" disabled={asked.busy !== false} data-testid="token-ask">
                         Ask the contract
                     </button>
                 )}
