@@ -124,6 +124,7 @@ set(UI_PROJECTS
     user/Profiles/ui:Profiles_js
     user/Psi/ui:Psi_js
     user/PowerPlay/ui:PowerPlay_js
+    user/Tickets/ui:Tickets_js
     user/Forum/ui:Forum_js
     user/Chat/ui:Chat_js
     user/Mail/ui:Mail_js
@@ -450,6 +451,14 @@ psibase_page_queries(PowerPlay_js
     SDL ${POWERPLAY_DIR}/client-plugin/api/schema.graphql
     QUERIES ${POWERPLAY_DIR}/ui/src/queries
     OUT ${POWERPLAY_DIR}/ui/src/generated
+)
+
+set(TICKETS_DIR ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Tickets)
+psibase_page_queries(Tickets_js
+    SCHEMA ${TICKETS_DIR}/client-plugin/api/schema.bin
+    SDL ${TICKETS_DIR}/client-plugin/api/schema.graphql
+    QUERIES ${TICKETS_DIR}/ui/src/queries
+    OUT ${TICKETS_DIR}/ui/src/generated
 )
 
 # The example and test of the step above (tools/page-queries-example): a

@@ -170,6 +170,7 @@ if(DEFINED IS_WASM)
     # by weight, the events against the queries, and the package's own site
     # and store listing.
     add_usr_cargo_psibase_test(PowerPlay)
+    add_usr_cargo_psibase_test(Tickets)
     add_usr_cargo_psibase_test(Registry)
     add_usr_cargo_psibase_test(Subgroups)
     # The landing page's account: which apps it says are installed.

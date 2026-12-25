@@ -1,0 +1,13 @@
+# The organizer's event name, venue and time-zone name are displayed as written.
+tickets action create title
+tickets action create venue
+tickets action create zone
+tickets event Event event.title
+tickets event Event event.venue
+tickets event Event event.zone
+tickets row EventTable data.title
+tickets row EventTable data.venue
+tickets row EventTable data.zone
+# The public event brochure is human-authored Markdown.
+tickets action create brochure
+tickets row BrochureTable markdown

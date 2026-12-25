@@ -713,7 +713,7 @@ ExternalProject_Add(VerifyP384Signer
 # Each app's `/client/client-plugin.wasm`: built for wasm32-wasip1 (the `psibase`
 # crate needs it) and put where the app's package takes its site's files
 # from, `<App>/client-plugin/dist/client/client-plugin.wasm`.
-set(CLIENT_PLUGIN_APPS Tokens:tokens Nft:nft Sites:sites Profiles:profiles Ipfs:ipfs AppStore:appstore Contacts:contacts Relay:relay Bridge:bridge Forum:forum Invite:invite Favor:favor Home:home Mining:mining Hosts:hosts Mailbox:mailbox Chat:chat Teams:teams Mail:mail KeyRoots:key-roots KeyNotes/notes-x:notes-x KeyNotes/notes-y:notes-y Psi:psi PowerPlay:powerplay ../system/Accounts:accounts)
+set(CLIENT_PLUGIN_APPS Tokens:tokens Nft:nft Sites:sites Profiles:profiles Ipfs:ipfs AppStore:appstore Contacts:contacts Relay:relay Bridge:bridge Forum:forum Invite:invite Favor:favor Home:home Mining:mining Hosts:hosts Mailbox:mailbox Chat:chat Teams:teams Mail:mail KeyRoots:key-roots KeyNotes/notes-x:notes-x KeyNotes/notes-y:notes-y Psi:psi PowerPlay:powerplay Tickets:tickets ../system/Accounts:accounts)
 set(CLIENT_PLUGIN_BUILD cargo build -r --target wasm32-wasip1 --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET})
 set(CLIENT_PLUGIN_COPIES "")
 set(CLIENT_PLUGIN_FILES "")
@@ -751,7 +751,7 @@ set(IPFS_CLI_VIEW_FILE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Ipfs/client-plu
 # each app's site, and what the web terminal (`cli`, below) runs, the same
 # file. Each goes beside its app's client plugin
 # (gofractally/psibase#2439).
-set(CLI_VIEW_APPS Tokens:tokens Profiles:profiles Psi:psi Bridge:bridge Forum:forum Invite:invite Favor:favor Hosts:hosts Mailbox:mailbox Chat:chat Teams:teams Mail:mail ../system/Accounts:accounts)
+set(CLI_VIEW_APPS Tickets:tickets Tokens:tokens Profiles:profiles Psi:psi Bridge:bridge Forum:forum Invite:invite Favor:favor Hosts:hosts Mailbox:mailbox Chat:chat Teams:teams Mail:mail ../system/Accounts:accounts)
 set(CLI_VIEW_BUILD cargo build -r --target wasm32-unknown-unknown --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET})
 set(CLI_VIEW_COPIES "")
 set(CLI_VIEW_FILES "")
@@ -1364,6 +1364,15 @@ cargo_psibase_package(
 # The package takes `/client/client-plugin.wasm` and `/miner.wasm` from
 # PowerPlay/client-plugin/dist (as for the Bridge above).
 add_dependencies(PowerPlay_ext ClientPlugins)
+
+# Tickets installs an independent site, verifier, client plugin and terminal view.
+cargo_psibase_package(
+    OUTPUT ${SERVICE_DIR}/Tickets.psi
+    PATH packages/user/Tickets
+    TARGET_DIR ${USER_WORKSPACE_TARGET}
+    DEPENDS ${Tickets_js_DEP} ClientPlugins
+)
+add_dependencies(Tickets_ext ClientPlugins)
 
 # Example and test issuer services for the token ledger's issuer overrides (proxied
 # tokens): in the package index, so that a test chain can install them
@@ -2735,7 +2744,7 @@ endfunction()
 
 write_package_index(package-index ${SERVICE_DIR} 1
     Accounts AccountsService Aes AuthAny AuthNone AuthDyn AuthDelegate AuthDelegateService AuthRecover AuthSig AuthSigService Base64 Branding BrotliCodec BrotliSvc ClientData CommonApi Contacts CpuLimit Credentials Db DevDefault ProdDefault PrivDefault
-    Docs DiffAdjust DynLd Events EventsService Evaluations Ex Favor Forum Chat Teams Mail KeyRoots KeyNotes Genesis Explorer Host HostLoginPrompt Identity Invite InviteService Ipfs Kdf Kvtests Merkle MultiAuth Nft Nop Minimal Packages Permissions PowerPlay Producers Profiles Psi Hosts Mailbox Relay RelayTest SingleProd TestDefault HttpServer Registry Roles
+    Docs DiffAdjust DynLd Events EventsService Evaluations Ex Favor Forum Chat Teams Mail KeyRoots KeyNotes Genesis Explorer Host HostLoginPrompt Identity Invite InviteService Ipfs Kdf Kvtests Merkle MultiAuth Nft Nop Minimal Packages Permissions PowerPlay Tickets Producers Profiles Psi Hosts Mailbox Relay RelayTest SingleProd TestDefault HttpServer Registry Roles
     Sites SetCode StagedTx Subgroups Supervisor TestUsers Tokens TestIssuers TestStorage TestDefiner UnionVote Escrow AppStore Mining Bridge Transact TransactService VerifyBls VerifyBr1 VerifyK1 VerifyP384 VerifyP384Listing VerifyR1 VirtualServer WebCrypto Workshop Home WsAuth Www Cli Activity Vault Config
     XAdmin XCommonApi XDb XDefault XEvents XIndex XIntro XHttp XIpfs XKeys XPackages XPeers XProxy XRun XSignup XSites XTimer XTransact XUsage)
 
@@ -2805,6 +2814,7 @@ install(
           ${SERVICE_DIR}/Profiles.psi
           ${SERVICE_DIR}/Psi.psi
           ${SERVICE_DIR}/PowerPlay.psi
+          ${SERVICE_DIR}/Tickets.psi
           ${SERVICE_DIR}/Forum.psi
           ${SERVICE_DIR}/Chat.psi
           ${SERVICE_DIR}/Teams.psi

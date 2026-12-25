@@ -163,6 +163,10 @@ const RAW_RUNTIME_STATE =
       "reference": "workspace:packages/user/Supervisor/ui"\
     },\
     {\
+      "name": "@psibase/tickets-ui",\
+      "reference": "workspace:packages/user/Tickets/ui"\
+    },\
+    {\
       "name": "@psibase/tokens-ui",\
       "reference": "workspace:packages/user/Tokens/ui"\
     },\
@@ -220,6 +224,7 @@ const RAW_RUNTIME_STATE =
     ["@psibase/psi-ui", ["workspace:packages/user/Psi/ui"]],\
     ["@psibase/relay-ui", ["workspace:packages/user/Relay/ui"]],\
     ["@psibase/supervisor-ui", ["workspace:packages/user/Supervisor/ui"]],\
+    ["@psibase/tickets-ui", ["workspace:packages/user/Tickets/ui"]],\
     ["@psibase/tokens-ui", ["workspace:packages/user/Tokens/ui"]],\
     ["@psibase/vault-ui", ["workspace:packages/user/Vault/ui"]],\
     ["@psibase/vserver-ui", ["workspace:packages/system/VirtualServer/ui"]],\
@@ -3757,6 +3762,27 @@ const RAW_RUNTIME_STATE =
           ["vite-tsconfig-paths", "virtual:3f05eb928422e65502b0c619a71f065c5488980f7c3b90dac6e24b304749b85ca60b478b74d213de3027b7e0fded69afe751e7926df0e25bc3d31a84efb2fa80#npm:6.1.1"],\
           ["vitest", "virtual:391bfc03b612ef8bd889ace6cdda476adc08818b3af8850d2b2cd050a15ecfb773c718b1f665fce8fb21e83da1542a07a16551d0cbbcb1832c11a506b8d4ad31#npm:2.1.9"],\
           ["zod", "npm:3.25.76"]\
+        ],\
+        "linkType": "SOFT"\
+      }]\
+    ]],\
+    ["@psibase/tickets-ui", [\
+      ["workspace:packages/user/Tickets/ui", {\
+        "packageLocation": "./packages/user/Tickets/ui/",\
+        "packageDependencies": [\
+          ["@psibase/tickets-ui", "workspace:packages/user/Tickets/ui"],\
+          ["@types/node", "npm:22.19.21"],\
+          ["@types/react", "npm:19.2.17"],\
+          ["@types/react-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:19.2.3"],\
+          ["eslint", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:9.39.4"],\
+          ["jsqr", "npm:1.4.0"],\
+          ["lucide-react", "virtual:bd9972c0787bde0d61209236fb83e17e55fdd6d8518cdf5692ef838328441ccabe495950b472f304f278483227c827c5f8b3f7084ac3865f656bedff247b6738#npm:0.475.0"],\
+          ["psio", "workspace:packages/psio-pql-runtime"],\
+          ["react", "npm:19.2.7"],\
+          ["react-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:19.2.7"],\
+          ["typescript", "patch:typescript@npm%3A5.9.3#optional!builtin<compat/typescript>::version=5.9.3&hash=5786d5"],\
+          ["vite", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.4.21"],\
+          ["vitest", "virtual:bd9972c0787bde0d61209236fb83e17e55fdd6d8518cdf5692ef838328441ccabe495950b472f304f278483227c827c5f8b3f7084ac3865f656bedff247b6738#npm:2.1.9"]\
         ],\
         "linkType": "SOFT"\
       }]\
@@ -13151,6 +13177,15 @@ const RAW_RUNTIME_STATE =
           ["graceful-fs", "npm:4.2.11"],\
           ["jsonfile", "npm:6.2.1"],\
           ["universalify", "npm:2.0.1"]\
+        ],\
+        "linkType": "HARD"\
+      }]\
+    ]],\
+    ["jsqr", [\
+      ["npm:1.4.0", {\
+        "packageLocation": "./.caches/yarn/jsqr-npm-1.4.0-bd73c752f2-69fbfe4c86.zip/node_modules/jsqr/",\
+        "packageDependencies": [\
+          ["jsqr", "npm:1.4.0"]\
         ],\
         "linkType": "HARD"\
       }]\

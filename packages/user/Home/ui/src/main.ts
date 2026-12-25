@@ -99,6 +99,7 @@ import { type OutsideLine, allowStep, domainOf, hasLine, hostOf, linesOf, ownHos
 // (The dock as an installed app: the worker, the install, no network. All of it is in that file; it is called in `draw`, in the two panels, and once below them.)
 import { brand } from "./brand";
 import { pwa } from "./pwa";
+import { cameraQuestion, passOwner, passRequest } from "./passes";
 // (The app store: what the dock makes of its answers. Who asks is below, "the store".)
 import { type DockApp, type StoreCard, DOCK_KEY, STORE_APP, categoryLabel, dockOf, keepDock, keptDock, namedOf, searchOf, storePage } from "./store";
 
@@ -432,16 +433,16 @@ const canonicalPath = async (app: string, path: string): Promise<string> => {
     return canonicalOf(path, asIs, slashed);
 };
 
-const frameFor = (app: string, path: string): HTMLIFrameElement => {
+const frameFor = (app: string, path: string, camera = false): HTMLIFrameElement => {
     const had = frames.get(app);
     if (had) return had;
     const frame = document.createElement("iframe");
     // The app keeps its own origin (and with it its own session and storage); it cannot navigate this tab or open
     // windows. Downloads are the file store's.
     frame.setAttribute("sandbox", "allow-scripts allow-same-origin allow-forms allow-downloads");
-    // (The camera and microphone only for an app the account lets have them: desk.ts `frameAllow`. Read as the frame
-    // is made: a change of the setting holds from the next time the app's frame is made.)
-    frame.setAttribute("allow", frameAllow(settings?.get(), app));
+    // Permissions are read when the frame is made. A one-time camera grant
+    // belongs to this document alone. Calls use the existing media settings.
+    frame.setAttribute("allow", frameAllow(settings?.get(), app, camera));
     frame.dataset.app = app;
     // NOT SHOWN UNTIL ITS PAGE HAS SAID HELLO WITH THE WORD OF ITS LOAD (dock.css; slot.ts): a page takes the
     // person's scheme as its library starts, and until then its box could be the other scheme's inside this
@@ -530,13 +531,13 @@ const frameFor = (app: string, path: string): HTMLIFrameElement => {
  * through the dock goes with it, as at any load) and a new one made at `to`, with a word of its own. The app's
  * place, and the tab's own address while the app is in front, are that path.
  */
-const loadAnew = (app: string, frame: HTMLIFrameElement, to: string) => {
+const loadAnew = (app: string, frame: HTMLIFrameElement, to: string, camera = false) => {
     forget(frame);
     frame.remove();
     frames.delete(app);
     slots.delete(app);
     greeted.delete(app);
-    frameFor(app, to);
+    frameFor(app, to, camera);
     desk.routes[app] = to;
     // (What the page before said of itself is not the new page's; it says its own.)
     titles.delete(app);
@@ -3679,6 +3680,7 @@ document.addEventListener("click", (event) => {
             forgetFragment(tabKeeper());
             // (The role the person was in is left with them: the next log-in in this tab starts as the person.)
             forgetKeptRole();
+            passOwner(null);
             return void account.signOut();
         case "again":
             // ("Try again", in the place of a value that could not be read: its watch is opened again. The panel stays.)
@@ -3720,6 +3722,32 @@ window.addEventListener("message", (event: MessageEvent) => {
     // Known by the window this page made, and by the origin the browser reports: the app's own.
     if (!page || event.origin !== originOf(page.app, here)) return;
     const app = page.app;
+    // Home's local pass and camera requests come from an ordinary, greeted
+    // app slot. A caller cannot supply the account, role, app or reply origin.
+    if (event.data?.type === "psibase-pass") {
+        const { id, op } = event.data;
+        if (typeof id !== "string" || !id || id.length > 128 || page.asked) return;
+        const owner = who;
+        const slot = () => frames.get(app) === page.frame && slots.get(app)?.greeted && !page.frame.dataset.waiting && !left.has(app);
+        const reply = (result: object) => {
+            if (who === owner && slot()) page.frame.contentWindow?.postMessage({ type: "psibase-pass-result", id, ...result }, event.origin);
+        };
+        const changes = op === "reconcile" || op === "status" || op === "suspend" || op === "remove" || (op === "sync" && !event.data.unlock);
+        const current = () => !!(owner && owner === who && apart === undefined && !roleLeft && !rolePath.length && slot() &&
+            (changes || (shownNow(page) && !page.frame.inert && !panel)));
+        if (!owner || !current()) return reply({ ok: false, error: "Open this app as yourself first." });
+        if (op === "camera") {
+            if (page.frame.allow.split(";").some((part) => part.trim() === "camera")) return reply({ ok: true });
+            // Permissions Policy is read at navigation. Re-make only the
+            // requesting slot, once, without granting microphone access.
+            return void cameraQuestion(app).then((yes) => {
+                if (!yes || !current()) return reply({ ok: false, error: "Camera access wasn’t granted." });
+                loadAnew(app, page.frame, desk.routes[app] ?? "/", true);
+            });
+        }
+        if (app !== "tickets") return reply({ ok: false, error: "This app cannot open My Tickets." });
+        return passRequest(owner, event.data, current, reply);
+    }
     // What the app's page asks of the supervisor, carried on a channel opened as that app's view (carry.ts).
     // (Only for an account: a visitor's page has nothing carried, though a supervisor's frame is left from an account before.)
     if (who && carry?.from(page.id, app, event.data)) return;
@@ -4399,6 +4427,34 @@ const backRole = () => {
     void runRelay(mine, person);
 };
 
+// An approval can be the first use of a network service such as NFT.
+// Resolve the two facts that show() would learn by navigating to it.
+// Store-listed apps still require installation. A lookup failure, stale
+// frame or account change never counts as producer ownership.
+const resolveApproval = async (request: Asked) => {
+    const { app, askerApp } = request;
+    const owner = who;
+    const frame = frames.get(askerApp);
+    const carrier = carry;
+    const current = () => who === owner && carry === carrier && !!frame && frame === frames.get(askerApp) && active === askerApp;
+    if (!owner || !carrier || !current() || asking || !mayAsk({ asks: asksNow() }, askerApp) ||
+        mayShow(app) || isListed(app) || !mayBeAccount(app, accountNumber)) return ask(request);
+    try {
+        const card = await asked(hooks.app(app));
+        if (!current()) return void carrier.undecided(request);
+        if (card) noteCards([card]);
+        else {
+            const standing = await roles.standingOf(app);
+            if (!current()) return void carrier.undecided(request);
+            if (!isListed(app)) standings.set(app, standing);
+        }
+    } catch {
+        return void carrier.undecided(request);
+    }
+    // Recheck requester, visibility, installed status and blocking policy.
+    ask(request);
+};
+
 const ask = (asked: Asked) => {
     if (!who) return;
     // One at a time, and ONLY FOR THE APP IN FRONT: a page the person is not looking at raises nothing over the one
@@ -4964,6 +5020,7 @@ let begun = false;
 const start = (account_: string | null) => {
     if (begun && account_ === who) return;
     begun = true;
+    passOwner(account_);
     // Another account (or nobody): nothing of the last one stays loaded, and nothing of its figures stays in the bar.
     unloadAll();
     closePanel();
@@ -5076,7 +5133,7 @@ const start = (account_: string | null) => {
         // (IN A ROLE a page is told the role account, never the person: roles-core.ts `appSession`.)
         shownTo: shownTo,
         onStack: (account) => rolePath.some((step) => step.account === account),
-        present: (asked) => ask(asked),
+        present: (request) => void resolveApproval(request),
         unpublished: (why) => {
             unpublished = why === "" ? undefined : why;
             drawUnpublished();

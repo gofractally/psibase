@@ -16,11 +16,11 @@ const sources = (readdirSync(src, { recursive: true }) as string[])
 const places = (what: RegExp) => sources.flatMap(({ file, text }) => (text.match(new RegExp(what.source, "g")) ?? []).map(() => file));
 
 describe("Home's Sign out", () => {
-    it("forgets the role kept for this tab BEFORE the account is signed out: the next log-in starts as the person", () => {
+    it("forgets the role and clears offline passes BEFORE the account is signed out: the next log-in starts as the person", () => {
         // EVERY place a source of Home's signs the account out is one that forgot the kept role first.
         const signsOut = places(/\.signOut\(/);
         expect(signsOut).not.toEqual([]);
-        expect(places(/case "sign-out":\s*(?:(?:\/\/[^\n]*|forgetFragment\(tabKeeper\(\)\);)\n\s*)*forgetKeptRole\(\);\s*return void account\.signOut\(\);/)).toEqual(signsOut);
+        expect(places(/case "sign-out":\s*(?:(?:\/\/[^\n]*|forgetFragment\(tabKeeper\(\)\);)\n\s*)*forgetKeptRole\(\);\s*passOwner\(null\);\s*return void account\.signOut\(\);/)).toEqual(signsOut);
         const holds = sources.find(({ text }) => text.includes("const forgetKeptRole = () => {"))?.text ?? "";
         const forget = holds.slice(holds.indexOf("const forgetKeptRole = () => {"), holds.indexOf("const keepRole = () => {"));
         expect(forget).toMatch(/if \(who\) sessionStorage\.removeItem\(ROLE_KEY\(who\)\);/);

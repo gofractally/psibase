@@ -11,7 +11,10 @@ publish.workspace = true
 site-store = "files"
 # The site: the client plugin (`/client/client-plugin.wasm`, which the build puts in
 # ../client-plugin/dist).
-data = [{ src = "../client-plugin/dist", dst = "/" }]
+data = [
+    { src = "../client-plugin/dist", dst = "/" },
+    { src = "../approval", dst = "/" },
+]
 server = "r-nft"
 plugins = ["nft-plugin"]
 postinstall = [{ sender = "nft", service = "nft", method = "init", data = {} }]

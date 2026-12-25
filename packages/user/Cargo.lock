@@ -5209,6 +5209,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "r-tickets"
+version = "0.29.0"
+dependencies = [
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_service",
+ "psio",
+ "serde",
+ "serde_json",
+ "tickets",
+ "tickets-core",
+]
+
+[[package]]
 name = "r-tokens"
 version = "0.29.0"
 dependencies = [
@@ -6481,6 +6495,84 @@ dependencies = [
 ]
 
 [[package]]
+name = "tickets"
+version = "0.29.0"
+dependencies = [
+ "async-graphql",
+ "client-state-audit",
+ "p256",
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_macros",
+ "psibase_service",
+ "psio",
+ "serde",
+ "serde_json",
+ "tickets-client-plugin",
+ "tickets-core",
+ "tickets-pkg",
+ "tokens",
+]
+
+[[package]]
+name = "tickets-cli-view"
+version = "0.29.0"
+dependencies = [
+ "psibase_client_plugin",
+ "psio",
+ "psio-pql-macros",
+ "ratatui",
+ "tickets-client-api",
+]
+
+[[package]]
+name = "tickets-client-api"
+version = "0.29.0"
+dependencies = [
+ "psibase_client_plugin",
+ "psio",
+ "tickets-core",
+]
+
+[[package]]
+name = "tickets-client-plugin"
+version = "0.29.0"
+dependencies = [
+ "client-picture",
+ "ecdsa",
+ "event-wire",
+ "nft-client-api",
+ "p256",
+ "psibase",
+ "psibase_client_plugin",
+ "psio",
+ "psio-pql-macros",
+ "tickets-client-api",
+ "tickets-core",
+ "tokens-client-api",
+]
+
+[[package]]
+name = "tickets-core"
+version = "0.29.0"
+dependencies = [
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psio",
+ "serde",
+]
+
+[[package]]
+name = "tickets-pkg"
+version = "0.29.0"
+dependencies = [
+ "psibase-user-workspace-hack",
+ "r-tickets",
+ "tickets",
+ "verify-tkt",
+]
+
+[[package]]
 name = "tinystr"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7101,6 +7193,19 @@ dependencies = [
  "psio",
  "relay-core",
  "serde",
+]
+
+[[package]]
+name = "verify-tkt"
+version = "0.29.0"
+dependencies = [
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_macros",
+ "psibase_service",
+ "psio",
+ "serde",
+ "tickets-core",
 ]
 
 [[package]]

@@ -1,0 +1,81 @@
+/* A saved card is rendered by Home, with no app resources, fonts or HTML. */
+.pass-dialog {
+    --paper: #fff9e9;
+    --blue: #193ecb;
+    color-scheme: light;
+    color: #11275a;
+    background: var(--paper);
+    padding: 0;
+    border: 0;
+    border-radius: 24px;
+    margin: auto;
+    width: min(396px, calc(100vw - 24px));
+    max-width: none;
+    max-height: calc(100dvh - 24px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+    box-shadow: 0 14px 80px #06174755;
+    font: 16px/1.4 system-ui, -apple-system, sans-serif;
+    overflow: auto;
+    overscroll-behavior: contain;
+    text-align: left;
+}
+.pass-dialog::backdrop { background: #091e50de; }
+.pass-dialog button { border: none; min-height: 44px; font: inherit; font-weight: 650; }
+.pass-dialog button:focus-visible, .pass-input:focus-visible { outline: 3px solid #ed922e; outline-offset: 2px; }
+.pass-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 6px 14px 6px 22px;
+    color: var(--paper);
+    background: var(--blue);
+}
+.pass-mark { letter-spacing: -0.04em; font-size: 21px; }
+.pass-mark::before {
+    display: inline-block;
+    content: "";
+    width: 26px;
+    height: 17px;
+    margin-right: 10px;
+    vertical-align: -1px;
+    transform: rotate(-10deg);
+    border-radius: 3px;
+    background: radial-gradient(circle at 0 50%, var(--blue) 3px, transparent 3.5px),
+                radial-gradient(circle at 100% 50%, var(--blue) 3px, transparent 3.5px), var(--paper);
+}
+.pass-close { padding: 0 10px; background: transparent; color: inherit; }
+.pass-body { padding: 21px 23px; }
+.pass-body h1 { color: #0a2258; font-size: clamp(23px, 5vw, 27px); line-height: 1.1; margin: 3px 0 8px; letter-spacing: -.04em; overflow-wrap: anywhere; }
+.pass-body p { margin: 0; }
+.pass-body .pass-note { margin: 12px 0 22px; color: #405372; }
+.pass-field { display: grid; font-size: 14px; font-weight: 650; gap: 6px; margin: 14px 0; }
+.pass-input { min-width: 0; padding: 10px 14px; border: 1px solid #a5abbb; border-radius: 10px; color: #0b245d; font: 18px/1.4 system-ui; letter-spacing: .14em; background: white; }
+.pass-dialog .pass-error { margin-bottom: 14px; color: #9d320b; }
+.pass-primary, .pass-back { width: 100%; border-radius: 14px; padding: 12px; }
+.pass-primary { background: var(--blue); color: white; }
+.pass-primary:disabled { opacity: .58; }
+.pass-back { color: var(--blue); background: transparent; margin-top: 4px; }
+.pass-head { position: relative; margin: -4px -23px 12px; padding: 0 23px 16px; border-bottom: 2px dashed #193ecb44; }
+.pass-head::before, .pass-head::after { position: absolute; content: ""; width: 12px; height: 24px; bottom: -13px; background: #132753; }
+.pass-head::before { left: 0; border-radius: 0 20px 20px 0; }
+.pass-head::after { right: 0; border-radius: 20px 0 0 20px; }
+.pass-stub { font-weight: 750; font-size: 11px; color: #2748be; letter-spacing: .15em; }
+.pass-time, .pass-place { overflow-wrap: anywhere; line-height: 1.35; }
+.pass-time { font-weight: 650; font-size: 15px; }
+.pass-place { color: #425777; font-size: 14px; }
+.pass-picture { width: min(100%, 35dvh, 284px); aspect-ratio: 1; margin: 0 auto 8px; border-radius: 16px; background: white; display: grid; place-items: center; }
+.pass-picture svg { width: 100%; height: auto; display: block; }
+.pass-clock, .pass-expired { color: #123da2; font-size: 20px; font-weight: 725; line-height: 1.3; text-align: center; font-variant-numeric: tabular-nums; }
+.pass-clock:focus { outline: none; }
+.pass-short, .pass-expired { color: #ae4006; }
+.pass-body .pass-hint { font-size: 14px; text-align: center; margin: 3px 0 12px; }
+.pass-sync { display: block; margin: -14px 16px 16px; font-size: 12px; color: #465777; text-align: center; }
+.pass-row { border-top: 1px solid #193ecb40; margin-top: 12px; padding-top: 14px; }
+.pass-row small { display: block; margin-bottom: 8px; }
+.pass-row .pass-head { margin-bottom: 5px; padding-bottom: 4px; border: 0; }
+.pass-row .pass-head::before, .pass-row .pass-head::after { display: none; }
+@media (max-height: 690px) {
+    .pass-body { padding-block: 13px; }
+    .pass-head { margin-bottom: 9px; padding-bottom: 9px; }
+    .pass-sync { margin-top: -6px; margin-bottom: 12px; }
+    .pass-picture { width: min(100%, 34dvh); }
+}

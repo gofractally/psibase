@@ -24,6 +24,10 @@ use std::path::{Path, PathBuf};
 /// (file, function) -> how many times. THE LIST. Each entry says what was
 /// consulted before the word is said.
 const SAYS_THE_USER_ALLOWED: &[(&str, &str, usize)] = &[
+    // NFT. `Allowed::Once` only after erase_if consumed an approval from NFT's
+    // own page for this app on its own page, signer, operation, NFT, recipient
+    // and memo. Credit and uncredit also check the issuer and current owner.
+    ("packages/user/Nft/client-plugin/src/lib.rs", "add_approved", 1),
     // The wallet's one helper that makes the call; reached only from the two lines below.
     (
         "packages/user/Tokens/client-plugin/src/plugin.rs",
@@ -91,9 +95,8 @@ const SAYS_THE_USER_ALLOWED: &[(&str, &str, usize)] = &[
 const ADDS_WITHOUT_THE_WORD: &[(&str, &str)] = &[
     // The wallet. `refuel`: the resource app only; the host pins the shape of what it signs as fuel.
     ("packages/user/Tokens/client-plugin/src/plugin.rs", "refuel"),
-    // nft. `accept`: consults nothing. `offer`: asks with `host::ask` (a question the CLIENT draws, which the
-    // pattern rules out: to be brought to it) unless the caller issued the NFT.
-    ("packages/user/Nft/client-plugin/src/lib.rs", "accept"),
+    // NFT. A nonissuer must still ask the client. Its answer never
+    // authorizes signing the action unasked.
     ("packages/user/Nft/client-plugin/src/lib.rs", "offer"),
     // sites. A path of the caller's own only; consults nothing else.
     ("packages/user/Sites/client-plugin/src/lib.rs", "store"),

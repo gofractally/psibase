@@ -475,7 +475,8 @@ export const MEDIA_DEFAULT: readonly string[] = [];
 /** Whether `app`'s frame may ask for the camera and microphone: the account's word, or the default. */
 export const mayUseMedia = (settings: Pick<HomeSettings, "media"> | undefined, app: string): boolean => settings?.media?.[app] ?? MEDIA_DEFAULT.includes(app);
 /** What a frame of `app` is allowed (its `allow` attribute): the clipboard, and the camera and microphone where the account lets it. */
-export const frameAllow = (settings: Pick<HomeSettings, "media"> | undefined, app: string): string => (mayUseMedia(settings, app) ? "clipboard-write; camera; microphone" : "clipboard-write");
+export const frameAllow = (settings: Pick<HomeSettings, "media"> | undefined, app: string, camera = false): string =>
+    camera ? "clipboard-write; camera" : mayUseMedia(settings, app) ? "clipboard-write; camera; microphone" : "clipboard-write";
 /** The apps that may reach the account while closed until it says otherwise: NONE (the person's word, app by app, as above). */
 export const REACH_DEFAULT: readonly string[] = [];
 /** The most apps the setting names. */

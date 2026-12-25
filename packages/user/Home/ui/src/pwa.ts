@@ -19,7 +19,8 @@
 //   - `keepStorage()`: THE ONE PLACE that asks the browser to keep what
 //     this origin stores (`navigator.storage.persist()`).
 //
-// NOTHING HERE IS AN ACCOUNT'S. What is kept is the device's: the network's
+// The shell stores no account data. The sealed pass store is separate.
+// What is kept is the device's: the network's
 // name, and the dock's own address when the app was put away (forgotten
 // when the account signs out).
 import { account, preferences } from "@psibase/common-lib/account";
@@ -29,6 +30,7 @@ import { downloadBlock, downloads } from "./downloads";
 import { deviceNow, howTo, installing, shellKept, standalone } from "./how";
 import { type Level, IMPROVE, LAST_KEY, PWA_NOTE, SESSION_KEY, WAYS_BUILD, canInstall, fitBar, improveAt, installTitle, installedGains, keepsOf, lastOf, levelOf, onComputer, resumeAt, sheetStays, takesOverNow } from "./pwa-core";
 import "./pwa.css";
+import { offerPasses } from "./passes";
 import { APP, MODES, NOT_BUILT, hereOf, networkOf, say } from "./ways-core";
 
 const el = <K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<string, string> = {}, ...kids: (Node | string)[]) => {
@@ -363,6 +365,7 @@ const drawOffline = () => {
             el("button", { class: "press", type: "button", "data-pwa": "retry" }, "Try again"),
         ),
     );
+    offerPasses(document.getElementById("pwa-offline")!);
 };
 window.addEventListener("online", () => void back());
 document.addEventListener("visibilitychange", () => {

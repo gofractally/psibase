@@ -1,0 +1,1 @@
+query($event: UInt64!, $after: UInt64) { roster(event:$event,after:$after) { account number } }
