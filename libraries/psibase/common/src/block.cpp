@@ -401,33 +401,40 @@ namespace psibase
       }
    }  // namespace
 
+   namespace
+   {
+      // SHA-256(list(items))
+      Checksum256 listHash(const auto& items)
+      {
+         Sha256Stream hash;
+         feedList(hash, items);
+         return hash.digest();
+      }
+   }  // namespace
+
    void BlockHashes::pushTransaction(std::span<const char>                 transaction,
                                      const std::vector<std::vector<char>>& subjectiveData)
    {
-      feed(execution, transaction);
-      feedList(execution, subjectiveData);
+      tree.push(transactionLeaf(sha256(transaction.data(), transaction.size()),
+                                listHash(subjectiveData)));
    }
 
    void BlockHashes::pushTransaction(
        std::span<const char>                           transaction,
        psio::pssz_view<std::vector<std::vector<char>>> subjectiveData)
    {
-      feed(execution, transaction);
-      feedList(execution, subjectiveData);
+      tree.push(transactionLeaf(sha256(transaction.data(), transaction.size()),
+                                listHash(subjectiveData)));
    }
 
    void BlockHashes::pushFailedEvents(std::span<const char> record)
    {
-      static const char mark[4] = {'\xff', '\xff', '\xff', '\xff'};
-      execution.update(mark);
-      feed(execution, record);
+      tree.push(failedEventsLeaf(record));
    }
 
    void BlockHashes::pushDeltaCommits(std::span<const char> packed)
    {
-      static const char mark[4] = {'\xfe', '\xff', '\xff', '\xff'};
-      execution.update(mark);
-      feed(execution, packed);
+      tree.push(deltaCommitsLeaf(packed));
    }
 
    void BlockHashes::pushProofs(const std::vector<std::vector<char>>& p)
@@ -448,15 +455,6 @@ namespace psibase
       pushProofs(trx.proofs);
    }
 
-   Checksum256 BlockHashes::trxHashOf(const Checksum256& executionHash,
-                                      const Checksum256& proofHash)
-   {
-      char both[64];
-      std::memcpy(both, executionHash.data(), 32);
-      std::memcpy(both + 32, proofHash.data(), 32);
-      return sha256(both, sizeof(both));
-   }
-
    SignedTransaction Block::signedTransaction(std::size_t i) const
    {
       check(i < transactions.size() && i < subjectiveData.size() &&
@@ -470,10 +468,10 @@ namespace psibase
       return result;
    }
 
-   Checksum256 Block::executionHash() const
+   TreeHash Block::executionRoot() const
    {
       check(transactions.size() == subjectiveData.size(), "block sections differ in length");
-      BlockHashes hashes;
+      BlockHashes hashes{header.previous};
       for (std::size_t i = 0; i < transactions.size(); ++i)
          hashes.pushTransaction({transactions[i].data(), transactions[i].size()},
                                 subjectiveData[i]);
@@ -481,15 +479,16 @@ namespace psibase
          hashes.pushFailedEvents(*failedEvents);
       if (deltaCommits)
          hashes.pushDeltaCommits(psio::to_pssz(*deltaCommits));
-      return hashes.executionHash();
+      return hashes.executionRoot();
    }
 
    Checksum256 Block::proofHashOf(const std::vector<std::vector<std::vector<char>>>& proofs)
    {
-      BlockHashes hashes;
+      // (no tree is made for it: the proofs are not under the tree)
+      Sha256Stream hash;
       for (const auto& p : proofs)
-         hashes.pushProofs(p);
-      return hashes.proofHash();
+         feedList(hash, p);
+      return hash.digest();
    }
 
    bool Block::bodyMatchesHeader() const
@@ -499,7 +498,7 @@ namespace psibase
          return false;
       if (proofs && proofHashOf(*proofs) != proofHash)
          return false;
-      return BlockHashes::trxHashOf(executionHash(), proofHash) == header.trxHash;
+      return BlockHashes::trxHashOf(executionRoot(), proofHash) == header.trxHash;
    }
 
    bool Block::bodyMatchesHeader(psio::pssz_view<Block> packed)
@@ -511,7 +510,9 @@ namespace psibase
       if (count != subjectiveData.size() || (proofs && proofs->size() != count))
          return false;
       const Checksum256 proofHash = packed.proofHash().unpack();
-      BlockHashes       hashes;
+      // (the tree is under the header's `previous`: a body is its
+      // header's only at the header's place in the chain)
+      BlockHashes       hashes{packed.header().previous().unpack()};
       if (proofs)
       {
          for (std::size_t i = 0; i < count; ++i)
@@ -519,7 +520,7 @@ namespace psibase
          if (hashes.proofHash() != proofHash)
             return false;
       }
-      // (as executionHash())
+      // (as executionRoot())
       for (std::size_t i = 0; i < count; ++i)
          hashes.pushTransaction(psio::bytes(transactions[i]), subjectiveData[i]);
       if (const auto record = packed.failedEvents())
@@ -528,7 +529,7 @@ namespace psibase
       // bytes, not unpacked and packed again
       if (const auto commits = packed.deltaCommits())
          hashes.pushDeltaCommits(psio::bytes(*commits));
-      return BlockHashes::trxHashOf(hashes.executionHash(), proofHash) ==
+      return BlockHashes::trxHashOf(hashes.executionRoot(), proofHash) ==
              packed.header().trxHash().unpack();
    }
 

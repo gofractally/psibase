@@ -704,14 +704,16 @@ pub struct BlockHeader {
     // Holds a sha256 of the current JointConsensus
     pub consensusState: Checksum256,
 
-    // The hash of the transactions in the block: of two hashes, one of
-    // what a node needs of the block's body to compute the state (the
-    // transactions and the subjective data recorded for them) and one of
-    // the proofs (doc/consensus/block-sections.md, [`crate::BlockHashes`]).
-    // It does not depend on execution, so it can be verified early. It is
-    // where `trxMerkleRoot` was and as long: a reader that knows the
-    // header as it was (a service compiled then) reads every member it
-    // knows.
+    // The hash of the transactions in the block: of the root of a tree
+    // over what a node needs of the block's body to compute the state
+    // (a leaf for each transaction with the subjective data recorded
+    // for it, and one for each section after the proofs) and of the hash
+    // of the proofs (doc/consensus/block-sections.md,
+    // [`crate::BlockHashes`]). One transaction can be shown to be in the
+    // block by a path of the tree, without the block's body. It does not
+    // depend on execution, so it can be verified early. It is where
+    // `trxMerkleRoot` was and as long: a reader that knows the header as
+    // it was (a service compiled then) reads every member it knows.
     pub trxHash: Checksum256,
 
     // The merkle root of events generated while processing the block.
@@ -863,9 +865,9 @@ pub struct StateDeltaRef {
 /// transactions were authorized. That section is the last member and
 /// optional: a block may travel and be stored without it, and is then
 /// still the same block, with the same id. `proofHash` stands for it: the
-/// header's `trxHash` is over the hash of the first two sections and
-/// `proofHash`, so a block without its proofs is verified against its
-/// header as a block with them is.
+/// header's `trxHash` is over the root of the tree of the first two
+/// sections and `proofHash`, so a block without its proofs is verified
+/// against its header as a block with them is.
 #[derive(
     Debug,
     Clone,
@@ -896,14 +898,14 @@ pub struct Block {
     /// service did not index): a section of its own, written when the
     /// index threads have finished the block. Present exactly when an
     /// index request of the block failed. The header's `trxHash` covers
-    /// it through the execution hash
+    /// it: it is a leaf of the tree, after the transactions'
     /// (doc/consensus/header-v2.md, section 10).
     pub failedEvents: Option<Vec<u8>>,
     /// The commits to delta sets this block includes
     /// (doc/consensus/delta-set-attestation.md, C2), in the order the
     /// block applies them. Present exactly when the block includes one.
-    /// The header's `trxHash` covers the section through the execution
-    /// hash, after the record of failed events.
+    /// The header's `trxHash` covers the section: it is a leaf of the
+    /// tree, after that of the record of failed events.
     pub deltaCommits: Option<Vec<DeltaCommit>>,
 }
 

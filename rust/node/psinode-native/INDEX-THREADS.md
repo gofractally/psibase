@@ -620,10 +620,10 @@ sizes are in [The record's form](#the-records-form).
 **Where in the block (PB-E-O7).** It is a section of the block of its
 own: the member `failedEvents` of `Block`, the last one, optional
 (`doc/consensus/header-v2.md`, section 10, M2 to M4). It is in no
-transaction's subjective data. The header commits to it: `executionHash`
-covers it after the last transaction, and `trxHash` is over
-`executionHash`. A block without a record has the bytes, the header and
-the id of a block without the member.
+transaction's subjective data. The header commits to it: the tree under
+`trxHash` has a leaf for it after the last transaction's
+(`doc/consensus/block-sections.md`, section 2). A block without a record
+has the bytes, the header and the id of a block without the member.
 
 - A block in which an index request failed has a record. Any other block
   has none, and that says that no event failed.
@@ -660,9 +660,9 @@ the id of a block without the member.
    block's state delta.
 4. On the producer it packs the record of failed events and puts it in
    the block's section `failedEvents`.
-5. Only then is the header computed: `executionHash` (the record is fed
-   after the last transaction), `trxHash`, the event root, the block id,
-   the signature.
+5. Only then is the header computed: the root of the tree (the record's
+   leaf is fed after the last transaction's), `trxHash`, the event root,
+   the block id, the signature.
 6. The status row, the block log entry and the `onBlock` callbacks follow
    as before.
 7. The trees of the index threads are put into the block's state, the
@@ -1040,7 +1040,7 @@ The rule for where the two meet is in the consensus pages, not here:
 
 - `doc/consensus/header-v2.md`, section 10, M1 to M5: the join comes
   first; the record of failed events is the block section `failedEvents`;
-  `executionHash` covers it; its place in the stored block, in
+  the tree under `trxHash` has its leaf; its place in the stored block, in
   `BlockPartsMessage` and in a block without proofs; the order of the
   checks.
 - `doc/consensus/state-deltas.md`, section 14: the events databases in a
@@ -1051,7 +1051,7 @@ What that means here:
 | Question the C++ agent raised | Answer |
 |---|---|
 | Where the record of failed events goes | Its own section, the last member of `Block`. Present exactly when an index request of the block failed. The producer writes it at the join |
-| What commits to it | `executionHash`: after the last transaction, `ff ff ff ff`, the record's length in 4 bytes, the record. No header member was added. A block without the section hashes as before |
+| What commits to it | The tree under `trxHash`: after the last transaction's leaf, the leaf `SHA-256( 02 ‖ the record )`. No header member was added. A block without the section hashes as before |
 | Replay and "unread subjective data" | The record is in no transaction's subjective data. Every transaction must have read every entry it has, as before index threads |
 | The order of closing | The join is the first thing `write_revision` does. `trxHash`, `eventMerkleRoot`, the id and the signature come after it |
 | Deltas of the `events` databases | Delta databases 3, 4, 5 are `events1`, `events2`, `events3`. The records are ordinary: puts, parts and removes. The removals of erased rows are remove records |
@@ -2339,8 +2339,9 @@ the tests, not a leak in the node.
    entry of the first transaction's subjective data.
    (PB-E-O7 recommended a field of the block; that is what it is
    now). Mine in it: the member's name and place (last in `Block`), the
-   marker `ff ff ff ff` in the hash, and that the stored block's fourth
-   part is always as it is.
+   marker `ff ff ff ff` in the hash (since gofractally/psibase#3278 the
+   record has a leaf of the tree instead, with the first byte `02`), and
+   that the stored block's fourth part is always as it is.
 8. **Only index requests have event numbers** (PB-E7 says every event).
    `emitEvent(kind, event)` events are not numbered and not in the record.
 9. **An instance is put back at the start of a block and after a failed
@@ -2493,7 +2494,8 @@ the tests, not a leak in the node.
       `Block`, after `proofs`. So a block with the section and without
       its proofs has a place for `proofs` in its fixed part.
     - The hash marker is `ff ff ff ff` in the place of a transaction's
-      length.
+      length. (Since gofractally/psibase#3278 the record has a leaf of
+      the tree instead, with the first byte `02`.)
     - The stored block's fourth part is `01` only, never deflated, and a
       row without the section ends where it ended before. The form byte
       of a row did not change.

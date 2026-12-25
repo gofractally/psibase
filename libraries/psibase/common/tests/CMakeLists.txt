@@ -22,6 +22,9 @@ if(DEFINED IS_NATIVE)
         block_sections.cpp
         delta_attest.cpp
         state_checksum.cpp
+        transaction_tree.cpp
+        transaction_tree_vectors.cpp
+        block_tree.cpp
         push_refusal.cpp
         zip.cpp
     )
@@ -33,6 +36,7 @@ if(DEFINED IS_NATIVE)
         PSIBASE_BLOCK_HEADER_V2_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/../../../../doc/consensus/vectors/block-header-v2.json"
         PSIBASE_BLOCK_SECTIONS_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/../../../../doc/consensus/vectors/block-sections.json"
         PSIBASE_DELTA_ATTEST_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/../../../../doc/consensus/vectors/delta-attest.json"
+        PSIBASE_TRANSACTION_TREE_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/../../../../doc/consensus/vectors/transaction-tree.json"
         PSIBASE_STATE_CHECKSUM_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/../../../../doc/consensus/vectors/state-checksum.json"
         PSIBASE_FILES_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/../../../../packages/user/Ipfs/vectors"
         PSIBASE_HOST_API_TABLE="${CMAKE_CURRENT_SOURCE_DIR}/../../../../doc/consensus/host-api.json")
