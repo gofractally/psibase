@@ -483,6 +483,8 @@ export const KEY_WRONG = "This is not the secret key of this node's admin.";
 export const KEY_REMOVED = "This secret key was removed from this node's admins.";
 export const KEY_WAITING =
     "This secret key is waiting for another admin to approve it before it can unlock this node.";
+/** The node's answer to a key's `begin` names another host than this page's own: nothing is signed for it (src/lib/admin-key-route.ts). */
+export const KEY_OTHER_NODE = "This page is not the admin page of the node that answered.";
 export const KEY_NOT_SEALED =
     "This page could not seal the secret key for the node, so nothing was changed. Try again.";
 

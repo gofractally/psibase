@@ -529,7 +529,7 @@ test("the host a proof names is this page's own, as the browser has it", async (
     assert.match(gate, /const keys = keyRoute\(undefined, pageCurve, window\.location\.hostname\);/);
     const route = readFileSync(new URL("../src/lib/admin-key-route.ts", import.meta.url), "utf8").replace(/^\s*(\/\/|\*|\/\*).*$/gm, "");
     // (The answer's name is compared and never used: no proof is given a host that came from an answer.)
-    assert.doesNotMatch(route, /host:\s*(b|begun|body|reply)\b[.\w]*rpId|host:\s*begun\.host/);
+    assert.doesNotMatch(route, /host:\s*(b|begun|body|reply)\b/);
 });
 
 test("a test node is signed in to from a browser by a secret key, and no passkey is asked for", async () => {

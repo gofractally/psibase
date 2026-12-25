@@ -120,8 +120,11 @@ const tabStore = () => {
 };
 
 const node = adminLogin();
-/** The requests of an admin who is a secret key (src/lib/admin-key-route.ts): the key's screens are handed these, the passkey's the others. */
-const keys = keyRoute(undefined, pageCurve);
+/**
+ * The requests of an admin who is a secret key (src/lib/admin-key-route.ts): the key's screens are handed these,
+ * the passkey's the others. What a key signs names this page's own host, as the browser has it.
+ */
+const keys = keyRoute(undefined, pageCurve, window.location.hostname);
 
 /** What the admin pages know of the sign-in. */
 interface AdminLoginContext {

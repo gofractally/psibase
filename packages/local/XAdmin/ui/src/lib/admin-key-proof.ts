@@ -76,7 +76,7 @@ export interface Curve {
 /** What a proof is for. */
 export interface ProofFor {
     purpose: "enroll" | "sign-in";
-    /** The admin host, as the node named it with the challenge (`rpId`). */
+    /** The admin host: THIS PAGE'S OWN host name, never one taken from an answer (src/lib/admin-key-route.ts). */
     host: string;
     /** The node's challenge, as the text it sent. */
     challenge: string;

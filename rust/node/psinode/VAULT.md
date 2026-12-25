@@ -138,6 +138,14 @@ options"); the passkey stays the first.
   one challenge, that purpose, that host and that box. x-admin checks it
   before the vault is asked anything, so a request without the key uses
   up none of the vault's wrong tries (step 7).
+- The host in the proof is the admin page's own, as the browser has it
+  (its name without a port), and x-admin checks the proof against the
+  host the request came to (without its port). The page never signs a
+  host that an answer names: the challenge's answer says which admin host
+  gave it, and where that is not the page's own host the page signs
+  nothing and seals nothing ("This page is not the admin page of the node
+  that answered."). A passkey has the same from the browser, which gives
+  an assertion only for the page's own host.
 - x-admin keeps one admin, of one kind. Its state says which, and the
   routes of the other kind refuse in words.
 - Nothing made from the key is told to anybody who is not signed in with
