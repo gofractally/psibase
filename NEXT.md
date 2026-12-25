@@ -17,6 +17,8 @@ of consensus can be built against them now, while the long test runs for landing
 by the hash of its code and uploaded, how the budget for a transaction's proofs is stated, what
 a key signs, and which of it is fixed and which may still move. The vector files it names are
 under `doc/consensus/vectors/`.
+`doc/consensus/claims-build.md` is for builders of the nodes and services: the steps, and
+where each rule is enforced.
 
 **Not yet true of the code on this branch:** the libraries and both nodes still pack and check
 the OLD bytes (a 15-byte header, a claim that names an account). The table below says when
@@ -33,7 +35,7 @@ that changes, member by member.
 | Home's settings | #3294 | #3293 | whole |
 | The compare tool: lines made anew in every run | #3295 | #3077 | whole |
 | The new bytes: document and vector files | to come | #3275, #3274 | whole |
-| The new rules as functions of the Rust library (`rust/psibase/src/claims.rs`) | to come | #3275 | whole |
+| The new rules as functions of the Rust library (`claims.rs`) | to come | #3275 | whole |
 | The header's new type in both libraries, both nodes, Transact | to come | #3275 | not yet |
 | Claims by code id; code stored compressed | to come | #3275, #2480 | not yet |
 | The budget metered and billed; the size claim of a `setCode` | to come | #3275, #2480 | not yet |
