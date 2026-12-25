@@ -72,17 +72,25 @@
 //
 // THE CHAIN is any that bills and whose sign-up is open with the development sign-in, with the wallet installed:
 // tools/page-load/boot-chain.sh boots one. AND THE ACTIVITY PACKAGE, which is in no default set yet:
-// `psibase install Activity` on that chain. Its certificate is the developer CA's, which the system trusts.
+// `psibase install Activity` on that chain. Its certificate is the developer CA's, which the system trusts, and so
+// the browser does. NODE DOES NOT, and step 5 sends a push on to the node FROM THIS PROGRAM (Playwright's
+// `route.fetch` is Node's own request, not the browser's): so NODE_EXTRA_CA_CERTS names that CA's certificate, as for
+// the other walks that ask the node themselves (signin-lib.mjs). This program asks the node once from Node before it
+// starts anything; where Node does not trust the node's certificate it says so in one line and does not start.
 //
-//   PSIBASE_HOST=<host> [PLAYWRIGHT_CORE=<a directory that holds node_modules/playwright-core>]
-//   [CHROME=<Chromium's executable>] [SHOTS=<dir>]
+//   PSIBASE_HOST=<host> NODE_EXTRA_CA_CERTS=~/.psibase-dev-ca/ca.pem
+//   [PLAYWRIGHT_CORE=<a directory that holds node_modules/playwright-core>] [CHROME=<Chromium's executable>]
+//   [SHOTS=<dir>]
 //       node signed-log.mjs <https-port> [name]
 //
 // (with signup-steps.mjs beside it: the way through a sign-up is that file's; and proof-reader.mjs: this program's own
 // reader of a proof, held to doc/consensus/vectors/inclusion-proof.json by `node --test proof-reader.test.mjs`).
-// Every step prints "ok" or "FAIL"; the first failure ends the run with what the pages said.
+// Every step prints "ok" or "FAIL"; the first failure ends the run with what the pages said and "N passed, M failed".
+// NOTHING ENDS THIS PROGRAM WITHOUT A LINE: what fails inside a route of this program's (step 5) is that step's FAIL,
+// and a rejection that nobody awaited is said in a line of its own and counted as a failure.
 import { createHash } from "node:crypto";
 import fs from "node:fs";
+import https from "node:https";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
@@ -95,12 +103,43 @@ if (!/^\d+$/.test(port ?? "") || !host) {
     console.error("usage: PSIBASE_HOST=<host> node signed-log.mjs <https-port> [name]   (the chain to test against; there are no defaults)");
     process.exit(2);
 }
+// NOTHING ENDS THIS PROGRAM WITHOUT A LINE. A rejection that nobody awaited (Playwright calls a route's handler and
+// nobody hears what becomes of it) is said in a line of its own and counted as a failure. ONLY THE FIRST LINE of what
+// such a thing says is printed: under it Playwright's "Call log" repeats the request's headers, the session's token
+// among them.
+const firstLine = (e) => String(e?.message ?? e).split("\n")[0].slice(0, 300);
+let stray = 0;
+process.on("unhandledRejection", (e) => {
+    stray += 1;
+    console.log(`FAIL a rejection that nobody awaited — ${firstLine(e)}`);
+});
 const { chromium } = createRequire(process.env.PLAYWRIGHT_CORE ? path.join(process.env.PLAYWRIGHT_CORE, "/") : path.join(process.cwd(), "/"))("playwright-core");
 const rand = () => Array.from({ length: 5 }, () => "aeinorst"[Math.floor(Math.random() * 8)]).join("");
 const A = process.argv[3] ?? `log${rand()}${Math.floor(Math.random() * 10)}`;
 const root = `${host}:${port}`;
 const WALLET = "tokens";
 const origin = (app) => `https://${app}.${root}`;
+// THIS PROGRAM'S OWN REQUEST TO THE NODE, made once before anything is started. Step 5 makes one like it (the header
+// says why), and a run that Node's own trust would end there does not start. Any answer will do: what is asked about
+// is the connection.
+const unanswered = await new Promise((done) => {
+    const request = https.get(`${origin("transact")}/common/chainid`, { agent: false, timeout: 10000 }, (answer) => {
+        answer.resume();
+        done(undefined);
+    });
+    request.on("timeout", () => request.destroy(new Error("no answer in 10 s")));
+    request.on("error", done);
+});
+if (unanswered) {
+    const why = unanswered.code ?? firstLine(unanswered);
+    const named = process.env.NODE_EXTRA_CA_CERTS ? "NODE_EXTRA_CA_CERTS is set, and Node still does not trust" : "NODE_EXTRA_CA_CERTS is not set, and Node does not trust";
+    console.error(
+        /CERT|LEAF_SIGNATURE/.test(String(unanswered.code ?? ""))
+            ? `signed-log.mjs: ${named} the certificate of ${origin("transact")} (${why}): name the ca.pem of the CA that signed it (step 5 sends a push on to the node from this program). Nothing was started.`
+            : `signed-log.mjs: this program's own request to ${origin("transact")} was not answered (${why}). Nothing was started.`,
+    );
+    process.exit(2);
+}
 const shots = process.env.SHOTS;
 if (shots) fs.mkdirSync(shots, { recursive: true });
 const exe =
@@ -192,7 +231,7 @@ const step = async (label, fn) => {
             console.log(`     at ${p.url().replace(/#.*/, "#<fragment>").slice(0, 200)}: "${(await p.locator("body").innerText().catch(() => "")).replace(/\s+/g, " ").slice(0, 300)}"`);
         }
         for (const line of log.slice(from).slice(-25)) console.log(`     ${line}`);
-        console.log(`\n${passed} passed, 1 failed`);
+        console.log(`\n${passed} passed, ${1 + stray} failed`);
         await browser.close();
         process.exit(1);
     }
@@ -364,10 +403,21 @@ await step("PROVEN TO THE SENDER: the node's answer carries its proof; this prog
 
 await step("A PROOF CHANGED ON THE WAY: one bit of the proof in the node's answer is changed before the browser has it; the row says the proof did not hold and at which step, says nothing proven, and keeps the node's word", async () => {
     const seen = { pushes: 0, asked: 0 };
+    // WHAT FAILS INSIDE ONE OF THIS STEP'S ROUTES IS THIS STEP'S FAILURE. Nobody awaits a route's handler, so what
+    // fails there is kept (`seen.failed`: its first line, `firstLine` says why), the request the route held is
+    // aborted, so that the page is answered and does not wait, and the step says it before anything else.
+    const guarded = (what, handle) => async (route) => {
+        try {
+            await handle(route);
+        } catch (e) {
+            seen.failed ??= `${what}: ${firstLine(e)}`;
+            await route.abort().catch(() => {});
+        }
+    };
     // THE NODE'S ANSWER TO THE PUSH, with one bit of its proof changed: in the answer's own text, one hex digit for
     // another, so that nothing else of it is touched. (The browser's own question before a request to another
     // origin is not the push.)
-    const onPush = async (route) => {
+    const onPush = guarded("this program could not send the push on to the node and hand its answer to the browser", async (route) => {
         if (route.request().method() !== "POST") return route.continue();
         const response = await route.fetch();
         const text = await response.text();
@@ -392,18 +442,23 @@ await step("A PROOF CHANGED ON THE WAY: one bit of the proof in the node's answe
         delete headers["content-encoding"];
         delete headers["content-length"];
         await route.fulfill({ status: response.status(), headers, body });
-    };
+    });
     // A QUESTION TO THE NODE FOR THE PROOF, while this step looks, is not let through: asked again, the node gives the
     // proof as it is, and the row would rightly say proven before this step has read it.
-    const onAsk = (route) => {
+    const onAsk = guarded("this program could not stop a question to the node for a proof", (route) => {
         if (route.request().method() !== "POST") return route.continue();
         seen.asked += 1;
         return route.abort();
-    };
+    });
     await context.route("**/push_transaction*", onPush);
     await context.route("**/tx_proof*", onAsk);
     try {
-        const made = await pushedBy(() => page.evaluate(() => window.plugin.call("send", { token: 1, to: "prod", amount: "0.5000", memo: "its proof changed on the way", require_ack: false })));
+        const made = await pushedBy(() => page.evaluate(() => window.plugin.call("send", { token: 1, to: "prod", amount: "0.5000", memo: "its proof changed on the way", require_ack: false }))).catch((e) => {
+            // (A push this program's route had to abort fails in the page too: the route's own failure is the reason.)
+            check(!seen.failed, seen.failed);
+            throw e;
+        });
+        check(!seen.failed, seen.failed);
         check(made.sent.length === 1 && seen.pushes === 1, `${made.sent.length} transactions were pushed for one transfer, and ${seen.pushes} passed this program's route`);
         check(seen.change, `the answer went to the browser as the node gave it: ${seen.why}`);
         const pushed = made.sent[0];
@@ -615,6 +670,7 @@ await step("SIGNED OUT, the log is not read, and it is kept: the wallet's page i
     return `the page: ${said.code}; ${has} rows kept`;
 });
 
-console.log(`\n${passed} passed, 0 failed`);
+console.log(`\n${passed} passed, ${stray} failed`);
 console.log(`account: ${A}; ${pushes.length} transactions pushed by the browser`);
 await browser.close();
+if (stray) process.exit(1);
