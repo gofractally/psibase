@@ -27,7 +27,7 @@ struct Args {
     sdk: PathBuf,
 }
 
-fn private_dir(path: &Path) -> io::Result<()> {
+pub(super) fn private_dir(path: &Path) -> io::Result<()> {
     let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
     {
@@ -37,10 +37,10 @@ fn private_dir(path: &Path) -> io::Result<()> {
     builder.create(path)
 }
 
-struct Scratch(PathBuf);
+pub(super) struct Scratch(pub(super) PathBuf);
 
 impl Scratch {
-    fn new(parent: &Path) -> Result<Self> {
+    pub(super) fn new(parent: &Path) -> Result<Self> {
         let mut id = [0u8; 16];
         SystemRandom::new()
             .fill(&mut id)
@@ -58,7 +58,7 @@ impl Drop for Scratch {
 
 // Use the same source exclusions as the browser. Only ordinary files enter
 // the snapshot. A changed input cannot alter the tree while Node reads it.
-fn snapshot(input: &Path, target: &Path, remaining: &mut u64, depth: u8) -> Result<()> {
+pub(super) fn snapshot(input: &Path, target: &Path, remaining: &mut u64, depth: u8) -> Result<()> {
     ensure!(
         depth <= 11,
         "project is nested too deeply for the release verifier"
@@ -125,7 +125,7 @@ fn snapshot(input: &Path, target: &Path, remaining: &mut u64, depth: u8) -> Resu
 // An ordinary rename can replace an existing empty directory on Unix.
 // No-replace is checked by the filesystem even if another build finishes first.
 #[cfg(any(target_vendor = "apple", target_os = "linux"))]
-fn install(from: &Path, to: &Path) -> io::Result<()> {
+pub(super) fn install(from: &Path, to: &Path) -> io::Result<()> {
     use std::{ffi::CString, os::unix::ffi::OsStrExt};
     let source = CString::new(from.as_os_str().as_bytes())?;
     let dest = CString::new(to.as_os_str().as_bytes())?;
@@ -154,7 +154,7 @@ fn install(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 #[cfg(not(any(target_vendor = "apple", target_os = "linux")))]
-fn install(from: &Path, to: &Path) -> io::Result<()> {
+pub(super) fn install(from: &Path, to: &Path) -> io::Result<()> {
     private_dir(to)?;
     for child in fs::read_dir(from)? {
         let child = child?;
@@ -163,7 +163,7 @@ fn install(from: &Path, to: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn grant(path: &Path) -> Result<&str> {
+pub(super) fn grant(path: &Path) -> Result<&str> {
     let name = path.to_str().context("SDK and build paths must be UTF-8")?;
     ensure!(
         !name.contains('*'),
@@ -172,15 +172,12 @@ fn grant(path: &Path) -> Result<&str> {
     Ok(name)
 }
 
-fn build(args: Args) -> Result<()> {
+pub(super) fn trusted_sdk(path: &Path) -> Result<(PathBuf, PathBuf)> {
     ensure!(
-        args.sdk.is_absolute(),
+        path.is_absolute(),
         "select your trusted SDK by absolute path with --sdk"
     );
-    let sdk = args
-        .sdk
-        .canonicalize()
-        .context("locating the trusted SDK")?;
+    let sdk = path.canonicalize().context("locating the trusted SDK")?;
     let helper = sdk
         .join("pside.mjs")
         .canonicalize()
@@ -189,7 +186,11 @@ fn build(args: Args) -> Result<()> {
         helper.starts_with(&sdk) && helper.is_file(),
         "pside.mjs must be installed in the trusted SDK"
     );
-    let project: PathBuf = args.project.components().collect();
+    Ok((sdk, helper))
+}
+
+pub(super) fn source_dir(path: &Path, sdk: &Path, helper: &Path) -> Result<PathBuf> {
+    let project: PathBuf = path.components().collect();
     ensure!(
         project.symlink_metadata()?.is_dir(),
         "choose a project directory without links"
@@ -204,7 +205,11 @@ fn build(args: Args) -> Result<()> {
         "expected pside.json in the project directory"
     );
 
-    let dest = std::env::current_dir()?.join(&args.out);
+    Ok(project)
+}
+
+pub(super) fn new_destination(out: &Path, project: Option<&Path>) -> Result<(PathBuf, PathBuf)> {
+    let dest = std::env::current_dir()?.join(out);
     let parent = dest
         .parent()
         .context("choose a new release directory")?
@@ -212,7 +217,7 @@ fn build(args: Args) -> Result<()> {
         .context("locating the output parent directory")?;
     let dest = parent.join(dest.file_name().context("choose a new release directory")?);
     ensure!(
-        !dest.starts_with(&project),
+        !project.is_some_and(|p| dest.starts_with(p)),
         "choose an output outside the source project"
     );
     match dest.symlink_metadata() {
@@ -221,6 +226,13 @@ fn build(args: Args) -> Result<()> {
         Err(e) => return Err(e.into()),
     }
 
+    Ok((parent, dest))
+}
+
+fn build(args: Args) -> Result<()> {
+    let (sdk, helper) = trusted_sdk(&args.sdk)?;
+    let project = source_dir(&args.project, &sdk, &helper)?;
+    let (parent, dest) = new_destination(&args.out, Some(&project))?;
     let node = super::pside_verify::node()?.canonicalize()?;
     ensure!(
         !node.starts_with(&project),

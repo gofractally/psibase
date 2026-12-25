@@ -32,6 +32,7 @@ mod networks;
 mod node;
 mod outside;
 mod pql;
+mod pside_agent;
 mod pside_build;
 mod pside_ui;
 mod pside_verify;
@@ -1206,6 +1207,9 @@ async fn run(cli: Cli) -> Result<()> {
         Command::App(words) => {
             // The operator chooses a trusted local SDK for these commands.
             // They never dispatch through a downloaded app plugin.
+            if matches!(&words[..], [app, cmd, ..] if app == "pside" && cmd == "agent") {
+                return pside_agent::run(&words[2..]);
+            }
             if matches!(&words[..], [app, cmd, ..] if app == "pside" && cmd == "build") {
                 return pside_build::run(&words[2..]);
             }

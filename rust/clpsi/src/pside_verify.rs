@@ -47,6 +47,11 @@ fn remote(args: &Args) -> Result<Option<&str>> {
         (Some(name), Some(_)) if !psibase_broker::valid_app(name) => bail!("invalid app account"),
         (Some(_), Some(url)) => url,
     };
+    validate_origin(network)?;
+    Ok(Some(network))
+}
+
+pub(super) fn validate_origin(network: &str) -> Result<()> {
     let origin = url::Url::parse(network).context("invalid --network URL")?;
     let host = origin.host_str().context("missing --network host")?;
     let loopback =
@@ -60,7 +65,7 @@ fn remote(args: &Args) -> Result<Option<&str>> {
     {
         bail!("use an HTTPS network origin without credentials, query or path (HTTP allowed for localhost)");
     }
-    Ok(Some(network))
+    Ok(())
 }
 
 // Trust an extra issuer only for a requested network read. Keep the Node
@@ -77,6 +82,30 @@ fn attach_ca(child: &mut Command, pem: &Path) -> Result<()> {
     child
         .env("NODE_EXTRA_CA_CERTS", name)
         .arg(format!("--allow-fs-read={name}"));
+    Ok(())
+}
+
+pub(super) fn allow_network(
+    child: &mut Command,
+    executable: &Path,
+    sdk: &Path,
+    network: bool,
+) -> Result<()> {
+    if network {
+        if let Some(pem) = env::var_os("CLPSI_PSIDE_CA") {
+            attach_ca(child, Path::new(&pem))?;
+        }
+    }
+    // Later Node releases control outbound traffic separately. Grant it
+    // only to the explicit remote mode on runtimes supporting the flag.
+    let help = Command::new(executable)
+        .env_clear()
+        .current_dir(&sdk)
+        .arg("--help")
+        .output()?;
+    if String::from_utf8_lossy(&help.stdout).contains("--allow-net") {
+        child.arg("--allow-net");
+    }
     Ok(())
 }
 
@@ -130,19 +159,7 @@ fn command(args: &Args, executable: &Path) -> Result<Command> {
         child.arg(format!("--allow-fs-read={name}"));
     }
     if network.is_some() {
-        if let Some(pem) = env::var_os("CLPSI_PSIDE_CA") {
-            attach_ca(&mut child, Path::new(&pem))?;
-        }
-        // Later Node releases control outbound traffic separately. Grant it
-        // only to the explicit remote mode on runtimes supporting the flag.
-        let help = Command::new(executable)
-            .env_clear()
-            .current_dir(&sdk)
-            .arg("--help")
-            .output()?;
-        if String::from_utf8_lossy(&help.stdout).contains("--allow-net") {
-            child.arg("--allow-net");
-        }
+        allow_network(&mut child, executable, &sdk, true)?;
     }
     child.arg(helper).arg("verify");
     if let Some(url) = network {
