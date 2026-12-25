@@ -24,6 +24,13 @@ use std::path::{Path, PathBuf};
 /// (file, function) -> how many times. THE LIST. Each entry says what was
 /// consulted before the word is said.
 const SAYS_THE_USER_ALLOWED: &[(&str, &str, usize)] = &[
+    // App Store. One approval for this origin, sender, release folder and
+    // expected CID, consumed on the App Store page before activation.
+    (
+        "packages/user/AppStore/client-plugin/src/release.rs",
+        "request_release",
+        1,
+    ),
     // NFT. `Allowed::Once` only after erase_if consumed an approval from NFT's
     // own page for this app on its own page, signer, operation, NFT, recipient
     // and memo. Credit and uncredit also check the issuer and current owner.

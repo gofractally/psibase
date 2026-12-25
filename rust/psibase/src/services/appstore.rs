@@ -7,6 +7,13 @@
 pub mod service {
     use crate::{AccountNumber, Audience};
 
+    /// Publish the sender's staged folder as its site, if its content id
+    /// still equals `expected`. Preserve an active listing of `/site`.
+    #[action]
+    fn release(folder: String, expected: String) {
+        unimplemented!()
+    }
+
     /// The sender lists itself as an app, or brings its listing up to
     /// date: `folder` is where its listing is in its files (`/site` for a
     /// deployed app folder). The sender must have a site.

@@ -2465,3 +2465,217 @@ fn the_lists_in_the_events_are_within_what_they_declare() {
     assert!(pre.len() <= psibase::MAX_UI_EVENT_DATA);
     assert_eq!(AppStoreUi::MASK, 0b11111);
 }
+
+#[psibase::test_case(packages("AppStore"))]
+fn release_requires_the_owner_and_exact_staged_folder(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let accounts = apps(&chain, &["todo", "other"]);
+    let (app, other) = (accounts[0], accounts[1]);
+    let folder = "/todo-1.2";
+    let owner = Wrapper::push_from(&chain, app);
+    let id = upload(&chain, app, folder, &[("site/index.html", b"one")]);
+    let missing = Wrapper::push_from(&chain, other);
+    // Knowing a staging path and its CID does not grant control of the site.
+    assert!(error!(missing.release(folder.into(), id.clone())).contains("no such release folder"));
+    assert!(error!(ipfs::Wrapper::push_from(&chain, other).releaseSite(
+        app,
+        folder.into(),
+        id.clone()
+    ))
+    .contains("only App Store"));
+    // Even App Store cannot publish a folder on its own initiative.
+    assert!(error!(ipfs::Wrapper::push_from(&chain, STORE).releaseSite(
+        app,
+        folder.into(),
+        id.clone()
+    ))
+    .contains("missing owner's"));
+    for path in [
+        "/site",
+        "/apps",
+        "/",
+        "//todo-1.2",
+        "todo-1.2",
+        "/todo-1.2/",
+        "/nested/release",
+        "/..",
+        "/.hidden",
+        "/bad\\name",
+    ] {
+        assert!(error!(owner.release(path.into(), id.clone())).contains("invalid release folder"));
+    }
+    assert!(error!(owner.release(folder.into(), String::new())).contains("expected a folder"));
+    let empty = ipfs::Wrapper::push_from(&chain, app)
+        .putFolder(vec![])
+        .get()?;
+    ipfs::Wrapper::push_from(&chain, app)
+        .setPath("/empty".into(), empty.clone())
+        .get()?;
+    assert!(error!(owner.release("/empty".into(), empty)).contains("empty release"));
+    let actual = upload(&chain, app, folder, &[("site/index.html", b"two")]);
+    assert!(error!(owner.release(folder.into(), id)).contains("release folder changed"));
+    let read = |who, path: &str| {
+        r_ipfs::Wrapper::push(&chain)
+            .resolve(who, path.into(), String::new())
+            .get()
+            .unwrap()
+            .map(|r| r.handle)
+    };
+    assert_eq!(read(app, "site"), None);
+    assert_eq!(read(other, "site"), None);
+    assert_eq!(read(app, folder), Some(actual.clone()));
+    owner.release(folder.into(), actual.clone()).get()?;
+    assert_eq!(read(app, "site"), Some(actual.clone()));
+    assert_eq!(read(app, folder), Some(actual));
+    assert_eq!(read(other, "site"), None);
+    assert!(row(&chain, app).is_none());
+    Ok(())
+}
+
+#[psibase::test_case(packages("AppStore"))]
+fn release_refreshes_only_an_active_site_listing(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let app = apps(&chain, &["todo"])[0];
+    let owner = Wrapper::push_from(&chain, app);
+    let first = deploy(&chain, app, "/first", "one", true);
+    assert_eq!(list(&chain, app, "/site", "To do", "productivity"), "");
+    let before = row(&chain, app).unwrap();
+    // Even a release containing a server file only changes the site. This
+    // file is deliberately not valid code and cannot be installed.
+    let id = upload(
+        &chain,
+        app,
+        "/second",
+        &[
+            ("site/index.html", b"two"),
+            ("server/service.wasm", b"invalid"),
+            ("profile.json", PROFILE.as_bytes()),
+        ],
+    );
+    assert!(
+        error!(owner.release("/second".into(), first.clone())).contains("release folder changed")
+    );
+    assert_eq!(row(&chain, app), Some(before.clone()));
+    let site = || {
+        r_ipfs::Wrapper::push(&chain)
+            .resolve(app, "site".into(), "".into())
+            .get()
+            .unwrap()
+            .unwrap()
+            .handle
+    };
+    assert_eq!(site(), first);
+    chain.start_block_after(Seconds::from_ticks(100).into());
+    owner.release("/second".into(), id.clone()).get()?;
+    let after = row(&chain, app).unwrap();
+    assert_eq!(site(), id);
+    assert!(after.updated > before.updated);
+    assert_eq!(
+        after,
+        Listing {
+            site_id: id.clone(),
+            folder_id: id.clone(),
+            updated: after.updated,
+            ..before
+        }
+    );
+    owner.release("/second".into(), id.clone()).get()?;
+    assert_eq!(row(&chain, app), Some(after.clone()));
+    // Direct Files deployment remains possible. A later App Store release
+    // does not republish an already stale listing.
+    ipfs::Wrapper::push_from(&chain, app)
+        .deploy("/first".into(), vec![], true)
+        .get()?;
+    let third = upload(&chain, app, "/third", &[("site/index.html", b"three")]);
+    owner.release("/third".into(), third.clone()).get()?;
+    assert_eq!(site(), third);
+    assert_eq!(row(&chain, app), Some(after));
+    assert!(owner.refresh(app).get()?);
+    assert!(row(&chain, app).is_none());
+    Ok(())
+}
+
+#[psibase::test_case(packages("AppStore"))]
+fn release_from_app_storage_still_needs_the_owners_exact_approval(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let accounts = apps(&chain, &["todo", "pside"]);
+    let (owner, editor) = (accounts[0], accounts[1]);
+    let files = ipfs::Wrapper::push_from(&chain, owner);
+    let app = Wrapper::push_from(&chain, owner);
+    let old = deploy(&chain, owner, "/first", "original", true);
+    let site = || {
+        r_ipfs::Wrapper::push(&chain)
+            .resolve(owner, "site".into(), String::new())
+            .get()
+            .unwrap()
+            .unwrap()
+            .handle
+    };
+    let version = "preview-42";
+    let staged = "/apps/pside/preview-42";
+    let next = upload(&chain, owner, "/upload", &[("site/index.html", b"second")]);
+    // Exactly what the Files plugin does when storing on the editor's behalf.
+    assert!(error!(files.setAppPath(editor, version.into(), next.clone())).contains("no grant"));
+    files.grant(editor, 100_000).get()?;
+    files
+        .setAppPath(editor, version.into(), next.clone())
+        .get()?;
+    assert_eq!(site(), old);
+    for path in [
+        "/apps/pside",
+        "/apps/pside/",
+        "/apps/pside/../x",
+        "/apps/../x",
+        "/apps//preview",
+        "/apps/pside//preview",
+        "/apps/pside/preview/more",
+        "/apps/_name/x",
+        "/apps/pside+1/x",
+        "/apps/#0000000000000000/x",
+        "/apps/my--app/x",
+        "/apps/PSIDE/x",
+        "/apps/pside/.preview",
+        "/apps/abcdefghijklmnopqrstuvwxy/x",
+    ] {
+        assert!(error!(app.release(path.into(), next.clone())).contains("invalid release folder"));
+    }
+    // A storage grant is neither authority over this site's address nor
+    // permission for the editor to call Files' reserved publishing action.
+    assert!(
+        error!(Wrapper::push_from(&chain, editor).release(staged.into(), next.clone()))
+            .contains("no such release folder")
+    );
+    assert!(error!(ipfs::Wrapper::push_from(&chain, editor).releaseSite(
+        owner,
+        staged.into(),
+        next.clone()
+    ))
+    .contains("only App Store"));
+    assert!(error!(ipfs::Wrapper::push_from(&chain, STORE).releaseSite(
+        owner,
+        staged.into(),
+        next.clone()
+    ))
+    .contains("missing owner's"));
+    let changed = upload(
+        &chain,
+        owner,
+        "/replacement",
+        &[("site/index.html", b"third")],
+    );
+    files
+        .setAppPath(editor, version.into(), changed.clone())
+        .get()?;
+    assert!(error!(app.release(staged.into(), next)).contains("release folder changed"));
+    assert_eq!(site(), old);
+    app.release(staged.into(), changed.clone()).get()?;
+    assert_eq!(site(), changed);
+    // The published site is a snapshot. Later app writes cannot change it.
+    files.setAppPath(editor, version.into(), old).get()?;
+    assert_eq!(site(), changed);
+    assert!(row(&chain, owner).is_none());
+    Ok(())
+}

@@ -195,9 +195,27 @@ pub mod live {
     }
 }
 
+/// One exact site publication. The broker supplies both identities.
+/// The page gets this information from the request record, never the URL.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct ReleaseRequest {
+    pub id: String,
+    pub app: String,
+    pub account: String,
+    pub folder: String,
+    pub expected: String,
+}
+
 interface! {
     pub trait Api = "appstore" {
         fn login(user: String, service: String, chain: String);
+
+        /// Another app's plugin asks to publish one named release from
+        /// its own folder in Files, in the transaction it opened.
+        fn request_release(tx: u64, name: String, expected: String);
+        /// The store's own approval page reads and decides a pending release.
+        fn release_request(id: String) -> ReleaseRequest;
+        fn answer_release(id: String, allow: bool);
 
         /// A LIVE QUERY of this app's own view (the dock speaks as it):
         /// `query` is a request prepared against the schema this plugin

@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta name="referrer" content="no-referrer">
+        <meta name="psibase-plugins" content="host-only">
+        <title>Review a site release · App Store</title>
+        <link rel="stylesheet" href="/approve.css">
+    </head>
+    <body>
+        <main>
+            <header>
+                <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M3 10v10h18V10M9 20v-6h6v6M4 4h16l2 5a2.5 2.5 0 0 1-5 0 2.5 2.5 0 0 1-5 0 2.5 2.5 0 0 1-5 0 2.5 2.5 0 0 1-5 0Z"/>
+                </svg>
+                App Store
+            </header>
+            <section id="request" hidden>
+                <h1>Publish this site?</h1>
+                <p><strong id="app"></strong> asks to replace the public site of <strong id="account"></strong>.</p>
+                <dl>
+                    <dt>Folder in Files</dt>
+                    <dd id="folder"></dd>
+                    <dt>Content ID</dt>
+                    <dd id="expected"></dd>
+                </dl>
+                <p>This release can change the pages and client software visitors use and update an existing listing. It cannot install server code or create a listing.</p>
+                <p class="note">Only approve a release you trust. Approval covers this folder and content ID once.</p>
+                <div class="actions">
+                    <button id="deny" type="button">Decline</button>
+                    <button id="allow" type="button">Publish once</button>
+                </div>
+            </section>
+            <p id="status" role="status">Opening release request…</p>
+        </main>
+        <script type="module" src="/approve.js"></script>
+    </body>
+</html>
