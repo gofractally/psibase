@@ -390,6 +390,10 @@ TEST_CASE("The head a signer reads names a block of the record, and what is sign
    REQUIRE(reply.status == HttpStatus::ok);
    CHECK(reply.contentType == "application/octet-stream");
    CHECK(reply.body.size() == 67);
+   // A head is never taken from a cache: an old one names a block the
+   // chain's record no longer holds
+   CHECK(HttpHeader::get(reply.headers, "Cache-Control") ==
+         std::optional<std::string_view>{"no-store"});
    REQUIRE(psio::validate_pssz<SigningHead>(reply.body).ok());
    const auto head = psio::from_pssz<SigningHead>(reply.body);
 
