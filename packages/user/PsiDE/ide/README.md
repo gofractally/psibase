@@ -65,7 +65,7 @@ The bundled `vim.mjs` contains the third-party notices. To rebuild only this opt
 
 ## Edit with AI
 
-Click **AI** to work with the current project or **New app · empty project** to start from zero. Inside Home, choose **Connect in AI** to set up OpenAI or a local model in Vault. Close AI and use **Refresh models** in PsiDE. Each app needs its own permission to use the model. The [assistant guide](AI-assistant.md) covers the available models, local setup and limits. Review each proposed change and run the checks before opening a separate copy.
+Click **AI** to work with the current project or **New app · empty project** to start from zero. Inside Home, choose **Connect in AI** to add OpenAI, Claude, Gemini, Grok or local models. Close AI and use **Refresh models** in PsiDE to choose which models to share. Pick one marked **@ai**. Approve requests separately for each app and model, with optional token limits. The [assistant guide](AI-assistant.md) covers the available models, local setup and limits. Review each proposed change and run the checks before opening a separate copy.
 
 In desktop Chrome with the updated Home shell, **Share preview** asks for access to the rendered app. Choose whether to allow optional local model review and how long Home should remember the decision. The browser asks you to choose its source each time you start a new share. See the [image review instructions](AI-assistant.md#share-a-preview-with-a-local-model).
 

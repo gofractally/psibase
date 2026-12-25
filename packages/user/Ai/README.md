@@ -2,15 +2,15 @@
 
 `@ai` is an installable account with a settings screen, a permission prompt and a Rust client plugin. After setup, **close AI**. An installed game can ask for a move and an editor can request function calls through the same connection. The requesting app, Home, Supervisor and Vault handle the request in the browser. No companion process is required.
 
-## Connect a provider
+## Add models and choose what to share
 
-1. Sign in to Home, unlock Vault and open **AI**. Select the model by its exact ID.
-2. For OpenAI, choose **Connect OpenAI**. Check the app, destination and allowed routes in Home’s Vault dialog, then enter the project API key there. For a local model, enter your server’s loopback address with its port and choose **Connect model**. Local mode requires an OpenAI-compatible server with browser CORS access and no authentication on its local endpoint.
-3. Wait for the active model to appear. Close AI and open a connected app. In PsiDE choose the model marked **@ai**. Review the app, purpose, capabilities, call limit and duration in the permission prompt.
-4. To end one app’s permissions, open AI and choose **Revoke app**. **Disconnect all** ends access and keeps the saved connection. **Reconnect** reuses it. **Change model** selects a model for all apps and clears existing permissions. Switching providers replaces the saved connection.
-5. **Forget in Vault** deletes the saved connection on this device. To invalidate a key at its provider, revoke it there too.
+1. Sign in to Home, unlock Vault and open **AI**. Choose OpenAI, Claude, Gemini or Grok and enter the exact model ID. Review the destination and allowed routes in Vault and enter the provider key there. For local inference, enter the loopback address, port and model ID of an OpenAI-compatible server with browser access and no authentication on that endpoint.
+2. Use **Add model** to connect another provider or **Use saved key** for another model at the same provider. You can have one Vault connection per provider and one loopback address. Replacing a key clears access for models using that key. Changing the local address removes models at the old address.
+3. In **Share with an app**, choose an account or enter its name. Check the models that app may discover and save. Existing connections start private. You can also close AI, open an app and choose **Refresh models** to review the first sharing request in Home. Share only the models you want the app to know about.
+4. Choose a shared model in the calling app. Home asks separately before use. Check the app, purpose, capabilities, model, call count, time limit and optional token budget. The user can share a coding model with PsiDE and a different chat model with Cryptopoly, or let either choose from several.
+5. In AI, **Revoke app** ends inference grants for the app. To stop discovery too, clear the model selection and save. **Disconnect** disables one model and clears its shares. Removing a model leaves the provider key in Vault. **Forget** removes that provider connection and all its models from this device. Revoke the key at its provider to invalidate it elsewhere.
 
-The model selection persists across Home sessions. App permissions do not. If Vault is locked or a connection was replaced, unlock it or reconnect before requesting a model. The connected indicator checks the saved configuration. Only a provider request tests model availability and the provider’s acceptance of the key.
+Model selections and sharing persist across Home sessions for this account on this device. Inference approval and counters last only for the current session. A saved connection indicates a matching Vault policy. Only a provider request tests key acceptance, model availability and access.
 
 ## Add another application
 
@@ -26,6 +26,12 @@ Expose narrowly scoped methods in the consuming app's own plugin. Require its ow
 async fn ai_status(&self) -> Result<String> {
     own_view()?;
     ai_client_api::provider().status().await
+}
+
+// Call on an explicit user action such as Refresh models.
+async fn ai_models(&self) -> Result<String> {
+    own_view()?;
+    ai_client_api::provider().models().await
 }
 
 async fn ai_submit(&self, request: String) -> Result<String> {
@@ -48,20 +54,24 @@ The caller must preserve the structured error from `submit` or `infer`. Home use
 
 | AI plugin method | Meaning |
 | --- | --- |
-| `status()` | JSON string with `ready`. A connected model adds `provider`, `model`, `formats` and `remaining` (the maximum calls an app can request per grant). |
+| `status()` | Silently return a JSON string with `ready` and `models`. Each shared model has `provider`, `model`, `formats`, `connection` and `remaining`. The first entry is also available at the top level. |
+| `models()` | Same result. If nothing is shared and models are available, ask the user to select models in Home. |
 | `submit(request)` | Validate a JSON request string, ask for permission if needed and return an opaque job ID. Successful submission reserves one use. |
 | `poll(id)` | The first poll starts the provider call and waits for its result. A concurrent poll can see `running`. The terminal JSON string contains `state: "done"` and a JSON string in `reply`, or `state: "failed"` and a safe message in `error`. Only the requesting app can read it, once. |
 | `cancel(id)` | Discard the caller’s job and request cancellation of any in-flight work. A provider may already have received the request. |
-| `infer(request)` | Submit and wait in one call. Returns the raw model reply as a JSON string. |
+| `infer(request)` | Submit and wait in one call. Returns the model reply as a JSON string. AI converts Claude replies to the chat format. |
 
 For example, a game can submit an authorized move request from its own page.
 
 ```js
-const model = JSON.parse(await plugin.call("ai_status", {}));
-if (!model.ready) throw Error("Connect a model in AI first.");
+const { models } = JSON.parse(await plugin.call("ai_status", {}));
+// selectedConnection comes from the app's model picker.
+const model = models.find(m => m.connection === selectedConnection);
+if (!model) throw Error("Refresh models and choose a shared model.");
 const request = JSON.stringify({
   purpose: "Choose a legal move in my current game",
   provider: model.provider,
+  connection: model.connection,
   format: "chat",
   input: {
     model: model.model,
@@ -79,19 +89,28 @@ const response = JSON.parse(result.reply);
 
 ## Data flow and permissions
 
-1. AI’s settings page sends the provider and model to its own plugin. The plugin selects the destination and allowed routes, then asks Supervisor to set up the `ai-model` connection. The user enters the secret in Vault. AI persists the provider, origin, model, connection ID, state and credential version in its user-specific client table. It receives no API key.
-2. Supervisor identifies the user, calling plugin and originating app. AI rejects direct calls from another app’s view and nested calls whose sender and origin differ. Only AI’s own view can manage connections or grant access.
+1. AI’s settings page sends the provider and model to its own plugin. The plugin selects the destination and allowed routes, then asks Supervisor to set up a dedicated Vault slot for the provider. The user enters the secret in Vault. AI persists the provider, origin, model, connection ID, state, app sharing list and credential version in its user-specific client table. It receives no API key.
+2. Supervisor identifies the user, calling plugin and originating app. AI rejects direct calls from another app’s view and nested calls whose sender and origin differ. Only AI’s own view can manage connections or grant access. The [catalog](client-plugin/src/catalog.rs) checks the caller’s share again on submission and invalidates jobs when access is withdrawn. Apps never receive other apps’ lists, local server addresses or keys.
 3. AI validates each request against a fixed [provider format](client-plugin/src/provider.rs). Home opens the AI permission prompt as needed, even with the settings screen closed. The app states the purpose and controls what data it includes. Authorize only apps you trust with the data they send.
 4. The first poll or direct inference call runs under the originating app’s Home session. Supervisor checks the credential version, destination, method and path against the Vault policy, then attaches the credential to the provider request. The plugin returns the successful JSON response to the requesting app. Provider error bodies are withheld.
-5. Permissions, pending requests, prompts and results live in memory. Signing out, changing the connection or restarting Home ends existing permissions. Closing the requesting page or suspending the browser can interrupt work.
+5. Inference permissions, pending requests, prompts and results live in memory. Signing out or restarting Home ends all inference grants. Changing a connection ends the affected grants. Closing the requesting page or suspending the browser can interrupt work.
 
 Each grant covers a single app, purpose, model connection, format, function capability and inline image capability. Choose 1, 12 or 72 requests and 1, 5 or 30 minutes. Cancelling or failing can still consume a use. A request count gives no guarantee about cost. Configure provider billing controls separately.
 
 The plugin accepts up to four outstanding jobs per app and sixteen in total. A job must start before the grant expires and within twelve minutes of submission. Supervisor limits the provider call to ten minutes. Application and page timeouts may be shorter.
 
+## Token limits
+
+Enter a total token budget at approval or leave it blank. Each grant combines input and output for the approved app, purpose, model and capabilities. AI allows one outstanding job at a time per metered grant and caps output at the remaining allowance. It debits usage after each call. A final request can exceed the budget because the provider reports input afterward. Missing or invalid usage stops further calls under a metered grant. A cancelled request that already reached the provider may still cost money.
+
+The [meter](client-plugin/src/meter.rs) counts [Claude cache reads and writes](https://platform.claude.com/docs/en/build-with-claude/prompt-caching) with input. For [OpenAI usage](https://developers.openai.com/api/docs/guides/token-counting) and compatible chat responses, it uses the reported total minus input when available so reasoning is counted once. AI shows session totals by app, provider and model, including missing reports. Multiple approved scopes have independent budgets. For a billing cap or recurring quota, use provider controls.
+
 ## Provider boundaries
 
 * OpenAI uses bearer authentication to `https://api.openai.com` for `POST /v1/chat/completions` and `POST /v1/responses`. The plugin sets `store: false`. Provider privacy and retention terms still apply.
+* Claude uses `x-api-key` for `POST https://api.anthropic.com/v1/messages`. Supervisor adds the version and browser opt-in headers for this route only. Check [Anthropic’s browser rules](https://platform.claude.com/docs/en/manage-claude/authentication). The plugin converts chat messages, images and app-defined tools to the native format.
+* [Gemini](https://ai.google.dev/gemini-api/docs/openai) uses bearer authentication for `POST https://generativelanguage.googleapis.com/v1beta/openai/chat/completions`.
+* [Grok](https://docs.grok.com/developers/rest-api-reference/inference/chat-completions.md) uses bearer authentication for `POST https://api.x.ai/v1/chat/completions`.
 * Local mode allows only `http://localhost:<port>` or `http://127.0.0.1:<port>` and `POST /v1/chat/completions`. The browser and server must both permit the connection. Limit access to your own device and trusted browser origins.
 * Requests are self-contained and nonstreaming. Supported features include text, inline PNG, JPEG or WebP images, app-defined function tools, structured output and model-specific reasoning options. Hosted tools, conversation and file references, arbitrary headers and remote image URLs are excluded. The API limits request and response sizes to 1 MiB each. Output defaults to 4,096 tokens and is capped at 16,384.
 * The user trusts the device, Home, Supervisor, Vault, the deployed AI account and plugin, and the selected provider. The AI plugin sees requests and replies and can spend through the approved connection. Protect the AI deployment account. A compromised provider or a malicious app can misuse data the user authorizes. Use a dedicated provider project with a restricted key.
@@ -113,3 +132,5 @@ cargo test --locked --manifest-path packages/user/Cargo.toml -p ai-client-plugin
 The release contains the manifest, listing, icon, screenshot, terms, site, approval page, content policy and client plugin. The network supplies `/common/common-lib.js`. Deploy compatible versions of Home, Supervisor and Vault with HTTP credential support. Use the App Store to stage and activate the release for `@ai` through Files.
 
 The optional [Home integration test](test/home.mjs) targets the disposable development network. It uses the installed apps and a simulated provider response so a live key and billable prompts are unnecessary.
+
+Use `--provider claude`, `--provider gemini`, `--provider grok` or `--provider openai` with `--panel` or `--game`. Add `--catalog` to exercise two shared models and a third visible only to the other app. In direct mode, use `--budget` for overshoot, `--unreported` for missing counters, or `--switch` to exercise saved keys.

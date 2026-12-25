@@ -17,23 +17,44 @@
       <div id="decision" hidden>
         <h1 id="title"></h1>
         <p id="details"></p>
-        <p class="quote"><b>The app says</b><br /><bdi id="purpose"></bdi></p>
-        <p id="scope"></p>
-        <div class="options">
-          <label
-            >Maximum calls<select id="calls">
-              <option value="1">1 call</option>
-              <option value="12">12 calls</option>
-              <option value="72">72 calls</option>
-            </select></label
+        <div id="share-options" hidden></div>
+        <div id="inference">
+          <p class="quote"><b>The app says</b><br /><bdi id="purpose"></bdi></p>
+          <p id="scope"></p>
+          <div class="options">
+            <label
+              >Maximum calls<select id="calls">
+                <option value="1">1 call</option>
+                <option value="12">12 calls</option>
+                <option value="72">72 calls</option>
+              </select></label
+            >
+            <label
+              >Allow for<select id="seconds">
+                <option value="60">1 minute</option>
+                <option value="300">5 minutes</option>
+                <option value="1800">30 minutes</option>
+              </select></label
+            >
+          </div>
+          <label for="tokens"
+            >Total tokens <span class="optional">· optional</span></label
           >
-          <label
-            >Allow for<select id="seconds">
-              <option value="60">1 minute</option>
-              <option value="300">5 minutes</option>
-              <option value="1800">30 minutes</option>
-            </select></label
-          >
+          <input
+            type="number"
+            id="tokens"
+            min="1"
+            max="100000000"
+            step="1"
+            inputmode="numeric"
+            placeholder="No token limit"
+            aria-describedby="token-note"
+          />
+          <p id="token-note" class="hint">
+            Input and output count together. Providers report after each call,
+            so the final call can exceed the limit. Missing usage stops further
+            calls under a token limit.
+          </p>
         </div>
         <p id="budget" class="hint"></p>
         <div class="row">

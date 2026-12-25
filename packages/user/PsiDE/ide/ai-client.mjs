@@ -2,6 +2,14 @@
 // existing, constrained tool dispatcher executes a returned function request.
 import { providerTools, functionReply } from "./ai-tools.mjs";
 
+export const providers = Object.freeze({
+  openai: "OpenAI",
+  claude: "Claude",
+  gemini: "Gemini",
+  grok: "Grok",
+  local: "local",
+});
+
 export function aiRequest(status, prompt, image) {
   if (
     image &&
@@ -57,7 +65,7 @@ export function aiRequest(status, prompt, image) {
   };
 }
 
-export function aiReply(body, format, prompt) {
+export function aiReply(body, format, prompt, provider) {
   const fail = () => {
     throw Error(
       "Expected one completed function call or JSON message from the model.",
@@ -89,7 +97,9 @@ export function aiReply(body, format, prompt) {
     calls = (first.message?.tool_calls ?? []).map((c) => c.function);
   }
   if (calls.length) {
-    if (calls.length !== 1 || text?.trim()) fail();
+    // Claude may introduce a tool_use block with explanatory text.
+    // Only the single validated function is executable.
+    if (calls.length !== 1 || (text?.trim() && provider !== "claude")) fail();
     return (
       functionReply(calls[0].name, calls[0].arguments, providerTools(prompt)) ||
       fail()
@@ -115,25 +125,54 @@ function abortable(p, signal) {
     );
   });
 }
-export async function discoverAI(plugin, signal = AbortSignal.timeout(3500)) {
+// Opening the panel never asks for access. Only an explicit Refresh models
+// gesture can prompt in Home. Discovery spends no inference calls.
+export async function discoverAI(
+  plugin,
+  {
+    interactive = false,
+    signal = AbortSignal.timeout(interactive ? 185000 : 5000),
+  } = {},
+) {
   const { user, session } = plugin.state();
-  if (!user) return null;
+  if (!user) return [];
+  signal.throwIfAborted();
   const status = JSON.parse(
-    await abortable(plugin.call("ai_status", {}), signal),
+    await abortable(
+      plugin.call(interactive ? "ai_models" : "ai_status", {}),
+      signal,
+    ),
   );
-  if (
-    !status.ready ||
-    !status.model ||
-    !["local", "openai"].includes(status.provider) ||
-    !status.formats?.includes("chat")
-  )
-    return null;
   const current = () => {
     const now = plugin.state();
     if (now.user !== user || now.session !== session)
       throw Error("Home account changed. Reset the assistant to reconnect.");
   };
   current();
+  // Older installations expose just one station. An explicitly empty
+  // catalog is authoritative, even if a legacy default is still present.
+  const entries = status.models === undefined ? [status] : status.models;
+  if (!Array.isArray(entries)) return [];
+  const seen = new Set();
+  const models = [];
+  for (const item of entries) {
+    if (
+      item?.ready !== true ||
+      !item.model ||
+      typeof item.connection !== "string" ||
+      !item.connection ||
+      seen.has(item.connection) ||
+      !Object.hasOwn(providers, item.provider) ||
+      !item.formats?.includes("chat")
+    )
+      continue;
+    seen.add(item.connection);
+    models.push(bindModel(plugin, item, current, user, session));
+  }
+  return models;
+}
+
+function bindModel(plugin, status, current, user, session) {
   return {
     ...status,
     async ask(prompt, stop, image) {
@@ -171,7 +210,12 @@ export async function discoverAI(plugin, signal = AbortSignal.timeout(3500)) {
           current();
           if (result.state === "done") {
             ended = true;
-            return aiReply(JSON.parse(result.reply), request.format, prompt);
+            return aiReply(
+              JSON.parse(result.reply),
+              request.format,
+              prompt,
+              status.provider,
+            );
           }
           if (result.state === "failed") {
             ended = true;

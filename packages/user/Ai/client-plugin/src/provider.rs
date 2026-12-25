@@ -136,7 +136,21 @@ pub(super) fn payload(input: &Value, s: &Station, scope: &Scope) -> Result<Strin
     if s.provider == "openai" {
         obj.insert("store".into(), json!(false));
     }
-    let body = Value::Object(obj).to_string();
+    // Keep app-facing Chat Completions portable across providers.
+    if matches!(s.provider.as_str(), "claude" | "gemini" | "grok") {
+        let dest = if s.provider == "grok" {
+            "max_completion_tokens"
+        } else {
+            "max_tokens"
+        };
+        let value = obj.remove(limit).ok_or_else(|| denied(BAD))?;
+        obj.insert(dest.into(), value);
+    }
+    let mut payload = Value::Object(obj);
+    if s.provider == "claude" {
+        payload = super::anthropic::payload(payload)?;
+    }
+    let body = payload.to_string();
     if body.len() > LIMIT {
         return Err(denied("AI requests are limited to 1 MiB."));
     }
@@ -161,4 +175,20 @@ pub(super) fn answer(status: u32, body: String) -> Result<String> {
         return Err(denied("Model provider returned an error."));
     }
     Ok(body)
+}
+
+// Limit output before dispatch. Exact input size is known only once the
+// provider replies. Keep smaller explicit model limits unchanged.
+pub(super) fn cap(body: String, remaining: Option<u64>) -> Result<String> {
+    let Some(left) = remaining else {
+        return Ok(body);
+    };
+    let mut v: Value = serde_json::from_str(&body).map_err(|_| denied(BAD))?;
+    for field in ["max_tokens", "max_output_tokens", "max_completion_tokens"] {
+        if let Some(n) = v[field].as_u64() {
+            v[field] = json!(n.min(left));
+            return Ok(v.to_string());
+        }
+    }
+    Err(denied(BAD))
 }

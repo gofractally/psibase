@@ -2,6 +2,8 @@
 // local smoke-test login. The copy is removed on exit. The only simulated
 // components are the external HTTP endpoints. Never send a real prompt.
 // --game runs a two-seat solo game. --panel or --debug exercise PsiDE.
+// --provider openai|claude|gemini|grok selects the cloud fixture (default
+// openai). --loopback instead runs the keyless local Chat Completions fixture.
 // Add --github to also exercise a separate repository credential in PsiDE.
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
@@ -30,6 +32,9 @@ const network = (app) => "https://" + app + "." + root;
 assert.equal(WALK_NAME, "marina42");
 assert.equal(PROFILE, path.resolve(PSIBASE_CA, "..", "profile"));
 let toolCalls = 0;
+// --catalog makes two shared models and one private model on the same key.
+const catalog = process.argv.includes("--catalog");
+const switching = process.argv.includes("--switch");
 const debug = process.argv.includes("--debug");
 const panel = debug || process.argv.includes("--panel");
 const github = process.argv.includes("--github");
@@ -39,7 +44,54 @@ if (gameMode && (panel || github))
 const loopback = process.argv.includes("--loopback");
 if (loopback && panel)
   throw Error("The local fixture speaks Chat Completions only.");
-const model = loopback ? "local-fixture" : "gpt-5.4-mini";
+// --budget exercises a final overshoot, then tests refusal before dispatch.
+// --unreported simulates a provider that omits its usage object.
+const unreported = process.argv.includes("--unreported");
+const budget = unreported || process.argv.includes("--budget");
+if (budget && (gameMode || panel || loopback))
+  throw Error("Use token tests with direct cloud mode.");
+const providerArg = process.argv.indexOf("--provider");
+if (loopback && providerArg !== -1)
+  throw Error("Select either --provider or --loopback.");
+const clouds = {
+  openai: ["https://api.openai.com", "gpt-5.4-mini"],
+  claude: ["https://api.anthropic.com", "claude-sonnet-5-6"],
+  gemini: ["https://generativelanguage.googleapis.com", "gemini-3.8-flash"],
+  grok: ["https://api.x.ai", "grok-4.7"],
+};
+const selected = providerArg < 0 ? "openai" : process.argv[providerArg + 1];
+if (!Object.hasOwn(clouds, selected))
+  throw Error("--provider requires openai, claude, gemini or grok.");
+const provider = loopback ? "local" : selected;
+const [origin, model] = loopback ? [null, "local-fixture"] : clouds[provider];
+const otherProviders = Object.keys(clouds).filter((p) => p !== provider);
+const [otherModel, hiddenModel] = switching
+  ? otherProviders.map((p) => clouds[p][1])
+  : ["alternate-fixture", "private-fixture"];
+const claude = provider === "claude";
+const responses = provider === "openai" && panel;
+const endpoint = claude
+  ? "/v1/messages"
+  : provider === "gemini"
+    ? "/v1beta/openai/chat/completions"
+    : responses
+      ? "/v1/responses"
+      : "/v1/chat/completions";
+const outputLimit = responses
+  ? "max_output_tokens"
+  : provider === "openai" || provider === "grok"
+    ? "max_completion_tokens"
+    : "max_tokens";
+const usage = claude
+  ? {
+      input_tokens: 103,
+      cache_read_input_tokens: 7,
+      cache_creation_input_tokens: 11,
+      output_tokens: 23,
+    }
+  : responses
+    ? { input_tokens: 103, output_tokens: 23, total_tokens: 126 }
+    : { prompt_tokens: 103, completion_tokens: 23, total_tokens: 126 };
 let action,
   authorized = false;
 const secret = "sk-test-" + crypto.randomUUID();
@@ -105,16 +157,7 @@ try {
       assert.equal(request.model, model);
       if (gameMode) assert(authorized);
       toolCalls++;
-      const reply = gameMode
-        ? gameReply(request)
-        : {
-            choices: [
-              {
-                finish_reason: "stop",
-                message: { role: "assistant", content: "ok" },
-              },
-            ],
-          };
+      const reply = gameMode ? gameReply(request) : modelReply("ok");
       res.writeHead(200, headers).end(JSON.stringify(reply));
     });
     await new Promise((resolve, reject) =>
@@ -154,12 +197,19 @@ try {
       return route.abort();
     }
     if (
-      ["https://api.openai.com", "https://api.github.com"].includes(url.origin)
+      Object.values(clouds).some(([host]) => host === url.origin) ||
+      url.origin === "https://api.github.com"
     ) {
+      const isGit = url.origin === "https://api.github.com";
+      if (isGit) assert(github, "Unexpected GitHub request");
+      else assert.equal(url.origin, origin, "Wrong provider destination");
       const headers = {
         "access-control-allow-origin": network("supervisor"),
-        "access-control-allow-headers":
-          "Authorization, Content-Type, X-GitHub-Api-Version, Accept",
+        "access-control-allow-headers": isGit
+          ? "Authorization, Content-Type, X-GitHub-Api-Version, Accept"
+          : claude
+            ? "X-Api-Key, Anthropic-Version, Anthropic-Dangerous-Direct-Browser-Access, Content-Type, Accept"
+            : "Authorization, Content-Type, Accept",
         "access-control-allow-methods": "POST, GET",
       };
       if (route.request().method() === "OPTIONS")
@@ -167,8 +217,14 @@ try {
       const h = route.request().headers();
       assert.equal(h.origin, network("supervisor"));
       noAIView();
-      if (url.origin === "https://api.github.com") {
-        assert.equal(h.authorization, "Bearer " + gitSecret);
+      assert(!h.cookie);
+      for (const key of [secret, gitSecret]) {
+        assert(!url.href.includes(key));
+        assert(!route.request().postData()?.includes(key));
+      }
+      if (isGit) {
+        assert(h.authorization === "Bearer " + gitSecret);
+        assert(!JSON.stringify(h).includes(secret));
         assert.equal(route.request().method(), "GET");
         gitCalls++;
         const commit = "1".repeat(40),
@@ -188,21 +244,46 @@ try {
         assert.ok(url.pathname.startsWith("/repos/sample/demo/") && data);
         return route.fulfill({ headers, json: data });
       }
-      assert.equal(h.authorization, "Bearer " + secret);
+      assert.equal(url.href, origin + endpoint);
+      assert(!JSON.stringify(h).includes(gitSecret));
+      if (claude) {
+        assert(h["x-api-key"] === secret);
+        assert.equal(h["anthropic-version"], "2023-06-01");
+        assert.equal(h["anthropic-dangerous-direct-browser-access"], "true");
+        assert(!h.authorization);
+      } else {
+        assert(h.authorization === "Bearer " + secret);
+        assert(!h["x-api-key"] && !h["anthropic-version"]);
+        assert(!h["anthropic-dangerous-direct-browser-access"]);
+      }
       const request = route.request().postDataJSON();
       assert.equal(request.model, model);
-      assert.equal(request.store, false);
+      if (provider === "openai") assert.equal(request.store, false);
+      else assert(!request.store);
       assert.equal(route.request().method(), "POST");
-      assert(!JSON.stringify(request).includes(secret));
+      assert(authorized, "The provider must wait for approval.");
+      assert(request[outputLimit] > 0, "Missing " + outputLimit);
+      for (const field of [
+        "max_output_tokens",
+        "max_completion_tokens",
+        "max_tokens",
+      ]) {
+        if (field !== outputLimit) assert.equal(request[field], undefined);
+      }
       if (gameMode) {
-        assert.equal(url.pathname, "/v1/chat/completions");
-        assert(authorized, "The provider must wait for approval.");
         toolCalls++;
         return route.fulfill({ headers, json: gameReply(request) });
       }
       if (panel) {
-        assert.equal(url.pathname, "/v1/responses");
-        const tools = request.tools.map((x) => x.name);
+        const prompt = promptText(request);
+        const tools = request.tools.map((x) => {
+          if (claude) {
+            assert.equal(x.input_schema.type, "object");
+            return x.name;
+          }
+          assert.equal(x.type, "function");
+          return responses ? x.name : x.function.name;
+        });
         assert.ok(tools.includes("exec_command") && tools.includes("finish"));
         assert.ok(tools.includes("debug"));
         const first = ++toolCalls === 1;
@@ -211,7 +292,6 @@ try {
           ? { cmd: "ls" }
           : { message: "The workspace listing is complete." };
         if (debug) {
-          const prompt = request.input;
           const path = "services/examples.cpp";
           const actions = [
             {
@@ -237,35 +317,19 @@ try {
             if (toolCalls === 5) assert.equal(reply.result, 3);
           }
         } else if (!first) {
-          const prompt = request.input;
           assert.match(prompt, /index\.html/);
           assert.match(prompt, /exec_command/);
         }
         console.log("Returning native tool", toolCalls, name);
         if (toolCalls > (debug ? 5 : 3)) return route.abort();
-        return route.fulfill({
-          headers,
-          json: {
-            status: "completed",
-            output: [
-              { type: "function_call", name, arguments: JSON.stringify(args) },
-            ],
-          },
-        });
+        return route.fulfill({ headers, json: modelReply(null, name, args) });
       }
-      assert.equal(url.pathname, "/v1/chat/completions");
+      assert.equal(promptText(request), "Choose a move.");
       toolCalls++;
-      return route.fulfill({
-        headers,
-        json: {
-          choices: [
-            {
-              finish_reason: "stop",
-              message: { role: "assistant", content: "ok" },
-            },
-          ],
-        },
-      });
+      if (budget) assert.equal(request[outputLimit], 100);
+      const reply = modelReply("ok");
+      if (unreported) delete reply.usage;
+      return route.fulfill({ headers, json: reply });
     }
     if (
       (url.host !== root && !url.host.endsWith("." + root)) ||
@@ -358,20 +422,81 @@ try {
     await app.locator("#model").fill(model);
     await app.locator("#connect-local").click();
   } else {
-    await app.locator("#openai-model:enabled").fill(model);
-    await app.locator("#connect-openai:enabled").click();
+    await app.locator("#cloud-provider:enabled").selectOption(provider);
+    await app.locator("#" + provider + "-model:enabled").fill(model);
+    await app.locator("#connect-" + provider + ":enabled").click();
   }
   await setupVault.locator("#save:enabled").waitFor();
   assert.equal(
     await setupVault.locator("#origin").textContent(),
-    localOrigin || "https://api.openai.com",
+    localOrigin || origin,
   );
+  if (claude)
+    assert.match(
+      await setupVault.locator("#hint").innerText(),
+      /direct browser access/,
+    );
   await page.screenshot({ path: path.join(out, "vault-consent.png") });
   if (loopback) assert(await setupVault.locator("#credential").isHidden());
   else await setupVault.locator("#credential").fill(secret);
   await setupVault.locator("#save:enabled").click();
   await app.locator("#active").waitFor();
-  console.log("Provider connected through Vault");
+  console.log(provider, model, "connected through Vault");
+  if (switching) {
+    assert(!loopback);
+    // Save each cloud credential, then return to the first provider without
+    // entering its credential again. The next real plugin call must attach
+    // the original key, never a value from one of the other Vault slots.
+    for (const next of [
+      ...Object.keys(clouds).filter((p) => p !== provider),
+      provider,
+    ]) {
+      await app.locator("#edit:enabled").click();
+      await app.locator("#cloud-provider").selectOption(next);
+      if (next === provider)
+        assert.match(
+          await app.locator("#connect-" + next).innerText(),
+          /Use saved key/,
+        );
+      await app.locator("#connect-" + next + ":enabled").click();
+      if (next !== provider) {
+        await setupVault.locator("#save:enabled").waitFor();
+        assert.equal(
+          await setupVault.locator("#origin").textContent(),
+          clouds[next][0],
+        );
+        await setupVault
+          .locator("#credential")
+          .fill("disposable-" + next + "-" + crypto.randomUUID());
+        await setupVault.locator("#save").click();
+      }
+      await app
+        .locator("#title")
+        .filter({ hasText: clouds[next][1] })
+        .waitFor();
+      await app.locator("#setup").waitFor({ state: "hidden" });
+    }
+    await page.screenshot({ path: path.join(out, "saved-providers.png") });
+    if (!catalog) await forgetOthers();
+  }
+  if (catalog) {
+    assert(!loopback && (panel || gameMode));
+    if (!switching)
+      for (const name of [otherModel, hiddenModel, model]) {
+        await app.locator("#edit:enabled").click();
+        await app.locator("#cloud-provider").selectOption(provider);
+        await app.locator("#" + provider + "-model").fill(name);
+        await app.locator("#connect-" + provider + ":enabled").click();
+        await app.locator("#title").filter({ hasText: name }).waitFor();
+        await app.locator("#setup").waitFor({ state: "hidden" });
+      }
+    assert.equal(
+      await app.locator("#models [data-model]").count(),
+      switching ? 4 : 3,
+    );
+    await saveShare(gameMode ? "pside" : "cryptopoly", [hiddenModel]);
+  }
+  if (!gameMode && !panel) await saveShare("pside", [model]);
   const vault = await openHome(gameMode ? "cryptopoly" : "pside");
   noAIView();
   if (gameMode) await testGame();
@@ -431,6 +556,70 @@ try {
   await rm(tmp, { recursive: true, force: true });
 }
 
+async function forgetOthers() {
+  for (const name of otherProviders) {
+    const forget = app.locator("#forget-" + name);
+    await forget.click();
+    await forget.waitFor({ state: "detached" });
+  }
+  console.log("Provider switching and independent removal PASS");
+}
+async function saveShare(account, models) {
+  await app.locator("#share-" + account).click();
+  if (await app.locator("#share-none").isEnabled())
+    await app.locator("#share-none").click();
+  for (const name of models)
+    await app.locator('#share-models input[data-model="' + name + '"]').check();
+  await app.locator("#share-save:enabled").click();
+  await app.locator("#share-status").filter({ hasText: "Saved" }).waitFor();
+  await page.screenshot({ path: path.join(out, "sharing.png") });
+}
+async function chooseModels(frame, select) {
+  const ask = page.frameLocator("#ask-body iframe");
+  await frame.locator("#ai-refresh:enabled").click();
+  await ask.locator("#share-options input").first().waitFor({ timeout: 16000 });
+  const account = gameMode ? "cryptopoly" : "pside";
+  assert((await ask.locator("#title").innerText()).includes("@" + account));
+  assert(await ask.locator("#allow").isDisabled());
+  assert.equal(toolCalls, 0);
+  for (const name of catalog ? [otherModel, model] : [model])
+    await ask
+      .locator('#share-options input[data-model="' + name + '"]')
+      .check();
+  await page.screenshot({ path: path.join(out, "share-approval.png") });
+  await ask.locator("#allow:enabled").click();
+  const item = frame.locator(select + " option").filter({ hasText: model });
+  await item.waitFor({ state: "attached", timeout: 17500 });
+  assert.equal(
+    await frame
+      .locator(select + " option")
+      .filter({ hasText: hiddenModel })
+      .count(),
+    0,
+  );
+  if (catalog)
+    assert.equal(
+      await frame
+        .locator(select + " option")
+        .filter({ hasText: otherModel })
+        .count(),
+      1,
+    );
+  if (catalog && !gameMode) {
+    const visible = await frame.locator("body").evaluate(async () => {
+      const { clientPlugin } = await import("./sdk/deps/common-lib.js");
+      return JSON.parse(await clientPlugin().call("ai_status", {}));
+    });
+    assert.deepEqual(
+      visible.models.map((m) => m.model).sort(),
+      [otherModel, model].sort(),
+    );
+    assert(!JSON.stringify(visible).includes(hiddenModel));
+  }
+  await frame.locator(select).selectOption(await item.getAttribute("value"));
+  assert.equal(toolCalls, 0);
+  console.log("Scoped model sharing PASS", account, model);
+}
 async function testPsiDE(vault) {
   const ide = page.frameLocator('iframe[data-app="pside"]');
   await ide.locator("#state.ok").waitFor({ timeout: 30000 });
@@ -447,7 +636,7 @@ async function testPsiDE(vault) {
     await ide.locator("#ai-open").click();
     await ide.locator("#ai-ask:enabled").waitFor();
     console.log("Assistant options", await ide.locator("#ai-mode").innerText());
-    await ide.locator("#ai-mode").selectOption("shared");
+    await chooseModels(ide, "#ai-mode");
     await ide
       .locator("#ai-task")
       .fill(
@@ -465,7 +654,7 @@ async function testPsiDE(vault) {
     await ask.locator("#seconds").selectOption("300");
     await page.waitForTimeout(650);
     await page.screenshot({ path: path.join(out, "panel-approval.png") });
-    await ask.locator("#allow").click();
+    await approve(ask);
     await ide.locator("#ai-ask:enabled").waitFor({ timeout: 45000 });
     const text = await ide.locator("#ai-thread").innerText();
     console.log("Activity", text.slice(-600));
@@ -482,7 +671,7 @@ async function testPsiDE(vault) {
     await page.keyboard.press("Escape");
   } else {
     const req = {
-      provider: loopback ? "local" : "openai",
+      provider,
       format: "chat",
       purpose: "Play one turn",
       input: { messages: [{ role: "user", content: "Choose a move." }] },
@@ -495,7 +684,16 @@ async function testPsiDE(vault) {
         },
         [method, args],
       );
-    console.log("Status", await agent("ai_status"));
+    const visible = JSON.parse(await agent("ai_status"));
+    assert.deepEqual(
+      visible.models.map((m) => m.model),
+      [model],
+    );
+    assert(
+      !visible.origin && !visible.models[0].apps && !visible.models[0].origin,
+    );
+    req.connection = visible.models[0].connection;
+    console.log("Private model selection survived closing Home", model);
     const job = agent("ai_submit", { request: JSON.stringify(req) }).catch(
       (e) => {
         console.warn(e.message.slice(0, 300));
@@ -508,8 +706,9 @@ async function testPsiDE(vault) {
     await ask.locator("#calls").selectOption("12");
     await ask.locator("#seconds").selectOption("300");
     await page.waitForTimeout(650);
+    if (budget) await ask.locator("#tokens").fill("100");
     await page.screenshot({ path: path.join(out, "approved.png") });
-    await ask.locator("#allow").click();
+    await approve(ask);
     const id = await job;
     assert.ok(id);
     for (let i = 0; i < 40; i++) {
@@ -523,36 +722,45 @@ async function testPsiDE(vault) {
       assert.ok(i < 39);
       await page.waitForTimeout(200);
     }
-    console.log("Test direct synchronous call");
-    const result = await agent("ai", { request: JSON.stringify(req) });
-    assert.equal(JSON.parse(result).choices[0].message.content, "ok");
-    console.log("Test cancellation and mismatched models");
-    const cancelled = await agent("ai_submit", {
-      request: JSON.stringify(req),
-    });
-    await agent("ai_cancel", { id: cancelled });
-    await assert.rejects(
-      () => agent("ai_poll", { id: cancelled }),
-      /unavailable/,
-    );
-    await assert.rejects(
-      () =>
-        agent("ai_submit", {
-          request: JSON.stringify({ ...req, model: "wrong-model" }),
-        }),
-      /model/,
-    );
-    console.log("Test separate permission on new scope");
-    const rejected = agent("ai_submit", {
-      request: JSON.stringify({ ...req, purpose: "Try another move" }),
-    }).then(
-      () => false,
-      (e) => e.message,
-    );
-    await ask.locator("#decline").click();
-    const reason = await rejected;
-    console.log("declined", reason);
-    assert.match(reason, /declin/i);
+    if (budget) {
+      await assert.rejects(
+        () => agent("ai_submit", { request: JSON.stringify(req) }),
+        unreported ? /did not report token usage/ : /token budget is spent/,
+      );
+      assert.equal(toolCalls, 1);
+      console.log("Budget blocked second call before provider dispatch");
+    } else {
+      console.log("Test direct synchronous call");
+      const result = await agent("ai", { request: JSON.stringify(req) });
+      assert.equal(JSON.parse(result).choices[0].message.content, "ok");
+      console.log("Test cancellation and mismatched models");
+      const cancelled = await agent("ai_submit", {
+        request: JSON.stringify(req),
+      });
+      await agent("ai_cancel", { id: cancelled });
+      await assert.rejects(
+        () => agent("ai_poll", { id: cancelled }),
+        /unavailable/,
+      );
+      await assert.rejects(
+        () =>
+          agent("ai_submit", {
+            request: JSON.stringify({ ...req, model: "wrong-model" }),
+          }),
+        /model/,
+      );
+      console.log("Test separate permission on new scope");
+      const rejected = agent("ai_submit", {
+        request: JSON.stringify({ ...req, purpose: "Try another move" }),
+      }).then(
+        () => false,
+        (e) => e.message,
+      );
+      await ask.locator("#decline").click();
+      const reason = await rejected;
+      console.log("declined", reason);
+      assert.match(reason, /declin/i);
+    }
   }
   noAIView();
   assert.equal(bridgeCalls, 0);
@@ -590,13 +798,47 @@ async function testPsiDE(vault) {
     dock.open("ai", "/");
   });
   await app.locator("#grants button").first().waitFor();
+  if (budget) {
+    await app.locator("#grants meter").waitFor();
+    const details = await app.locator("#grants").innerText();
+    assert.match(
+      details,
+      unreported ? /missing usage report/ : /of 100 tokens/,
+    );
+    await app.locator("#usage").filter({ hasText: "@pside" }).waitFor();
+    console.log("Meter", details.slice(-200));
+  }
+  if (panel) {
+    const input = (claude ? 103 + 7 + 11 : 103) * toolCalls;
+    const output = 23 * toolCalls;
+    const totals = input + " input · " + output + " output";
+    await app.locator("#grants").filter({ hasText: totals }).waitFor();
+    console.log("Provider usage", totals);
+  }
   await page.waitForTimeout(800);
   await page.screenshot({ path: path.join(out, "permissions.png") });
   await app
     .locator("#active")
     .screenshot({ path: path.join(out, "access.png") });
+  if (catalog && switching) {
+    await page.setViewportSize({ width: 1550, height: 1900 });
+    await app.locator("#share-pside").click();
+    await app
+      .locator("#active")
+      .screenshot({ path: path.join(out, "catalog.png") });
+  }
   await app.locator("#grants button").first().click();
   await app.locator("#grants button").first().waitFor({ state: "detached" });
+  if (catalog) {
+    await saveShare("pside", []);
+    const status = await ide.locator("body").evaluate(async () => {
+      const { clientPlugin } = await import("./sdk/deps/common-lib.js");
+      return JSON.parse(await clientPlugin().call("ai_status", {}));
+    });
+    assert.deepEqual(status, { ready: false, models: [] });
+    console.log("Removing shared models PASS");
+  }
+  if (catalog && switching) await forgetOthers();
   await app.locator("#disconnect").click();
   await app.locator("#resume").waitFor();
   const disconnected = await ide.locator("body").evaluate(async () => {
@@ -608,12 +850,78 @@ async function testPsiDE(vault) {
   await app.locator("#saved").waitFor({ state: "hidden" });
 }
 
+async function approve(ask) {
+  assert((await ask.locator("#title").innerText()).includes(model));
+  assert(
+    (await ask.locator("#details").innerText()).includes(localOrigin || origin),
+  );
+  assert.equal(toolCalls, 0);
+  authorized = true;
+  await ask.locator("#allow").click();
+}
+
+function promptText(request) {
+  if (responses) return request.input;
+  const last = request.messages.at(-1);
+  assert.equal(last.role, "user");
+  if (!claude) return last.content;
+  assert(!request.messages.some((msg) => msg.role === "system"));
+  if (panel) assert.equal(typeof request.system, "string");
+  assert.equal(last.content.length, 1);
+  assert.equal(last.content[0].type, "text");
+  return last.content[0].text;
+}
+
+// Return the provider's wire format. The deployed plugin performs the
+// conversion before PsiDE or Cryptopoly can consume the result.
+function modelReply(text, name, args) {
+  if (claude) {
+    return {
+      id: "msg_" + toolCalls,
+      type: "message",
+      role: "assistant",
+      model,
+      usage,
+      stop_reason: name ? "tool_use" : "end_turn",
+      content: name
+        ? [{ type: "tool_use", id: "toolu_" + toolCalls, name, input: args }]
+        : [{ type: "text", text }],
+    };
+  }
+  if (responses) {
+    return {
+      status: "completed",
+      usage,
+      output: [
+        { type: "function_call", name, arguments: JSON.stringify(args) },
+      ],
+    };
+  }
+  const message = { role: "assistant", content: text };
+  if (name) {
+    message.tool_calls = [
+      {
+        id: "call_" + toolCalls,
+        type: "function",
+        function: { name, arguments: JSON.stringify(args) },
+      },
+    ];
+  }
+  return {
+    usage,
+    model,
+    choices: [
+      { index: 0, message, finish_reason: name ? "tool_calls" : "stop" },
+    ],
+  };
+}
+
 // Respond to the live game with an index into its submitted legal moves.
 // No player names, Home account or event history may leave the browser.
 function gameReply(request) {
-  assert.equal(loopback ? request.max_tokens : request.max_completion_tokens, 256);
+  assert.equal(request[outputLimit], 256);
   assert.equal(request.tools, undefined);
-  const board = JSON.parse(request.messages.at(-1).content);
+  const board = JSON.parse(promptText(request));
   assert.equal(board.actor, 1);
   assert.equal(board.tiles.length, 40);
   assert(board.moves.length > 1);
@@ -635,14 +943,7 @@ function gameReply(request) {
     board.moves[i],
   );
 
-  return {
-    choices: [
-      {
-        message: { role: "assistant", content: JSON.stringify({ index: i }) },
-        finish_reason: "stop",
-      },
-    ],
-  };
+  return modelReply(JSON.stringify({ index: i }));
 }
 
 async function testGame() {
@@ -650,6 +951,7 @@ async function testGame() {
   await game.locator("[data-do=new]").click({ timeout: 18000 });
   await game.locator("#count").selectOption("2");
   await game.locator("#opponent").selectOption("ai");
+  await chooseModels(game, "#ai-model");
   await page.waitForTimeout(500);
   await page.screenshot({ path: path.join(out, "game-select.png") });
   await game.locator("[data-do=start]").click();
@@ -695,8 +997,7 @@ async function testGame() {
   await page.screenshot({ path: path.join(out, "game-approval.png") });
   noAIView();
   assert.equal(toolCalls, 0);
-  authorized = true;
-  await ask.locator("#allow").click();
+  await approve(ask);
   for (let i = 0; i < 70 && !toolCalls; i++) await page.waitForTimeout(180);
   assert(toolCalls > 0);
   const match =

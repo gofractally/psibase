@@ -1,6 +1,6 @@
 # Chat with PsiDE in Home
 
-[Open PsiDE](https://home.tix31.localhost:9657/@pside/) and choose **AI → Connect in AI**. Set up a provider once in Vault. Close the AI settings page and return to PsiDE. Choose **Refresh models** and select the model marked **@ai**. Home can open a separate approval for the requesting app.
+[Open PsiDE](https://home.tix31.localhost:9657/@pside/) and choose **AI → Connect in AI**. Add the models you want to use in AI, then close its settings page. Back in PsiDE choose **Refresh models**. If prompted, select which models to share with PsiDE. Pick one marked **@ai** in the assistant menu. Sharing lets PsiDE see those models. Using one requires separate approval.
 
 ## Connect a local model
 
@@ -17,7 +17,7 @@ The model chooses the account and writes the implementation. PsiDE supplies acco
 
 A successful web build can contain Rust source that never compiled. Check for generated service and plugin binaries and explicit tests before trusting a feature. A client-side simulation cannot confirm a real payment. The SDK supports specific locked Cargo profiles. A new service dependency graph requires a corresponding SDK build profile.
 
-For a small edit open **Prompt lab → Build example** and ask the agent to change “Print studio” to “Open studio” in `src/main.tsx`. Qwen and connected OpenAI sessions use the full project toolset. The Apple and on-device modes select one relevant source file automatically for smaller tasks. Their edits use **Build & test draft**. **Reset chat → Discard** clears the conversation.
+For a small edit open **Prompt lab → Build example** and ask the agent to change “Print studio” to “Open studio” in `src/main.tsx`. Models connected through AI use the full project toolset. The Apple and on-device modes select one relevant source file automatically for smaller tasks. Their edits use **Build & test draft**. **Reset chat → Discard** clears the conversation.
 
 ## Inspect and repair a draft
 
@@ -41,21 +41,22 @@ The test controller rebuilds the draft, checks the staged Wasm hashes and runs a
 To replay without a model, run `clpsi pside agent --project ./my-app --tool chain --path tests/ledger.json`. The JSON array accepts up to 128 chain actions with optional partial `assert` objects. Use `{"action":"start","user":"alice"}` followed by calls that match your app's interface. A scripted Wallet decision can select `"id":"$pending"` only with the owner app and matching `expect` fields, including the operation and user. Include the amount and beneficiary for payments. A mismatch fails the script. Use `clpsi pside test-ui` for browser scenarios.
 
 
-## Share a model through the AI app
+## Share models through the AI app
 
 1. Sign in to Home. In the PsiDE assistant choose **Connect in AI** or open [AI](https://home.tix31.localhost:9657/@ai/) directly. Install AI in this Home account if prompted.
-2. Choose a local model or **Connect OpenAI**. For OpenAI, use a project API key with billing and model access. Verify the destination and routes in Vault, enter the key there and set any limits. Supervisor attaches it to approved requests. A local server must allow browser requests from the Supervisor origin.
-3. You can close AI. Return to PsiDE, refresh models and choose the model marked **@ai**. Review the first prompt and send it. Approve the requesting app, purpose, call allowance and time limit in AI. A new scope requires a fresh decision.
-4. Source, selected context, diagnostics, test results and debugger values can be sent on subsequent turns. Paid providers can charge for all approved calls. Stop a running task in PsiDE, or revoke its permission and disconnect the provider in AI.
+2. Add model IDs for OpenAI, Claude, Gemini, Grok or your local server. For cloud providers, verify the destination and routes in Vault, then enter the key there. Supervisor attaches it to approved requests. You can add several models using the same provider key.
+3. Close AI and return to PsiDE. Opening the assistant checks the models already shared with PsiDE. **Refresh models** can request access when none are shared. Use **Manage AI** to change the selection. Another app can have a different list.
+4. Choose the model and provider marked **@ai**. Review the prompt before sending. Approve the app, model, purpose, capabilities, call allowance and duration. A token limit is optional. It counts input and output together for this approval. AI caps the requested output using the remaining allowance. The last call can exceed the limit because usage arrives after the request. Missing usage stops further calls under a token limit.
+5. A task stays on the chosen connection. To change models, reset the chat and start a new task. Stop a running task in PsiDE or revoke access in AI. Inspect usage in AI by app and model. Subsequent turns can include source, diagnostics, test results and debugger values. Provider charges can vary by model and by token type.
 
-The installed client plugin runs the request through Supervisor from the calling app. Neither the AI settings view nor a local companion needs to be running. Grants expire within 30 minutes. The installed integration supports native function schemas and structured replies. Model tools execute in the requesting app. Streaming and provider-hosted tools are unavailable. The standalone editor and the disconnected edition have no Home provider session.
+The installed client plugin runs each request through Supervisor from the calling app. You can keep the AI settings view closed. No local companion is required. Inference approvals expire within 30 minutes. The installed integration supports native function schemas and structured replies. Model tools execute in the requesting app. Streaming and provider-hosted tools are unavailable. The standalone editor and the disconnected edition have no Home provider session.
 
 ## Share a preview with a local model
 
 1. In desktop Chrome, open PsiDE inside Home and build a project such as **Headcount**. Select **Share preview** under the running app. If a cached Home tab has the previous version, choose **Update** in the network panel or close and reopen Home.
 2. Home shows the requesting account and lets you choose **Inspect and save** or permit **optional review by a local model**. Select **This share only**, **Until the app closes**, **15 minutes** or **Until revoked**. Grants apply on this device to the signed-in account, network, app origin, capture scope and selected purpose. A 15-minute grant keeps its original deadline.
 3. Choose **Choose this tab** and select the current Home tab in Chrome. Check the isolated preview and press **Start sharing**. Home keeps the original track. PsiDE receives a JPEG of the simulated app, including its simulated Home bar. **Capture again** replaces it. **Save JPEG** saves a local copy.
-4. If permitted, select **Review with local AI…**. Check the thumbnail, local server, model and prompt before **Send**. This passes one image on the first request only. The local agent can still request project context, run builds and use text-based preview tools. Select a vision-capable server you trust. A local server controls what happens after it receives the image.
+4. Select a shared local vision model in the assistant before capture. If permitted, select **Review with local AI…**. Check the thumbnail, model and prompt before **Send**. Verify the local server address when AI asks you for permission. This passes one image on the first request only. The local agent can still request project context, run builds and use text-based preview tools. Select a vision-capable server you trust. A local server controls what happens after it receives the image.
 5. Press **Stop sharing** in Home to end the current share. Unsent images are discarded. Revoke a saved decision under **Home Settings → Apps → Screen sharing on this device**. Leaving the preview, resizing it, changing accounts or closing it can end capture. A new stream requires a fresh browser picker, including when Home remembers the grant. A saved or transmitted copy cannot be recalled.
 
 The ordinary agent preview returns text, dimensions, controls and errors. Its tools cannot start screen sharing, approve real Home requests or attach a screenshot. The optional image path is available in Home on desktop Chrome. It has no cloud fallback. The standalone HTML and clpsi have no Home capture channel.
@@ -72,7 +73,7 @@ The [Psibase skill](templates/skills/psibase/SKILL.md) accompanies the task. The
 
 ### Familiar coding tools
 
-OpenAI and compatible local chat endpoints receive function schemas. A JSON-only local server can use the same tools through the prompt. Each model turn selects a single operation. Both paths run through the same draft and permission checks.
+All four cloud providers and compatible local chat endpoints receive function schemas. A JSON-only local server can use the same tools through the prompt. Each model turn selects a single operation. Both paths run through the same draft and permission checks.
 
 - `exec_command` interprets a small set of read commands over the project, a folder you attached, or the last successful build. For example, `rg -n 'buy|transfer' -g '*.rs' | head -n 12` searches Rust files. Use `-F` for literal punctuation. Search supports alternatives, anchors and word boundaries. Pipelines allow up to four stages. No shell, environment, network commands, redirection, package installation or child processes are available.
 - `read_file` returns numbered lines. In the agent loop, use `scope` set to `checkout` or `artifacts` to inspect those snapshots. Editing invalidates previous build outputs.

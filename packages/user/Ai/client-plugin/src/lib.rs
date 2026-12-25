@@ -3,8 +3,13 @@
 //! The requesting app owns the open page call. AI owns model selection,
 //! approvals and request validation. Supervisor and Vault hold credentials.
 //! The settings page has no part in executing any inference request.
+mod anthropic;
+mod catalog;
+use catalog::{current, edit, Catalog, Sharing};
+mod meter;
 mod provider;
 use ai_client_api::{api, api_dispatch, ApiHandler, SERVICE};
+use meter::{Counts, Meter};
 use psibase_client_plugin::{self as pcp, envelope, host, kind, table, Error, Result, Table};
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 use serde_json::{json, Value};
@@ -87,8 +92,19 @@ fn label(v: &Value, key: &str, max: usize) -> Result<String> {
 }
 
 // This account's persistent metadata is local to the app on this device.
-// No prompt, response, permission, setup ticket or credential is persisted.
-const NAME: &str = "ai-model";
+// Shares persist separately from inference grants, requests and responses.
+const CLOUD: [&str; 4] = ["openai", "claude", "gemini", "grok"];
+// The original OpenAI name keeps existing Vault grants usable.
+fn slot(provider: &str) -> Result<&'static str> {
+    match provider {
+        "openai" => Ok("ai-model"),
+        "claude" => Ok("ai-claude"),
+        "gemini" => Ok("ai-gemini"),
+        "grok" => Ok("ai-grok"),
+        "local" => Ok("ai-loopback"),
+        _ => Err(denied("Unknown model provider.")),
+    }
+}
 const OPENAI: &str = "https://api.openai.com";
 #[derive(Clone, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Station {
@@ -107,6 +123,9 @@ impl Station {
         let model = label(v, "model", 160)?;
         let origin = match provider.as_str() {
             "openai" => OPENAI.to_string(),
+            "claude" => "https://api.anthropic.com".into(),
+            "gemini" => "https://generativelanguage.googleapis.com".into(),
+            "grok" => "https://api.x.ai".into(),
             "local" => {
                 let origin = label(v, "origin", 120)?;
                 let port = origin
@@ -133,13 +152,25 @@ impl Station {
             connected: true,
         })
     }
+    fn route(&self, format: &str) -> &'static str {
+        match (self.provider.as_str(), format) {
+            ("openai", "responses") => "/v1/responses",
+            ("claude", _) => "/v1/messages",
+            ("gemini", _) => "/v1beta/openai/chat/completions",
+            _ => "/v1/chat/completions",
+        }
+    }
     fn policy(&self) -> Value {
-        let mut routes = vec![json!({"method":"POST","path":"/v1/chat/completions"})];
-        let (auth, label) = if self.provider == "openai" {
-            routes.push(json!({"method":"POST","path":"/v1/responses"}));
-            ("bearer", "OpenAI model requests")
-        } else {
-            ("none", "Local model requests")
+        let mut routes = vec![json!({"method":"POST","path":self.route("chat")})];
+        let (auth, label) = match self.provider.as_str() {
+            "openai" => {
+                routes.push(json!({"method":"POST","path":self.route("responses")}));
+                ("bearer", "OpenAI model requests")
+            }
+            "claude" => ("x-api-key", "Claude model requests"),
+            "gemini" => ("bearer", "Gemini model requests"),
+            "grok" => ("bearer", "Grok model requests"),
+            _ => ("none", "Local model requests"),
         };
         json!({"origin":self.origin,"auth":auth,"label":label,"routes":routes,"delegated":true})
     }
@@ -159,6 +190,7 @@ impl Station {
         reply["ready"] == true
             && p["origin"] == self.origin
             && p["auth"] == expected["auth"]
+            && p["routes"] == expected["routes"]
             && p["delegated"] == true
     }
 }
@@ -172,6 +204,9 @@ struct Setup {
 // The principal here is the app stamped by Home, never an input string.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct Scope {
+    connection: String,
+    provider: String,
+    model: String,
     app: String,
     purpose: String,
     format: String,
@@ -208,6 +243,9 @@ impl Scope {
         }
         Ok(Self {
             app,
+            connection: station.id.clone(),
+            provider: station.provider.clone(),
+            model: station.model.clone(),
             purpose,
             format,
             tools: input.get("tools").is_some(),
@@ -215,10 +253,13 @@ impl Scope {
         })
     }
     fn describe(&self) -> Value {
-        json!({"app":self.app,"purpose":self.purpose,"format":self.format,"tools":self.tools,"images":self.images})
+        json!({"app":self.app,"model":self.model,"provider":self.provider,"connection":self.connection,"purpose":self.purpose,"format":self.format,"tools":self.tools,"images":self.images})
     }
 }
 struct Grant {
+    id: String,
+    meter: Meter,
+    limit: u32,
     remaining: u32,
     expires: u64,
     refused: bool,
@@ -233,15 +274,20 @@ struct Task {
     body: String,
 }
 struct Job {
-    app: String,
+    scope: Scope,
+    grant: String,
     expires: u64,
     task: Option<Task>,
 }
 #[derive(Default)]
 struct Board {
     user: String,
-    station: Option<Station>,
+    catalog: Catalog,
+    editing: bool,
+    sharing: BTreeMap<String, Sharing>,
+    declined: BTreeMap<String, u64>,
     grants: BTreeMap<Scope, Grant>,
+    usage: BTreeMap<(String, String, String), Meter>,
     asks: BTreeMap<String, Pending>,
     jobs: BTreeMap<String, Job>,
     setup: Option<Setup>,
@@ -251,25 +297,51 @@ enum Accepted {
     Prompt(String),
 }
 impl Board {
-    // Swapping the model or billing credential invalidates every grant.
-    fn sync(&mut self, station: Option<Station>) {
-        if self.station != station {
-            self.grants.clear();
-            self.asks.clear();
-            self.jobs.clear();
-            self.station = station;
+    // Remove only grants whose exact model or share has been withdrawn.
+    fn sync(&mut self, catalog: Catalog) -> Vec<(String, String)> {
+        if self.catalog == catalog {
+            return Vec::new();
         }
-    }
-    fn forget(&mut self, app: &str) -> Vec<String> {
-        self.grants.retain(|s, _| s.app != app);
-        self.asks.retain(|_, p| p.scope.app != app);
-        let mut active = Vec::new();
-        self.jobs.retain(|key, j| {
-            if j.app == app && j.task.is_none() {
-                active.push(key.to_string());
-            }
-            j.app != app
+        let previous = std::mem::replace(&mut self.catalog, catalog);
+        let active = self.invalidate(|s, catalog| {
+            !catalog.permits(s) || catalog.get(&s.connection) != previous.get(&s.connection)
         });
+        // A different app can choose its models while a prompt is open.
+        // Invalidate only if this app now has a list or its choices changed.
+        self.sharing.retain(|_, prompt| {
+            self.catalog.shared(&prompt.app).next().is_none()
+                && prompt.options.iter().all(|row| {
+                    row["connection"].as_str().is_some_and(|key| {
+                        self.catalog
+                            .get(key)
+                            .is_some_and(|s| previous.get(key) == Some(s))
+                    })
+                })
+        });
+        active
+    }
+    fn forget(&mut self, app: &str) -> Vec<(String, String)> {
+        self.sharing.retain(|_, p| p.app != app);
+        self.invalidate(|s, _| s.app == app)
+    }
+    fn invalidate(&mut self, remove: impl Fn(&Scope, &Catalog) -> bool) -> Vec<(String, String)> {
+        self.grants.retain(|s, _| !remove(s, &self.catalog));
+        self.asks.retain(|_, p| !remove(&p.scope, &self.catalog));
+        let keys: Vec<_> = self
+            .jobs
+            .iter()
+            .filter(|(_, j)| remove(&j.scope, &self.catalog))
+            .map(|(k, _)| k.clone())
+            .collect();
+        let mut active = Vec::new();
+        for key in keys {
+            if let Some(job) = self.jobs.remove(&key) {
+                self.charge(&job, None);
+                if job.task.is_none() {
+                    active.push((job.scope.provider, key));
+                }
+            }
+        }
         active
     }
     fn cleanup(&mut self, who: &str, now: u64) {
@@ -279,39 +351,67 @@ impl Board {
                 ..Default::default()
             };
         }
-        self.jobs.retain(|_, j| j.expires > now);
+        let stale: Vec<_> = self
+            .jobs
+            .iter()
+            .filter(|(_, j)| j.expires <= now)
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in stale {
+            if let Some(job) = self.jobs.remove(&key) {
+                self.charge(&job, None);
+            }
+        }
         self.grants
-            .retain(|_, g| g.expires > now && (g.remaining > 0 || g.refused));
+            .retain(|_, g| g.expires > now && (g.remaining > 0 || g.refused || g.limit > 0));
         self.asks.retain(|_, p| p.expires > now);
+        self.sharing.retain(|_, p| p.expires > now);
+        self.declined.retain(|_, expires| *expires > now);
         if self.setup.as_ref().is_some_and(|s| s.expires <= now) {
             self.setup = None;
         }
     }
-    fn provider(&self) -> Result<&Station> {
-        self.station
-            .as_ref()
-            .filter(|s| s.connected)
-            .ok_or_else(|| denied("Connect a model in AI first."))
+    fn station_for_job(&self, app: &str, key: &str) -> Result<Station> {
+        let job = self
+            .jobs
+            .get(key)
+            .filter(|j| j.scope.app == app)
+            .ok_or_else(reject)?;
+        self.catalog
+            .get(&job.scope.connection)
+            .cloned()
+            .ok_or_else(reject)
     }
     fn submit(&mut self, app: String, request: String, now: u64) -> Result<Accepted> {
-        let station = self.provider()?;
+        if self.editing {
+            return Err(reject());
+        }
         let value = parse(&request)?;
-        let scope = Scope::new(app, &value, station)?;
-        let body = provider::payload(&value["input"], station, &scope)?;
-        let path = if scope.format == "responses" {
-            "/v1/responses"
-        } else {
-            "/v1/chat/completions"
-        };
+        let station = self.catalog.select(&app, &value)?;
+        let scope = Scope::new(app, &value, &station)?;
+        let body = provider::payload(&value["input"], &station, &scope)?;
+        let path = station.route(&scope.format);
         if let Some(g) = self.grants.get_mut(&scope) {
             if g.refused {
                 return Err(Error::of(kind::DECLINED, "AI permission declined."));
             }
+            let left = g.meter.left(g.limit)?;
             if g.remaining == 0 || g.expires <= now {
-                return Err(reject());
+                return Err(denied("AI permission exhausted. Review app access in AI."));
             }
+            if left.is_some() && self.jobs.values().any(|j| j.grant == g.id) {
+                return Err(denied(
+                    "Wait for the previous token-metered call to finish.",
+                ));
+            }
+            let body = provider::cap(body, left)?;
             if self.jobs.len() >= 16
-                || self.jobs.values().filter(|j| j.app == scope.app).count() >= 4
+                || self
+                    .jobs
+                    .values()
+                    .filter(|j| j.scope.app == scope.app)
+                    .count()
+                    >= 4
             {
                 return Err(denied("Wait for a pending AI job to finish."));
             }
@@ -320,7 +420,8 @@ impl Board {
             self.jobs.insert(
                 key.clone(),
                 Job {
-                    app: scope.app,
+                    scope,
+                    grant: g.id.clone(),
                     expires: g.expires.min(now + 12 * MINUTE),
                     task: Some(Task { path, body }),
                 },
@@ -345,18 +446,33 @@ impl Board {
         Ok(Accepted::Prompt(key))
     }
     fn decide(&mut self, key: &str, calls: u32, seconds: u32, now: u64) -> Result<()> {
-        if !matches!(calls, 0 | 1 | 12 | 72) || !matches!(seconds, 60 | 300 | 1800) {
+        self.authorize(key, calls, seconds, 0, now)
+    }
+    fn authorize(
+        &mut self,
+        key: &str,
+        calls: u32,
+        seconds: u32,
+        limit: u32,
+        now: u64,
+    ) -> Result<()> {
+        if limit > 100_000_000
+            || !matches!(calls, 0 | 1 | 12 | 72)
+            || !matches!(seconds, 60 | 300 | 1800)
+        {
             return Err(reject());
         }
-        self.provider()?;
         let expires = now + u64::from(seconds) * 1000;
         let ask = self.asks.remove(key).ok_or_else(reject)?;
-        if ask.expires <= now {
+        if ask.expires <= now || !self.catalog.permits(&ask.scope) {
             return Err(reject());
         }
         self.grants.insert(
             ask.scope,
             Grant {
+                id: key.to_owned(),
+                meter: Meter::default(),
+                limit,
                 remaining: calls,
                 expires,
                 refused: calls == 0,
@@ -368,7 +484,7 @@ impl Board {
         let j = self
             .jobs
             .get_mut(key)
-            .filter(|j| j.app == app && j.expires > now)
+            .filter(|j| j.scope.app == app && j.expires > now)
             .ok_or_else(reject)?;
         let task = j.task.take();
         if task.is_some() {
@@ -376,11 +492,36 @@ impl Board {
         }
         Ok(task)
     }
+    fn charge(&mut self, job: &Job, counts: Option<Counts>) {
+        if job.task.is_some() {
+            return;
+        } // Never dispatched.
+        if let Some(g) = self
+            .grants
+            .get_mut(&job.scope)
+            .filter(|g| g.id == job.grant)
+        {
+            g.meter.add(counts);
+        }
+        self.usage
+            .entry((
+                job.scope.app.clone(),
+                job.scope.provider.clone(),
+                job.scope.model.clone(),
+            ))
+            .or_default()
+            .add(counts);
+    }
     fn drop_job(&mut self, app: &str, key: &str) -> Result<bool> {
-        if self.jobs.get(key).is_none_or(|j| j.app != app) {
+        self.finish(app, key, None)
+    }
+    fn finish(&mut self, app: &str, key: &str, counts: Option<Counts>) -> Result<bool> {
+        if self.jobs.get(key).is_none_or(|j| j.scope.app != app) {
             return Err(reject());
         }
-        Ok(self.jobs.remove(key).unwrap().task.is_none())
+        let job = self.jobs.remove(key).ok_or_else(reject)?;
+        self.charge(&job, counts);
+        Ok(job.task.is_none())
     }
 }
 thread_local! {
@@ -396,72 +537,38 @@ fn board<T>(f: impl FnOnce(&mut Board, u64) -> Result<T>) -> Result<T> {
     })
 }
 
-async fn credential(mut request: Value) -> Result<Value> {
-    request["name"] = json!(NAME);
+async fn credential(provider: &str, mut request: Value) -> Result<Value> {
+    request["name"] = json!(slot(provider)?);
     let reply = host::http_credential(request.to_string()).await?;
     serde_json::from_str(&reply).map_err(|_| denied("Invalid Supervisor response."))
 }
-async fn abort(id: &str) {
-    let _ = credential(json!({"action":"cancel","job":id})).await;
-}
-async fn current() -> Result<Option<Station>> {
-    let saved = Table::<Station>::new().get(&0).await?;
-    board(|b, _| {
-        b.sync(saved.clone());
-        Ok(())
-    })?;
-    Ok(saved)
-}
-async fn replace(next: Option<Station>) -> Result<()> {
-    let active = board(|b, _| {
-        let active: Vec<String> = b
-            .jobs
-            .iter()
-            .filter(|(_, job)| job.task.is_none())
-            .map(|(key, _)| key.clone())
-            .collect();
-        b.setup = None;
-        b.sync(None);
-        Ok(active)
-    })?;
-    let table = Table::<Station>::new();
-    if let Some(s) = &next {
-        table.put(s).await?;
-    } else {
-        table.erase(&0).await?;
-    }
-    board(|b, _| {
-        b.sync(next);
-        Ok(())
-    })?;
-    for id in active {
-        abort(&id).await;
-    }
-    Ok(())
+async fn abort(provider: &str, id: &str) {
+    let _ = credential(provider, json!({"action":"cancel","job":id})).await;
 }
 async fn install(mut next: Station, status: &Value) -> Result<()> {
     if !next.matches(status) {
         return Err(denied("Vault did not approve this connection."));
     }
     next.version = label(status, "version", 160)?;
-    replace(Some(next)).await
+    edit(|catalog| catalog.add(next)).await
 }
 // Running the network operation in the requester's poll keeps the original
 // page and its Home session at the root throughout the call. A timer or an
 // application running in the background has no way to start inference.
 async fn execute(app: &str, key: &str) -> Result<Value> {
-    let station = current()
-        .await?
-        .filter(|s| s.connected)
-        .ok_or_else(reject)?;
+    current().await?;
+    let station = board(|b, _| b.station_for_job(app, key))?;
     let Some(task) = board(|b, now| b.take(app, key, now))? else {
         return Ok(json!({"state":"running"}));
     };
-    let reply=credential(json!({"action":"request","version":station.version,"method":"POST","path":task.path,"body":task.body,"headers":{"Content-Type":"application/json"},"job":key})).await;
-    if current().await?.as_ref() != Some(&station) {
+    let reply = credential(&station.provider, json!({
+        "action":"request","version":station.version,"method":"POST",
+        "path":task.path,"body":task.body,"headers":{"Content-Type":"application/json"},"job":key
+    })).await;
+    if current().await?.get(&station.id) != Some(&station) {
         return Err(reject());
     }
-    board(|b, _| b.drop_job(app, key))?;
+    let mut counts = None;
     // Provider error bodies may include submitted content or parts of a
     // bearer token. Never send those diagnostics to another application.
     let answer = reply
@@ -474,8 +581,20 @@ async fn execute(app: &str, key: &str) -> Result<Value> {
             let Value::String(body) = value["body"].take() else {
                 return Err(reject());
             };
-            provider::answer(status, body)
+            let valid = provider::answer(status, body)?;
+            let response: Value = serde_json::from_str(&valid).map_err(|_| reject())?;
+            counts = Counts::read(&station.provider, &response);
+            if station.provider == "claude" {
+                let normalized = anthropic::answer(response)?.to_string();
+                if normalized.len() > LIMIT {
+                    return Err(denied("Model response exceeded 1 MiB."));
+                }
+                Ok(normalized)
+            } else {
+                Ok(valid)
+            }
         });
+    board(|b, _| b.finish(app, key, counts))?;
     Ok(match answer {
         Ok(reply) => json!({"state":"done","reply":reply}),
         Err(e) => json!({"state":"failed","error":e.to_string()}),
@@ -496,18 +615,10 @@ impl ApiHandler for Ai {
         Ok(())
     }
     async fn status(&self) -> Result<String> {
-        agent()?;
-        if let Some(s) = current().await?.filter(|s| s.connected) {
-            let status = credential(json!({"action":"status"})).await?;
-            if s.matches(&status) && status["version"] == s.version {
-                let mut config = s.config();
-                if let Some(left) = status["remaining"].as_u64() {
-                    config["remaining"] = json!(left.min(72));
-                }
-                return Ok(config.to_string());
-            }
-        }
-        Ok(json!({"ready":false}).to_string())
+        catalog::available(&agent()?, false).await
+    }
+    async fn models(&self) -> Result<String> {
+        catalog::available(&agent()?, true).await
     }
     async fn submit(&self, request: String) -> Result<String> {
         let app = agent()?;
@@ -543,8 +654,9 @@ impl ApiHandler for Ai {
     }
     async fn cancel(&self, id: String) -> Result<()> {
         let app = agent()?;
+        let provider = board(|b, _| Ok(b.station_for_job(&app, &id)?.provider))?;
         if board(|b, _| b.drop_job(&app, &id))? {
-            abort(&id).await;
+            abort(&provider, &id).await;
         }
         Ok(())
     }
@@ -553,13 +665,16 @@ impl ApiHandler for Ai {
         let v = parse(&config)?;
         let next = Station::from_config(&v)?;
         if v["reuse"] == true {
-            let status = credential(json!({"action":"status"})).await?;
+            let status = credential(&next.provider, json!({"action":"status"})).await?;
             install(next, &status).await?;
             return Ok(json!({"ready":true}).to_string());
         }
         let ticket = id()?;
-        let result =
-            credential(json!({"action":"setup","ticket":ticket,"policy":next.policy()})).await?;
+        let result = credential(
+            &next.provider,
+            json!({"action":"setup","ticket":ticket,"policy":next.policy()}),
+        )
+        .await?;
         if result["pending"] == true {
             board(|b, now| {
                 b.setup = Some(Setup {
@@ -576,9 +691,13 @@ impl ApiHandler for Ai {
     }
     async fn settings(&self) -> Result<String> {
         owner()?;
-        let token = board(|b, _| Ok(b.setup.as_ref().map(|p| p.ticket.clone())))?;
-        if let Some(ticket) = token {
-            let result = credential(json!({"action":"status","ticket":ticket})).await;
+        let token = board(|b, _| {
+            Ok(b.setup
+                .as_ref()
+                .map(|p| (p.ticket.clone(), p.proposed.provider.clone())))
+        })?;
+        if let Some((ticket, provider)) = token {
+            let result = credential(&provider, json!({"action":"status","ticket":ticket})).await;
             if result.as_ref().is_ok_and(|v| v["pending"] == true) {
                 return Ok(json!({"pending":true}).to_string());
             }
@@ -593,38 +712,120 @@ impl ApiHandler for Ai {
                 install(setup.proposed, &status).await?;
             }
         }
-        let Some(s) = current().await? else {
-            return Ok(json!({"ready":false}).to_string());
-        };
-        let mut result = s.config();
-        result["id"] = json!(s.id);
-        result["origin"] = json!(s.origin);
-        let status = credential(json!({"action":"status"})).await?;
-        let saved = s.matches(&status) && status["version"] == s.version;
-        result["saved"] = json!(saved);
-        result["ready"] = json!(saved && s.connected);
+        let all = current().await?;
+        let mut states = BTreeMap::new();
+        let mut saved = vec![];
+        for provider in CLOUD.into_iter().chain(["local"]) {
+            let state = credential(provider, json!({"action":"status"})).await?;
+            // An older installation could store a keyless loopback
+            // selection in the original OpenAI slot. Never present it as a key.
+            if state["ready"] == true
+                && (provider != "openai" || state["policy"]["origin"] == OPENAI)
+            {
+                saved.push(provider);
+            }
+            states.insert(provider, state);
+        }
+        let models: Vec<_> = all
+            .models
+            .iter()
+            .map(|m| {
+                let s = &m.station;
+                let mut row = catalog::describe(s, &states[s.provider.as_str()], true);
+                row["apps"] = json!(m.apps);
+                row
+            })
+            .collect();
+        let mut result = models
+            .last()
+            .cloned()
+            .unwrap_or_else(|| json!({"ready":false}));
+        result["models"] = json!(models);
+        result["savedProviders"] = json!(saved);
         Ok(result.to_string())
     }
     async fn disconnect(&self, station: String) -> Result<()> {
         owner()?;
-        let mut before = current()
-            .await?
-            .filter(|s| s.id == station)
-            .ok_or_else(reject)?;
-        before.connected = false;
-        before.id = id()?;
-        replace(Some(before)).await
+        edit(|catalog| {
+            let m = catalog
+                .models
+                .iter_mut()
+                .find(|m| m.station.id == station)
+                .ok_or_else(reject)?;
+            m.station.connected = false;
+            m.station.id = id()?;
+            m.apps.clear();
+            Ok(())
+        })
+        .await
+    }
+    async fn remove_model(&self, station: String) -> Result<()> {
+        owner()?;
+        edit(|catalog| {
+            if catalog.get(&station).is_none() {
+                return Err(reject());
+            }
+            catalog.models.retain(|m| m.station.id != station);
+            Ok(())
+        })
+        .await
     }
     async fn forget(&self) -> Result<()> {
         owner()?;
-        credential(json!({"action":"forget"})).await?;
-        replace(None).await
+        let selected = current().await?.models.pop().ok_or_else(reject)?;
+        self.forget_provider(selected.station.provider).await
+    }
+    async fn forget_provider(&self, provider: String) -> Result<()> {
+        owner()?;
+        credential(&provider, json!({"action":"forget"})).await?;
+        edit(|catalog| {
+            catalog.models.retain(|m| m.station.provider != provider);
+            Ok(())
+        })
+        .await
+    }
+    async fn share(&self, app: String, connections: String) -> Result<()> {
+        owner()?;
+        let ids = catalog::selected(&connections)?;
+        edit(|catalog| catalog.set_share(&app, &ids)).await
+    }
+    async fn decide_share(&self, id: String, connections: String) -> Result<()> {
+        owner()?;
+        let ids = catalog::selected(&connections)?;
+        let app = board(|b, now| {
+            let ask = b.sharing.get(&id).ok_or_else(reject)?;
+            if ids
+                .iter()
+                .any(|key| !ask.options.iter().any(|m| m["connection"] == *key))
+            {
+                return Err(reject());
+            }
+            let app = ask.app.clone();
+            if ids.is_empty() {
+                b.declined.insert(app.clone(), now + MINUTE);
+                b.sharing.remove(&id);
+            }
+            Ok(app)
+        })?;
+        if !ids.is_empty() {
+            edit(|catalog| {
+                if catalog.shared(&app).next().is_some() {
+                    return Err(reject());
+                }
+                catalog.set_share(&app, &ids)
+            })
+            .await?;
+        }
+        host::dismiss(id).await
     }
     async fn request(&self, id: String) -> Result<String> {
         owner()?;
         board(|b, _| {
+            if let Some(share) = b.sharing.get(&id) {
+                return Ok(json!({"kind":"share","scope":{"app":share.app},"user":b.user,"models":share.options}).to_string());
+            }
             let pending = b.asks.get(&id).ok_or_else(reject)?;
-            Ok(json!({"scope":pending.scope.describe(),"user":b.user,"bytes":pending.bytes,"connection":b.provider()?.config()}).to_string())
+            Ok(json!({"scope":pending.scope.describe(),"user":b.user,"bytes":pending.bytes,"connection":b.catalog.get(&pending.scope.connection).ok_or_else(reject)?.config()}).to_string())
         })
     }
     async fn decide(&self, id: String, calls: u32, seconds: u32) -> Result<()> {
@@ -632,17 +833,55 @@ impl ApiHandler for Ai {
         board(|b, now| b.decide(&id, calls, seconds, now))?;
         host::dismiss(id).await
     }
+    async fn decide_tokens(&self, id: String, calls: u32, seconds: u32, tokens: u32) -> Result<()> {
+        owner()?;
+        if tokens == 0 {
+            return Err(denied("Set a positive token budget."));
+        }
+        board(|b, now| b.authorize(&id, calls, seconds, tokens, now))?;
+        host::dismiss(id).await
+    }
     async fn grants(&self) -> Result<String> {
         owner()?;
         board(|b, _| {
-            let rows=b.grants.iter().map(|(scope,g)|json!({"scope":scope.describe(),"remaining":g.remaining,"expires":g.expires,"refused":g.refused})).collect::<Vec<_>>();
+            let rows = b
+                .grants
+                .iter()
+                .map(|(scope, g)| {
+                    let mut row = g.meter.fields();
+                    row["scope"] = scope.describe();
+                    row["remaining"] = json!(g.remaining);
+                    row["expires"] = json!(g.expires);
+                    row["refused"] = json!(g.refused);
+                    row["tokenLimit"] = json!(g.limit);
+                    row["busy"] = json!(b.jobs.values().any(|j| j.grant == g.id));
+                    row
+                })
+                .collect::<Vec<_>>();
+            Ok(json!(rows).to_string())
+        })
+    }
+    async fn usage(&self) -> Result<String> {
+        owner()?;
+        board(|b, _| {
+            let rows = b
+                .usage
+                .iter()
+                .map(|((app, provider, model), meter)| {
+                    let mut row = meter.fields();
+                    row["app"] = json!(app);
+                    row["provider"] = json!(provider);
+                    row["model"] = json!(model);
+                    row
+                })
+                .collect::<Vec<_>>();
             Ok(json!(rows).to_string())
         })
     }
     async fn revoke(&self, app: String) -> Result<()> {
         owner()?;
-        for key in board(|b, _| Ok(b.forget(&app)))? {
-            abort(&key).await;
+        for (provider, key) in board(|b, _| Ok(b.forget(&app)))? {
+            abort(&provider, &key).await;
         }
         Ok(())
     }
@@ -650,7 +889,7 @@ impl ApiHandler for Ai {
 
 pcp::export! {
     interfaces:[api::Tag],
-    tables:[Station],
+    tables:[Station,Catalog],
     dispatch:|m:pcp::Incoming| async move { api_dispatch(&Ai,&m.method,&m.body).await },
 }
 

@@ -309,9 +309,10 @@ function liveQuery(dir, methods) {
 function describeInference(account, methods) {
   if (account !== "ai" && account !== "pside") return;
   const notes = {
-    status: "Read JSON with ready, provider, model, formats and remaining calls. Once connected in Vault, the AI view can stay closed.",
+    status: "Read the models shared with this app without prompting. Each entry in models has provider, model, connection, formats and remaining calls.",
+    models: "On user request, ask to share models if none are shared. Returns the same JSON as status. Inference needs its own approval.",
     infer: "Return one raw provider response. Use submit and poll for longer tasks.",
-    submit: 'Send a JSON string such as {"provider":"local","format":"chat","purpose":"Suggest a move","input":{"model":"default","messages":[{"role":"user","content":"Pick one move."}]}}. AI requests consent and returns a job ID. Never include a credential.',
+    submit: 'Send a JSON string such as {"provider":"local","connection":"<shared connection>","format":"chat","purpose":"Suggest a move","input":{"model":"default","messages":[{"role":"user","content":"Pick one move."}]}}. Pass the selected entry’s provider, model and connection from status. AI requests app consent and returns a job ID. Calls may be limited by tokens and time. Never include a credential.',
     poll: "Start the approved provider request on first poll and read JSON for your job. The state is queued, running, done (reply contains a JSON string) or failed (error). Reading a terminal result consumes it.",
     cancel: "Stop your unfinished job by ID. A call already sent to the model may still be billed.",
   };

@@ -1,11 +1,19 @@
-# One model connection for your apps
+# Share your models across apps
 
-Connect OpenAI through Vault or use an OpenAI-compatible server on your device. Approve a model, a purpose, a call budget and an expiration for each app. You can close AI and keep working in PsiDE, playing Cryptopoly or using any other connected app.
+Connect OpenAI, Claude, Gemini, Grok and a local OpenAI-compatible server. Keep several models ready at once, including multiple models on the same provider key. Enter each API key directly in Vault.
 
-## Control access
+## Choose what each app sees
 
-Enter your API key in Vault. Apps receive model replies. Open AI to review or revoke access. Disconnect all apps to end the current grants, or forget this device’s saved credential.
+Share your coding models with PsiDE and a different model with Cryptopoly. Each app can discover and choose from its own list. Sharing lasts across Home sessions on this device. Close AI and keep working or playing.
+
+## Approve requests separately
+
+When an app asks to use a model, check its purpose, destination and the types of data it wants to send. Set a call limit, a duration and an optional combined input and output token limit for that permission.
+
+Open AI to review session usage by app, provider and model. Revoke an app’s permissions, change its list, disconnect one model or forget a provider in Vault.
 
 ## What you need
 
-Use Home with a matching Supervisor and an unlocked Vault. Cloud providers may charge for model requests. Local servers need browser access through CORS. A separate companion is unnecessary.
+Use Home with an updated Supervisor and an unlocked Vault. Your browser must allow requests to the provider. Local servers need cross-origin access and must accept requests without a key. No separate companion is required.
+
+Cloud requests can incur charges. Provider usage arrives after each call, so the last call can exceed a token limit. If a report is missing, further calls under that limit stop. Set spending limits with your provider.

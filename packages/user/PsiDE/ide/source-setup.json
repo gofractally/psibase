@@ -11,8 +11,8 @@
       "sha256": "76303a5ad8cbd5f4406d1d147471543ebf3a262d0dcbdad7868eb1926a161642"
     },
     "client/client-plugin.wasm": {
-      "bytes": 5426210,
-      "sha256": "ab783924f87e44d45bc3a8dbdf4538fbe930345372a108e525d407996b83a223"
+      "bytes": 5429465,
+      "sha256": "bfa1fd9f989047913579edf2e250546302654df7b519ad70e44b9438af8fbbf1"
     },
     "sdk/JSZIP-LICENSE.md": {
       "bytes": 33753,
@@ -1291,8 +1291,8 @@
       "sha256": "85d2f7b4a5c3822418d451d29361497920e90d83b6685315c1fa06fc2cef3b7b"
     },
     "sdk/client-api.json": {
-      "bytes": 456934,
-      "sha256": "e08351588f7fac7d4ad1d06b8992d8172c6379b430a0a06be02337bfec434da8"
+      "bytes": 458855,
+      "sha256": "1091ff31292e4c5fe644b2630df9114a72a17f19450de50f1903634102df94fe"
     },
     "sdk/cpp-inputs.json": {
       "bytes": 1671,

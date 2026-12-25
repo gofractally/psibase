@@ -68,7 +68,7 @@ test("native and component clients preserve arguments, results and live fields",
 
 test("AI contracts distinguish client calls, scoped jobs and the provider's own controls", () => {
   const ai = new Map(accounts.ai.methods.map((m) => [m.name, m]));
-  for (const name of ["status", "submit", "poll", "cancel", "infer"]) {
+  for (const name of ["status", "models", "submit", "poll", "cancel", "infer"]) {
     const proxy = accounts.pside.methods.find(
       (m) => m.name === (name === "infer" ? "ai" : "ai_" + name),
     );
@@ -79,7 +79,7 @@ test("AI contracts distinguish client calls, scoped jobs and the provider's own 
   }
   assert.match(ai.get("submit").description, /"purpose"/);
   assert.match(ai.get("poll").description, /queued, running, done/);
-  for (const name of ["connect", "disconnect", "settings", "forget", "request", "decide", "grants", "revoke"])
+  for (const name of ["connect", "disconnect", "settings", "forget", "request", "decide", "decide_tokens", "usage", "remove_model", "share", "decide_share", "forget_provider", "grants", "revoke"])
     assert.match(ai.get(name).description, /AI view only/);
   assert.equal(ai.has("next") || ai.has("complete"), false);
   assert.match(

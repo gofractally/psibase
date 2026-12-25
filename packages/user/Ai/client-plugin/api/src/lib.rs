@@ -6,8 +6,10 @@ pub const SERVICE: &str = "ai";
 psibase_client_plugin::interface! {
     pub trait Api = "ai" {
         fn login(user: String, service: String, chain: String);
-        /// Return the available model, supported formats and active connection.
+        /// Return only models shared with this app. Does not prompt.
         fn status() -> String;
+        /// Explicitly ask to share models if none are shared with this app yet.
+        fn models() -> String;
         /// Wait for one completion. For longer work use submit and poll.
         fn infer(request: String) -> String;
         /// Queue a JSON request after permission checks. Returns an opaque id.
@@ -25,6 +27,12 @@ psibase_client_plugin::interface! {
         fn decide(id: String, calls: u32, seconds: u32);
         fn grants() -> String;
         fn revoke(app: String);
+        fn forget_provider(provider: String);
+        fn decide_tokens(id: String, calls: u32, seconds: u32, tokens: u32);
+        fn usage() -> String;
+        fn remove_model(station: String);
+        fn share(app: String, connections: String);
+        fn decide_share(id: String, connections: String);
     }
 }
 

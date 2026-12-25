@@ -20,8 +20,10 @@ mod commands {
     interface! {
         pub trait Api = "pside" {
             fn login(user: String, service: String, chain: String);
-            /// Inference uses the model configured by the user in @ai.
+            /// Inspect the models already shared with PsiDE without prompting.
             fn ai_status() -> String;
+            /// An explicit refresh may ask the user to share models in @ai.
+            fn ai_models() -> String;
             fn ai(request: String) -> String;
             fn ai_submit(request: String) -> String;
             fn ai_poll(id: String) -> String;
@@ -195,6 +197,11 @@ impl ApiHandler for PsiDE {
     async fn ai_status(&self) -> Result<String> {
         own_view()?;
         ai_client_api::provider().status().await
+    }
+
+    async fn ai_models(&self) -> Result<String> {
+        own_view()?;
+        ai_client_api::provider().models().await
     }
 
     async fn ai(&self, request: String) -> Result<String> {

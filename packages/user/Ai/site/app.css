@@ -17,7 +17,7 @@ body {
   margin: 0;
 }
 main {
-  width: min(660px, 100%);
+  width: min(700px, 100%);
   margin: auto;
   padding: clamp(20px, 5vw, 44px) 20px 40px;
 }
@@ -140,8 +140,7 @@ button:focus-visible {
   color: white;
   background: var(--green);
 }
-.session p,
-.session small {
+.session p {
   color: #d6e3d7;
 }
 .session button {
@@ -149,7 +148,6 @@ button:focus-visible {
   color: var(--green);
 }
 .session h2 {
-  margin: 10px 0;
   font-size: 26px;
 }
 #grants > div {
@@ -194,4 +192,179 @@ button:focus-visible {
 }
 .options select {
   margin-top: 5px;
+}
+[hidden] {
+  display: none !important;
+}
+.fields {
+  display: grid;
+  grid-template-columns: minmax(180px, 2fr) minmax(220px, 3fr);
+  gap: 14px;
+}
+#cloud-provider {
+  font-weight: 600;
+  background: #f0f5ec;
+}
+#key-state {
+  color: #3b6252;
+  background: #edf4e8;
+  padding: 5px 9px;
+  border-radius: 6px;
+}
+#destination {
+  font:
+    13px/1.5 ui-monospace,
+    monospace;
+}
+#saved-keys .row {
+  justify-content: space-between;
+}
+#saved-keys > div,
+#usage > div {
+  border-top: 1px solid var(--edge);
+  padding-top: 14px;
+  margin-top: 14px;
+  overflow-wrap: anywhere;
+}
+#usage p,
+#grants p {
+  font-size: 14px;
+  margin: 4px 0 12px;
+}
+.optional {
+  font-weight: 400;
+}
+.approval #budget {
+  margin: 10px 0 14px;
+}
+@media (max-width: 500px) {
+  .fields {
+    grid-template-columns: 1fr;
+    gap: 0;
+  }
+  #cloud-actions button {
+    flex: 1 1 150px;
+  }
+}
+
+#grants meter {
+  display: block;
+  width: 100%;
+  height: 12px;
+  margin: 0 0 6px;
+  accent-color: #306a54;
+}
+#grants meter::-webkit-meter-bar {
+  background: #e3ebe4;
+  border: 0;
+}
+#grants meter::-webkit-meter-optimum-value {
+  background: #306a54;
+}
+
+.session .topline {
+  justify-content: space-between;
+}
+.model-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px solid #fff3;
+  overflow-wrap: anywhere;
+}
+.model-row > div {
+  flex: 1 1 230px;
+  min-width: 0;
+}
+.model-row bdi {
+  font-weight: 640;
+  font-size: 18px;
+}
+.model-row p {
+  font-size: 14px;
+  margin: 2px 0 0;
+}
+.model-row button.secondary {
+  background: #ffffff15;
+  color: white;
+  border: 1px solid #ffffff24;
+}
+.model-row button.secondary:last-child {
+  background: none;
+  border-color: transparent;
+}
+#shortcuts {
+  margin: 10px 0 0;
+  gap: 7px;
+}
+#shortcuts button,
+.model-row button {
+  min-height: 36px;
+  padding: 7px 11px;
+  font-size: 14px;
+}
+#shortcuts button[aria-pressed="true"] {
+  background: var(--green);
+  color: var(--pale);
+}
+#share-models {
+  margin: 18px 0;
+}
+.model-option {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  border: 1px solid var(--edge);
+  border-radius: 10px;
+  padding: 10px 13px;
+  margin: 8px 0;
+  cursor: pointer;
+}
+.model-option:has(input:checked) {
+  border-color: #5b7851;
+  background: #f3f9e6;
+}
+.model-option input {
+  width: 19px;
+  height: 19px;
+  margin: 0;
+  flex: none;
+  min-height: 0;
+  accent-color: var(--green);
+  cursor: pointer;
+}
+.model-option > span {
+  display: flex;
+  gap: 2px 12px;
+  justify-content: space-between;
+  align-items: baseline;
+  flex-wrap: wrap;
+  min-width: 0;
+  flex-grow: 1;
+  overflow-wrap: anywhere;
+}
+.model-option span span {
+  color: #465e58;
+  font-size: 13px;
+  font-weight: 450;
+}
+#share-status:empty {
+  display: none;
+}
+#grants {
+  margin-top: 14px;
+}
+@media (max-width: 510px) {
+  .model-row > div {
+    flex-basis: 100%;
+  }
+  .model-row button {
+    flex: 1;
+  }
+  .session h2 {
+    font-size: 22px;
+  }
 }

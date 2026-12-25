@@ -13,6 +13,18 @@ export async function credentialFetch(
     const attached = new Headers(headers);
     if (bound.auth === "bearer") attached.set("Authorization", "Bearer " + key);
     if (bound.auth === "x-api-key") attached.set("x-api-key", key);
+    // Only the trusted transport opts into Anthropic's browser API, and
+    // only for the explicit Messages route shown during Vault approval.
+    if (
+        bound.origin === "https://api.anthropic.com" &&
+        bound.auth === "x-api-key" &&
+        method === "POST" &&
+        path === "/v1/messages" &&
+        bound.routes.some((route) => route.method === method && route.path === path && !route.prefix)
+    ) {
+        attached.set("anthropic-dangerous-direct-browser-access", "true");
+        attached.set("anthropic-version", "2023-06-01");
+    }
     const response = await send(new URL(path, bound.origin), {
         method,
         body,

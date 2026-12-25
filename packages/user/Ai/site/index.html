@@ -18,57 +18,38 @@
       </header>
       <h1>Model access</h1>
       <p class="intro">
-        Connect once. Choose which apps can use your model, how often and for
-        how long. You can close AI after setup.
+        Add models once, then choose which ones each app can see. Home asks for
+        permission before an app can use a model.
       </p>
-      <div id="message" role="status">Checking your connection…</div>
+      <div id="message" role="status">Checking your connections…</div>
       <button id="retry" hidden>Try again</button>
-      <div id="active" hidden>
-        <section class="session">
-          <small id="source"></small>
-          <h2 id="title"></h2>
-          <p id="budget">
-            Apps ask for your permission in Home. You can close this screen.
-          </p>
-          <div class="row">
-            <button id="disconnect">Disconnect all</button>
-            <button class="secondary" id="edit">Change model</button>
-          </div>
-        </section>
-        <section>
-          <h2>App permissions</h2>
-          <p>
-            Access ends after the approved time or call limit. Revoking access
-            also cancels outstanding work. The provider may still charge for
-            requests already sent.
-          </p>
-          <div id="grants"></div>
-        </section>
-      </div>
       <fieldset id="setup" disabled>
-        <section>
+        <button class="secondary" id="back" hidden>Back to models</button>
+        <section aria-labelledby="cloud-title">
           <div class="topline">
-            <h2>OpenAI</h2>
-            <small>CLOUD</small>
+            <h2 id="cloud-title">Cloud model</h2>
+            <small id="key-state" role="status"></small>
           </div>
+          <div class="fields">
+            <div>
+              <label for="cloud-provider">Provider</label>
+              <select id="cloud-provider"></select>
+            </div>
+            <div id="cloud-models"></div>
+          </div>
+          <p class="hint" id="destination"></p>
           <p>
-            Enter your API key only in the Vault prompt. Apps can request model
-            replies while the key stays with Vault.
+            Enter your API key only in Vault. Apps receive model replies while
+            your key stays out of their code.
           </p>
-          <label for="openai-model">Model ID</label>
-          <div class="row">
-            <input
-              id="openai-model"
-              value="gpt-5.4-mini"
-              autocomplete="off"
-              spellcheck="false"
-              autocapitalize="off"
-            />
-            <button id="connect-openai">Connect OpenAI</button>
-          </div>
+          <div id="cloud-actions" class="row"></div>
           <p class="hint">
-            Your provider may charge for each request. Review your project’s
-            spending limits.
+            Cloud calls may incur charges. Review your provider’s spending
+            limits. Your browser must allow requests to its API.
+          </p>
+          <p id="switch-note" class="hint" hidden>
+            Replacing a key resets sharing and permissions for every model that
+            uses it.
           </p>
         </section>
         <section>
@@ -102,21 +83,75 @@
           </div>
           <p class="hint">
             Requires browser access through CORS and a server that accepts local
-            requests without a key.
+            requests without a key. Changing the server removes the previous
+            server’s models and sharing.
           </p>
         </section>
       </fieldset>
-      <section id="saved" hidden>
-        <h2>Saved connection</h2>
-        <p id="saved-label"></p>
-        <div class="row">
-          <button id="resume">Reconnect</button>
-          <button id="forget" class="secondary">Forget in Vault</button>
-        </div>
+      <div id="active" hidden>
+        <section class="session">
+          <div class="topline">
+            <h2>Your models</h2>
+            <button id="edit">Add model</button>
+          </div>
+          <div id="models"></div>
+          <p class="hint">
+            Disconnecting a model ends its sharing and permissions. Removing it
+            also deletes its entry here. Saved keys stay in Vault.
+          </p>
+        </section>
+        <section id="sharing" hidden>
+          <h2>Share with an app</h2>
+          <p>
+            The app can see your selection and ask to use those models. Sharing
+            stays in effect across Home sessions on this device.
+          </p>
+          <fieldset id="share-controls">
+            <label for="share-app">App account</label>
+            <input
+              id="share-app"
+              placeholder="Enter an account or choose below"
+              autocapitalize="off"
+              autocomplete="off"
+              spellcheck="false"
+            />
+            <div id="shortcuts" class="row"></div>
+            <div id="share-access" hidden>
+              <div id="share-models"></div>
+              <div class="row">
+                <button id="share-save">Save sharing</button>
+                <button id="share-none" class="secondary">
+                  Clear selection
+                </button>
+              </div>
+              <p id="share-status" class="hint" role="status"></p>
+            </div>
+          </fieldset>
+        </section>
+        <section>
+          <h2>Session permissions</h2>
+          <p class="hint">
+            Revoke an app to stop its calls across all models. It can still see
+            shared models. Requests already sent may incur charges.
+          </p>
+          <div id="grants"></div>
+        </section>
+      </div>
+      <section id="activity" hidden>
+        <h2>Session usage</h2>
         <p class="hint">
-          Disconnecting ends all app permissions and keeps your settings.
-          Forgetting also removes this connection from Vault on this device.
+          Totals by app and model, based on provider reports. Missing reports
+          are excluded from token totals.
         </p>
+        <div id="usage"></div>
+      </section>
+      <section id="saved" hidden>
+        <h2>Saved connections</h2>
+        <p class="hint">
+          Forgetting a provider deletes its saved key, all its models and their
+          permissions on this device.
+        </p>
+        <div id="saved-keys"></div>
       </section>
     </main>
   </body>

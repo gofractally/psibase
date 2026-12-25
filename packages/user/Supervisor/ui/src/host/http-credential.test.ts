@@ -227,6 +227,52 @@ describe("HTTP destination and path validation", () => {
 });
 
 describe("HTTP credential transport", () => {
+    it("opts into direct browser access only for an explicit Claude Messages grant", async () => {
+        const claude = { ...policy, origin: "https://api.anthropic.com", auth: "x-api-key" };
+        const optIn = "anthropic-dangerous-direct-browser-access";
+        const send = vi.fn(async (_url: RequestInfo | URL, _init?: RequestInit) => new Response("ok"));
+        await credentialFetch(claude, { ...request, headers: { "Anthropic-Version": "untrusted" } }, secret, signal, send);
+        const headers = new Headers(send.mock.calls[0][1]?.headers);
+        expect(headers.get(optIn)).toBe("true");
+        expect(headers.get("anthropic-version")).toBe("2023-06-01");
+        expect(headers.get("x-api-key")).toBe(secret);
+        expect(headers.has("Authorization")).toBe(false);
+
+        send.mockClear();
+        for (const header of [optIn, optIn.toUpperCase()]) {
+            await expect(credentialFetch(claude, { ...request, headers: { [header]: "true" } }, secret, signal, send)).rejects.toThrow();
+        }
+        expect(send).not.toHaveBeenCalled();
+        for (const [patch, input] of [
+            [{ origin: "https://api.anthropic.com.example.org" }, request],
+            [{ origin: "https://api.anthropic.com:8443" }, request],
+            [{ auth: "bearer" }, request],
+            [{ routes: [{ method: "POST", path: "/v1", prefix: true }] }, request],
+            [{ routes: [{ method: "GET", path: request.path }] }, { method: "GET", path: request.path }],
+            [{ routes: [{ method: "POST", path: "/v1/other" }] }, { ...request, path: "/v1/other" }],
+            [{}, { ...request, path: request.path + "?beta=true" }],
+        ] as const) {
+            await credentialFetch({ ...claude, ...patch }, input, secret, signal, send);
+            const attached = new Headers(send.mock.calls.at(-1)?.[1]?.headers);
+            expect(attached.has(optIn)).toBe(false);
+            expect(attached.has("anthropic-version")).toBe(false);
+        }
+    });
+    it("uses bearer authorization for Gemini and Grok without Claude-specific headers", async () => {
+        for (const [origin, path] of [
+            ["https://generativelanguage.googleapis.com", "/v1beta/openai/chat/completions"],
+            ["https://api.x.ai", "/v1/chat/completions"],
+        ]) {
+            const send = vi.fn(async (_url: RequestInfo | URL, _init?: RequestInit) => new Response("ok"));
+            const grant = { ...policy, origin, routes: [{ method: "POST", path }] };
+            await credentialFetch(grant, { ...request, path }, secret, signal, send);
+            const headers = new Headers(send.mock.calls[0][1]?.headers);
+            expect(headers.get("authorization")).toBe("Bearer " + secret);
+            expect(headers.has("x-api-key")).toBe(false);
+            expect(headers.has("anthropic-version")).toBe(false);
+            expect(headers.has("anthropic-dangerous-direct-browser-access")).toBe(false);
+        }
+    });
     it("injects only the approved credential and strips private headers and cookies", async () => {
         for (const auth of ["bearer", "x-api-key", "none"] as const) {
             const send = vi.fn(

@@ -1,7 +1,11 @@
 # AI
 
-Only connect providers you trust. Requests can include data from the apps you authorize. A provider may process or retain this data under its own terms. Cloud calls may incur charges, including for work that you subsequently cancel. A request count does not set a monetary spending limit. Review your provider's billing settings and restrict your key to a dedicated project.
+Sharing lets an app discover the provider and model names you select. Your choices persist on this device across sessions. The app needs separate permission to use each model. You can change sharing and revoke permissions in AI.
 
-An app states its own purpose. It controls its requests within the scope you approve. AI cannot verify those statements or guarantee the safety or accuracy of replies. Check generated content before acting on it.
+Only connect providers you trust. Apps you authorize choose what to send within the approved scope. The app supplies its own description of the purpose. AI cannot verify that description or guarantee accurate or safe replies. Review generated content before acting on it.
 
-Vault protects the saved credential on this device. The selected provider, Vault, Supervisor and the approved AI plugin form the trusted connection. The provider receives the submitted data. To stop future use on this device, choose Forget in Vault. To invalidate an API key at the provider, revoke it there as well.
+The selected provider receives submitted data and may process or retain it under its own terms. Vault stores each saved credential on this device. The connection relies on Vault, Supervisor, the AI client plugin and your selected provider. Disconnecting a model ends its sharing and permissions. Replacing a provider key resets sharing for models on that key. Forgetting a key removes it and all its models from this device. Revoke the key at its provider to invalidate it everywhere.
+
+Cloud requests may incur charges, including for work you cancel. Review billing settings with your provider and restrict your key to a dedicated project. A call or token limit cannot guarantee a spending cap.
+
+AI displays session usage from provider reports. Token limits count reported input and output together. Usage is reported after each call, so the last call can exceed the limit. Missing reports are excluded from the totals and stop further calls under a token-limited permission. Check the provider’s records for billed usage.

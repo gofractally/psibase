@@ -11,10 +11,18 @@ fn station(provider: &str) -> Station {
     s.version = "test-version".into();
     s
 }
+fn shared(station: Station) -> Catalog {
+    Catalog {
+        models: vec![catalog::Model {
+            station,
+            apps: vec!["game".into(), "editor".into()],
+        }],
+    }
+}
 fn online() -> Board {
     Board {
         user: "alice".into(),
-        station: Some(station("local")),
+        catalog: shared(station("local")),
         ..Board::default()
     }
 }
@@ -89,26 +97,26 @@ fn revocation_in_flight_and_session_boundaries() {
     let running = queue(&mut b);
     let waiting = queue(&mut b);
     b.take("game", &running, 8).unwrap();
-    assert_eq!(b.forget("game"), [running.clone()]);
+    assert_eq!(b.forget("game"), [("local".into(), running.clone())]);
     assert!(b.drop_job("game", &running).is_err());
     assert!(b.take("game", &waiting, 10).is_err());
     allow(&mut b, 12);
     let _ = queue(&mut b);
     b.cleanup("bob", 10);
-    assert!(b.grants.is_empty() && b.jobs.is_empty() && b.provider().is_err());
+    assert!(b.grants.is_empty() && b.jobs.is_empty() && b.catalog.models.is_empty());
 }
 #[test]
 fn no_page_heartbeat_or_permission_persistence() {
     let mut b = online();
     allow(&mut b, 12);
     b.cleanup("alice", 2 * MINUTE);
-    assert!(b.provider().is_ok());
+    assert!(!b.catalog.models.is_empty());
     assert_eq!(b.grants.len(), 1);
     b.cleanup("alice", 2 * 60 * MINUTE);
     assert!(b.grants.is_empty());
-    assert!(b.provider().is_ok());
+    assert!(!b.catalog.models.is_empty());
     let mut fresh = Board::default();
-    fresh.sync(b.station);
+    fresh.sync(b.catalog);
     prompt(&mut fresh, "game", REQ);
 }
 #[test]
@@ -132,14 +140,14 @@ fn changes_invalidate_access_even_for_the_same_user() {
         allow(&mut b, 12);
         let job = queue(&mut b);
         let ask = prompt(&mut b, "editor", REQ);
-        let mut another = b.station.clone().unwrap();
+        let mut another = b.catalog.get("active").unwrap().clone();
         match replaced {
             0 => another.id = "replacement".into(),
             1 => another.version = "replacement".into(),
             2 => another.model = "different".into(),
             _ => another.connected = false,
         }
-        b.sync(Some(another));
+        b.sync(shared(another));
         assert!(b.take("game", &job, 4).is_err());
         assert!(b.decide(&ask, 12, 300, 5).is_err());
         assert!(b.grants.is_empty());
@@ -240,4 +248,251 @@ fn pinned_connection_rejects_provider_replacement() {
     assert!(Scope::new("pside".into(), &request, &selected).is_ok());
     request["connection"] = json!("old");
     assert!(Scope::new("pside".into(), &request, &selected).is_err());
+}
+
+#[test]
+fn metered_jobs_serialize_and_debit_exactly_once() {
+    let mut b = online();
+    let approval = prompt(&mut b, "game", REQ);
+    assert!(b.authorize(&approval, 12, 300, 100_000_001, 2).is_err());
+    b.authorize(&approval, 12, 300, 500, 2).unwrap();
+    let first = queue(&mut b);
+    assert!(b.submit("game".into(), REQ.into(), 4).is_err());
+    let task = b.take("game", &first, 5).unwrap().unwrap();
+    assert_eq!(parse(&task.body).unwrap()["max_tokens"], 500);
+    assert!(b.submit("game".into(), REQ.into(), 6).is_err());
+    let counts = Some(Counts {
+        input: 300,
+        output: 75,
+    });
+    assert!(b.finish("editor", &first, counts).is_err());
+    assert!(b.finish("game", &first, counts).unwrap());
+    assert!(b.finish("game", &first, counts).is_err());
+    let second = queue(&mut b);
+    let task = b.take("game", &second, 7).unwrap().unwrap();
+    assert_eq!(parse(&task.body).unwrap()["max_tokens"], 125);
+    b.finish(
+        "game",
+        &second,
+        Some(Counts {
+            input: 140,
+            output: 35,
+        }),
+    )
+    .unwrap();
+    assert!(b.submit("game".into(), REQ.into(), 8).is_err());
+    let totals = b.usage.values().next().unwrap().fields();
+    assert_eq!(
+        totals,
+        json!({"calls":2,"inputTokens":440,"outputTokens":110,"unreported":0})
+    );
+    prompt(&mut b, "editor", REQ);
+    b.forget("game");
+    assert_eq!(b.usage.len(), 1);
+    b.sync(shared(station("grok")));
+    assert_eq!(b.usage.len(), 1);
+    b.cleanup("bob", 10);
+    assert!(b.usage.is_empty());
+}
+
+#[test]
+fn unknown_usage_blocks_only_metered_calls_and_queued_cancellation_costs_no_tokens() {
+    for limit in [0, 500] {
+        let mut b = online();
+        let key = prompt(&mut b, "game", REQ);
+        b.authorize(&key, 12, 300, limit, 2).unwrap();
+        let queued = queue(&mut b);
+        assert!(!b.drop_job("game", &queued).unwrap());
+        assert!(b.usage.is_empty());
+        let running = queue(&mut b);
+        b.take("game", &running, 7).unwrap();
+        b.drop_job("game", &running).unwrap();
+        assert_eq!(b.usage.values().next().unwrap().unreported, 1);
+        assert_eq!(b.submit("game".into(), REQ.into(), 9).is_ok(), limit == 0);
+    }
+}
+
+#[test]
+fn distinct_provider_keys_and_routes_never_follow_callers() {
+    let mut names = std::collections::BTreeSet::new();
+    for (provider, origin, path, auth) in [
+        (
+            "claude",
+            "https://api.anthropic.com",
+            "/v1/messages",
+            "x-api-key",
+        ),
+        (
+            "gemini",
+            "https://generativelanguage.googleapis.com",
+            "/v1beta/openai/chat/completions",
+            "bearer",
+        ),
+        ("grok", "https://api.x.ai", "/v1/chat/completions", "bearer"),
+        ("openai", OPENAI, "/v1/chat/completions", "bearer"),
+    ] {
+        let s = station(provider);
+        assert!(names.insert(slot(provider).unwrap()));
+        assert_eq!(s.origin, origin);
+        assert_eq!(s.route("chat"), path);
+        assert_eq!(s.policy()["auth"], auth);
+        let mut reply = json!({"ready":true,"policy":s.policy()});
+        reply["policy"]["routes"][0]["prefix"] = json!(true);
+        assert!(!s.matches(&reply));
+        let input =
+            json!({"messages":[{"role":"user","content":"Hi"}],"max_completion_tokens":256});
+        let req = json!({"purpose":"ask","format":"chat","provider":provider,"input":input});
+        let scope = Scope::new("game".into(), &req, &s).unwrap();
+        let body = provider::payload(&input, &s, &scope).unwrap();
+        let bounded = parse(&provider::cap(body, Some(1024)).unwrap()).unwrap();
+        assert_eq!(
+            bounded[if matches!(provider, "openai" | "grok") {
+                "max_completion_tokens"
+            } else {
+                "max_tokens"
+            }],
+            256
+        );
+    }
+    assert!(names.insert(slot("local").unwrap()));
+    assert!(slot("other").is_err());
+}
+
+#[test]
+fn models_start_private_and_each_caller_has_an_independent_list() {
+    let mut c = Catalog::default();
+    let first = station("local");
+    c.add(first.clone()).unwrap();
+    let mut second = first.clone();
+    second.id = "other".into();
+    second.model = "another".into();
+    c.add(second.clone()).unwrap();
+    let mut third = station("claude");
+    third.id = "cloud".into();
+    c.add(third.clone()).unwrap();
+    let mut r = parse(REQ).unwrap();
+    assert!(c.select("editor", &r).is_err());
+    c.set_share("editor", &[first.id.clone(), second.id.clone()])
+        .unwrap();
+    c.set_share("game", &[third.id.clone()]).unwrap();
+    assert_eq!(c.shared("game").count(), 1);
+    assert_eq!(c.shared("editor").count(), 2);
+    assert_eq!(c.shared("other").count(), 0);
+    assert!(c.select("editor", &r).is_err()); // Ambiguous within the provider.
+    r["connection"] = json!("other");
+    assert_eq!(c.select("editor", &r).unwrap().model, "another");
+    r["input"]["model"] = json!("fixture");
+    assert!(c.select("editor", &r).is_err());
+    r["connection"] = json!("active");
+    assert!(c.select("game", &r).is_err());
+    r["provider"] = json!("claude");
+    r["connection"] = json!("cloud");
+    assert!(c.select("editor", &r).is_err());
+    assert_eq!(c.select("game", &r).unwrap().provider, "claude");
+    assert!(c.set_share("editor", &["forged".into()]).is_err());
+    assert_eq!(c.shared("editor").count(), 2);
+    let public = catalog::describe(
+        &first,
+        &json!({"ready":true,"policy":first.policy(),"version":first.version}),
+        false,
+    );
+    assert_eq!(public["ready"], true);
+    for field in ["origin", "apps", "version", "policy", "id"] {
+        assert!(public.get(field).is_none());
+    }
+}
+
+#[test]
+fn revoking_one_share_drops_its_jobs_and_preserves_other_model_budgets() {
+    let mut b = online();
+    let mut catalog = b.catalog.clone();
+    let mut other = station("local");
+    other.model = "second".into();
+    other.id = "another".into();
+    catalog.add(other.clone()).unwrap();
+    catalog
+        .set_share("game", &["active".into(), "another".into()])
+        .unwrap();
+    b.sync(catalog.clone());
+    let enqueue = |b: &mut Board, connection: &str| {
+        let mut r = parse(REQ).unwrap();
+        r["connection"] = json!(connection);
+        let key = prompt(b, "game", &r.to_string());
+        b.authorize(&key, 12, 300, 50, 2).unwrap();
+        let Accepted::Job(j) = b.submit("game".into(), r.to_string(), 3).unwrap() else {
+            panic!()
+        };
+        b.take("game", &j, 4).unwrap();
+        j
+    };
+    let a = enqueue(&mut b, "active");
+    let z = enqueue(&mut b, "another");
+    assert_eq!(b.grants.len(), 2);
+    catalog.set_share("game", &["another".into()]).unwrap();
+    assert_eq!(b.sync(catalog), [("local".to_string(), a.clone())]);
+    assert!(b.finish("game", &a, None).is_err());
+    b.finish(
+        "game",
+        &z,
+        Some(Counts {
+            input: 20,
+            output: 10,
+        }),
+    )
+    .unwrap();
+    assert_eq!(b.usage.len(), 2);
+    assert_eq!(b.grants.len(), 1);
+    assert_eq!(
+        b.grants.values().next().unwrap().meter.left(50).unwrap(),
+        Some(20)
+    );
+}
+
+#[test]
+fn replacing_a_provider_key_invalidates_all_of_its_shares_only() {
+    let mut c = shared(station("openai"));
+    let mut next = station("openai");
+    next.model = "other".into();
+    next.id = "new".into();
+    c.add(next.clone()).unwrap();
+    let mut independent = station("gemini");
+    independent.id = "independent".into();
+    c.add(independent).unwrap();
+    c.set_share(
+        "game",
+        &["active".into(), "new".into(), "independent".into()],
+    )
+    .unwrap();
+    next.id = "another".into();
+    next.version = "replacement".into();
+    c.add(next).unwrap();
+    assert!(c.get("active").is_none() && c.get("new").is_none());
+    assert_eq!(c.shared("game").count(), 1);
+    assert_eq!(c.shared("game").next().unwrap().id, "independent");
+    assert_eq!(c.shared("editor").count(), 0);
+}
+
+#[test]
+fn sharing_prompts_for_unrelated_apps_can_coexist() {
+    let mut b = Board::default();
+    let mut c = Catalog::default();
+    c.add(station("local")).unwrap();
+    b.sync(c.clone());
+    for app in ["game", "editor"] {
+        b.sharing.insert(
+            app.into(),
+            Sharing {
+                app: app.into(),
+                expires: 100,
+                options: vec![json!({"connection":"active"})],
+            },
+        );
+    }
+    c.set_share("game", &["active".into()]).unwrap();
+    b.sync(c.clone());
+    assert!(!b.sharing.contains_key("game"));
+    assert!(b.sharing.contains_key("editor"));
+    c.models.clear();
+    b.sync(c);
+    assert!(b.sharing.is_empty());
 }

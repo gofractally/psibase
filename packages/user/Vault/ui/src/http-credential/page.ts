@@ -62,11 +62,18 @@ function approve() {
     secret.value = "";
     text("status", "Saving in Vault…");
 }
+const keyLabels: Record<string, string> = {
+    "https://api.openai.com": "OpenAI API key",
+    "https://api.anthropic.com": "Anthropic Claude API key",
+    "https://generativelanguage.googleapis.com": "Google Gemini API key",
+    "https://api.x.ai": "xAI Grok API key",
+};
+
 function render(r: Review) {
     review = r;
     const { account, app, name, policy, replace } = r;
     const github = app === "pside" && name.startsWith("github-") && policy.origin === "https://api.github.com";
-    const label = github ? "GitHub fine-grained token" : policy.origin === "https://api.openai.com" ? "OpenAI API key" : "API key";
+    const label = github ? "GitHub fine-grained token" : (keyLabels[policy.origin] ?? "API key");
     const keyless = policy.auth === "none";
     text("account", "@" + account);
     text("title", "Allow @" + app + " to connect?");
@@ -88,6 +95,12 @@ function render(r: Review) {
     );
     text("key-label", label);
     if (github) text("hint", "Use a fine-grained token for this repository. Vault encrypts the token on this device.");
+    if (policy.origin === "https://api.anthropic.com" && policy.auth === "x-api-key") {
+        text(
+            "hint",
+            "Claude requires direct browser access. Connecting lets your browser send the key and requests directly to Anthropic. Vault encrypts the key on this device.",
+        );
+    }
     $("entry").hidden = keyless;
     secret.required = !keyless;
     calls.max = String(policy.maxCalls ?? 1000000);
