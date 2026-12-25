@@ -25,6 +25,41 @@ A row's `state` is one word for what the node said: `sent` (no answer recorded),
 (the node stopped waiting), `accepted`, `in-block`, `final`, `not-in`. `differs` is true where
 the node answered with another id than the one that was sent.
 
+## Asking a node for a proof
+
+`host/signed-proofs.ts`. A node gives the proof with its answer to a push. For a sender who
+was away when that answer came, whose block is not final yet, or whose block the chain gave
+up, the node is asked at `POST /tx_proof` on the `transact` host
+(`packages/system/Transact/PUSH-LEVELS.md`, "Asking for the proof"): packed, by the
+transaction's id, as the session of who is signed in.
+
+**What is sent for a row** (`requestFor`): the id; with it the block's number and `have`, that
+block's id, where the row has a proof; the number alone where it has only the node's word for
+a block. Nothing is sent for a row with no id, for one the node refused outright, for one
+whose transaction the account is not a sender of (the node answers only a sender), and for
+one whose proven block the node called final: that row is never asked about again.
+
+**What an answer makes of a row** (`afterAnswer`):
+
+| answer | the row |
+|---|---|
+| `proof` | checked here against the row's id and the block the answer names. It holds: it is the row's proof (the block of the proof it had goes to `withdrawn`), with `final` where the node says so. It does not hold: the row says so, with the step, and a proof it had stays |
+| `unchanged` | of the block whose id was sent: `final` where the node says so, and nothing else |
+| `no_proof` naming another block at the height of the row's proof | that proof is withdrawn, and the row says that where the transaction is now is not known (`unplaced`) |
+| any other `no_proof`, `unknown`, `not_held`, `over_limit`, a refused session, a failed request, bytes that are no answer | nothing changes |
+
+No answer ever records that a transaction is in no block.
+
+**When** (there is no timer). A pass (`askProofs`) asks about the account's newest rows that
+something is sent for, at most 8, one request at a time, and stops at the first request that
+is not answered. A pass is started after the fold that follows a push's answer, and by
+`forkNoticed(block)` for the rows said to be in that block or above. One pass at a time for a
+page; what comes while one runs is one more after it.
+
+**Not connected yet:** what sends a request as the person's session, and the host's call of
+`forkNoticed` when the node says the chain switched forks. Until a page gives its passes a
+transport (`setProofsPage`), nothing is asked in a running browser.
+
 ## The seam: every place that pushes
 
 `host/signed-log.ts`. One call before the request and one with the answer:
@@ -182,9 +217,10 @@ No page of an app and no plugin can reach that object.
 
 ## Not built
 
-- Asking a node for a proof: a row holds only one the node gave with its answer. Saying that
-  a block is final. Telling the person of a fork. A page that shows what is proven: Activity
-  still says every answer is the network's word.
+- Sending the request for a proof, and hearing the node's fork notice for it ("Asking a node
+  for a proof", above: all but those two is built). In a running browser a row still holds
+  only a proof the node gave with its answer. A reading of the log starts no pass. A page
+  that shows what is proven: Activity still says every answer is the network's word.
 - THE NEW ACCOUNT'S FIRST TRANSACTION. In a sign-up the invite's own page sends two
   transactions by itself, from its own origin (`packages/user/Invite/ui/src/accept.ts`): the
   one that makes the account, signed with the invite's key, and the account's first, which
@@ -214,7 +250,8 @@ No page of an app and no plugin can reach that object.
 
 `src/host/`: `signed-log.test.ts` (the notes, the rows, the store), `signed-sites.test.ts`
 (every place that pushes), `inclusion-proof.test.ts` (the check of a proof),
-`signed-proof.test.ts` (a proof in a row), `signed-reader.test.ts` (whose log, the leave,
+`signed-proof.test.ts` (a proof in a row), `signed-proofs.test.ts` (what is asked of a node,
+what its answer makes of a row, which rows and when), `signed-reader.test.ts` (whose log, the leave,
 what leaves of a row, the dock's five actions), `signed-ask.test.ts` (when the person is asked, what ends a question),
 `frame-signed.test.ts` and `frame-signed-ask.test.ts` (through the real frame),
 `page-signed.test.ts` (the page library's side). `src/plugin/signed-push.test.ts` (a

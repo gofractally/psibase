@@ -303,9 +303,13 @@ export const noteSending = (body: unknown, who: Who, to?: string, now: number = 
     }
 };
 
-/** The fold, loaded when first needed (it reads the transaction: ./signed-rows.ts) and run at most one at a time for this page. */
+/**
+ * The fold, loaded when first needed (it reads the transaction: ./signed-rows.ts) and run at most one at a time for
+ * this page. After it, where this page has what asks a node, a pass that asks for the proofs of the rows is started
+ * and not waited for (./signed-proofs.ts `foldThenAsk`).
+ */
 let folding: Promise<unknown> = Promise.resolve();
-let fold: (() => Promise<unknown>) | undefined = () => import("./signed-rows").then((rows) => rows.foldNoted());
+let fold: (() => Promise<unknown>) | undefined = () => import("./signed-proofs").then((proofs) => proofs.foldThenAsk());
 /** For a test: what runs in place of the fold (undefined: nothing is folded). */
 export const setFold = (run: (() => Promise<unknown>) | undefined) => void (fold = run);
 const foldSoon = () => {
