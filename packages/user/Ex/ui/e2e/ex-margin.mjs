@@ -1204,8 +1204,9 @@ for (const engine of ENGINES) {
             // (A LIMIT ORDER WITH A GRID PRICE IN ITS FIELD HAS SIX LINES AND AN EMPTY PLACE, 24 Dec: where it goes is said
             // only while a figure off the grid is typed, and its place is kept empty at the list's foot. THE EMPTY PLACE
             // GIVES ITS ROOM UP BEFORE ANY LINE IS HELD: in a window 900 high the six lines fit again, as they did before
-            // the fee's place was added, and nothing is held. NOT MEASURED YET: written from the rule and from the two
-            // notes above, on a day no browser could be run; the first run says whether the cell is as written.)
+            // the fee's place was added, and nothing is held. Written from the rule and from the two notes above, on a
+            // day no browser could be run; MEASURED 25 Dec, the first runs with one: the cell is as written, in
+            // Chromium and in WebKit.)
             const KINDS = narrow ? { [height]: ["fits", "fits", "fits", "held", "held"] } : { 756: ["fits", "fits", "held", "over", "held"], 800: ["fits", "fits", "held", "over", "held"], 900: ["fits", "fits", "fits", "over", "held"] };
             // (the order the exchange would refuse, Advanced closed and open: measured likewise)
             const REFUSED = narrow ? { [height]: ["fits"] } : { 756: ["fits", "held"], 800: ["fits", "held"], 900: ["fits", "held"] };
