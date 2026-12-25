@@ -529,6 +529,21 @@ SERVICE_MODULE = (EMPTY_MODULE
 assert len(SERVICE_MODULE) == 41
 
 
+CODE_ID_TABLE = 31
+
+
+def code_id_key(code_id):
+    """The key of the row of native table 31 that binds `code_id`: the table (2 bytes, most
+    significant first), the index (zero) and the id."""
+    return CODE_ID_TABLE.to_bytes(2, "big") + bytes(1) + code_id
+
+
+def code_id_row(code_hash):
+    """The row: the id (the first 8 bytes of the hash) and the hash. Its definition will not
+    change, so the packing is the two fields one after the other."""
+    return code_hash[:8] + code_hash
+
+
 def code_id_file():
     codes = [("the empty module", EMPTY_MODULE),
              ("a module with one custom section", MODULE_1),
@@ -555,6 +570,38 @@ def code_id_file():
          "after": None,
          "note": "the hash is made up: 8 zero bytes are a claim that names no code"},
     ]
+    def row_case(name, key, value, why=None):
+        case = {"name": name, "key": hx(key), "value": hx(value),
+                "outcome": "refused" if why else "accepted"}
+        if why:
+            case["why"] = why
+        return case
+
+    h1 = sha256(MODULE_1)
+    no_form, no_key, no_id = ("CodeIdRow has invalid format", "CodeIdRow has incorrect key",
+                              "CodeIdRow has incorrect codeId")
+    rows = [
+        row_case("the row of the empty module", code_id_key(h[:8]), code_id_row(h)),
+        row_case("the row of another module", code_id_key(h1[:8]), code_id_row(h1)),
+        row_case("a row one byte short", code_id_key(h[:8]), code_id_row(h)[:-1], no_form),
+        row_case("a row with one byte more", code_id_key(h[:8]), code_id_row(h) + bytes(1),
+                 no_form),
+        row_case("no bytes", code_id_key(h[:8]), b"", no_form),
+        row_case("the row under the key of another id", code_id_key(h1[:8]), code_id_row(h),
+                 no_key),
+        row_case("the row under a key with a byte after the id", code_id_key(h[:8]) + bytes(1),
+                 code_id_row(h), no_key),
+        row_case("the row under a key that is the table and the index alone",
+                 code_id_key(b""), code_id_row(h), no_key),
+        row_case("an id that is not the first 8 bytes of its hash, under that id's key",
+                 code_id_key(h1[:8]), h1[:8] + h, no_id),
+        row_case("the same under the key of the hash's own id: the key is looked at first",
+                 code_id_key(h[:8]), h1[:8] + h, no_key),
+        row_case("the id of 8 zero bytes, with a hash that begins with them (made up)",
+                 code_id_key(bytes(8)), code_id_row(zero), no_id),
+    ]
+    assert all(len(bytes.fromhex(r["value"])) == 40 for r in rows[:2])
+
     return {
         "about": "gofractally/psibase#3275, change 1: verify code is named by the first 8 bytes "
                  "of its hash, and an id once bound to a hash is bound for good. Bytes are "
@@ -566,9 +613,22 @@ def code_id_file():
                  "when code is stored: an id not bound yet is bound to the hash; an id bound to "
                  "the same hash is accepted; an id bound to another hash is refused; 8 zero bytes "
                  "are refused",
-                 "removing the code's bytes does not remove the entry"],
+                 "removing the code's bytes does not remove the entry",
+                 "what is bound is kept in native table 31 (`table`)"],
         "ids": ids,
         "binding": binding,
+        "table": {"note": "where a node keeps what is bound: native table 31 of the database "
+                          "`native`, written by the node alone when a code row is put (and for "
+                          "each code of the first block), never changed and never removed. Its "
+                          "key is the table (2 bytes), the index (1 byte, zero) and the id; its "
+                          "value is the id and the hash, 40 bytes. `row` is the row of the "
+                          "empty module. `rows` is what a node that is given the table's rows "
+                          "in a state delta holds each to, in the order form, key, id: a "
+                          "refusal reads `state delta: native table 31: ` and the text",
+                  "number": CODE_ID_TABLE,
+                  "row": {"codeId": hx(h[:8]), "codeHash": hx(h),
+                          "key": hx(code_id_key(h[:8])), "value": hx(code_id_row(h))},
+                  "rows": rows},
     }
 
 

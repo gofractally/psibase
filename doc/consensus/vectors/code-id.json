@@ -4,7 +4,8 @@
   "codeHash = SHA-256(the code's bytes as they are stored: the compressed module); the id does not look inside the bytes, and the `code` of the cases below is not compressed",
   "codeId = the first 8 bytes of codeHash, in order",
   "when code is stored: an id not bound yet is bound to the hash; an id bound to the same hash is accepted; an id bound to another hash is refused; 8 zero bytes are refused",
-  "removing the code's bytes does not remove the entry"
+  "removing the code's bytes does not remove the entry",
+  "what is bound is kept in native table 31 (`table`)"
  ],
  "ids": [
   {
@@ -72,5 +73,92 @@
    "after": null,
    "note": "the hash is made up: 8 zero bytes are a claim that names no code"
   }
- ]
+ ],
+ "table": {
+  "note": "where a node keeps what is bound: native table 31 of the database `native`, written by the node alone when a code row is put (and for each code of the first block), never changed and never removed. Its key is the table (2 bytes), the index (1 byte, zero) and the id; its value is the id and the hash, 40 bytes. `row` is the row of the empty module. `rows` is what a node that is given the table's rows in a state delta holds each to, in the order form, key, id: a refusal reads `state delta: native table 31: ` and the text",
+  "number": 31,
+  "row": {
+   "codeId": "93a44bbb96c75121",
+   "codeHash": "93a44bbb96c751218e4c00d479e4c14358122a389acca16205b1e4d0dc5f9476",
+   "key": "001f0093a44bbb96c75121",
+   "value": "93a44bbb96c7512193a44bbb96c751218e4c00d479e4c14358122a389acca16205b1e4d0dc5f9476"
+  },
+  "rows": [
+   {
+    "name": "the row of the empty module",
+    "key": "001f0093a44bbb96c75121",
+    "value": "93a44bbb96c7512193a44bbb96c751218e4c00d479e4c14358122a389acca16205b1e4d0dc5f9476",
+    "outcome": "accepted"
+   },
+   {
+    "name": "the row of another module",
+    "key": "001f0098a79e4eef215b72",
+    "value": "98a79e4eef215b7298a79e4eef215b729d0f5543a5ac04394766dd44f1ead41ac172840218ec8211",
+    "outcome": "accepted"
+   },
+   {
+    "name": "a row one byte short",
+    "key": "001f0093a44bbb96c75121",
+    "value": "93a44bbb96c7512193a44bbb96c751218e4c00d479e4c14358122a389acca16205b1e4d0dc5f94",
+    "outcome": "refused",
+    "why": "CodeIdRow has invalid format"
+   },
+   {
+    "name": "a row with one byte more",
+    "key": "001f0093a44bbb96c75121",
+    "value": "93a44bbb96c7512193a44bbb96c751218e4c00d479e4c14358122a389acca16205b1e4d0dc5f947600",
+    "outcome": "refused",
+    "why": "CodeIdRow has invalid format"
+   },
+   {
+    "name": "no bytes",
+    "key": "001f0093a44bbb96c75121",
+    "value": "",
+    "outcome": "refused",
+    "why": "CodeIdRow has invalid format"
+   },
+   {
+    "name": "the row under the key of another id",
+    "key": "001f0098a79e4eef215b72",
+    "value": "93a44bbb96c7512193a44bbb96c751218e4c00d479e4c14358122a389acca16205b1e4d0dc5f9476",
+    "outcome": "refused",
+    "why": "CodeIdRow has incorrect key"
+   },
+   {
+    "name": "the row under a key with a byte after the id",
+    "key": "001f0093a44bbb96c7512100",
+    "value": "93a44bbb96c7512193a44bbb96c751218e4c00d479e4c14358122a389acca16205b1e4d0dc5f9476",
+    "outcome": "refused",
+    "why": "CodeIdRow has incorrect key"
+   },
+   {
+    "name": "the row under a key that is the table and the index alone",
+    "key": "001f00",
+    "value": "93a44bbb96c7512193a44bbb96c751218e4c00d479e4c14358122a389acca16205b1e4d0dc5f9476",
+    "outcome": "refused",
+    "why": "CodeIdRow has incorrect key"
+   },
+   {
+    "name": "an id that is not the first 8 bytes of its hash, under that id's key",
+    "key": "001f0098a79e4eef215b72",
+    "value": "98a79e4eef215b7293a44bbb96c751218e4c00d479e4c14358122a389acca16205b1e4d0dc5f9476",
+    "outcome": "refused",
+    "why": "CodeIdRow has incorrect codeId"
+   },
+   {
+    "name": "the same under the key of the hash's own id: the key is looked at first",
+    "key": "001f0093a44bbb96c75121",
+    "value": "98a79e4eef215b7293a44bbb96c751218e4c00d479e4c14358122a389acca16205b1e4d0dc5f9476",
+    "outcome": "refused",
+    "why": "CodeIdRow has incorrect key"
+   },
+   {
+    "name": "the id of 8 zero bytes, with a hash that begins with them (made up)",
+    "key": "001f000000000000000000",
+    "value": "000000000000000000000000000000008e4c00d479e4c14358122a389acca16205b1e4d0dc5f9476",
+    "outcome": "refused",
+    "why": "CodeIdRow has incorrect codeId"
+   }
+  ]
+ }
 }

@@ -457,6 +457,42 @@ pub(crate) fn stored_code_module(code: &[u8], inflated_size: u32) -> Result<Vec<
         .map_err(|why| Error::caused(Cause::Code, why.to_string()))
 }
 
+/// THE BINDING OF A CODE'S ID (doc/consensus/claims-build.md, 3.1): code
+/// with the hash `code_hash` is being stored in the chain's state. Its id
+/// (the first 8 bytes of the hash) is bound to the hash in native table 31
+/// where it was not bound, stays as it is where it is bound to this hash,
+/// and the code is refused where the id is zero or is bound to other code.
+/// The rule is the library's (`psibase::bind_code_id`); the row is the
+/// node's own, written here and nowhere else, never changed, never
+/// removed and not counted by storage billing. A refusal has the library's
+/// text and fails what stores the code: the write and its transaction, or
+/// the first block (C++ `bindCode`).
+pub fn bind_code(database: &Database, code_hash: &psibase::Checksum256) -> Result<()> {
+    let key = nt::code_id_key(psibase::code_id(code_hash));
+    let bound = database.kv_get::<nt::CodeIdRow, _>(nt::CodeIdRow::DB, &key)?;
+    psibase::bind_code_id(bound.as_ref().map(|row| &row.codeHash), code_hash)
+        .map_err(|why| Error::caused(Cause::Code, why.to_string()))?;
+    if bound.is_none() {
+        let row = nt::CodeIdRow::of_code(code_hash);
+        database.kv_put(nt::CodeIdRow::DB, &row.key(), &row)?;
+    }
+    Ok(())
+}
+
+/// A code row is being written to the chain's state by a service: its
+/// code's id is bound ([`bind_code`]). After every other check of the row,
+/// so that a row which is refused binds nothing, and before it is counted.
+fn bind_stored_code(database: &Database, key: &[u8], value: &[u8]) -> Result<()> {
+    if !is_stored_code(DbId::Native, key) {
+        return Ok(());
+    }
+    // A view over bytes the write check has validated.
+    let Ok(code) = psio::pssz::try_from_pssz_trusted::<CodeByHashRow>(value) else {
+        return Ok(());
+    };
+    bind_code(database, &code.codeHash)
+}
+
 fn verify_remove_code_by_hash_row(tc: &TransactionContext, value: &[u8]) {
     if let Ok(code) = psio::pssz::try_from_pssz_trusted::<CodeByHashRow>(value) {
         tc.block_context
@@ -649,15 +685,22 @@ pub const DELTA_ATTEST_ROW_KEY: &str = "DeltaAttestRow has incorrect key";
 pub const RECENT_BLOCK_ROW_FORMAT: &str = "RecentBlockRow has invalid format";
 pub const RECENT_BLOCK_ROW_KEY: &str = "RecentBlockRow has incorrect key";
 pub const RECENT_BLOCK_ROW_SLOT: &str = "RecentBlockRow's block does not write its slot";
+/// The same for the binding of code ids (table 31).
+pub const CODE_ID_ROW_FORMAT: &str = "CodeIdRow has invalid format";
+pub const CODE_ID_ROW_KEY: &str = "CodeIdRow has incorrect key";
+pub const CODE_ID_ROW_ID: &str = "CodeIdRow has incorrect codeId";
 
 /// A row of `native` in a state delta or a delta set a joiner applies
 /// (`value`: the row as it is after the record; `None`: a removal). It is
 /// held to what a write in a block gets ([`verify_write_constrained`]),
 /// without what needs the block (the row before, the sender), and for
-/// the tables the node alone writes (25, 26, 30) to the row's own form and
-/// key: no block could have left any other row in `native`. A row of the
-/// record of recent blocks (30) is also held to its slot (the block its
-/// id names is one that writes it) and is never removed. A row of stored
+/// the tables the node alone writes (25, 26, 30, 31) to the row's own form
+/// and key: no block could have left any other row in `native`. A row of
+/// the record of recent blocks (30) is also held to its slot (the block
+/// its id names is one that writes it) and is never removed. A binding of
+/// a code id (31) is also held to its id (the first 8 bytes of its hash,
+/// not zero) and is never removed; that no id is bound twice is not seen
+/// in one row: the nodes that ran the block held to it. A row of stored
 /// code is held to the stored-code rule as a write is (its stated size
 /// within the limit, its code one Brotli stream that inflates to exactly
 /// that size: doc/consensus/claims.md, section 5), so every code row a
@@ -757,6 +800,19 @@ pub fn verify_native_row_of_delta(key: &[u8], value: Option<&[u8]>) -> Result<()
                 Cause::Argument,
                 RECENT_BLOCK_ROW_SLOT,
             )
+        } else if table == nt::CODE_ID_TABLE {
+            check_as(
+                strict::<nt::CodeIdRow>(value),
+                Cause::Argument,
+                CODE_ID_ROW_FORMAT,
+            )?;
+            let row: nt::CodeIdRow = psio::from_pssz_trusted(value);
+            check_as(
+                key == psio::to_key(&row.key()).as_slice(),
+                Cause::Argument,
+                CODE_ID_ROW_KEY,
+            )?;
+            check_as(row.id_is_of_its_hash(), Cause::Argument, CODE_ID_ROW_ID)
         } else {
             Err(Error::caused(
                 Cause::Argument,
@@ -1049,9 +1105,9 @@ fn verify_write_session(
 
 /// The tables of `native` a service writes: the ones
 /// [`verify_write_constrained`] has a check for. Every other table is the
-/// node's alone (the rows of the commits to delta sets, 25 and 26, and the
-/// record of recent blocks, 30) or is not a table of this database: a
-/// service neither puts nor removes there.
+/// node's alone (the rows of the commits to delta sets, 25 and 26, the
+/// record of recent blocks, 30, and the binding of code ids, 31) or is not
+/// a table of this database: a service neither puts nor removes there.
 fn service_written_native_table(table: nt::NativeTable) -> bool {
     table == nt::STATUS_TABLE
         || table == nt::CODE_TABLE
@@ -1531,10 +1587,14 @@ fn kv_put_impl(
                 let existing = database.kv_get_raw(bucket_db, &full_key)?;
                 // nativeConstrained is both refundable and chargeable: its
                 // rows are held to their rules before they are counted
-                // (a row of stored code is counted by what it states).
+                // (a row of stored code is counted by what it states). A
+                // row of stored code that passed them binds its code's id
+                // (native table 31), or is refused where the id is bound
+                // to other code: the node's own row, which is not counted.
                 if bucket_db == DbId::Native {
                     verify_write_constrained(tc, &full_key, value, existing.as_deref())?;
                     admit_stored_code(tc, &full_key, value, false)?;
+                    bind_stored_code(&database, &full_key, value)?;
                 }
                 let (added, removed) =
                     counted_change(bucket_db, &full_key, existing.as_deref(), Some(value));

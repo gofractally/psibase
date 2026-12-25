@@ -769,6 +769,284 @@ fn a_code_row_is_counted_as_four_times_what_it_inflates_to() {
     );
 }
 
+/// The data of a run of the conformance service that opens the native
+/// database to read and write and puts these rows, one after the other,
+/// each under its condition (`flags` of kvPut: 0 always, 1 where there is
+/// no row, 2 where there is one).
+fn native_puts(rows: &[(&[u8], &[u8], u32)]) -> Vec<u8> {
+    let word = |data: &mut Vec<u8>, n: u32| data.extend_from_slice(&n.to_le_bytes());
+    let bytes = |data: &mut Vec<u8>, b: &[u8]| {
+        data.extend_from_slice(&(b.len() as u32).to_le_bytes());
+        data.extend_from_slice(b);
+    };
+    let mut data = MAGIC.to_vec();
+    word(&mut data, 11);
+    word(&mut data, 2);
+    bytes(&mut data, &[]);
+    word(&mut data, 3);
+    for (key, value, flags) in rows {
+        word(&mut data, 16);
+        word(&mut data, 0);
+        bytes(&mut data, key);
+        bytes(&mut data, value);
+        word(&mut data, *flags);
+    }
+    data
+}
+
+/// THE BINDING OF CODE IDS (doc/consensus/claims-build.md, 3.1; native
+/// table 31). A claim is to name its checker by the first 8 bytes of the
+/// hash of its code, and two codes with the same 8 bytes are cheap to
+/// make: so the chain binds each id to the first code stored under it, for
+/// good. The node writes the binding when a service puts a code row (and
+/// for each code of the first block); other code that meets a bound id is
+/// refused, with its transaction; removing the code leaves the binding; a
+/// service neither puts nor removes a row of the table; the row is not
+/// counted. The rule's own cases are the vector file's, which the C++ node
+/// reads too.
+#[test]
+fn a_code_row_binds_the_id_of_its_code_for_good() {
+    use psibase::{CodeByHashRow, CodeIdRow, DbId};
+    const TAKEN: &str = "the code's id is bound to other code";
+    const ZERO: &str = "the code's id is zero, which names no code";
+    const NODE_ONLY: &str = "Unrecognized key in nativeConstrained";
+    let mut chain = Chain::new("code-id");
+    chain.set_privileged(true);
+    // Every row of table 31, in the order of its keys: each under the key
+    // of its id.
+    let bindings = |chain: &Chain| -> Vec<CodeIdRow> {
+        let bc = chain.block();
+        let mut rows = Vec::new();
+        let mut key = vec![0u8, 31, 0];
+        while let Some(found) = bc.db.kv_greater_equal_raw(DbId::Native, &key, 3).unwrap() {
+            let row: CodeIdRow = psio::from_pssz(&found.value).unwrap();
+            assert_eq!(psio::to_key(&row.key()), found.key);
+            rows.push(row);
+            key = found.key;
+            key.push(0);
+        }
+        rows
+    };
+    let stored = |chain: &Chain, key: &[u8]| {
+        let bc = chain.block();
+        bc.db.kv_get_raw(DbId::Native, key).unwrap()
+    };
+    let node_writes = |chain: &mut Chain, key: &[u8], value: Option<&[u8]>| {
+        let bc = chain.block();
+        match value {
+            Some(value) => bc.db.kv_put_raw(DbId::Native, key, value).unwrap(),
+            None => bc.db.kv_remove_raw(DbId::Native, key).unwrap(),
+        }
+        chain.finish(bc);
+    };
+    let pair = |row: &CodeByHashRow| (psio::to_key(&row.key()), psio::to_pssz(row));
+    let binding_pair = |row: &CodeIdRow| (psio::to_key(&row.key()), psio::to_pssz(row));
+
+    // THE FIRST BLOCK bound the code of each of its services.
+    let transact = wat::parse_str(TRANSACT_WAT).unwrap();
+    let first_block = [
+        GenesisService::of_module(
+            psibase::TRANSACTION_SERVICE,
+            CodeRow::IS_PRIVILEGED,
+            1,
+            &transact,
+        ),
+        Chain::conformance_service(CONFORMANCE_WASM),
+    ];
+    let first: Vec<CodeIdRow> = first_block
+        .iter()
+        .map(|service| CodeIdRow::of_code(&psibase::sha256(&service.code)))
+        .collect();
+    let with = |more: &[CodeIdRow]| {
+        let mut all = first.clone();
+        all.extend_from_slice(more);
+        all.sort_by_key(|row| row.codeId);
+        all
+    };
+    assert_eq!(bindings(&chain), with(&[]));
+    assert_eq!(bindings(&chain).len(), 2);
+
+    // Code of a kind the chain does not run (vmType 1): no admission rule.
+    let code_a = CodeByHashRow::of_module(b"code a, which a service stores", 1, 1);
+    let (key_a, value_a) = pair(&code_a);
+    let bound_a = CodeIdRow::of_code(&code_a.codeHash);
+    assert_eq!(binding_pair(&bound_a).0.len(), 11);
+    assert_eq!(binding_pair(&bound_a).1.len(), 40);
+
+    // A PUT WHOSE CONDITION DOES NOT HOLD writes nothing and binds nothing.
+    assert_eq!(
+        chain.run(native_puts(&[(&key_a, &value_a, 2)])).error_text(),
+        None
+    );
+    assert_eq!(stored(&chain, &key_a), None);
+    assert_eq!(bindings(&chain), with(&[]));
+
+    // STORED: its id is bound to its hash. THE BINDING IS NOT COUNTED: the
+    // counters are what the code row alone gives.
+    let (trace, usage) = chain.run_usage(native_put(&key_a, &value_a));
+    assert_eq!(trace.error_text(), None);
+    let counted = (value_a.len() as u64).max(4 * u64::from(code_a.inflatedSize));
+    assert_eq!(
+        (usage.objectiveAdded, usage.objectiveRemoved),
+        (psibase::storage_cost(key_a.len() as u64, counted), 0)
+    );
+    assert_eq!(bindings(&chain), with(&[bound_a]));
+    assert_eq!(
+        stored(&chain, &binding_pair(&bound_a).0),
+        Some(binding_pair(&bound_a).1)
+    );
+
+    // The same code again, and under another version (another code row of
+    // the same hash): taken, and the id is bound as it was.
+    let version_2 = CodeByHashRow {
+        vmVersion: 2,
+        ..code_a.clone()
+    };
+    let (key_a2, value_a2) = pair(&version_2);
+    assert_ne!(key_a2, key_a);
+    assert_eq!(chain.run(native_put(&key_a, &value_a)).error_text(), None);
+    assert_eq!(chain.run(native_put(&key_a2, &value_a2)).error_text(), None);
+    assert_eq!(bindings(&chain), with(&[bound_a]));
+
+    // REMOVING THE CODE LEAVES THE BINDING, and the same code is stored
+    // again under it.
+    for key in [&key_a, &key_a2] {
+        assert_eq!(chain.run(native_remove(key)).error_text(), None);
+        assert_eq!(stored(&chain, key), None);
+    }
+    assert_eq!(bindings(&chain), with(&[bound_a]));
+    assert_eq!(chain.run(native_put(&key_a, &value_a)).error_text(), None);
+    assert!(stored(&chain, &key_a).is_some());
+    assert_eq!(bindings(&chain), with(&[bound_a]));
+
+    // OTHER CODE THAT MEETS A BOUND ID IS REFUSED. Two codes of one id are
+    // not made for a test (2^32 hashes): the node's own hand writes the
+    // binding of code b's id to a hash that is made up, as if other code
+    // had been stored first.
+    let code_b = CodeByHashRow::of_module(b"code b, whose id is taken", 1, 1);
+    let (key_b, value_b) = pair(&code_b);
+    let mut made_up = code_b.codeHash;
+    made_up[31] ^= 1;
+    let taken = CodeIdRow::of_code(&made_up);
+    assert_eq!(taken.codeId, psibase::code_id(&code_b.codeHash));
+    let (taken_key, taken_value) = binding_pair(&taken);
+    node_writes(&mut chain, &taken_key, Some(&taken_value));
+    assert_eq!(
+        chain.run(native_put(&key_b, &value_b)).error_text().as_deref(),
+        Some(TAKEN)
+    );
+    assert_eq!(stored(&chain, &key_b), None);
+    assert_eq!(bindings(&chain), with(&[bound_a, taken]));
+    // WITH ITS TRANSACTION: code c, which the same transaction stored
+    // before it, is not stored and its id is not bound.
+    let code_c = CodeByHashRow::of_module(b"code c, stored beside it", 1, 1);
+    let (key_c, value_c) = pair(&code_c);
+    let bound_c = CodeIdRow::of_code(&code_c.codeHash);
+    assert_eq!(
+        chain
+            .run(native_puts(&[(&key_c, &value_c, 0), (&key_b, &value_b, 0)]))
+            .error_text()
+            .as_deref(),
+        Some(TAKEN)
+    );
+    assert_eq!(stored(&chain, &key_c), None);
+    assert_eq!(bindings(&chain), with(&[bound_a, taken]));
+    // (a code row that is refused for another reason binds nothing either:
+    // the size stated for c is one more than it inflates to)
+    let wrong_size = CodeByHashRow {
+        inflatedSize: code_c.inflatedSize + 1,
+        ..code_c.clone()
+    };
+    let refused = chain.run(native_put(&key_c, &psio::to_pssz(&wrong_size)));
+    assert!(refused.error_text().is_some());
+    assert_eq!(bindings(&chain), with(&[bound_a, taken]));
+    // By itself c is stored and bound, where no row was (flags 1).
+    assert_eq!(
+        chain.run(native_puts(&[(&key_c, &value_c, 1)])).error_text(),
+        None
+    );
+    assert!(stored(&chain, &key_c).is_some());
+    assert_eq!(bindings(&chain), with(&[bound_a, taken, bound_c]));
+
+    // A SERVICE WRITES NO ROW OF THE TABLE AND REMOVES NONE, privileged or
+    // not: a new binding, another hash over one that is there, a removal.
+    let bound_d = CodeIdRow::of_code(&psibase::sha256(b"code d, which nobody stored"));
+    let (key_d, value_d) = binding_pair(&bound_d);
+    let (bound_a_key, bound_a_value) = binding_pair(&bound_a);
+    let mut other_hash = bound_a;
+    other_hash.codeHash[31] ^= 1;
+    for privileged in [true, false] {
+        chain.set_privileged(privileged);
+        let refused = |error: Option<String>| {
+            // (a service without the privilege does not open `native` to
+            // write at all)
+            if privileged {
+                assert_eq!(error.as_deref(), Some(NODE_ONLY));
+            } else {
+                assert!(error.is_some());
+            }
+        };
+        refused(chain.run(native_put(&key_d, &value_d)).error_text());
+        refused(
+            chain
+                .run(native_put(&bound_a_key, &psio::to_pssz(&other_hash)))
+                .error_text(),
+        );
+        refused(chain.run(native_remove(&bound_a_key)).error_text());
+        assert_eq!(stored(&chain, &key_d), None);
+        assert_eq!(stored(&chain, &bound_a_key), Some(bound_a_value.clone()));
+        assert_eq!(bindings(&chain), with(&[bound_a, taken, bound_c]));
+    }
+
+    // THE RULE ITSELF, by the vector file's cases, through the one function
+    // that a code row's put and the first block both call: what the id is
+    // bound to before (the node's own hand puts it there, or removes it),
+    // the hash of the code that is stored, whether it is taken, and what
+    // the id is bound to after.
+    let file: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../doc/consensus/vectors/code-id.json"
+    ))
+    .unwrap();
+    let lower = |text: &serde_json::Value| unhex(text.as_str().unwrap());
+    let row_of = |binding: &serde_json::Value| -> Option<CodeIdRow> {
+        (!binding.is_null()).then(|| CodeIdRow {
+            codeId: lower(&binding["codeId"]).try_into().unwrap(),
+            codeHash: lower(&binding["codeHash"]).try_into().unwrap(),
+        })
+    };
+    let mut texts = std::collections::BTreeSet::new();
+    for case in file["binding"].as_array().unwrap() {
+        let name = case["name"].as_str().unwrap();
+        let put: psibase::Checksum256 = lower(&case["put"]).try_into().unwrap();
+        let key = psio::to_key(&psibase::code_id_key(psibase::code_id(&put)));
+        let before = row_of(&case["bound"]);
+        node_writes(
+            &mut chain,
+            &key,
+            before.as_ref().map(|row| psio::to_pssz(row)).as_deref(),
+        );
+        let bc = chain.block();
+        let result = psinode_native::native_functions::bind_code(&bc.db, &put);
+        let error = result.err().map(|e| e.what());
+        chain.finish(bc);
+        match case["outcome"].as_str().unwrap() {
+            "accepted" => assert_eq!(error, None, "{name}"),
+            "refused" => {
+                let why = if put[..8] == [0u8; 8] { ZERO } else { TAKEN };
+                assert_eq!(error.as_deref(), Some(why), "{name}");
+            }
+            other => panic!("{name}: outcome {other}"),
+        }
+        texts.insert(error);
+        assert_eq!(
+            stored(&chain, &key),
+            row_of(&case["after"]).map(|row| psio::to_pssz(&row)),
+            "{name}: what the id is bound to after"
+        );
+    }
+    assert_eq!(texts.len(), 3, "taken, and each of the two refusals: {texts:?}");
+}
+
 /// What the C++ answers do not cover, because a chain service cannot reach
 /// it: the checks behind `isLocal`, and the modes other than `transaction`.
 #[test]

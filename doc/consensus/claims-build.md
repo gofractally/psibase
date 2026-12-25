@@ -135,11 +135,104 @@ every standard checker, 50,000,000.
    the other, the same id on both (the consensus simulation; `libraries/net/test`).
 7. The head's answer: the final block's id is the record's; two sign-ins in a second differ.
 
+## Step 3, second part: a claim names code by its id
+
+Written out part by part, each before it is built. The first part needs nothing else of the
+step and changes no byte of a transaction.
+
+### 3.1 The binding of code ids: native table 31
+
+```
+codeIdTable = 31             database `native`, objective
+key         = (table u16, index u8 = 0, codeId 8 bytes)     11 bytes, as keys are written:
+                                                            001f | 00 | codeId
+CodeIdRow   = codeId 8 bytes, codeHash 32 bytes             definitionWillNotChange: 40 bytes
+```
+
+`codeId` is the first 8 bytes of `codeHash`, in order (`claims.md`, section 5). The rule a
+row is put by is the library's `bind_code_id`, which `vectors/code-id.json` (`binding`) is
+run against; the row's and the key's bytes are that file's `table`.
+
+- **The node alone writes it, and it only ever adds a row.** A row is never changed and
+  never removed. A service neither puts nor removes there (the table is not in
+  `serviceWrittenNativeTable`): `Unrecognized key in nativeConstrained`, as for table 30.
+- **A code row written in a transaction** (`kvPut` of table 3 in `native`, any `vmType`):
+  after checks 1 to 7 of `claims.md`, section 5, and before the row is counted, the node
+  reads the row of the code's id:
+  - the id is 8 zero bytes: refused, `the code's id is zero, which names no code`;
+  - no row: the row (id, hash) is put;
+  - a row with this hash: nothing is written;
+  - a row with another hash: refused, `the code's id is bound to other code`.
+
+  A refusal fails the write and with it the transaction, so nothing of it stays. The check
+  is made last of the checks because the binding is written with it: a code row that is
+  refused for any other reason binds nothing.
+- **Not counted.** Storage billing counts nothing for the row: it is the node's own, 51
+  bytes for each code that was ever stored. It cannot be had without a code row, which is
+  counted, and whose count is never given back (`storage-billing.md`).
+- **Where nothing is bound:** a put whose condition does not hold (nothing is written; it is
+  held to checks 1 to 4 only, as before); a node-local service's put in the node-local
+  database, and the services a node installs for itself (a claim names code the chain
+  holds); verify code that a block header carries (step 5 says how a producer's claim
+  finds listed code).
+- **Removing a code row leaves the binding.** `kvRemove`, each row of a `kvRemoveRange`,
+  and `setcode` letting go of code change nothing in table 31.
+- **The first block.** Each service's code is bound as it is stored, in the order the
+  action names the services and after its other checks. Two services with the same code
+  bind once. A zero id, or two different codes of one id, refuse the block with the texts
+  above.
+- **A state delta.** A put of a row of table 31 is accepted when the bytes are exactly a
+  packing of the row (`CodeIdRow has invalid format`), the key is the row's (`CodeIdRow has
+  incorrect key`), and the id is the first 8 bytes of the hash and not zero (`CodeIdRow has
+  incorrect codeId`), looked at in that order. A removal is refused (`Unrecognized key in
+  nativeConstrained`, as for table 30). As every row check of a delta, this looks at the
+  row alone: that no id is bound twice is held by the nodes that ran the block and signed
+  the state. A code row in a delta binds nothing by itself; the block's own row of table 31
+  is in the same delta.
+- **A snapshot** brings the table's rows as they are, like any other.
+
+What it gives: from this part on no two different codes that a chain ever stored have one
+id, whoever stored them and whenever. Nothing reads the table yet: a claim still names an
+account until 3.2.
+
+Tests (Rust; the C++ twin reads the same vectors). Each failed before the node change went
+in, except 4, which a node without the table passes too (it refuses every table it does
+not know):
+
+1. The row packs to the 40 bytes and the key to the 11 bytes of `code-id.json`
+   (`table.row`): the library's `claims_vectors`.
+2. A code row put by a service binds its id (the row of table 31 is there, with its hash);
+   the same code put again, under another version, and again after its rows were removed,
+   is accepted and the table's row is unchanged; other code that meets a bound id is
+   refused with the text, and neither its code row nor anything else its transaction
+   stored stays; a code row refused for another reason binds nothing
+   (`a_code_row_binds_the_id_of_its_code_for_good`, in the node's `native_functions`
+   tests, as are 3 to 6).
+3. The binding is not counted: the counters of a transaction that stores new code are what
+   the code row alone gives.
+4. A service's put or removal in table 31 is refused, with the privilege or without.
+5. A put whose condition does not hold binds nothing.
+6. The first block binds each of its codes. The rule itself, by the cases of
+   `code-id.json` (`binding`), through the one function a code row's put and the first
+   block both call (`bind_code`): free, the same code, other code, a zero id.
+7. A state delta: the row cases of `code-id.json` (`table.rows`), each with its text, and
+   a removal (the node's `state_deltas` tests).
+
+What no test makes: two different codes with one id, and code whose id is zero (2^32 and
+2^64 hashes). Where a test needs one, the node's own hand writes the binding of a made-up
+hash first, and the zero id is given to the function as a hash. That a node-local put binds
+nothing is not tested by itself: the binding is called on the one path that writes a code
+row of `native` for a service, and on the first block's.
+
+The first block now leaves rows a chain before this part did not have, so every block id
+after it is another: `vectors/state-delta-reference.json` is written again by the node
+(the same keys, other ids), and a capture of a chain made before this part does not replay.
+
 ## Steps 3 to 5, in outline (each is written out here before it is built)
 
-- **Step 3.** `Claim.service` becomes `verifier` (8 bytes). Native table 31, the node's alone:
-  code id to full hash, written when a code row is put (and at genesis), never removed; the
-  put is refused where the binding rule refuses. A verify run finds its code by id, under the
+- **Step 3.** Native table 31, the node's alone: code id to full hash (3.1 above, written
+  out). Still in outline: `Claim.service` becomes `verifier` (8 bytes). A verify run finds
+  its code by id, under the
   strict profile, and accepts only on the returned `true`. `call` in verify mode takes a code
   id. One new call lets a service run a checker by id. The auth services store the id beside
   each key. Code is one Brotli stream whose uploader states what it inflates to; the node

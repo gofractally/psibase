@@ -126,10 +126,9 @@ codeId   = the first 8 bytes of codeHash, in order
 A claim's `verifier` is a `codeId`. The node runs that code, whichever account holds it: no
 account is named, and an account changing its code changes nothing for a claim.
 
-**An id is bound for good.** (The rule; it is NOT BUILT yet. The node's table and the check
-come with the next part of step 3. Today a node stores any code that passes the checks
-below, and the library function `bind_code_id`, which the vector file is run against, is
-called by no node.) The node keeps, in a table only it writes, the whole hash each id was
+**An id is bound for good.** (Built in the Rust node, not yet in the C++ node: native
+table 31, written out in `claims-build.md`, 3.1. Nothing reads the table yet: a claim still
+names an account.) The node keeps, in a table only it writes, the whole hash each id was
 first seen with. Storing code:
 
 - an id not seen before is bound to the code's hash;
@@ -250,6 +249,7 @@ The first that fails refuses the write, and with it the transaction:
 | 5 | `inflatedSize` is at most the limit | `the code states a size above the limit for a module` |
 | 6 | `code` is one stream that inflates to exactly `inflatedSize` | one of three texts, below |
 | 7 | where `vmType` is 0 (code the chain runs): the inflated module passes the chain's admission rule, as before | the admission rule's own texts |
+| 7a | the code's id (the first 8 bytes of `codeHash`) is not zero and is not bound to other code; an id that is free is bound here (`claims-build.md`, 3.1; the Rust node) | `the code's id is zero, which names no code`, `the code's id is bound to other code` |
 | 8 | the row is counted (below) | |
 
 Checks 2 to 4 are the row's own, in that order, and none of them inflates anything (`rows`
@@ -528,6 +528,7 @@ admission. Verify code reading its transaction is therefore not part of this set
 |---|---|---|
 | the node's checks and the count; the first block; state deltas; headers | built | not yet |
 | `setcode`: the two actions, the holders' sizes, `init`, the staged hold given back | built | not yet |
+| the binding of code ids: native table 31 (`claims-build.md`, 3.1) | built | not yet |
 | library and tester: `setCode` formed from a module; boot and install compress | built | not yet |
 | Rust callers of the two actions: the file store's deploy and PowerPlay (not compressed, above); the Accounts client plugin (passes on what it is given); the SetCode, Packages and Workshop plugins; their tests; the node's Python tests | built; the services' own tests and the Python tests are not yet run | |
 | the C++ service, library, tester and tests (`SetCode.cpp`, `package.cpp`, `DefaultTestChain.cpp`, the node's own install in `XAdmin.cpp`) | | not yet: they call the old form |
@@ -694,7 +695,8 @@ It is not consensus: no node keeps it. A sign-in reads it for `L` and `setup` on
 
 **Written down, not built yet** (section 5 says which):
 
-- the binding of an id to its hash (the node's table 31) and a claim naming code by its id;
+- a claim naming code by its id (the binding of an id to its hash, the node's table 31, is
+  built in the Rust node: `claims-build.md`, 3.1);
 - stored code in the C++ node and the C++ services; the callers of `setCode` listed at the
   end of section 5.
 
@@ -715,7 +717,7 @@ ever carries. Checks of producers' signatures are not metered.
 |---|---|
 | `vectors/signed-transaction.json` | header; ids; sign-in data; pushed record; named block; head |
 | `vectors/claim-gas.json` | the pattern; the pair in force; when it may change; the sums |
-| `vectors/code-id.json` | the id of code; the binding rule |
+| `vectors/code-id.json` | the id of code; the binding rule; the row of the table and its key |
 | `vectors/stored-code.json` | code as one Brotli stream; the stated size; the limit; the row; its count |
 
 They are written by `vectors/claim_vectors.py`, which packs by itself and imports neither

@@ -20,7 +20,9 @@ use psizam::engine::{
 use std::sync::OnceLock;
 
 /// C++ `setCode` (`VmEngine.cpp:138-166`): gives an account that has none
-/// its code. Used by the genesis action only.
+/// its code. Used by the genesis action only. The code's id is bound as
+/// it is when a service stores code (native table 31), and the first
+/// block is refused where the binding rule refuses.
 pub fn set_code(
     database: &Database,
     service: AccountNumber,
@@ -45,6 +47,7 @@ pub fn set_code(
     account.vmVersion = vm_version;
     database.kv_put(CodeRow::DB, &account.key(), &account)?;
 
+    crate::native_functions::bind_code(database, &code_hash)?;
     let key = nt::code_by_hash_key(&code_hash, vm_type, vm_version);
     let code_obj = match database.kv_get::<CodeByHashRow, _>(CodeByHashRow::DB, &key)? {
         Some(existing) => existing,
