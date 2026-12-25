@@ -6,6 +6,7 @@ use psibase_client_plugin::{envelope, host, interface, kind, table, Error, Remot
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 
 mod templates;
+mod testing;
 
 interface! {
     pub trait Api = "pside" {
@@ -14,6 +15,8 @@ interface! {
         fn cmd_templates() -> Progress;
         /// Generate the source folder as one ZIP in a user-selected location.
         fn cmd_new(name: String, template: Option<String>) -> Progress;
+        /// Run the pinned Tickets tests, or a JSON test file supplied by the caller.
+        fn cmd_test(suite: String, report: Option<String>) -> Progress;
         fn cmd_help() -> Progress;
         /// Store one assembled file, relative to the release root. Total is
         /// the byte count for the complete build. Stage the files in sequence.
@@ -178,9 +181,16 @@ impl ApiHandler for PsiDE {
         templates::create(name, template).await
     }
 
+    async fn cmd_test(&self, suite: String, report: Option<String>) -> Result<Progress> {
+        own_view()?;
+        testing::test(suite, report).await
+    }
+
     async fn cmd_help(&self) -> Result<Progress> {
         Ok(Progress::done(vec![
             "clpsi pside templates".into(),
+            "clpsi pside test tickets [--report json]".into(),
+            "clpsi pside test file test/chain.json [--report json]".into(),
             "clpsi pside new myapp [--template react|rust|cpp] -o myapp.zip".into(),
             "Extract the ZIP and open the new folder in PsiDE.".into(),
         ]))
