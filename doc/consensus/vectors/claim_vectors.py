@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Reference for the bytes of gofractally/psibase#3275 (changes 1 to 3) and the generator of
-three vector files beside it:
+four vector files beside it:
 
     signed-transaction.json   the transaction's header, its id, what a key signs, the one byte
                               that names a block
     claim-gas.json            the 16-bit budget, the limit in force, the sum over a
                               transaction's claims
     code-id.json              the 64-bit id of verify code and the rule that binds it
+    code-size.json            code as one Brotli stream, and the claim that states what it
+                              inflates to
 
     claim_vectors.py OUTPUT_DIRECTORY
 
@@ -557,6 +559,172 @@ def code_id_file():
     }
 
 
+# ---------------------------------------------------------------------------------------------
+# Code is one Brotli stream; the claim that states what it inflates to
+# ---------------------------------------------------------------------------------------------
+
+SETCODE = bytes.fromhex("00000000881d5824")          # the account setcode
+SET_CODE = bytes.fromhex("00000000008ad36d")         # its method setCode
+MODULE_1 = EMPTY_MODULE + bytes.fromhex("0005046e616d6501")
+PAD = b"psibase verify code vector. " * 24
+MODULE_2 = EMPTY_MODULE + b"\x00" + bytes([0x80 | ((len(PAD) + 4) & 0x7F), (len(PAD) + 4) >> 7]) \
+    + b"\x03pad" + PAD
+# MODULE_2 as the reference encoder writes it at its highest quality (`brotli -q 11`, version
+# 1.2.0). This program has no inflater: it takes these 52 bytes on trust, and both nodes'
+# tests inflate them and compare with the size and hash below.
+MODULE_2_BROTLI = bytes.fromhex(
+    "a17015c0219f8e99d28524764310bedb7d8fe9309103f6164a7a627f231831a39180cd42603f535bf4547911"
+    "7e1ff2d2ef3e2a02")
+# A checker's id is the id of its code, whatever that is at the time: made up here.
+CODE_CHECKER = sha256(b"the checker of code, made up for these vectors")[:8]
+
+
+def brotli_stored(data):
+    """One complete Brotli stream (RFC 7932) that holds `data` as it is, made by hand. Bits are
+    taken from each byte least significant first: the bit 0 (a window of 2^16); one
+    meta-block: the bit 0 (not the last), the bits 00 (its length is given in 16 bits), its
+    length less one in 16 bits, the bit 1 (not compressed), zero bits to the end of the third
+    byte, then the bytes themselves; and the last meta-block, empty: the bits 1 1, so the
+    byte 03."""
+    assert 1 <= len(data) <= 65536
+    return (((len(data) - 1) << 4) | (1 << 20)).to_bytes(3, "little") + data + b"\x03"
+
+
+def set_code_data(account, vm_type, vm_version, code):
+    """The data of `setCode(service, vmType, vmVersion, code)`: 14 as a u32 (the size of the
+    fixed part), the account, the two bytes, the code's offset from the start of the fixed
+    part (14), then the code with no length before it. So the code begins at byte 18."""
+    assert len(account) == 8
+    return u32(14) + account + bytes([vm_type, vm_version]) + u32(14) + code
+
+
+def code_size(code, inflated_size, offset):
+    """The data of the claim: the hash of the compressed bytes, then what they inflate to,
+    where they begin in the action's data, and how many they are, each a u32."""
+    return sha256(code) + struct.pack("<III", inflated_size, offset, len(code))
+
+
+def code_size_file():
+    stored = brotli_stored(MODULE_1)
+    assert stored.hex() == "f000100061736d010000000005046e616d650103"
+
+    def accepted(name, code, module, note=None):
+        case = {"name": name, "code": hx(code), "outcome": "accepted",
+                "inflatedSize": len(module), "inflatedHash": hx(sha256(module))}
+        if note:
+            case["note"] = note
+        return case
+
+    def refused(name, code, note=None):
+        case = {"name": name, "code": hx(code), "outcome": "refused"}
+        if note:
+            case["note"] = note
+        return case
+
+    streams = [
+        accepted("a module kept as it is, in one meta-block that is not compressed", stored,
+                 MODULE_1),
+        accepted("a module as the reference encoder compresses it at its highest quality",
+                 MODULE_2_BROTLI, MODULE_2),
+        accepted("the empty stream: nothing comes out of it", bytes.fromhex("06"), b""),
+        accepted("the empty stream as the reference encoder writes it", bytes.fromhex("3f"), b""),
+        refused("a byte after the end of the stream", stored + b"\x00"),
+        refused("the stream without its last byte", stored[:-1]),
+        refused("the stream cut in the middle of the module", stored[:10]),
+        refused("the compressed stream without its last byte", MODULE_2_BROTLI[:-1]),
+        refused("the compressed stream twice", MODULE_2_BROTLI + MODULE_2_BROTLI),
+        refused("the large-window extension (an empty stream that asks for a window of 2^25)",
+                bytes.fromhex("11d9"),
+                "not RFC 7932. Some decoders take it unless told not to: the reference "
+                "command-line tool does, and so does the Rust decoder by default"),
+        refused("a module that was not compressed", EMPTY_MODULE),
+        refused("no bytes at all", b""),
+    ]
+
+    budget = 0x0100                # any pattern: the claim's rule does not read the header
+    head = tapos(1_800_000_008, 0, 3, budget)
+    credit = action(ALICE, TOKENS, CREDIT, bytes(range(1, 25)))
+    set_1 = action(ALICE, SETCODE, SET_CODE, set_code_data(ALICE, 0, 0, stored))
+    set_2 = action(ALICE, SETCODE, SET_CODE, set_code_data(ALICE, 0, 0, MODULE_2_BROTLI))
+    raw = action(ALICE, SETCODE, SET_CODE, set_code_data(ALICE, 0, 0, EMPTY_MODULE))
+    # An action of the same size as set_1 whose data holds other bytes at the same place
+    decoy = action(ALICE, SETCODE, SET_CODE, set_code_data(ALICE, 0, 0, bytes(len(stored))))
+    # Code inside a larger action: bytes before it and after it
+    nested_data = b"some other action's own packing " + MODULE_2_BROTLI + b" and more after it"
+    nested = action(ALICE, TOKENS, CREDIT, nested_data)
+    at = 18                        # where setCode's data holds the code
+
+    def tx(actions, claim_data):
+        return transaction(head, actions, [claim(CODE_CHECKER, claim_data)])
+
+    def case(name, actions, claim_data, outcome, proof=b"", note=None, no_transaction=False):
+        out = {"name": name,
+               "transaction": None if no_transaction else hx(tx(actions, claim_data)),
+               "claim": hx(claim_data), "proof": hx(proof), "outcome": outcome}
+        if note:
+            out["note"] = note
+        return out
+
+    right_1 = code_size(stored, len(MODULE_1), at)
+    right_2 = code_size(MODULE_2_BROTLI, len(MODULE_2), at)
+    n1, n2 = len(MODULE_1), len(MODULE_2)
+    claims = [
+        case("code given to setCode by its own account", [set_1], right_1, "accepted"),
+        case("compressed code given to setCode", [set_2], right_2, "accepted"),
+        case("the code is in the second action", [credit, set_2], right_2, "accepted"),
+        case("an action of the same size holds other bytes at the place; the next holds the code",
+             [decoy, set_1], right_1, "accepted"),
+        case("the code is inside a larger action's data, with bytes before and after it",
+             [nested], code_size(MODULE_2_BROTLI, n2, nested_data.index(MODULE_2_BROTLI)),
+             "accepted"),
+        case("two actions hold the same code: the first decides, and it is the same bytes",
+             [set_1, set_1], right_1, "accepted"),
+        case("the size stated is one too small", [set_1], code_size(stored, n1 - 1, at),
+             "refused"),
+        case("the size stated is one too large", [set_1], code_size(stored, n1 + 1, at),
+             "refused"),
+        case("the compressed code with a size one too small", [set_2],
+             code_size(MODULE_2_BROTLI, n2 - 1, at), "refused"),
+        case("the place is one byte early: the bytes there have another hash", [set_1],
+             code_size(stored, n1, at - 1), "refused"),
+        case("the place is past the end of every action's data", [credit, set_1],
+             code_size(stored, n1, at + 1), "refused"),
+        case("the hash of other code", [set_1],
+             sha256(MODULE_2_BROTLI) + right_1[32:], "refused"),
+        case("only the first bytes of the code are named: they have their own hash, and are no "
+             "stream", [set_1], code_size(stored[:-1], n1, at), "refused"),
+        case("the bytes are there and are a module that was not compressed", [raw],
+             code_size(EMPTY_MODULE, len(EMPTY_MODULE), at), "refused"),
+        case("the transaction holds no such bytes (it has one other action)", [credit], right_1,
+             "refused"),
+        case("a proof that is not empty", [set_1], right_1, "refused", proof=b"\x00"),
+        case("the claim's data one byte short", [set_1], right_1[:-1], "refused"),
+        case("the claim's data one byte long", [set_1], right_1 + b"\x00", "refused"),
+        case("the claim is of no transaction (a claim in a block's header)", [], right_1,
+             "refused", no_transaction=True),
+    ]
+    return {
+        "about": "gofractally/psibase#3275 and #2480: code is stored as one Brotli stream, and "
+                 "the claim that states what code inflates to. Bytes are lower-case hex.",
+        "rule": ["code is exactly one complete Brotli stream as RFC 7932 defines it: no byte "
+                 "after its end, not cut short, no dictionary given to the decoder, not the "
+                 "large-window extension",
+                 "the claim's data is 44 bytes: codeHash (SHA-256 of the compressed bytes), "
+                 "then inflatedSize, offset and size, each a u32, least significant byte first; "
+                 "its proof is empty",
+                 "the claim holds if the transaction it is a claim of has an action whose data "
+                 "holds, from byte `offset`, `size` bytes with that hash, and those bytes are "
+                 "one stream that inflates to exactly `inflatedSize` bytes",
+                 "the actions are tried in order; nothing else of the transaction is read"],
+        "setCode": {"service": hx(SETCODE), "method": hx(SET_CODE), "account": hx(ALICE),
+                    "vmType": 0, "vmVersion": 0, "code": hx(stored),
+                    "data": hx(set_code_data(ALICE, 0, 0, stored)), "codeOffset": at},
+        "checker": hx(CODE_CHECKER),
+        "streams": streams,
+        "claims": claims,
+    }
+
+
 def main():
     out_dir = sys.argv[1]
     checked = check_named_block()
@@ -565,7 +733,8 @@ def main():
     assert tapos(1_700_000_000, 0, 7, 0).hex() == "00f15365000000000000070000"
     for name, make in (("signed-transaction.json", signed_transaction_file),
                        ("claim-gas.json", claim_gas_file),
-                       ("code-id.json", code_id_file)):
+                       ("code-id.json", code_id_file),
+                       ("code-size.json", code_size_file)):
         with open(os.path.join(out_dir, name), "w") as f:
             json.dump(make(), f, indent=1)
             f.write("\n")
