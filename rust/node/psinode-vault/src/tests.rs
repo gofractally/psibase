@@ -1277,35 +1277,66 @@ fn admin_key_vectors() {
 
 /// The issue's test at the vault: the same 32 bytes given as `prf` by a
 /// passkey and given as a secret key make the same `U` and unlock the same
-/// vault. (They are one function's one input: the vault is shown `U` in a
-/// box, under the admin's identifier, and has no way to know which it was.)
+/// vault.
+///
+/// The vault has one way in for both: it is shown `U` in a box under the
+/// admin's identifier and cannot know how the page came by it. So the two
+/// sides here are taken from two places. BY A PASSKEY: [`unlock_secret`] of
+/// the 32 bytes, which is this crate's function for a passkey's PRF answer.
+/// BY THE KEY'S ROUTE: the `unlockSecret` that admin-key-vectors.json holds
+/// for the same 32 bytes, read from the file and not made here; the page's
+/// code for the key, x-admin's test and the node's are held to that file. A
+/// key's route that made its `U` in any other way (a label of its own,
+/// say) would have another number there, and the vault below would stay
+/// locked.
 #[test]
 fn a_secret_keys_32_bytes_stand_where_the_prf_answer_stands() {
-    let bytes = [0x66u8; 32];
-    let from_a_passkey = unlock_secret(&bytes);
-    let from_a_key = unlock_secret(&bytes);
-    assert_eq!(from_a_passkey, from_a_key);
-    // The admin's identifier by the key's route: SHA-256 of the sign-in key's public half.
-    let id = Sha256::digest(spki_of(&derive_key(&bytes, ADMIN_KEY_SIGN_IN_INFO))).to_vec();
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("admin-key-vectors.json");
+    let file: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let keys = file["keys"].as_array().unwrap();
+    assert!(keys.len() > 1);
+    let bytes32 = |text: &serde_json::Value| -> [u8; 32] {
+        <[u8; 32]>::try_from(unhex(text.as_str().unwrap()).unwrap()).unwrap()
+    };
+    for (at, entry) in keys.iter().enumerate() {
+        let name = &entry["name"];
+        let bytes = bytes32(&entry["key"]);
+        let from_a_passkey = unlock_secret(&bytes);
+        let from_a_key = bytes32(&entry["unlockSecret"]);
+        // One admin, so one identifier: the vault knows an admin by it and
+        // keeps its master secret sealed under it.
+        let id = unhex(entry["identifier"].as_str().unwrap()).unwrap();
 
-    let dir = tempfile::tempdir().unwrap();
-    let mut vault = NodeVault::open(dir.path()).unwrap();
-    let first = sign_in(&mut vault, &id, &from_a_key);
-    assert_eq!(vault.unlock("admin", &first.touch()).unwrap(), Unlock::Made);
-    drop(vault);
+        // The vault is made with the 32 bytes as a passkey's answer, and holds a key.
+        let dir = tempfile::tempdir().unwrap();
+        let mut vault = NodeVault::open(dir.path()).unwrap();
+        let first = sign_in(&mut vault, &id, &from_a_passkey);
+        assert_eq!(vault.unlock("admin", &first.touch()).unwrap(), Unlock::Made, "{name}");
+        vault.ensure_key(SIGNING).unwrap();
+        let spki = vault.spki(SIGNING, None).unwrap();
+        drop(vault);
 
-    // Started again: locked, and the same bytes unlock it, whichever way the page came by them.
-    let mut vault = NodeVault::open(dir.path()).unwrap();
-    assert_eq!(vault.state(), State::Locked);
-    let again = sign_in(&mut vault, &id, &from_a_passkey);
-    assert_eq!(vault.unlock("admin", &again.touch()).unwrap(), Unlock::Unlocked);
-    assert_eq!(vault.state(), State::Unlocked);
-    // Other bytes do not, and neither do the 32 bytes themselves in the unlock secret's place.
-    for wrong in [unlock_secret(&[0x67; 32]), bytes] {
-        let other = sign_in(&mut vault, &id, &wrong);
+        // Started again: locked. What the key's route makes of OTHER 32
+        // bytes does not open it, and neither do the 32 bytes themselves
+        // in the unlock secret's place.
+        let mut vault = NodeVault::open(dir.path()).unwrap();
+        assert_eq!(vault.state(), State::Locked);
+        let of_another_key = bytes32(&keys[(at + 1) % keys.len()]["unlockSecret"]);
+        for wrong in [of_another_key, bytes] {
+            let other = sign_in(&mut vault, &id, &wrong);
+            assert_eq!(vault.unlock("admin", &other.touch()).unwrap_err(), WRONG, "{name}");
+            assert_eq!(vault.state(), State::Locked, "{name}");
+        }
+        // What the key's route makes of the SAME 32 bytes does: the same
+        // vault, with the key it held.
+        let again = sign_in(&mut vault, &id, &from_a_key);
         assert_eq!(
-            vault.unlock("admin", &other.touch()).unwrap_err(),
-            "this passkey cannot unlock the node's vault"
+            vault.unlock("admin", &again.touch()).unwrap(),
+            Unlock::Unlocked,
+            "{name}"
         );
+        assert_eq!(vault.state(), State::Unlocked, "{name}");
+        assert_eq!(vault.spki(SIGNING, None).unwrap(), spki, "{name}: the same vault");
     }
 }
