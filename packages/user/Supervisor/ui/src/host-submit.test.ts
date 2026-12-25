@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { transactionBytes } from "@psibase/common-lib";
 
 import { accountNumberFromString } from "../../../CommonApi/common/packages/common-lib/src/account-number";
+import * as psio from "../../../../../external/psio/js/src/index";
 import { idbBackground } from "./host/background-store";
 import type { Evidence } from "./host/consent";
 import { fakeIndexedDb } from "./host/idb-fake";
@@ -1123,6 +1124,30 @@ describe("Supervisor.hostSubmit", () => {
         const { supervisor } = supervisorWith("alice");
         const untouchable = new Proxy({}, { get: () => { throw new Error("read"); } });
         expect(() => supervisor.pushAnswered(untouchable as never, untouchable as never)).not.toThrow();
+    });
+
+    it("WHAT THE TRANSACTION'S ACTIONS ANSWERED is read from the same reply, with the block they are of: every action's, in the transaction's order, or it is not said", async () => {
+        const two = async () => supervisorWith("alice").supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens"), action("tokens", "burn")]));
+        const id = "ab".repeat(32);
+        // (Made by hand, as host/answers.test.ts makes them: the root of a trace is nobody's call of `transact`, and
+        // returns the packed list of what each action of the transaction returned. No node answered this.)
+        const root = (...entries: Uint8Array[]) => ({
+            action: { sender: "", service: "transact", method: "", rawData: "" },
+            rawRetval: Array.from(psio.list(psio.bytes).encodeChecked(entries), (b) => b.toString(16).padStart(2, "0")).join(""),
+            innerTraces: [],
+            totalTime: 1500,
+            error: null,
+        });
+        const inBlock = (number: unknown, ...entries: Uint8Array[]) => ({ level: "block", outcome: "ok", id, block: { number, id }, trace: { actionTraces: [root(...entries)], error: null, cause: null } });
+        const [seven, nothing] = [Uint8Array.of(7, 0, 0, 0), new Uint8Array(0)];
+        node.reply = inBlock(61, seven, nothing);
+        expect(await two()).toEqual({ block: 61, floor: 61, answers: [seven, nothing] });
+        // A list that is not as long as the transaction that was pushed: the block is said, the answers are not.
+        node.reply = inBlock(61, seven);
+        expect(await two()).toEqual({ block: 61, floor: 61 });
+        // A reply that names no block says no answers either: an answer is of the execution in the block the receipt names.
+        node.reply = inBlock("61", seven, nothing);
+        expect(await two()).toEqual({ block: 0, floor: 0 });
     });
 
     it("A REPLY THAT NAMES NO BLOCK: the receipt names none and the session has no floor from it: not the reply's stamp, not the stamp + 1", async () => {
