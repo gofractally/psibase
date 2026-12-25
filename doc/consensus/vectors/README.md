@@ -351,14 +351,14 @@ One object for each folding of a path.
 | Member | |
 |---|---|
 | `what` | text: what is folded, and what was changed |
-| `of` | the `name` of the case the leaf and the path were taken from |
+| `of` | the `name` of the case the leaf and the path were taken from; `null` for an entry that is of no case (below) |
 | `previous` | the `previous` to fold with, 32 bytes |
 | `leaf` | the leaf to fold from, 32 bytes |
 | `place`, `numberOfLeaves` | the place and the number of leaves to fold with |
 | `path` | the hashes to fold with, as in `paths`. An entry can have the wrong length for its place on purpose |
 | `folded` | what folding gives: a hash (32 bytes if `path` is empty, 16 otherwise), or `null` when folding gives no root: `place` is not below `numberOfLeaves`, `path` has another number of entries than a path of that place and number has, or an entry has another length than its place in the path gives |
-| `executionRoot` | the root of the case `of` |
-| `isTheRoot` | `true` if `folded` is `executionRoot`, else `false` (also when `folded` is `null`) |
+| `executionRoot` | the root of the case `of`; `null` where `of` is `null` |
+| `isTheRoot` | `true` if `folded` is `executionRoot`, else `false` (also when `folded` is `null`, and where `of` is `null`) |
 
 The entries: a leaf's own path; a path folded with another number of leaves,
 where the form of the path is the same (it folds to the root) and where it is
@@ -366,6 +366,30 @@ not; a path folded at another place; one bit changed in a hash of a path; a
 hash of the other length; a hash less and a hash more; another `previous`;
 another leaf; and the one leaf of a block, whose path is empty and whose root
 does not depend on `previous`.
+
+The last four entries are of no case: `of` and `executionRoot` are `null` and
+`isTheRoot` is `false`. Their place and number of leaves need the 32nd bit.
+No block has so many leaves, but whoever hands over a path names the two
+numbers, and folding gives what the rule gives for any two 32-bit numbers: a
+level goes up to 32, and no number on the way may wrap at 32 bits. `place`
+and `numberOfLeaves` are JSON numbers up to 4294967295.
+`previous` is that of the cases. The leaf and the path are fixed bytes:
+
+```
+leaf    = SHA-256( "psibase transaction tree vector fold leaf" )
+path[i] = the first 16 or 32 bytes of
+          SHA-256( "psibase transaction tree vector fold path" ‖ le32(i) )
+```
+
+with `i` from 0, from the leaf up, and the length the form of the path gives
+that entry. The four:
+
+| `place` of `numberOfLeaves` | `path` | `folded` |
+|---|---|---|
+| 2147483648 of 2147483649 (the last leaf of 2^31 + 1) | 1 entry of 16 bytes | the node at level 32, index 0, with `path[0]` on its left and the leaf on its right |
+| 4294967294 of 4294967295 (the last leaf of 2^32 - 1) | 31 entries of 16 bytes | the node at level 32, index 0. The nodes on the way are at levels 2 to 32, the node at level `l` at index `2^(32-l) - 1`, each with the entry on its left |
+| 0 of 4294967295 | 32 entries: 32 bytes, then 31 of 16 bytes | the node at level 32, index 0. The nodes on the way are at levels 1 to 32, each at index 0, each with the entry on its right |
+| 2147483648 of 2147483649 | 2 entries of 16 bytes (`path[0]`, `path[1]`), where the path of that place has one | `null` |
 
 A reader makes every leaf from its inputs, every node from `left`, `right`,
 `level`, `index` and the case's `previous`, the root, `trxHash` and every

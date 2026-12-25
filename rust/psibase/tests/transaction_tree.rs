@@ -17,6 +17,11 @@ use serde_json::{json, Value};
 mod definition {
     use psibase::sha256;
 
+    // A place and a number of leaves are 32-bit numbers. The rule is
+    // written here with `usize`, which holds them and every sum and
+    // product the rule makes of them: 2^32 and more.
+    const _: () = assert!(usize::BITS >= 64);
+
     pub fn le32(n: usize) -> [u8; 4] {
         (n as u32).to_le_bytes()
     }
@@ -863,6 +868,161 @@ fn a_path_that_is_changed_does_not_fold_to_the_root() {
     );
 }
 
+/// 2^31 and the largest number of leaves, 2^32 - 1.
+const HALF: usize = 1 << 31;
+const MOST: usize = u32::MAX as usize;
+
+/// A leaf and the hashes of a path for a place and a number of leaves
+/// that no block has, but that a proof can name: fixed bytes, the hash
+/// at step `i` (from 0, from the leaf up) cut to the length the form of
+/// the path gives it.
+fn any_leaf() -> [u8; 32] {
+    sha256(b"psibase transaction tree vector fold leaf")
+}
+fn any_hash(i: usize, length: usize) -> Vec<u8> {
+    let text = b"psibase transaction tree vector fold path";
+    sha256(&[&text[..], &definition::le32(i)].concat())[..length].to_vec()
+}
+fn any_path(place: usize, number: usize) -> Vec<Vec<u8>> {
+    definition::form(0, number, place)
+        .iter()
+        .enumerate()
+        .map(|(i, step)| any_hash(i, step.other))
+        .collect()
+}
+
+/// Whoever hands over a path names the place and the number of leaves
+/// to fold it with: any two 32-bit numbers. Above 2^31 leaves the top
+/// node is at level 32, a node's first leaf times its size needs more
+/// than 32 bits, and the largest power of two below the number is 2^31.
+/// Folding gives what the definition gives for every such place and
+/// number, or no root for the three faults: never a panic, never a value
+/// from a number that wrapped. (Run with and without `--release`: a
+/// shift by 32 or a sum past 2^32 panics in the one and wraps in the
+/// other.)
+#[test]
+fn a_path_folds_as_the_definition_says_up_to_the_largest_number_of_leaves() {
+    let before = previous();
+    let leaf = any_leaf();
+    let fold = |place: usize, number: usize, path: &[Vec<u8>]| {
+        fold_transaction_tree_path(&leaf, place as u32, number as u32, &typed(path), &before)
+            .map(|folded| folded.as_bytes().to_vec())
+    };
+    let node = |level: usize, index: usize, left: &[u8], right: &[u8]| {
+        definition::node(&before, level, index, left, right)
+    };
+
+    // By hand. The last leaf of 2^31 + 1: the other side is the tree over
+    // the first 2^31 leaves, and the one node is the top, level 32.
+    let path = any_path(HALF, HALF + 1);
+    assert_eq!(path.iter().map(Vec::len).collect::<Vec<_>>(), [16]);
+    assert_eq!(
+        fold(HALF, HALF + 1, &path),
+        Some(node(32, 0, &path[0], &leaf))
+    );
+    // Two hashes where that path has one: no root.
+    assert_eq!(
+        fold(HALF, HALF + 1, &[any_hash(0, 16), any_hash(1, 16)]),
+        None
+    );
+
+    // Leaf 0 of 2^32 - 1: on the left all the way, 32 nodes, each the
+    // first of its level. The other side is leaf 1, then a node.
+    let path = any_path(0, MOST);
+    let mut lengths = vec![16; 32];
+    lengths[0] = 32;
+    assert_eq!(path.iter().map(Vec::len).collect::<Vec<_>>(), lengths);
+    let mut tree = leaf.to_vec();
+    for level in 1..=32 {
+        tree = node(level, 0, &tree, &path[level - 1]);
+    }
+    assert_eq!(fold(0, MOST, &path), Some(tree));
+
+    // The last leaf of 2^32 - 1 (place 2^32 - 2): it has no leaf beside
+    // it, so its first node is at level 2, and it is on the right all
+    // the way: 31 nodes, each the last of its level, the other side the
+    // tree over the 2, 4, ... 2^31 leaves before.
+    let path = any_path(MOST - 1, MOST);
+    assert_eq!(path.iter().map(Vec::len).collect::<Vec<_>>(), [16; 31]);
+    let mut tree = leaf.to_vec();
+    for level in 2..=32 {
+        tree = node(level, (1 << (32 - level)) - 1, &path[level - 2], &tree);
+    }
+    assert_eq!(fold(MOST - 1, MOST, &path), Some(tree));
+
+    // And by the definition, for numbers on both sides of 2^31 and up to
+    // the largest, at places at both ends, on both sides of each half
+    // and scattered.
+    let mut checked = 0;
+    let mut at_level_32 = 0;
+    for number in [
+        HALF - 1,
+        HALF,
+        HALF + 1,
+        HALF + 2,
+        HALF + 3,
+        HALF + (1 << 30),
+        HALF + (1 << 30) + 1,
+        MOST - 0x1234_5678,
+        MOST - 2,
+        MOST - 1,
+        MOST,
+    ] {
+        let mut places = vec![
+            0,
+            1,
+            2,
+            (1 << 30) - 1,
+            1 << 30,
+            HALF - 2,
+            HALF - 1,
+            HALF,
+            HALF + 1,
+            HALF + (1 << 30) - 1,
+            HALF + (1 << 30),
+            number / 3,
+            number - 3,
+            number - 2,
+            number - 1,
+        ];
+        places.extend((1..=40).map(|i| (i * 0x9e37_79b9_usize) % number));
+        places.retain(|&place| place < number);
+        for place in places {
+            let form = definition::form(0, number, place);
+            let path = any_path(place, number);
+            let expected = definition::fold(&before, &leaf, place, number, &path);
+            assert!(expected.is_some(), "{place} of {number}");
+            assert_eq!(fold(place, number, &path), expected, "{place} of {number}");
+            at_level_32 += usize::from(form.last().unwrap().level == 32);
+            // The three faults, at these sizes: a hash too few, a hash
+            // too many, each hash in the other length.
+            assert_eq!(
+                fold(place, number, &path[..path.len() - 1]),
+                None,
+                "{place} of {number}"
+            );
+            let longer = [&path[..], &[any_hash(99, 16)]].concat();
+            assert_eq!(fold(place, number, &longer), None, "{place} of {number}");
+            for at in 0..path.len() {
+                let mut changed = path.clone();
+                changed[at] = any_hash(at, 48 - path[at].len());
+                assert_eq!(
+                    fold(place, number, &changed),
+                    None,
+                    "{place} of {number}, hash {at}"
+                );
+            }
+            checked += 1;
+        }
+        // No such place.
+        assert_eq!(fold(number, number, &any_path(number - 1, number)), None);
+    }
+    assert!(
+        checked > 400 && at_level_32 > 300,
+        "{checked} {at_level_32}"
+    );
+}
+
 // ---------------------------------------------------------------------
 // doc/consensus/vectors/transaction-tree.json
 
@@ -1105,6 +1265,42 @@ fn folds() -> Vec<(&'static str, usize, usize, Change)> {
     ]
 }
 
+/// The folds of the file that are of no case: a place and a number of
+/// leaves that need the 32nd bit. (what, the place, the number of
+/// leaves, the path.) The first three have the path of their form, the
+/// last a hash more than its form.
+fn folds_of_no_case() -> Vec<(&'static str, usize, usize, Vec<Vec<u8>>)> {
+    vec![
+        (
+            "the last leaf of 2^31 + 1 leaves (place 2^31): one hash, a node; the node made is \
+             at level 32, index 0, the hash on its left",
+            HALF,
+            HALF + 1,
+            any_path(HALF, HALF + 1),
+        ),
+        (
+            "the last leaf of 2^32 - 1 leaves (place 2^32 - 2): 31 hashes, each a node; the \
+             nodes made are at levels 2 to 32",
+            MOST - 1,
+            MOST,
+            any_path(MOST - 1, MOST),
+        ),
+        (
+            "leaf 0 of 2^32 - 1 leaves: 32 hashes, a leaf and 31 nodes; the nodes made are at \
+             levels 1 to 32, each at index 0",
+            0,
+            MOST,
+            any_path(0, MOST),
+        ),
+        (
+            "the last leaf of 2^31 + 1 leaves (place 2^31) with two hashes where its path has one",
+            HALF,
+            HALF + 1,
+            vec![any_hash(0, 16), any_hash(1, 16)],
+        ),
+    ]
+}
+
 fn made() -> Value {
     let all = cases();
     let cases_json: Vec<Value> = all
@@ -1197,7 +1393,7 @@ fn made() -> Value {
         })
         .collect();
 
-    let folds_json: Vec<Value> = folds()
+    let mut folds_json: Vec<Value> = folds()
         .into_iter()
         .map(|(what, transactions, place, change)| {
             let case = all
@@ -1246,6 +1442,25 @@ fn made() -> Value {
             })
         })
         .collect();
+    folds_json.extend(
+        folds_of_no_case()
+            .into_iter()
+            .map(|(what, place, number, path)| {
+                let folded = definition::fold(&previous(), &any_leaf(), place, number, &path);
+                json!({
+                    "what": what,
+                    "of": Value::Null,
+                    "previous": hex(&previous()),
+                    "leaf": hex(&any_leaf()),
+                    "place": place,
+                    "numberOfLeaves": number,
+                    "path": hexes(&path),
+                    "folded": folded.as_ref().map(|f| hex(f)),
+                    "executionRoot": Value::Null,
+                    "isTheRoot": false,
+                })
+            }),
+    );
 
     json!({
         "description": "The tree under a block header's trxHash (doc/consensus/block-sections.md, \
@@ -1429,6 +1644,7 @@ fn the_tree_is_as_the_vectors_say() {
     // or none.
     let folds = file["folds"].as_array().unwrap();
     let (mut roots, mut others, mut none) = (0, 0, 0);
+    let mut of_no_case = Vec::new();
     for fold in folds {
         let what = text(&fold["what"]);
         let hashes = list_of(&fold["path"]);
@@ -1446,6 +1662,18 @@ fn the_tree_is_as_the_vectors_say() {
         let expected = (!fold["folded"].is_null()).then(|| bytes(&fold["folded"]));
         assert_eq!(folded.map(|f| f.as_bytes().to_vec()), expected, "{what}");
         let is_the_root = fold["isTheRoot"].as_bool().unwrap();
+        if fold["of"].is_null() {
+            // Of no case: a place and a number of leaves no block has.
+            // There is no root to hold what it folds to against.
+            assert!(fold["executionRoot"].is_null() && !is_the_root, "{what}");
+            of_no_case.push((
+                number(&fold["place"]),
+                number(&fold["numberOfLeaves"]),
+                hashes.len(),
+                expected.is_some(),
+            ));
+            continue;
+        }
         assert_eq!(
             expected == Some(bytes(&fold["executionRoot"])),
             is_the_root,
@@ -1466,6 +1694,17 @@ fn the_tree_is_as_the_vectors_say() {
     assert!(
         roots >= 6 && others >= 5 && none >= 9,
         "{roots} {others} {none}"
+    );
+    // (the place, the number of leaves, the hashes of the path, whether
+    // it folds to a value)
+    assert_eq!(
+        of_no_case,
+        [
+            (HALF, HALF + 1, 1, true),
+            (MOST - 1, MOST, 31, true),
+            (0, MOST, 32, true),
+            (HALF, HALF + 1, 2, false),
+        ]
     );
 
     // The file is what this test would write.

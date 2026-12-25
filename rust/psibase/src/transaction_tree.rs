@@ -43,6 +43,16 @@ pub const TREE_NODE: u8 = 0x01;
 pub const FAILED_EVENTS_LEAF: u8 = 0x02;
 pub const DELTA_COMMITS_LEAF: u8 = 0x03;
 
+/// The length of a node of the tree: the first 16 bytes of its SHA-256.
+/// It is short on purpose, to keep a path small, and it is why a path
+/// is for the sender of the transaction and for nobody else
+/// (doc/consensus/block-sections.md, section 2, "What a path is for"). A
+/// leaf is a whole SHA-256, 32 bytes.
+pub const TREE_NODE_LENGTH: usize = 16;
+
+/// A node of the tree: [`TREE_NODE_LENGTH`] bytes.
+pub type TreeNode = [u8; TREE_NODE_LENGTH];
+
 /// What the tree over some leaves is known by: the leaf itself where the
 /// tree is over one leaf, a node where it is over more.
 ///
@@ -55,7 +65,7 @@ pub enum TreeHash {
     /// One leaf: 32 bytes.
     Leaf(Checksum256),
     /// A node over two leaves or more: 16 bytes.
-    Node([u8; 16]),
+    Node(TreeNode),
 }
 
 impl TreeHash {
@@ -70,7 +80,7 @@ impl TreeHash {
     pub fn from_bytes(bytes: &[u8]) -> Option<TreeHash> {
         match bytes.len() {
             32 => Some(TreeHash::Leaf(bytes.try_into().ok()?)),
-            16 => Some(TreeHash::Node(bytes.try_into().ok()?)),
+            TREE_NODE_LENGTH => Some(TreeHash::Node(bytes.try_into().ok()?)),
             _ => None,
         }
     }
@@ -130,7 +140,7 @@ pub fn tree_node(
     index: u32,
     left: &TreeHash,
     right: &TreeHash,
-) -> [u8; 16] {
+) -> TreeNode {
     use sha2::Digest;
     let mut hash = sha2::Sha256::new();
     hash.update([TREE_NODE]);
@@ -140,8 +150,8 @@ pub fn tree_node(
     hash.update(left.as_bytes());
     hash.update(right.as_bytes());
     let whole: [u8; 32] = hash.finalize().into();
-    let mut node = [0u8; 16];
-    node.copy_from_slice(&whole[..16]);
+    let mut node = [0u8; TREE_NODE_LENGTH];
+    node.copy_from_slice(&whole[..TREE_NODE_LENGTH]);
     node
 }
 
@@ -179,7 +189,15 @@ impl TransactionTree {
     }
 
     /// Takes the next leaf.
+    ///
+    /// The number of leaves is a 32-bit number: it panics, with the tree
+    /// as it was, when asked for a leaf after the `2^32 - 1`th. No block
+    /// can hold so many.
     pub fn push(&mut self, leaf: Checksum256) {
+        let count = self
+            .count
+            .checked_add(1)
+            .expect("a block has fewer than 2^32 leaves");
         let mut tree = TreeHash::Leaf(leaf);
         // The leaves before this one, in units of the run `tree` is over.
         let mut before = self.count;
@@ -194,10 +212,7 @@ impl TransactionTree {
             tree = TreeHash::Node(tree_node(&self.previous, level, before, &left, &tree));
         }
         self.runs.push(tree);
-        self.count = self
-            .count
-            .checked_add(1)
-            .expect("a block has fewer than 2^32 leaves");
+        self.count = count;
     }
 
     /// The root over the leaves taken so far: `None` for no leaf, the
@@ -210,6 +225,10 @@ impl TransactionTree {
         // `2^j` leaves for the next bit `j` of the count, and what is to
         // its right is the tree over all that follows it.
         let mut right = *runs.next()?;
+        // (A level goes up to 32, for more than 2^31 leaves, and a
+        // 32-bit number is not shifted by 32: each shift here is by 31
+        // at most, and the bit itself is shifted out by a shift of its
+        // own.)
         let lowest = self.count.trailing_zeros();
         let mut above = self.count >> lowest >> 1;
         let mut level = lowest + 1;
@@ -290,6 +309,9 @@ pub fn fold_transaction_tree_path(
     if place >= number_of_leaves {
         return None;
     }
+    // In 64 bits: the place and the number of leaves are any two 32-bit
+    // numbers, a level goes up to 32, and `(at + 1) << level` is up to
+    // 2^32.
     let leaves = u64::from(number_of_leaves);
     // `tree` is the tree found so far: it is number `at` of its row, the
     // row of trees over each `2^level` leaves, whose last is number
@@ -321,7 +343,7 @@ pub fn fold_transaction_tree_path(
         } else {
             // A full left side. The other side is the tree over the
             // leaves that follow, up to as many again.
-            let follow = (leaves - ((at + 1) << level)).min(1 << level);
+            let follow = (leaves - ((at + 1) << level)).min(1u64 << level);
             if other.is_leaf() != (follow == 1) {
                 return None;
             }
@@ -338,6 +360,93 @@ pub fn fold_transaction_tree_path(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The tree over a full run of `2^bit` leaves, for a tree whose
+    /// state is made by hand: a leaf for bit 0, a node above.
+    fn run(bit: u32) -> TreeHash {
+        match bit {
+            0 => TreeHash::Leaf([0xa0; 32]),
+            bit => TreeHash::Node([bit as u8; 16]),
+        }
+    }
+
+    /// The growing tree where the number of leaves needs its 32nd bit.
+    /// So many leaves cannot be fed in a test, so the state after them is
+    /// made by hand: a run for each bit of the count. What the tree then
+    /// does is held to the rule written out: the node over a run of
+    /// `2^(level-1)` leaves and what follows it is at `level`, and its
+    /// index is the number of its first leaf over `2^level`.
+    #[test]
+    fn the_growing_tree_counts_to_the_largest_number_of_leaves() {
+        let previous: Checksum256 = [0x22; 32];
+        let node = |level: u32, index: u64, left: &TreeHash, right: &TreeHash| {
+            TreeHash::Node(tree_node(&previous, level, index as u32, left, right))
+        };
+
+        // 2^31 - 1 leaves: a run for each of the bits 30 to 0. The root
+        // is over a run and what follows it, from the last leaf up; the
+        // node at `level` begins at leaf 2^31 - 2^level.
+        let mut tree = TransactionTree {
+            previous,
+            count: (1 << 31) - 1,
+            runs: (0..31).rev().map(run).collect(),
+        };
+        let mut root = run(0);
+        for level in 2..=31u32 {
+            let index = ((1u64 << 31) - (1 << level)) >> level;
+            root = node(level, index, &run(level - 1), &root);
+        }
+        assert_eq!(tree.root(), Some(root));
+
+        // One leaf more: every run is joined with the one before it, up
+        // to the one tree over 2^31 leaves, at level 31.
+        let leaf = [0xb1; 32];
+        tree.push(leaf);
+        let mut whole = TreeHash::Leaf(leaf);
+        for level in 1..=31u32 {
+            let index = ((1u64 << 31) - (1 << level)) >> level;
+            whole = node(level, index, &run(level - 1), &whole);
+        }
+        assert_eq!(tree.count(), 1 << 31);
+        assert_eq!(tree.runs, [whole]);
+        assert_eq!(tree.root(), Some(whole));
+
+        // And one more, 2^31 + 1: the top node is at level 32, over the
+        // 2^31 leaves and the lone last one.
+        let last = [0xb2; 32];
+        tree.push(last);
+        assert_eq!(tree.count(), (1 << 31) + 1);
+        let top = node(32, 0, &whole, &TreeHash::Leaf(last));
+        assert_eq!(tree.root(), Some(top));
+        // Its path is the tree over the leaves before it.
+        assert_eq!(
+            fold_transaction_tree_path(&last, 1 << 31, (1 << 31) + 1, &[whole], &previous),
+            Some(top)
+        );
+
+        // 2^32 - 2 leaves, a run for each of the bits 31 to 1, and the
+        // last leaf there can be: 2^32 - 1, a run for every bit.
+        let mut tree = TransactionTree {
+            previous,
+            count: u32::MAX - 1,
+            runs: (1..32).rev().map(run).collect(),
+        };
+        tree.push(leaf);
+        assert_eq!(tree.count(), u32::MAX);
+        assert_eq!(tree.runs.len(), 32);
+        let mut root = TreeHash::Leaf(leaf);
+        for level in 2..=32u32 {
+            let index = ((1u64 << 32) - (1 << level)) >> level;
+            root = node(level, index, &run(level - 1), &root);
+        }
+        assert_eq!(tree.root(), Some(root));
+        // The path of that last leaf is the runs, from the smallest.
+        let path: Vec<TreeHash> = (1..32).map(run).collect();
+        assert_eq!(
+            fold_transaction_tree_path(&leaf, u32::MAX - 1, u32::MAX, &path, &previous),
+            Some(root)
+        );
+    }
 
     #[test]
     fn a_tree_hash_is_its_bytes_and_the_length_says_which() {
