@@ -19,7 +19,7 @@
 // the block of that id holds it; it is not made to be shown to anyone else.
 // A block's own producer could, with about 2^64 hashes inside its own turn of
 // blocks, build a second set of transactions under the same id (a node of the
-// tree is `NODE_BYTES` bytes), and the only one such a proof could fool is
+// tree is `TREE_NODE_BYTES` bytes), and the only one such a proof could fool is
 // the sender: so nothing that pays or convinces a third party may rely on it,
 // and proofs for another party belong to the merkle service's events.
 //
@@ -35,12 +35,12 @@
 //   leaf      SHA-256(00, transaction id, SHA-256(list(subjective))), where
 //             list is the number of items in four bytes, low byte first,
 //             then each item as its length, the same way, and its bytes;
-//   node      the first `NODE_BYTES` (16) bytes of SHA-256(01, header.previous,
-//             le32(level), le32(index), left, right). `place` and `leaves`
-//             say how many nodes lie over the leaf, which side the reader's
-//             value is on at each, and how long the other side is:
-//             `LEAF_BYTES` (32) where it is a lone leaf, `NODE_BYTES` where
-//             it is a node. The tree has RFC 6962's
+//   node      the first `TREE_NODE_BYTES` (16) bytes of SHA-256(01,
+//             header.previous, le32(level), le32(index), left, right).
+//             `place` and `leaves` say how many nodes lie over the leaf,
+//             which side the reader's value is on at each, and how long the
+//             other side is: `TREE_LEAF_BYTES` (32) where it is a lone leaf,
+//             `TREE_NODE_BYTES` where it is a node. The tree has RFC 6962's
 //             shape: over the leaves [a, b), with k the largest power of two
 //             smaller than b - a, the node of the tree over [a, a+k) and the
 //             tree over [a+k, b), with level = log2(k) + 1 and
@@ -60,14 +60,15 @@ import * as psio from "../../../../../../external/psio/js/src/index";
 const { record, list, optional, variant } = psio;
 const { bytes, fixedBytes, u8, u32, u64 } = psio;
 
-/** The length of a leaf of the block's tree: a whole SHA-256. */
-export const LEAF_BYTES = 32;
+/** The length of a leaf of the block's tree: a whole SHA-256. The node side's `psibase::treeLeafBytes` (TransactionTree.hpp). */
+export const TREE_LEAF_BYTES = 32;
 /**
- * THE LENGTH OF A NODE of the block's tree: the first so many bytes of its SHA-256. THE ONE PLACE THAT SAYS IT: the
- * bytes a path must have and the cut of every node both come from here, and the check is right for any length up to
- * a whole hash (with 32 a node is its whole hash, and every other side of a path is 32 bytes).
+ * THE LENGTH OF A NODE of the block's tree: the first so many bytes of its SHA-256. The node side writes it once as
+ * `psibase::treeNodeBytes` (TransactionTree.hpp), and this is its pair: THE ONE PLACE HERE THAT SAYS IT. The bytes a
+ * path must have and the cut of every node both come from here, and the check is right for any length up to a whole
+ * hash (with 32 a node is its whole hash, and every other side of a path is 32 bytes).
  */
-export const NODE_BYTES = 16;
+export const TREE_NODE_BYTES = 16;
 
 /** A SHA-256, in line. */
 const hash = fixedBytes(32);
@@ -81,15 +82,23 @@ const account = u64;
  *   siblings        the other sides from the leaf up, one after the other;
  *   proofHash       the hash of the block's signatures section;
  *   header          the block's header, exactly the bytes that are hashed to the block's id.
+ * THE ONE PLACE THAT SAYS HOW A PROOF'S BYTES LIE. The record is declared never to change (the node side's
+ * `definitionWillNotChange`, psio's `fixed` here): no length leads it and it has no room for a later member. Its
+ * fixed part is place, leaves, where `subjective` and `siblings` begin, proofHash, where `header` begins; then the
+ * three, with nothing between them, and `header` runs to the end of the bytes.
  */
-export const InclusionProofRecord = record("InclusionProof", {
-    place: u32,
-    leaves: u32,
-    subjective: list(bytes),
-    siblings: bytes,
-    proofHash: hash,
-    header: bytes,
-});
+export const InclusionProofRecord = record(
+    "InclusionProof",
+    {
+        place: u32,
+        leaves: u32,
+        subjective: list(bytes),
+        siblings: bytes,
+        proofHash: hash,
+        header: bytes,
+    },
+    { fixed: true },
+);
 
 // A block's header, as libraries/psibase/common/include/psibase/block.hpp declares it (`BlockHeader` and what it
 // holds). All of it is declared, though the check reads three members: bytes are a header only if EVERY member
@@ -186,7 +195,7 @@ export type HashedHeader = { blockNum: number; blockId: string; previous: string
 /** What a proof that checks proves TO THE SENDER of the transaction (their own assurance: "WHOM IT IS FOR", above), and every value on the way to it. */
 export type InclusionProven = HashedHeader & {
     proven: true;
-    /** The top of the block's tree: the last node (`NODE_BYTES`), or the leaf itself (`LEAF_BYTES`) in a tree of one leaf. */
+    /** The top of the block's tree: the last node (`TREE_NODE_BYTES`), or the leaf itself (`TREE_LEAF_BYTES`) in a tree of one leaf. */
     root: Uint8Array;
     /** What the transaction was billed: the items as the proof gives them. */
     subjective: Uint8Array[];
@@ -304,7 +313,7 @@ export const pathOf = (place: number, leaves: number): InclusionPathStep[] | und
         const left = place < a + k;
         // (the other side is a lone leaf where it covers one leaf, a node otherwise)
         const covered = left ? b - (a + k) : k;
-        down.push({ level: log + 1, index: Math.floor(a / 2 ** (log + 1)), left, other: covered === 1 ? LEAF_BYTES : NODE_BYTES });
+        down.push({ level: log + 1, index: Math.floor(a / 2 ** (log + 1)), left, other: covered === 1 ? TREE_LEAF_BYTES : TREE_NODE_BYTES });
         if (left) b = a + k;
         else a += k;
     }
@@ -352,7 +361,7 @@ const check = (packed: Uint8Array, transactionId: Uint8Array, expectedBlockId: s
         const other = siblings.subarray(taken, taken + step.other);
         taken += step.other;
         const [left, right] = step.left ? [top, other] : [other, top];
-        const value = sha256(joined([NODE, header.previous, le32(step.level), le32(step.index), left, right])).subarray(0, NODE_BYTES);
+        const value = sha256(joined([NODE, header.previous, le32(step.level), le32(step.index), left, right])).subarray(0, TREE_NODE_BYTES);
         steps.push({ level: step.level, index: step.index, side: step.left ? "left" : "right", other, value });
         top = value;
     }

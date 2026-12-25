@@ -13,7 +13,7 @@ import { bytesToHex as hex, hexToBytes as unhex } from "@noble/hashes/utils";
 import { describe, expect, it } from "vitest";
 
 import * as psio from "../../../../../../external/psio/js/src/index";
-import { BlockHeaderRecord, type InclusionProven, InclusionProofRecord, type InclusionRefused, type InclusionStep, LEAF_BYTES, NODE_BYTES, checkInclusionProof, pathOf, readHashedHeader } from "./inclusion-proof";
+import { BlockHeaderRecord, type InclusionProven, InclusionProofRecord, type InclusionRefused, type InclusionStep, TREE_LEAF_BYTES, TREE_NODE_BYTES, checkInclusionProof, pathOf, readHashedHeader } from "./inclusion-proof";
 
 type Fold = { level: number; index: number; side: "left" | "right"; other: string; value: string };
 type Proves = {
@@ -62,6 +62,16 @@ const PROVES = [
     "the last of nine (a path of one hash)",
     "the only transaction, with both sections after it",
     "the fourth of six, with both sections after them",
+    "place 37 of 40",
+    "place 20 of 33 (just past a power of two)",
+    "the last of 33 (a path of one hash)",
+    "the first of 33 (the longest path)",
+    "header with new producers, one with a finality key",
+    "header with new producers of the BFT kind",
+    "header with new producers and aggregateFinality",
+    "header with deltaSet alone",
+    "header with previousDelta and deltaSet",
+    "header with newConsensus, previousDelta and deltaSet",
 ];
 
 /**
@@ -71,7 +81,12 @@ const PROVES = [
  *   path      the siblings are not the bytes the place asks for: place 2 of 6 leaves asks for 64 bytes (32, 16, 16)
  *             and the record has 80; a byte too few is 79 for 80;
  *   blockId   the record proves its transaction to be in A block, and that block is not the one expected: a header
- *             changed where neither `previous` nor `trxHash` is, is the header of another block over the same tree.
+ *             changed where neither `previous` nor `trxHash` is, is the header of another block over the same tree;
+ *   header    the bytes are exactly a record, and its header is not the header that is hashed: it has authCode; or
+ *             it is a byte longer or shorter (the record's last member runs to the end of the bytes, so a byte
+ *             after the record is one more byte of the header);
+ *   record    the bytes are not exactly the packing of a record: the older form, bytes between the parts, the
+ *             parts out of order or past the end, a list packed another way, a part of a record, nothing.
  */
 const REFUSED_AT: { [name: string]: InclusionStep } = {
     "one bit of the path changed": "trxHash",
@@ -83,6 +98,16 @@ const REFUSED_AT: { [name: string]: InclusionStep } = {
     "one bit of the header changed": "blockId",
     "a byte too few in the path": "path",
     "the id of another block": "blockId",
+    "a header that has authCode, an empty list": "header",
+    "the older form: a length before the record": "record",
+    "a byte between the fixed part and the first member": "record",
+    "the path before the subjective data: offsets out of order": "record",
+    "the header said to begin past the end": "record",
+    "the subjective data's list with a byte between its offsets and its items": "record",
+    "a byte after the record, which is one more byte of the header": "header",
+    "cut one byte short": "header",
+    "the fixed part alone": "record",
+    "no bytes": "record",
 };
 
 /** What a check answered, in the file's form: bytes as hex, the members under the file's names. A refusal as it is. */
@@ -187,7 +212,7 @@ describe("a proof that a block holds a transaction: what is refused, and where",
         expect(checkInclusionProof(changed(middle, { siblings }), idOf(middle))).toEqual({
             proven: false,
             step: "path",
-            why: `the path of place 2 among 5 leaves is 3 hashes in ${2 * LEAF_BYTES + NODE_BYTES} bytes, and the proof has ${siblings.length} bytes`,
+            why: `the path of place 2 among 5 leaves is 3 hashes in ${2 * TREE_LEAF_BYTES + TREE_NODE_BYTES} bytes, and the proof has ${siblings.length} bytes`,
         });
     });
 
@@ -198,8 +223,8 @@ describe("a proof that a block holds a transaction: what is refused, and where",
         const answers = [0, 4294967294].map((place) => checkInclusionProof(changed(second, { place, leaves: 4294967295 }), idOf(second)));
         const took = performance.now() - began;
         expect(answers).toEqual([
-            { proven: false, step: "path", why: `the path of place 0 among 4294967295 leaves is 32 hashes in ${LEAF_BYTES + 31 * NODE_BYTES} bytes, and the proof has ${has} bytes` },
-            { proven: false, step: "path", why: `the path of place 4294967294 among 4294967295 leaves is 31 hashes in ${31 * NODE_BYTES} bytes, and the proof has ${has} bytes` },
+            { proven: false, step: "path", why: `the path of place 0 among 4294967295 leaves is 32 hashes in ${TREE_LEAF_BYTES + 31 * TREE_NODE_BYTES} bytes, and the proof has ${has} bytes` },
+            { proven: false, step: "path", why: `the path of place 4294967294 among 4294967295 leaves is 31 hashes in ${31 * TREE_NODE_BYTES} bytes, and the proof has ${has} bytes` },
         ]);
         expect(took).toBeLessThan(1000);
     });
@@ -218,19 +243,22 @@ describe("a proof that a block holds a transaction: what is refused, and where",
             expect(checkInclusionProof(packed, idOf(only)), hex(packed)).toEqual({ proven: false, step: "record", why: "the bytes are not a packed proof" });
     });
 
-    it("a record with a member this reader does not know: it is not exactly the packing of a proof", () => {
-        const only = "the only transaction of its block";
-        const Later = psio.record("InclusionProof", {
-            place: psio.u32,
-            leaves: psio.u32,
-            subjective: psio.list(psio.bytes),
-            siblings: psio.bytes,
-            proofHash: psio.fixedBytes(32),
-            header: psio.bytes,
-            later: psio.optional(psio.u32),
+    it("bytes that are not exactly the packing of a record, each with why: no record at all, or a record packed another way", () => {
+        // (The record has no room for a later member, so "a member this reader does not know" is no byte string.)
+        const NO_RECORD = "the bytes are not a packed proof";
+        const why = (name: string) => {
+            const one = named(vectors.refused, name);
+            return checkInclusionProof(unhex(one.packed), unhex(one.transactionId), one.blockId);
+        };
+        expect(Object.fromEntries(Object.keys(REFUSED_AT).filter((name) => REFUSED_AT[name] === "record").map((name) => [name, why(name)]))).toEqual({
+            "the older form: a length before the record": { proven: false, step: "record", why: NO_RECORD },
+            "a byte between the fixed part and the first member": { proven: false, step: "record", why: NO_RECORD },
+            "the path before the subjective data: offsets out of order": { proven: false, step: "record", why: NO_RECORD },
+            "the header said to begin past the end": { proven: false, step: "record", why: NO_RECORD },
+            "the subjective data's list with a byte between its offsets and its items": { proven: false, step: "record", why: NO_RECORD },
+            "the fixed part alone": { proven: false, step: "record", why: NO_RECORD },
+            "no bytes": { proven: false, step: "record", why: NO_RECORD },
         });
-        const packed = Later.encodeChecked({ ...InclusionProofRecord.decode(unhex(proves(only).packed)), later: 7 });
-        expect(checkInclusionProof(packed, idOf(only))).toEqual({ proven: false, step: "record", why: "the bytes are not exactly the packing of the proof they hold" });
     });
 
     it("a proof that is handed in as something else than bytes", () => {
@@ -351,7 +379,7 @@ describe("a proof that a block holds a transaction: every place of every small t
     const tree = (previous: Uint8Array, leaves: Uint8Array[], a: number, b: number): Uint8Array => {
         if (b - a === 1) return leaves[a];
         const { k, level } = split(b - a);
-        return sha256(all(Uint8Array.of(1), previous, le32(level), le32(Math.floor(a / 2 ** level)), tree(previous, leaves, a, a + k), tree(previous, leaves, a + k, b))).subarray(0, NODE_BYTES);
+        return sha256(all(Uint8Array.of(1), previous, le32(level), le32(Math.floor(a / 2 ** level)), tree(previous, leaves, a, a + k), tree(previous, leaves, a + k, b))).subarray(0, TREE_NODE_BYTES);
     };
     /** The other sides of leaf `place`, from the leaf up. */
     const others = (previous: Uint8Array, leaves: Uint8Array[], place: number): Uint8Array[] => {
@@ -370,7 +398,7 @@ describe("a proof that a block holds a transaction: every place of every small t
         return down.reverse();
     };
 
-    it("is proven by its path and by no other leaf's, in trees of 1 to 40 leaves (the file's largest has 9)", () => {
+    it("is proven by its path and by no other leaf's, in trees of 1 to 40 leaves (the file has four places, of trees of 33 and of 40)", () => {
         const text = (words: string) => new TextEncoder().encode(words);
         const like = BlockHeaderRecord.decode(unhex(proves("the second of two").header));
         const proofHash = sha256(text("signatures"));
@@ -410,18 +438,18 @@ describe("the nodes over a leaf (pathOf), where no tree can be built to try it: 
         }).toEqual({
             // [36, 38) under [36, 40) under [32, 40) under [0, 40)
             "37 of 40": [
-                [1, 18, "right", LEAF_BYTES],
-                [2, 9, "left", NODE_BYTES],
-                [3, 4, "right", NODE_BYTES],
-                [6, 0, "right", NODE_BYTES],
+                [1, 18, "right", TREE_LEAF_BYTES],
+                [2, 9, "left", TREE_NODE_BYTES],
+                [3, 4, "right", TREE_NODE_BYTES],
+                [6, 0, "right", TREE_NODE_BYTES],
             ],
             // (a lone leaf beside a full tree of 32: one node, at the top)
-            "32 of 33": [[6, 0, "right", NODE_BYTES]],
-            "2^31 of 2^31 + 1": [[32, 0, "right", NODE_BYTES]],
+            "32 of 33": [[6, 0, "right", TREE_NODE_BYTES]],
+            "2^31 of 2^31 + 1": [[32, 0, "right", TREE_NODE_BYTES]],
             // (31 nodes, levels 2 to 32, each the last of its level: index 2^(32 - level) - 1)
-            "2^32 - 2 of 2^32 - 1": Array.from({ length: 31 }, (_, i) => [i + 2, 2 ** (30 - i) - 1, "right", NODE_BYTES]),
+            "2^32 - 2 of 2^32 - 1": Array.from({ length: 31 }, (_, i) => [i + 2, 2 ** (30 - i) - 1, "right", TREE_NODE_BYTES]),
             // (32 nodes, levels 1 to 32, each the first of its level; the lowest has a lone leaf beside it)
-            "0 of 2^32 - 1": [[1, 0, "left", LEAF_BYTES], ...Array.from({ length: 31 }, (_, i) => [i + 2, 0, "left", NODE_BYTES])],
+            "0 of 2^32 - 1": [[1, 0, "left", TREE_LEAF_BYTES], ...Array.from({ length: 31 }, (_, i) => [i + 2, 0, "left", TREE_NODE_BYTES])],
         });
     });
 
