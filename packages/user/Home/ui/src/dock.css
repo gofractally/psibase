@@ -334,12 +334,19 @@ body[data-width="narrow"] #ask .ask-x { width: 44px; height: 44px; }
 /* The approval page that was just put on top takes no press for a moment (main.ts ASK_HOLD_MS). */
 #ask.hold iframe { pointer-events: none; }
 #ask.hold #ask-body { cursor: progress; }
+/* THE DOCK'S SMALL BAR (`#bar`, below) HAS ROOM OF ITS OWN OVER THE SHEET, on any width: the sheet starts under it, as
+   far down as the bar is high (--bar-room, measured where it is drawn: bar-room.ts; nothing while no bar is drawn),
+   so that the sheet's title bar, the dock's line of who asks, is never under the bar. The dimmed ground still begins
+   at the stage's top. */
+#ask, body[data-width="narrow"] #ask { padding-top: var(--bar-room, 0px); }
+/* A sheet that was moved while it is up takes no press for a moment, as after it comes up (bar-room.ts `MOVED`). */
+#ask[data-moved] > * { pointer-events: none; }
 
 /* ---- the dock's own question before a page of another network is opened: under the bar ---- */
 #bar { position: fixed; z-index: 22; top: var(--top); left: 50%; width: min(620px, 100vw); margin-left: max(-310px, -50vw); display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 14px;
     background: var(--card); border: 1px solid var(--line); border-top: 0; border-radius: 0 0 14px 14px; box-shadow: var(--shadow); animation: drop .18s ease-out; }
 
-/* (The offer to block an app that asked again at once: the same bar, said while the dock's window is up, so over its dimmed part.) */
+/* (The offer to block an app that asked again at once: the same bar, said while the dock's window is up; the window starts under it, `--bar-room` above.) */
 #bar #block-offer b { font-weight: 600; }
 /* What allowing means, in the dock's question about a host for an app's files: a line of its own under the question, in sight. */
 #bar #host-means { display: block; margin-top: 6px; color: var(--soft); font-size: 12.5px; line-height: 1.4; }

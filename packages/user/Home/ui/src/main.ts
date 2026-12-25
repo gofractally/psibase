@@ -67,6 +67,7 @@ import { mountLauncher } from "./launcher-mount";
 import { mountBackground } from "./background";
 import { BACKGROUND_SECTION, switchesWhileShown } from "./background-core";
 import { BACKGROUND_AGAIN, BACKGROUND_DO, backgroundRows } from "./background-settings";
+import { barRoom, inPage } from "./bar-room";
 import { ownPage } from "./own-page";
 import { hostLink, placeShows } from "./host-link";
 import { type PressHold, pressHold } from "./press-hold";
@@ -4766,6 +4767,10 @@ const fillBar = () => {
 /** (Not drawn again under a press that is on its way in it: once the press is over, press-hold.ts.) */
 const pressBar = pressHold($("bar"), window, fillBar);
 const drawBar = () => pressBar.draw();
+// THE BAR HAS ROOM OF ITS OWN OVER THE WINDOW OF AN APPROVAL, whatever it says (bar-room.ts): the window starts under
+// it, so that the dock's line of who asks is never under the bar; and a window that is moved while it is up takes no
+// press for a moment, as after it comes up.
+barRoom($("bar"), $("ask"), ASK_HOLD_MS, inPage);
 
 // ---- A HOST OUTSIDE THE NETWORK (hosts-core.ts has the rule; the owner's ruling of 2026-12-12)
 //

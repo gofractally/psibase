@@ -66,6 +66,8 @@
 //   #signed-missed-many    three were; and two are told of now, one of them one of the three
 //   #signed-missed-more    more were than the supervisor lists (120; it lists 50); and twenty are told of now
 //   #signed-missed-asked   one was, and an app's page reads the record: Home's question stands over the notice
+//   #second-ask            an app asked for an approval again at once: the window of the approval, and over it the
+//                          dock's small bar that offers to block the app (also with -long; second-ask-mock.ts)
 //   #host-ask, #role-approve, #role-layer, #role-refused (each also with -long): what the dock itself asks a person
 //                          to approve, as pictures (approvals-mock.ts)
 import { approvalsState } from "./approvals-mock";
@@ -83,6 +85,7 @@ import { type LauncherApp, mountLauncher } from "./launcher-mount";
 import { NET_CLOSE, netPanel } from "./net-panel";
 import { type Books, openApps } from "./open-apps";
 import { pressHold } from "./press-hold";
+import { secondAsk } from "./second-ask-mock";
 import { settingsView } from "./settings";
 import { shownFor } from "./settings-core";
 import { sheetTurns } from "./sheet-turns";
@@ -809,4 +812,6 @@ hooks.apps(
 settingsUi.mount($("settings"));
 draw();
 toState();
+// (An app that asked again at once, as a picture: second-ask-mock.ts says the states. After `toState`, now and at every change of the address.)
+secondAsk(el, mark);
 document.documentElement.dataset.ready = "1";
