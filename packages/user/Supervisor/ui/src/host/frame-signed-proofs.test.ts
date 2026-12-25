@@ -38,7 +38,7 @@ const CHAIN = "c0ffee";
 const TX_PROOF = `https://transact.${NETWORK}/tx_proof`;
 const DAY = 24 * 60 * 60 * 1000;
 
-const TAPOS = { expiration: 1_800_000_000n, refBlockSuffix: 0xdeadbeef, flags: 0, refBlockIndex: 7 };
+const TAPOS = { expiration: 1_800_000_000n, flags: 0, refBlockIndex: 7, claimBudget: 0x2000 };
 /** A transaction `sender` sent, never answered: its id, and its row (a higher `n` is a newer row). */
 const sentBy = (sender: string, n: number) => {
     const tx = packTransaction([{ sender, service: "tokens", method: "transfer", data: Uint8Array.of(n) }], TAPOS, []);

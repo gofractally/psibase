@@ -15,7 +15,7 @@ import { packSignedTransaction, packTransaction } from "./transaction";
 const CHAIN = "c0ffee";
 const ADDRESS = "https://transact.net.example/tx_proof";
 const HOME = "https://home.net.example";
-const TAPOS = { expiration: 1_800_000_000n, refBlockSuffix: 0xdeadbeef, flags: 0, refBlockIndex: 7 };
+const TAPOS = { expiration: 1_800_000_000n, flags: 0, refBlockIndex: 7, claimBudget: 0x2000 };
 /** The n-th transaction `sender` sent, never answered: its id, and its row (sent at 1000 + n: a higher n is a newer row). */
 const sentBy = (sender: string, n: number) => {
     const tx = packTransaction([{ sender, service: "tokens", method: "transfer", data: Uint8Array.of(n) }], TAPOS, []);

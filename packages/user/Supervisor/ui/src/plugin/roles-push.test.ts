@@ -1,9 +1,17 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { accountNumber, actionsOf, signedOf } from "../host/transaction";
+import { transactionBytes } from "@psibase/common-lib";
+
+import { fromHex } from "../host/host";
+import { accountNumber, actionsOf, signedOf, taposOf } from "../host/transaction";
 import { carried, packUnsigned, whyNotAccepted } from "./roles-push";
 
-const HEAD = { refBlockIndex: 7, refBlockSuffix: 99, time: "2026-12-14T00:00:00.000Z" };
+// The chain's head as a node packs it: the vector file's first (doc/consensus/vectors/signed-transaction.json; read, not copied).
+const HEAD = transactionBytes.readSigningHead(
+    fromHex((JSON.parse(readFileSync(resolve(import.meta.dirname, "../../../../../../doc/consensus/vectors/signed-transaction.json"), "utf8")) as { signingHead: { packed: string }[] }).signingHead[0].packed),
+);
 const ACTION = { sender: "larimerllc", service: "auth-multi", method: "sendApproved", data: Uint8Array.of(1, 2, 3) };
 
 describe("push-pre-approved: the bytes that leave", () => {
@@ -15,15 +23,15 @@ describe("push-pre-approved: the bytes that leave", () => {
         expect(actions[0].service).toBe(accountNumber("auth-multi"));
         expect([...actions[0].data]).toEqual([1, 2, 3]);
     });
+    it("its header is for the head that was read: the head's block, 8 seconds of life from the head's time, not sequenced, and no budget (it carries no claim)", () => {
+        expect(taposOf(signedOf(packUnsigned(ACTION, HEAD)).transaction)).toEqual({ expiration: HEAD.headTime + 8n, flags: 0, refBlockIndex: HEAD.refBlockIndex, claimBudget: 0 });
+    });
     it("bound 3, on the bytes: no claim and no proof is carried", () => {
         expect(carried(packUnsigned(ACTION, HEAD))).toBe(0);
     });
     it("bound 3 sees a claim, and sees a proof, in the bytes", () => {
         expect(carried(packUnsigned(ACTION, HEAD, [{ service: accountNumber("verify-sig")!, data: Uint8Array.of(9) }]))).toBe(1);
         expect(carried(packUnsigned(ACTION, HEAD, [], [Uint8Array.of(9)]))).toBe(1);
-    });
-    it("a head that cannot be read packs nothing", () => {
-        expect(() => packUnsigned(ACTION, { ...HEAD, time: "soon" })).toThrow(/head/);
     });
     it("a sender that is no account's name packs nothing", () => {
         expect(() => packUnsigned({ ...ACTION, sender: "Not A Name" }, HEAD)).toThrow();

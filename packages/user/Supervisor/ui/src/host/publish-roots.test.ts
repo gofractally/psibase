@@ -3,20 +3,29 @@
 // person's press, what a remove sends, and that nothing a page or a plugin asks for can carry the same action
 // (consent.ts). NOTHING IS PUBLISHED FROM THIS DOOR: publications ride a transaction (publications.test.ts).
 import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 
 import { sha256 } from "@noble/hashes/sha256";
 import { describe, expect, it } from "vitest";
 
+import { type SigningHead, readSigningHead, signatureBudget, signedPreimage } from "../../../../CommonApi/common/packages/common-lib/src/transaction-bytes";
 import type { AppKeySaid } from "./app-keys";
 import { denied } from "./consent";
 import { type KeyRow, type RootsDoors, keyRowsAsked, packRemove, packRemoveAccount, rootsWhose } from "./publish-roots";
-import { accountNumber, actionsOf, claimsOf, methodNumber, signedOf } from "./transaction";
+import { accountNumber, actionsOf, claimsOf, methodNumber, signedOf, taposOf } from "./transaction";
 
 const hex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 const DER = "3059301306072a8648ce3d020106082a8648ce3d030107034200" + "ab".repeat(32);
 const SIGNATURE = "cd".repeat(64);
+// The chain's head as a node packs it: the vector file's first (doc/consensus/vectors/signed-transaction.json; read, not copied).
+const HEAD = readSigningHead(
+    Uint8Array.from(
+        (JSON.parse(readFileSync(resolve(import.meta.dirname, "../../../../../../doc/consensus/vectors/signed-transaction.json"), "utf8")) as { signingHead: { packed: string }[] }).signingHead[0].packed.match(/../g)!,
+        (b) => parseInt(b, 16),
+    ),
+);
 
-const made = (o: { signs?: AppKeySaid; push?: Error; rows?: KeyRow[] | Error; others?: string[]; accountRow?: boolean; mine?: boolean | "untold"; rootsMarked?: boolean; rootsMine?: boolean | "untold" } = {}) => {
+const made = (o: { signs?: AppKeySaid; push?: Error; rows?: KeyRow[] | Error; others?: string[]; accountRow?: boolean; mine?: boolean | "untold"; rootsMarked?: boolean; rootsMine?: boolean | "untold"; head?: SigningHead } = {}) => {
     let rows: KeyRow[] | Error = o.rows ?? [];
     const asked: string[] = [];
     const pushed: Uint8Array[] = [];
@@ -36,7 +45,7 @@ const made = (o: { signs?: AppKeySaid; push?: Error; rows?: KeyRow[] | Error; ot
             return rows.map((row) => ({ ...row }));
         },
         activeKey: async () => ({ verifier: "verify-sig", der: DER }),
-        head: async () => ({ refBlockIndex: 7, refBlockSuffix: 3141592653, time: "2027-01-15T08:00:00.750000Z" }),
+        head: async () => (asked.push("head"), o.head ?? HEAD),
         push: async (signed) => {
             if (o.push) throw o.push;
             pushed.push(signed);
@@ -46,7 +55,6 @@ const made = (o: { signs?: AppKeySaid; push?: Error; rows?: KeyRow[] | Error; ot
             else if (sent.method === methodNumber("removeAppKey") && !(rows instanceof Error)) rows = rows.filter((r) => hex(packRemove(r.app)!) !== hex(sent.data));
             else throw new Error(`the door sent ${String(sent.method)}: it sends removes and nothing else`);
         },
-        sha256: async (bytes) => sha256(bytes),
         hold: async (account, app) => void (asked.push(`hold ${account} ${app}`), held.add(app)),
         release: async (account, app) => void (asked.push(`release ${account} ${app}`), held.delete(app), others.delete(app)),
         accountRow: async () => accountRow,
@@ -114,8 +122,12 @@ describe("the account's own published keys, for the dock's panel (`key-rows`)", 
         expect(actions.map((a) => [a.sender, a.service, a.method, hex(a.data)])).toEqual([[accountNumber("bob"), accountNumber("key-roots"), methodNumber("removeAppKey"), hex(packRemove("chat")!)]]);
         expect(claimsOf(transaction).map((c) => [c.service, hex(c.data)])).toEqual([[accountNumber("verify-sig"), DER]]);
         expect(proofs.map(hex)).toEqual([SIGNATURE]);
+        // ITS HEADER IS FOR THE HEAD THAT WAS READ: the head's block, 8 seconds of life from the head's time, the budget for its one signature.
+        expect(taposOf(transaction)).toEqual({ expiration: HEAD.headTime + 8n, flags: 0, refBlockIndex: HEAD.refBlockIndex, claimBudget: signatureBudget(HEAD.claimGasLimit, HEAD.claimGasSetup, 1) });
         // (THE HOLD IS WRITTEN BEFORE ANYTHING IS SENT: a frame closed while the transaction is out leaves the row held.)
-        expect(h.asked).toEqual(["rows bob", "hold bob chat", `sign ${DER} ${hex(sha256(transaction))}`, "rows bob"]);
+        // THE HEAD IS READ ONCE, after the press; and what the vault is asked to sign is the hash for the head's
+        // block and this transaction's id, not the bare id.
+        expect(h.asked).toEqual(["rows bob", "hold bob chat", "head", `sign ${DER} ${hex(sha256(signedPreimage(HEAD.refBlockId, sha256(transaction))))}`, "rows bob"]);
         // A vault that does not sign, and a chain that refuses: nothing stays held.
         for (const o of [{ signs: { ok: false, code: "locked", message: "locked" } as AppKeySaid }, { push: new Error("chain: refused") }]) {
             const not = made({ rows: ROWS, ...o });
@@ -125,6 +137,16 @@ describe("the account's own published keys, for the dock's panel (`key-rows`)", 
         }
         // THE REMOVE HOLDS: the app is not let publish the row again from this device.
         expect([...h.held]).toEqual(["chat"]);
+    });
+
+    it("THE CHAIN'S LIMIT FOR PROOFS COVERS NO SIGNATURE: the vault is not asked to sign with a budget of 0, nothing is sent, nothing stays held, and the person reads that sentence", async () => {
+        // (A limit of 1: no budget of it pays for the check of one signature.)
+        const h = made({ rows: ROWS, head: { ...HEAD, claimGasLimit: 1n } });
+        const said = await keyRowsAsked("bob", "chat", true, h.doors).then(
+            () => "done",
+            (e: Error) => e.message,
+        );
+        expect([said, h.asked, h.pushed, [...h.held]]).toEqual(["host: the chain's limit for proofs does not cover one signature: nothing was signed", ["rows bob", "hold bob chat", "head", "release bob chat"], [], []]);
     });
 
     it("THE PRESS ON A REMOVED APP ('Publish again') lifts the hold and SENDS NOTHING; without a press nothing changes; a held app that has a row again is listed as the row", async () => {

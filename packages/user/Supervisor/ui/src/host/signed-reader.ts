@@ -60,7 +60,8 @@ export type SignedWire = {
     id: string;
     actions: { sender: string; service: string; method: string; size: number }[];
     actionCount: number;
-    tapos?: { expiration: number; refBlockIndex: number; refBlockSuffix: number; flags: number };
+    /** The transaction's header, its members named as the chain names them (./signed-rows.ts `SignedTapos`). */
+    tapos?: { expiration: number; flags: number; refBlockIndex: number; claimBudget: number };
     claims: number;
     proofs: number;
     size: number;
@@ -178,7 +179,7 @@ export const wireOf = (row: SignedRow, withBytes: boolean): SignedWire => {
     };
     if (row.shell !== undefined) wire.shell = row.shell;
     if (row.as !== undefined) wire.as = row.as;
-    if (row.tapos) wire.tapos = { expiration: row.tapos.expiration, refBlockIndex: row.tapos.refBlockIndex, refBlockSuffix: row.tapos.refBlockSuffix, flags: row.tapos.flags };
+    if (row.tapos) wire.tapos = { expiration: row.tapos.expiration, flags: row.tapos.flags, refBlockIndex: row.tapos.refBlockIndex, claimBudget: row.tapos.claimBudget };
     if (row.unread !== undefined) wire.unread = row.unread;
     if (row.background === true) wire.background = true;
     if (row.words !== undefined) wire.words = row.words;

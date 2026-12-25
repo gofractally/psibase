@@ -1,14 +1,20 @@
 // A TRANSACTION'S HEADER, as a signer in a page builds it
-// (gofractally/psibase#2512). This module imports nothing: a page that
-// wants only this takes this file.
+// (gofractally/psibase#2512; doc/consensus/claims.md). This module takes
+// the bytes of the form from transaction-bytes.ts and the words of one
+// refusal from refusal.ts, which import nothing: a page that wants only
+// this takes these three files.
 //
-// The node's `/common/tapos/head` gives the head block as a signer needs
-// it, all four members of ONE block:
+// The node's `GET /common/tapos/head` answers ONE packed record, the
+// signing head (`SigningHead`: transaction-bytes.ts `readSigningHead`):
+// the head block's number and time, the block a signer names and its
+// index, that block's whole id, and the pair the budget for proofs is
+// counted in. A signer reads it ONCE for one signing, after the person
+// said yes, and builds, signs and sends for that one answer.
 //
-//     {"refBlockIndex":7,"refBlockSuffix":3141592653,"blockNum":135,"time":"2027-01-15T08:00:00Z"}
-//
-// A header is counted from that block's TIME, never from this computer's
-// clock, in one of two modes, which the signer chooses per transaction:
+// A header names that block by its index, states the budget for the proofs
+// of its signatures, and is counted from the head's TIME, never from this
+// computer's clock, in one of two modes, which the signer chooses per
+// transaction:
 //
 // HASH (`hashTapos`): for software that signs and sends at once, and for an
 // account that several parties send from at once. `expiration` is a time,
@@ -22,74 +28,72 @@
 // account + 1). It must be above the account's last and at most 3600 above
 // the block's time. The transaction is good for 120 blocks after its
 // reference block.
+//
+// What a key signs for the packed transaction is `whatAKeySigns(packed,
+// head)` of transaction-bytes.ts, with the same head, and nothing else.
+import { limitDoesNotCover } from "./refusal";
+import { DO_NOT_BROADCAST_FLAG, HASH_SIGN_AHEAD_SECONDS, SEQUENCED_FLAG, type SigningHead, readSigningHead, signatureBudget } from "./transaction-bytes";
 
-/** What `/common/tapos/head` answers. */
-export type HeadTapos = {
-    refBlockIndex: number;
-    refBlockSuffix: number;
-    /** The head block's number */
-    blockNum: number;
-    /** The head block's time, as its header has it: "2027-01-15T08:00:00Z" (whole seconds) */
-    time: string;
-};
+/** The flags of a header and the life of a hash-mode transaction: defined once, with the bytes. */
+export { DO_NOT_BROADCAST_FLAG, HASH_SIGN_AHEAD_SECONDS, SEQUENCED_FLAG };
+export type { SigningHead };
 
 /** A transaction's header, as `/common/pack/Transaction` reads it. */
 export type Tapos = {
-    refBlockIndex: number;
-    refBlockSuffix: number;
-    flags: number;
     /** A time; of a sequenced transaction, its sequence written as the time that many seconds after 1970. */
     expiration: string;
+    flags: number;
+    /** The index of the block the signing head names. */
+    refBlockIndex: number;
+    /** The 16-bit pattern of the budget for the proofs of the transaction's claims; 0 with no claim. */
+    claimBudget: number;
 };
 
-/** The flag of a transaction that is never sent to the chain (a login). */
-export const DO_NOT_BROADCAST_FLAG = 1 << 0;
-/** The flag of a sequenced transaction. */
-export const SEQUENCED_FLAG = 1 << 1;
-/** A hash-mode transaction expires this long after the head block's time. */
-export const HASH_SIGN_AHEAD_SECONDS = 8;
 /** A sequence may be at most this far above the block's time in seconds. */
 export const MAX_SEQUENCE_AHEAD = 3600;
 
+/** What is said of a chain that has no head block yet (the node's 404): its own outcome, not an answer that could not be read. */
+export const NO_HEAD_YET = "the chain has no head block yet";
 const NO_HEAD = "the network did not say where its chain is";
-
-/** A block's time as text, in whole seconds since 1970 (rounded down); NaN if it is not one. */
-export const secondsOf = (time: string): number => {
-    // (The fraction has as many digits as the time's unit: read here, not left to the browser's reading of a date.)
-    const m = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.\d+)?Z$/.exec(time);
-    return m ? Math.floor(Date.parse(`${m[1]}Z`) / 1000) : NaN;
-};
 
 /** `seconds` since 1970 as a header's `expiration` is written. */
 export const timeText = (seconds: number): string => new Date(seconds * 1000).toISOString().replace(/\.\d+Z$/, "Z");
 
-/** The head, if `said` is the answer of `/common/tapos/head`; throws otherwise: there is no other source of the chain's time. */
-export const readHead = (said: unknown): HeadTapos => {
-    const { refBlockIndex, refBlockSuffix, blockNum, time } = (said ?? {}) as Record<string, unknown>;
-    if (
-        typeof refBlockIndex !== "number" ||
-        typeof refBlockSuffix !== "number" ||
-        typeof blockNum !== "number" ||
-        typeof time !== "string" ||
-        !Number.isFinite(secondsOf(time))
-    )
-        throw new Error(NO_HEAD);
-    return { refBlockIndex, refBlockSuffix, blockNum, time };
-};
-
-/** Asks the node at `baseUrl` (this page's host if empty) for its head. Never answered from a cache. */
-export const fetchHead = async (baseUrl = ""): Promise<HeadTapos> => {
+/**
+ * Asks the node at `baseUrl` (this page's host if empty) for its signing head. Never answered from a cache.
+ * Throws `NO_HEAD_YET` where the chain has no head block yet (404); that the network did not say where its chain
+ * is, with the status, for any other answer but 200; and the same with the reader's words for a 200 whose bytes
+ * are not the packed record or contradict themselves. There is no other source of the block to sign for.
+ */
+export const fetchHead = async (baseUrl = ""): Promise<SigningHead> => {
     const reply = await fetch(baseUrl.replace(/\/+$/, "") + "/common/tapos/head", { cache: "no-store" });
-    if (!reply.ok) throw new Error(`${NO_HEAD} (${reply.status})`);
-    return readHead(await reply.json().catch(() => undefined));
+    if (reply.status === 404) throw new Error(NO_HEAD_YET);
+    if (reply.status !== 200) throw new Error(`${NO_HEAD} (${reply.status})`);
+    const packed = new Uint8Array(await reply.arrayBuffer());
+    try {
+        return readSigningHead(packed);
+    } catch (e) {
+        throw new Error(`${NO_HEAD}: ${(e as Error).message}`);
+    }
 };
 
-/** The header of a HASH-MODE transaction signed now, to be sent at once. */
-export const hashTapos = (head: HeadTapos): Tapos => ({
-    refBlockIndex: head.refBlockIndex,
-    refBlockSuffix: head.refBlockSuffix,
+/**
+ * The budget a header states for the proofs of `signatures` signatures under the head's pair: 0 for none. Throws,
+ * in the words every signer uses, where the chain's limit does not cover them: a transaction is never signed with
+ * a budget of 0 in the place of the one it needs.
+ */
+export const budgetFor = (head: SigningHead, signatures: number): number => {
+    const budget = signatureBudget(head.claimGasLimit, head.claimGasSetup, signatures);
+    if (budget === null) throw new Error(limitDoesNotCover(signatures));
+    return budget;
+};
+
+/** The header of a HASH-MODE transaction with that many signatures, signed now for `head` and sent at once. */
+export const hashTapos = (head: SigningHead, signatures: number): Tapos => ({
+    expiration: timeText(Number(head.headTime) + HASH_SIGN_AHEAD_SECONDS),
     flags: 0,
-    expiration: timeText(secondsOf(head.time) + HASH_SIGN_AHEAD_SECONDS),
+    refBlockIndex: head.refBlockIndex,
+    claimBudget: budgetFor(head, signatures),
 });
 
 /**
@@ -111,15 +115,19 @@ export const nextSequence = (headSeconds: number, last?: number): number => {
 export type SequenceMemory = Map<string, number>;
 const pageMemory: SequenceMemory = new Map();
 
-/** The header of a SEQUENCED transaction of `account`, the sender of its first action; the memory is advanced. */
-export const sequencedTapos = (head: HeadTapos, account: string, memory: SequenceMemory = pageMemory): Tapos & { sequence: number } => {
-    const sequence = nextSequence(secondsOf(head.time), memory.get(account));
+/**
+ * The header of a SEQUENCED transaction of `account`, the sender of its first action, with that many signatures,
+ * for `head`; the memory is advanced. (The budget is stated first: a header that cannot be made uses no sequence.)
+ */
+export const sequencedTapos = (head: SigningHead, account: string, signatures: number, memory: SequenceMemory = pageMemory): Tapos & { sequence: number } => {
+    const claimBudget = budgetFor(head, signatures);
+    const sequence = nextSequence(Number(head.headTime), memory.get(account));
     memory.set(account, sequence);
     return {
-        refBlockIndex: head.refBlockIndex,
-        refBlockSuffix: head.refBlockSuffix,
-        flags: SEQUENCED_FLAG,
         expiration: timeText(sequence),
+        flags: SEQUENCED_FLAG,
+        refBlockIndex: head.refBlockIndex,
+        claimBudget,
         sequence,
     };
 };

@@ -5,10 +5,11 @@
 // [chain id, account, time sent, the note's name]:
 //   - WHAT WAS SENT, read from the bytes themselves and not from anybody's
 //     description of them: the transaction's id (the SHA-256 of the packed
-//     `Transaction`, what was signed), each action's sender, service and
-//     method, the reference block and the expiration it was signed with
-//     (`tapos`), how many claims and proofs; and the bytes, where they are
-//     no more than `KEPT_BYTES`;
+//     `Transaction`), each action's sender, service and method, its header
+//     (`tapos`: the expiration or the sequence, the flags, the place of the
+//     block it names in the chain's list, the budget for its proofs), how
+//     many claims and proofs; and the bytes, where they are no more than
+//     `KEPT_BYTES`;
 //   - FOR WHOM: the app whose page it was sent for, the account it is filed
 //     under (the first action's sender, or who the sender of the push said);
 //   - WHAT THE NODE ANSWERED (`answer`): ITS WORD, not a proof. The block it
@@ -48,10 +49,10 @@ import { NOTED_PROOF, type Note, type NotedAnswer, type NotedProof, type ProvenB
 import { HOST_SIGNED_DB, HOST_SIGNED_READERS, HOST_SIGNED_STORE } from "./storage-keys";
 
 const { record, list, optional, nested } = psio;
-const { bytes, u8, u16, u32, u64, i64 } = psio;
+const { bytes, u8, u16, u64, i64 } = psio;
 
-// As rust/psibase/src/block.rs, and as ./transaction.ts has them for the check.
-const Tapos = record("Tapos", { expiration: i64, refBlockSuffix: u32, flags: u16, refBlockIndex: u8 }, { fixed: true });
+// As rust/psibase/src/block.rs, and as ./transaction.ts has them for the check (doc/consensus/claims.md).
+const Tapos = record("Tapos", { expiration: i64, flags: u16, refBlockIndex: u8, claimBudget: u16 }, { fixed: true });
 const Action = record("Action", { sender: u64, service: u64, method: u64, rawData: bytes });
 const Claim = record("Claim", { service: u64, rawData: bytes });
 const Transaction = record("Transaction", { tapos: Tapos, actions: list(Action), claims: list(Claim) });
@@ -77,12 +78,16 @@ export const MOST_WITHDRAWN = 8;
 export const PROOF_WORDS = 200;
 
 export type SignedAction = { sender: string; service: string; method: string; /** The bytes of its arguments. */ size: number };
+/** A transaction's header as a row keeps it, its members named as the chain names them (and as a page that reads the log is handed them). */
 export type SignedTapos = {
     /** Seconds since the epoch. Of a SEQUENCED transaction (`flags & 2`, common-lib tapos.ts) it is not a time: it is the sender's sequence number. */
     expiration: number;
-    refBlockIndex: number;
-    refBlockSuffix: number;
+    /** 1: do not broadcast; 2: sequenced. */
     flags: number;
+    /** The place, in the chain's list of recent blocks, of the block the transaction names (which block that is, the header does not say). */
+    refBlockIndex: number;
+    /** The 16-bit pattern of the budget for the proofs of the transaction's claims; 0 with no claim. */
+    claimBudget: number;
 };
 
 export type SignedRow = {
@@ -216,7 +221,7 @@ export const readSent = (sent: Uint8Array): Read => {
     if (!Transaction.validate(inner).ok) throw new Error("not a packed transaction");
     const tx = Transaction.decode(inner);
     const actions = tx.actions as { sender: bigint; service: bigint; method: bigint; rawData: Uint8Array }[];
-    const tapos = tx.tapos as { expiration: bigint; refBlockSuffix: number; flags: number; refBlockIndex: number };
+    const tapos = tx.tapos as { expiration: bigint; flags: number; refBlockIndex: number; claimBudget: number };
     return {
         id: bytesToHex(sha256(inner)),
         actions: actions.slice(0, MOST_ACTIONS).map((a) => ({
@@ -226,7 +231,7 @@ export const readSent = (sent: Uint8Array): Read => {
             size: a.rawData.length,
         })),
         actionCount: actions.length,
-        tapos: { expiration: Number(tapos.expiration), refBlockIndex: tapos.refBlockIndex, refBlockSuffix: tapos.refBlockSuffix, flags: tapos.flags },
+        tapos: { expiration: Number(tapos.expiration), flags: tapos.flags, refBlockIndex: tapos.refBlockIndex, claimBudget: tapos.claimBudget },
         claims: (tx.claims as unknown[]).length,
         proofs: (signed.proofs as unknown[]).length,
     };

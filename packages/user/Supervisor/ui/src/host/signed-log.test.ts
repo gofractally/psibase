@@ -17,7 +17,7 @@ const BLOCK = "cd".repeat(32);
 /** A signed transaction of `alice`: `n` actions on `tokens`, one claim, one proof. */
 const signed = (n = 1, data = Uint8Array.of(1, 2, 3), sender = "alice") => {
     const actions = Array.from({ length: n }, (_, i) => ({ sender, service: "tokens", method: i === 0 ? "transfer" : "credit", data }));
-    const tx = packTransaction(actions, { expiration: 1_800_000_000n, refBlockSuffix: 0xdeadbeef, flags: 0, refBlockIndex: 7 }, [{ service: 0n, data: Uint8Array.of(9) }]);
+    const tx = packTransaction(actions, { expiration: 1_800_000_000n, flags: 0, refBlockIndex: 7, claimBudget: 0x2abc }, [{ service: 0n, data: Uint8Array.of(9) }]);
     return { tx, bytes: packSignedTransaction(tx, [Uint8Array.of(4, 5, 6)]) };
 };
 const okReply = (level = "block") => JSON.stringify({ level, outcome: "ok", id: ID, block: { number: 379, id: BLOCK }, trace: { big: "x".repeat(5000) }, error: null });
@@ -185,7 +185,7 @@ describe("the row says what the bytes say", () => {
             { sender: "alice", service: "tokens", method: "credit", size: 3 },
         ]);
         expect(read.actionCount).toBe(2);
-        expect(read.tapos).toEqual({ expiration: 1_800_000_000, refBlockIndex: 7, refBlockSuffix: 0xdeadbeef, flags: 0 });
+        expect(read.tapos).toEqual({ expiration: 1_800_000_000, flags: 0, refBlockIndex: 7, claimBudget: 0x2abc });
         expect(read.claims).toBe(1);
         expect(read.proofs).toBe(1);
     });
