@@ -36,11 +36,11 @@ class Transact(Service):
         tapos = self.api.get_tapos(timeout=timeout, flags=1)
         # A login is known by the hash of its transaction, and may be used
         # once. Two for one account in the same second would otherwise be the
-        # same transaction (gofractally/psibase#2441); a login's TaPoS is not
-        # checked against a block, so this field is free to tell them apart.
-        tapos['refBlockSuffix'] = time.time_ns() & 0xffffffff
+        # same transaction (gofractally/psibase#2441): the number in its own
+        # data tells them apart (the node does not look at its value).
+        nonce = time.time_ns() & 0xffffffff
         rootHost = urllib3.util.parse_url(self.api.url).host
-        packed = self.api.pack_signed_transaction(Transaction(tapos, actions=[Action(account, self.service, 'loginSys', rawData=psio.to_pssz((rootHost,), tuple[str]))], claims=[]), keys)
+        packed = self.api.pack_signed_transaction(Transaction(tapos, actions=[Action(account, self.service, 'loginSys', rawData=psio.to_pssz((rootHost, nonce), tuple[str, psio.u32]))], claims=[]), keys)
         with self.post('/login', headers={'Content-Type': 'application/octet-stream', 'Accept': 'application/json'}, data=packed) as reply:
             reply.raise_for_status()
             return reply.json()['access_token']

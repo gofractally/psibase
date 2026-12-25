@@ -392,12 +392,14 @@ mod service {
         unimplemented!()
     }
 
-    /// Returns the tapos `refBlockIndex` and `refBlockSuffix`
-    /// for the head block.
+    /// What a signer reads before it signs: the block to name, with its
+    /// whole id, the head's time and the pair its budget is counted in
+    /// ([`crate::SigningHead`]).
     #[action]
-    fn headTapos() -> (u8, u32) {
-        unimplemented!();
+    fn signingHead() -> crate::SigningHead {
+        unimplemented!()
     }
+
 
     /// Emitted at the start of each block
     #[event(history, public)]

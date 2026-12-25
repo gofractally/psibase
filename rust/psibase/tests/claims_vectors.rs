@@ -1,15 +1,12 @@
 //! The rules of `doc/consensus/claims.md` (gofractally/psibase#3275), held
 //! to the three vector files a generator wrote that imports neither node's
 //! code: `signed-transaction.json`, `claim-gas.json`, `code-id.json`.
-//!
-//! Not read here yet: the `header` cases of `signed-transaction.json` (the
-//! 13 packed bytes) and the members of its packed transactions. They are
-//! read by the test that comes with the header's new type.
 
 use psibase::claim_gas::{self, Pair, Record};
 use psibase::{
     bind_code_id, code_id, named_block, recent_block_slots, sha256, signed_hash,
-    signed_hash_preimage, Checksum256, FIRST_BLOCK, NO_BLOCK_ID, TRANSACTION_TAG,
+    signed_hash_preimage, Checksum256, SigningHead, Tapos, TimePointSec, Transaction,
+    FIRST_BLOCK, NO_BLOCK_ID, TRANSACTION_TAG,
 };
 use serde_json::Value;
 
@@ -42,6 +39,225 @@ fn cases<'a>(file: &'a Value, member: &str) -> &'a Vec<Value> {
     let list = file[member].as_array().unwrap_or_else(|| panic!("no list `{member}`"));
     assert!(!list.is_empty(), "`{member}` is empty");
     list
+}
+
+fn n16(v: &Value) -> u16 {
+    u16::try_from(n32(v)).unwrap()
+}
+
+fn n8(v: &Value) -> u8 {
+    u8::try_from(n32(v)).unwrap()
+}
+
+/// The header a case describes member by member.
+fn tapos_of(case: &Value) -> Tapos {
+    Tapos {
+        expiration: TimePointSec::from_ticks(case["expiration"].as_str().unwrap().parse().unwrap()),
+        flags: n16(&case["flags"]),
+        refBlockIndex: n8(&case["refBlockIndex"]),
+        claimBudget: n16(&case["claimBudget"]),
+    }
+}
+
+#[test]
+fn the_header_is_the_13_bytes_the_vectors_say() {
+    let file = vectors("signed-transaction.json");
+    let mut budgets = std::collections::BTreeSet::new();
+    for case in cases(&file, "header") {
+        let packed = hex(&case["packed"]);
+        assert_eq!(packed.len(), 13, "{case}");
+        let tapos = tapos_of(case);
+        assert_eq!(psio::to_pssz(&tapos), packed, "{case}: packed");
+        assert_eq!(psio::from_pssz::<Tapos>(&packed).unwrap(), tapos, "{case}: unpacked");
+        budgets.insert(tapos.claimBudget);
+    }
+    assert!(budgets.len() > 3, "the cases do not vary the budget");
+    // No 14th byte, and none missing
+    let packed = hex(&cases(&file, "header")[0]["packed"]);
+    assert!(psio::from_pssz::<Tapos>(&packed[..12]).is_err());
+    assert!(psio::validate_pssz::<Tapos>(&[&packed[..], &[0]].concat()).is_err());
+}
+
+#[test]
+fn every_transaction_of_the_vectors_unpacks_and_packs_back() {
+    let file = vectors("signed-transaction.json");
+    let mut claims = 0;
+    for case in cases(&file, "transactions") {
+        let name = case["name"].as_str().unwrap();
+        let packed = hex(&case["transaction"]);
+        psio::validate_pssz::<Transaction>(&packed)
+            .unwrap_or_else(|e| panic!("{name}: refused: {e:?}"));
+        let transaction = psio::from_pssz::<Transaction>(&packed).unwrap();
+        assert_eq!(transaction.tapos, tapos_of(&case["tapos"]), "{name}: the header");
+        assert_eq!(packed[4..17], psio::to_pssz(&transaction.tapos)[..], "{name}: bytes 4 to 16");
+        assert!(!transaction.actions.is_empty(), "{name}");
+        claims += transaction.claims.len();
+        assert_eq!(psio::to_pssz(&transaction), packed, "{name}: packed back");
+        assert_eq!(sha256(&psio::to_pssz(&transaction)), hash(&case["id"]), "{name}: the id");
+        // A sign-in (it names no block) carries "do not broadcast"
+        let sign_in = case["namedBlock"].is_null();
+        assert_eq!(
+            transaction.tapos.flags & Tapos::DO_NOT_BROADCAST_FLAG != 0,
+            sign_in,
+            "{name}: flag 1"
+        );
+        if sign_in {
+            assert_eq!(transaction.tapos.refBlockIndex, 0, "{name}");
+        }
+        // A transaction with no claim states the budget 0
+        if transaction.claims.is_empty() {
+            assert_eq!(transaction.tapos.claimBudget, 0, "{name}");
+        }
+    }
+    assert!(claims >= 5, "the cases hold {claims} claims");
+}
+
+#[test]
+fn the_head_a_signer_reads_is_the_67_bytes_the_vectors_say() {
+    let file = vectors("signed-transaction.json");
+    let mut finals = std::collections::BTreeSet::new();
+    for case in cases(&file, "signingHead") {
+        let name = case["name"].as_str().unwrap();
+        let head = SigningHead {
+            headNum: n32(&case["headNum"]),
+            headTime: TimePointSec::from_ticks(case["headTime"].as_str().unwrap().parse().unwrap()),
+            refBlockIndex: n8(&case["refBlockIndex"]),
+            refBlockNum: n32(&case["refBlockNum"]),
+            refBlockId: hash(&case["refBlockId"]),
+            isFinal: case["isFinal"].as_bool().unwrap(),
+            claimGasLimit: n64(&case["claimGasLimit"]),
+            claimGasSetup: n64(&case["claimGasSetup"]),
+        };
+        let packed = hex(&case["packed"]);
+        assert_eq!(packed.len(), 67, "{name}");
+        assert_eq!(psio::to_pssz(&head), packed, "{name}: packed");
+        assert_eq!(psio::from_pssz::<SigningHead>(&packed).unwrap(), head, "{name}: unpacked");
+        // The index it gives names the block it gives
+        assert_eq!(named_block(head.headNum, head.refBlockIndex), Some(head.refBlockNum), "{name}");
+        assert_eq!(head.refBlockId[..4], head.refBlockNum.to_be_bytes(), "{name}");
+        finals.insert(head.isFinal);
+    }
+    assert_eq!(finals.len(), 2, "one head names a final block, one does not");
+}
+
+/// The block a node names for a signer (doc/consensus/claims.md, section
+/// 8): the newest final block while the record still holds it, otherwise
+/// the head.
+#[test]
+fn a_node_names_the_newest_final_block_while_its_record_holds_it() {
+    let file = vectors("signed-transaction.json");
+    // (an id begins with its block's number; the rest is any bytes)
+    let id_of = |num: u32| -> Checksum256 {
+        let mut id = [0x5a_u8; 32];
+        id[..4].copy_from_slice(&num.to_be_bytes());
+        id[31] = num as u8;
+        id.into()
+    };
+    let pair = claim_gas::Pair { limit: 1_000_000_000, setup: 50_000 };
+    let time = TimePointSec::from_ticks(1_800_000_000);
+    let (mut named_final, mut named_head, mut head_final) = (0, 0, 0);
+    for case in cases(&file, "headNamed") {
+        let name = case["name"].as_str().unwrap();
+        let (head, final_num, from) =
+            (n32(&case["headNum"]), n32(&case["finalNum"]), n32(&case["heldFrom"]));
+        let mut asked = None;
+        let got = SigningHead::of_chain(head, &id_of(head), time, final_num, pair, |slot| {
+            asked = Some(slot);
+            named_block(head, slot).filter(|named| *named >= from).map(id_of)
+        });
+        let expected_num = n32(&case["refBlockNum"]);
+        let expected = SigningHead {
+            headNum: head,
+            headTime: time,
+            refBlockIndex: n8(&case["refBlockIndex"]),
+            refBlockNum: expected_num,
+            refBlockId: id_of(expected_num),
+            isFinal: case["isFinal"].as_bool().unwrap(),
+            claimGasLimit: pair.limit,
+            claimGasSetup: pair.setup,
+        };
+        assert_eq!(got, expected, "{name}");
+        // The one slot it reads, if any, is the final block's short slot
+        if let Some(slot) = asked {
+            assert_eq!(slot, (final_num & 0x7f) as u8, "{name}: the slot read");
+        }
+        assert_eq!(named_block(head, got.refBlockIndex), Some(got.refBlockNum), "{name}");
+        match (got.refBlockNum == head, got.isFinal) {
+            (false, true) => named_final += 1,
+            (true, false) => named_head += 1,
+            (true, true) => head_final += 1,
+            (false, false) => panic!("{name}: a block behind the head is named only if final"),
+        }
+    }
+    assert!(named_final >= 3 && named_head >= 3 && head_final >= 1);
+}
+
+#[test]
+fn a_sign_ins_own_data_is_the_bytes_the_vectors_say() {
+    use psibase::{login_action, AccountNumber};
+    use std::str::FromStr;
+    let file = vectors("signed-transaction.json");
+    let (alice, transact) = (
+        AccountNumber::from_str("alice").unwrap(),
+        AccountNumber::from_str("transact").unwrap(),
+    );
+    let mut nonces = std::collections::BTreeSet::new();
+    for case in cases(&file, "loginData") {
+        let host = case["rootHost"].as_str().unwrap();
+        let nonce = n32(&case["nonce"]);
+        let action = login_action(alice, transact, host, nonce);
+        assert_eq!(
+            psio::to_pssz(&action.method),
+            hex(&case["method"]),
+            "the number of the method loginSys"
+        );
+        assert_eq!(Vec::<u8>::from(action.rawData.clone()), hex(&case["packed"]), "{case}");
+        let (read_host, read_nonce): (String, u32) = psio::from_pssz(&action.rawData).unwrap();
+        assert_eq!((read_host.as_str(), read_nonce), (host, nonce), "{case}");
+        nonces.insert(nonce);
+    }
+    assert!(nonces.len() >= 3);
+    // The sign-in among the transactions is one of these, whole.
+    let sign_in = cases(&file, "transactions")
+        .iter()
+        .find(|case| case["namedBlock"].is_null())
+        .expect("a sign-in case");
+    let transaction: Transaction = psio::from_pssz(&hex(&sign_in["transaction"])).unwrap();
+    assert_eq!(transaction.actions.len(), 1);
+    let expected = login_action(alice, transact, "psibase.io", 0x0102_0304);
+    assert_eq!(transaction.actions[0], expected);
+}
+
+/// The record as it is pushed: the packed transaction and its proofs, no
+/// subjectiveData.
+#[test]
+fn a_pushed_transaction_packs_to_the_bytes_the_vectors_say() {
+    use psibase::SignedTransaction;
+    let file = vectors("signed-transaction.json");
+    let mut counts = std::collections::BTreeSet::new();
+    let mut empty_proofs = 0;
+    for case in cases(&file, "signedTransaction") {
+        let name = case["name"].as_str().unwrap();
+        let transaction = hex(&case["transaction"]);
+        let proofs: Vec<Vec<u8>> = case["proofs"].as_array().unwrap().iter().map(hex).collect();
+        let signed = SignedTransaction {
+            transaction: psio::pssz::Nested::unchecked(transaction.clone()),
+            proofs: proofs.clone(),
+            subjectiveData: None,
+        };
+        let packed = hex(&case["packed"]);
+        assert_eq!(psio::to_pssz(&signed), packed, "{name}: packed");
+        let read: SignedTransaction = psio::from_pssz(&packed).unwrap();
+        assert_eq!(read, signed, "{name}: unpacked");
+        assert_eq!(read.transaction.bytes(), &transaction[..], "{name}");
+        // What is inside is a transaction with as many claims as proofs
+        let inner: Transaction = psio::from_pssz(read.transaction.bytes()).unwrap();
+        assert_eq!(inner.claims.len(), proofs.len(), "{name}");
+        counts.insert(proofs.len());
+        empty_proofs += proofs.iter().filter(|proof| proof.is_empty()).count();
+    }
+    assert!(counts.contains(&0) && counts.contains(&1) && counts.contains(&2));
+    assert!(empty_proofs >= 2);
 }
 
 #[test]

@@ -16,7 +16,7 @@ anew). A text a node refuses with is the same text in both nodes.
 | 2 | The header's 13 bytes; what a key signs; the record of recent blocks | in work |
 | 3 | A claim names code by its id; the binding; code stored compressed | to come |
 | 4 | Verify runs metered; the budget enforced and billed; the size claim of a `setCode` | to come |
-| 5 | The producers' list by id; refusals a signer can read; both kinds of node in one network | to come |
+| 5 | The producers' list by id; refusals a signer reads; both nodes in one network | to come |
 
 A step is on the branch when both libraries, both nodes and the services it touches build and
 its own tests pass. Until step 4 a node accepts any `claimBudget`; signers state a real one
@@ -34,7 +34,8 @@ from step 2 on, so they are written once.
   three vector files as `rust/psibase/tests/claims_vectors.rs` does, and also the `header`
   cases (13 bytes each way) and every packed transaction (unpacked and packed back to the same
   bytes), which the Rust test gains with the type.
-- The head a signer reads, one record (not consensus; it may gain members):
+- The head a signer reads, one record (not consensus; it may gain members; 67 bytes packed,
+  laid out in `claims.md` section 8 and pinned by the `signingHead` cases of the vector file):
 
 ```
 SigningHead   headNum        u32
@@ -90,15 +91,18 @@ signatures) are unchanged: they hand over what they hand over today.
   today's text for a block that does not exist. Everything else stays as #2512 has it, with
   one change decided on 24 Dec: a SEQUENCED transaction may use the old form (index 128 or
   more); its life is then the slot's, and the 120-block rule applies to the short form only.
-- `BlockSummary` and `headTapos` go: nothing reads them any more.
+- `headTapos` goes; in its place the action `signingHead` answers the head a signer reads
+  (2.5), from the status row and the record. `BlockSummary` loses its suffixes: it stays as
+  `{blockNum}`, which `startBlock` puts and `checkTapos` reads to know that `startBlock` ran
+  in this block (and, absent, that the chain is in its first block).
 
 ### 2.5 RTransact, CommonApi and the node-local signers
 
 - RTransact: every place that hands a transaction's id to a verify run hands `signedHash`
   instead, the block's id read from table 30 at the transaction's slot (a service may read
   `native`). A sign-in is checked against `signedHash` with the 32 zero bytes; the number that
-  made two sign-ins in one second differ moves from the 4 bytes into the sign-in's own data
-  (`LoginData`).
+  made two sign-ins in one second differ moves from the 4 bytes into the sign-in's own data:
+  `LoginData` = `rootHost`, `nonce` (u32).
 - CommonApi: `GET /common/tapos/head` answers `SigningHead`, packed, as
   `application/octet-stream`. Until step 4 the pair is the node's default pair.
 - `XAdmin/src/Handover.cpp` and `XKeys/.../VaultSign.hpp` sign `signedHash`.

@@ -126,12 +126,21 @@ pub fn reg_server(service: AccountNumber, server_service: AccountNumber) -> Acti
     http_server::Wrapper::pack_from(service).registerServer(server_service)
 }
 
-pub fn login_action(user: AccountNumber, app: AccountNumber, root_host: &str) -> Action {
+/// The one action of a sign-in. `nonce` is any number that two sign-ins
+/// of one account made within the same second do not share (a sign-in is
+/// accepted once, and its expiration is a whole second): the fraction of
+/// the second it is made in, or a count.
+pub fn login_action(
+    user: AccountNumber,
+    app: AccountNumber,
+    root_host: &str,
+    nonce: u32,
+) -> Action {
     Action {
         sender: user,
         service: app,
         method: MethodNumber::new(method_raw!("loginSys")),
-        rawData: psio::to_pssz(&(root_host,)).into(),
+        rawData: psio::to_pssz(&(root_host, nonce)).into(),
     }
 }
 

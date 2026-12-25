@@ -418,10 +418,10 @@ TEST_CASE("json: any JSON passes through with its number text", "[json]")
 TEST_CASE("json: a signed transaction holds its transaction as an object", "[json]")
 {
    Transaction trx{
-       .tapos   = {.expiration     = TimePointSec{Seconds{1700000000}},
-                   .refBlockSuffix = 0x01020304,
-                   .flags          = 0,
-                   .refBlockIndex  = 7},
+       .tapos   = {.expiration    = TimePointSec{Seconds{1700000000}},
+                   .flags         = 0,
+                   .refBlockIndex = 7,
+                   .claimBudget   = 0x89ab},
        .actions = {Action{.sender  = AccountNumber{"alice"},
                           .service = AccountNumber{"tokens"},
                           .method  = MethodNumber{"credit"},
@@ -429,7 +429,7 @@ TEST_CASE("json: a signed transaction holds its transaction as an object", "[jso
        .claims  = {Claim{.service = AccountNumber{"verify-k1"}, .rawData = {5, 6}}},
    };
    constexpr std::string_view trxText =
-       R"({"tapos":{"expiration":"2023-11-14T22:13:20Z","refBlockSuffix":16909060,"flags":0,"refBlockIndex":7},)"
+       R"({"tapos":{"expiration":"2023-11-14T22:13:20Z","flags":0,"refBlockIndex":7,"claimBudget":35243},)"
        R"("actions":[{"sender":"alice","service":"tokens","method":"credit","rawData":"01027F"}],)"
        R"("claims":[{"service":"verify-k1","rawData":"0506"}]})";
    CHECK(psio::to_ijson(trx) == trxText);
@@ -456,7 +456,7 @@ TEST_CASE("json: a signed transaction holds its transaction as an object", "[jso
    // `Tapos` is a fixed record: each of its members must be given.
    CHECK(
        reread<Transaction>(
-           R"({"tapos":{"expiration":"2023-11-14T22:13:20Z","refBlockSuffix":1,"refBlockIndex":7},"actions":[],"claims":[]})") ==
+           R"({"tapos":{"expiration":"2023-11-14T22:13:20Z","refBlockIndex":7,"claimBudget":1},"actions":[],"claims":[]})") ==
        R"(error: json: missing required member "flags" of Tapos)");
    // Account names are strict: one text per account.
    CHECK(rejects<Claim>(R"({"service":"Verify-Sig","rawData":""})"));

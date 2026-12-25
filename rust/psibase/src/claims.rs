@@ -7,7 +7,7 @@
 //! `rust/psibase/tests/claims_vectors.rs` holds them to the vector files
 //! both nodes read.
 
-use crate::{sha256, Checksum256};
+use crate::{sha256, Checksum256, Seconds, Tapos, TimePointSec};
 
 /// What begins the bytes a key signs for a transaction. ASCII, no
 /// terminator: 22 bytes.
@@ -16,6 +16,16 @@ pub const TRANSACTION_TAG: &str = "psibase:transaction:v1";
 /// What stands in place of a block's id for a transaction that names no
 /// block: a sign-in, which is never put in a block. No block has this id.
 pub const NO_BLOCK_ID: Checksum256 = [0; 32];
+
+/// What a signer says in place of signing for one block under a header
+/// that names another ([`SigningHead::bytes_to_sign`]).
+pub const NOT_THE_HEADS_BLOCK: &str =
+    "the transaction's header does not name the block it would be signed for";
+
+/// What a node refuses a transaction with whose `refBlockIndex` names a
+/// slot of the record of recent blocks that was never written. The same
+/// text in both nodes.
+pub const NAMES_NO_BLOCK: &str = "the transaction names a block this chain does not hold";
 
 /// The bytes whose SHA-256 is [`signed_hash`]: the tag, the whole id of
 /// the block the transaction names, the transaction's id. 86 bytes.
@@ -129,6 +139,31 @@ pub mod claim_gas {
 
     /// No block a transaction may name is this far behind the head.
     pub const REACH: u32 = 1 << 20;
+
+    /// PROVISIONAL, until the engines are measured: the pair a chain boots
+    /// with. A signer does not use these: it reads the pair in force from
+    /// the node ([`crate::SigningHead`]).
+    pub const DEFAULT_LIMIT: u64 = 4_294_967_296;
+    pub const DEFAULT_SETUP: u64 = 100_000;
+    pub const DEFAULT_PAIR: Pair = Pair { limit: DEFAULT_LIMIT, setup: DEFAULT_SETUP };
+
+    /// PROVISIONAL, until the engines are measured: what the check of one
+    /// signature may use beyond its setup, for every standard checker.
+    pub const SIGNATURE_CHECK: u64 = 50_000_000;
+
+    /// The pattern a signer states for a transaction whose claims' runs
+    /// need `needs` beyond their setups: the smallest that covers every
+    /// setup and every need. `None` where the chain's whole limit does not.
+    pub fn budget(pair: Pair, needs: &[u64]) -> Option<u16> {
+        if needs.is_empty() {
+            return Some(0);
+        }
+        let mut total = needs.len() as u128 * pair.setup as u128;
+        for &need in needs {
+            total += need as u128;
+        }
+        smallest(pair.limit, u64::try_from(total).ok()?)
+    }
 
     /// The share a pattern stands for, of [`TOP`]: 3 bits of exponent, 13
     /// of mantissa. Every pattern is valid, and a larger pattern is a
@@ -258,5 +293,161 @@ pub mod claim_gas {
             return Err(Refusal::TogetherOver);
         }
         Ok(gas(pair.limit, pattern))
+    }
+}
+
+/// What a signer reads from the node just before it signs
+/// (`GET /common/tapos/head`, packed): the block to name, with its whole
+/// id, the head's time, and the pair the budget is counted in. All of one
+/// answer, so they are of one state.
+///
+/// Not consensus: no node keeps it and it may gain members.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+#[allow(non_snake_case)]
+pub struct SigningHead {
+    pub headNum: u32,
+    /// The head's time, in whole seconds: an expiration or a sequence is
+    /// counted from it, never from this computer's clock.
+    pub headTime: TimePointSec,
+    /// The block to name: the newest final block while the chain's record
+    /// of recent blocks still holds it, otherwise the head.
+    pub refBlockIndex: u8,
+    pub refBlockNum: u32,
+    pub refBlockId: Checksum256,
+    /// Whether the named block is final. A signature for a block that is
+    /// not final is no signature on a fork without that block.
+    pub isFinal: bool,
+    /// The pair in force for a transaction that names that block.
+    pub claimGasLimit: u64,
+    pub claimGasSetup: u64,
+}
+
+impl SigningHead {
+    /// The head that names the head block itself, not known to be final.
+    /// What a tester and a tool that holds the chain's state use.
+    pub fn of_block(
+        block_num: u32,
+        id: &Checksum256,
+        time: TimePointSec,
+        pair: claim_gas::Pair,
+    ) -> Self {
+        SigningHead {
+            headNum: block_num,
+            headTime: time,
+            refBlockIndex: recent_block_slots(block_num).0,
+            refBlockNum: block_num,
+            refBlockId: *id,
+            isFinal: false,
+            claimGasLimit: pair.limit,
+            claimGasSetup: pair.setup,
+        }
+    }
+
+    /// The head a node answers a signer with, from what it holds: the
+    /// head's number, id and time, the number of the newest final block
+    /// (the head's `commitNum`), and its record of recent blocks
+    /// (`id_at(slot)`: the id in that slot, or nothing).
+    ///
+    /// It names the newest final block while the record still holds it
+    /// (the head is less than 128 blocks past it), otherwise the head
+    /// itself, final only if the head is the final block.
+    pub fn of_chain(
+        head_num: u32,
+        head_id: &Checksum256,
+        head_time: TimePointSec,
+        final_num: u32,
+        pair: claim_gas::Pair,
+        id_at: impl FnOnce(u8) -> Option<Checksum256>,
+    ) -> Self {
+        let mut result = SigningHead {
+            isFinal: final_num == head_num,
+            ..Self::of_block(head_num, head_id, head_time, pair)
+        };
+        if final_num >= FIRST_BLOCK && final_num < head_num && head_num - final_num < 128 {
+            let slot = recent_block_slots(final_num).0;
+            if let Some(id) = id_at(slot) {
+                result.refBlockIndex = slot;
+                result.refBlockNum = final_num;
+                result.refBlockId = id;
+                result.isFinal = true;
+            }
+        }
+        result
+    }
+
+    pub fn pair(&self) -> claim_gas::Pair {
+        claim_gas::Pair { limit: self.claimGasLimit, setup: self.claimGasSetup }
+    }
+
+    /// The header of a HASH-MODE transaction signed now ([`Tapos::hash`]):
+    /// it expires [`Tapos::HASH_SIGN_AHEAD_SECONDS`] after this head's
+    /// time. The default for software that signs and sends at once.
+    pub fn hash_tapos(&self) -> Tapos {
+        Tapos::hash(self.headTime, self.refBlockIndex)
+    }
+
+    /// [`hash_tapos`](Self::hash_tapos) with a shorter life: `seconds`
+    /// after this head's time.
+    pub fn hash_tapos_expiring(&self, seconds: i64) -> Tapos {
+        Tapos { expiration: self.headTime + Seconds::from_ticks(seconds), ..self.hash_tapos() }
+    }
+
+    /// The pattern for a transaction with `signatures` claims, each the
+    /// check of one signature by a standard checker.
+    pub fn signature_budget(&self, signatures: usize) -> Option<u16> {
+        claim_gas::budget(self.pair(), &vec![claim_gas::SIGNATURE_CHECK; signatures])
+    }
+
+    /// What a key signs for the transaction of `transaction_id` that names
+    /// this head's block.
+    pub fn signed_hash(&self, transaction_id: &Checksum256) -> Checksum256 {
+        signed_hash(&self.refBlockId, transaction_id)
+    }
+
+    /// Whether this head names what it says it names: its index names its
+    /// block under its own head, and that block's id begins with the
+    /// block's number (as every id does). A signer signs for no head that
+    /// does not ([`crate::get_signing_head`] refuses one).
+    pub fn names_its_block(&self) -> bool {
+        named_block(self.headNum, self.refBlockIndex) == Some(self.refBlockNum)
+            && self.refBlockId[..4] == self.refBlockNum.to_be_bytes()
+    }
+
+    /// The 86 bytes a signer that hashes what it is given (every
+    /// `Signer` of this library does, with SHA-256) is given for the
+    /// packed transaction, so that what it signs is
+    /// [`signed_hash`](Self::signed_hash). For a program that puts a
+    /// transaction together by itself.
+    ///
+    /// `None` where the packed transaction's header does not name this
+    /// head's block ([`NOT_THE_HEADS_BLOCK`]): a signature for one block
+    /// under a header that names another is refused by every node, so it
+    /// is not made.
+    pub fn bytes_to_sign(&self, packed_transaction: &[u8]) -> Option<[u8; 86]> {
+        // A packed transaction begins with the size of its fixed part
+        // (`15000000`) and its header, whose 11th byte is the index.
+        let names_it = packed_transaction.get(..4) == Some(&[0x15, 0, 0, 0][..])
+            && packed_transaction.get(14) == Some(&self.refBlockIndex);
+        names_it.then(|| signed_hash_preimage(&self.refBlockId, &sha256(packed_transaction)))
+    }
+
+    /// [`hash_tapos`](Self::hash_tapos) with the budget stated for
+    /// `claims` claims, each the check of one signature or of a proof that
+    /// needs no more. `None` where the chain's limit does not cover them.
+    pub fn hash_tapos_for(&self, claims: usize) -> Option<Tapos> {
+        Some(Tapos { claimBudget: self.signature_budget(claims)?, ..self.hash_tapos() })
     }
 }

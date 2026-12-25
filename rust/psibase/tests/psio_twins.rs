@@ -786,9 +786,9 @@ fn rust_callers_pack_what_cpp_packs() {
     let genesis = Transaction {
         tapos: Tapos {
             expiration,
-            refBlockSuffix: 0,
             flags: 0,
             refBlockIndex: 0,
+            claimBudget: 0,
         },
         actions: vec![Action {
             sender: AccountNumber::default(),
@@ -805,9 +805,9 @@ fn rust_callers_pack_what_cpp_packs() {
     let boot = Transaction {
         tapos: Tapos {
             expiration,
-            refBlockSuffix: 0x01020304,
             flags: 0,
             refBlockIndex: 7,
+            claimBudget: 0x89ab,
         },
         actions: vec![
             transact::Wrapper::pack_from(transact::SERVICE).startBoot(vec![digest]),

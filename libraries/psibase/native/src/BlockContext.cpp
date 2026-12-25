@@ -7,6 +7,7 @@
 #include <psibase/TransactionContext.hpp>
 #include <psibase/UiEvents.hpp>
 #include <psibase/UsageMeter.hpp>
+#include <psibase/claims.hpp>
 #include <psibase/deltaAttest.hpp>
 #include <psibase/finally.hpp>
 #include <psibase/headerValidation.hpp>
@@ -1376,6 +1377,21 @@ namespace psibase
 
       db.kvPut(StatusRow::db, status->key(), *status);
 
+      // The record of recent blocks (doc/consensus/claims-build.md, 2.2):
+      // the new head's id in each slot its number writes. A transaction of
+      // a later block names it by its slot (Tapos::refBlockIndex).
+      {
+         const auto slots = recentBlockSlots(status->head->header.blockNum);
+         auto       put   = [&](std::uint8_t slot)
+         {
+            const RecentBlockRow row{slot, status->head->blockId};
+            db.kvPut(RecentBlockRow::db, row.key(), row);
+         };
+         put(slots.recent);
+         if (slots.old)
+            put(*slots.old);
+      }
+
       if (!storedRow)
          storedRow = std::make_shared<const std::vector<char>>(toStored(current));
       db.kvPutRaw(DbId::blockLog, psio::encode(psio::key{}, current.header.blockNum), *storedRow);
@@ -1460,6 +1476,15 @@ namespace psibase
       deltaRef.size = ref.size;
    }
 
+   Checksum256 BlockContext::signedHashOf(const SignedTransaction& trx, const Checksum256& id)
+   {
+      const std::uint8_t slot = trx.transaction->tapos().refBlockIndex();
+      auto row = db.kvGet<RecentBlockRow>(RecentBlockRow::db, recentBlockKey(slot));
+      if (!row)
+         throw std::runtime_error(std::string{namesNoBlock});
+      return signedHash(row->blockId, id);
+   }
+
    void BlockContext::verifyProof(const SignedTransaction&                 trx,
                                   TransactionTrace&                        trace,
                                   size_t                                   i,
@@ -1472,7 +1497,7 @@ namespace psibase
       try
       {
          checkActive();
-         auto act = makeVerify(trx, id, i);
+         auto act = makeVerify(trx, signedHashOf(trx, id), i);
          if (token != Checksum256{})
          {
             auto expectedToken =

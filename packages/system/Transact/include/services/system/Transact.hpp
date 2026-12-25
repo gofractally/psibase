@@ -4,6 +4,7 @@
 #include <array>
 #include <chrono>
 #include <psibase/Service.hpp>
+#include <psibase/claims.hpp>
 #include <psibase/nativeTables.hpp>
 
 namespace SystemService
@@ -168,13 +169,14 @@ namespace SystemService
    using ResMonitoringConfigTable = psibase::Table<ResMonitoringConfig, psibase::SingletonKey{}>;
    PSIO_REFLECT_TYPENAME(ResMonitoringConfigTable)
 
-   // This table tracks block suffixes to verify TAPOS
+   // The block `startBlock` last ran in: how a transaction's check tells
+   // that the block it is in was started. (The block a transaction names
+   // is looked up in the node's record of recent blocks, not here.)
    struct BlockSummary
    {
-      std::array<uint32_t, 256> blockSuffixes;
-      std::uint32_t             blockNum;
+      std::uint32_t blockNum = 0;
    };
-   PSIO_REFLECT(BlockSummary, blockSuffixes, blockNum)
+   PSIO_REFLECT(BlockSummary, blockNum)
    using BlockSummaryTable = psibase::Table<BlockSummary, psibase::SingletonKey{}>;
    PSIO_REFLECT_TYPENAME(BlockSummaryTable)
 
@@ -236,8 +238,8 @@ namespace SystemService
 
    /// How many blocks the head is after the block a short-form reference
    /// names: the latest block, at or below the head, whose number is
-   /// `refBlockIndex` modulo 128 (the block whose suffix BlockSummary holds
-   /// at that index). 0: the head itself. Never above 127.
+   /// `refBlockIndex` modulo 128 (psibase/claims.hpp, namedBlock, for an
+   /// index under 128). 0: the head itself. Never above 127.
    constexpr std::uint32_t referenceBlockAge(psibase::BlockNum headBlockNum,
                                              std::uint8_t      refBlockIndex)
    {
@@ -547,9 +549,10 @@ namespace SystemService
       /// See [currentBlock].
       psibase::BlockHeader headBlock() const;
 
-      /// Returns the tapos `refBlockIndex` and `refBlockSuffix`
-      /// for the head block.
-      std::pair<uint8_t, uint32_t> headTapos();
+      /// What a signer reads before it signs: the block to name, with its
+      /// whole id, the head's time and the pair its budget is counted in
+      /// (psibase/claims.hpp, SigningHead).
+      psibase::SigningHead signingHead();
 
       struct Events
       {
@@ -596,7 +599,7 @@ namespace SystemService
                 method(isTransaction),
                 method(currentBlock),
                 method(headBlock),
-                method(headTapos)
+                method(signingHead)
                 //
    )
 
@@ -665,19 +668,6 @@ namespace SystemService
       // * All other cases: this update has already been done, but is safe to repeat.
 
       auto& stat = getOptionalStatus();
-      if (stat && stat->head)
-      {
-         auto update = [&](uint8_t i)
-         {
-            auto& suffix = summary->blockSuffixes[i];
-            memcpy(&suffix,
-                   stat->head->blockId.data() + stat->head->blockId.size() - sizeof(suffix),
-                   sizeof(suffix));
-         };
-         update(stat->head->header.blockNum & 0x7f);
-         if (!(stat->head->header.blockNum & 0x1fff))
-            update((stat->head->header.blockNum >> 13) | 0x80);
-      }
       if (stat)
       {
          summary->blockNum = stat->current.blockNum;
@@ -685,19 +675,30 @@ namespace SystemService
       return *summary;
    }  // getBlockSummary()
 
-   // Return tapos information for the head block
-   inline std::pair<uint8_t, uint32_t> headTapos()
+   // What a signer reads before it signs (psibase/claims.hpp,
+   // SigningHead), from the status row and the node's record of recent
+   // blocks. Before there is a head: the record of no block, usable for
+   // the transactions of the genesis block (index 0, nothing named).
+   // Until the chain keeps a pair of its own the pair is the default one.
+   inline psibase::SigningHead signingHead()
    {
       auto& stat = getOptionalStatus();
-      if (stat && stat->head)
-      {
-         auto&   summary = getBlockSummary();
-         uint8_t index   = stat->head->header.blockNum & 0x7f;
-         auto    suffix  = summary.blockSuffixes[index];
-         return {index, suffix};
-      }
-      else
-         return {0, 0};  // Usable for transactions in the genesis block
+      if (!(stat && stat->head))
+         return {};
+      auto record =
+          psibase::Native::tables(psibase::KvMode::read).open<psibase::RecentBlockTable>();
+      const auto& head = *stat->head;
+      return psibase::signingHead(
+          head.header.blockNum, head.blockId,
+          std::chrono::floor<psibase::Seconds>(head.header.time), head.header.commitNum,
+          psibase::claim_gas::defaultPair,
+          [&](std::uint8_t slot) -> std::optional<psibase::Checksum256>
+          {
+             auto row = record.get(slot);
+             if (!row)
+                return std::nullopt;
+             return row->blockId;
+          });
    }
 
    inline bool isStartBlock(psio::pssz_view<psibase::Action> act)

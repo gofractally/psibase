@@ -1,8 +1,8 @@
 use crate::{
     check_inclusion_proof, get_block_num, inclusion_proof_block, next_sequence,
     services::{packages, transact},
-    transaction_id, AccountNumber, Action, ActionFormatter, BlockTime, Checksum256, InclusionProof,
-    SchemaFetcher, ServiceSchema, SignedTransaction, Tapos, TimePointSec, Transaction,
+    transaction_id, AccountNumber, Action, ActionFormatter, Checksum256, InclusionProof,
+    SchemaFetcher, ServiceSchema, SignedTransaction, SigningHead, Tapos, Transaction,
     TransactionTrace,
 };
 use anyhow::Context;
@@ -176,56 +176,9 @@ async fn as_json_or_pssz<
     }
 }
 
-/// The head block of a node, as a signer needs it: the block a
-/// transaction names as its reference, and the block's time, which a
-/// transaction's expiration (hash mode) or sequence (sequenced mode) is
-/// counted from (gofractally/psibase#2512). Read with
-/// [`get_tapos_for_head`], just before signing, from the node the
-/// transaction is then sent to.
-///
-/// The time is the CHAIN'S, not this computer's clock: Transact accepts an
-/// expiration at most [`Tapos::HASH_WINDOW_SECONDS`] after the time of the
-/// block that takes the transaction, so a clock that is a few seconds off,
-/// or a chain whose blocks are behind the clock, would otherwise be
-/// refused.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct HeadTapos {
-    pub block_num: u32,
-    /// The block's time, in whole seconds (rounded down).
-    pub time: TimePointSec,
-    pub ref_block_suffix: u32,
-    pub ref_block_index: u8,
-}
-
-impl HeadTapos {
-    /// From a block's number, id and time.
-    pub fn of_block(block_num: u32, id: &Checksum256, time: BlockTime) -> Self {
-        let mut suffix = [0; 4];
-        suffix.copy_from_slice(&id[28..]);
-        HeadTapos {
-            block_num,
-            time: crate::seconds_of(time),
-            ref_block_suffix: u32::from_le_bytes(suffix),
-            ref_block_index: (block_num & 0x7f) as u8,
-        }
-    }
-
-    /// The header of a HASH-MODE transaction signed now ([`Tapos::hash`]):
-    /// it expires [`Tapos::HASH_SIGN_AHEAD_SECONDS`] after this head's
-    /// time. The default for software that signs and sends at once.
-    pub fn hash_tapos(&self) -> Tapos {
-        Tapos::hash(self.time, self.ref_block_index, self.ref_block_suffix)
-    }
-
-    /// [`hash_tapos`](Self::hash_tapos) with a shorter life: `seconds`
-    /// after this head's time, as [`parse_hash_lifetime`] accepts them.
-    pub fn hash_tapos_expiring(&self, seconds: i64) -> Tapos {
-        Tapos {
-            expiration: self.time + crate::Seconds::from_ticks(seconds),
-            ..self.hash_tapos()
-        }
-    }
-
+/// What only a process that signs needs of [`SigningHead`]: the sequence
+/// it gives a sequenced transaction comes from this process's memory.
+impl SigningHead {
     /// The header of a SEQUENCED transaction of `account` (the sender of
     /// its first action) signed now ([`Tapos::sequenced`]). The sequence
     /// is this head's time in seconds, or one above the last this process
@@ -233,11 +186,7 @@ impl HeadTapos {
     /// burst from one process does not collide. For a key that a person or
     /// a device confirms.
     pub fn sequenced_tapos(&self, account: AccountNumber) -> Tapos {
-        Tapos::sequenced(
-            next_sequence(account, self.time),
-            self.ref_block_index,
-            self.ref_block_suffix,
-        )
+        Tapos::sequenced(next_sequence(account, self.headTime), self.refBlockIndex)
     }
 
     /// The header in the mode asked for.
@@ -250,7 +199,8 @@ impl HeadTapos {
 
     /// An unsigned transaction of `actions` with its header filled in the
     /// mode asked for. A sequenced transaction's sequence is its first
-    /// action's sender's.
+    /// action's sender's. Its budget is stated when it is signed
+    /// ([`crate::sign_transaction`]).
     pub fn transaction(&self, mode: ReplayMode, actions: Vec<Action>) -> Transaction {
         let account = actions.first().map(|a| a.sender).unwrap_or_default();
         Transaction {
@@ -270,80 +220,64 @@ pub enum ReplayMode {
     Sequenced,
 }
 
-/// What `/common/tapos/head` answers: the head block's reference, number
-/// and time, all four of one block.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct HeadReply {
-    ref_block_index: u8,
-    ref_block_suffix: u32,
-    block_num: Option<u32>,
-    time: Option<BlockTime>,
-}
-
 /// The head a reply of `/common/tapos/head` gives, or why it gives none.
-/// There is no other source: a node that does not give the head's time
-/// there is an error, not a reason to use this computer's clock.
-fn head_of_reply(status: u16, body: &str) -> Result<HeadTapos, anyhow::Error> {
-    const NO_TIME: &str = "the node's /common/tapos/head does not give the head's time";
+/// There is no other source: a node that does not give the packed record
+/// there is an error, not a reason to use this computer's clock or to
+/// sign for no block.
+fn head_of_reply(
+    status: u16,
+    content_type: Option<&str>,
+    body: &[u8],
+) -> Result<SigningHead, anyhow::Error> {
+    const NO_HEAD: &str = "the node's /common/tapos/head does not give the head a signer needs";
     if status != 200 {
-        anyhow::bail!("{NO_TIME} (HTTP {status}: {})", refusal_words(body.trim()));
-    }
-    let reply: HeadReply = serde_json::from_str(body)
-        .map_err(|e| anyhow::anyhow!("{NO_TIME} ({e}): {}", body.trim()))?;
-    let (Some(block_num), Some(time)) = (reply.block_num, reply.time) else {
         anyhow::bail!(
-            "{NO_TIME} (no `time` or no `blockNum` in its reply): {}",
-            body.trim()
+            "{NO_HEAD} (HTTP {status}: {})",
+            refusal_words(String::from_utf8_lossy(body).trim())
         );
-    };
-    Ok(HeadTapos {
-        block_num,
-        time: crate::seconds_of(time),
-        ref_block_suffix: reply.ref_block_suffix,
-        ref_block_index: reply.ref_block_index,
-    })
+    }
+    if content_type != Some("application/octet-stream") {
+        anyhow::bail!(
+            "{NO_HEAD} (its reply is {}, not application/octet-stream)",
+            content_type.unwrap_or("of no stated type")
+        );
+    }
+    let head = psio::from_pssz::<SigningHead>(body).map_err(|e| {
+        anyhow::anyhow!("{NO_HEAD} (its {} bytes are not the record: {e:?})", body.len())
+    })?;
+    if !head.names_its_block() {
+        anyhow::bail!(
+            "{NO_HEAD} (with head {} its index {} does not name block {}, or the id is not that block's)",
+            head.headNum,
+            head.refBlockIndex,
+            head.refBlockNum
+        );
+    }
+    Ok(head)
 }
 
-/// Reads the node's head block: its reference for a transaction and its
-/// time, from one answer (`/common/tapos/head`), so they are of the same
-/// block.
-pub async fn get_tapos_for_head(
+/// Reads what a signer needs from the node the transaction is then sent
+/// to: the block to name with its whole id, the head's time and the pair
+/// the budget is counted in, from one answer (`/common/tapos/head`), so
+/// they are of one state.
+pub async fn get_signing_head(
     base_url: &Url,
     client: reqwest::Client,
-) -> Result<HeadTapos, anyhow::Error> {
+) -> Result<SigningHead, anyhow::Error> {
+    const FAILED: &str = "Failed to read the head to sign for";
     let response = client
         .get(base_url.join("common/tapos/head")?)
         .send()
         .await
-        .context("Failed to get tapos for head block")?;
+        .context(FAILED)?;
     let status = response.status().as_u16();
-    let body = response
-        .text()
-        .await
-        .context("Failed to get tapos for head block")?;
-    head_of_reply(status, &body).context("Failed to get tapos for head block")
-}
-
-/// Hash-mode tapos from this node's head: what an online tool signs with
-/// unless it is asked for the sequenced mode.
-pub async fn get_hash_tapos(
-    base_url: &Url,
-    client: reqwest::Client,
-) -> Result<Tapos, anyhow::Error> {
-    Ok(get_tapos_for_head(base_url, client).await?.hash_tapos())
-}
-
-/// Sequenced tapos of `account` from this node's head, with this process's
-/// memory of the last sequence it signed for the account.
-pub async fn get_sequenced_tapos(
-    base_url: &Url,
-    client: reqwest::Client,
-    account: AccountNumber,
-) -> Result<Tapos, anyhow::Error> {
-    Ok(get_tapos_for_head(base_url, client)
-        .await?
-        .sequenced_tapos(account))
+    let content_type = response
+        .headers()
+        .get("Content-Type")
+        .and_then(|ty| ty.to_str().ok())
+        .map(str::to_owned);
+    let body = response.bytes().await.context(FAILED)?;
+    head_of_reply(status, content_type.as_deref(), &body).context(FAILED)
 }
 
 /// The value of a tool's option that gives the life of its hash-mode
@@ -521,11 +455,11 @@ pub async fn push_at_head<'a, F, M>(
 ) -> Result<(), anyhow::Error>
 where
     F: SchemaFetcher + 'a,
-    M: Fn(&HeadTapos) -> Result<SignedTransaction, anyhow::Error>,
+    M: Fn(&SigningHead) -> Result<SignedTransaction, anyhow::Error>,
 {
     let make = &make;
     with_one_resign(move || async move {
-        let head = get_tapos_for_head(base_url, client.clone()).await?;
+        let head = get_signing_head(base_url, client.clone()).await?;
         let packed = psio::to_pssz(&make(&head)?);
         let wait_for = if optimistic {
             PUSH_LEVEL_BLOCK
@@ -901,88 +835,105 @@ pub async fn gql_query<T: DeserializeOwned>(
 #[cfg(test)]
 mod tapos_tests {
     use super::*;
+    use crate::TimePointSec;
 
-    fn head_reply(text: &str) -> Result<HeadTapos, anyhow::Error> {
-        head_of_reply(200, text)
-    }
+    const PACKED: &str = "application/octet-stream";
 
-    const HEAD: &str = r#"{"refBlockIndex":3,"refBlockSuffix":1161044754,"blockNum":387,"time":"2027-01-15T08:00:00Z"}"#;
-
-    #[test]
-    fn the_head_is_read_from_one_answer() {
-        let head = head_reply(HEAD).unwrap();
-        let time: TimePointSec = "2027-01-15T08:00:00Z".parse().unwrap();
-        assert_eq!(
-            head,
-            HeadTapos {
-                block_num: 387,
-                // a block's time is whole seconds
-                time,
-                ref_block_suffix: 1161044754,
-                ref_block_index: 3,
-            }
-        );
-        // The same block, from its number, id and time
-        let mut id = [0u8; 32];
-        id[28..].copy_from_slice(&1161044754u32.to_le_bytes());
-        assert_eq!(
-            HeadTapos::of_block(387, &id, "2027-01-15T08:00:00Z".parse().unwrap()),
-            head
-        );
+    /// A head that names the final block 387, three blocks behind it.
+    fn a_head() -> SigningHead {
+        let mut id = [0x5a; 32];
+        id[..4].copy_from_slice(&387u32.to_be_bytes());
+        SigningHead {
+            headNum: 390,
+            headTime: "2027-01-15T08:00:00Z".parse().unwrap(),
+            refBlockIndex: 3,
+            refBlockNum: 387,
+            refBlockId: id,
+            isFinal: true,
+            claimGasLimit: crate::claim_gas::DEFAULT_LIMIT,
+            claimGasSetup: crate::claim_gas::DEFAULT_SETUP,
+        }
     }
 
     #[test]
-    fn a_node_that_does_not_give_the_heads_time_is_an_error() {
-        let says = |result: Result<HeadTapos, anyhow::Error>| {
+    fn the_head_is_read_from_one_packed_answer() {
+        let head = a_head();
+        let packed = psio::to_pssz(&head);
+        assert_eq!(head_of_reply(200, Some(PACKED), &packed).unwrap(), head);
+        // A head that names itself: the index is the number's low 7 bits
+        let own = SigningHead::of_block(387, &head.refBlockId, head.headTime, head.pair());
+        assert_eq!(
+            (own.headNum, own.refBlockNum, own.refBlockIndex, own.isFinal),
+            (387, 387, 3, false)
+        );
+        assert_eq!(own.signed_hash(&[7; 32]), head.signed_hash(&[7; 32]));
+    }
+
+    #[test]
+    fn a_node_that_does_not_give_the_packed_head_is_an_error() {
+        let says = |result: Result<SigningHead, anyhow::Error>| {
             let message = result.unwrap_err().to_string();
             assert!(
-                message.contains("the node's /common/tapos/head does not give the head's time"),
+                message
+                    .contains("the node's /common/tapos/head does not give the head a signer needs"),
                 "{message}"
             );
             message
         };
+        let packed = psio::to_pssz(&a_head());
         // Before the first block: 404 with a plain text
-        assert!(says(head_of_reply(404, "The chain has no block yet\n"))
+        assert!(says(head_of_reply(404, Some("text/plain"), b"The chain has no block yet\n"))
             .contains("HTTP 404: The chain has no block yet"));
-        // A node whose services are older: the reference only
-        says(head_reply(r#"{"refBlockIndex":3,"refBlockSuffix":7}"#));
-        says(head_reply(
-            r#"{"refBlockIndex":3,"refBlockSuffix":7,"blockNum":387}"#,
-        ));
-        says(head_reply(
-            r#"{"refBlockIndex":3,"refBlockSuffix":7,"time":"2027-01-15T08:00:00Z"}"#,
-        ));
-        // Not the reply at all
-        says(head_reply("<html>502</html>"));
-        says(head_reply(&HEAD.replace("2027-01-15T08:00:00Z", "soon")));
-        says(head_of_reply(500, "service unavailable"));
+        // A node whose services are older answers JSON: not read, not guessed from
+        let old = br#"{"refBlockIndex":3,"refBlockSuffix":7,"blockNum":387,"time":"2027-01-15T08:00:00Z"}"#;
+        assert!(says(head_of_reply(200, Some("application/json"), old))
+            .contains("its reply is application/json"));
+        assert!(says(head_of_reply(200, None, &packed)).contains("of no stated type"));
+        // Not the record: cut short, or not it at all
+        says(head_of_reply(200, Some(PACKED), &packed[..packed.len() - 1]));
+        says(head_of_reply(200, Some(PACKED), b"<html>502</html>"));
+        says(head_of_reply(500, Some("text/plain"), b"service unavailable"));
+        // A record that does not name what it says: the index of another
+        // block, a block above the head, an id of another number
+        let good = a_head();
+        assert!(good.names_its_block());
+        let mut other_id = good.refBlockId;
+        other_id[3] ^= 1;
+        for bad in [
+            SigningHead { refBlockIndex: 4, ..good },
+            SigningHead { refBlockNum: 259, ..good },
+            SigningHead { headNum: 386, ..good },
+            SigningHead { refBlockId: other_id, ..good },
+        ] {
+            assert!(!bad.names_its_block(), "{bad:?}");
+            assert!(says(head_of_reply(200, Some(PACKED), &psio::to_pssz(&bad)))
+                .contains("does not name block"));
+        }
         // A failed run of the service: the refusal's words, not the object
         let refused = r#"{"cause":"node","error":{"trxId":"","actionIndex":null,"service":null,"method":null,"bytes":"0a000000"},"text":"unknown service account: db"}"#;
-        assert!(
-            says(head_of_reply(500, refused)).ends_with("(HTTP 500: unknown service account: db)")
-        );
+        assert!(says(head_of_reply(500, Some("application/json"), refused.as_bytes()))
+            .ends_with("(HTTP 500: unknown service account: db)"));
         assert_eq!(refusal_words(refused), "unknown service account: db");
         assert_eq!(refusal_words("plain words"), "plain words");
     }
 
     #[test]
     fn hash_tapos_expires_eight_seconds_after_the_heads_time() {
-        let head = head_reply(HEAD).unwrap();
+        let head = a_head();
         let tapos = head.hash_tapos();
-        assert_eq!(tapos.expiration, head.time + crate::Seconds::from_ticks(8));
+        assert_eq!(tapos.expiration, head.headTime + crate::Seconds::from_ticks(8));
         assert_eq!(
-            tapos.expiration.ticks() - head.time.ticks(),
+            tapos.expiration.ticks() - head.headTime.ticks(),
             Tapos::HASH_SIGN_AHEAD_SECONDS
         );
         assert_eq!(tapos.flags, 0);
-        assert_eq!(
-            (tapos.refBlockIndex, tapos.refBlockSuffix),
-            (head.ref_block_index, head.ref_block_suffix)
-        );
+        // It names the block the head says to name, not the head
+        assert_eq!(tapos.refBlockIndex, head.refBlockIndex);
+        assert_eq!(crate::named_block(head.headNum, tapos.refBlockIndex), Some(head.refBlockNum));
         // This computer's clock has no part in it: a head of long ago
         // gives an expiration of long ago.
-        let old = HeadTapos {
-            time: TimePointSec::from_ticks(1_000),
+        let old = SigningHead {
+            headTime: TimePointSec::from_ticks(1_000),
             ..head
         };
         assert_eq!(old.hash_tapos().expiration, TimePointSec::from_ticks(1_008));
@@ -994,10 +945,10 @@ mod tapos_tests {
 
     #[test]
     fn sequenced_tapos_of_a_burst_rises_by_one() {
-        let head = head_reply(HEAD).unwrap();
+        let head = a_head();
         let account = AccountNumber::from_str("seqrpc").unwrap();
         let other = AccountNumber::from_str("seqrpcb").unwrap();
-        let s0 = head.time.ticks();
+        let s0 = head.headTime.ticks();
         let burst: Vec<Tapos> = (0..4).map(|_| head.sequenced_tapos(account)).collect();
         for (i, tapos) in burst.iter().enumerate() {
             assert_eq!(tapos.flags, Tapos::SEQUENCED_FLAG);
@@ -1007,23 +958,19 @@ mod tapos_tests {
                     sequence: s0 + i as i64
                 }
             );
-            assert_eq!(
-                (tapos.refBlockIndex, tapos.refBlockSuffix),
-                (head.ref_block_index, head.ref_block_suffix)
-            );
-            assert!(tapos.refBlockIndex < 0x80, "the short reference form");
+            assert_eq!(tapos.refBlockIndex, head.refBlockIndex);
         }
         // Another account is not moved by it
         assert_eq!(other_sequence(&head, other), s0);
         // A later head, behind what was signed: one above the last
-        let later = HeadTapos {
-            time: head.time + crate::Seconds::from_ticks(2),
+        let later = SigningHead {
+            headTime: head.headTime + crate::Seconds::from_ticks(2),
             ..head
         };
         assert_eq!(other_sequence(&later, account), s0 + 4);
         // A head past it: the head's time
-        let much_later = HeadTapos {
-            time: head.time + crate::Seconds::from_ticks(60),
+        let much_later = SigningHead {
+            headTime: head.headTime + crate::Seconds::from_ticks(60),
             ..head
         };
         assert_eq!(other_sequence(&much_later, account), s0 + 60);
@@ -1036,7 +983,7 @@ mod tapos_tests {
         );
     }
 
-    fn other_sequence(head: &HeadTapos, account: AccountNumber) -> i64 {
+    fn other_sequence(head: &SigningHead, account: AccountNumber) -> i64 {
         head.sequenced_tapos(account).expiration.ticks()
     }
 
@@ -1101,14 +1048,11 @@ mod tapos_tests {
         assert!(parse_hash_lifetime("soon")
             .unwrap_err()
             .contains("not a number"));
-        let head = head_reply(HEAD).unwrap();
+        let head = a_head();
         assert_eq!(head.hash_tapos_expiring(8), head.hash_tapos());
         let short = head.hash_tapos_expiring(3);
-        assert_eq!(short.expiration, head.time + crate::Seconds::from_ticks(3));
-        assert_eq!(
-            (short.flags, short.refBlockIndex, short.refBlockSuffix),
-            (0, head.ref_block_index, head.ref_block_suffix)
-        );
+        assert_eq!(short.expiration, head.headTime + crate::Seconds::from_ticks(3));
+        assert_eq!((short.flags, short.refBlockIndex), (0, head.refBlockIndex));
     }
 
     #[test]

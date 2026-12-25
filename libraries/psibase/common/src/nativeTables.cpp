@@ -278,4 +278,13 @@ namespace psibase
    {
       return deltaAttestKey();
    }
+
+   auto recentBlockKey(std::uint8_t slot) -> RecentBlockKeyType
+   {
+      return std::tuple{recentBlockTable, nativeTablePrimaryIndex, slot};
+   }
+   auto RecentBlockRow::key() const -> RecentBlockKeyType
+   {
+      return recentBlockKey(slot);
+   }
 }  // namespace psibase
