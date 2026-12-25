@@ -24,6 +24,14 @@
 // without its bytes (its size only): this page still holds them and gives
 // them to the fold; after a crash that row says what was sent, and how much.
 //
+// THE NODE'S PROOF IS CARRIED, NOT READ. A reply that says the transaction is
+// in a block has a `proof` member: the node's proof, for the sender, that the
+// block it names holds the transaction (PUSH-LEVELS.md, "The proof"). The
+// note keeps that member AS IT CAME, beside the node's word and not in it,
+// up to `NOTED_PROOF` characters; the fold checks it against the bytes that
+// were sent (./signed-rows.ts, ./inclusion-proof.ts). Nothing here says what
+// it proves, and no row holds it in this form.
+//
 // THIS FILE IS ON THE PATH OF EVERY PUSH, of the sign-in pages too: it
 // imports only names, reads nothing of the transaction, and NO FUNCTION OF IT
 // THROWS OR REJECTS: a log that cannot be written is said to the console and
@@ -110,14 +118,35 @@ export const stateOf = (row: { answer?: NotedAnswer }): SignedState => {
 /** Whether the node named another transaction than the one that was sent: its id is not the id of the bytes. */
 export const idDiffers = (row: { id: string; answer?: NotedAnswer }): boolean => row.id !== "" && row.answer?.id !== undefined && row.answer.id !== row.id;
 
+/**
+ * WHAT A REPLY CARRIES FOR THE FOLD beside the node's word. It is kept in the note and in no row: a row has what the
+ * fold made of it (./signed-rows.ts).
+ */
+export type NotedProof = {
+    /**
+     * The reply's `proof` member AS IT CAME, whatever it is (any JSON value but null), where its text is no more than
+     * `NOTED_PROOF` characters. Not read and not checked here.
+     */
+    proof?: unknown;
+    /** A `proof` was given and NOT kept: how many characters its text was (more than `NOTED_PROOF`; 0: it could not be measured). */
+    proofOver?: number;
+};
+
 /** One note as it is kept until it is folded. `bytes`: the signed transaction as base64, absent above `NOTED_BYTES`. */
-export type Note = Who & { v: 1; at: number; to: string; size: number; bytes?: string; answer?: NotedAnswer };
+export type Note = Who & NotedProof & { v: 1; at: number; to: string; size: number; bytes?: string; answer?: NotedAnswer };
 
 /** A push that was noted: handed back to `noteAnswered`. */
 export type Sent = { name: string; note: Note; bytes: Uint8Array };
 
 /** The most bytes of a transaction a note holds (localStorage is small and shared). */
 export const NOTED_BYTES = 16 * 1024;
+/**
+ * The most characters of a reply's `proof` a note holds: the order of `NOTED_BYTES`, for the same reason. The proof
+ * of an ordinary block is under 2,000 (a header of about 340, a path of at most 1,056, a hash of 64, and what the
+ * transaction was billed); only the header of a block that names new producers is long, some hundreds of characters
+ * for each of them. A longer proof is not kept, and the note says that one was given.
+ */
+export const NOTED_PROOF = 16 * 1024;
 /** The most of an answer's words that is kept. */
 export const ANSWER_WORDS = 300;
 /** The most notes waiting at once; the oldest goes first. (A page folds after every answer: more means the rows' database cannot be written.) */
@@ -268,18 +297,20 @@ const HEX64 = /^[0-9a-f]{64}$/;
 const word = (value: unknown, most: number): string | undefined => (typeof value === "string" && value !== "" ? value.slice(0, most) : undefined);
 
 /**
- * The facts of an answer (`NotedAnswer`), read tolerantly: what is not there or not of its form is left out, and a
- * body that is not JSON is the words. Never throws.
+ * What an answer is noted as: the facts of the node's word (`NotedAnswer`), read tolerantly (what is not there or not
+ * of its form is left out, and a body that is not JSON is the words), and the reply's `proof` member, carried as it
+ * came (`NotedProof`). Never throws.
  */
-export const answerOf = (status: number, body: unknown, at: number): NotedAnswer => {
+export const replyOf = (status: number, body: unknown, at: number): NotedProof & { answer: NotedAnswer } => {
     const answer: NotedAnswer = { at, status: Number.isFinite(status) && status > 0 ? Math.trunc(status) : 0 };
+    const noted: NotedProof & { answer: NotedAnswer } = { answer };
     let text = "";
     try {
         text = typeof body === "string" ? body : body instanceof Uint8Array ? new TextDecoder().decode(body) : "";
     } catch {
         text = "";
     }
-    if (text === "") return answer;
+    if (text === "") return noted;
     let reply: Record<string, unknown> | undefined;
     try {
         const parsed: unknown = JSON.parse(text);
@@ -290,7 +321,19 @@ export const answerOf = (status: number, body: unknown, at: number): NotedAnswer
     if (!reply) {
         const words = word(text.trim(), ANSWER_WORDS);
         if (words !== undefined) answer.error = words;
-        return answer;
+        return noted;
+    }
+    // The proof is CARRIED, as it came and whatever it is: its text is measured, and nothing of it is read.
+    if (reply.proof !== undefined && reply.proof !== null) {
+        let size = 0;
+        try {
+            size = JSON.stringify(reply.proof).length;
+        } catch {
+            // (Too deep to be written again: nothing a node sends.)
+            size = 0;
+        }
+        if (size > 0 && size <= NOTED_PROOF) noted.proof = reply.proof;
+        else noted.proofOver = size;
     }
     const level = word(reply.level, 16);
     if (level !== undefined) answer.level = level;
@@ -320,8 +363,11 @@ export const answerOf = (status: number, body: unknown, at: number): NotedAnswer
             if (Object.keys(action).length > 0) answer.action = action;
         }
     }
-    return answer;
+    return noted;
 };
+
+/** The node's word of an answer, alone (`replyOf`). Never throws. */
+export const answerOf = (status: number, body: unknown, at: number): NotedAnswer => replyOf(status, body, at).answer;
 
 /**
  * THE NODE ANSWERED (any status: a refusal is an answer): written to the note at once, then the note is folded into
@@ -330,7 +376,13 @@ export const answerOf = (status: number, body: unknown, at: number): NotedAnswer
 export const noteAnswered = (sent: Sent | undefined, status: number, body?: unknown, now: number = Date.now()): void => {
     if (!sent) return;
     try {
-        sent.note.answer = answerOf(status, body, now);
+        const { answer, proof, proofOver } = replyOf(status, body, now);
+        sent.note.answer = answer;
+        // (What an earlier answer to this push carried is not this answer's.)
+        delete sent.note.proof;
+        delete sent.note.proofOver;
+        if (proof !== undefined) sent.note.proof = proof;
+        if (proofOver !== undefined) sent.note.proofOver = proofOver;
         write(sent.name, sent.note);
     } catch (e) {
         complain("an answer could not be noted", e);
