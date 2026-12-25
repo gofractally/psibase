@@ -26,6 +26,16 @@ namespace psibase
          return hash.digest();
       }
 
+      // first / 2^level, for a level up to 32: the node at the top of a
+      // tree of more than 2^31 leaves is of level 32, and a 32-bit number
+      // is not shifted by 32 (the split itself, 2^(level - 1), and
+      // first + split stay inside 32 bits: both are at most the number
+      // of leaves)
+      std::uint32_t indexAt(std::uint32_t first, std::uint32_t level)
+      {
+         return static_cast<std::uint32_t>(std::uint64_t{first} >> level);
+      }
+
       // The largest power of two smaller than n (n > 1), as its exponent
       std::uint32_t splitOf(std::uint32_t n)
       {
@@ -47,7 +57,7 @@ namespace psibase
             return leaves[a];
          const auto log = splitOf(b - a);
          const auto k   = std::uint32_t{1} << log;
-         return treeNode(previous, log + 1, a >> (log + 1), treeOver(previous, leaves, a, a + k),
+         return treeNode(previous, log + 1, indexAt(a, log + 1), treeOver(previous, leaves, a, a + k),
                          treeOver(previous, leaves, a + k, b));
       }
    }  // namespace
@@ -116,7 +126,7 @@ namespace psibase
          const auto right = parts.back();
          parts.pop_back();
          auto& left = parts.back();
-         left.hash  = treeNode(previous, left.level + 1, left.first >> (left.level + 1), left.hash,
+         left.hash  = treeNode(previous, left.level + 1, indexAt(left.first, left.level + 1), left.hash,
                                right.hash);
          left.level += 1;
       }
@@ -133,7 +143,7 @@ namespace psibase
       for (std::size_t i = parts.size() - 1; i-- > 0;)
       {
          const auto& left = parts[i];
-         top = treeNode(previous, left.level + 1, left.first >> (left.level + 1), left.hash, top);
+         top = treeNode(previous, left.level + 1, indexAt(left.first, left.level + 1), left.hash, top);
       }
       return top;
    }
@@ -197,7 +207,7 @@ namespace psibase
          const auto k    = std::uint32_t{1} << log;
          const bool left = index < a + k;
          steps.push_back(
-             {log + 1, a >> (log + 1), left, left ? lengthOf(b - (a + k)) : lengthOf(k)});
+             {log + 1, indexAt(a, log + 1), left, left ? lengthOf(b - (a + k)) : lengthOf(k)});
          if (left)
             b = a + k;
          else
