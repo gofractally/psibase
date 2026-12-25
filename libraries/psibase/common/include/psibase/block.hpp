@@ -151,15 +151,21 @@ namespace psibase
       static constexpr uint16_t valid_flags    = 0x0003;
 
       TimePointSec expiration;
-      uint32_t     refBlockSuffix = 0;
-      uint16_t     flags          = 0;
-      uint8_t      refBlockIndex  = 0;
+      uint16_t     flags = 0;
+      // The block the transaction names: a slot of the record of recent
+      // blocks (psibase/claims.hpp, namedBlock). The block's whole id is
+      // part of what a key signs (signedHash), so no part of it is here.
+      uint8_t refBlockIndex = 0;
+      // The budget for the transaction's proofs: a pattern of the chain's
+      // limit (psibase/claims.hpp, claim_gas). 0 where it has no claim.
+      uint16_t claimBudget = 0;
+      // 13 bytes packed (doc/consensus/claims.md)
       PSIO_REFLECT(Tapos,
                    definitionWillNotChange(),
                    expiration,
-                   refBlockSuffix,
                    flags,
-                   refBlockIndex)
+                   refBlockIndex,
+                   claimBudget)
    };
 
    // TODO: separate native-defined fields from service-defined fields

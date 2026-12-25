@@ -5,10 +5,11 @@
 // files is rust/psibase/tests/claims_vectors.rs; this is the C++ twin
 // (psibase/claims.hpp) held to the same bytes.
 //
-// Not read here: the `header` cases of signed-transaction.json (the 13
-// packed bytes) and the members of its packed transactions. They are read
-// by the test that comes with the header's new type.
+// Read here beyond what the Rust reader has today: the `header` cases of
+// signed-transaction.json (the 13 packed bytes, each way) and every packed
+// transaction, unpacked and packed back to the same bytes.
 
+#include <psibase/block.hpp>
 #include <psibase/claims.hpp>
 
 #include <catch2/catch_all.hpp>
@@ -181,6 +182,71 @@ TEST_CASE("claims: what a key signs is as the vectors say")
       if (signedHashes.size() == 2 && signedHashes[0] != signedHashes[1])
          twoForks = true;
    CHECK(twoForks);
+}
+
+namespace
+{
+   // The header a case states, member by member
+   Tapos stated(const Json& c)
+   {
+      // A signed 64-bit number of seconds, as decimal text
+      const auto   written = text(member(c, "expiration"));
+      std::int64_t seconds = 0;
+      const auto   end = std::from_chars(written.data(), written.data() + written.size(), seconds);
+      REQUIRE(end.ec == std::errc{});
+      REQUIRE(end.ptr == written.data() + written.size());
+      const auto flags   = n32(member(c, "flags"));
+      const auto index   = n32(member(c, "refBlockIndex"));
+      REQUIRE(flags <= 0xffff);
+      REQUIRE(index <= 0xff);
+      return Tapos{.expiration    = TimePointSec{Seconds{seconds}},
+                   .flags         = static_cast<std::uint16_t>(flags),
+                   .refBlockIndex = static_cast<std::uint8_t>(index),
+                   .claimBudget   = pattern16(member(c, "claimBudget"))};
+   }
+
+   bool same(const Tapos& a, const Tapos& b)
+   {
+      return a.expiration == b.expiration && a.flags == b.flags &&
+             a.refBlockIndex == b.refBlockIndex && a.claimBudget == b.claimBudget;
+   }
+}  // namespace
+
+TEST_CASE("claims: the header packs to the 13 bytes of the vectors, each way")
+{
+   const auto file = load("signed-transaction.json");
+   for (const auto& c : cases(file, "header").GetArray())
+   {
+      const auto packed = unhex(member(c, "packed"));
+      INFO(text(member(c, "packed")));
+      CHECK(packed.size() == 13);
+      const Tapos tapos = stated(c);
+      CHECK(psio::to_pssz(tapos) == packed);
+      REQUIRE(psio::validate_pssz<Tapos>(packed).ok());
+      CHECK(same(psio::from_pssz<Tapos>(packed), tapos));
+   }
+   // 13 bytes and no other number: one byte less or more is not a header.
+   const auto        one = unhex(member(cases(file, "header")[0], "packed"));
+   std::vector<char> shorter(one.begin(), one.end() - 1);
+   std::vector<char> longer = one;
+   longer.push_back(0);
+   CHECK(!psio::validate_pssz<Tapos>(shorter).ok());
+   CHECK(!psio::validate_pssz<Tapos>(longer).ok());
+}
+
+TEST_CASE("claims: each transaction of the vectors unpacks and packs back to its bytes")
+{
+   const auto file = load("signed-transaction.json");
+   for (const auto& c : cases(file, "transactions").GetArray())
+   {
+      INFO(nameOf(c));
+      const auto packed = unhex(member(c, "transaction"));
+      REQUIRE(psio::validate_pssz<Transaction>(packed).ok());
+      const auto trx = psio::from_pssz<Transaction>(packed);
+      CHECK(psio::to_pssz(trx) == packed);
+      // Its header is the one the case states.
+      CHECK(same(trx.tapos, stated(member(c, "tapos"))));
+   }
 }
 
 TEST_CASE("claims: the block an index names is as the vectors say")

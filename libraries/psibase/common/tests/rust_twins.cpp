@@ -634,7 +634,7 @@ namespace
       // arguments are the services to install); the second is a boot
       // transaction: `transact::startBoot` with the ids of the transactions
       // that follow, then calls of the services the boot sets up.
-      const Tapos        tapos{TimePointSec{Seconds{1700000000}}, 0x01020304, 0, 7};
+      const Tapos        tapos{TimePointSec{Seconds{1700000000}}, 0, 7, 0x89ab};
       const Transaction  genesis{Tapos{tapos.expiration, 0, 0, 0},
                                  {Action{AccountNumber{}, AccountNumber{}, MethodNumber{"boot"},
                                          psio::to_pssz(GenesisActionData{"", {genesisService}})}},
