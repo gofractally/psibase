@@ -123,8 +123,9 @@ export type SignedRow = {
      * THE SENDER'S OWN ASSURANCE that a block holds this transaction: the node's proof, here only where it CHECKED,
      * against `id` (the id of the bytes that were sent, never the node's word for it) and against the block the node
      * named in the same answer. `packed`: the proof's record as it was checked. `block`: the block it is of.
-     * `at`: when it was checked (ms). `final`: the node's later word that this block is irreversible; nothing sets it
-     * yet, and a proof without it says nothing of whether its block is still the chain's.
+     * `at`: when it was checked (ms). `final`: THE NODE'S LATER WORD that this block is irreversible, said when it was
+     * asked for the proof (./signed-proofs.ts); a proof without it says nothing of whether its block is still the
+     * chain's, and a row that has it is not asked about again.
      * It is for the sender and nobody else: not made to be shown to a third party (./inclusion-proof.ts says why).
      */
     proof?: { packed: Uint8Array; block: ProvenBlock; at: number; final?: true };
@@ -132,8 +133,20 @@ export type SignedRow = {
     proofRefused?: { step: string; why: string; at: number };
     /** The node gave a proof and NOTHING WAS CHECKED: why (it was too long to be kept, or this row has no id to check one against), and when. It says nothing of that proof. */
     proofUnchecked?: { why: string; at: number };
-    /** The blocks of earlier proofs that a later proof of ANOTHER block took the place of, newest first, at most `MOST_WITHDRAWN`: each with when its proof had been checked. */
+    /**
+     * The blocks of earlier proofs that are the row's proof no longer, newest first, at most `MOST_WITHDRAWN`, each
+     * with when its proof had been checked: a later proof of ANOTHER block took its place, or a node named another
+     * block at its height (`unplaced`).
+     */
     withdrawn?: (ProvenBlock & { at: number })[];
+    /**
+     * WHERE THE TRANSACTION IS NOW IS NOT KNOWN. The row had a proof of the block `was` (its id), and a node that was
+     * asked about it named ANOTHER block at that height (`named`: the node's word; `at`: when it said so, ms). The
+     * block the proof was of is the chain's no longer by that word, so that proof is withdrawn (its block is in
+     * `withdrawn`) and the row has none. It says nothing more: not that the transaction is in no block. A proof that
+     * checks afterwards takes this away.
+     */
+    unplaced?: { was: string; named: ProvenBlock; at: number };
 };
 
 // (What a reader of a row asks: the node's word in one word, and what is proven to the sender. They are the seam's
@@ -262,7 +275,7 @@ export const rowOf = (name: string, note: Note, sent: Uint8Array | undefined, no
     return row;
 };
 
-type Proofs = Pick<SignedRow, "proof" | "proofRefused" | "proofUnchecked" | "withdrawn">;
+type Proofs = Pick<SignedRow, "proof" | "proofRefused" | "proofUnchecked" | "withdrawn" | "unplaced">;
 /** The later of two that each say when; of two of the same time, the second. */
 const laterOf = <T extends { at: number }>(first: T | undefined, second: T | undefined): T | undefined => (!first ? second : !second ? first : second.at >= first.at ? second : first);
 
@@ -273,7 +286,11 @@ const laterOf = <T extends { at: number }>(first: T | undefined, second: T | und
  *   - of two proofs of DIFFERENT blocks the one checked later is the proof, and the other's block is `withdrawn`
  *     (newest first, each once, at most `MOST_WITHDRAWN`);
  *   - a proof that did not check, or was not checked, never takes the place of a proof; the later of two such stays;
- *     and a proof clears those of an earlier time than it (one of a later time stays beside it).
+ *     and a proof clears those of an earlier time than it (one of a later time stays beside it);
+ *   - `unplaced` (a node named another block at the height of the proof of block `was`) WITHDRAWS THAT PROOF: the
+ *     proof of that block, checked no later than the node said so, goes to `withdrawn` and the row has none. Not a
+ *     proof of a block the node called final, and not a proof checked afterwards. While the row has no proof
+ *     `unplaced` stays, the later of two; a proof that stands takes it away.
  */
 const proofsOf = (there: SignedRow, row: SignedRow): Proofs => {
     const out: Proofs = {};
@@ -287,10 +304,22 @@ const proofsOf = (there: SignedRow, row: SignedRow): Proofs => {
         const first = b.at < a.at ? b : a;
         out.proof = a.final || b.final ? { ...first, final: true } : first;
     } else if (a ?? b) out.proof = a ?? b;
+    const unplaced = laterOf(there.unplaced, row.unplaced);
+    if (unplaced) {
+        const held = out.proof;
+        if (held && held.block.id === unplaced.was && !held.final && !(held.at > unplaced.at)) {
+            gone.push({ number: held.block.number, id: held.block.id, at: held.at });
+            delete out.proof;
+        }
+        if (!out.proof) out.unplaced = unplaced;
+    }
+    const stands = out.proof;
     const seen = new Set<string>();
     const withdrawn = gone
         .sort((x, y) => y.at - x.at)
         .filter((one) => {
+            // (The proof that stands is not one that went: a writing that withdrew it met one that says its block is final.)
+            if (stands && one.id === stands.block.id && one.at === stands.at) return false;
             const key = `${one.id} ${one.at}`;
             if (seen.has(key)) return false;
             seen.add(key);
@@ -315,7 +344,7 @@ export const merged = (there: SignedRow | undefined, row: SignedRow): SignedRow 
     if (!there) return row;
     const base = row.id !== "" || there.id === "" ? row : { ...there, app: row.app || there.app };
     const answer = row.answer ?? there.answer;
-    const { proof: _proof, proofRefused: _refused, proofUnchecked: _unchecked, withdrawn: _withdrawn, ...rest } = answer ? { ...base, answer } : base;
+    const { proof: _proof, proofRefused: _refused, proofUnchecked: _unchecked, withdrawn: _withdrawn, unplaced: _unplaced, ...rest } = answer ? { ...base, answer } : base;
     return { ...rest, ...proofsOf(there, row) };
 };
 
