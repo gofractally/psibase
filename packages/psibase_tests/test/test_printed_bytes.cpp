@@ -42,8 +42,9 @@ TEST_CASE("a comparison of equal lists of bytes is printed", "[printed-bytes]")
 {
    const auto bytes = fromHex(stoppedTheReporter);
    REQUIRE(bytes.size() == 209);
-   // (bytes that are in it: 0xff, and what a terminal reads as a command)
-   REQUIRE(static_cast<unsigned char>(bytes[58]) == 0xff);
+   // (0xff is in it. Compared as a number: one char of that value is
+   // printed as another letter)
+   REQUIRE(static_cast<unsigned>(static_cast<unsigned char>(bytes[58])) == 0xffu);
    const auto same = bytes;
    CHECK(bytes == same);
 }

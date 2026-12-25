@@ -7,6 +7,7 @@
 #include <psibase/UiEvent.hpp>
 #include <psibase/fileUtil.hpp>
 #include <psibase/nativeTables.hpp>
+#include <psibase/printedBytes.hpp>
 #include <psibase/trace.hpp>
 #include <psio/to_hex.hpp>
 #include <services/system/Accounts.hpp>
