@@ -1,0 +1,255 @@
+// THE TRANSACTION'S BYTES (src/transaction-bytes.ts), held to the three
+// vector files of doc/consensus/claims.md: every case of each file, the
+// refused ones too. The files are read where they are in the tree; they are
+// written by doc/consensus/vectors/claim_vectors.py, which packs by itself
+// and imports no node's code.
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+
+const {
+    BUDGET_REACH,
+    BUDGET_TOP,
+    bindCode,
+    budgetGas,
+    budgetOutcome,
+    budgetValue,
+    claimBudgetFor,
+    codeHash,
+    codeId,
+    codeIdHex,
+    codeIdOfHex,
+    namedBlock,
+    packTapos,
+    packTransaction,
+    pairInForce,
+    pairMayChange,
+    readTapos,
+    readTransaction,
+    signedHash,
+    signedPreimage,
+    smallestBudget,
+    transactionId,
+} = await import("../src/transaction-bytes.ts");
+
+const vectors = (name) => JSON.parse(readFileSync(new URL(`../../../../../../../doc/consensus/vectors/${name}`, import.meta.url), "utf8"));
+const signed = vectors("signed-transaction.json");
+const gas = vectors("claim-gas.json");
+const code = vectors("code-id.json");
+
+const hex = (bytes) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+const bytes = (text) => Uint8Array.from(text.match(/../g) ?? [], (pair) => parseInt(pair, 16));
+/** A 64-bit number from its 8 bytes as they are packed: least significant first. */
+const number = (text) => BigInt("0x" + text.match(/../g).reverse().join(""));
+const taposOf = (t) => ({ expiration: BigInt(t.expiration), flags: t.flags, refBlockIndex: t.refBlockIndex, claimBudget: t.claimBudget });
+
+// ---- signed-transaction.json: the header ----
+
+test("the header is the file's 13 bytes, in the file's order, and is read back from them", () => {
+    for (const c of signed.header) {
+        const tapos = taposOf(c);
+        assert.equal(hex(packTapos(tapos)), c.packed, JSON.stringify(c));
+        assert.deepEqual(readTapos(bytes(c.packed)), tapos, JSON.stringify(c));
+    }
+});
+
+test("bytes that are not 13, and flags with a bit the chain refuses, are no header", () => {
+    const one = bytes(signed.header[0].packed);
+    assert.throws(() => readTapos(one.subarray(0, 12)), /a header is 13 bytes/);
+    assert.throws(() => readTapos(Uint8Array.from([...one, 0])), /a header is 13 bytes/);
+    assert.throws(() => readTapos(bytes("0000000000000000" + "0400" + "00" + "0000")), /flags/);
+    assert.throws(() => packTapos({ expiration: 0n, flags: 4, refBlockIndex: 0, claimBudget: 0 }), /flags/);
+});
+
+test("a member that does not fit its bytes is refused, not cut to them", () => {
+    const tapos = { expiration: 0n, flags: 0, refBlockIndex: 0, claimBudget: 0 };
+    assert.throws(() => packTapos({ ...tapos, expiration: 2n ** 63n }), /expiration/);
+    assert.throws(() => packTapos({ ...tapos, refBlockIndex: 256 }), /refBlockIndex/);
+    assert.throws(() => packTapos({ ...tapos, claimBudget: 65536 }), /claimBudget/);
+});
+
+// ---- signed-transaction.json: the transactions ----
+
+const ALICE = number("00000000008f1709");
+const TOKENS = number("00000000f46aa61f");
+const CREDIT = number("000000000000483b");
+const TRANSACT = number("000000b8f5f1d21f");
+const credit = { sender: ALICE, service: TOKENS, method: CREDIT, rawData: bytes("00017f80ff") };
+// A secp256k1 key, claimed for the code whose id is the empty module's (code-id.json, the first id).
+const key = {
+    verifier: bytes("93a44bbb96c75121"),
+    rawData: bytes("3036301006072a8648ce3d020106052b8104000a03220002207bba70bc66309baa582a6ac120fd52d68026c51f6326f8ccedcbd2c1b7eb82"),
+};
+// What each case of the file holds beside its header, as the generator builds it (the first is the worked
+// example of claims.md). A case this table does not know is red where it is packed.
+const HOLDS = {
+    "one action, one claim, a recent block": { actions: [credit], claims: [key] },
+    "the same transaction on a fork with another block 387": { actions: [credit], claims: [key] },
+    "sequenced, an old block": { actions: [credit], claims: [key] },
+    "two actions, two claims": {
+        actions: [credit, { ...credit, rawData: new Uint8Array(0) }],
+        claims: [key, { verifier: bytes("191c49b64864b6ba"), rawData: bytes("0102") }],
+    },
+    "no claim": { actions: [credit], claims: [] },
+    "a sign-in: it names no block": { actions: [{ sender: ALICE, service: TRANSACT, method: CREDIT, rawData: bytes("aabbccdd") }], claims: [key] },
+};
+const transactionOf = (c) => ({ tapos: taposOf(c.tapos), ...HOLDS[c.name] });
+
+test("a transaction packs to the file's bytes", () => {
+    for (const c of signed.transactions) assert.equal(hex(packTransaction(transactionOf(c))), c.transaction, c.name);
+});
+
+test("a transaction is read back from the file's bytes", () => {
+    for (const c of signed.transactions) assert.deepEqual(readTransaction(bytes(c.transaction)), transactionOf(c), c.name);
+});
+
+test("bytes that are not one transaction in its one form are refused", () => {
+    const tx = bytes(signed.transactions[0].transaction);
+    const u32 = (n) => Uint8Array.of(n & 0xff, (n >> 8) & 0xff, (n >> 16) & 0xff, n >>> 24);
+    const notOne = {
+        nothing: new Uint8Array(0),
+        "cut inside its fixed part": tx.subarray(0, 20),
+        "cut inside its action": tx.subarray(0, 40),
+        // The present form: a 15-byte header (4 bytes of the named block's id, no budget), so a fixed part of 23.
+        "the present form": Uint8Array.from([...u32(23), ...tx.subarray(4, 12), 1, 2, 3, 4, ...tx.subarray(12, 15), ...u32(23), ...u32(64), ...tx.subarray(25)]),
+        // The same members, found by the same offsets, with one byte nobody reads between the fixed part and the actions.
+        "a spare byte before the actions": Uint8Array.from([...tx.subarray(0, 17), ...u32(22), ...u32(63), 0xee, ...tx.subarray(25)]),
+    };
+    for (const [what, packed] of Object.entries(notOne)) assert.throws(() => readTransaction(packed), /not a packed transaction/, what);
+});
+
+test("a claim whose verifier is not 8 bytes, and a number that is not 64 bits, are not packed", () => {
+    const tx = transactionOf(signed.transactions[0]);
+    assert.throws(() => packTransaction({ ...tx, claims: [{ ...key, verifier: key.verifier.subarray(0, 7) }] }), /a claim's verifier is 8 bytes/);
+    assert.throws(() => packTransaction({ ...tx, actions: [{ ...credit, sender: 2n ** 64n }] }), /sender/);
+});
+
+test("the id is SHA-256 of the packed transaction", async () => {
+    for (const c of signed.transactions) assert.equal(hex(await transactionId(bytes(c.transaction))), c.id, c.name);
+});
+
+test("a key signs the hash of the tag, the block's whole id and the id; a sign-in has 32 zero bytes for the block", async () => {
+    for (const c of signed.transactions) {
+        // A case that names no block is a sign-in: the library is given no block and puts the zero bytes there itself.
+        const block = c.namedBlock === null ? null : bytes(c.blockId);
+        assert.equal(hex(signedPreimage(block, bytes(c.id))), c.preimage, c.name);
+        assert.equal(hex(await signedHash(block, bytes(c.id))), c.signedHash, c.name);
+    }
+});
+
+test("what a key signs takes a block's id and an id of 32 bytes, and never the zero bytes as a block", () => {
+    const block = bytes(signed.transactions[0].blockId);
+    const id = bytes(signed.transactions[0].id);
+    assert.throws(() => signedPreimage(block.subarray(0, 31), id), /a block's id is 32 bytes/);
+    assert.throws(() => signedPreimage(block, id.subarray(1)), /a transaction's id is 32 bytes/);
+    assert.throws(() => signedPreimage(new Uint8Array(32), id), /no block has the id of 32 zero bytes/);
+});
+
+// ---- the block an index names (claims.md, section 4) ----
+// Held here to the RULE, by walking the record a node keeps as its chain grows: every block is written to the slot
+// of its low 7 bits; a multiple of 8,192 also to the old slot of the low 7 bits of its number / 8,192; and the
+// chain's first block (2) stands in the first old slot (index 128) until block 1,048,576 takes it.
+
+test("an index names the block the node's record holds for it: every index, as the chain grows", () => {
+    const slots = new Map();
+    const stops = new Set([8191, 8192, 8193, 16383, 16384, 24576, 1048575, 1048576, 1048577, 1056768, 2097152]);
+    for (let head = 2; head <= 2097152; head++) {
+        slots.set(head & 0x7f, head);
+        if (head % 8192 === 0) slots.set(0x80 | ((head / 8192) & 0x7f), head);
+        if (head === 2) slots.set(0x80, 2);
+        if (head < 400 || stops.has(head)) for (let index = 0; index < 256; index++) assert.equal(namedBlock(head, index), slots.get(index) ?? null, `head ${head}, index ${index}`);
+    }
+});
+
+test("the chain's first block stands in the first old slot until block 1,048,576 takes it, and in no other", () => {
+    assert.equal(namedBlock(2, 128), 2);
+    assert.equal(namedBlock(1048575, 128), 2);
+    assert.equal(namedBlock(1048576, 128), 1048576);
+    assert.equal(namedBlock(8191, 129), null);
+});
+
+test("an index is one byte, and no chain has a head below its first block", () => {
+    assert.throws(() => namedBlock(387, 256), /index/);
+    assert.throws(() => namedBlock(1, 128), /the first block of a chain is 2/);
+});
+
+// ---- claim-gas.json ----
+
+const recordOf = (c) => ({
+    limit: BigInt(c.limit),
+    setup: BigInt(c.setup),
+    previousLimit: BigInt(c.previousLimit),
+    previousSetup: BigInt(c.previousSetup),
+    changeBlock: c.changeBlock,
+});
+
+test("the value of a 16-bit pattern, up to the top", () => {
+    assert.equal(BUDGET_TOP, gas.top);
+    for (const c of gas.value) assert.equal(budgetValue(c.pattern), c.value, `pattern ${c.pattern}`);
+});
+
+test("the gas of a pattern for a limit: that share of it, rounded down", () => {
+    for (const c of gas.gas) assert.equal(String(budgetGas(BigInt(c.limit), c.pattern)), c.gas, `limit ${c.limit}, pattern ${c.pattern}`);
+    assert.throws(() => budgetGas(-1n, 1), /limit/);
+});
+
+test("the smallest pattern whose gas covers a need; none where the whole limit does not", () => {
+    for (const c of gas.smallest) assert.equal(smallestBudget(BigInt(c.limit), BigInt(c.needed)), c.pattern, `limit ${c.limit}, needed ${c.needed}`);
+    // The last pattern is exactly the limit.
+    assert.equal(smallestBudget(1_000_000_000n, 1_000_000_000n), 0xffff);
+});
+
+test("a transaction is held to the pair in force at the block it names; a sign-in to the current pair", () => {
+    for (const c of gas.inForce)
+        assert.deepEqual(pairInForce(recordOf(c), c.namedBlock), { limit: BigInt(c.limitInForce), setup: BigInt(c.setupInForce) }, `${c.record}, block ${c.namedBlock}`);
+});
+
+test("the pair may change only if it never changed or its last change is 1,048,576 blocks back", () => {
+    assert.equal(BUDGET_REACH, gas.reach);
+    for (const c of gas.change) assert.equal(pairMayChange(recordOf(c), c.block) ? "accepted" : "refused", c.outcome, c.name);
+});
+
+test("the sums over a transaction's claims: what is refused, and what an accepted one is billed", () => {
+    for (const c of gas.budget) {
+        const said = budgetOutcome(BigInt(c.limit), BigInt(c.setup), c.claimBudget, c.used.map(BigInt));
+        assert.equal(String(said.gas), c.gas, c.name);
+        assert.equal(said.refused === null ? "accepted" : `refused: ${said.refused}`, c.outcome, c.name);
+        assert.equal(said.billed === null ? null : String(said.billed), c.billed, c.name);
+    }
+});
+
+test("a signer states the smallest budget that covers a setup and the need of each claim; with no claim, 0", () => {
+    const limit = 1_000_000_000n;
+    const setup = 50_000n;
+    assert.equal(claimBudgetFor(limit, setup, []), 0);
+    // (The file's "two claims, exactly two setups" and "one claim, to the last unit".)
+    assert.equal(claimBudgetFor(limit, setup, [0n, 0n]), 105);
+    assert.equal(claimBudgetFor(limit, setup, [350_567n]), 420);
+    assert.equal(claimBudgetFor(limit, setup, [limit]), null);
+});
+
+// ---- code-id.json ----
+
+test("the id of code is the first 8 bytes of the hash of its bytes, written as 16 hex digits", async () => {
+    for (const c of code.ids) {
+        assert.equal(hex(await codeHash(bytes(c.code))), c.codeHash, c.name);
+        assert.equal(codeIdHex(codeId(bytes(c.codeHash))), c.codeId, c.name);
+        assert.deepEqual([...codeIdOfHex(c.codeId)], [...bytes(c.codeHash)].slice(0, 8), c.name);
+    }
+});
+
+test("an id is 8 bytes of a hash of 32, and its text is 16 hex digits", () => {
+    const one = code.ids[0];
+    assert.throws(() => codeId(bytes(one.codeId)), /a code hash is 32 bytes/);
+    assert.throws(() => codeIdHex(bytes(one.codeHash)), /a code id is 8 bytes/);
+    assert.throws(() => codeIdOfHex(one.codeHash), /a code id is 16 hex digits/);
+    assert.throws(() => codeIdOfHex(one.codeId.slice(0, 15) + "g"), /a code id is 16 hex digits/);
+});
+
+test("an id is bound for good: the same code again is accepted, other code and the zero id are refused", () => {
+    for (const c of code.binding) {
+        const said = bindCode(c.bound === null ? null : bytes(c.bound.codeHash), bytes(c.put));
+        assert.equal(said.accepted ? "accepted" : "refused", c.outcome, c.name);
+        assert.equal(said.bound === null ? null : hex(said.bound), c.after === null ? null : c.after.codeHash, c.name);
+    }
+});
