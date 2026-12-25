@@ -807,7 +807,7 @@ fn rust_callers_pack_what_cpp_packs() {
             expiration,
             flags: 0,
             refBlockIndex: 7,
-            claimBudget: 0x2000,
+            claimBudget: 0x89ab,
         },
         actions: vec![
             transact::Wrapper::pack_from(transact::SERVICE).startBoot(vec![digest]),
