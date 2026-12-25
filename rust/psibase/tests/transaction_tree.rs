@@ -7,9 +7,11 @@
 #![allow(non_snake_case)]
 
 use psibase::{
-    sha256, AccountNumber, Action, Block, BlockHeader, Checksum256, Claim, DeltaCommit,
-    MethodNumber, Transaction,
+    fold_transaction_tree_path, sha256, transaction_tree_path, AccountNumber, Action, Block,
+    BlockHashes, BlockHeader, Checksum256, Claim, DeltaCommit, MethodNumber, Transaction,
+    TransactionTree, TreeHash,
 };
+use serde_json::{json, Value};
 
 /// The rule, written out.
 mod definition {
@@ -74,19 +76,154 @@ mod definition {
         k
     }
 
+    /// A node the tree made: where it is, the leaves `[a, b)` it is over,
+    /// its two sides and its 16 bytes.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct Node {
+        pub level: usize,
+        pub index: usize,
+        pub a: usize,
+        pub b: usize,
+        pub left: Vec<u8>,
+        pub right: Vec<u8>,
+        pub value: Vec<u8>,
+    }
+
     /// The tree over the leaves `[a, b)`: the leaf itself if it is one,
     /// else the node of the tree over `[a, a+k)` and the tree over
     /// `[a+k, b)`, with `level = log2(k) + 1` and `index = a / 2^level`.
-    pub fn tree(previous: &[u8; 32], leaves: &[[u8; 32]], a: usize, b: usize) -> Vec<u8> {
+    /// Every node made is put in `nodes`.
+    pub fn tree_and_nodes(
+        previous: &[u8; 32],
+        leaves: &[[u8; 32]],
+        a: usize,
+        b: usize,
+        nodes: &mut Vec<Node>,
+    ) -> Vec<u8> {
         if b - a == 1 {
             return leaves[a].to_vec();
         }
         let k = split(b - a);
         let level = k.trailing_zeros() as usize + 1;
         assert_eq!(a % (1 << level), 0, "a is a multiple of 2^level");
-        let left = tree(previous, leaves, a, a + k);
-        let right = tree(previous, leaves, a + k, b);
-        node(previous, level, a >> level, &left, &right)
+        let left = tree_and_nodes(previous, leaves, a, a + k, nodes);
+        let right = tree_and_nodes(previous, leaves, a + k, b, nodes);
+        let value = node(previous, level, a >> level, &left, &right);
+        nodes.push(Node {
+            level,
+            index: a >> level,
+            a,
+            b,
+            left,
+            right,
+            value: value.clone(),
+        });
+        value
+    }
+
+    pub fn tree(previous: &[u8; 32], leaves: &[[u8; 32]], a: usize, b: usize) -> Vec<u8> {
+        tree_and_nodes(previous, leaves, a, b, &mut Vec::new())
+    }
+
+    /// The nodes of the tree over all the leaves, bottom up: by level,
+    /// and by index within a level.
+    pub fn nodes(previous: &[u8; 32], leaves: &[[u8; 32]]) -> Vec<Node> {
+        let mut nodes = Vec::new();
+        if !leaves.is_empty() {
+            tree_and_nodes(previous, leaves, 0, leaves.len(), &mut nodes);
+        }
+        nodes.sort_by_key(|node| (node.level, node.index));
+        nodes
+    }
+
+    /// One step of a path: the node it makes, the side the path comes
+    /// up on, and how long the other side is (32 a lone leaf, 16 a node).
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct Step {
+        pub level: usize,
+        pub index: usize,
+        pub comes_up_on_the_left: bool,
+        pub other: usize,
+    }
+
+    /// The form of the path of the leaf at `place` in the tree over
+    /// `[a, b)`, from the leaf up: it follows from the place and the
+    /// number of leaves alone.
+    pub fn form(a: usize, b: usize, place: usize) -> Vec<Step> {
+        if b - a == 1 {
+            return Vec::new();
+        }
+        let k = split(b - a);
+        let level = k.trailing_zeros() as usize + 1;
+        let (mut steps, comes_up_on_the_left, other) = if place < a + k {
+            (form(a, a + k, place), true, b - (a + k))
+        } else {
+            (form(a + k, b, place), false, k)
+        };
+        steps.push(Step {
+            level,
+            index: a >> level,
+            comes_up_on_the_left,
+            other: if other == 1 { 32 } else { 16 },
+        });
+        steps
+    }
+
+    /// The path of the leaf at `place` in the tree over `[a, b)`: the
+    /// other side of each node between the leaf and the top, from the
+    /// leaf up.
+    pub fn path(
+        previous: &[u8; 32],
+        leaves: &[[u8; 32]],
+        a: usize,
+        b: usize,
+        place: usize,
+    ) -> Vec<Vec<u8>> {
+        if b - a == 1 {
+            return Vec::new();
+        }
+        let k = split(b - a);
+        if place < a + k {
+            let mut path = path(previous, leaves, a, a + k, place);
+            path.push(tree(previous, leaves, a + k, b));
+            path
+        } else {
+            let mut path = path(previous, leaves, a + k, b, place);
+            path.push(tree(previous, leaves, a, a + k));
+            path
+        }
+    }
+
+    /// What a path folds to for a leaf at `place` of `number` leaves: by
+    /// the form of that path. No root at all if there is no such place,
+    /// or the path has another number of hashes than the form, or one of
+    /// another length.
+    pub fn fold(
+        previous: &[u8; 32],
+        leaf: &[u8; 32],
+        place: usize,
+        number: usize,
+        path: &[Vec<u8>],
+    ) -> Option<Vec<u8>> {
+        if place >= number {
+            return None;
+        }
+        let form = form(0, number, place);
+        if form.len() != path.len() {
+            return None;
+        }
+        let mut tree = leaf.to_vec();
+        for (step, other) in form.iter().zip(path) {
+            if other.len() != step.other {
+                return None;
+            }
+            tree = if step.comes_up_on_the_left {
+                node(previous, step.level, step.index, &tree, other)
+            } else {
+                node(previous, step.level, step.index, other, &tree)
+            };
+        }
+        Some(tree)
     }
 
     /// `executionRoot`: no bytes for no leaf, the leaf for one, else the
@@ -307,4 +444,1034 @@ fn the_block_before_is_in_every_node() {
         let leaves = n + usize::from(failed) + usize::from(commits);
         assert_eq!(here == there, leaves < 2, "{n} {failed} {commits}");
     }
+}
+
+// ---------------------------------------------------------------------
+// The tree alone: leaves of no meaning.
+
+fn leaf(n: usize) -> [u8; 32] {
+    sha256(&[&b"a leaf"[..], &(n as u32).to_le_bytes()].concat())
+}
+
+fn leaves(n: usize) -> Vec<[u8; 32]> {
+    (0..n).map(leaf).collect()
+}
+
+fn bytes_of(root: Option<TreeHash>) -> Vec<u8> {
+    root.map_or(Vec::new(), |root| root.as_bytes().to_vec())
+}
+
+fn plain(path: &[TreeHash]) -> Vec<Vec<u8>> {
+    path.iter().map(|hash| hash.as_bytes().to_vec()).collect()
+}
+
+fn typed(path: &[Vec<u8>]) -> Vec<TreeHash> {
+    path.iter()
+        .map(|hash| TreeHash::from_bytes(hash).expect("32 or 16 bytes"))
+        .collect()
+}
+
+/// The numbers of leaves the tree is held to the definition for: every
+/// one up to 70 and one large one that is no power of two.
+fn sizes() -> impl Iterator<Item = usize> {
+    (1..=70).chain([812])
+}
+
+/// The table of the rule: the nodes of the trees of 2, 3, 5, 6 and 7
+/// leaves, bottom up, as `(level, index)` over `[a, b)`; and the three
+/// lengths of what a node hashes after `index`.
+#[test]
+fn the_shape_is_the_one_the_rule_tabulates() {
+    let shape = |n: usize| -> Vec<(usize, usize, usize, usize)> {
+        definition::nodes(&previous(), &leaves(n))
+            .iter()
+            .map(|node| (node.level, node.index, node.a, node.b))
+            .collect()
+    };
+    assert!(shape(1).is_empty());
+    assert_eq!(shape(2), [(1, 0, 0, 2)]);
+    assert_eq!(shape(3), [(1, 0, 0, 2), (2, 0, 0, 3)]);
+    assert_eq!(
+        shape(5),
+        [(1, 0, 0, 2), (1, 1, 2, 4), (2, 0, 0, 4), (3, 0, 0, 5)]
+    );
+    assert_eq!(
+        shape(6),
+        [
+            (1, 0, 0, 2),
+            (1, 1, 2, 4),
+            (1, 2, 4, 6),
+            (2, 0, 0, 4),
+            (3, 0, 0, 6)
+        ]
+    );
+    assert_eq!(
+        shape(7),
+        [
+            (1, 0, 0, 2),
+            (1, 1, 2, 4),
+            (1, 2, 4, 6),
+            (2, 0, 0, 4),
+            (2, 1, 4, 7),
+            (3, 0, 0, 7)
+        ]
+    );
+    // The right of the top of 3 and of 5 is a lone leaf, of 6 a node; the
+    // right of (2, 1) of 7 is the leaf 6.
+    let sides = |n: usize, level: usize, index: usize| -> (usize, usize) {
+        let nodes = definition::nodes(&previous(), &leaves(n));
+        let node = nodes
+            .iter()
+            .find(|node| (node.level, node.index) == (level, index))
+            .unwrap();
+        (node.left.len(), node.right.len())
+    };
+    assert_eq!(sides(3, 1, 0), (32, 32));
+    assert_eq!(sides(3, 2, 0), (16, 32));
+    assert_eq!(sides(5, 3, 0), (16, 32));
+    assert_eq!(sides(6, 3, 0), (16, 16));
+    assert_eq!(sides(7, 2, 1), (16, 32));
+    assert_eq!(sides(7, 3, 0), (16, 16));
+    // No other pair of lengths is ever hashed, and a node at (level,
+    // index) is over leaves from index * 2^level on.
+    for n in sizes() {
+        for node in definition::nodes(&previous(), &leaves(n)) {
+            assert!(
+                matches!(
+                    (node.level, node.left.len(), node.right.len()),
+                    (1, 32, 32) | (2.., 16, 16) | (2.., 16, 32)
+                ),
+                "{n}: {node:?}"
+            );
+            assert_eq!(node.a, node.index << node.level, "{n}: {node:?}");
+            assert_eq!(node.value.len(), 16);
+        }
+    }
+}
+
+/// The tree fed one leaf at a time is the tree of the definition after
+/// every leaf, and it keeps one hash for each bit of the number of
+/// leaves.
+#[test]
+fn the_growing_tree_is_the_tree_after_every_leaf() {
+    for before in [previous(), [0; 32]] {
+        let all = leaves(2500);
+        let mut tree = TransactionTree::new(before);
+        assert_eq!(tree.root(), None);
+        assert_eq!(tree.count(), 0);
+        for (n, leaf) in all.iter().enumerate() {
+            tree.push(*leaf);
+            let n = n + 1;
+            assert_eq!(tree.count() as usize, n);
+            // (every number up to 812, then some)
+            if n <= 812 || n % 97 == 0 || n == all.len() {
+                let root = tree.root();
+                assert_eq!(
+                    bytes_of(root),
+                    definition::root(&before, &all[..n]),
+                    "{n} leaves"
+                );
+                assert_eq!(root.unwrap().is_leaf(), n == 1, "{n} leaves");
+            }
+        }
+        assert_eq!(tree.previous(), &before);
+    }
+}
+
+/// Every leaf's path is the definition's, has the form the place and the
+/// number give, and folds to the root; by the library's fold and by the
+/// definition's.
+#[test]
+fn every_path_is_the_definitions_and_folds_to_the_root() {
+    let before = previous();
+    let mut paths = 0;
+    for n in sizes() {
+        let all = leaves(n);
+        let root = definition::root(&before, &all);
+        for place in 0..n {
+            let path = transaction_tree_path(&all, place as u32, &before).unwrap();
+            let by_definition = definition::path(&before, &all, 0, n, place);
+            assert_eq!(plain(&path), by_definition, "{place} of {n}");
+            let form = definition::form(0, n, place);
+            assert_eq!(
+                path.iter().map(|h| h.as_bytes().len()).collect::<Vec<_>>(),
+                form.iter().map(|step| step.other).collect::<Vec<_>>(),
+                "{place} of {n}"
+            );
+            assert_eq!(
+                bytes_of(fold_transaction_tree_path(
+                    &all[place],
+                    place as u32,
+                    n as u32,
+                    &path,
+                    &before
+                )),
+                root,
+                "{place} of {n}"
+            );
+            assert_eq!(
+                definition::fold(&before, &all[place], place, n, &by_definition),
+                Some(root.clone()),
+                "{place} of {n}"
+            );
+            paths += 1;
+        }
+        assert_eq!(transaction_tree_path(&all, n as u32, &before), None);
+    }
+    assert_eq!(transaction_tree_path(&[], 0, &before), None);
+    assert_eq!(
+        transaction_tree_path(&leaves(1), 0, &before),
+        Some(Vec::new()),
+        "a tree of one leaf has the empty path"
+    );
+    assert_eq!(paths, (1..=70).sum::<usize>() + 812);
+}
+
+/// A path that folds to the root proves the leaf and its place: the same
+/// path gives the root for no other place and for no other leaf.
+#[test]
+fn a_path_folds_to_the_root_for_its_leaf_at_its_place_only() {
+    let before = previous();
+    for n in sizes() {
+        let all = leaves(n);
+        let root = definition::root(&before, &all);
+        // (every place of a small tree; some of the large one)
+        let places: Vec<usize> = if n <= 70 {
+            (0..n).collect()
+        } else {
+            vec![0, 1, 2, 511, 512, 767, 768, 800, 807, 808, 810, 811]
+        };
+        for &place in &places {
+            let path = transaction_tree_path(&all, place as u32, &before).unwrap();
+            let by_definition = plain(&path);
+            for other in 0..n + 3 {
+                let folded =
+                    fold_transaction_tree_path(&all[place], other as u32, n as u32, &path, &before);
+                assert_eq!(
+                    bytes_of(folded),
+                    definition::fold(&before, &all[place], other, n, &by_definition)
+                        .unwrap_or_default(),
+                    "{place} of {n} folded at {other}"
+                );
+                assert!(folded.is_none() || other < n);
+                assert_eq!(
+                    bytes_of(folded) == root,
+                    other == place,
+                    "{place} of {n} folded at {other}"
+                );
+            }
+            // Another leaf at the place.
+            let folded =
+                fold_transaction_tree_path(&leaf(n + 9), place as u32, n as u32, &path, &before);
+            assert_ne!(bytes_of(folded), root, "another leaf at {place} of {n}");
+        }
+    }
+}
+
+/// The number of leaves is held only as far as it changes the form of the
+/// path. With another number the path folds to the root if and only if
+/// the path of that place has the same form under both numbers; where
+/// the forms differ in the number or the lengths of the hashes there is
+/// no root at all.
+#[test]
+fn another_number_of_leaves_folds_to_the_root_only_where_the_form_is_the_same() {
+    let before = previous();
+    let (mut same, mut different) = (0, 0);
+    for n in 1..=70usize {
+        let all = leaves(n);
+        let root = definition::root(&before, &all);
+        for place in 0..n {
+            let path = transaction_tree_path(&all, place as u32, &before).unwrap();
+            let form = definition::form(0, n, place);
+            for other in 0..=75usize {
+                let folded = fold_transaction_tree_path(
+                    &all[place],
+                    place as u32,
+                    other as u32,
+                    &path,
+                    &before,
+                );
+                assert_eq!(
+                    bytes_of(folded),
+                    definition::fold(&before, &all[place], place, other, &plain(&path))
+                        .unwrap_or_default(),
+                    "{place} of {n} folded as of {other}"
+                );
+                if other <= place {
+                    assert_eq!(folded, None, "{place} of {n} folded as of {other}");
+                    continue;
+                }
+                let other_form = definition::form(0, other, place);
+                assert_eq!(
+                    bytes_of(folded) == root,
+                    other_form == form,
+                    "{place} of {n} folded as of {other}"
+                );
+                // No root at all where the hashes are not those the
+                // form asks for; another root where only a level, an
+                // index or a side differs.
+                let lengths = |form: &[definition::Step]| -> Vec<usize> {
+                    form.iter().map(|step| step.other).collect()
+                };
+                assert_eq!(
+                    folded.is_some(),
+                    lengths(&other_form) == lengths(&form),
+                    "{place} of {n} folded as of {other}"
+                );
+                if other != n {
+                    if other_form == form {
+                        same += 1
+                    } else {
+                        different += 1
+                    }
+                }
+            }
+        }
+    }
+    assert!(same > 1000 && different > 1000, "{same} {different}");
+
+    // The three cases the rule names.
+    let fold_as = |place: usize, n: usize, other: usize| -> (Vec<u8>, Vec<u8>) {
+        let all = leaves(n);
+        let path = transaction_tree_path(&all, place as u32, &before).unwrap();
+        (
+            bytes_of(fold_transaction_tree_path(
+                &all[place],
+                place as u32,
+                other as u32,
+                &path,
+                &before,
+            )),
+            definition::root(&before, &all),
+        )
+    };
+    // Leaf 0 of 6 and leaf 0 of 7 have paths of one form.
+    assert_eq!(definition::form(0, 6, 0), definition::form(0, 7, 0));
+    let (folded, root) = fold_as(0, 6, 7);
+    assert_eq!(folded, root);
+    let (folded, root) = fold_as(0, 7, 6);
+    assert_eq!(folded, root);
+    // Leaf 0 of 5 and of 6: the last other side is a lone leaf under 5
+    // and a node under 6.
+    assert_eq!(
+        definition::form(0, 5, 0).last().unwrap().other,
+        32,
+        "a lone leaf"
+    );
+    assert_eq!(definition::form(0, 6, 0).last().unwrap().other, 16);
+    assert!(fold_as(0, 5, 6).0.is_empty());
+    assert!(fold_as(0, 6, 5).0.is_empty());
+    // Leaf 4 of 6 and of 7: two hashes and three.
+    assert_eq!(
+        (
+            definition::form(0, 6, 4).len(),
+            definition::form(0, 7, 4).len()
+        ),
+        (2, 3)
+    );
+    assert!(fold_as(4, 6, 7).0.is_empty());
+    assert!(fold_as(4, 7, 6).0.is_empty());
+}
+
+/// Folding is strict, and what it folds is every byte it is given: no
+/// root at all for a path with a hash too few, a hash too many or a hash
+/// of the other length; another root for any hash changed in one bit and
+/// for another block before.
+#[test]
+fn a_path_that_is_changed_does_not_fold_to_the_root() {
+    let before = previous();
+    let elsewhere = sha256(b"another block before");
+    for n in sizes() {
+        let all = leaves(n);
+        let root = definition::root(&before, &all);
+        let places: Vec<usize> = if n <= 70 {
+            (0..n).collect()
+        } else {
+            vec![0, 511, 512, 808, 811]
+        };
+        for &place in &places {
+            let path = transaction_tree_path(&all, place as u32, &before).unwrap();
+            let fold = |path: &[TreeHash], previous: &Checksum256| {
+                fold_transaction_tree_path(&all[place], place as u32, n as u32, path, previous)
+            };
+            assert_eq!(bytes_of(fold(&path, &before)), root);
+            // Every node is mixed with the block before; a tree of one
+            // leaf has no node, and its root is the leaf wherever it is.
+            assert_eq!(
+                bytes_of(fold(&path, &elsewhere)) == root,
+                n == 1,
+                "{place} of {n}"
+            );
+            // A hash too few, a hash too many.
+            if let Some((_, shorter)) = path.split_last() {
+                assert_eq!(fold(shorter, &before), None, "{place} of {n}");
+            }
+            for more in [TreeHash::Leaf(leaf(0)), TreeHash::Node([7; 16])] {
+                let longer = [&path[..], &[more]].concat();
+                assert_eq!(fold(&longer, &before), None, "{place} of {n}");
+            }
+            for at in 0..path.len() {
+                // One bit of the hash changed, at either end of it.
+                for bit in [0, path[at].as_bytes().len() * 8 - 1] {
+                    let mut bytes = path[at].as_bytes().to_vec();
+                    bytes[bit / 8] ^= 1 << (bit % 8);
+                    let mut changed = path.clone();
+                    changed[at] = TreeHash::from_bytes(&bytes).unwrap();
+                    let folded = fold(&changed, &before);
+                    assert!(folded.is_some(), "{place} of {n}");
+                    assert_ne!(bytes_of(folded), root, "{place} of {n}, hash {at}");
+                }
+                // The hash in the other length: a node's 16 bytes made
+                // 32 with zeros, a leaf's 32 cut to 16.
+                let mut changed = path.clone();
+                changed[at] = match path[at] {
+                    TreeHash::Node(node) => {
+                        let mut leaf = [0u8; 32];
+                        leaf[..16].copy_from_slice(&node);
+                        TreeHash::Leaf(leaf)
+                    }
+                    TreeHash::Leaf(leaf) => TreeHash::Node(leaf[..16].try_into().unwrap()),
+                };
+                assert_eq!(fold(&changed, &before), None, "{place} of {n}, hash {at}");
+            }
+        }
+    }
+    // No place is below no leaves.
+    assert_eq!(
+        fold_transaction_tree_path(&leaf(0), 0, 0, &[], &before),
+        None
+    );
+    // One leaf: the empty path, and the leaf is the root.
+    assert_eq!(
+        fold_transaction_tree_path(&leaf(0), 0, 1, &[], &before),
+        Some(TreeHash::Leaf(leaf(0)))
+    );
+    // The largest numbers a place and a number of leaves can be: no
+    // panic, and no root from a path that is not theirs.
+    assert_eq!(
+        fold_transaction_tree_path(&leaf(0), u32::MAX - 1, u32::MAX, &[], &before),
+        None
+    );
+    let long = vec![TreeHash::Node([1; 16]); 40];
+    assert_eq!(
+        fold_transaction_tree_path(&leaf(0), u32::MAX - 1, u32::MAX, &long, &before),
+        None
+    );
+    assert_eq!(
+        fold_transaction_tree_path(&leaf(0), 0, u32::MAX, &long, &before),
+        None
+    );
+}
+
+// ---------------------------------------------------------------------
+// doc/consensus/vectors/transaction-tree.json
+
+fn vector_path() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../doc/consensus/vectors/transaction-tree.json")
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn unhex(text: &str) -> Vec<u8> {
+    assert!(text.len() % 2 == 0, "odd hex length");
+    (0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
+        .collect()
+}
+
+fn hexes(items: &[Vec<u8>]) -> Value {
+    Value::Array(items.iter().map(|i| Value::String(hex(i))).collect())
+}
+
+/// The id of transaction `i` of every case of the file: of no
+/// transaction, so that a reader can make the ids of the large case.
+fn vector_id(i: usize) -> [u8; 32] {
+    sha256(
+        &[
+            &b"psibase transaction tree vector transaction"[..],
+            &definition::le32(i),
+        ]
+        .concat(),
+    )
+}
+
+/// The subjective data of transaction `i` of every case of the file:
+/// none where `i mod 5` is 3, else what a transaction of a chain has.
+fn vector_subjective(i: usize) -> Vec<Vec<u8>> {
+    if i % 5 == 3 {
+        Vec::new()
+    } else {
+        subjective(i)
+    }
+}
+
+/// What every case of the file has in the place of `proofHash`.
+fn vector_proof_hash() -> [u8; 32] {
+    sha256(b"psibase transaction tree vector proofs")
+}
+
+struct Case {
+    name: String,
+    previous: [u8; 32],
+    transactions: usize,
+    failed: Option<Vec<u8>>,
+    commits: Option<Vec<u8>>,
+}
+
+impl Case {
+    fn leaves(&self) -> Vec<[u8; 32]> {
+        let mut leaves: Vec<[u8; 32]> = (0..self.transactions)
+            .map(|i| {
+                let mut bytes = vec![0x00];
+                bytes.extend_from_slice(&vector_id(i));
+                bytes.extend_from_slice(&sha256(&definition::list(&vector_subjective(i))));
+                sha256(&bytes)
+            })
+            .collect();
+        if let Some(record) = &self.failed {
+            leaves.push(definition::failed_events_leaf(record));
+        }
+        if let Some(commits) = &self.commits {
+            leaves.push(definition::delta_commits_leaf(commits));
+        }
+        leaves
+    }
+}
+
+/// The transactions of the large case, and the places its paths are
+/// given for among them (those of its sections are given too).
+const LARGE: usize = 812;
+const LARGE_PLACES: [usize; 6] = [0, 1, 511, 512, 810, 811];
+
+fn cases() -> Vec<Case> {
+    let sections = |failed: bool, commits: bool| {
+        (
+            failed.then(failed_events),
+            commits.then(|| psio::to_pssz(&delta_commits())),
+        )
+    };
+    let words = |n: usize, failed: bool, commits: bool| {
+        let mut name = match n {
+            0 => "no transaction".to_string(),
+            1 => "1 transaction".to_string(),
+            n => format!("{n} transactions"),
+        };
+        if failed {
+            name += ", failedEvents";
+        }
+        if commits {
+            name += ", deltaCommits";
+        }
+        name
+    };
+    let mut cases = Vec::new();
+    for n in (0..=9).chain([LARGE]) {
+        for (failed, commits) in [(false, false), (true, false), (false, true), (true, true)] {
+            let (failed_events, delta_commits) = sections(failed, commits);
+            cases.push(Case {
+                name: words(n, failed, commits),
+                previous: previous(),
+                transactions: n,
+                failed: failed_events,
+                commits: delta_commits,
+            });
+        }
+    }
+    // A chain's first block: nothing before it.
+    for n in [0, 1, 2, 5] {
+        cases.push(Case {
+            name: format!("the first block, {}", words(n, false, false)),
+            previous: [0; 32],
+            transactions: n,
+            failed: None,
+            commits: None,
+        });
+    }
+    // A section that is there and has no bytes has its leaf.
+    cases.push(Case {
+        name: "2 transactions, failedEvents of no bytes".to_string(),
+        previous: previous(),
+        transactions: 2,
+        failed: Some(Vec::new()),
+        commits: None,
+    });
+    cases
+}
+
+/// The file's member `folds`: what folding gives for inputs that are
+/// and are not a leaf's own path. Each is (what, the case's number of
+/// transactions, the leaf's place, what is changed).
+#[derive(Clone, Copy)]
+enum Change {
+    Nothing,
+    Number(usize),
+    Place(usize),
+    BitOfHash(usize),
+    OtherLength(usize),
+    OneHashLess,
+    OneHashMore,
+    Previous,
+    Leaf,
+}
+
+fn folds() -> Vec<(&'static str, usize, usize, Change)> {
+    use Change::*;
+    vec![
+        ("leaf 0 of 6, its own path", 6, 0, Nothing),
+        (
+            "leaf 0 of 6 folded as leaf 0 of 7: the paths have one form, so it folds to the root",
+            6,
+            0,
+            Number(7),
+        ),
+        (
+            "leaf 0 of 6 folded as leaf 0 of 8: one form again",
+            6,
+            0,
+            Number(8),
+        ),
+        (
+            "leaf 0 of 5 folded as leaf 0 of 6: the last hash is a lone leaf's under 5 and would be \
+             a node's under 6",
+            5,
+            0,
+            Number(6),
+        ),
+        (
+            "leaf 4 of 6 folded as leaf 4 of 7: two hashes where 7 gives three",
+            6,
+            4,
+            Number(7),
+        ),
+        (
+            "leaf 0 of 6 folded as leaf 0 of 4: three hashes where 4 gives two",
+            6,
+            0,
+            Number(4),
+        ),
+        (
+            "leaf 2 of 6 folded at place 3: the hashes have the lengths place 3 gives, and fold to \
+             another value",
+            6,
+            2,
+            Place(3),
+        ),
+        (
+            "leaf 0 of 6 folded at place 4: the path of place 4 has another form",
+            6,
+            0,
+            Place(4),
+        ),
+        ("leaf 3 of 6 folded at place 6, which 6 leaves do not have", 6, 3, Place(6)),
+        ("leaf 5 of 9, one bit of the first hash of its path changed", 9, 5, BitOfHash(0)),
+        ("leaf 5 of 9, one bit of the last hash of its path changed", 9, 5, BitOfHash(3)),
+        (
+            "leaf 5 of 9, the second hash of its path (a node, 16 bytes) made 32 bytes with zeros",
+            9,
+            5,
+            OtherLength(1),
+        ),
+        (
+            "leaf 5 of 9, the first hash of its path (a leaf, 32 bytes) cut to its first 16",
+            9,
+            5,
+            OtherLength(0),
+        ),
+        ("leaf 5 of 9, its path without its last hash", 9, 5, OneHashLess),
+        ("leaf 5 of 9, its path and one hash more", 9, 5, OneHashMore),
+        ("leaf 5 of 9 folded for another block before", 9, 5, Previous),
+        ("another leaf at place 5 of 9", 9, 5, Leaf),
+        ("the one leaf of a block, its own (empty) path", 1, 0, Nothing),
+        (
+            "the one leaf of a block folded for another block before: no node is made, so it is \
+             the root all the same",
+            1,
+            0,
+            Previous,
+        ),
+        ("the one leaf of a block with a hash in its path", 1, 0, OneHashMore),
+        ("leaf 811 of 812, its own path", LARGE, 811, Nothing),
+        ("leaf 811 of 812 folded as leaf 811 of 813", LARGE, 811, Number(813)),
+        (
+            "leaf 0 of 812 folded as leaf 0 of 1024: one form",
+            LARGE,
+            0,
+            Number(1024),
+        ),
+    ]
+}
+
+fn made() -> Value {
+    let all = cases();
+    let cases_json: Vec<Value> = all
+        .iter()
+        .map(|case| {
+            let leaves = case.leaves();
+            let root = definition::root(&case.previous, &leaves);
+            let large = case.transactions == LARGE;
+            let mut out = serde_json::Map::new();
+            out.insert("name".into(), json!(case.name));
+            out.insert("previous".into(), json!(hex(&case.previous)));
+            out.insert("numberOfTransactions".into(), json!(case.transactions));
+            if !large {
+                out.insert(
+                    "transactions".into(),
+                    (0..case.transactions)
+                        .map(|i| {
+                            json!({
+                                "id": hex(&vector_id(i)),
+                                "subjectiveData": hexes(&vector_subjective(i)),
+                                "subjectiveDataHash":
+                                    hex(&sha256(&definition::list(&vector_subjective(i)))),
+                            })
+                        })
+                        .collect(),
+                );
+            }
+            out.insert(
+                "failedEvents".into(),
+                case.failed.as_ref().map_or(Value::Null, |f| json!(hex(f))),
+            );
+            out.insert(
+                "deltaCommits".into(),
+                case.commits.as_ref().map_or(Value::Null, |c| json!(hex(c))),
+            );
+            out.insert("numberOfLeaves".into(), json!(leaves.len()));
+            let places: Vec<usize> = if large {
+                LARGE_PLACES
+                    .into_iter()
+                    .chain(case.transactions..leaves.len())
+                    .collect()
+            } else {
+                out.insert(
+                    "leaves".into(),
+                    leaves.iter().map(|leaf| json!(hex(leaf))).collect(),
+                );
+                out.insert(
+                    "nodes".into(),
+                    definition::nodes(&case.previous, &leaves)
+                        .iter()
+                        .map(|node| {
+                            json!({
+                                "level": node.level,
+                                "index": node.index,
+                                "left": hex(&node.left),
+                                "right": hex(&node.right),
+                                "value": hex(&node.value),
+                            })
+                        })
+                        .collect(),
+                );
+                (0..leaves.len()).collect()
+            };
+            out.insert("executionRoot".into(), json!(hex(&root)));
+            out.insert("proofHash".into(), json!(hex(&vector_proof_hash())));
+            out.insert(
+                "trxHash".into(),
+                json!(hex(&definition::trx_hash(&root, &vector_proof_hash()))),
+            );
+            out.insert(
+                "paths".into(),
+                places
+                    .into_iter()
+                    .map(|place| {
+                        json!({
+                            "place": place,
+                            "leaf": hex(&leaves[place]),
+                            "path": hexes(&definition::path(
+                                &case.previous,
+                                &leaves,
+                                0,
+                                leaves.len(),
+                                place,
+                            )),
+                        })
+                    })
+                    .collect(),
+            );
+            Value::Object(out)
+        })
+        .collect();
+
+    let folds_json: Vec<Value> = folds()
+        .into_iter()
+        .map(|(what, transactions, place, change)| {
+            let case = all
+                .iter()
+                .find(|case| {
+                    case.transactions == transactions
+                        && case.failed.is_none()
+                        && case.commits.is_none()
+                })
+                .unwrap();
+            let leaves = case.leaves();
+            let root = definition::root(&case.previous, &leaves);
+            let mut previous = case.previous;
+            let mut leaf = leaves[place];
+            let mut at = place;
+            let mut number = leaves.len();
+            let mut path = definition::path(&case.previous, &leaves, 0, leaves.len(), place);
+            match change {
+                Change::Nothing => {}
+                Change::Number(other) => number = other,
+                Change::Place(other) => at = other,
+                Change::BitOfHash(hash) => path[hash][5] ^= 0x10,
+                Change::OtherLength(hash) => match path[hash].len() {
+                    16 => path[hash].resize(32, 0),
+                    _ => path[hash].truncate(16),
+                },
+                Change::OneHashLess => {
+                    path.pop();
+                }
+                Change::OneHashMore => path.push(vec![0x5a; 16]),
+                Change::Previous => previous = sha256(b"another block before"),
+                Change::Leaf => leaf = sha256(b"another leaf"),
+            }
+            let folded = definition::fold(&previous, &leaf, at, number, &path);
+            json!({
+                "what": what,
+                "of": case.name,
+                "previous": hex(&previous),
+                "leaf": hex(&leaf),
+                "place": at,
+                "numberOfLeaves": number,
+                "path": hexes(&path),
+                "folded": folded.as_ref().map(|f| hex(f)),
+                "executionRoot": hex(&root),
+                "isTheRoot": folded.as_ref() == Some(&root),
+            })
+        })
+        .collect();
+
+    json!({
+        "description": "The tree under a block header's trxHash (doc/consensus/block-sections.md, \
+                        section 2; the members are described in doc/consensus/vectors/README.md). \
+                        Bytes are lower-case hex.",
+        "cases": cases_json,
+        "folds": folds_json,
+    })
+}
+
+/// The file is what the definition gives, and the library gives what the
+/// file says: every leaf from its inputs, every node, every root and
+/// `trxHash`, every path, and every fold. Written again with
+/// `PSIBASE_WRITE_TRANSACTION_TREE_VECTORS=1`.
+#[test]
+fn the_tree_is_as_the_vectors_say() {
+    if std::env::var_os("PSIBASE_WRITE_TRANSACTION_TREE_VECTORS").is_some() {
+        let mut text = serde_json::to_string_pretty(&made()).unwrap();
+        text.push('\n');
+        std::fs::write(vector_path(), text).unwrap();
+    }
+    let file: Value =
+        serde_json::from_str(&std::fs::read_to_string(vector_path()).unwrap()).unwrap();
+    let text = |v: &Value| v.as_str().unwrap().to_string();
+    let bytes = |v: &Value| unhex(v.as_str().unwrap());
+    let hash = |v: &Value| -> [u8; 32] { unhex(v.as_str().unwrap()).try_into().unwrap() };
+    let number = |v: &Value| v.as_u64().unwrap() as usize;
+    let list_of = |v: &Value| v.as_array().unwrap().iter().map(&bytes).collect::<Vec<_>>();
+
+    let cases = file["cases"].as_array().unwrap();
+    let mut seen_leaves = std::collections::BTreeSet::new();
+    let mut roots = std::collections::BTreeSet::new();
+    for case in cases {
+        let name = text(&case["name"]);
+        let previous = hash(&case["previous"]);
+        let transactions = number(&case["numberOfTransactions"]);
+        let failed = (!case["failedEvents"].is_null()).then(|| bytes(&case["failedEvents"]));
+        let commits = (!case["deltaCommits"].is_null()).then(|| bytes(&case["deltaCommits"]));
+        let large = case.get("leaves").is_none();
+        assert_eq!(large, transactions == LARGE, "{name}");
+
+        // The leaves, from their inputs, as a producer feeds them.
+        let mut hashes = BlockHashes::new(previous);
+        let mut leaves = Vec::new();
+        for i in 0..transactions {
+            let (id, subjective) = if large {
+                (vector_id(i), vector_subjective(i))
+            } else {
+                let listed = &case["transactions"][i];
+                assert_eq!(
+                    hash(&listed["subjectiveDataHash"]),
+                    psibase::subjective_data_hash(&list_of(&listed["subjectiveData"])),
+                    "{name}, transaction {i}"
+                );
+                (hash(&listed["id"]), list_of(&listed["subjectiveData"]))
+            };
+            leaves.push(psibase::transaction_leaf(
+                &id,
+                &psibase::subjective_data_hash(&subjective),
+            ));
+            hashes.push_transaction_id(&id, &subjective);
+        }
+        if let Some(record) = &failed {
+            leaves.push(psibase::failed_events_leaf(record));
+            hashes.push_failed_events(record);
+        }
+        if let Some(packed) = &commits {
+            leaves.push(psibase::delta_commits_leaf(packed));
+            hashes.push_delta_commits(packed);
+        }
+        assert_eq!(leaves.len(), number(&case["numberOfLeaves"]), "{name}");
+        assert_eq!(
+            leaves.len(),
+            transactions + usize::from(failed.is_some()) + usize::from(commits.is_some())
+        );
+        seen_leaves.insert(leaves.len());
+        if !large {
+            assert_eq!(
+                leaves.iter().map(|leaf| leaf.to_vec()).collect::<Vec<_>>(),
+                list_of(&case["leaves"]),
+                "{name}"
+            );
+            assert_eq!(case["transactions"].as_array().unwrap().len(), transactions);
+            // Every node, from its two sides; and no node but these.
+            let nodes = case["nodes"].as_array().unwrap();
+            assert_eq!(nodes.len(), leaves.len().saturating_sub(1), "{name}");
+            for node in nodes {
+                let side = |v: &Value| TreeHash::from_bytes(&bytes(v)).unwrap();
+                assert_eq!(
+                    psibase::tree_node(
+                        &previous,
+                        number(&node["level"]) as u32,
+                        number(&node["index"]) as u32,
+                        &side(&node["left"]),
+                        &side(&node["right"]),
+                    )
+                    .to_vec(),
+                    bytes(&node["value"]),
+                    "{name}: {node}"
+                );
+            }
+            // (the last node is the top one)
+            if let Some(top) = nodes.last() {
+                assert_eq!(top["value"], case["executionRoot"], "{name}");
+            }
+        }
+
+        // The root, three ways, and the header's hash.
+        let root = bytes(&case["executionRoot"]);
+        assert_eq!(
+            root.len(),
+            match leaves.len() {
+                0 => 0,
+                1 => 32,
+                _ => 16,
+            },
+            "{name}"
+        );
+        assert_eq!(bytes_of(hashes.execution_root()), root, "{name}");
+        let mut tree = TransactionTree::new(previous);
+        for leaf in &leaves {
+            tree.push(*leaf);
+        }
+        assert_eq!(bytes_of(tree.root()), root, "{name}");
+        assert_eq!(definition::root(&previous, &leaves), root, "{name}");
+        let proof_hash = hash(&case["proofHash"]);
+        assert_eq!(
+            psibase::trx_hash_of(tree.root().as_ref(), &proof_hash).to_vec(),
+            bytes(&case["trxHash"]),
+            "{name}"
+        );
+        assert_eq!(
+            sha256(&[&root[..], &proof_hash[..]].concat()).to_vec(),
+            bytes(&case["trxHash"]),
+            "{name}"
+        );
+        roots.insert(root.clone());
+
+        // The paths: made, and folded.
+        let paths = case["paths"].as_array().unwrap();
+        if !large {
+            assert_eq!(paths.len(), leaves.len(), "{name}: a path for every leaf");
+        }
+        for listed in paths {
+            let place = number(&listed["place"]);
+            assert_eq!(
+                hash(&listed["leaf"]),
+                leaves[place],
+                "{name}, place {place}"
+            );
+            let path = transaction_tree_path(&leaves, place as u32, &previous).unwrap();
+            assert_eq!(
+                plain(&path),
+                list_of(&listed["path"]),
+                "{name}, place {place}"
+            );
+            assert_eq!(
+                bytes_of(fold_transaction_tree_path(
+                    &leaves[place],
+                    place as u32,
+                    leaves.len() as u32,
+                    &typed(&list_of(&listed["path"])),
+                    &previous,
+                )),
+                root,
+                "{name}, place {place}"
+            );
+        }
+    }
+    // 0 to 9 transactions with and without each section, and the large
+    // block: every number of leaves from 0 to 11, and 812 to 814.
+    assert_eq!(
+        seen_leaves.into_iter().collect::<Vec<_>>(),
+        (0..=11).chain(LARGE..=LARGE + 2).collect::<Vec<_>>()
+    );
+    // No two cases have one root, but the first block's of no and of one
+    // transaction: a tree without a node is the same after any block.
+    assert_eq!(roots.len(), cases.len() - 2);
+
+    // The folds: the library gives what the file says for each, a root
+    // or none.
+    let folds = file["folds"].as_array().unwrap();
+    let (mut roots, mut others, mut none) = (0, 0, 0);
+    for fold in folds {
+        let what = text(&fold["what"]);
+        let hashes = list_of(&fold["path"]);
+        // A hash that is neither 32 nor 16 bytes is no hash of a path.
+        let path: Option<Vec<TreeHash>> = hashes.iter().map(|h| TreeHash::from_bytes(h)).collect();
+        let folded = path.and_then(|path| {
+            fold_transaction_tree_path(
+                &hash(&fold["leaf"]),
+                number(&fold["place"]) as u32,
+                number(&fold["numberOfLeaves"]) as u32,
+                &path,
+                &hash(&fold["previous"]),
+            )
+        });
+        let expected = (!fold["folded"].is_null()).then(|| bytes(&fold["folded"]));
+        assert_eq!(folded.map(|f| f.as_bytes().to_vec()), expected, "{what}");
+        let is_the_root = fold["isTheRoot"].as_bool().unwrap();
+        assert_eq!(
+            expected == Some(bytes(&fold["executionRoot"])),
+            is_the_root,
+            "{what}"
+        );
+        match (&expected, is_the_root) {
+            (Some(_), true) => roots += 1,
+            (Some(_), false) => others += 1,
+            (None, _) => none += 1,
+        }
+        // The root named is that of the case named.
+        let of = cases
+            .iter()
+            .find(|case| case["name"] == fold["of"])
+            .unwrap();
+        assert_eq!(of["executionRoot"], fold["executionRoot"], "{what}");
+    }
+    assert!(
+        roots >= 6 && others >= 5 && none >= 9,
+        "{roots} {others} {none}"
+    );
+
+    // The file is what this test would write.
+    assert_eq!(
+        file,
+        made(),
+        "run with PSIBASE_WRITE_TRANSACTION_TREE_VECTORS=1"
+    );
 }
