@@ -147,16 +147,15 @@ test("a time: today the clock, this year the day and the clock, earlier the day 
 
 test("what it was signed with: the block it named, and a time or a sequence", () => {
     assert.deepEqual(ways.signedWith(row()), []);
-    assert.deepEqual(ways.signedWith(row({ tapos: { expiration: 1797602408, refBlockIndex: 37, refBlockSuffix: 0x9a3c0001, flags: 0 } })), [
-        ["Names block", "slot 37, ending 9a3c0001"],
+    // (The header's four members, doc/consensus/claims.md: one byte names the block, and no part of its id is carried.)
+    assert.deepEqual(ways.signedWith(row({ tapos: { expiration: 1797602408, flags: 0, refBlockIndex: 37, claimBudget: 8192 } })), [
+        ["Names block", "slot 37"],
         ["Good until", "2026-12-18T14:00:08Z"],
     ]);
-    // (A suffix with its top bit set read as a signed number is still eight hex digits.)
-    assert.equal(ways.signedWith(row({ tapos: { expiration: 1, refBlockIndex: 0, refBlockSuffix: -1, flags: 0 } }))[0][1], "slot 0, ending ffffffff");
     // A sequenced transaction carries its sequence where the time would be: the flag is the library's.
     const tapos = readFileSync(join(__dirname, "../../CommonApi/common/packages/common-lib/src/tapos.ts"), "utf8");
     assert.match(tapos, /SEQUENCED_FLAG = 1 << 1;/);
-    assert.deepEqual(ways.signedWith(row({ tapos: { expiration: 1234567, refBlockIndex: 1, refBlockSuffix: 16, flags: 2 } }))[1], ["Sequence", "1,234,567"]);
+    assert.deepEqual(ways.signedWith(row({ tapos: { expiration: 1234567, flags: 2, refBlockIndex: 1, claimBudget: 8192 } }))[1], ["Sequence", "1,234,567"]);
 });
 
 test("a count has separators and is never a word", () => {

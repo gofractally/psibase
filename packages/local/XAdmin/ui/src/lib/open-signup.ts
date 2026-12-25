@@ -2,22 +2,24 @@
 // made on the key the node signs as it with, given fuel, accepts the
 // network's token (its own act, which the node signs), and is given a
 // balance to hand out. What is the PRODUCER'S ACCOUNT's to do (making the
-// account, paying it) is two transactions sent as that account. Each is
-// built here (the page's wasm), its digest is signed by the key of the
-// node's vault that signs for the producer's account
-// (`node.account.producer`) after ONE TOUCH of the admin's passkey, and it
-// is pushed and waited for until it is in a block. No key is in the page.
+// account, paying it) is two transactions sent as that account. For each,
+// the admin's passkey is touched ONCE; then the chain's head is read and
+// the transaction is built here for it (the page's wasm); what a key signs
+// for it is signed by the key of the node's vault that signs for the
+// producer's account (`node.account.producer`), and it is pushed and
+// waited for until it is in a block (src/lib/producer-send.ts: the order).
+// No key is in the page.
 //
 // Nothing here needs the producers' own authority (`root`): an account may
 // make another of eight characters or more.
 //
-// The transactions are SEQUENCED (gofractally/psibase#2512): a person's
-// touch may take longer than the few seconds a hash-mode one lives.
+// The transactions are SEQUENCED (gofractally/psibase#2512).
 import { siblingUrl } from "@psibase/common-lib";
 import { transactions } from "wasm-transpiled";
 
 import { adminFetch } from "./admin-fetch";
 import { type Passkeys, fromBase64Url, toBase64Url } from "./admin-login";
+import { type BuilderHead, sendAsProducer, signingHead } from "./producer-send";
 import { pushToBlock } from "./push-to-block";
 import { type InviterInfo, signupAdmin } from "./signup-admin";
 import { amountUnits } from "./signup-amounts";
@@ -55,20 +57,6 @@ const post = async (path: string, body: unknown): Promise<Response> => {
     return reply;
 };
 
-/** The chain's head, for a transaction signed now. */
-const head = async () => {
-    const reply = await adminFetch(siblingUrl(null, "transact", "/common/tapos/head"), {
-        method: "GET",
-        headers: { Accept: "application/json" },
-    });
-    if (!reply.ok) throw new Error(`The chain did not say where its head is (${reply.status}).`);
-    const h = await reply.json();
-    const seconds = Math.floor(Date.parse(h.time) / 1000);
-    if (!Number.isInteger(h.refBlockIndex) || !Number.isInteger(h.refBlockSuffix) || !Number.isFinite(seconds))
-        throw new Error("The chain's answer about its head is not one.");
-    return { refBlockIndex: h.refBlockIndex as number, refBlockSuffix: h.refBlockSuffix as number, timeSeconds: seconds };
-};
-
 /** Who signs as the producer's account, and how the page is told what is being done. */
 export interface AsProducer {
     /** The producer's account: the node's configured producer name. */
@@ -81,35 +69,36 @@ export interface AsProducer {
 }
 
 /**
- * TRANSACTIONS AS THE PRODUCER'S ACCOUNT: `send` builds one (the page's
- * wasm, given the chain's head), has its digest signed by the vault's key
- * for the producer's account after ONE TOUCH of the admin's passkey,
- * pushes it and waits until it is in a block. `producerKey`: that key's
+ * TRANSACTIONS AS THE PRODUCER'S ACCOUNT: `send` asks for ONE TOUCH of the
+ * admin's passkey, THEN reads the chain's signing head, builds the
+ * transaction for it (the page's wasm), has what a key signs for it signed
+ * by the vault's key for the producer's account, pushes it and waits until
+ * it is in a block (src/lib/producer-send.ts). `producerKey`: that key's
  * public half, which a builder names as the transaction's claim.
  */
 export const asProducer = async (how: AsProducer) => {
     const vault = vaultAdmin();
     const producerKey = await accountKeyPem(post, PRODUCER_ACCOUNT_KEY);
-    const send = async (what: string, build: (at: Awaited<ReturnType<typeof head>>) => Uint8Array) => {
-        how.progress(how.development ? `${what}.` : `${what}: touch your passkey to sign as ${how.producer}.`);
-        const transaction = build(await head());
-        const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", transaction as BufferSource));
-        const body = {
-            label: PRODUCER_ACCOUNT_KEY,
-            value: toBase64Url(digest),
-            ...(how.development ? {} : { touch: await vault.touch(how.passkeys) }),
-        };
-        const answer = await (await post("/vault/sign-as-accounts", body)).json();
-        const proofs = (Array.isArray(answer?.signatures) ? answer.signatures : []).map((s: string) => fromBase64Url(s));
-        if (proofs.length !== 1 || proofs[0].length !== 64) throw new Error("The node's vault gave no signature.");
-        how.progress(`${what}: sent, waiting for a block.`);
-        const trace = await pushToBlock(
-            (address, init) => adminFetch(address, init as never),
-            siblingUrl(null, "transact", "/push_transaction?wait_for=block"),
-            transactions.signed(transaction, proofs),
-        );
-        if (trace.error) throw new Error(`${what}: ${trace.error}`);
-    };
+    const send = (what: string, build: (at: BuilderHead) => Uint8Array) =>
+        sendAsProducer({
+            what,
+            producer: how.producer,
+            ...(how.development ? {} : { touch: () => vault.touch(how.passkeys) }),
+            head: () => signingHead((address, init) => adminFetch(address, init), siblingUrl(null, "transact", "/common/tapos/head")),
+            build,
+            sign: async (signedHash, touch) => {
+                const body = { label: PRODUCER_ACCOUNT_KEY, value: toBase64Url(signedHash), ...(touch ? { touch } : {}) };
+                const answer = await (await post("/vault/sign-as-accounts", body)).json();
+                return (Array.isArray(answer?.signatures) ? answer.signatures : []).map((s: string) => fromBase64Url(s));
+            },
+            push: (transaction, proofs) =>
+                pushToBlock(
+                    (address, init) => adminFetch(address, init as never),
+                    siblingUrl(null, "transact", "/push_transaction?wait_for=block"),
+                    transactions.signed(transaction, proofs),
+                ),
+            progress: how.progress,
+        });
     return { send, producerKey };
 };
 

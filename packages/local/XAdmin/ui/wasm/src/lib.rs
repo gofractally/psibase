@@ -347,24 +347,44 @@ fn public_key(pem: String) -> Result<AnyPublicKey, String> {
     parse_public_key_pem(Some(pem))?.ok_or_else(|| "no key".to_string())
 }
 
+/// What a builder says where the chain's limit does not cover the check of
+/// one signature: nothing is built, and never a transaction with a claim
+/// and the budget 0.
+const LIMIT_TOO_SMALL: &str = "the chain's limit for proofs does not cover one signature";
+
 /// A sequenced transaction of `sender` (the sender of its first action)
-/// with one claim, the sender's key.
+/// with one claim, the sender's key, in the form of
+/// doc/consensus/claims.md (section 2): it names the block the head gives,
+/// its sequence is the head's time in seconds, and its budget for proofs is
+/// the smallest that covers one setup and the check of one signature under
+/// the pair the head gives (never a pair of the page's own).
 fn sequenced(
     sender: AccountNumber,
     key: &AnyPublicKey,
     actions: Vec<Action>,
     at: &Head,
-) -> Vec<u8> {
+) -> Result<Vec<u8>, String> {
+    // (Before a sequence is taken: a transaction that is not built uses none.)
+    let budget = claim_gas::budget(
+        claim_gas::Pair {
+            limit: at.claim_gas_limit,
+            setup: at.claim_gas_setup,
+        },
+        &[claim_gas::SIGNATURE_CHECK],
+    )
+    .ok_or_else(|| LIMIT_TOO_SMALL.to_string())?;
     let transaction = Transaction {
-        tapos: Tapos::sequenced(
-            next_sequence(sender, TimePointSec::from_ticks(at.time_seconds as i64)),
-            at.ref_block_index,
-            at.ref_block_suffix,
-        ),
+        tapos: Tapos {
+            claimBudget: budget,
+            ..Tapos::sequenced(
+                next_sequence(sender, TimePointSec::from_ticks(at.time_seconds as i64)),
+                at.ref_block_index,
+            )
+        },
         actions,
         claims: vec![key.key.clone()],
     };
-    psio::to_pssz(&transaction)
+    Ok(psio::to_pssz(&transaction))
 }
 
 fn payment(
@@ -408,12 +428,7 @@ impl Transactions for XAdminPlugin {
                 "fuel for the sign-up account",
             )?,
         ];
-        Ok(sequenced(
-            producer,
-            &public_key(producer_key)?,
-            actions,
-            &at,
-        ))
+        sequenced(producer, &public_key(producer_key)?, actions, &at)
     }
 
     fn pay(
@@ -434,12 +449,7 @@ impl Transactions for XAdminPlugin {
             amount,
             &memo,
         )?];
-        Ok(sequenced(
-            producer,
-            &public_key(producer_key)?,
-            actions,
-            &at,
-        ))
+        sequenced(producer, &public_key(producer_key)?, actions, &at)
     }
 
     fn signed(transaction: Vec<u8>, proofs: Vec<Vec<u8>>) -> Result<Vec<u8>, String> {
@@ -665,6 +675,109 @@ mod tests {
         let refused =
             XAdminPlugin::resolve_packages(bad.to_string(), vec!["A".to_string()]).unwrap_err();
         assert!(refused.contains("not a content id"), "{refused}");
+    }
+
+    // A TRANSACTION AS THE PRODUCER'S ACCOUNT, in the form of
+    // doc/consensus/claims.md (sections 2 and 6): the four tests below
+    // build a payment for a head and read its header back. Each sends as an
+    // account of its own, since the sequence of one account goes up with
+    // every transaction built for it.
+
+    /// The head of a chain at 2027-01-15T08:00:00Z that names its block at
+    /// index 3, under the pair (`limit`, the setup a chain boots with).
+    fn head_under(limit: u64) -> Head {
+        Head {
+            ref_block_index: 3,
+            time_seconds: 1_800_000_000,
+            claim_gas_limit: limit,
+            claim_gas_setup: claim_gas::DEFAULT_SETUP,
+        }
+    }
+
+    /// The header of a payment of `producer` built for `at`.
+    fn header_of_payment(producer: &str, at: Head) -> Tapos {
+        let packed = XAdminPlugin::pay(
+            producer.into(),
+            p256_pem(),
+            "payee".into(),
+            1,
+            5,
+            "a payment".into(),
+            at,
+        )
+        .unwrap();
+        psio::from_pssz::<Transaction>(&packed).unwrap().tapos
+    }
+
+    /// (The faults: a block other than the head's named; not sequenced.)
+    #[test]
+    fn a_payment_is_sequenced_and_names_the_block_the_head_gives() {
+        let tapos = header_of_payment("payer-block", head_under(claim_gas::DEFAULT_LIMIT));
+        assert_eq!(
+            (tapos.flags, tapos.refBlockIndex),
+            (Tapos::SEQUENCED_FLAG, 3)
+        );
+    }
+
+    /// (The fault: a sequence counted from anything but the head's time.)
+    #[test]
+    fn a_payments_sequence_is_the_heads_time_in_seconds() {
+        let tapos = header_of_payment("payer-time", head_under(claim_gas::DEFAULT_LIMIT));
+        assert_eq!(tapos.expiration.ticks(), 1_800_000_000);
+    }
+
+    /// (The faults: no budget stated, as before the header had one; a
+    /// budget counted in a pair that is not the head's.)
+    #[test]
+    fn a_payments_budget_covers_one_setup_and_one_signature_check_under_the_heads_pair() {
+        for (producer, limit) in [
+            ("payer-covers-a", claim_gas::DEFAULT_LIMIT),
+            ("payer-covers-b", 2 * claim_gas::DEFAULT_LIMIT),
+        ] {
+            let tapos = header_of_payment(producer, head_under(limit));
+            let pair = claim_gas::Pair { limit, setup: claim_gas::DEFAULT_SETUP };
+            assert_eq!(
+                claim_gas::settle(pair, tapos.claimBudget, &[claim_gas::SIGNATURE_CHECK]).err(),
+                None,
+                "limit {limit}"
+            );
+        }
+    }
+
+    /// (The fault: more stated than is needed, which the sender is billed.)
+    #[test]
+    fn a_payments_budget_is_the_smallest_that_covers_it() {
+        for (producer, limit) in [
+            ("payer-least-a", claim_gas::DEFAULT_LIMIT),
+            ("payer-least-b", 2 * claim_gas::DEFAULT_LIMIT),
+        ] {
+            let tapos = header_of_payment(producer, head_under(limit));
+            let pair = claim_gas::Pair { limit, setup: claim_gas::DEFAULT_SETUP };
+            assert_eq!(
+                claim_gas::settle(pair, tapos.claimBudget.saturating_sub(1), &[claim_gas::SIGNATURE_CHECK]),
+                Err(claim_gas::Refusal::RunOver),
+                "limit {limit}"
+            );
+        }
+    }
+
+    /// (The fault: a transaction with a claim built with the budget 0, or
+    /// with the whole limit, where the limit does not cover one signature.)
+    #[test]
+    fn where_the_chains_limit_does_not_cover_one_signature_nothing_is_built() {
+        let refused = XAdminPlugin::pay(
+            "payer-limit".into(),
+            p256_pem(),
+            "payee".into(),
+            1,
+            5,
+            "a payment".into(),
+            head_under(claim_gas::SIGNATURE_CHECK),
+        );
+        assert_eq!(
+            refused,
+            Err("the chain's limit for proofs does not cover one signature".to_string())
+        );
     }
 
     /// A P-256 public key, PEM (a fixed one: the generator point).
