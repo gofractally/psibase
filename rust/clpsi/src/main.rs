@@ -36,6 +36,7 @@ mod reflect;
 mod refusal;
 mod screen;
 mod signin;
+mod site_changed;
 mod told;
 mod tui;
 mod vaultd;
@@ -654,6 +655,7 @@ async fn driver(context: &mut Context_) -> Result<Driver> {
     let apps = apps::Apps {
         engine: wasm::engine()?,
         dev: context.dev.clone(),
+        site: std::sync::Arc::new(context.args.clone()),
         node: context.args.clone(),
         home: context.home.clone(),
         running: Default::default(),
