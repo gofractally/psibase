@@ -57,7 +57,64 @@ pub const LOCAL_BUILD_TABLE: NativeTable = 28;
 /// [`MarkedOutletRow`]: subjective, in `nativeSubjective`; x-notify's.
 pub const MARKED_OUTLET_TABLE: NativeTable = 29;
 
+/// The record of recent blocks ([`RecentBlockRow`]): the node's alone.
+pub const RECENT_BLOCK_TABLE: NativeTable = 30;
+
 pub const NATIVE_TABLE_PRIMARY_INDEX: NativeIndex = 0;
+
+/// The key of the row of one slot of the record of recent blocks: the
+/// table (2 bytes), the index (1 byte), the slot (1 byte).
+pub fn recent_block_key(slot: u8) -> (NativeTable, NativeIndex, u8) {
+    (RECENT_BLOCK_TABLE, NATIVE_TABLE_PRIMARY_INDEX, slot)
+}
+
+/// The record of recent blocks (`doc/consensus/claims-build.md`, 2.2): the
+/// id of the block a transaction names with `Tapos::refBlockIndex`, by
+/// slot. A block that becomes the head is written to each slot its number
+/// writes ([`crate::recent_block_slots`]), where the status row is written
+/// at the end of the block. Written by the node, never by a service, and
+/// never removed. 33 bytes packed.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+#[psio(definition_will_not_change)]
+pub struct RecentBlockRow {
+    pub slot: u8,
+    pub blockId: Checksum256,
+}
+
+impl RecentBlockRow {
+    pub const DB: crate::DbId = crate::DbId::Native;
+
+    pub fn key(&self) -> (NativeTable, NativeIndex, u8) {
+        recent_block_key(self.slot)
+    }
+
+    /// Whether the block this row's id names is one that writes the row's
+    /// slot. An id begins with its block's number, most significant byte
+    /// first; no block has a number under the chain's first.
+    pub fn block_writes_its_slot(&self) -> bool {
+        let num = u32::from_be_bytes([
+            self.blockId[0],
+            self.blockId[1],
+            self.blockId[2],
+            self.blockId[3],
+        ]);
+        let (recent, old) = crate::recent_block_slots(num);
+        num >= crate::FIRST_BLOCK && (self.slot == recent || old == Some(self.slot))
+    }
+}
 
 /// The key of a producer's commit to the delta set at a checkpoint: the
 /// table (2 bytes), the index (1 byte), the checkpoint (4 bytes) and the

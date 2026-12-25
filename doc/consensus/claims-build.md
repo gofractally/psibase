@@ -91,7 +91,9 @@ signatures) are unchanged: they hand over what they hand over today.
   today's text for a block that does not exist. Everything else stays as #2512 has it, with
   one change decided on 24 Dec: a SEQUENCED transaction may use the old form (index 128 or
   more); its life is then the slot's, and the 120-block rule applies to the short form only.
-- `BlockSummary` and `headTapos` go: nothing reads them any more.
+- `headTapos` goes, and `BlockSummary` loses its suffixes: it stays as `{blockNum}`, which
+  `startBlock` puts and `checkTapos` reads to know that `startBlock` ran in this block (and,
+  absent, that the chain is in its first block).
 
 ### 2.5 RTransact, CommonApi and the node-local signers
 
