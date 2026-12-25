@@ -428,7 +428,7 @@ TEST_CASE("delta attest: the rows of native", "[delta-attest][native]")
 }
 
 // A block with commits to delta sets: the section is the last member, the
-// execution hash covers it after the record of failed events, and the
+// transaction tree covers it after the record of failed events, and the
 // stored block has it as a fifth part
 TEST_CASE("delta attest: blocks with commits", "[delta-attest][block-sections][stored]")
 {

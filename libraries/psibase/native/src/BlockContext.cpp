@@ -1232,7 +1232,7 @@ namespace psibase
          // The record of failed events is a section of the block
          // (Block::failedEvents; doc/consensus/header-v2.md, section 10),
          // written here by the node that produces the block and covered
-         // by the execution hash. Present exactly when an index request
+         // by the transaction tree. Present exactly when an index request
          // of the block failed.
          if (isProducing)
          {

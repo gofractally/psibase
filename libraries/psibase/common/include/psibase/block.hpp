@@ -712,12 +712,12 @@ namespace psibase
       // index service did not index): a section of its own, written when
       // the index threads have finished the block. Present exactly when
       // an index request of the block failed. The header's trxHash
-      // covers it through the execution hash (header-v2.md, section 10).
+      // covers it through the transaction tree (header-v2.md, section 10).
       std::optional<std::vector<char>> failedEvents;
       // The commits to delta sets this block includes
       // (delta-set-attestation.md, C2), in the order the block applies
       // them. Present exactly when the block includes one. The header's
-      // trxHash covers the section through the execution hash, after the
+      // trxHash covers the section through the transaction tree, after the
       // record of failed events.
       std::optional<std::vector<DeltaCommit>> deltaCommits;
       PSIO_REFLECT(Block,

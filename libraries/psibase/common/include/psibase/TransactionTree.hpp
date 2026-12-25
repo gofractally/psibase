@@ -100,10 +100,11 @@ namespace psibase
 
    // The path of leaf `index`: the other side of each node from the
    // leaf up to the top, bottom first. Empty for a tree of one leaf.
-   // `index` must be below the number of leaves.
-   std::vector<TreeHash> transactionTreePath(const Checksum256&           previous,
-                                             std::span<const Checksum256> leaves,
-                                             std::uint32_t                index);
+   // Nothing when there is no such place: `index` is not below the
+   // number of leaves.
+   std::optional<std::vector<TreeHash>> transactionTreePath(const Checksum256&           previous,
+                                                            std::span<const Checksum256> leaves,
+                                                            std::uint32_t                index);
 
    // The root that `leaf` at `index` of `count` leaves and `path` fold
    // to. Nothing if there is no such place, or the path has not the

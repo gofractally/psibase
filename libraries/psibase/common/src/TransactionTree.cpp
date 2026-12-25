@@ -156,14 +156,14 @@ namespace psibase
       return hash.digest();
    }
 
-   std::vector<TreeHash> transactionTreePath(const Checksum256&           previous,
-                                             std::span<const Checksum256> leaves,
-                                             std::uint32_t                index)
+   std::optional<std::vector<TreeHash>> transactionTreePath(const Checksum256&           previous,
+                                                            std::span<const Checksum256> leaves,
+                                                            std::uint32_t                index)
    {
       std::vector<TreeHash> path;
       std::uint32_t         a = 0, b = static_cast<std::uint32_t>(leaves.size());
       if (index >= b)
-         return path;
+         return std::nullopt;
       // From the top down; the path is from the leaf up
       while (b - a > 1)
       {
@@ -179,7 +179,7 @@ namespace psibase
             a += k;
          }
       }
-      return {path.rbegin(), path.rend()};
+      return std::vector<TreeHash>{path.rbegin(), path.rend()};
    }
 
    std::optional<TreeHash> foldTransactionTreePath(const Checksum256&        previous,

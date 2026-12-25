@@ -209,7 +209,7 @@ TEST_CASE("transaction tree: the vectors", "[transaction-tree][vectors]")
          REQUIRE(place < leaves.size());
          CHECK(leaves[place] == checksum(p["leaf"]));
          const auto path = pathOf(p["path"]);
-         CHECK(transactionTreePath(previous, leaves, place) == path);
+         CHECK(transactionTreePath(previous, leaves, place) == std::optional{path});
          const auto folded = foldTransactionTreePath(
              previous, leaves[place], place, static_cast<std::uint32_t>(leaves.size()), path);
          REQUIRE(folded.has_value());

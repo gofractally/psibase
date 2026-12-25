@@ -282,7 +282,9 @@ TEST_CASE("A path folds to the root for every leaf of every tree from 1 to 70 le
       for (std::uint32_t i = 0; i < count; ++i)
       {
          INFO("leaf " << i << " of " << count);
-         const auto path = transactionTreePath(previous, leaves, i);
+         const auto made = transactionTreePath(previous, leaves, i);
+         REQUIRE(made.has_value());
+         const auto& path = *made;
          const auto top  = foldTransactionTreePath(previous, leaves[i], i, count, path);
          REQUIRE(top.has_value());
          CHECK(*top == root);
@@ -371,7 +373,9 @@ TEST_CASE("A path proves its leaf and the leaf's place, and nothing folds a wron
       for (std::uint32_t i = 0; i < count; ++i)
       {
          INFO("leaf " << i << " of " << count);
-         const auto path = transactionTreePath(previous, leaves, i);
+         const auto made = transactionTreePath(previous, leaves, i);
+         REQUIRE(made.has_value());
+         const auto& path = *made;
          auto folds = [&](const Checksum256& leaf, std::uint32_t index, std::uint32_t n,
                           const std::vector<TreeHash>& p, const Checksum256& prev = previousOf(0x33))
          {
@@ -432,6 +436,34 @@ TEST_CASE("A path proves its leaf and the leaf's place, and nothing folds a wron
 // node is of level 32 (index 0), and the split and the indices are
 // counted past 32 bits. What is expected is the definition in 64 bits
 // (tree_by_hand.hpp).
+TEST_CASE("There is no path to a place the tree does not have", "[transaction-tree]")
+{
+   const auto previous = previousOf(0x44);
+   // One leaf: the path to it is there and has no step. That is not
+   // the same answer as "no such place".
+   {
+      const auto leaves = leavesOf(1);
+      const auto only   = transactionTreePath(previous, leaves, 0);
+      REQUIRE(only.has_value());
+      CHECK(only->empty());
+      CHECK(!transactionTreePath(previous, leaves, 1).has_value());
+   }
+   for (std::uint32_t count : {0u, 1u, 2u, 3u, 8u, 13u})
+   {
+      const auto leaves = leavesOf(count);
+      for (std::uint32_t place : {count, count + 1, count + 64, 0xffffffffu})
+      {
+         INFO("place " << place << " of " << count);
+         CHECK(!transactionTreePath(previous, leaves, place).has_value());
+      }
+      for (std::uint32_t place = 0; place < count; ++place)
+      {
+         INFO("place " << place << " of " << count);
+         CHECK(transactionTreePath(previous, leaves, place).has_value());
+      }
+   }
+}
+
 TEST_CASE("A path in a tree of more than 2^31 leaves folds as the definition says",
           "[transaction-tree]")
 {
