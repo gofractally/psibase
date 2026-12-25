@@ -21,7 +21,7 @@ use psibase_client_plugin::names;
 use psibase_client_plugin::store::Store;
 use psibase_client_plugin::term::{self, Frame};
 use psibase_client_plugin::{failure, kind};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::str::FromStr;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -220,11 +220,18 @@ pub enum Msg {
         app: String,
         lines: Vec<String>,
     },
-    /// A subscription that was held back is due.
+    /// A subscription whose answer was of too early a block
+    /// (`--at-least-block`) is asked for again now.
     Subscribe(events::Command),
     /// A plugin's call that waited to learn how its service takes a
     /// query ([`crate::pql`]): that is known now.
     DoorKnown(HostCall),
+    /// The same call when that could not be learned: its query could not
+    /// be made ready.
+    NotReady {
+        call: HostCall,
+        error: anyhow::Error,
+    },
     /// The modules that are no longer what their app has: (service, file).
     Modules(Vec<(String, String)>),
     /// A transaction of this session was applied: what its reply said.
@@ -924,17 +931,47 @@ fn push_after(floor: u32, told_of: u32, session: bool) -> Option<u32> {
     Some(floor.max(told_of)).filter(|block| session && *block > 0)
 }
 
-/// How long an app's next subscription is held back after `failures` of
-/// its subscriptions in a row came to nothing (the node refused the query,
-/// the answer could not be read with what the query was compiled with, or
-/// the plugin let go of the answer at once: it could not read it): 3 s,
-/// then twice as long each time, at most a minute. The schedule is the
-/// host's, for every plugin; a plugin asks again at once and never spins.
-pub fn retry_after(failures: u32) -> Duration {
-    match failures {
-        0 => Duration::ZERO,
-        n => Duration::from_secs((3u64 << (n - 1).min(5)).min(60)),
-    }
+/// A subscription that was answered and has been kept since for this long
+/// (milliseconds) was of use to its plugin: let go of later it is no
+/// failure, and it ends the app's row and count ([`Driver::let_go`]). The
+/// browser host's `KEPT_MS` (host.ts): one rule for both hosts.
+const KEPT_MS: u64 = 1000;
+
+/// How many subscriptions in a row an app's plugin may let go of as soon
+/// as each was answered before the app's next ones are held WHATEVER THEY
+/// ASK: at the eighth. A plugin that changes its query in every turn would
+/// otherwise ask the node in every turn. The browser host's `SHORT_ROW`.
+const SHORT_ROW: u32 = 8;
+
+/// WHY the bar says "not live" where the app in front has a subscription
+/// that is held ([`Driver::said_to`]): the browser host's `HELD_REASON`,
+/// word for word.
+const HELD_REASON: &str = "updates are on hold until your next action here";
+
+/// What a plugin asked to subscribe to, AS THE PLUGIN MADE THE REQUEST: its
+/// content type and its body, compared exactly (the browser host's
+/// `sameAs`). How the same query asked again is known.
+type Asks = (String, Vec<u8>);
+
+/// AN APP WHOSE SUBSCRIPTIONS CAME TO NOTHING, one after another (the
+/// browser host's `failedSubs`): what holds its next ones
+/// ([`Driver::held_now`]) and for how long at least ([`Driver::wait_of`]).
+struct Failed {
+    /// How many in the row count for the wait.
+    count: u32,
+    /// When the last came to nothing, by the driver's clock.
+    at: u64,
+    /// A moment after the wait passed the app's subscriptions on: none of
+    /// its is held until the next comes to nothing.
+    passed: bool,
+    /// How many of the row were answered and let go of at once.
+    short: u32,
+    /// The queries that are held when they are asked again: each one the
+    /// plugin let go of as soon as it was answered. None: EVERY query of
+    /// the app's is held (the node refused one, one could not be made
+    /// ready, an answer could not be read, nobody is signed in, or the
+    /// row is at its bound).
+    same: Option<HashSet<Asks>>,
 }
 
 /// How often an answer of too early a block is asked for again, and how
@@ -1040,9 +1077,6 @@ fn subscription(
         content_type,
     })
 }
-
-/// A subscription is good once it has lived this long after its answer.
-const PROVEN_AFTER: Duration = Duration::from_secs(2);
 
 /// A question only clpsi asks: drawn by clpsi, answered to clpsi.
 #[derive(Debug, Clone)]
@@ -1181,7 +1215,12 @@ struct Sub {
     asked_again: u32,
     /// The block its query was answered at, once it was.
     answered: Option<u32>,
-    answered_at: Option<Instant>,
+    /// When its query was answered, by the driver's clock. None: not yet;
+    /// or it is the chain's head, which is no query of a service: nothing
+    /// that can come to nothing or be of use ([`Driver::let_go`]).
+    at: Option<u64>,
+    /// What its plugin asked for, as the plugin made the request.
+    request: Asks,
     /// `--at-least-block` of the terminal whose request led to it.
     at_least: u32,
     /// The last block the subscriber was sent an update of.
@@ -1344,9 +1383,22 @@ pub struct Driver {
     socket: Option<mpsc::UnboundedSender<events::Command>>,
     subs: HashMap<u32, Sub>,
     next_sub: u32,
-    /// By app: how many of its subscriptions in a row came to nothing, and
-    /// when the last did. See [`retry_after`].
-    failed_subs: HashMap<String, (u32, Instant)>,
+    /// By app: its subscriptions that came to nothing, one after another.
+    failed_subs: HashMap<String, Failed>,
+    /// THE SUBSCRIPTIONS THAT ARE HELD ([`Driver::held_now`]), by the
+    /// number of the plugin's call, which stays open: the call as it was
+    /// made, to be made again when a moment passes it on
+    /// ([`Driver::pass_on`]). One its plugin lets go of is dropped.
+    held: BTreeMap<u64, HostCall>,
+    /// The held call that is being passed on now: it is not held again
+    /// for what held it.
+    passing: Option<u64>,
+    /// THE SUBSCRIPTIONS THAT WERE HELD, ARE PASSED ON AND ARE NOT ANSWERED
+    /// YET (the plugin's call, and its app): from the moment that passed
+    /// one on until the node's answer to it. Nothing of the app is
+    /// followed until then ([`Driver::said_to`]). The browser host's
+    /// `passedOn`.
+    passed_on: BTreeMap<u64, String>,
     /// How often the running modules are compared with what their apps
     /// have now (`CLPSI_MODULE_CHECK_MS`; default a minute), when that was
     /// last done, and whether it is being done.
@@ -2156,6 +2208,9 @@ impl Driver {
             subs: HashMap::new(),
             next_sub: 0,
             failed_subs: HashMap::new(),
+            held: BTreeMap::new(),
+            passing: None,
+            passed_on: BTreeMap::new(),
             module_check: Duration::from_millis(
                 std::env::var("CLPSI_MODULE_CHECK_MS")
                     .ok()
@@ -2339,6 +2394,13 @@ impl Driver {
         // A key takes the view's pending wake back: what it waited for was typed.
         if method == "key" {
             self.wake(seat, app, 0);
+        }
+        // A key, or a press of the pointer, that the person at this
+        // terminal gave the app's view: a moment of that app's, taken
+        // BEFORE the view hears of it, so that what the key causes is
+        // asked for too ([`Driver::moment`]).
+        if (method == "key" || method == "mouse") && self.view_at(seat, app) {
+            self.moment(app);
         }
         match self.views.as_mut() {
             Some(views) => views.notify(seat, app, method, body),
@@ -2748,6 +2810,12 @@ impl Driver {
                 }
             }
             Msg::DoorKnown(call) => self.host_call(call),
+            // (A subscription is the only call that waits for this.) It
+            // came to nothing, as one the node refused.
+            Msg::NotReady { call, error } => {
+                self.sub_failed(&call.app);
+                self.done(call.id, Err(error));
+            }
             Msg::Subscribe(command) => {
                 // Still wanted (its asker may have ended meanwhile)?
                 let wanted = match &command {
@@ -2787,17 +2855,15 @@ impl Driver {
             events::Event::Head(head) => {
                 self.told_of = self.told_of.max(head.block);
                 self.head = Some(head);
-                // A subscription that has lived a while is a good one.
-                let proven: Vec<String> = self
+                // A subscription that was kept is a good one: the end of
+                // its app's row and count.
+                let kept: Vec<String> = self
                     .subs
                     .values()
-                    .filter(|s| {
-                        s.answered_at
-                            .map_or(false, |at| at.elapsed() >= PROVEN_AFTER)
-                    })
-                    .map(|s| s.app.clone())
+                    .filter(|sub| self.kept_long(sub))
+                    .map(|sub| sub.app.clone())
                     .collect();
-                for app in proven {
+                for app in kept {
                     self.failed_subs.remove(&app);
                 }
                 // The block moved on for everybody, also for those it held
@@ -2827,6 +2893,7 @@ impl Driver {
                     self.told_of = self.told_of.max(block);
                 }
                 let applied = self.floor(None);
+                let now = self.now();
                 let Some(entry) = self.subs.get_mut(&sub) else {
                     return;
                 };
@@ -2881,11 +2948,11 @@ impl Driver {
                         let app = entry.app.clone();
                         self.subs.remove(&sub);
                         self.node.doors.forget(&app);
-                        // IT CAME TO NOTHING, as a refusal does: the plugin's
-                        // next subscription is held back on the host's
-                        // schedule (3 s, then twice as long), so a service
-                        // that goes on answering what cannot be read is not
-                        // asked as fast as its plugin asks again.
+                        // IT CAME TO NOTHING, as a refusal does: the app's
+                        // next subscriptions are held ([`Driver::held_now`]),
+                        // so a service that goes on answering what cannot
+                        // be read is not asked as fast as its plugin asks
+                        // again.
                         self.sub_failed(&app);
                         if let Some(socket) = &self.socket {
                             let _ = socket.send(events::Command::Unsubscribe { sub });
@@ -2899,7 +2966,12 @@ impl Driver {
                     }
                 };
                 entry.answered = Some(block);
-                entry.answered_at = Some(Instant::now());
+                // (That it was answered does not yet say it was of use to
+                // the plugin: `let_go`.)
+                entry.at = Some(now);
+                // (One that was held and passed on is answered now: what
+                // its app shows is followed again, [`Driver::said_to`].)
+                self.passed_on.remove(&call);
                 entry.told = block;
                 let update = host::Update {
                     block,
@@ -2912,12 +2984,6 @@ impl Driver {
             events::Event::Events { sub, block, bodies } => {
                 self.told_of = self.told_of.max(block);
                 if let Some(entry) = self.subs.get_mut(&sub).filter(|s| s.answered.is_some()) {
-                    if entry
-                        .answered_at
-                        .map_or(false, |at| at.elapsed() >= PROVEN_AFTER)
-                    {
-                        self.failed_subs.remove(&entry.app);
-                    }
                     // (A notice with nothing in it, of a block already told of, is not said again.)
                     if !entry.tells_of(block, bodies.len()) {
                         return;
@@ -3158,28 +3224,11 @@ impl Driver {
             }
             "subscribe" => {
                 let a: args::subscribe = psio::from_pssz(&call.body).map_err(bad)?;
-                if a.request.content_type == host::GRAPHQL
-                    && self.node.doors.known(&call.app).is_none()
-                {
-                    // How the service takes a query is not known yet: it
-                    // is asked (once a session), and the call made then.
-                    let (node, tx, call) = (self.node.clone(), self.tx.clone(), call.clone());
-                    tokio::spawn(async move {
-                        let _ = match node.door(&call.app).await {
-                            Ok(_) => tx.send(Msg::DoorKnown(call)),
-                            Err(error) => tx.send(Msg::Done {
-                                id,
-                                result: Err(error),
-                            }),
-                        };
-                    });
-                    return Ok(());
-                }
-                self.next_sub += 1;
-                let sub = self.next_sub;
                 if a.request.content_type == host::HEAD {
                     // The chain's head, which is on the socket for
                     // everybody: nothing is asked of the node for it.
+                    self.next_sub += 1;
+                    let sub = self.next_sub;
                     self.events_socket();
                     let block = self.head.map_or(0, |head| head.block);
                     self.subs.insert(
@@ -3188,7 +3237,8 @@ impl Driver {
                             call: id,
                             app: call.app.clone(),
                             answered: Some(block),
-                            answered_at: Some(Instant::now()),
+                            at: None,
+                            request: Asks::default(),
                             command: None,
                             asked_again: 0,
                             at_least: 0,
@@ -3204,30 +3254,57 @@ impl Driver {
                     self.broker.host_reply(id, NEXT, psio::to_pssz(&update));
                     return Ok(());
                 }
+                // AFTER ONE OF THE APP'S CAME TO NOTHING IT IS HELD, before
+                // anything is asked for it: its call stays open, nothing is
+                // scheduled, and a moment of the person's in that app that
+                // comes after the wait has it made again
+                // ([`Driver::held_now`], [`Driver::pass_on`]).
+                let asks: Asks = (a.request.content_type.clone(), a.request.body.clone());
+                if self.passing != Some(id) && self.held_now(&call.app, &asks) {
+                    crate::dev_log(&format!(
+                        "{}: its subscription is held until the person's next moment in it",
+                        call.app
+                    ));
+                    self.held.insert(id, call.clone());
+                    return Ok(());
+                }
                 if self.user.is_empty() && self.node.token.is_some() {
                     // Nobody is signed in and the node knows this client as
                     // a guest: such a node tells a guest of blocks and
                     // nothing more, and CLOSES the socket of one that asks
                     // a service's query (for every app on it). So the
-                    // query is not sent: it fails here, as not signed in,
-                    // on the schedule of a subscription that came to
-                    // nothing (a plugin that asks again at once does not spin).
+                    // query is not sent: it is failed here, as not signed
+                    // in, AT ONCE the first time, and that is a
+                    // subscription that came to nothing. So the next one
+                    // of a plugin that asks again at once is HELD like any
+                    // other (it does not spin, and no timer is set for
+                    // it), and failed in the same words when a moment
+                    // passes it on.
                     self.sub_failed(&call.app);
-                    let wait = retry_after(self.failed_subs.get(&call.app).map_or(1, |(n, _)| *n));
-                    let tx = self.tx.clone();
-                    tokio::spawn(async move {
-                        tokio::time::sleep(wait).await;
-                        let why = failure(
+                    return Err(anyhow!(
+                        "{}",
+                        failure(
                             kind::NOT_SIGNED_IN,
                             "sign in to follow this live: the network tells a guest of blocks only",
-                        );
-                        let _ = tx.send(Msg::Done {
-                            id,
-                            result: Err(anyhow!("{why}")),
-                        });
+                        )
+                    ));
+                }
+                if a.request.content_type == host::GRAPHQL
+                    && self.node.doors.known(&call.app).is_none()
+                {
+                    // How the service takes a query is not known yet: it
+                    // is asked (once a session), and the call made then.
+                    let (node, tx, call) = (self.node.clone(), self.tx.clone(), call.clone());
+                    tokio::spawn(async move {
+                        let _ = match node.door(&call.app).await {
+                            Ok(_) => tx.send(Msg::DoorKnown(call)),
+                            Err(error) => tx.send(Msg::NotReady { call, error }),
+                        };
                     });
                     return Ok(());
                 }
+                self.next_sub += 1;
+                let sub = self.next_sub;
                 // GraphQL text for a service that takes pql is compiled
                 // here, as for a read; the answer is read with it when it comes.
                 let (request, compiled) = match self.node.doors.known(&call.app) {
@@ -3268,7 +3345,8 @@ impl Driver {
                         call: id,
                         app: call.app.clone(),
                         answered: None,
-                        answered_at: None,
+                        at: None,
+                        request: asks,
                         command: None,
                         asked_again: 0,
                         at_least: self.at_least_of(self.whose(call.root)),
@@ -3297,31 +3375,15 @@ impl Driver {
                 if let Some(entry) = self.subs.get_mut(&sub) {
                     entry.command = Some(command.clone());
                 }
-                // An app whose last subscriptions came to nothing is asked
-                // for again on a schedule, not as fast as its plugin asks.
-                let wait = match self.failed_subs.get(&call.app) {
-                    Some((failures, when)) => retry_after(*failures).saturating_sub(when.elapsed()),
-                    None => Duration::ZERO,
-                };
-                if wait.is_zero() {
-                    self.events_socket()
-                        .send(command)
-                        .map_err(|_| anyhow!("the event socket is gone"))?;
-                } else {
-                    crate::dev_log(&format!(
-                        "{}: its subscription is asked for again in {} ms",
-                        call.app,
-                        wait.as_millis()
-                    ));
-                    let tx = self.tx.clone();
-                    tokio::spawn(async move {
-                        tokio::time::sleep(wait).await;
-                        let _ = tx.send(Msg::Subscribe(command));
-                    });
-                }
+                // (It was not held, or a moment passed it on: asked for now.)
+                self.events_socket()
+                    .send(command)
+                    .map_err(|_| anyhow!("the event socket is gone"))?;
             }
             // From the broker: a subscription its plugin let go of.
             psibase_broker::broker::CANCELLED => {
+                // (One that is HELD was not asked for, and now never is.)
+                self.held.remove(&id);
                 let found = self
                     .subs
                     .iter()
@@ -3329,14 +3391,7 @@ impl Driver {
                     .map(|(sub, _)| *sub);
                 if let Some(sub) = found {
                     let entry = self.subs.remove(&sub).unwrap();
-                    // Let go of before it lived: it was of no use to the
-                    // plugin (an answer it could not read).
-                    if entry
-                        .answered_at
-                        .map_or(true, |at| at.elapsed() < PROVEN_AFTER)
-                    {
-                        self.sub_failed(&entry.app);
-                    }
+                    self.let_go(&entry);
                     if let Some(socket) = &self.socket {
                         let _ = socket.send(events::Command::Unsubscribe { sub });
                     }
@@ -4021,11 +4076,301 @@ impl Driver {
         )
     }
 
-    /// A subscription of `app`'s came to nothing: the next is held back.
+    // -----------------------------------------------------------------
+    // A subscription that came to nothing: THE BROWSER HOST'S RULE, the
+    // same in every point (packages/user/Supervisor/ui/src/host/host.ts:
+    // `letGo`, `subFailed`, `retryAfter`, `due`, `passOn`, `moment`,
+    // `momentFor`; the specification's paragraph on it is in
+    // doc/src/specifications/app-architecture/client-plugins.md). Nothing
+    // here is scheduled: no timer asks for anything.
+
+    /// Whether a subscription was answered and has been kept since for
+    /// [`KEPT_MS`]: it was of use to its plugin.
+    fn kept_long(&self, sub: &Sub) -> bool {
+        sub.at
+            .is_some_and(|at| self.now().saturating_sub(at) >= KEPT_MS)
+    }
+
+    /// THE PLUGIN LET GO OF A SUBSCRIPTION. One it lets go of as soon as it
+    /// was answered says ONE thing: THAT QUERY's answer was not what the
+    /// plugin keeps. So THE SAME QUERY, asked again by that app, is held
+    /// ([`Driver::held_now`]) like the next one after a refusal: without
+    /// this a plugin that keeps its subscription up asks again at once, for
+    /// ever, with a request to the node in each turn.
+    ///
+    /// A DIFFERENT QUERY IS NOT HELD FOR IT: it is another question, and is
+    /// asked for at once. A plugin that keeps ONE subscription for all it
+    /// follows opens it anew, wider, each time a view asks for one more
+    /// part, and lets go of the one before, answered a moment ago and of
+    /// use (gofractally/psibase#2996: held for that, the wider one was
+    /// never asked for, and a page stood still, said to be live).
+    ///
+    /// THE ROW HAS A BOUND: at [`SHORT_ROW`] in a row the app's next
+    /// subscriptions are held whatever they ask, like after a refusal. One
+    /// that was KEPT ([`KEPT_MS`]) is the end of the row and of the count.
+    /// (While a failure that holds every query of the app's still waits
+    /// for its moment, this one changes nothing of that.)
+    ///
+    /// THE WAIT ([`Driver::wait_of`]) GROWS WITH WHAT WAS HELD AND CAME TO
+    /// NOTHING AGAIN: the first of a row counts, and so does a query let go
+    /// of that was let go of before in this row (the loop: 2 s, 4 s, ...),
+    /// and one after a failure that held them all. A replacement by a
+    /// query not yet let go of in the row does not lengthen it.
+    ///
+    /// ONE LET GO OF BEFORE ANY ANSWER COUNTS NOTHING: nothing is known of
+    /// its answer. Nor does the chain's head, which asks no service.
+    fn let_go(&mut self, sub: &Sub) {
+        if sub.at.is_none() {
+            return;
+        }
+        if self.kept_long(sub) {
+            self.failed_subs.remove(&sub.app);
+            return;
+        }
+        let before = self.failed_subs.remove(&sub.app);
+        let short = before.as_ref().map_or(0, |before| before.short) + 1;
+        let all = short >= SHORT_ROW
+            || before
+                .as_ref()
+                .is_some_and(|before| !before.passed && before.same.is_none());
+        let grows = before.as_ref().map_or(true, |before| {
+            before
+                .same
+                .as_ref()
+                .map_or(true, |same| same.contains(&sub.request))
+        });
+        let count = before.as_ref().map_or(0, |before| before.count) + u32::from(grows);
+        let same = (!all).then(|| {
+            let mut same = before.and_then(|before| before.same).unwrap_or_default();
+            same.insert(sub.request.clone());
+            same
+        });
+        self.failed_subs.insert(
+            sub.app.clone(),
+            Failed {
+                count,
+                at: self.now(),
+                passed: false,
+                short,
+                same,
+            },
+        );
+    }
+
+    /// A subscription of `app`'s came to nothing that its plugin did not
+    /// let go of itself (the node refused it; its query could not be made
+    /// ready; its answer could not be read with what its query was
+    /// compiled with; nobody is signed in): counted, and from now EVERY
+    /// subscription of the app's is held ([`Driver::held_now`]), whatever
+    /// it asks.
     fn sub_failed(&mut self, app: &str) {
-        let failures = self.failed_subs.get(app).map_or(0, |(n, _)| *n) + 1;
-        self.failed_subs
-            .insert(app.to_string(), (failures, Instant::now()));
+        let before = self.failed_subs.get(app);
+        let failed = Failed {
+            count: before.map_or(0, |before| before.count) + 1,
+            at: self.now(),
+            passed: false,
+            short: before.map_or(0, |before| before.short),
+            same: None,
+        };
+        self.failed_subs.insert(app.to_string(), failed);
+    }
+
+    /// THE WAIT of an app whose subscriptions keep coming to nothing: how
+    /// long from now (milliseconds) before a moment of the app passes its
+    /// subscriptions on: 2 s after one, doubling, a minute at most, from
+    /// the last. A BOUND on what moments cause, NOT A TIMER: nothing is
+    /// scheduled for it, and nothing happens when it is over.
+    fn wait_of(&self, app: &str) -> u64 {
+        let Some(failed) = self.failed_subs.get(app) else {
+            return 0;
+        };
+        let wait = (1000u64 << failed.count.min(6)).min(60_000);
+        wait.saturating_sub(self.now().saturating_sub(failed.at))
+    }
+
+    /// WHETHER A SUBSCRIPTION OF `app`'S THAT ASKS `asks` IS HELD NOW. After
+    /// one of the app's came to nothing, until a moment of the app that
+    /// comes after the wait ([`Driver::pass_on`]):
+    ///   - after one the node refused, one whose query could not be made
+    ///     ready, one whose answer could not be read, a guest's, and at
+    ///     the bound of a row of short-lived ones ([`SHORT_ROW`]):
+    ///     WHATEVER IT ASKS;
+    ///   - after one its plugin let go of as soon as it was answered
+    ///     ([`Driver::let_go`]): ONLY IF IT ASKS THE SAME AGAIN.
+    ///
+    /// AN APP WHOSE SUBSCRIPTION FAILED IS NOT ASKED FOR AGAIN BECAUSE TIME
+    /// PASSED. A plugin that keeps its subscription up subscribes again the
+    /// moment one ends. This host used to pass that next one on by a timer
+    /// (3 s, doubling to a minute), so the node was asked again and again
+    /// for as long as the app ran, whatever the refusal was: a poll. So it
+    /// is held instead: its call stays open, its plugin is told nothing
+    /// new, and no timer is set. It is passed on when a person is there for
+    /// the answer, and the wait is the least time between two such askings.
+    /// HELD FROM THE FAILURE ON, whenever the next one comes: also one a
+    /// plugin makes after the wait is over, on a pause of its own, for the
+    /// clock alone passes nothing on. THE TWO LOOPS the schedule was put in
+    /// for do not turn: each is failed, its plugin subscribes again at
+    /// once, and that one is held: one turn.
+    fn held_now(&self, app: &str, asks: &Asks) -> bool {
+        self.failed_subs.get(app).is_some_and(|failed| {
+            !failed.passed
+                && failed
+                    .same
+                    .as_ref()
+                    .map_or(true, |same| same.contains(asks))
+        })
+    }
+
+    /// A MOMENT OF `app` ([`Driver::moment`]). Where a subscription of the
+    /// app's came to nothing and THE WAIT SINCE IS OVER, its subscriptions
+    /// that are held are passed on (each call is made again), and from here
+    /// they are no longer held (the next that comes to nothing holds them
+    /// again): so what this moment causes is asked for too. A MOMENT INSIDE
+    /// THE WAIT does nothing, and schedules nothing: the next moment after
+    /// the wait does. (Nothing failed, and some are held from before one
+    /// was kept: passed on.)
+    fn pass_on(&mut self, app: &str) {
+        if self
+            .failed_subs
+            .get(app)
+            .is_some_and(|failed| !failed.passed)
+        {
+            if self.wait_of(app) > 0 {
+                return;
+            }
+            if let Some(failed) = self.failed_subs.get_mut(app) {
+                failed.passed = true;
+            }
+        }
+        // (Of those passed on at an earlier moment, the ones that were
+        // failed or let go of since are waited for no more.)
+        let broker = &self.broker;
+        self.passed_on.retain(|id, _| broker.is_open(*id));
+        // (Those held NOW, each if it still is when its turn comes: a
+        // plugin that is answered may let go of another in the same turn.)
+        let held: Vec<u64> = self
+            .held
+            .iter()
+            .filter(|(_, call)| call.app == app)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in held {
+            let Some(call) = self.held.remove(&id) else {
+                continue;
+            };
+            // (Its asker may have ended meanwhile: nobody waits for it.)
+            if !self.broker.is_open(id) {
+                continue;
+            }
+            crate::dev_log(&format!("{app}: its held subscription is passed on"));
+            self.passed_on.insert(id, app.to_string());
+            self.passing = Some(id);
+            self.host_call(call);
+            self.passing = None;
+            self.settle();
+        }
+    }
+
+    /// THE APPS A MOMENT OF `app`'S VIEW IS ONE FOR: `app`, and EVERY APP
+    /// THAT HAS NO VIEW OF ITS OWN HERE (none open at any terminal, and no
+    /// command of this run that stands in for it: [`Driver::view_open`])
+    /// and has something waiting for a moment. Such an app's plugin runs
+    /// because ANOTHER app's plugin addressed it: a person uses it through
+    /// the views of the apps that do, and no moment is ever its own. So a
+    /// moment of ANY view here is taken for it, and its own wait bounds
+    /// that as ever. An app that HAS a view here is passed on by a moment
+    /// of its own view and by no other.
+    fn moment_for(&self, app: &str) -> Vec<String> {
+        let mut waiting: BTreeSet<&str> = self
+            .failed_subs
+            .keys()
+            .map(String::as_str)
+            .chain(self.held.values().map(|call| call.app.as_str()))
+            .collect();
+        waiting.remove(app);
+        waiting.retain(|other| self.view_open(other).is_none());
+        std::iter::once(app)
+            .chain(waiting)
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// A PERSON'S MOMENT IN `app`, as far as this host sees one:
+    ///   - the app's view was opened or came to the front at a terminal
+    ///     ([`Driver::view_front`]);
+    ///   - a key, or a press of the pointer, that a terminal passes to the
+    ///     app's view ([`Driver::tell_view`]);
+    ///   - a command of this run that stands in for the app's view and
+    ///     calls its plugin (`clpsi <app> <command>`, `clpsi call`, a line
+    ///     of `clpsi session`: `crate::reflect`).
+    /// A plugin's own call is none, whatever it asks, and neither is a
+    /// view's (a tick, an event of its plugin's). What waits for a moment,
+    /// with no timer in its place: THE APP'S SUBSCRIPTIONS THAT ARE HELD
+    /// since one of its came to nothing ([`Driver::pass_on`]): a moment of
+    /// THAT app, not sooner than the wait, passes them on. A moment of
+    /// another app's view does nothing for them; but see
+    /// [`Driver::moment_for`], for an app that has no view here.
+    pub fn moment(&mut self, app: &str) {
+        for one in self.moment_for(app) {
+            self.pass_on(&one);
+        }
+    }
+
+    /// Whether the terminal `seat` has `app`'s view.
+    fn view_at(&self, seat: SeatId, app: &str) -> bool {
+        match &self.views {
+            Some(views) => views.has(seat, app),
+            None => {
+                seat == 0
+                    && self
+                        .broker
+                        .has(&psibase_client_plugin::envelope::view_address(app))
+            }
+        }
+    }
+
+    /// THE VIEW OF `app` WAS OPENED OR CAME TO THE FRONT at the terminal
+    /// `seat`: a person looks at it. A moment of that app's, where that
+    /// terminal has the app's view.
+    pub fn view_front(&mut self, seat: SeatId, app: &str) {
+        if self.view_at(seat, app) {
+            self.moment(app);
+        }
+    }
+
+    /// Whether nothing of `app` is followed now because A SUBSCRIPTION OF
+    /// ITS IS HELD, or was held, is passed on and is NOT ANSWERED YET (the
+    /// browser host's `quiet`). Only a call somebody still waits for
+    /// counts: one that was failed, let go of, or whose asker ended does
+    /// not. Never for a guest: nothing of a service is followed for a
+    /// guest at all, and its plugin was told so (`not-signed-in`).
+    fn quiet(&self, app: &str) -> bool {
+        let held = self.held.iter().map(|(id, call)| (id, call.app.as_str()));
+        let passed_on = self.passed_on.iter().map(|(id, of)| (id, of.as_str()));
+        !self.user.is_empty()
+            && held
+                .chain(passed_on)
+                .any(|(id, of)| of == app && self.broker.is_open(*id))
+    }
+
+    /// A HELD SUBSCRIPTION IS SAID, NOT KEPT SILENT (the browser host's
+    /// `saysHeld`). WHAT A TERMINAL'S BAR SAYS OF THE CONNECTION WHILE
+    /// `app` IS IN FRONT THERE: the socket's word; and where that word is
+    /// "live" and a subscription of the app's is held ([`Driver::quiet`]),
+    /// that what the app shows is NOT LIVE, with [`HELD_REASON`]. From the
+    /// hold until the subscription is passed on AND answered: until its
+    /// answer nothing is followed yet. The plugin is told nothing new
+    /// while its call is held, so its view goes on showing what it had,
+    /// and without this the bar went on saying "live" above it.
+    ///
+    /// Only the app in front is asked about: an app behind says nothing.
+    /// While the socket's own word is not "live", that word is what is
+    /// said. No view is told: the bar is the terminal's own.
+    pub fn said_to(&self, app: &str) -> Connection {
+        match self.connection {
+            Connection::Live if self.quiet(app) => Connection::NotLive(HELD_REASON.to_string()),
+            _ => self.connection.clone(),
+        }
     }
 
     fn events_socket(&mut self) -> &mpsc::UnboundedSender<events::Command> {
@@ -4799,7 +5144,8 @@ pub(crate) mod tests {
             command: None,
             asked_again: 0,
             answered: Some(1332),
-            answered_at: None,
+            at: None,
+            request: Asks::default(),
             at_least: 0,
             told: 1332,
             compiled: None,
@@ -10390,6 +10736,963 @@ pub(crate) mod tests {
                 "{answer}: {why}"
             );
             assert!(why.contains(says), "{answer}: {why}");
+        }
+    }
+
+    // -----------------------------------------------------------------
+    // A subscription that came to nothing: the app's next one is held for
+    // a person's moment in that app, and no timer asks for it. THE BROWSER
+    // HOST'S RULE (host.ts; stated by host-let-go.test.ts and
+    // host-replaced.test.ts there), on the driver's clock, which a test
+    // moves. A wait is looked at half way through it and at its end: the
+    // driver's clock is the system's, moved on, and not a clock that
+    // stands.
+
+    pub(crate) const MARKET: &str = "market";
+    pub(crate) const LIST: &str = "{ markets }";
+    const WIDER: &str = "{ markets mine: orders }";
+    const DAY: u64 = 24 * 60 * 60_000;
+    const GUESTS_WORDS: &str =
+        "not-signed-in: sign in to follow this live: the network tells a guest of blocks only";
+
+    /// A driver with the plugin of `market` (of contract 2: a subscription
+    /// is answered more than once) and that app's view on one terminal;
+    /// and THE EVENT SOCKET, PLAYED: what the driver sends it is kept, and
+    /// the test says what the node answers. Nothing reaches a node.
+    pub(crate) struct Live {
+        pub(crate) driver: Driver,
+        pub(crate) plugin: Fake,
+        /// The terminal that has the market's view.
+        seat: SeatId,
+        socket: mpsc::UnboundedReceiver<events::Command>,
+        /// The queries the socket was asked, by the subscription's number.
+        queries: HashMap<u32, Vec<u8>>,
+        /// The plugin's last request.
+        number: u64,
+        _home: OwnHome,
+    }
+
+    impl Live {
+        /// For alice, in a broker process: the views run outside the
+        /// broker, and the market's is on the terminal 1.
+        pub(crate) fn made(name: &str) -> Live {
+            Live::of(name, "alice", true)
+        }
+
+        /// For `user` ("": nobody is signed in). `outside` false: a clpsi
+        /// with a broker of its own, whose one terminal is 0.
+        pub(crate) fn of(name: &str, user: &str, outside: bool) -> Live {
+            let (mut driver, _shop, home) = a_driver_of(name, outside, user, "shop");
+            let (commands, socket) = mpsc::unbounded_channel();
+            driver.socket = Some(commands);
+            let seat = match outside {
+                true => {
+                    driver.attach(1, None, None, crate::keep::Kept::Nothing, 0);
+                    1
+                }
+                false => 0,
+            };
+            let plugin = Fake::streams();
+            assert!(driver.broker.add_plugin(MARKET, Box::new(plugin.clone())));
+            driver.open_view(seat, MARKET, Box::new(Fake::streams()));
+            driver.settle();
+            Live {
+                driver,
+                plugin,
+                seat,
+                socket,
+                queries: HashMap::new(),
+                number: 100,
+                _home: home,
+            }
+        }
+
+        /// The plugin's request to subscribe to `query`, as its `number`.
+        fn request(&self, number: u64, query: host::Query) -> Envelope {
+            Envelope {
+                instance: self.plugin.instance(),
+                request: number,
+                to: HOST.to_string(),
+                method: "subscribe".to_string(),
+                body: psio::to_pssz(&(query,)),
+                ..Envelope::default()
+            }
+        }
+
+        /// The plugin hears something and makes what requests it was told to.
+        fn turn(&mut self) {
+            self.driver.broker.notify(MARKET, "poke", vec![]);
+            self.driver.settle();
+        }
+
+        /// The plugin subscribes to `query`, OF ITS OWN ACCORD (it serves no
+        /// request of a view): the number of its request.
+        fn subscribes_to(&mut self, query: host::Query) -> u64 {
+            self.number += 1;
+            self.plugin.will_say(self.request(self.number, query));
+            self.turn();
+            self.number
+        }
+
+        /// The same for a pql request of the bytes of `query`.
+        pub(crate) fn subscribes(&mut self, query: &str) -> u64 {
+            self.subscribes_to(host::Query::pql(query.as_bytes().to_vec()))
+        }
+
+        /// A PLUGIN THAT KEEPS ITS SUBSCRIPTION UP asks again the moment
+        /// one ends: it will subscribe to `query` with the next thing it
+        /// hears. The number of that request.
+        pub(crate) fn will_subscribe(&mut self, query: &str) -> u64 {
+            self.number += 1;
+            let query = host::Query::pql(query.as_bytes().to_vec());
+            self.plugin.will_say(self.request(self.number, query));
+            self.number
+        }
+
+        /// The plugin will let go of its request `number` with the next
+        /// thing it hears.
+        fn will_let_go(&self, number: u64) {
+            self.plugin.will_say(Envelope {
+                instance: self.plugin.instance(),
+                to: HOST.to_string(),
+                method: psibase_client_plugin::envelope::CANCEL.to_string(),
+                body: psio::to_pssz(&number),
+                ..Envelope::default()
+            });
+        }
+
+        /// The plugin lets go of its request `number`.
+        fn lets_go(&mut self, number: u64) {
+            self.will_let_go(number);
+            self.turn();
+        }
+
+        /// The node answers the subscription `sub` (200) with `body`.
+        fn answers_with(&mut self, sub: u32, body: Vec<u8>) {
+            self.driver.socket_event(events::Event::Answer {
+                sub,
+                block: 10,
+                status: 200,
+                body,
+            });
+            self.driver.settle();
+        }
+
+        fn answers(&mut self, sub: u32) {
+            self.answers_with(sub, b"{}".to_vec());
+        }
+
+        /// The node refuses the subscription `sub` (403).
+        pub(crate) fn refuses(&mut self, sub: u32) {
+            self.driver.socket_event(events::Event::Answer {
+                sub,
+                block: 10,
+                status: 403,
+                body: b"permission denied".to_vec(),
+            });
+            self.driver.settle();
+        }
+
+        /// What the socket was sent since the test last looked: `ask N
+        /// <query>` for the subscription N, `stop N` for one that is ended.
+        pub(crate) fn sent(&mut self) -> Vec<String> {
+            let mut said = Vec::new();
+            while let Ok(command) = self.socket.try_recv() {
+                said.push(match command {
+                    events::Command::Subscribe { sub, query, .. } => {
+                        let text = String::from_utf8_lossy(&query).into_owned();
+                        self.queries.insert(sub, query);
+                        format!("ask {sub} {text}")
+                    }
+                    events::Command::Unsubscribe { sub } => format!("stop {sub}"),
+                });
+            }
+            said
+        }
+
+        /// How often the plugin's request `number` was answered `method`.
+        fn heard(&self, number: u64, method: &str) -> usize {
+            let replies = self.plugin.replies(number);
+            replies.iter().filter(|(said, _)| said == method).count()
+        }
+
+        /// The driver's clock moves on by `ms`.
+        pub(crate) fn pass(&mut self, ms: u64) {
+            self.driver.ahead_ms += ms;
+        }
+
+        /// The event socket's word is "live".
+        fn live(&mut self) {
+            self.driver.connection = Connection::Live;
+        }
+
+        /// What a terminal's bar says of the connection while the market's
+        /// view is in front there.
+        fn said(&self) -> Connection {
+            self.driver.said_to(MARKET)
+        }
+
+        /// A message of the terminal's to the market's view there.
+        fn tells(&mut self, method: &str) {
+            self.driver.tell_view(self.seat, MARKET, method, Vec::new());
+            self.driver.settle();
+        }
+
+        /// THE PERSON PRESSES A KEY in the market's view.
+        fn key(&mut self) {
+            self.tells("key");
+        }
+
+        /// The node refused the plugin's subscription to the list, and the
+        /// plugin, which keeps it up, asked again at once: the number of
+        /// that request. What the socket was sent is looked at.
+        pub(crate) fn refused(&mut self) -> u64 {
+            self.subscribes(LIST);
+            let next = self.will_subscribe(LIST);
+            self.refuses(1);
+            assert_eq!(self.sent(), ["ask 1 { markets }", "stop 1"]);
+            next
+        }
+    }
+
+    const NOTHING: [&str; 0] = [];
+
+    #[test]
+    fn after_a_subscription_the_node_refused_the_apps_next_one_is_held_and_asked_for_once_at_a_moment_of_that_app_after_the_wait(
+    ) {
+        let mut m = Live::made("held-refused");
+        // (Another app with a view of its own on the same terminal.)
+        m.driver.open_view(1, "shop", Box::new(Fake::streams()));
+        m.driver.settle();
+        m.subscribes(LIST);
+        assert_eq!(m.sent(), ["ask 1 { markets }"]);
+        // The plugin keeps its subscription up: it asks again the moment one ends.
+        let next = m.will_subscribe(LIST);
+        m.refuses(1);
+        // It is ended at the node, and THE NEXT ONE IS NOT ASKED FOR: its call stays open, unanswered.
+        assert_eq!(m.sent(), ["stop 1"]);
+        assert!(m.plugin.replies(next).is_empty());
+        // A MOMENT INSIDE THE WAIT (2 s from the refusal) asks nothing.
+        m.pass(1000);
+        m.key();
+        assert_eq!(m.sent(), NOTHING);
+        // HOWEVER FAR THE CLOCK IS MOVED nothing is asked: the wait's end is no event.
+        m.pass(DAY);
+        m.driver.tick();
+        m.driver.settle();
+        assert_eq!(m.sent(), NOTHING);
+        // ANOTHER APP'S MOMENT asks nothing for an app that has a view of its own.
+        m.driver.tell_view(1, "shop", "key", Vec::new());
+        m.driver.settle();
+        assert_eq!(m.sent(), NOTHING);
+        // A moment of the market's: it is asked for, ONCE.
+        m.key();
+        assert_eq!(m.sent(), ["ask 2 { markets }"]);
+        m.key();
+        assert_eq!(m.sent(), NOTHING);
+    }
+
+    /// NO TIMER: the wait is over on the clock every timer goes by (two
+    /// seconds and more of real time pass, and the driver takes its step),
+    /// and nothing was asked. The next moment asks.
+    #[tokio::test]
+    async fn no_timer_asks_for_a_held_subscription_when_its_wait_is_over() {
+        let mut m = Live::made("held-no-timer");
+        m.refused();
+        tokio::time::sleep(Duration::from_millis(2300)).await;
+        m.driver.step(Duration::from_millis(300)).await;
+        assert_eq!(m.sent(), NOTHING);
+        m.key();
+        assert_eq!(m.sent(), ["ask 2 { markets }"]);
+    }
+
+    #[test]
+    fn a_press_of_the_pointer_in_the_apps_view_and_the_view_coming_to_the_front_are_moments_and_what_the_terminal_says_of_itself_is_none(
+    ) {
+        // A press of the pointer that the terminal passes to the view.
+        let mut m = Live::made("moment-mouse");
+        m.refused();
+        m.pass(2000);
+        m.tells("mouse");
+        assert_eq!(m.sent(), ["ask 2 { markets }"]);
+        // The view is opened or comes to the front on its terminal.
+        let mut m = Live::made("moment-front");
+        m.refused();
+        m.pass(1000);
+        m.driver.view_front(1, MARKET);
+        assert_eq!(m.sent(), NOTHING);
+        m.pass(1000);
+        // (A terminal that does not have the app's view is nobody's moment.)
+        m.driver
+            .attach(2, None, None, crate::keep::Kept::Nothing, 0);
+        m.driver.view_front(2, MARKET);
+        m.driver.tell_view(2, MARKET, "key", Vec::new());
+        m.driver.settle();
+        assert_eq!(m.sent(), NOTHING);
+        m.driver.view_front(1, MARKET);
+        assert_eq!(m.sent(), ["ask 2 { markets }"]);
+        // NO MOMENT: the size of the terminal, a tick the view asked for, and what the plugin asks
+        // the host of its own accord.
+        let runtime = never_run();
+        let _entered = runtime.enter();
+        let mut m = Live::made("moment-none");
+        m.refused();
+        m.pass(2000);
+        m.tells("resize");
+        m.tells(term::TICK);
+        assert_eq!(m.sent(), NOTHING);
+        let at = m.driver.now() / 1000 + 100;
+        wakes_at(&mut m.driver, &m.plugin, MARKET, 90, at);
+        assert_eq!(m.sent(), NOTHING);
+        m.key();
+        assert_eq!(m.sent(), ["ask 2 { markets }"]);
+    }
+
+    #[test]
+    fn a_key_to_a_view_that_is_the_brokers_member_is_a_moment_too() {
+        // A clpsi with a broker of its own: its one terminal is 0, and the view is a member of the broker.
+        let mut m = Live::of("moment-member", "alice", false);
+        m.refused();
+        m.pass(2000);
+        m.key();
+        assert_eq!(m.sent(), ["ask 2 { markets }"]);
+    }
+
+    #[test]
+    fn a_different_query_after_one_that_was_answered_and_let_go_of_at_once_is_asked_for_at_once_and_the_same_query_again_is_held(
+    ) {
+        let mut m = Live::made("replaced");
+        let list = m.subscribes(LIST);
+        m.answers(1);
+        assert_eq!(m.heard(list, NEXT), 1);
+        // 100 ms after its answer the plugin replaces it by a wider one: asked for AT ONCE, with no moment.
+        m.pass(100);
+        m.lets_go(list);
+        let wider = m.subscribes(WIDER);
+        assert_eq!(
+            m.sent(),
+            [
+                "ask 1 { markets }",
+                "stop 1",
+                "ask 2 { markets mine: orders }"
+            ]
+        );
+        // THE SAME QUERY AGAIN IS HELD: the one just let go of, and one let go of earlier in the row.
+        m.answers(2);
+        m.lets_go(wider);
+        let again = m.subscribes(WIDER);
+        m.subscribes(LIST);
+        assert_eq!(m.sent(), ["stop 2"]);
+        assert!(m.plugin.replies(again).is_empty());
+        // A REPLACEMENT DOES NOT LENGTHEN THE WAIT: it is 2 s from the last one let go of, not 4 s. A
+        // moment inside it asks nothing; one after it has both asked for.
+        m.pass(1000);
+        m.key();
+        assert_eq!(m.sent(), NOTHING);
+        m.pass(1000);
+        m.key();
+        assert_eq!(
+            m.sent(),
+            ["ask 3 { markets mine: orders }", "ask 4 { markets }"]
+        );
+    }
+
+    #[test]
+    fn while_a_refusal_waits_for_its_moment_a_subscription_let_go_of_changes_nothing_of_it_and_lengthens_the_wait(
+    ) {
+        let mut m = Live::made("refused-then-let-go");
+        // The list is answered and stands; the wider one is refused: every query of the app's is held.
+        let list = m.subscribes(LIST);
+        m.answers(1);
+        m.subscribes(WIDER);
+        m.refuses(2);
+        // The plugin lets go of the list, answered a moment ago. A DIFFERENT query is still held.
+        m.lets_go(list);
+        m.subscribes("{ other }");
+        assert_eq!(
+            m.sent(),
+            [
+                "ask 1 { markets }",
+                "ask 2 { markets mine: orders }",
+                "stop 2",
+                "stop 1"
+            ]
+        );
+        // It came to nothing after a failure that held them all: the wait is the next longer one (4 s).
+        m.pass(2000);
+        m.key();
+        assert_eq!(m.sent(), NOTHING);
+        m.pass(2000);
+        m.key();
+        assert_eq!(m.sent(), ["ask 3 { other }"]);
+    }
+
+    /// ONE TURN of a plugin that changes its query in every turn: it
+    /// subscribes to a query of its own for turn `n`, and where that is
+    /// asked for at once the node answers and the plugin lets go of it at
+    /// once. What the socket was sent in the turn.
+    fn a_turn(m: &mut Live, n: u32) -> Vec<String> {
+        let asked = m.subscribes(&format!("{{ turn{n} }}"));
+        let mut sent = m.sent();
+        if let Some(sub) = sent.first().and_then(|said| said.split(' ').nth(1)) {
+            m.answers(sub.parse().unwrap());
+            m.lets_go(asked);
+            sent.extend(m.sent());
+        }
+        sent
+    }
+
+    #[test]
+    fn the_eighth_short_lived_subscription_in_a_row_holds_the_apps_next_whatever_it_asks_and_the_seventh_does_not(
+    ) {
+        let mut m = Live::made("short-row");
+        for n in 1..=7 {
+            assert_eq!(
+                a_turn(&mut m, n),
+                [format!("ask {n} {{ turn{n} }}"), format!("stop {n}")]
+            );
+        }
+        // After the seventh a query not asked before is still asked for at once: the eighth.
+        assert_eq!(a_turn(&mut m, 8), ["ask 8 { turn8 }", "stop 8"]);
+        // After the eighth the next is held, though it was never asked before.
+        assert_eq!(a_turn(&mut m, 9), NOTHING);
+        // The first hold at the bound waits 2 s, whatever was replaced meanwhile.
+        m.pass(1000);
+        m.key();
+        assert_eq!(m.sent(), NOTHING);
+        m.pass(1000);
+        m.key();
+        assert_eq!(m.sent(), ["ask 9 { turn9 }"]);
+
+        // A REFUSAL IN THE ROW DOES NOT END IT: seven short-lived ones, one the node refuses, and the
+        // next short-lived one is the eighth.
+        let mut m = Live::made("short-row-refused");
+        for n in 1..=7 {
+            a_turn(&mut m, n);
+        }
+        m.subscribes("{ refused }");
+        let next = m.will_subscribe("{ eighth }");
+        m.refuses(8);
+        m.pass(4000);
+        m.key();
+        m.answers(9);
+        m.lets_go(next);
+        m.subscribes("{ after }");
+        assert_eq!(
+            m.sent(),
+            ["ask 8 { refused }", "stop 8", "ask 9 { eighth }", "stop 9"]
+        );
+    }
+
+    #[test]
+    fn a_subscription_that_was_kept_for_a_second_ends_the_row_and_the_count() {
+        // Let go of after a second: the row of short-lived ones is over.
+        let mut m = Live::made("kept-row");
+        for n in 1..=7 {
+            assert_eq!(a_turn(&mut m, n).len(), 2);
+        }
+        let kept = m.subscribes("{ kept }");
+        m.answers(8);
+        m.pass(1000);
+        m.lets_go(kept);
+        assert_eq!(m.sent(), ["ask 8 { kept }", "stop 8"]);
+        // (Had the row not ended, the first of these was its eighth, and the second was held.)
+        for n in 9..=15 {
+            assert_eq!(
+                a_turn(&mut m, n),
+                [format!("ask {n} {{ turn{n} }}"), format!("stop {n}")]
+            );
+        }
+
+        // Kept while the chain's head moves on: the count is over, and a NEW failure waits 2 s
+        // again, not 4 s.
+        let mut m = Live::made("kept-count");
+        m.refused();
+        m.pass(2000);
+        m.key();
+        assert_eq!(m.sent(), ["ask 2 { markets }"]);
+        m.answers(2);
+        m.pass(1000);
+        m.driver.socket_event(events::Event::Head(Head {
+            block: 11,
+            time: 0,
+            ref_block_suffix: 0,
+            ref_block_index: 0,
+        }));
+        m.driver.settle();
+        m.subscribes(WIDER);
+        m.will_subscribe(WIDER);
+        m.refuses(3);
+        m.sent();
+        m.pass(1000);
+        m.key();
+        assert_eq!(m.sent(), NOTHING);
+        m.pass(1000);
+        m.key();
+        assert_eq!(m.sent(), ["ask 4 { markets mine: orders }"]);
+    }
+
+    #[test]
+    fn a_held_subscription_its_plugin_lets_go_of_is_dropped_and_never_asked_for() {
+        let mut m = Live::made("held-dropped");
+        let next = m.refused();
+        m.lets_go(next);
+        m.pass(2000);
+        m.key();
+        assert_eq!(m.sent(), NOTHING);
+        assert!(m.plugin.replies(next).is_empty());
+        // (That moment came after the wait: what the plugin asks from here is asked for at once.)
+        m.subscribes(WIDER);
+        assert_eq!(m.sent(), ["ask 2 { markets mine: orders }"]);
+
+        // ITS ASKER ENDED while it was held (the plugin was started again): nobody waits for it, and
+        // it is not asked for.
+        let mut m = Live::made("held-ended");
+        m.refused();
+        let again = Fake::streams();
+        assert!(m.driver.broker.add_plugin(MARKET, Box::new(again)));
+        m.driver.settle();
+        m.pass(2000);
+        m.key();
+        assert_eq!(m.sent(), NOTHING);
+
+        // IT IS OFF THE LIST AT ONCE, not only passed over at the next moment: a plugin that asks
+        // and lets go in turn while it is held leaves nothing there.
+        let mut m = Live::made("held-dropped-list");
+        let next = m.refused();
+        m.lets_go(next);
+        assert!(m.driver.held.is_empty());
+    }
+
+    #[test]
+    fn the_wait_alone_passes_nothing_on_and_a_moment_after_it_lets_through_what_it_causes() {
+        // A plugin that pauses by itself for as long as the wait before it subscribes again is held
+        // all the same.
+        let mut m = Live::made("held-late");
+        m.subscribes(LIST);
+        m.refuses(1);
+        m.sent();
+        m.pass(2000);
+        m.subscribes(LIST);
+        assert_eq!(m.sent(), NOTHING);
+        m.key();
+        assert_eq!(m.sent(), ["ask 2 { markets }"]);
+
+        // A moment at which nothing is held yet: inside the wait what it causes is held; after it,
+        // asked for at once.
+        let mut m = Live::made("held-caused");
+        m.subscribes(LIST);
+        m.refuses(1);
+        m.sent();
+        m.pass(1000);
+        m.key();
+        let early = m.subscribes(LIST);
+        assert_eq!(m.sent(), NOTHING);
+        m.lets_go(early);
+        m.pass(1000);
+        m.key();
+        m.subscribes(LIST);
+        assert_eq!(m.sent(), ["ask 2 { markets }"]);
+    }
+
+    #[test]
+    fn a_subscription_let_go_of_before_any_answer_and_one_the_node_ended_count_nothing() {
+        // LET GO OF BEFORE ANY ANSWER: nothing is known of its answer. The same query is asked for
+        // at once, as often as the plugin does that.
+        let mut m = Live::made("let-go-unanswered");
+        for sub in 1..=9 {
+            let asked = m.subscribes(LIST);
+            m.lets_go(asked);
+            assert_eq!(
+                m.sent(),
+                [format!("ask {sub} {{ markets }}"), format!("stop {sub}")]
+            );
+        }
+        // ENDED BY THE NODE: its call fails with the node's reason, and the next is asked for at once.
+        let asked = m.subscribes(LIST);
+        m.answers(10);
+        m.driver.socket_event(events::Event::Ended {
+            sub: 10,
+            reason: failure(kind::HOST, "the node ended it"),
+        });
+        m.driver.settle();
+        assert_eq!(m.heard(asked, ERROR), 1);
+        m.subscribes(LIST);
+        assert_eq!(m.sent(), ["ask 10 { markets }", "ask 11 { markets }"]);
+    }
+
+    #[test]
+    fn the_chains_head_is_never_held_and_letting_go_of_it_counts_nothing() {
+        let head = || host::Query {
+            content_type: host::HEAD.to_string(),
+            body: Vec::new(),
+        };
+        let mut m = Live::made("head");
+        // Answered by the host at once and let go of at once, nine times over: no row.
+        for _ in 0..9 {
+            let asked = m.subscribes_to(head());
+            m.lets_go(asked);
+        }
+        m.sent();
+        m.subscribes(LIST);
+        assert_eq!(m.sent(), ["ask 10 { markets }"]);
+        // While every query of the app's is held, the head is answered all the same.
+        m.will_subscribe(LIST);
+        m.refuses(10);
+        let asked = m.subscribes_to(head());
+        assert_eq!(m.heard(asked, NEXT), 1);
+        assert_eq!(m.sent(), ["stop 10"]);
+    }
+
+    #[test]
+    fn the_loop_of_a_query_answered_and_let_go_of_at_once_does_not_turn_and_its_wait_doubles_to_a_minute(
+    ) {
+        let mut m = Live::made("loop-let-go");
+        let mut turn = m.subscribes(LIST);
+        m.answers(1);
+        // The plugin cannot use the answer: it lets go and subscribes again at once, 200 times over.
+        for _ in 0..200 {
+            m.lets_go(turn);
+            turn = m.subscribes(LIST);
+        }
+        // THE NODE WAS ASKED ONCE, and that one was ended there.
+        assert_eq!(m.sent(), ["ask 1 { markets }", "stop 1"]);
+        // From here the loop turns with the person: once at each moment, and not before the wait
+        // since the last turn is over.
+        for (i, wait) in [2000, 4000, 8000, 16_000, 32_000, 60_000, 60_000]
+            .into_iter()
+            .enumerate()
+        {
+            let sub = i as u32 + 2;
+            m.pass(wait / 2);
+            m.key();
+            assert_eq!(m.sent(), NOTHING, "inside the wait of {wait} ms");
+            m.pass(wait / 2);
+            m.key();
+            assert_eq!(
+                m.sent(),
+                [format!("ask {sub} {{ markets }}")],
+                "after {wait} ms"
+            );
+            m.answers(sub);
+            m.lets_go(turn);
+            turn = m.subscribes(LIST);
+            assert_eq!(m.sent(), [format!("stop {sub}")]);
+        }
+    }
+
+    #[test]
+    fn the_loop_of_an_answer_that_cannot_be_read_with_what_its_query_was_compiled_with_does_not_turn(
+    ) {
+        use crate::pql::tests::{answer_of_upgraded, schema_of_root};
+        let runtime = never_run();
+        let _entered = runtime.enter();
+        let mut m = Live::made("loop-unread");
+        let door = || crate::pql::Door::Pql(crate::pql::published(&schema_of_root()).unwrap());
+        let thing = || host::Query::graphql("{ thing(id: 7) { id } }");
+        m.driver.node.doors.set(MARKET, door());
+        let first = m.subscribes_to(thing());
+        assert_eq!(m.sent().len(), 1);
+        // The service answers what the query was not compiled for (it was upgraded). The plugin
+        // asks again at once.
+        m.number += 1;
+        let next = m.number;
+        m.plugin.will_say(m.request(next, thing()));
+        let unread = answer_of_upgraded(&m.queries[&1]);
+        m.driver.socket_event(events::Event::Answer {
+            sub: 1,
+            block: 10,
+            status: 200,
+            body: unread,
+        });
+        // (The schema held is forgotten with that answer. Here it is known again by the time the
+        // plugin's next subscription is looked at, so nothing but the hold keeps that one back.)
+        m.driver.node.doors.set(MARKET, door());
+        m.driver.settle();
+        assert!(refusal(&m.plugin, first).starts_with("refused: "));
+        // ITS NEXT ONE IS HELD: nothing is asked, however far the clock is moved.
+        assert_eq!(m.sent(), ["stop 1"]);
+        m.pass(1000);
+        m.key();
+        m.pass(DAY);
+        m.driver.settle();
+        assert_eq!(m.sent(), NOTHING);
+        assert!(m.plugin.replies(next).is_empty());
+        // A moment after the wait: asked for, once.
+        m.key();
+        m.key();
+        assert_eq!(m.sent().len(), 1);
+
+        // THE SCHEMA IS NOT KNOWN AGAIN when the plugin asks again: its subscription is held all
+        // the same, BEFORE anything is asked of the node for it, and a moment after the wait has
+        // it asked for (the schema is known by then).
+        let mut m = Live::made("loop-unread-schema");
+        m.driver.node.doors.set(MARKET, door());
+        m.subscribes_to(thing());
+        m.sent();
+        m.number += 1;
+        m.plugin.will_say(m.request(m.number, thing()));
+        let unread = answer_of_upgraded(&m.queries[&1]);
+        m.answers_with(1, unread);
+        m.sent();
+        m.pass(2000);
+        m.driver.node.doors.set(MARKET, door());
+        m.key();
+        assert_eq!(m.sent().len(), 1);
+    }
+
+    /// ONE WHOSE QUERY COULD NOT BE MADE READY came to nothing, as the
+    /// browser's host has it: GraphQL text for a service of which it cannot
+    /// be learned how it takes a query (nothing listens where the node is
+    /// said to be). Its call fails, and the app's next subscription is held
+    /// whatever it asks.
+    #[tokio::test]
+    async fn a_subscription_whose_query_could_not_be_made_ready_fails_and_the_apps_next_one_is_held(
+    ) {
+        let mut m = Live::made("not-ready");
+        let first = m.subscribes_to(host::Query::graphql(LIST));
+        // The plugin keeps a subscription up: it asks again the moment one fails (in bytes this
+        // time, for which nothing is to be learned).
+        let next = m.will_subscribe(WIDER);
+        for _ in 0..300 {
+            if !m.plugin.replies(first).is_empty() {
+                break;
+            }
+            m.driver.step(Duration::from_millis(100)).await;
+        }
+        m.driver.settle();
+        assert_eq!(m.heard(first, ERROR), 1);
+        assert!(m.plugin.replies(next).is_empty());
+        assert_eq!(m.sent(), NOTHING);
+        m.pass(1000);
+        m.key();
+        assert_eq!(m.sent(), NOTHING);
+        m.pass(1000);
+        m.key();
+        assert_eq!(m.sent(), ["ask 1 { markets mine: orders }"]);
+    }
+
+    #[test]
+    fn a_guests_subscription_is_failed_at_once_the_first_time_and_held_like_any_other_after() {
+        let mut m = Live::of("guest", "", true);
+        m.driver.node.token = Some("a guest's token".to_string());
+        // The plugin keeps its subscription up: it asks again the moment one fails.
+        let (first, second) = (m.number + 1, m.number + 2);
+        m.number = second;
+        let list = || host::Query::pql(LIST.as_bytes().to_vec());
+        m.plugin.will_say(m.request(first, list()));
+        m.driver.broker.notify(MARKET, "poke", vec![]);
+        m.plugin.will_say(m.request(second, list()));
+        m.driver.settle();
+        // THE FIRST IS FAILED AT ONCE, in the words; the one made on hearing that is held, unanswered.
+        assert_eq!(refusal(&m.plugin, first), GUESTS_WORDS);
+        assert!(m.plugin.replies(second).is_empty());
+        // Inside the wait a moment fails nothing; nor does the clock, however far it is moved.
+        m.pass(1000);
+        m.key();
+        m.pass(DAY);
+        m.driver.settle();
+        assert!(m.plugin.replies(second).is_empty());
+        // A moment after the wait: the one held is failed in the same words, once.
+        m.key();
+        m.key();
+        assert_eq!(refusal(&m.plugin, second), GUESTS_WORDS);
+
+        // ONE OF TWO THAT ARE HELD, let go of when the other is answered, is not answered.
+        let one = m.subscribes(LIST);
+        let other = m.subscribes(LIST);
+        // (The wait is the next longer one: 4 s.)
+        m.pass(2000);
+        m.key();
+        assert!(m.plugin.replies(one).is_empty());
+        m.will_let_go(other);
+        m.pass(2000);
+        m.key();
+        assert_eq!(refusal(&m.plugin, one), GUESTS_WORDS);
+        assert!(m.plugin.replies(other).is_empty());
+        // Two that are held and wanted are both failed at that one moment.
+        let one = m.subscribes(LIST);
+        let other = m.subscribes(LIST);
+        m.pass(8000);
+        m.key();
+        assert_eq!(refusal(&m.plugin, one), GUESTS_WORDS);
+        assert_eq!(refusal(&m.plugin, other), GUESTS_WORDS);
+    }
+
+    /// NOBODY IS SIGNED IN AND A PLUGIN SUBSCRIBES IN GraphQL TEXT, to a
+    /// service of which this terminal does not know how it takes a query.
+    /// NOTHING IS ASKED OF THE NODE FOR IT. A node refuses a guest such a
+    /// service's `/pql-schema` (401), and nothing is kept of a refusal: when
+    /// the schema was asked for before nobody-signed-in was looked at, the
+    /// answer made the same call again, which asked again, without end. The
+    /// terminal never came to rest, and its node was asked as fast as it
+    /// answered (gofractally/psibase#3058). The subscription is failed at
+    /// once, in the guest's words, and the driver's step then has nothing
+    /// to wait for.
+    ///
+    /// FAULTS CAUGHT: the schema asked for first, as it was; the schema
+    /// asked for beside the refusal, whether its answer is brought to the
+    /// driver or dropped.
+    #[tokio::test]
+    async fn a_guests_subscription_in_text_asks_the_node_for_no_schema_and_leaves_the_terminal_at_rest(
+    ) {
+        // The node, played: it refuses whatever it is asked, as a node refuses a guest.
+        let (node, asked, _) = crate::node::tests::node_playing(|_, _| {
+            (
+                "401 Unauthorized",
+                String::new(),
+                br#"{"error":"sign-in required"}"#.to_vec(),
+            )
+        })
+        .await;
+        let mut m = Live::of("guest-text", "", false);
+        m.driver.node = node;
+        m.driver.node.token = Some("a guest's token".to_string());
+        let first = m.subscribes_to(host::Query::graphql(LIST));
+        // FAILED AT ONCE, in the words.
+        assert_eq!(refusal(&m.plugin, first), GUESTS_WORDS);
+        // THE TERMINAL IS AT REST: nothing comes to the driver. (The step is the one a headless
+        // terminal's opening waits with. A request that was made has reached the node long before
+        // it ends: the node is in this process.)
+        assert!(
+            !m.driver.step(Duration::from_millis(150)).await,
+            "something came to the driver after the guest's subscription was failed"
+        );
+        // AND THE NODE WAS ASKED NOTHING.
+        assert_eq!(*asked.lock().unwrap(), NOTHING);
+    }
+
+    #[test]
+    fn an_app_that_has_no_view_of_its_own_here_is_passed_on_by_a_moment_of_any_view_after_its_own_wait(
+    ) {
+        // The plugin of `names` runs because another app's plugin addressed it: it has no view at
+        // any terminal. Its subscription is refused, and it asks again at once.
+        let mut m = Live::made("no-view");
+        let names = Fake::streams();
+        assert!(m.driver.broker.add_plugin("names", Box::new(names.clone())));
+        m.driver.settle();
+        let subscribe = |number: u64| Envelope {
+            instance: names.instance(),
+            request: number,
+            to: HOST.to_string(),
+            method: "subscribe".to_string(),
+            body: psio::to_pssz(&(host::Query::pql(b"{ names }".to_vec()),)),
+            ..Envelope::default()
+        };
+        names.will_say(subscribe(1));
+        m.driver.broker.notify("names", "poke", vec![]);
+        m.driver.settle();
+        names.will_say(subscribe(2));
+        m.refuses(1);
+        assert_eq!(m.sent(), ["ask 1 { names }", "stop 1"]);
+        // Inside ITS wait a moment of the market's view asks nothing; after it, once.
+        m.pass(1000);
+        m.key();
+        assert_eq!(m.sent(), NOTHING);
+        m.pass(1000);
+        m.key();
+        m.key();
+        assert_eq!(m.sent(), ["ask 2 { names }"]);
+    }
+
+    /// "Not live", with the browser host's reason, word for word.
+    fn on_hold() -> Connection {
+        Connection::NotLive("updates are on hold until your next action here".to_string())
+    }
+
+    /// A HELD SUBSCRIPTION IS SAID where its app is in front: from the hold
+    /// until it is passed on AND answered the bar says "not live" and why,
+    /// and "live" again after. Of another app nothing is said.
+    #[test]
+    fn where_its_app_is_in_front_a_held_subscription_is_said_from_the_hold_until_it_is_passed_on_and_answered(
+    ) {
+        let mut m = Live::made("said-held");
+        m.live();
+        // Asked and not held: the socket's word.
+        m.subscribes(LIST);
+        assert_eq!(m.said(), Connection::Live);
+        m.will_subscribe(LIST);
+        m.refuses(1);
+        // HELD: not live, and why. Where another app is in front the bar says the socket's word.
+        assert_eq!(m.said(), on_hold());
+        assert_eq!(m.driver.said_to("shop"), Connection::Live);
+        // PASSED ON AND NOT YET ANSWERED: nothing is followed yet.
+        m.pass(2000);
+        m.key();
+        assert_eq!(m.said(), on_hold());
+        // ANSWERED: live again.
+        m.answers(2);
+        assert_eq!(m.said(), Connection::Live);
+    }
+
+    /// ONLY A CALL SOMEBODY STILL WAITS FOR IS SAID. One that was passed on
+    /// and then REFUSED AGAIN, where its plugin does not ask again, is not.
+    #[test]
+    fn a_subscription_that_was_passed_on_and_then_failed_is_said_no_longer() {
+        let mut m = Live::made("said-refused");
+        m.live();
+        m.refused();
+        m.pass(2000);
+        m.key();
+        m.refuses(2);
+        assert_eq!(m.said(), Connection::Live);
+        // (At the next moment that passes on it is off the list of those waited for.)
+        m.pass(4000);
+        m.key();
+        assert!(m.driver.passed_on.is_empty());
+    }
+
+    /// Nor is one that was passed on and that its plugin LET GO OF before
+    /// its answer.
+    #[test]
+    fn a_subscription_that_was_passed_on_and_then_let_go_of_is_said_no_longer() {
+        let mut m = Live::made("said-let-go");
+        m.live();
+        let next = m.refused();
+        m.pass(2000);
+        m.key();
+        m.lets_go(next);
+        assert_eq!(m.said(), Connection::Live);
+    }
+
+    /// Nor is a held one WHOSE ASKER ENDED (the plugin was started again,
+    /// and asks nothing yet).
+    #[test]
+    fn a_held_subscription_whose_asker_ended_is_said_no_longer() {
+        let mut m = Live::made("said-ended");
+        m.live();
+        m.refused();
+        m.driver
+            .broker
+            .add_plugin(MARKET, Box::new(Fake::streams()));
+        m.driver.settle();
+        assert_eq!(m.said(), Connection::Live);
+    }
+
+    /// NOT A GUEST'S: nothing of a service is followed for a guest at all,
+    /// and its plugin was told so. And WHILE THE SOCKET'S OWN WORD IS NOT
+    /// "LIVE", that word is what the bar says: the hold is not what is
+    /// wrong then.
+    #[test]
+    fn a_hold_is_not_said_to_a_guest_and_not_where_the_sockets_own_word_is_not_live() {
+        let mut m = Live::of("said-guest", "", true);
+        m.driver.node.token = Some("a guest's token".to_string());
+        m.live();
+        // (The first is failed at once; the second is held.)
+        m.subscribes(LIST);
+        m.subscribes(LIST);
+        assert_eq!(m.said(), Connection::Live);
+
+        let mut m = Live::made("said-socket");
+        m.refused();
+        for word in [
+            Connection::Quiet,
+            Connection::Connecting,
+            Connection::Reconnecting("the node is gone".to_string()),
+            Connection::NotLive("the node is busy".to_string()),
+        ] {
+            m.driver.connection = word.clone();
+            assert_eq!(m.said(), word);
         }
     }
 }

@@ -79,7 +79,8 @@ fail as `instance-ended`).
   that answers only whom it can tell apart, the host asks for a guest's token with a key it
   makes for the occasion (the user's keys have no part in it); such a node tells a guest of
   blocks only and closes the socket of one that asks a service's query, so the host does not
-  send a guest's subscription: it fails as `not-signed-in`, paced like any that came to nothing.
+  send a guest's subscription: it fails as `not-signed-in` at once, and the app's next one is
+  held like any after one that came to nothing.
 - **Signing in is the host's own screen.** No view draws it and no module sees a key, a key
   file's path or a passphrase: a view asks for it (`sign_in`), and the host draws it, takes
   the key from its vault or from a file, asks the node whether that key is the account's, and

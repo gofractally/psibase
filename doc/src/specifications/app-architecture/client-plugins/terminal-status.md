@@ -73,15 +73,20 @@ import` / `export [--pem|--wif]`. Signing in is signed through the broker like e
 - A subscription the node refuses, or whose answer the plugin cannot read, is no longer waited
   on forever: the plugin's sync state says `failed` with the node's word, reads that waited
   for the first answer fail with the kind `refused`, the plugin asks again at once and the
-  HOST holds an app's next subscription back after one came to nothing. The terminal host
-  (`clpsi`) passes it on by a schedule (3 s, doubling, at most a minute). The browser host
-  sets no timer for it: a subscription that failed is not asked for again because time
-  passed. Its call stays open until a person's moment in that app (a page of the app
-  connects, calls its plugin, opens a live query on it, or comes to the front) that comes
-  not sooner than the wait (2 s, doubling, at most a minute); a moment of another app's page
-  passes nothing on, except for an app that has no page and no dock channel of its own in
-  that host (its plugin runs because another app's plugin addressed it): a moment of any
-  page there is taken for it. WHICH of the app's next subscriptions the browser host holds:
+  HOST holds an app's next subscription back after one came to nothing. The browser host
+  and the terminal host (`clpsi`) follow ONE rule in this, and neither sets a timer for it:
+  a subscription that failed is not asked for again because time passed. Its call stays
+  open until a person's moment in that app that comes not sooner than the wait (2 s,
+  doubling, at most a minute). A moment in the browser: a page of the app connects, calls
+  its plugin, opens a live query on it, or comes to the front. A moment in the terminal:
+  the app's view is opened or comes to the front, a key or a press of the pointer is passed
+  to it, or a command calls the app's plugin; what the terminal says of itself (its size, a
+  tick) and what a plugin or a view asks of its own accord are none. A moment of another
+  app passes nothing on, except for an app that has no page (in the terminal: no view) and
+  no dock channel of its own in that host (its plugin runs because another app's plugin
+  addressed it): a moment of any page or view there is taken for it. One let go of before
+  any answer, and one the node ended, count nothing. WHICH of the app's next subscriptions
+  a host holds:
   after one the node refused, one whose query could not be made ready, and a guest's, every
   one, whatever it asks. After one its plugin let go of within a second of its answer, only
   THE SAME QUERY asked again (the request as the plugin made it, content type and body,
@@ -99,9 +104,12 @@ import` / `export [--pem|--wif]`. Signing in is signed through the broker like e
   on AND answered, then "live" again; each change once. Not the dock's own channel to the
   app's plugin (there "not live" is a host that lost the network), and not a guest's page;
   and while the socket's own word is not "live", that word is what a page is told.
-  The terminal host does not tell a replacement from a failure yet:
-  there every subscription let go of before its answer, or within 2 s of it, delays the
-  app's next one by its schedule, whatever that asks.
+  The terminal host says it on its own bar, for the app in front: "not live" in the bar's
+  corner, and the same reason where the view gives no hint of its own, from the hold until
+  the subscription is passed on and answered. An app behind says nothing, a guest is told
+  nothing of it, and no view is told. One point is the terminal host's alone: an answer it
+  cannot read with what it compiled the query with is one that came to nothing there, and
+  holds every next one; the browser host fails that call and counts nothing.
   A stream a plugin lets go of is cancelled at the node (`cancel`).
 
 - A running instance learns that its module changed: clpsi compares what it started with what
