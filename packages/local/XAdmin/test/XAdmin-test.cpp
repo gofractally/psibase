@@ -5152,3 +5152,221 @@ TEST_CASE("x-admin key: a chain account appointed as admin is not told the key a
    // The key's own session is told it
    CHECK(f.vault({remote, cookie(session)}).admin(key.identifier) == "sealed");
 }
+
+// ---------------------------------------------------------------------------
+// A TEST NODE'S VAULT AND AN ADMIN WHO SIGNED IN FROM A BROWSER
+// (gofractally/psibase#3019).
+//
+// A test node's vault is opened by the node's test option, says
+// `development`, and asks for no touch (VAULT.md, section 9). A secret key
+// or a passkey that is set up there is recorded by that vault and waits:
+// it unlocks nothing, so no touch of it is one the vault would take. An
+// admin who signed in there changes the test vault as the node's socket
+// does, with no touch. It is the vault's word `development` that waives
+// the touch and nothing about the session: on any other node nothing is
+// changed without one.
+
+namespace
+{
+   // What an admin does to the vault from the admin page with no touch, on a
+   // node whose vault asks for none: each a path and its body. In this order
+   // each can be done after the ones before it, by anybody, any number of
+   // times.
+   std::vector<std::pair<std::string, std::string>> changesWithNoTouch()
+   {
+      return {{"/vault/set-secret", R"({"label":"x-signup.github","value":"typed-by-the-admin"})"},
+              {"/vault/remove-secret", R"({"label":"x-signup.github"})"},
+              {"/vault/account-key", R"({"label":"node.account.producer"})"},
+              {"/vault/sign-as-accounts",
+               std::format(R"({{"label":"node.account.producer","value":"{}"}})",
+                           b64(std::string(32, '\x5a')))},
+              {"/vault/prepare", R"({"label":"node.account.producer"})"},
+              {"/vault/activate", R"({"label":"node.account.producer"})"}};
+   }
+
+   bool saysDevelopment(const VaultView& view)
+   {
+      const auto* said = view.json.find("development");
+      REQUIRE(said);
+      REQUIRE(said->as_bool());
+      return *said->as_bool();
+   }
+}  // namespace
+
+TEST_CASE("x-admin vault: on a test node an admin who signed in changes the vault with no touch, as its socket does")
+{
+   Fixture f;
+   f.start(password);
+   f.setProducer("prod");
+   std::string session;
+   SECTION("signed in with a secret key")
+   {
+      auto made = f.keyEnroll(AdminKey::of(0x71));
+      INFO(text(made));
+      REQUIRE(made.status == HttpStatus::ok);
+      session = cookieOf(made);
+   }
+   SECTION("signed in with a passkey")
+   {
+      auto made = f.enroll();
+      INFO(text(made));
+      REQUIRE(made.status == HttpStatus::ok);
+      session = cookieOf(made);
+   }
+   REQUIRE(session.size() == 43);
+   // From a browser: not the node's socket, and the admin page's own request
+   const std::vector<HttpHeader> mine{remote, cookie(session)};
+   {
+      // The vault says it is a test node's, and the session is one that an
+      // admin's key or passkey made. (What this is not: a session with no
+      // credential, which was never asked for a touch.)
+      auto view = f.vault(mine);
+      CHECK(view.state() == "unlocked");
+      CHECK(saysDevelopment(view));
+      CHECK(!view.mine().first.empty());
+   }
+   auto names = [&] { return secretsOf(f.vault(mine).json); };
+
+   // EVERY CHANGE, BY THE SESSION. (The fault: a touch asked of a session on
+   // a node whose vault takes none. The page, which sends none there, could
+   // change nothing: 400.)
+   const auto       changes = changesWithNoTouch();
+   std::vector<int> bySession;
+   for (const auto& [path, body] : changes)
+   {
+      INFO(path);
+      auto reply = f.post(path, body, mine);
+      INFO(text(reply));
+      CHECK(reply.status != HttpStatus::badRequest);
+      CHECK(text(reply).find("typed-by-the-admin") == std::string::npos);
+      if (path == "/vault/set-secret")
+      {
+         REQUIRE(reply.status == HttpStatus::ok);
+         CHECK(names() == std::vector<std::string>{"x-signup.github"});
+         // (The node's one vault: its socket reads the same.)
+         CHECK(secretsOf(f.vault({}).json) == std::vector<std::string>{"x-signup.github"});
+      }
+      if (path == "/vault/remove-secret")
+      {
+         REQUIRE(reply.status == HttpStatus::ok);
+         CHECK(names().empty());
+      }
+      if (path == "/vault/account-key")
+      {
+         REQUIRE(reply.status == HttpStatus::ok);
+      }
+      bySession.push_back(static_cast<int>(reply.status));
+   }
+   // THE MEASURE: the node's socket, which is a test node's admin by
+   // itself, asks the same after it and is answered the same.
+   std::vector<int> bySocket;
+   for (const auto& [path, body] : changes)
+      bySocket.push_back(static_cast<int>(f.post(path, body).status));
+   CHECK(bySession == bySocket);
+   CHECK(names().empty());
+
+   // THE HAND-OVER OF THE PRODUCER'S ACCOUNT is begun with no touch, and is
+   // the session's own: the node's socket does not end it. (The faults: the
+   // touch asked for; the request kept as nobody's, so that any admin of
+   // the node ends it.)
+   {
+      auto begun = f.post("/handover/begin", beginBody("prod", handoverState), mine);
+      INFO(text(begun));
+      REQUIRE(begun.status == HttpStatus::noContent);
+      CHECK(pendingStatus(f, "prod", handoverState) == HttpStatus::noContent);
+      auto row = XAdmin{}.open<HandoverRequestTable>().get({});
+      REQUIRE(row.has_value());
+      CHECK(row->session.size() == 64);
+      CHECK(f.post("/handover/finish", finishBody(handoverState)).status == HttpStatus::noContent);
+      CHECK(pendingStatus(f, "prod", handoverState) == HttpStatus::noContent);
+      CHECK(f.post("/handover/finish", finishBody(handoverState), mine).status ==
+            HttpStatus::noContent);
+      CHECK(pendingStatus(f, "prod", handoverState) == HttpStatus::notFound);
+   }
+
+   // A touch, on a node that asks for none, is no request of the page's
+   CHECK(f.post("/vault/set-secret",
+                R"({"label":"x-signup.github","value":"v","touch":{"nonce":"AA","box":"AA"}})", mine)
+             .status == HttpStatus::badRequest);
+   CHECK(names().empty());
+
+   // ONLY AN ADMIN. The same requests from a browser with no session, with
+   // the session's cookie from a page of another site, and with a cookie
+   // that is no session's change nothing. (The fault: the test node's rule
+   // taken for "anybody": the vault's word waives the touch, and not the
+   // admin check before it.)
+   for (const std::vector<HttpHeader>& nobody :
+        {std::vector<HttpHeader>{remote, {"Origin", ownOrigin}},
+         std::vector<HttpHeader>{remote, cookie(session),
+                                 {"Origin", "https://x-admin.psibase.io.evil.example"}},
+         std::vector<HttpHeader>{remote, cookie(std::string(43, 'A')), {"Origin", ownOrigin}}})
+   {
+      for (const auto& [path, body] : changes)
+      {
+         INFO(path);
+         auto status = f.send("POST", path, body, nobody).status;
+         CHECK((status == HttpStatus::unauthorized || status == HttpStatus::forbidden));
+      }
+      auto status =
+          f.send("POST", "/handover/begin", beginBody("prod", otherState), nobody).status;
+      CHECK((status == HttpStatus::unauthorized || status == HttpStatus::forbidden));
+      CHECK(pendingStatus(f, "prod", otherState) == HttpStatus::notFound);
+      CHECK(names().empty());
+   }
+}
+
+TEST_CASE("x-admin vault: on a node that is not a test node a secret key's session changes nothing without the key")
+{
+   // The other half of the test node's rule, so that it cannot reach a
+   // node a key unlocks: there the session alone is not the admin's
+   // presence, as it is not for a passkey's.
+   Fixture f{Fixture::production};
+   f.start(password);
+   f.setProducer("prod");
+   const auto key  = AdminKey::of(0x73);
+   auto       made = f.keyEnroll(key);
+   INFO(text(made));
+   REQUIRE(as<VaultSignedIn>(made).vault == "made");
+   auto session = cookieOf(made);
+   REQUIRE(session.size() == 43);
+   const std::vector<HttpHeader> mine{remote, cookie(session)};
+   {
+      auto view = f.vault(mine);
+      CHECK(view.state() == "unlocked");
+      CHECK(!saysDevelopment(view));
+      CHECK(view.mine() == std::pair{hex(key.identifier), std::string{"sealed"}});
+   }
+   auto names = [&] { return secretsOf(f.vault(mine).json); };
+   REQUIRE(f.post("/vault/account-key", R"({"label":"node.account.producer"})", mine).status ==
+           HttpStatus::ok);
+
+   // WITHOUT A TOUCH NOTHING IS CHANGED AND NOTHING IS SIGNED
+   for (const auto& [path, body] : changesWithNoTouch())
+   {
+      if (path == "/vault/account-key")
+         continue;
+      INFO(path);
+      auto reply = f.post(path, body, mine);
+      INFO(text(reply));
+      CHECK(reply.status == HttpStatus::badRequest);
+      CHECK(names().empty());
+   }
+   // ... and no hand-over is begun: said of a key
+   {
+      auto reply = f.post("/handover/begin", beginBody("prod", handoverState), mine);
+      INFO(text(reply));
+      CHECK(reply.status == HttpStatus::badRequest);
+      CHECK(said(reply) == "The secret key's touch is missing");
+      CHECK(pendingStatus(f, "prod", handoverState) == HttpStatus::notFound);
+   }
+   // With the key's touch the same change is made: the touch was what was missing
+   {
+      auto reply = f.post("/vault/set-secret",
+                          std::format(R"({{"label":"x-signup.github","value":"v","touch":{}}})",
+                                      f.touch(session, key.unlock)),
+                          mine);
+      INFO(text(reply));
+      CHECK(reply.status == HttpStatus::ok);
+      CHECK(names() == std::vector<std::string>{"x-signup.github"});
+   }
+}
