@@ -678,6 +678,19 @@ $("settings").onclick = () => {
   $("editor-settings").showModal();
 };
 $("binding").onchange = () => setVim($("binding").value === "vim");
+for (const [id, options] of [
+  ["clean-build", { clean: true }],
+  ["clear-cache", { clearCache: true }],
+]) {
+  $(id).onclick = () => {
+    if (pending) {
+      $("settings-status").textContent = "Finish or cancel the current build first.";
+      return;
+    }
+    $("editor-settings").close();
+    run(true, undefined, undefined, options);
+  };
+}
 $("close-settings").onclick = () => $("editor-settings").close();
 const ext = (name) =>
   name.split("/").pop().split(".").pop().replace(/^_/, "").toLowerCase();
@@ -1288,7 +1301,7 @@ function present(result, test = false) {
     }),
   );
 }
-function run(show = true, ready, checked) {
+function run(show = true, ready, checked, options = {}) {
   stopCheck();
   $("ui-test").hidden = true;
   if (pending) return;
@@ -1384,7 +1397,7 @@ function run(show = true, ready, checked) {
     ready?.();
   };
   if(checked)runner.onmessage({data:{seq,result:checked}});
-  else runner.postMessage({ seq, files });
+  else runner.postMessage({ seq, files, ...options });
 }
 $("build").onclick = () => run();
 $("rerun").onclick = () => built && present(built);

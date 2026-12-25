@@ -6,8 +6,8 @@ import { WASI, ExitError } from "./sdk/rust/wasi.mjs";
 import { bytes } from "./sdk/input.mjs";
 import bootstrap from "./sdk/rust/libs.mjs";
 import { attachMacroHost } from "./macro-host.mjs";
-import { compileServiceObject } from "./cpp-bridge.mjs";
-import { safePath } from "./files.mjs";
+import { compileServiceObject, isCppSource } from "./cpp-bridge.mjs";
+import { fingerprint, safePath } from "./files.mjs";
 
 const text = new TextDecoder("utf8", { fatal: true });
 const encode = (value) => new TextEncoder().encode(value);
@@ -161,6 +161,18 @@ function volume() {
   const fs = new MemFS();
   for (const dir of preopens) fs.mkdir(dir);
   return fs;
+}
+// rustc stats every candidate in -Ldependency. Give each command a fresh
+// /out containing only its dependency closure, generated source and link
+// inputs. Otherwise an unrelated crate changing size invalidates later jobs.
+export function compilerVolume(fs, inputs) {
+  const job = volume();
+  for (const [path, entry] of fs.entries)
+    if (path !== "/out" && !path.startsWith("/out/") &&
+        path !== "/tmp" && !path.startsWith("/tmp/"))
+      job.entries.set(path, entry);
+  for (const path of inputs) job.writeFile(path, fs.readFile(path));
+  return job;
 }
 const read = (name) => bytes("cargo/" + name);
 export async function cargoTools() {
@@ -454,7 +466,7 @@ export async function loadClang(load = bytes) {
   );
   return clang;
 }
-export async function cargoDriver(project, log = () => {}, attempt = {}) {
+export async function cargoDriver(project, log = () => {}, attempt = {}, cache) {
   const tools = await cargoTools();
   const graph = JSON.parse(text.decode(await read("manifest.json")));
   const units = await resolveUnits(project, graph, tools);
@@ -478,16 +490,16 @@ export async function cargoDriver(project, log = () => {}, attempt = {}) {
   const cpp =
     JSON.parse(text.decode(project.get("pside.json"))).implementation === "cpp";
   if (cpp) {
-    const object = await compileServiceObject(
-      project,
-      "services/tickets.cpp",
-      await loadClang(),
-      log,
-    );
+    const source = "services/tickets.cpp";
+    const compile = async () => compileServiceObject(project, source, await loadClang(), log);
+    const object = cache
+      ? await cache.run("clang " + source, ["clang", source],
+          encode(await fingerprint(new Map([...project].filter(([p]) => isCppSource(p))))), compile)
+      : await compile();
     fs.writeFile("/out/tickets_cpp.o", object);
     units.get("tickets").entry = "services/tickets_bridge.rs";
   }
-  let compiler = await WebAssembly.compile(compilerBytes);
+  let compiler;
   const workspace = tools.manifests([
     text.decode(fs.readFile("/work/Cargo.toml")),
   ])[0].workspace;
@@ -495,7 +507,8 @@ export async function cargoDriver(project, log = () => {}, attempt = {}) {
   for (const [name, data] of project)
     if (isCargoSource(name)) fs.writeFile(projectRoot + "/" + safePath(name), data);
   const externs = new Map();
-  function rustc({
+  const dependencies = new Map();
+  async function rustc({
     name,
     dir,
     entry,
@@ -556,8 +569,12 @@ export async function cargoDriver(project, log = () => {}, attempt = {}) {
       "-Ldependency=/deps",
       "-Ldependency=/out",
     ];
-    if (cpp && (name === "wrap_tickets" || name === "schema_generator"))
+    const inputs = new Set();
+    if (entry.startsWith("/out/")) inputs.add(entry);
+    if (cpp && (name === "wrap_tickets" || name === "schema_generator")) {
+      inputs.add("/out/tickets_cpp.o");
       args.push("-Clink-arg=/out/tickets_cpp.o");
+    }
     for (const feature of cfg) args.push("--cfg", feature);
     for (const alias of Object.keys(deps).sort()) {
       const src = deps[alias];
@@ -565,27 +582,37 @@ export async function cargoDriver(project, log = () => {}, attempt = {}) {
         ? externs.get(src.slice(1))
         : "/deps/" + src;
       failUnless(file && fs.readFile(file), "No " + alias + " for " + name);
+      if (file.startsWith("/out/")) {
+        inputs.add(file);
+        for (const dep of dependencies.get(file)) inputs.add(dep);
+      }
       args.push("--extern", alias + "=" + file);
     }
     args.push(entry, "-o", output);
-    log("rustc  " + name + " · " + type);
-    fs.unlink(output);
-    try {
-      execute(
-        compiler,
-        fs,
-        args,
-        Object.entries(kv).map((a) => a.join("=")),
-        true,
-      );
-    } catch (e) {
-      throw Error(name + "\n" + e.message, { cause: e });
+    const job = compilerVolume(fs, inputs);
+    const env = Object.entries(kv).map((a) => a.join("="));
+    const compile = async () => {
+      log("rustc  " + name + " · " + type);
+      compiler ??= await WebAssembly.compile(compilerBytes);
+      try {
+        execute(compiler, job, args, env, true);
+      } catch (e) {
+        throw Error(name + "\n" + e.message, { cause: e });
+      }
+      const data = job.readFile(output);
+      failUnless(!attempt.missing && data?.length, "rustc did not produce " + output);
+      if (type !== "rlib")
+        failUnless(WebAssembly.validate(data), "Invalid Wasm output for " + name);
+      return data;
+    };
+    const data = cache
+      ? await cache.rustc({ fs: job, root: projectRoot, args, env, entry, output, name }, compile)
+      : await compile();
+    if (type === "rlib") {
+      fs.writeFile(output, data);
+      externs.set(name, output);
+      dependencies.set(output, inputs);
     }
-    const data = fs.readFile(output);
-    failUnless(data?.length, "rustc did not produce " + output);
-    if (type === "rlib") externs.set(name, output);
-    else
-      failUnless(WebAssembly.validate(data), "Invalid Wasm output for " + name);
     return data;
   }
   const wrapper = await read("service.rs");
@@ -596,8 +623,8 @@ export async function cargoDriver(project, log = () => {}, attempt = {}) {
     tools,
     // A new module per pass avoids a WebKit LLVM SSAUpdater trap on the
     // second API compilation. Keep the exact checked bytes and the VFS.
-    async nextPass() {
-      compiler = await WebAssembly.compile(compilerBytes);
+    nextPass() {
+      compiler = undefined;
     },
     compile(name, type = "rlib") {
       const unit = units.get(name);
@@ -651,8 +678,8 @@ export async function cargoDriver(project, log = () => {}, attempt = {}) {
         },
       });
     },
-    service(name) {
-      const wasm = this.helper("wrap_" + name.replaceAll("-", "_"), wrapper, {
+    async service(name) {
+      const wasm = await this.helper("wrap_" + name.replaceAll("-", "_"), wrapper, {
         service: "@" + name,
       });
       log("Link  " + name + " · service ABI");

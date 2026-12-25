@@ -41,7 +41,7 @@ function b64(a) {
     s += String.fromCharCode(...a.subarray(p, p + 8192));
   return btoa(s);
 }
-export async function build(project, log = () => {}) {
+export async function build(project, log = () => {}, compileModule) {
   const source = new Map(project);
   const get = (key) => {
     if (!source.has(key)) throw Error("Missing " + key);
@@ -112,17 +112,17 @@ export async function build(project, log = () => {}) {
   if (manifest.rust && manifest.cpp)
     throw Error("Choose one Wasm module language.");
   if (manifest.cpp) {
-    log("Clang  Compiling " + manifest.cpp);
-    const { compileCpp } = await import("./cpp.mjs");
-    wasm = await compileCpp(text(manifest.cpp));
+    wasm = compileModule
+      ? await compileModule("cpp", manifest.cpp)
+      : await (await import("./cpp.mjs")).compileCpp(text(manifest.cpp));
     if (WebAssembly.Module.imports(await WebAssembly.compile(wasm)).length)
       throw Error("The embedded C++ module must be self-contained.");
     log("wasm-ld  Linked " + wasm.length + " bytes");
   }
   if (manifest.rust) {
-    log("Rust  Compiling " + manifest.rust);
-    const { compileRust } = await import("./rust.mjs");
-    wasm = await compileRust(text(manifest.rust));
+    wasm = compileModule
+      ? await compileModule("rust", manifest.rust)
+      : await (await import("./rust.mjs")).compileRust(text(manifest.rust));
     if (WebAssembly.Module.imports(await WebAssembly.compile(wasm)).length)
       throw Error("The embedded Rust module must be self-contained.");
     log("LLD  Linked " + wasm.length + " bytes");

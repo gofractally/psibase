@@ -32,6 +32,8 @@ for (const profile of ["web", "rust", "cpp", "cargo"]) {
     // The manifest authenticates its content-addressed files during mounting.
     for (const name of [
       "cargo.mjs",
+      "compiler-cache.mjs",
+      "compiler-store.mjs",
       "annotations.mjs",
       "schema-docs.mjs",
       "service-api.mjs",

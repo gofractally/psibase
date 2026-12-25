@@ -1,4 +1,4 @@
-// Clean two-pass build of pinned app packages. The first API rlib breaks
+// Two-pass build of pinned app packages. The first API rlib breaks
 // the include_bytes! cycle. Only regenerated schemas feed the shipped code.
 import { optimizeService } from "./cargo-opt.mjs";
 import { cargoDriver, fundingProfile, withCargoInputs } from "./cargo-driver.mjs";
@@ -103,22 +103,22 @@ export function validateCargo(project, m, app) {
       );
   }
 }
-export async function buildCargo(project, log = () => {}, observe) {
+export async function buildCargo(project, log = () => {}, observe, cache) {
   return withCargoInputs(
-    attempt => compileCargo(project, log, attempt), log, observe,
+    attempt => compileCargo(project, log, attempt, observe ? undefined : cache), log, observe,
   );
 }
-async function compileCargo(project, log, attempt) {
-  const driver = await cargoDriver(project, log, attempt);
+async function compileCargo(project, log, attempt, cache) {
+  const driver = await cargoDriver(project, log, attempt, cache);
   const { root } = driver;
   const { account, modules, interfaces, paths, generator, generate, externs } =
     profile(driver.units.has("give"));
   const files = new Map();
   driver.fs.writeFile(root + "/client-plugin/api/schema.bin", new Uint8Array());
   for (const [name, unit] of driver.units) {
-    if (!unit.types.includes("cdylib")) driver.compile(name);
+    if (!unit.types.includes("cdylib")) await driver.compile(name);
   }
-  driver.package();
+  await driver.package();
   const deps = Object.fromEntries(
     externs.map((name) => [
       name,
@@ -127,7 +127,7 @@ async function compileCargo(project, log, attempt) {
         : "@" + name.replaceAll("_", "-"),
     ]),
   );
-  const generated = driver.helper("schema_generator", generator, deps);
+  const generated = await driver.helper("schema_generator", generator, deps);
   const schemas = await generate(driver.tools.schema(generated));
   for (const path of paths) {
     const data = schemas.get(path);
@@ -136,15 +136,20 @@ async function compileCargo(project, log, attempt) {
     files.set(path, data);
   }
   log("Schema  " + schemas.size + " records from Rust types");
-  await driver.nextPass();
-  driver.compile(account + "-client-api");
+  driver.nextPass();
+  await driver.compile(account + "-client-api");
   for (const [name, path] of Object.entries(modules)) {
     let code;
     if (path.startsWith("server/")) {
-      const linked = driver.service(name);
-      log("wasm-opt  " + name + " · Binaryen 133");
-      code = driver.tools.finish(await optimizeService(linked));
-    } else code = driver.tools.client(driver.compile(name, "cdylib"));
+      const linked = await driver.service(name);
+      const optimize = () => {
+        log("wasm-opt  " + name + " · Binaryen 133");
+        return optimizeService(linked);
+      };
+      code = driver.tools.finish(cache
+        ? await cache.run("wasm-opt " + name, ["wasm-opt"], linked, optimize)
+        : await optimize());
+    } else code = driver.tools.client(await driver.compile(name, "cdylib"));
     const records = new Map(
       Object.entries(interfaces[name]).map(([key, input]) => [
         key,

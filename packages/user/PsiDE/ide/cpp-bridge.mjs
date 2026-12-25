@@ -4,12 +4,14 @@ import { MemFS } from "./sdk/cpp/fs.mjs";
 import { WASI, ExitError } from "./sdk/cpp/wasi.mjs";
 import { safePath } from "./files.mjs";
 
+export const isCppSource = path => /^(services|shared)\/.+\.(cpp|hpp|h)$/.test(path);
+
 export async function compileServiceObject(files, source, clangBytes, log = () => {}) {
   const fs = new MemFS();
   const preopens = ["/", "/work", "/tmp", "/sysroot"];
   for (const p of preopens) fs.mkdir(p);
   for (const [path, data] of files)
-    if (/^(services|shared)\/.+\.(cpp|hpp|h)$/.test(path))
+    if (isCppSource(path))
       fs.writeFile("/work/" + safePath(path), data);
   const args = [
     "clang++",

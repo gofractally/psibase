@@ -212,6 +212,10 @@
       </label>
       <p id="settings-status" role="status">Applies to all projects in this browser.</p>
       <p>In Vim mode, press <kbd>i</kbd> to insert and <kbd>Esc</kbd> to return to Normal mode. Use <kbd>:w</kbd> to save and <kbd>:build</kbd> to preview.</p>
+      <h3>Compiler cache</h3>
+      <p>Builds and AI checks reuse up to 256 MiB in this browser across projects. Verify always builds from source.</p>
+      <button id="clean-build">Clean build</button>
+      <button id="clear-cache">Clear cache and rebuild</button>
     </dialog>
     <dialog id="chain-dialog" aria-labelledby="chain-title">
       <div class="chain-head">

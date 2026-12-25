@@ -139,9 +139,9 @@ export async function main(argv) {
       );
   async function check(tree) {
     try {
-      await checkPinned(tree);
+      const sdk = await checkPinned(tree);
       const tools = await toolchain(tree);
-      const built = await tools.buildWithArtifacts(tree, log);
+      const built = await tools.buildWithArtifacts(tree, log, undefined, { sdk });
       const service = built.files.has("server/give.wasm")
         ? await testFunding(built.files, log)
         : null;

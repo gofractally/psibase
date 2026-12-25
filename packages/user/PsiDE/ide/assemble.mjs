@@ -79,6 +79,8 @@ for (const file of [
   "files.mjs",
   "rust.mjs",
   "cargo.mjs",
+  "compiler-cache.mjs",
+  "compiler-store.mjs",
   "annotations.mjs",
   "schema-docs.mjs",
   "cpp-bridge.mjs",

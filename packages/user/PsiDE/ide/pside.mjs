@@ -156,7 +156,7 @@ async function verifyApp(path, opts) {
 }
 
 const usage = `PsiDE   Psi Development Environment
-  pside agent [--project DIR] [--output NEW_DIR] [--network ORIGIN] [--model studio] [--tool apps|api|docs|list|read|search|test] [PROMPT]
+  pside agent [--project DIR] [--output NEW_DIR] [--network ORIGIN] [--model studio] [--tool apps|api|docs|list|read|search|build|test] [PROMPT]
   pside agent --project DIR --tool git-status|git-branches|git-log|git-show [--ref REV] [--path FILE]
   pside agent --project DIR --tool git-diff [--from REV] [--to REV] [--path FILE]
   pside web [--port 4184] [--allow-deploy --node URL --account NAME --sign KEYFILE]
@@ -170,8 +170,10 @@ const usage = `PsiDE   Psi Development Environment
   pside schema embed|extract|verify ...
   pside view DIR [FILE]
   pside edit DIR FILE
-  pside build DIR [--out NEW_DIR] [--release]
+  pside build DIR [--out NEW_DIR] [--release] [--clean] [--clear-cache]
   pside deploy RELEASE_DIR --node URL --account NAME [--sign KEYFILE] [--apply]
+Locked builds and agent checks share a compiler cache. Set PSIDE_CACHE_DIR to an absolute path to override its location.
+Use --clean to bypass the cache or --clear-cache to empty it before building. Verify always builds clean.
 Build output includes the complete source/ snapshot. --release also records a clean, SDK-locked Git version when available. Deploy validates locally unless --apply is present.
 Additional deployment options include --psibase PATH, --ca PATH, --proxy URL and --folder /release.
 Set OPENAI_API_KEY in the terminal for --ai-model. Up to 12 billable requests per server session. This mode cannot deploy.
@@ -201,13 +203,15 @@ async function main() {
       "out",
     ].map((k) => [k, { type: "string" }]),
   );
-  for (const k of ["allow-deploy", "help", "apply", "release"])
+  for (const k of ["allow-deploy", "help", "apply", "release", "clean", "clear-cache"])
     opt[k] = { type: "boolean" };
   const {
     values: v,
     positionals: [verb, dir, file, ...rest],
   } = parseArgs({ allowPositionals: true, options: opt });
   if (!verb || v.help) return console.log(usage);
+  if (verb !== "build" && (v.clean || v["clear-cache"]))
+    throw Error("--clean and --clear-cache are build options. Verify always builds clean.");
   if (verb !== "web" && v["ai-model"] !== undefined)
     throw Error("--ai-model is available only with pside web.");
   if (verb === "web") {
@@ -305,7 +309,11 @@ async function main() {
   const sdk =
     files.has("pside.lock") || checkingRecord ? await checkSDK(files) : null;
   const { buildWithArtifacts, withSource } = await toolchain(files);
-  const built = await buildWithArtifacts(files, console.log);
+  const built = await buildWithArtifacts(files, console.log, undefined, {
+    sdk,
+    clean: checkingRecord || !!v.clean,
+    clearCache: !!v["clear-cache"],
+  });
   const account = built.account,
     out = withSource(files, built.files);
   const hash = await fingerprint(out);

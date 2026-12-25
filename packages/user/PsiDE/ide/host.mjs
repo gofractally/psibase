@@ -76,7 +76,7 @@ const mime = {
   jpg: "image/jpeg",
 };
 const publicFiles =
-  /^(?:index\.html|desk\.css|dependencies\.css|pass\.css|(?:publish|deploy-panel|cpp-bridge|cargo|cargo-driver|cargo-opt|cargo-schema|macro-host|pass-broker|verify|verify-panel|store-read|archive|home-shell|playground|live|preview-build|example-upgrade|desk|schema-docs|annotations|account-api|api-docs|doc-markdown|doc-reference|dependencies|service-api|app-view|layout|vim|chain|chain-panel|worker|engine|files|cpp|rust|project|prompt|ai-panel|github|github-vault|github-panel|github-graph|github-view|github-full|git-sync|git-panel|git-integrate|git-diff|ai-workspace|ai-git|pinned|test-funding|ai-core|ai-practice|ai-check|ai-capture|ai-preview|ai-checkout|provenance|git|schema)\.mjs|mark\.svg|sdk\/.+|templates\/.+|examples\/.+)$/;
+  /^(?:index\.html|desk\.css|dependencies\.css|pass\.css|(?:publish|deploy-panel|cpp-bridge|cargo|compiler-cache|compiler-store|cargo-driver|cargo-opt|cargo-schema|macro-host|pass-broker|verify|verify-panel|store-read|archive|home-shell|playground|live|preview-build|example-upgrade|desk|schema-docs|annotations|account-api|api-docs|doc-markdown|doc-reference|dependencies|service-api|app-view|layout|vim|chain|chain-panel|worker|engine|files|cpp|rust|project|prompt|ai-panel|github|github-vault|github-panel|github-graph|github-view|github-full|git-sync|git-panel|git-integrate|git-diff|ai-workspace|ai-git|pinned|test-funding|ai-core|ai-practice|ai-check|ai-capture|ai-preview|ai-checkout|provenance|git|schema)\.mjs|mark\.svg|sdk\/.+|templates\/.+|examples\/.+)$/;
 export async function serve(opts) {
   const base = await realpath(home);
   let origin,

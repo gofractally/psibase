@@ -9,6 +9,8 @@ import {
   cargoTools,
   resolveUnits,
   isCargoSource,
+  compilerVolume,
+  volume,
 } from "../cargo-driver.mjs";
 import { validateCargo } from "../cargo.mjs";
 import { schemaPaths } from "../cargo-schema.mjs";
@@ -20,6 +22,20 @@ const graph = json(await localInput("sdk/cargo/manifest.json"));
 const tools = await cargoTools();
 const desc = json(files.get("pside.json")),
   app = json(files.get("psibase.json"));
+
+test("rustc sees only the selected dependency outputs and its own scratch directory", () => {
+  const fs = volume();
+  for (const path of ["/work/src.rs", "/out/libused.rlib", "/out/other.wasm", "/tmp/old"])
+    fs.writeFile(path, encode(path));
+  const job = compilerVolume(fs, ["/out/libused.rlib"]);
+  assert.deepEqual(job.readFile("/work/src.rs"), fs.readFile("/work/src.rs"));
+  assert.deepEqual([...job.get("/out").children], ["libused.rlib"]);
+  assert.equal(job.readFile("/out/other.wasm"), null);
+  assert.equal(job.readFile("/tmp/old"), null);
+  job.writeFile("/out/new.wasm", encode("new"));
+  assert.equal(fs.readFile("/out/new.wasm"), null);
+  assert.ok(fs.readFile("/out/other.wasm"));
+});
 
 test("the locked Cargo plan has seven local compilation units and no app binaries", async () => {
   assert.equal(profile(files), "cargo");

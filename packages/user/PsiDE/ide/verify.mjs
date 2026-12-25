@@ -280,7 +280,7 @@ function recipe(project) {
 
 // Shared by publication and independent verification. Artifact names are
 // literal outputs. Compilers accept source text only and a fixed SDK.
-async function compile(project, manifest, log, previewCache) {
+async function compile(project, manifest, log, previewCache, cache) {
   const { build } = await import("./engine.mjs");
   let generated;
   let inputs = project;
@@ -296,31 +296,41 @@ async function compile(project, manifest, log, previewCache) {
         log("Cargo  Reusing the unchanged service build");
         generated = previewCache.output;
       } else {
-        generated = await buildCargo(project, log);
+        generated = await buildCargo(project, log, undefined, cache);
         previewCache.key = key;
         previewCache.output = generated;
       }
-    } else generated = await buildCargo(project, log);
+    } else generated = await buildCargo(project, log, undefined, cache);
     inputs = new Map([...project, ...generated.schemas]);
   }
-  const result = await build(inputs, log);
+  // The module embedded by the web build and the listed artifact often
+  // come from the same source. Even a clean build needs just one invocation.
+  const modules = new Map();
+  const compileModule = async (kind, source) => {
+    if (modules.has(source)) return modules.get(source);
+    const data = project.get(source);
+    const compile = async () => {
+      log((kind === "cpp" ? "Clang" : "Rust") + "  Compiling " + source);
+      const code = UTF8.decode(data);
+      return kind === "cpp"
+        ? (await import("./cpp.mjs")).compileCpp(code)
+        : (await import("./rust.mjs")).compileRust(code);
+    };
+    const module = cache
+      ? await cache.run(source, ["module", kind, source], data, compile)
+      : await compile();
+    modules.set(source, module);
+    return module;
+  };
+  const result = await build(inputs, log, compileModule);
   const add = (path, bytes) => {
     check(!result.files.has(path), "Conflicting generated output " + path);
     result.files.set(path, bytes);
   };
   if (generated) for (const [path, data] of generated.files) add(path, data);
-  const cache = new Map();
   for (const { kind, source, path, schemas } of manifest.artifacts ?? []) {
     log("Compile  " + source + " → " + path);
-    if (!cache.has(source)) {
-      const code = UTF8.decode(project.get(source));
-      const module =
-        kind === "cpp"
-          ? await (await import("./cpp.mjs")).compileCpp(code)
-          : await (await import("./rust.mjs")).compileRust(code);
-      cache.set(source, module);
-    }
-    const module = cache.get(source);
+    const module = await compileModule(kind, source);
     add(path, module);
     if (schemas) {
       for (const [name, bytes] of extractSchemas(module))
@@ -389,9 +399,27 @@ export async function buildWithArtifacts(
   project,
   log = () => {},
   previewCache,
+  options = {},
 ) {
   const source = sourceLayout(copyTree(project));
-  return compile(source, recipe(source), log, previewCache);
+  const manifest = recipe(source);
+  if (options.clean || options.clearCache) {
+    if (previewCache) {
+      delete previewCache.key;
+      delete previewCache.output;
+    }
+    if (options.clean) {
+      log("Cache  Clean build");
+      previewCache = undefined;
+    }
+  }
+  let cache;
+  if (options.clearCache || (!options.clean && options.sdk &&
+      (manifest.rust || manifest.cpp || manifest.cargo))) {
+    const { compilerCache } = await import("./compiler-cache.mjs");
+    cache = await compilerCache(options, log);
+  }
+  return compile(source, manifest, log, previewCache, cache);
 }
 
 function opaqueInput(path, bytes, manifest) {
@@ -553,6 +581,8 @@ async function run(source, release, log, compareEmbedded) {
         report.sdk.slice(0, 12) +
         (report.locked ? " · pinned" : " · local"),
     );
+    // Rebuild directly, with no persistent store or worker preview state.
+    log("Cache  Clean build · Verify");
     const built = await compile(inputs, manifest, log);
     const paths = new Set([...outputs.keys(), ...built.files.keys()]);
     for (const path of [...paths].sort()) {

@@ -66,6 +66,7 @@ onmessage = async (e) => {
       files,
       (line) => postMessage({ seq, line }),
       previewCache,
+      { sdk, clean: e.data.clean === true, clearCache: e.data.clearCache === true },
     );
     output.files = withSource(files, output.files);
     postMessage({

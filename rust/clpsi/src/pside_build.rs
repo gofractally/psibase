@@ -1,5 +1,5 @@
 //! Build a local source snapshot without credentials or broker authority.
-//! The trusted SDK alone can write into a private, initially empty directory.
+//! Writes are confined to private staging and, for cached builds, the compiler cache.
 //! The operator's project and final output paths are never passed to Node.
 use anyhow::{bail, ensure, Context, Result};
 use clap::Parser;
@@ -25,6 +25,12 @@ struct Args {
     /// Absolute path to the trusted local PsiDE installation.
     #[arg(long, env = "CLPSI_PSIDE_SDK")]
     sdk: PathBuf,
+    /// Bypass the compiler cache for this build. Verify always builds clean.
+    #[arg(long)]
+    clean: bool,
+    /// Clear cached compiler outputs before building. PSIDE_CACHE_DIR overrides the cache root.
+    #[arg(long)]
+    clear_cache: bool,
 }
 
 pub(super) fn private_dir(path: &Path) -> io::Result<()> {
@@ -229,6 +235,90 @@ pub(super) fn new_destination(out: &Path, project: Option<&Path>) -> Result<(Pat
     Ok((parent, dest))
 }
 
+fn cache_root() -> Option<PathBuf> {
+    let path = |var| std::env::var_os(var).map(PathBuf::from);
+    if let Some(root) = path("PSIDE_CACHE_DIR") {
+        return Some(root);
+    }
+    #[cfg(target_os = "macos")]
+    let base = path("HOME")?.join("Library/Caches");
+    #[cfg(windows)]
+    let base =
+        path("LOCALAPPDATA").or_else(|| path("USERPROFILE").map(|p| p.join("AppData/Local")))?;
+    #[cfg(not(any(target_os = "macos", windows)))]
+    let base = path("XDG_CACHE_HOME")
+        .filter(|p| p.is_absolute())
+        .or_else(|| path("HOME").map(|p| p.join(".cache")))?;
+    Some(base.join("PsiDE"))
+}
+
+// Only grant the SDK its versioned cache. Never grant an entire user-selected
+// directory, and keep the cache out of both the project and the trusted SDK.
+fn cache_dir(root: &Path, sdk: &Path, project: Option<&Path>) -> Result<PathBuf> {
+    ensure!(root.is_absolute(), "PSIDE_CACHE_DIR must be absolute");
+    grant(root)?;
+    let ancestor = root
+        .ancestors()
+        .find(|p| p.exists())
+        .context("locating cache root")?;
+    let suffix = root.strip_prefix(ancestor)?;
+    ensure!(
+        !root.is_symlink()
+            && suffix
+                .components()
+                .all(|p| matches!(p, std::path::Component::Normal(_))),
+        "choose a cache root without links or unresolved parent components"
+    );
+    let root = ancestor.canonicalize()?.join(suffix);
+    let dir = root.join("compiler-v1");
+    for protected in [Some(sdk), project].into_iter().flatten() {
+        ensure!(
+            !dir.starts_with(protected) && !protected.starts_with(&dir),
+            "choose a cache outside the project and SDK"
+        );
+    }
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+        builder.mode(0o700).recursive(true).create(&root)?;
+        let meta = root.symlink_metadata()?;
+        // SAFETY: geteuid has no inputs or preconditions.
+        ensure!(
+            meta.is_dir() && meta.uid() == unsafe { libc::geteuid() } && meta.mode() & 0o022 == 0,
+            "expected a safe compiler cache root"
+        );
+    }
+    #[cfg(not(unix))]
+    builder.recursive(true).create(&root)?;
+    match private_dir(&dir) {
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
+        other => other?,
+    }
+    let meta = dir.symlink_metadata()?;
+    ensure!(meta.is_dir(), "expected a cache directory without links");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        // SAFETY: geteuid has no inputs or preconditions.
+        ensure!(
+            meta.uid() == unsafe { libc::geteuid() } && meta.mode() & 0o077 == 0,
+            "expected a private cache directory"
+        );
+    }
+    Ok(dir)
+}
+
+pub(super) fn allow_cache(cmd: &mut Command, sdk: &Path, project: Option<&Path>) -> Result<()> {
+    let root = cache_root().context("set PSIDE_CACHE_DIR to an absolute path")?;
+    let dir = cache_dir(&root, sdk, project)?;
+    let path = grant(&dir)?;
+    cmd.env("PSIDE_CACHE_DIR", dir.parent().unwrap())
+        .arg(format!("--allow-fs-read={path}"))
+        .arg(format!("--allow-fs-write={path}"));
+    Ok(())
+}
+
 fn build(args: Args) -> Result<()> {
     let (sdk, helper) = trusted_sdk(&args.sdk)?;
     let project = source_dir(&args.project, &sdk, &helper)?;
@@ -249,21 +339,36 @@ fn build(args: Args) -> Result<()> {
     // Only SDK code runs on the host. No inherited credentials or preloads,
     // no subprocess/native-addon grants, and no Git or network build mode.
     // Older Node permission models do not mediate network I/O themselves.
-    let status = Command::new(node)
-        .env_clear()
+    let mut cmd = Command::new(node);
+    cmd.env_clear()
         .current_dir(&sdk)
         .stdin(Stdio::null())
         .arg("--permission")
         .arg(format!("--allow-fs-read={}", grant(&sdk)?))
         .arg(format!("--allow-fs-read={}", grant(&source)?))
-        .arg(format!("--allow-fs-write={}", grant(&staging)?))
-        .arg(helper)
+        .arg(format!("--allow-fs-write={}", grant(&staging)?));
+    let mut clean_build = args.clean;
+    if !args.clean || args.clear_cache {
+        if let Err(e) = allow_cache(&mut cmd, &sdk, Some(&project)) {
+            if args.clear_cache {
+                return Err(e.context("cannot clear compiler cache"));
+            }
+            eprintln!("Compiler cache unavailable ({e}). Building clean.");
+            clean_build = true;
+        }
+    }
+    cmd.arg(helper)
         .arg("build")
         .arg(&source)
         .arg("--out")
-        .arg(&release)
-        .output()
-        .context("starting Node with the trusted SDK")?;
+        .arg(&release);
+    if clean_build {
+        cmd.arg("--clean");
+    }
+    if args.clear_cache {
+        cmd.arg("--clear-cache");
+    }
+    let status = cmd.output().context("starting Node with the trusted SDK")?;
     let clean = |s: &[u8]| {
         String::from_utf8_lossy(s)
             .replace(release.to_string_lossy().as_ref(), &dest.to_string_lossy())
@@ -300,6 +405,35 @@ pub(super) fn run(words: &[String]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn build_cache_is_optional_and_confined() {
+        let base = ["build", "a", "--out", "b", "--sdk", "/sdk"];
+        let defaults = Args::try_parse_from(base).unwrap();
+        assert!(!defaults.clean && !defaults.clear_cache);
+        let flags =
+            Args::try_parse_from(base.into_iter().chain(["--clean", "--clear-cache"])).unwrap();
+        assert!(flags.clean && flags.clear_cache);
+        let temp = Scratch::new(&std::env::temp_dir().canonicalize().unwrap()).unwrap();
+        let sdk = temp.0.join("sdk");
+        let project = temp.0.join("project");
+        let root = temp.0.join("cache");
+        assert!(cache_dir(&sdk, &sdk, None).is_err());
+        assert!(cache_dir(&project, &sdk, Some(&project)).is_err());
+        assert!(cache_dir(Path::new("."), &sdk, None).is_err());
+        let dir = cache_dir(&root, &sdk, None).unwrap();
+        assert_eq!(dir, root.join("compiler-v1"));
+        assert_eq!(cache_dir(&root, &sdk, None).unwrap(), dir);
+        #[cfg(unix)]
+        {
+            let linked = temp.0.join("linked");
+            std::os::unix::fs::symlink(&root, &linked).unwrap();
+            assert!(cache_dir(&linked, &sdk, None).is_err());
+            fs::remove_dir(&dir).unwrap();
+            std::os::unix::fs::symlink(&temp.0, &dir).unwrap();
+            assert!(cache_dir(&root, &sdk, None).is_err());
+        }
+    }
 
     #[test]
     fn no_publishing_flags_or_implicit_paths() {
@@ -351,6 +485,8 @@ mod tests {
             sdk: sdk.clone(),
             project: project.to_path_buf(),
             out,
+            clean: false,
+            clear_cache: false,
         };
         assert!(build(args(&project, project.join("output")))
             .unwrap_err()

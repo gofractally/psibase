@@ -133,6 +133,26 @@ Open **Dependencies → @tokens**, search for `transfer`, expand the action and 
 
 The list merges application component declarations, the dependencies and reasons in `psibase.json`, and named Psibase packages and install actions in Cargo manifests. For Tickets this includes @nft, @tokens, @appstore, @home, @accounts, @http, @ipfs, @transact and @verify-r1. Its own services appear under **Services**. The references come from the network SDK snapshot and work offline. The package version and digests are in **SDK package**. Undeclared runtime calls cannot be discovered from metadata. An unknown account stays visible even if its interface is unavailable.
 
+## How builds work
+
+PsiDE and `clpsi` share a JavaScript build driver. The project’s `pside.json` selects a recipe. The driver hashes the installed SDK inputs and checks them against `pside.lock` before using the persistent cache. The browser runs the driver in a worker. The CLI runs it in a restricted Node process. Both execute the same Wasm compilers against a virtual filesystem.
+
+* **Rust** uses a Cargo-compatible subset. SDK preparation resolves the external crates and features. The driver checks each Cargo manifest against that graph, orders the local crates, and runs `rustc` and its procedural macros. Adding new dependencies or changing features requires a new graph. General Cargo workspaces and arbitrary `build.rs` scripts are unsupported.
+* **C++** uses Clang and the Wasm linker directly. The standalone template builds a freestanding module. For Tickets, Clang builds a relocatable service object that the Rust adapter links into the service and schema generator. There is no CMake configure step.
+* **Tickets** first builds the API with an empty schema. The generator reflects the service types and writes the real schemas. A second API pass consumes those bytes. The driver links the services, runs Binaryen, embeds and checks the schemas, prepares PQL queries and bundles the UI with SWC and Rollup.
+
+## Compiler cache
+
+Builds and AI build/test tools reuse successful compiler outputs across sessions. The log shows hits and misses. Keys include the verified SDK, command, environment and relevant inputs. Rust tracks files actually read, including macro inputs, plus file sizes observed through metadata and the set of available project and generated paths. C++ keys include all mounted sources and headers. The optimizer uses the linked module bytes. The worker also keeps the last service build in memory for UI-only changes.
+
+Browser storage uses IndexedDB for the current origin. The CLI uses the platform cache directory under `PsiDE/compiler-v1`. To relocate it, set `PSIDE_CACHE_DIR` to an absolute directory outside the project and SDK. Each store retains up to 256 MiB or 2,048 entries and evicts the least recently used entries first. Cached artifacts may contain source strings and paths. They stay local and separate from project snapshots. If storage is unavailable, builds can still run.
+
+Choose **Editor settings → Clean build** to bypass both caches once. **Clear cache and rebuild** removes all projects’ compiler entries for this browser origin and repopulates the current build. The CLI equivalents are `clpsi pside build ... --clean` and `clpsi pside build ... --clear-cache`.
+
+**Verify always rebuilds from source** without opening the persistent store or using a previous preview. A local checksum detects damaged cache entries. Anyone with write access to the developer’s profile could replace both bytes and checksum. Use Verify to check the release independently.
+
+Run `node test/compiler-cache-browser.mjs` in a prepared SDK with Playwright and Chrome to test both Tickets variants across browser restarts, AI checks, edits and independent verification. Run `node test/compiler-cache-cli.mjs` for cross-process checks of both language templates, AI tools, corruption recovery and cache controls. Set `CLPSI_VERIFY_BIN` to use a matching native executable on another platform.
+
 ## Hosted deployment
 
 In a signed-in PsiDE window inside Home, choose **Deploy** on a site project. Review the icon, banner, description, screenshots and terms. **Edit listing** returns to the source. Use **App Store** in the sidebar for artwork and profile fields.

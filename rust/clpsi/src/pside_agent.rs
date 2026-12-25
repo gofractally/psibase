@@ -334,6 +334,11 @@ fn agent(args: Args) -> Result<()> {
         cmd.arg(format!("--allow-fs-read={}", build::grant(&staging)?))
             .arg(format!("--allow-fs-write={}", build::grant(&staging)?));
     }
+    if matches!(args.tool.as_deref(), None | Some("build" | "test")) {
+        if let Err(e) = build::allow_cache(&mut cmd, &sdk, project.as_deref()) {
+            eprintln!("Compiler cache unavailable ({e}). Building clean.");
+        }
+    }
     // A tool uses the local catalog unless an origin is explicitly supplied.
     // Older Node permission models do not mediate network I/O themselves.
     if args.network.is_some() || args.tool.is_none() {

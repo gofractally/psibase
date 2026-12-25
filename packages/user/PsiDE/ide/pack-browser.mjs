@@ -21,6 +21,8 @@ for (const name of [
   "engine.mjs",
   "layout.mjs",
   "cargo.mjs",
+  "compiler-cache.mjs",
+  "compiler-store.mjs",
   "annotations.mjs",
   "schema-docs.mjs",
   "service-api.mjs",
