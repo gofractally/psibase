@@ -7,12 +7,15 @@
 //! from that: a call once, a live query (`live`, the schema of `query`)
 //! again whenever what it selects changes.
 //!
-//! THE USER'S DECISIONS ARE HELD, NOT READ AGAIN. The rows of `Permission`,
-//! `Declined` and `Asked` are read once ([`decisions`]); from then on every
+//! THE USER'S DECISIONS ARE HELD, NOT READ FOR EVERY ANSWER. The rows of
+//! `Permission`, `Declined` and `Asked` are read once ([`decisions`]); from
+//! then on every
 //! row this plugin writes or erases is folded into what is held as the host
 //! confirms it ([`wrote`]), and every open query is answered again. Nothing
-//! is read again because something changed, and no view is sent an event to
-//! read by: the plugin has no events.
+//! is read again because this plugin changed something, and no view is sent
+//! an event to read by: the plugin has no events. They are read again only
+//! when the host says that one of those tables changed under this instance
+//! (another frame or tab of the same user kept a write: [`rows_changed`]).
 //!
 //! WHO MAY CALL EACH METHOD
 //!
@@ -40,7 +43,7 @@ use api::{ApiHandler, Profile, Words};
 use picture::{Change, PictureChange, Reads};
 use psibase::AccountNumber;
 use psibase_client_plugin::{
-    self as pcp, envelope, host, kind, live::Live, table, Batch, Error, Page, Result, Table,
+    self as pcp, envelope, host, kind, live::Live, table, Batch, Error, Page, Result, Row, Table,
 };
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 use query::{Caller, Decisions};
@@ -234,7 +237,8 @@ async fn put_asked(row: &Asked) -> Result<()> {
 }
 
 /// The user's decisions: from memory; read from the plugin's rows the first
-/// time, and never again.
+/// time, and again only after the host said they changed under this
+/// instance ([`rows_changed`]).
 async fn decisions() -> Result<Decisions> {
     loop {
         if let Some(held) = DECISIONS.with(|d| d.borrow().clone()) {
@@ -267,6 +271,20 @@ async fn decisions() -> Result<Decisions> {
             DECISIONS.with(|d| *d.borrow_mut() = Some(read));
         }
     }
+}
+
+/// THE HOST SAID THAT A KEPT TABLE CHANGED UNDER THIS INSTANCE: another
+/// instance of the plugin (the same user, another frame or tab of this
+/// device) kept a write of it. Where it is one of the tables the user's
+/// decisions are read from, what is held of them is dropped: the open
+/// queries, which the runtime evaluates again after this, read the rows
+/// again. A read that was under way is not kept (it may be of before).
+async fn rows_changed(change: pcp::table::Changed) -> Result<()> {
+    if [Permission::NAME, Declined::NAME, Asked::NAME].contains(&change.table.as_str()) {
+        WRITES.with(|w| w.set(w.get() + 1));
+        DECISIONS.with(|d| *d.borrow_mut() = None);
+    }
+    Ok(())
 }
 
 struct Profiles;
@@ -965,6 +983,7 @@ psibase_client_plugin::export! {
     contract: 2,
     interfaces: [api::api::Tag],
     tables: [Permission, Asked, Declined, Raised],
+    table_changed: rows_changed,
     dispatch: |m: psibase_client_plugin::Incoming| async move {
         api::api_dispatch(&Profiles, &m.method, &m.body).await
     },
