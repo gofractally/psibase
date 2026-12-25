@@ -329,6 +329,7 @@ const check = (packed: Uint8Array, transactionId: Uint8Array, expectedBlockId: s
         return refused("input", "the block id to compare with is not 64 hex digits");
 
     at("record");
+    // (psio's `validate` already refuses every inexact record known; the comparison with its own packing is kept all the same, as the node side's check makes it: `isExactPssz`.)
     const read = exactly(InclusionProofRecord, packed);
     if (read === "unread") return refused("record", "the bytes are not a packed proof");
     if (read === "inexact") return refused("record", "the bytes are not exactly the packing of the proof they hold");
