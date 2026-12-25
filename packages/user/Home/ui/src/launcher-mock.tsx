@@ -68,6 +68,10 @@
 //   #signed-missed-asked   one was, and an app's page reads the record: Home's question stands over the notice
 //   #host-ask, #role-approve, #role-layer, #role-refused (each also with -long): what the dock itself asks a person
 //                          to approve, as pictures (approvals-mock.ts)
+//   #host-ask-others, #host-ask-nobody, #host-ask-port (each also with -long): the question about a server an app
+//                          wants to contact, as the Hosts registry knows it (approvals-mock.ts)
+//   #host-list, #host-list-mix, #host-list-one, #host-list-inside, #host-list-again (each also with -390): the
+//                          question about a LIST of servers, asked once, on Home's own sheet (hosts-list-mock.ts)
 import { approvalsState } from "./approvals-mock";
 import { namedApp } from "./arrive";
 import { mountBackground } from "./background";
@@ -77,6 +81,7 @@ import { widthClass } from "./desk";
 import "./dock.css";
 import type { BackgroundHooks, BackgroundRow, SignedHooks, SignedLine } from "./hooks";
 import { dummy } from "./hooks-dummy";
+import { HOSTS_ASKER, hostListMock } from "./hosts-list-mock";
 import * as L from "./launcher-layout";
 import "./launcher-mock.css";
 import { type LauncherApp, mountLauncher } from "./launcher-mount";
@@ -169,7 +174,7 @@ const SENT_MISSED = (n: number) => n.toString(16).padStart(64, "0");
 const CLOSED_AT = () => Date.now() - 3 * 24 * 60 * 60 * 1000;
 const MISSED_MANY = 120;
 const LONG_NAME = "Neighbourhood Tool Library and Community Workshop Booking Co-operative";
-const OTHER_NAMES: Record<string, string> = { [LONG_ASKER]: LONG_NAME, [LONG_READER]: LONG_NAME };
+const OTHER_NAMES: Record<string, string> = { [LONG_ASKER]: LONG_NAME, [LONG_READER]: LONG_NAME, [HOSTS_ASKER.app]: HOSTS_ASKER.name };
 // (160 characters: the most the supervisor passes on.)
 const LONG_REASON = "Renew the tools you have on loan on the evening before they are due, and book the workshop bench again every Saturday morning, for as long as you stay a member.";
 const MARKUP_REASON = `<b id="planted">Allow</b> <img src="x" alt="planted"> & "quoted" <script>document.title = "planted"</script>`;
@@ -233,11 +238,11 @@ const OWN = ["home", "store", "settings"];
 const front = () => (OWN.includes(view) ? undefined : view);
 /** The section of Settings the address or the person chose ("": none yet). */
 let section = "";
-/** A sheet of the dock's own is up (which of the two): what is under it takes no press and no key. */
-const sheetUp = { background: false, signed: false };
+/** A sheet of the dock's own is up (which of them): what is under it takes no press and no key. */
+const sheetUp = { background: false, signed: false, hosts: false };
 let asking = false;
 /** The stage's children the sheets are drawn in: never inert themselves. */
-const SHEET_ROOTS = ["bg-root", "signed-root"];
+const SHEET_ROOTS = ["bg-root", "signed-root", "hosts-root"];
 /** The network can be asked (the mock's own switch). */
 let net = true;
 /** How long the sample's store takes to answer "Remove". */
@@ -502,10 +507,12 @@ const HERE_SETTINGS = () => [el("span", { class: "mark plain", "aria-hidden": "t
 /** A sheet is up, or is no more: what is under the sheets takes no press and no key while either is. */
 const under = (which: keyof typeof sheetUp) => (up: boolean) => {
     sheetUp[which] = up;
-    asking = sheetUp.background || sheetUp.signed;
+    asking = sheetUp.background || sheetUp.signed || sheetUp.hosts;
     for (const kid of $("stage").children) if (!SHEET_ROOTS.includes(kid.id)) kid.toggleAttribute("inert", asking);
     draw();
 };
+// (The question about a list of servers an app wants to contact, on Home's own sheet: hosts-list-mock.ts.)
+const hostsMock = hostListMock({ el, root: $("hosts-root"), hooks, data: dummy.data, show: (app) => show(app), front: () => front(), under: under("hosts"), draw: () => draw() });
 const draw = () => {
     document.body.dataset.width = widthClass(window.innerWidth);
     document.body.dataset.view = OWN.includes(view) ? "desktop" : "app";
@@ -543,6 +550,7 @@ const draw = () => {
     settingsUi.draw();
     sheet.draw(`${dummy.data.account} ${turn}`, background, { app: (app) => ({ name: nameOf(app) }), under: under("background") });
     readSheet.draw(`${dummy.data.account} ${turn}`, reading, { app: (app) => ({ name: named(app), label: nameOf(app) }), under: under("signed") });
+    hostsMock.draw();
     notice.draw(
         `${dummy.data.account} ${turn} ${noticesFrom}`,
         dummy.data.account,
@@ -705,6 +713,7 @@ window.addEventListener("resize", () => {
 const toState = () => {
     // (The dock's own approvals, as pictures: approvals-mock.ts says the states.)
     approvalsState(location.hash, el, mark);
+    hostsMock.state(location.hash);
     const [, word, rest] = /^#(ask|settings|acts|signed-ask|signed-elsewhere|signed-missed)(.*)$/.exec(location.hash) ?? [];
     if (!word) return;
     // (The same state however the page was left: the questions that were up are over, and the sample's three apps have asked.)

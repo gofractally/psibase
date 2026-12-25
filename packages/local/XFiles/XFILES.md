@@ -1504,9 +1504,10 @@ another way.
 `host-allowed`. Any refusal: it tells the app `allowed: false` with the
 supervisor's `why`; nothing is kept. No answer in 20 s is a refusal
 (`no-answer`). Settings lists `outside-list` of
-each app and removes with `outside-remove`. A "Don't allow" is the dock's
-own to keep (`hostsRefused` in the account's settings): the supervisor's
-list has only what is allowed.
+each app and removes with `outside-remove`. A "Don't allow" is a line of
+the same list, written refused (`outside-refuse`; Supervisor
+OUTSIDE-HOSTS.md): it allows nothing, and nothing about hosts is in the
+account's settings.
 
 **What the browser enforces, and what code enforces.** The browser: no page
 but `/outside.html` connects to a host. Code, in one place: `/outside.html`

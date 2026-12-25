@@ -35,6 +35,12 @@ import { STORE_APP, type StoreCard, cardOf, cardsOf, categoriesOf } from "./stor
 
 /** How many cards of the store's list are asked for. */
 export const STORE_PAGE = 24;
+/** The accounts the Hosts registry answered with (hosts-core.ts `claimantsOf`); what is no list of accounts could not be read, and is thrown. */
+const registryAccounts = (answer: unknown): string[] => {
+    const accounts = claimantsOf(answer);
+    if (!accounts) throw new Error("the Hosts registry's answer is not a list of accounts");
+    return accounts;
+};
 /** What Contacts' plugin tells of when a contact was added, changed or removed (its `contacts.events`). */
 const CONTACTS_CHANGED = "contacts_changed";
 
@@ -567,9 +573,10 @@ export const hooksLive = (prepared: () => Promise<Queries> = PREPARED): HomeHook
                 }),
             ),
 
-        // (Read at the moment the app asks about a host: no live query is needed.)
-        claimants: (domain) => ask(HOSTS_APP, "claimants", { domain }).then(claimantsOf),
-        myHosts: () => ask(HOSTS_APP, "hosts_of", { account: "" }).then(claimantsOf),
+        // (Read at the moment the app asks about a host: no live query is needed. An answer that is no list of
+        // accounts is not "nobody": it rejects, as an answer that did not come does.)
+        claimants: (domain) => ask(HOSTS_APP, "claimants", { domain }).then(registryAccounts),
+        myHosts: () => ask(HOSTS_APP, "hosts_of", { account: "" }).then(registryAccounts),
         // (Nothing changes it once the account exists: no live query is needed.)
         madeMe: (invite) => ask(INVITE_APP, "made_me", { id: invite }).then((said) => said === true),
 

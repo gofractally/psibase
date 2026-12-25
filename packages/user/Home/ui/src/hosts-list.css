@@ -1,0 +1,56 @@
+/* HOME · A LIST OF SERVERS AN APP WANTS TO CONTACT, THE QUESTION (src/hosts-list.tsx): a sheet of Home's own over the
+   stage, in the shape of the sheet that asks about background transactions (background.css `#bg-ask`), drawn by
+   rules of its own so that no sheet's look depends on another's. What is under it is dimmed a little; the sheet
+   comes down from under the bar. Wide: 520 px, in the middle; at 700 px and under, as wide as the screen. It is as
+   tall as what it says, and never taller than the stage (then its body scrolls, and its two presses stay at its
+   foot). Home's own colours, so the person's Dark / Auto / Light holds here as in the bar.
+   ITS ROOT IS A CHILD OF THE STAGE, takes no room, and sticks to the stage's top edge; the dimmed ground is as tall
+   as the stage (`--hosts-stage-h`, told by hosts-list.tsx). */
+.hosts-ask-root { position: sticky; z-index: 9; top: 0; height: 0; }
+#hosts-ask { --hosts-w: 520px; position: absolute; top: 0; left: 0; right: 0; height: var(--hosts-stage-h, 100%); display: flex; flex-direction: column; align-items: center; justify-content: flex-start; padding: 0 16px 16px; background: rgba(10, 14, 20, .32); overflow: hidden; }
+#hosts-ask > header { position: relative; z-index: 1; flex: none; width: min(var(--hosts-w), 100%); display: flex; align-items: center; gap: 10px; padding: 10px 10px 10px 14px; background: var(--bar); border: 1px solid var(--line); border-top: 0; outline: 0; box-shadow: var(--shadow); animation: hosts-sheet-down .2s ease-out; }
+#hosts-ask > header .grow { min-width: 0; }
+/* (The question itself is the title. A name in it that has nothing a line breaks at is broken where the sheet ends.) */
+#hosts-ask > header b { display: block; font-size: 15px; line-height: 1.3; overflow-wrap: anywhere; }
+#hosts-ask .mark { width: 30px; height: 30px; font-size: 15px; border-radius: 8px; }
+#hosts-ask .ask-x { flex: none; width: 32px; height: 32px; border: 0; border-radius: 8px; background: none; color: var(--dim); font-size: 20px; line-height: 30px; }
+#hosts-ask .ask-x:hover, #hosts-ask .ask-x:focus-visible { background: var(--line); color: var(--text); }
+#hosts-ask-body { flex: 0 1 auto; width: min(var(--hosts-w), 100%); min-height: 0; overflow-x: hidden; overflow-y: auto; padding: 14px 14px 0; background: var(--bar); color: var(--text); border: 1px solid var(--line); border-top: 0; border-radius: 0 0 14px 14px; box-shadow: var(--shadow); animation: hosts-sheet-down .2s ease-out; }
+#hosts-ask-body p { margin: 0; font-size: 15px; line-height: 1.45; overflow-wrap: anywhere; }
+#hosts-ask-outside { padding-bottom: 10px; }
+/* THE ROWS: one for each host, in a frame of their own. A row is one press, all of it: its tick, the host, and under
+   the host what the network knows of it. A HOST IS NEVER CUT: a long one, or one with nothing a line breaks at, goes
+   on in the next line. */
+#hosts-ask-rows { list-style: none; margin: 0; padding: 0; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); }
+#hosts-ask-rows li + li { border-top: 1px solid var(--line); }
+.hosts-row { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 12px; align-items: start; padding: 10px 12px; cursor: pointer; }
+.hosts-row input { grid-row: 1 / span 2; width: 18px; height: 18px; margin: 1px 0 0; accent-color: var(--acc); cursor: pointer; }
+.hosts-row input:focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; }
+.hosts-host { grid-column: 2; font-size: 15px; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; }
+.hosts-known { grid-column: 2; margin-top: 2px; color: var(--dim); font-size: 12.5px; line-height: 1.4; overflow-wrap: anywhere; }
+/* WHAT ALLOWING MEANS, and where it is taken back: in sight, in the letters of the line under the question in the bar. */
+#hosts-ask-body #hosts-ask-means { padding: 12px 0 6px; color: var(--dim); font-size: 12.5px; line-height: 1.4; }
+/* (The two presses stay at the sheet's foot, in sight, where its rows are taller than the stage and scroll.) */
+#hosts-ask .row { position: sticky; bottom: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 0 14px; background: var(--bar); }
+#hosts-ask .press:focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; }
+/* FOR A MOMENT AFTER THE SHEET APPEARS its two answers take no press (main.ts `ASK_HOLD_MS`), and are drawn so: dim,
+   then whole at one step. The moment drawn is a little longer than the moment kept, so that a button that looks
+   ready is. */
+@keyframes hosts-held { from { opacity: .4; } to { opacity: 1; } }
+#hosts-ask .row .press { animation: hosts-held 1.25s steps(1, end); }
+/* "ALLOW" WHILE NO ROW IS TICKED: off, and drawn so; the reason has the line over the two presses to itself. */
+#hosts-ask .row .press:disabled { opacity: .45; cursor: default; }
+#hosts-ask-why { flex: 1 0 100%; color: var(--text); font-size: 13px; line-height: 1.4; }
+/* (From above the stage's top edge, which cuts it: it comes out from under the bar.) */
+@keyframes hosts-sheet-down { from { transform: translateY(-100%); } to { transform: none; } }
+body[data-width="narrow"] #hosts-ask { padding: 0; }
+body[data-width="narrow"] #hosts-ask > header { width: 100%; border-left: 0; border-right: 0; }
+body[data-width="narrow"] #hosts-ask-body { width: 100%; border-left: 0; border-right: 0; border-radius: 0 0 16px 16px; }
+body[data-width="narrow"] #hosts-ask .ask-x { width: 44px; height: 44px; }
+body[data-width="narrow"] #hosts-ask > header b, body[data-width="narrow"] #hosts-ask-body p, body[data-width="narrow"] .hosts-host { font-size: 17px; }
+body[data-width="narrow"] #hosts-ask-body #hosts-ask-means, body[data-width="narrow"] .hosts-known, body[data-width="narrow"] #hosts-ask-why { font-size: 13px; }
+/* (Narrow, a row is 44 px tall at the least and a tick 22 px, and a press is 44 px tall by Home's own rule: dock.css.) */
+body[data-width="narrow"] .hosts-row { min-height: 44px; padding: 11px 12px; }
+body[data-width="narrow"] .hosts-row input { width: 22px; height: 22px; }
+body[data-width="narrow"] #hosts-ask .row .press { flex: 1; }
+@media (prefers-reduced-motion: reduce) { #hosts-ask > header, #hosts-ask-body { animation: none; } }

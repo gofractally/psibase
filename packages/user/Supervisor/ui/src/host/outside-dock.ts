@@ -1,17 +1,28 @@
 // THE DOCK READS AND CHANGES THE USER'S LIST OF OUTSIDE HOSTS
-// (gofractally/psibase#2456; ../../../OUTSIDE-HOSTS.md, "The dock's three
+// (gofractally/psibase#2456; ../../../OUTSIDE-HOSTS.md, "The dock's four
 // actions"). The list (outside-store.ts) says which app, through which app's
 // plugin, may contact which host outside the network. Until now nothing a
 // message could reach wrote it. This is its second writer and its reader:
-// three actions the `/host.html` frame answers ONLY on a channel named
+// four actions the `/host.html` frame answers ONLY on a channel named
 // `dock/<app>` and ONLY to the dock's top page, for THAT app's lines of who
 // is signed in.
 //
-//   outside-list    { id }                                   → { id, ok: true, lines: [{ app, via, host, at }] }
+//   outside-list    { id }                                   → { id, ok: true, lines: [{ app, via, host, at, refused? }] }
 //   outside-add     { id, app, via, host,
+//                     asked: { app, via, host, shown_ms } }  → { id, ok: true }   (said again: the same, nothing changes)
+//   outside-refuse  { id, app, via, host,
 //                     asked: { app, via, host, shown_ms } }  → { id, ok: true }   (said again: the same, nothing changes)
 //   outside-remove  { id, app, via, host }                   → { id, ok: true }   (not there: the same)
 //   refused                                                  → { id, ok: false, why }
+//
+// A LINE IS ALLOWED OR REFUSED (outside-store.ts). `outside-add` writes it
+// allowed, `outside-refuse` writes it refused (the person pressed "Don't
+// allow", or left a row of the dock's sheet unticked), each taking the other
+// away; `outside-remove` takes the line away whichever it is; `outside-list`
+// says each line, a refused one with `refused: true`. A REFUSED LINE ALLOWS
+// NOTHING and this frame decides nothing by it: a plugin's request to that
+// host is `not-allowed`, as for a host with no line. It is kept so that the
+// dock, which reads it here, does not put its question again.
 //
 // THE PRESS IS THE DOCK'S WORD. A line is added because the person pressed
 // "Allow" on a question the dock drew in its own page. The supervisor CANNOT
@@ -45,15 +56,22 @@
 //     dock writes for the app it is speaking of and no other in one message;
 //     and an ADD is taken only while the dock carries a page of that app to
 //     this frame (`showsApp`: the app is one the person can be looking at;
-//     for the dock's own app the page is the dock's top page itself).
+//     for the dock's own app the page is the dock's top page itself). A
+//     REFUSAL is taken under the same condition: it is the other answer to
+//     the same question.
 //     A list and a remove need no page: the dock's settings read and shrink
 //     the list of an app that is not open, and neither allows anything.
 //   - THE LINE (`not-a-line`): `app` and `via` are account names as the store
-//     takes them; `host` is a host the store takes, WITHOUT a port; in an add
-//     `asked` is the same triple with a number `shown_ms`.
+//     takes them; `host` is a host the store takes (outside.ts `hostFault`: a
+//     name, or a name and a port), kept exactly as written: `a.example` and
+//     `a.example:8443` are two lines, and neither is the other's; in an add
+//     and in a refusal `asked` is the same triple with a number `shown_ms`.
 //   - THE QUESTION WAS UP (`too-soon`): `shown_ms` at least 1200.
-//   - THE BOUND (`full`): at most 16 hosts for one (app, via).
-// No development exception: no http host, no port, no other origin.
+//   - THE BOUND (`full`): at most 16 ALLOWED hosts for one (app, via). Of
+//     REFUSED hosts one (app, via) keeps the 16 last written: a seventeenth
+//     takes the oldest away (a refusal that could not be written would have
+//     the person asked again).
+// No development exception: no http host, no other origin, no map of ports.
 //
 // WHAT THIS DOES NOT CHANGE: what a plugin may fetch and how the list is
 // enforced (host.ts rules 1 to 3; `/outside.html` reads the list itself,
@@ -63,19 +81,19 @@ import { CLIENT_PLUGIN_MESSAGE, CLIENT_PLUGIN_REQUEST } from "@psibase/common-li
 
 import { DOCK_APP, serviceFromOrigin } from "./origin";
 import { hostFault } from "./outside";
-import { type Allowed, type OutsideStore, isApp } from "./outside-store";
+import { type Line, type OutsideStore, isApp } from "./outside-store";
 
 /** The least time the dock's question was on the screen when "Allow" was pressed (ms). */
 export const SHOWN_AT_LEAST_MS = 1200;
-/** The most hosts one (app, via) has. */
+/** The most ALLOWED hosts one (app, via) has; and the most REFUSED ones it keeps (the last written). */
 export const MOST_HOSTS = 16;
 
-const ACTIONS: ReadonlySet<unknown> = new Set(["outside-list", "outside-add", "outside-remove"]);
+const ACTIONS: ReadonlySet<unknown> = new Set(["outside-list", "outside-add", "outside-refuse", "outside-remove"]);
 
 export type DockOutsideRequest = {
     type: typeof CLIENT_PLUGIN_REQUEST;
     channel: string;
-    action: "outside-list" | "outside-add" | "outside-remove";
+    action: "outside-list" | "outside-add" | "outside-refuse" | "outside-remove";
     id: number;
     app?: unknown;
     via?: unknown;
@@ -85,9 +103,9 @@ export type DockOutsideRequest = {
 
 /** Why not. The last is not one of the dock's six: the list could not be read or written (storage refused). */
 export type DockOutsideWhy = "not-the-dock" | "not-signed-in" | "not-this-app" | "not-a-line" | "too-soon" | "full" | "unavailable";
-export type DockOutsideAnswer = { id: number; ok: true; lines?: Allowed[] } | { id: number; ok: false; why: DockOutsideWhy };
+export type DockOutsideAnswer = { id: number; ok: true; lines?: Line[] } | { id: number; ok: false; why: DockOutsideWhy };
 
-/** One of the three, with an id to answer by. (None of them is a request of the page library's: `isClientPluginRequest` is false for each.) */
+/** One of the four, with an id to answer by. (None of them is a request of the page library's: `isClientPluginRequest` is false for each.) */
 export const isDockOutsideRequest = (data: unknown): data is DockOutsideRequest => {
     const m = data as { type?: unknown; channel?: unknown; action?: unknown; id?: unknown } | null;
     return !!m && m.type === CLIENT_PLUGIN_REQUEST && typeof m.channel === "string" && typeof m.id === "number" && ACTIONS.has(m.action);
@@ -138,15 +156,15 @@ const channelApp = (channel: string): string | undefined => {
     return isApp(app) ? app : undefined;
 };
 
-/** A line of the form the dock may write: two account names and an exact host with no port. */
+/** A line of the form the dock may write: two account names and an exact host, with its port where it has one (`hostFault` says what a port is). */
 const lineOf = (m: { app?: unknown; via?: unknown; host?: unknown }): { app: string; via: string; host: string } | undefined =>
-    isApp(m.app) && isApp(m.via) && typeof m.host === "string" && !hostFault(m.host) && !m.host.includes(":") ? { app: m.app, via: m.via, host: m.host } : undefined;
+    isApp(m.app) && isApp(m.via) && typeof m.host === "string" && !hostFault(m.host) ? { app: m.app, via: m.via, host: m.host } : undefined;
 
-/** Adds are taken one at a time: two sent together do not both find room for the sixteenth. */
+/** Adds and refusals are taken one at a time: two sent together do not both find room for the sixteenth. */
 let adding: Promise<unknown> = Promise.resolve();
 
 /**
- * Answers one of the three actions. THE PRESS IS THE DOCK'S WORD (the head of this file says why the supervisor
+ * Answers one of the four actions. THE PRESS IS THE DOCK'S WORD (the head of this file says why the supervisor
  * cannot see it and why taking it adds no trust); everything else is checked here, in this order: who sent it,
  * who is signed in, which app, the line, the question, the bound.
  */
@@ -171,7 +189,7 @@ export const dockOutside = async (event: { origin: string; source: unknown; data
             await deps.store.set(chain, user, line.app, line.via, line.host, false);
             return { id: m.id, ok: true };
         }
-        // An add: only for an app the person can be looking at (the dock's own app: its top page is that page).
+        // An add or a refusal: only for an app the person can be looking at (the dock's own app: its top page is that page).
         if (app !== DOCK_APP && !deps.shows(app)) return no("not-this-app");
         const asked = m.asked as { app?: unknown; via?: unknown; host?: unknown; shown_ms?: unknown } | null | undefined;
         if (!asked || typeof asked !== "object" || asked.app !== line.app || asked.via !== line.via || asked.host !== line.host) return no("not-a-line");
@@ -179,8 +197,20 @@ export const dockOutside = async (event: { origin: string; source: unknown; data
         if (asked.shown_ms < SHOWN_AT_LEAST_MS) return no("too-soon");
         const add = async (): Promise<DockOutsideAnswer> => {
             const there = (await deps.store.list(chain, user)).filter((l) => l.app === line.app && l.via === line.via);
-            if (there.some((l) => l.host === line.host)) return { id: m.id, ok: true };
-            if (there.length >= MOST_HOSTS) return no("full");
+            if (m.action === "outside-refuse") {
+                // THE PERSON SAID NO: the line is written refused (an allowance of it goes). The last 16 are kept.
+                const refused = there.filter((l) => l.refused && l.host !== line.host);
+                if (refused.length >= MOST_HOSTS) {
+                    const oldest = refused.reduce((a, b) => (b.at < a.at || (b.at === a.at && b.host < a.host) ? b : a));
+                    await deps.store.set(chain, user, oldest.app, oldest.via, oldest.host, false);
+                }
+                await deps.store.refuse(chain, user, line.app, line.via, line.host);
+                return { id: m.id, ok: true };
+            }
+            // (A refused line is no allowance and has no place among the sixteen: only what is allowed is counted.)
+            const allowed = there.filter((l) => !l.refused);
+            if (allowed.some((l) => l.host === line.host)) return { id: m.id, ok: true };
+            if (allowed.length >= MOST_HOSTS) return no("full");
             await deps.store.set(chain, user, line.app, line.via, line.host, true);
             return { id: m.id, ok: true };
         };

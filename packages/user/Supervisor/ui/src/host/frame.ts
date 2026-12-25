@@ -874,8 +874,9 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
     const entering = new Map<string, Promise<unknown>>();
 
     /**
-     * THE DOCK'S THREE ACTIONS ON THE USER'S LIST OF OUTSIDE HOSTS (./outside-dock.ts; gofractally/psibase#2456):
-     * `outside-list`, `outside-add`, `outside-remove`, on a channel named `dock/<app>`, for that app's lines.
+     * THE DOCK'S FOUR ACTIONS ON THE USER'S LIST OF OUTSIDE HOSTS (./outside-dock.ts; gofractally/psibase#2456):
+     * `outside-list`, `outside-add`, `outside-refuse`, `outside-remove`, on a channel named `dock/<app>`, for that
+     * app's lines.
      * THE PRESS on the dock's "Allow" IS THE DOCK'S WORD: this frame cannot see a press made in the page above it
      * (a browser passes one up and to same-origin frames, not down to a frame of another origin). That adds no
      * trust the dock does not have: it already starts every app and draws every consent sheet. What this frame
@@ -931,7 +932,7 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
     /**
      * The dock's five actions on the leave to read the person's log (./signed-dock.ts): given or taken back on an
      * app's own channel `dock/<app>` or on the channel of a page the dock carries, and listed and switched on the
-     * dock's own channel `dock`. Checked as the three above are, and answered the same way.
+     * dock's own channel `dock`. Checked as the four above are, and answered the same way.
      */
     const dockSignedActions = dockSigneds({
         mine: window.origin,
@@ -1117,7 +1118,7 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
     };
 
     return {
-        // (A message is one of the page library's requests, or one of the dock's three on the list of outside
+        // (A message is one of the page library's requests, or one of the dock's four on the list of outside
         // hosts, or one of its four on the background switches, or one of its five on who may read the log of what
         // was sent, or nothing: an action that is none of them is dropped, on every channel.)
         handle: (event: MessageEvent) =>

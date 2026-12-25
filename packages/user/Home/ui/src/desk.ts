@@ -12,7 +12,6 @@
 
 /** An account's name, and so a label of a host name: nothing else is made into an address. */
 import { appNamePattern } from "../../../../shared-ui/lib/account-form.ts";
-import { type Approved, cleanApproved } from "./hosts-core";
 import { keptLayout } from "./launcher-kept";
 import type { Layout } from "./launcher-layout";
 
@@ -441,12 +440,6 @@ export interface HomeSettings {
      */
     asks?: Record<string, boolean>;
     /**
-     * "ASKED AND NOT ALLOWED", app by app: the domains the person pressed "Don't allow" for (hosts-core.ts). The dock
-     * does not ask about such a domain again for that app until the person takes the refusal back in Settings.
-     * (What the person ALLOWED is not here: it is a line of the supervisor's list, on this device.)
-     */
-    hostsRefused?: Approved;
-    /**
      * THE HOME SCREEN AS THE PERSON ARRANGED IT (launcher-layout.ts): pages of apps and folders, in order; the same
      * on every device of theirs. Absent: never arranged (every app on the first page, in the store's order). It is
      * held to the apps the account has NOW each time it is shown (`reconcile`), and that is never written: only the
@@ -501,7 +494,6 @@ export const cleanSettings = (values: Record<string, unknown>): Partial<HomeSett
     ...(cleanReach(values.reach) ? { reach: cleanReach(values.reach) } : {}),
     ...(cleanReach(values.media) ? { media: cleanReach(values.media) } : {}),
     ...(cleanReach(values.asks) ? { asks: cleanReach(values.asks) } : {}),
-    ...(cleanApproved(values.hostsRefused, isApp) ? { hostsRefused: cleanApproved(values.hostsRefused, isApp) } : {}),
     ...(keptLayout(values.launcher, isApp) ? { launcher: keptLayout(values.launcher, isApp) } : {}),
 });
 

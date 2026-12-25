@@ -1,0 +1,8 @@
+{
+    "name": "Outside Walk",
+    "summary": "A test app: it contacts a server outside this network.",
+    "category": "tools",
+    "links": {
+        "source": "https://github.com/gofractally/psibase/tree/main/packages/user/Home/ui/e2e/outside-app"
+    }
+}

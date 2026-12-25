@@ -2589,10 +2589,11 @@ psibase_package(
     # a development chain has them from its boot, as the roles demo does.
     # Chat, Teams, Mail, Forum: as in ProdDefault (this set contains that one).
     # VerifyP384 and VerifyP384Listing: as in ProdDefault.
+    # Hosts: as in ProdDefault.
     PACKAGE_DEPENDS Accounts Aes AuthAny AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliCodec BrotliSvc ClientData CommonApi Config Contacts CpuLimit Credentials Db Merkle Relay
                     Docs DiffAdjust Evaluations Events Explorer Favor Host HostLoginPrompt HttpServer Identity Invite Ipfs Kdf KeyRoots Nft Packages Permissions Producers Profiles Registry ReservedNames
                     Sites SetCode StagedTx Subgroups Supervisor Vault Tokens Transact VirtualServer WebCrypto Workshop WsAuth Www Cli Home Genesis AppStore Mining Roles MultiAuth UnionVote
-                    Chat Teams Mail Forum VerifyP384 VerifyP384Listing
+                    Chat Teams Mail Forum VerifyP384 VerifyP384Listing Hosts
 )
 
 psibase_package(
@@ -2625,11 +2626,19 @@ psibase_package(
     # VerifyP384Listing: the key type's entry in the store, with its signer
     # module. Everything it declares (VerifyP384 Ipfs AppStore) is in this
     # set already.
+    # Hosts (the registry of hosts): before Home's dock asks a person whether
+    # an app may contact a server, it asks the Hosts client plugin who
+    # registered that server's name, and where the registry cannot be read it
+    # refuses the app and asks nobody (packages/user/Home/ui/src/hosts-core.ts
+    # `hostVerdict`). So a chain has the registry from its boot: without it no
+    # such question can come up for any host. Everything the package declares
+    # (Accounts Events EventsService HttpServer Ipfs Producers Profiles Tokens
+    # Transact) is in this set already (EventsService through Events).
     # AuthAny is NOT here and must not be: an account on it is anybody's.
     PACKAGE_DEPENDS Accounts Aes AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliCodec BrotliSvc ClientData CommonApi Config Contacts CpuLimit Credentials Db
                     Docs DiffAdjust Evaluations Events Explorer Favor Host HostLoginPrompt HttpServer Invite Ipfs Kdf KeyRoots Nft Packages Permissions Producers Profiles Registry ReservedNames
                     Sites SetCode StagedTx Subgroups Supervisor Vault Tokens Transact VirtualServer WebCrypto Workshop WsAuth Www Cli Home Genesis AppStore Mining Roles MultiAuth
-                    Chat Teams Mail Forum VerifyP384 VerifyP384Listing
+                    Chat Teams Mail Forum VerifyP384 VerifyP384Listing Hosts
 )
 
 psibase_package(

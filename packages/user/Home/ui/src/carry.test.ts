@@ -375,14 +375,17 @@ describe("THE DOCK'S OWN QUESTION of an app's plugin, for its bar (fuel, the sys
         const list = carry.outside("ipfs", "outside-list");
         const add = carry.outside("ipfs", "outside-add", { via: "ipfs", host: "x-files.nordhost.example", shown_ms: 2400 });
         const remove = carry.outside("chat", "outside-remove", { via: "chat", host: "x-files.nordhost.example" });
+        const refuse = carry.outside("ipfs", "outside-refuse", { via: "ipfs", host: "btc.example.org:8332", shown_ms: 1900 });
         const sent = posted.filter((m) => String(m.action).startsWith("outside-"));
         expect(sent[0]).toEqual({ type: REQUEST, channel: "dock/ipfs", action: "outside-list", id: sent[0].id });
         // THE ADD CARRIES THE QUESTION THE PERSON ANSWERED: the same line, and how long it was up.
         expect(sent[1]).toEqual({ type: REQUEST, channel: "dock/ipfs", action: "outside-add", id: sent[1].id, app: "ipfs", via: "ipfs", host: "x-files.nordhost.example", asked: { app: "ipfs", via: "ipfs", host: "x-files.nordhost.example", shown_ms: 2400 } });
         expect(sent[2]).toEqual({ type: REQUEST, channel: "dock/chat", action: "outside-remove", id: sent[2].id, app: "chat", via: "chat", host: "x-files.nordhost.example" });
+        // "DON'T ALLOW" GOES THE SAME WAY, as an action of its own, and carries the question as the add does.
+        expect(sent[3]).toEqual({ type: REQUEST, channel: "dock/ipfs", action: "outside-refuse", id: sent[3].id, app: "ipfs", via: "ipfs", host: "btc.example.org:8332", asked: { app: "ipfs", via: "ipfs", host: "btc.example.org:8332", shown_ms: 1900 } });
         // (No channel was opened for `chat`: the supervisor needs none for these.)
         expect(posted.filter((m) => m.action === "open").map((m) => m.channel)).toEqual(["dock/ipfs"]);
-        expect(new Set([call.id, ...sent.map((m) => m.id)]).size).toBe(4);
+        expect(new Set([call.id, ...sent.map((m) => m.id)]).size).toBe(5);
         for (const m of sent) expect(typeof m.id).toBe("number");
         // An answer on ANOTHER app's channel with that id is not this question's answer.
         carry.back(back("dock/chat", { kind: "reply", id: sent[0].id, ok: true, lines: [{ app: "chat" }] }));
@@ -393,6 +396,8 @@ describe("THE DOCK'S OWN QUESTION of an app's plugin, for its bar (fuel, the sys
         await expect(list).resolves.toEqual({ ok: true, lines });
         await expect(add).resolves.toEqual({ ok: false, why: "too-soon" });
         await expect(remove).resolves.toEqual({ ok: true, lines: undefined });
+        carry.back(back("dock/ipfs", { kind: "reply", id: sent[3].id, ok: true }));
+        await expect(refuse).resolves.toEqual({ ok: true, lines: undefined });
         // The plugin call on the same channel is still its own.
         carry.back(back("dock/ipfs", { kind: "reply", id: call.id, ok: true, json: "{}" }));
         await fuel;
