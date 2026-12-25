@@ -367,7 +367,7 @@ allow, so that a block within the rules is never without proofs:
   5 MiB with its proofs (`maxPushedTransactionSize`). The 1 KiB is for the
   block's own first transaction (`startBlock`, 64 bytes), which every block
   has before the pushed ones;
-* the transactions' number: 66,576, which is `maxBlockSize` over the 63 bytes
+* the transactions' number: 68,759, which is `maxBlockSize` over the 61 bytes
   of the shortest transaction a block can hold (one action, no data);
 * the subjective data, packed: 5 MiB and 1 KiB. The chain has no rule for it; this one
   is the service's own;
@@ -378,7 +378,7 @@ Past them are the genesis block, a block of a chain whose `maxBlockSize` was
 raised and not this limit with it, and a block made by other means than
 pushes. The record of failed events and the commits have no limit: they are
 hashed a piece at a time and never held. With the limits the service holds at
-most about 17.5 MiB of its 32 while it makes a block's proofs; the count is in
+most about 17.6 MiB of its 32 while it makes a block's proofs; the count is in
 `BlockProofRow.hpp` and `proof_memory.cpp` holds the code to it.
 
 ### Outcomes from the node (status 503, `application/json`)
