@@ -94,6 +94,16 @@ fn every_transaction_of_the_vectors_unpacks_and_packs_back() {
         claims += transaction.claims.len();
         assert_eq!(psio::to_pssz(&transaction), packed, "{name}: packed back");
         assert_eq!(sha256(&psio::to_pssz(&transaction)), hash(&case["id"]), "{name}: the id");
+        // A sign-in (it names no block) carries "do not broadcast"
+        let sign_in = case["namedBlock"].is_null();
+        assert_eq!(
+            transaction.tapos.flags & Tapos::DO_NOT_BROADCAST_FLAG != 0,
+            sign_in,
+            "{name}: flag 1"
+        );
+        if sign_in {
+            assert_eq!(transaction.tapos.refBlockIndex, 0, "{name}");
+        }
         // A transaction with no claim states the budget 0
         if transaction.claims.is_empty() {
             assert_eq!(transaction.tapos.claimBudget, 0, "{name}");

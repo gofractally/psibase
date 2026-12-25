@@ -191,7 +191,10 @@ def in_force(record, named):
 
 
 def may_change(record, block):
-    """May the pair change in block `block`?"""
+    """May the pair change in block `block`? Yes while the current and the previous pair are
+    equal (every block a transaction can name is then under the same pair, so nothing is
+    forgotten: a chain that never changed them, whatever changeBlock says), or once the last
+    change is REACH blocks back."""
     limit, setup, p_limit, p_setup, change = record
     return (limit, setup) == (p_limit, p_setup) or block - change >= REACH
 
@@ -301,10 +304,11 @@ def signed_transaction_file():
                 [claim(verifier, KEY), claim(code_id(b"another verifier"), b"\x01\x02")], 387, b387),
         tx_case("no claim", (1_800_000_008, 0, 387 & 0x7F, 0), [credit], [], 387, b387,
                 "nothing signs it, and its budget is 0"),
-        tx_case("a sign-in: it names no block", (1_800_000_008, 0, 0, 0x2000),
+        tx_case("a sign-in: it names no block", (1_800_000_008, 1, 0, 0x2000),
                 [action(ALICE, LOGIN_SERVICE, CREDIT, bytes.fromhex("aabbccdd"))], one_claim,
                 None, NO_BLOCK,
-                "32 zero bytes stand where a block's id would; such a transaction is never in a block"),
+                "32 zero bytes stand where a block's id would; it carries flag 1 (do not "
+                "broadcast) and is never in a block"),
     ]
     named = []
     for head in (2, 3, 128, 129, 130, 386, 387, 8191, 8192, 8193, 16384, 1048575, 1048576, 1056768):
@@ -338,6 +342,10 @@ def claim_gas_file():
     rec0 = (1_000_000_000, 50_000, 1_000_000_000, 50_000, 0)
     rec1 = changed(rec0, 5_000, 2_000_000_000, 60_000)
     rec2 = changed(rec1, 5_000 + REACH, 3_000_000_000, 60_000)
+    # Current and previous equal with a change block that is not 0: may change at once.
+    # Only the limits equal: it is a change like any other.
+    rec_same = (1_000_000_000, 50_000, 1_000_000_000, 50_000, 9_000)
+    rec_setup = (1_000_000_000, 60_000, 1_000_000_000, 50_000, 9_000)
     force = []
     for name, rec in (("never changed", rec0), ("changed in block 5,000", rec1),
                       ("changed again", rec2)):
@@ -355,7 +363,9 @@ def claim_gas_file():
                              ("a second change one block short of the reach", rec1, 5_000 + REACH - 1),
                              ("a second change at the reach", rec1, 5_000 + REACH),
                              ("a third change, counted from the second", rec2, 5_000 + REACH + 1),
-                             ("a third change at the reach of the second", rec2, 5_000 + 2 * REACH)):
+                             ("a third change at the reach of the second", rec2, 5_000 + 2 * REACH),
+                             ("equal pairs and a change block one block back", rec_same, 9_001),
+                             ("equal limits, another setup, one block back", rec_setup, 9_001)):
         change.append({"name": name, "limit": str(rec[0]), "setup": str(rec[1]),
                        "previousLimit": str(rec[2]), "previousSetup": str(rec[3]),
                        "changeBlock": rec[4], "block": block,
@@ -404,8 +414,8 @@ def claim_gas_file():
                  "gas = limit * value / top, rounded down (the product needs more than 64 bits)",
                  "a transaction that names a block at or after changeBlock, or no block, is held "
                  "to (limit, setup); one that names an earlier block to the previous pair",
-                 "the pair may change in a block only if it never changed or the last change is "
-                 "at least 1,048,576 blocks back",
+                 "the pair may change in a block only if the current and the previous pair are "
+                 "equal (it never changed) or the last change is at least 1,048,576 blocks back",
                  "a transaction with no claim states the budget 0",
                  "each claim's run draws `setup` and then what it uses; a run may use at most "
                  "gas - claims * setup, and so may all runs together; accepted, the sender is "

@@ -59,7 +59,8 @@ the point: a signature cannot be moved to another fork or another chain.
 
 A sign-in is a transaction that is never put in a block. It names no block: `refBlockIndex` is
 0 and 32 zero bytes stand in place of `blockId`. No block has that id, so a sign-in can never
-be used as a transaction, nor a transaction as a sign-in. Its one action, `loginSys`, carries
+be used as a transaction, nor a transaction as a sign-in. It carries flag 1 (do not
+broadcast); a node refuses a sign-in without it. Its one action, `loginSys`, carries
 `rootHost` (text) and `nonce` (u32), in that order: a sign-in is accepted once and expires on a
 whole second, so the signer puts in `nonce` any number two sign-ins of that second do not
 share (the fraction of the second, or a count).
@@ -239,7 +240,9 @@ instance of a checker ready:
 block it names, which is the pair its signer read: the node keeps the current pair, the
 previous one and the number of the block where they changed. They may change again only once
 the last change is 1,048,576 blocks back, so that no transaction can name a block under a
-pair the node has forgotten. A sign-in is held to the current pair.
+pair the node has forgotten; while the current and the previous pair are equal (a chain that
+never changed them) nothing can be forgotten and they may change in any block. A sign-in is
+held to the current pair.
 (`vectors/claim-gas.json`: the patterns, the pair in force, the change rule, the sums.)
 
 ## 8. What a signer does, in order
