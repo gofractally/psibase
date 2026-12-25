@@ -7,8 +7,11 @@
 //   the node has no such route (an older node)       the admin pages, as before
 //   signed in by passkey                              the admin pages
 //   a passkey is enrolled, not signed in by it        "Sign in with your passkey", and nothing else
+//   the admin is a secret key, not signed in by it    the secret key's field, and nothing else
 //   none is enrolled, development password enabled    the development password
 //   none is enrolled, enrolment is armed              the one-time password, and nothing else
+//                                                     (a passkey; under its button, one link to
+//                                                     the way in without one: key-screens.tsx)
 //   none is enrolled, enrolment is not armed,
 //     the node takes the visitor for an admin         the admin pages (a node run without a passkey)
 //     it does not                                     how one is enrolled, and nothing else
@@ -100,6 +103,11 @@ import {
     workHeld,
 } from "../lib/new-build-page";
 import {
+    KeyConfirmHost,
+    KeySignInScreen,
+    OtherOptionsScreen,
+} from "./key-screens";
+import {
     DevPasswordScreen,
     EnrollScreen,
     NotArmedScreen,
@@ -143,6 +151,37 @@ type Asked =
     /** The node did not answer the question; `state`: its last answer, if it ever gave one. */
     | { status: "unreachable"; why: string; state?: AdminLoginState }
     | { status: "known"; state: AdminLoginState | undefined; vault: VaultKnown };
+
+/**
+ * First set-up: the passkey's screen, which is what is offered. The way in
+ * without a passkey (gofractally/psibase#3019) is behind the one link under
+ * its button, and is shown for as long as this is: a node that gets an
+ * admin meanwhile takes it away with everything typed in it.
+ */
+const SetUp = ({
+    state,
+    onDone,
+}: {
+    state: AdminLoginState;
+    onDone: (vault?: VaultOutcome) => Promise<void> | void;
+}) => {
+    const [other, setOther] = useState(false);
+    return other ? (
+        <OtherOptionsScreen
+            state={state}
+            node={node}
+            onDone={onDone}
+            onBack={() => setOther(false)}
+        />
+    ) : (
+        <EnrollScreen
+            state={state}
+            node={node}
+            onDone={onDone}
+            onOther={() => setOther(true)}
+        />
+    );
+};
 
 /** How often the node is asked again while it does not answer. */
 const RETRY = 3000;
@@ -341,10 +380,17 @@ export const AdminLoginGate = ({ children }: { children: ReactNode }) => {
     if (state && screen === "dev-password")
         return <DevPasswordScreen state={state} node={node} onDone={signedIn} />;
     if (state && screen === "enroll")
-        return <EnrollScreen state={state} node={node} onDone={signedIn} />;
+        return <SetUp state={state} onDone={signedIn} />;
     if (state && screen === "not-armed") return <NotArmedScreen state={state} />;
     if (state && screen === "sign-in")
-        return (
+        return state.keyAdmin ? (
+            <KeySignInScreen
+                state={state}
+                node={node}
+                onDone={signedIn}
+                locked={lockedWords(state, outcome)}
+            />
+        ) : (
             <SignInScreen
                 state={state}
                 node={node}
@@ -371,7 +417,8 @@ export const AdminLoginGate = ({ children }: { children: ReactNode }) => {
                 className="contents"
                 inert={pagesTakeNoPress(quiet, workHeld())}
             >
-                {children}
+                {/* The box that asks for the admin's secret key at a change to the vault (key-screens.tsx). */}
+                <KeyConfirmHost>{children}</KeyConfirmHost>
             </div>
         </Context.Provider>
     );
