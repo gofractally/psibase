@@ -20,6 +20,7 @@ import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { softPasskeys } from "../../../Vault/e2e/soft-passkey.mjs";
 import { firstContact } from "./first-contact.mjs";
+import { kindOf, readableName } from "../../../Tokens/ui/e2e/names.mjs";
 
 const port = process.argv[2];
 // (No size named: each size is walked by a run of its own, one after the other.)
@@ -40,7 +41,7 @@ const shots = process.env.SHOTS;
 if (shots) fs.mkdirSync(shots, { recursive: true });
 const origin = (app) => `https://${app}.${root}`;
 const words = (text) => (text ?? "").replace(/\s+/g, " ").trim();
-const NAME = `x${Array.from({ length: 5 }, () => String.fromCharCode(97 + Math.floor(Math.random() * 26))).join("")}${Math.floor(Math.random() * 90) + 10}`;
+const NAME = readableName("x1");
 const tag = `[${ENGINE} ${VIEW}]`;
 
 let failed = 0, passed = 0;
@@ -158,7 +159,8 @@ const throughVault = async (untilDone, what, ms = 150000) => {
 };
 
 
-const Y = `y${NAME.slice(1)}`;
+const Y = readableName("y1");
+console.log(`names: NAME = ${kindOf(NAME)}; Y = ${kindOf(Y)}`);
 const homeState = (p) => p.evaluate(() => ({ account: window.__home?.account ?? null, device: window.__home?.device ?? null, apart: window.__home?.apart ?? null, active: window.__home?.active ?? null })).catch(() => ({}));
 const signUp = async (name, start) => {
     await start();

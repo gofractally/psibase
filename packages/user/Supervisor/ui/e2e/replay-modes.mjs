@@ -37,7 +37,7 @@ import os from "node:os";
 import path from "node:path";
 
 process.env.APP ??= "tokens";
-const { S, SIGN_IN, T, app, browser, carryOn, check, person, port, rand, record, root, sessionSub, shots, toFirstScreen } = await import("./signin-lib.mjs");
+const { S, SIGN_IN, T, accounts, app, browser, carryOn, check, person, port, readableName, record, root, sessionSub, shots, toFirstScreen } = await import("./signin-lib.mjs");
 const tokensE2e = process.env.TOKENS_E2E ?? new URL("./", import.meta.url).href;
 const { findCli } = await import(new URL("chain-cli.mjs", tokensE2e).href);
 const { claimWelcome } = await import(new URL("welcome.mjs", tokensE2e).href);
@@ -183,9 +183,10 @@ const transfer = async (p, to, amount, memo) => {
 
 // ------------------------------------------------------------------ run
 
-const K = `rs${rand()}1`; // the account of the walk: on two devices
-const R = `rr${rand()}1`; // who is paid: the command line's
-const O = `ro${rand()}1`; // the account whose owner key signs (step 6)
+const K = readableName("rs1"); // the account of the walk: on two devices
+const R = readableName("rr1"); // who is paid: the command line's
+const O = readableName("ro1"); // the account whose owner key signs (step 6)
+accounts({ K, R, O });
 const key = heldByKeyFile(K);
 cli.account(R);
 
@@ -369,7 +370,8 @@ if (process.env.SIGNUP !== "0")
     await step("7", "a visitor signs up with a passkey (the sign-up service creates the account)", null, async () => {
         const { signUp } = await import("./signin-lib.mjs");
         const d = await device("D");
-        const name = `rn${rand()}1`;
+        const name = readableName("rn1");
+        accounts({ name });
         const refused = [];
         d.page.on("response", async (r) => {
             if (r.status() >= 400 || /finali[sz]e|create/.test(r.url())) refused.push(`${r.status()} ${r.url().slice(0, 100)} ${(await r.text().catch(() => "")).replace(/\s+/g, " ").slice(0, 300)}`);
