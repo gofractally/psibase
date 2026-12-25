@@ -140,6 +140,58 @@ fn the_head_a_signer_reads_is_the_67_bytes_the_vectors_say() {
     assert_eq!(finals.len(), 2, "one head names a final block, one does not");
 }
 
+/// The block a node names for a signer (doc/consensus/claims.md, section
+/// 8): the newest final block while the record still holds it, otherwise
+/// the head.
+#[test]
+fn a_node_names_the_newest_final_block_while_its_record_holds_it() {
+    let file = vectors("signed-transaction.json");
+    // (an id begins with its block's number; the rest is any bytes)
+    let id_of = |num: u32| -> Checksum256 {
+        let mut id = [0x5a_u8; 32];
+        id[..4].copy_from_slice(&num.to_be_bytes());
+        id[31] = num as u8;
+        id.into()
+    };
+    let pair = claim_gas::Pair { limit: 1_000_000_000, setup: 50_000 };
+    let time = TimePointSec::from_ticks(1_800_000_000);
+    let (mut named_final, mut named_head, mut head_final) = (0, 0, 0);
+    for case in cases(&file, "headNamed") {
+        let name = case["name"].as_str().unwrap();
+        let (head, final_num, from) =
+            (n32(&case["headNum"]), n32(&case["finalNum"]), n32(&case["heldFrom"]));
+        let mut asked = None;
+        let got = SigningHead::of_chain(head, &id_of(head), time, final_num, pair, |slot| {
+            asked = Some(slot);
+            named_block(head, slot).filter(|named| *named >= from).map(id_of)
+        });
+        let expected_num = n32(&case["refBlockNum"]);
+        let expected = SigningHead {
+            headNum: head,
+            headTime: time,
+            refBlockIndex: n8(&case["refBlockIndex"]),
+            refBlockNum: expected_num,
+            refBlockId: id_of(expected_num),
+            isFinal: case["isFinal"].as_bool().unwrap(),
+            claimGasLimit: pair.limit,
+            claimGasSetup: pair.setup,
+        };
+        assert_eq!(got, expected, "{name}");
+        // The one slot it reads, if any, is the final block's short slot
+        if let Some(slot) = asked {
+            assert_eq!(slot, (final_num & 0x7f) as u8, "{name}: the slot read");
+        }
+        assert_eq!(named_block(head, got.refBlockIndex), Some(got.refBlockNum), "{name}");
+        match (got.refBlockNum == head, got.isFinal) {
+            (false, true) => named_final += 1,
+            (true, false) => named_head += 1,
+            (true, true) => head_final += 1,
+            (false, false) => panic!("{name}: a block behind the head is named only if final"),
+        }
+    }
+    assert!(named_final >= 3 && named_head >= 3 && head_final >= 1);
+}
+
 #[test]
 fn a_sign_ins_own_data_is_the_bytes_the_vectors_say() {
     use psibase::{login_action, AccountNumber};
@@ -174,6 +226,38 @@ fn a_sign_ins_own_data_is_the_bytes_the_vectors_say() {
     assert_eq!(transaction.actions.len(), 1);
     let expected = login_action(alice, transact, "psibase.io", 0x0102_0304);
     assert_eq!(transaction.actions[0], expected);
+}
+
+/// The record as it is pushed: the packed transaction and its proofs, no
+/// subjectiveData.
+#[test]
+fn a_pushed_transaction_packs_to_the_bytes_the_vectors_say() {
+    use psibase::SignedTransaction;
+    let file = vectors("signed-transaction.json");
+    let mut counts = std::collections::BTreeSet::new();
+    let mut empty_proofs = 0;
+    for case in cases(&file, "signedTransaction") {
+        let name = case["name"].as_str().unwrap();
+        let transaction = hex(&case["transaction"]);
+        let proofs: Vec<Vec<u8>> = case["proofs"].as_array().unwrap().iter().map(hex).collect();
+        let signed = SignedTransaction {
+            transaction: psio::pssz::Nested::unchecked(transaction.clone()),
+            proofs: proofs.clone(),
+            subjectiveData: None,
+        };
+        let packed = hex(&case["packed"]);
+        assert_eq!(psio::to_pssz(&signed), packed, "{name}: packed");
+        let read: SignedTransaction = psio::from_pssz(&packed).unwrap();
+        assert_eq!(read, signed, "{name}: unpacked");
+        assert_eq!(read.transaction.bytes(), &transaction[..], "{name}");
+        // What is inside is a transaction with as many claims as proofs
+        let inner: Transaction = psio::from_pssz(read.transaction.bytes()).unwrap();
+        assert_eq!(inner.claims.len(), proofs.len(), "{name}");
+        counts.insert(proofs.len());
+        empty_proofs += proofs.iter().filter(|proof| proof.is_empty()).count();
+    }
+    assert!(counts.contains(&0) && counts.contains(&1) && counts.contains(&2));
+    assert!(empty_proofs >= 2);
 }
 
 #[test]
