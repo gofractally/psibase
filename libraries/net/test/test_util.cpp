@@ -269,7 +269,7 @@ TestBlock makeBlock(const BlockInfo&                   info,
    newBlock.block.header.consensusState  = sha256(newState);
    // The three sections and their hashes (doc/consensus/block-sections.md)
    {
-      BlockHashes hashes;
+      BlockHashes hashes{newBlock.block.header.previous};
       newBlock.block.proofs.emplace();
       for (auto& trx : trxs)
       {

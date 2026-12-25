@@ -279,7 +279,7 @@ TEST_CASE("block parts: a node refuses a block with a record of failed events",
 
          // The block its producer made with the section: M3
          block.block.header.trxHash =
-             BlockHashes::trxHashOf(block.block.executionHash(), block.block.proofHash);
+             BlockHashes::trxHashOf(block.block.executionRoot(), block.block.proofHash);
          REQUIRE(block.block.bodyMatchesHeader());
          const auto id = BlockInfo{block.block.header}.blockId;
          CHECK(id != good.id());

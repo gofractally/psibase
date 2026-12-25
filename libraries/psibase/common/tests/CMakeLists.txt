@@ -24,6 +24,7 @@ if(DEFINED IS_NATIVE)
         state_checksum.cpp
         transaction_tree.cpp
         transaction_tree_vectors.cpp
+        block_tree.cpp
         push_refusal.cpp
         zip.cpp
     )

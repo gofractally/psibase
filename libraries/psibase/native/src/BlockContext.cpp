@@ -363,7 +363,8 @@ namespace psibase
             indexRecordCount.reset();
             indexRecordFailed.clear();
          }
-         hashes          = {};
+         // (under this block's `previous`, which is set above)
+         hashes          = BlockHashes{current.header.previous};
          receivedBody    = false;
          uiEvents.reset();
          if (keepUiEvents && systemContext.uiEvents)
@@ -1326,7 +1327,7 @@ namespace psibase
          if (current.proofs)
             current.proofHash = Block::proofHashOf(*current.proofs);
          status->current.trxHash = current.header.trxHash =
-             BlockHashes::trxHashOf(current.executionHash(), current.proofHash);
+             BlockHashes::trxHashOf(current.executionRoot(), current.proofHash);
       }
       else
       {
