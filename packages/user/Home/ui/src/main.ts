@@ -52,7 +52,7 @@ import { type AskedFrom, type Carried, accountControl, knownWho, welcomeShown, a
 import { type Entered, type Relay, proposedWords,  roleWordFor, sendHold, roleLeftWords, confirmDown, saysUnread, cantConfirmWords, readThrough, askTillAnswered, oneAnswer, rolesAsked, rolesDrawn, ROLES_AGAIN, stackOnStart, stackFor, notEnteredWords, type RoleNote, roleNoteOf, roleNoteAfter, sendAfterConfirm, shownAccount, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, LEVEL_NAME, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, stripOf, viewRefusal, roleRowWords, roleRowLabel, rowsListed, MORE_WORDS, enteredFrom, mustApprove, approvalOf, keysAfterApproval, relayAnswerAsked, type ApprovalSheet } from "./roles-core";
 import { type Action, type Role, type Standing, connectRoles, connectRolesSend, makeAccountWays, menuOffers, NEW_ACCOUNT_PATH, OWNED_AUTH, roles, tellRole } from "./roles-hooks";
 import { ACCOUNT_ROW, KIND_ROOTS, type Asked, type Carrier, type KeyRow, type PageId, CARRIES, startCarrier } from "./carry";
-import { CONTACTS_APP, FUEL_APP, HOSTS_APP, INVITE_APP, KEY_ROOTS_APP, PROFILE_APP, REGISTRY_APP, WALLET_APP, mayAskApps, throughHome } from "./asks";
+import { CONTACTS_APP, FUEL_APP, HOSTS_APP, INVITE_APP, KEY_ROOTS_APP, PROFILE_APP, REGISTRY_APP, WALLET_APP, isThroughHome, mayAskApps, throughHome } from "./asks";
 // (What the dock shows of another app's state, and what it does there: asked of the one hooks module, whichever the build has.)
 import { hooks } from "#hooks";
 import type { ChangedKey } from "./hooks";
@@ -99,7 +99,10 @@ import { ENTER_ACCOUNT, enterAsked, enterHeard, listedRow, makeLoadNotes, startC
 import { type OutsideLine, allowStep, domainOf, hasLine, hostOf, linesOf, ownHosts, pressedNow, questionStep, isHostDomain, underRoot, withApproval, withoutApproval } from "./hosts-core";
 // (The dock as an installed app: the worker, the install, no network. All of it is in that file; it is called in `draw`, in the two panels, and once below them.)
 import { brand } from "./brand";
-import { markOfflineIDE } from "./offline-ide";
+import { readiness } from "./offline-protocol";
+import { offline, rememberOfflineAccount } from "./offline-account";
+import * as accountApi from "@psibase/common-lib/account";
+import { appFullscreen } from "./app-fullscreen";
 import { pwa } from "./pwa";
 import { cameraQuestion, passOwner, passRequest } from "./passes";
 import { checkDisplay, displayGone, displayRemoved, displayRows, refuseDisplay, requestDisplay } from "./capture";
@@ -270,6 +273,7 @@ const front = makeFront<PageId>();
 const shownNow = (page: Shown) => isShown(page, { active, visible: document.visibilityState === "visible" });
 const tellShown = () => {
     checkDisplay();
+    appFullscreen.check();
     for (const [id, shown] of front.changes([...pages].map(([id, page]) => [id, shownNow(page)] as const))) {
         const page = pages.get(id);
         page?.frame.contentWindow?.postMessage({ dock: 1, type: "shown", shown }, originOf(page.app, here));
@@ -279,6 +283,7 @@ document.addEventListener("visibilitychange", tellShown);
 const forget = (frame: HTMLIFrameElement | undefined) => {
     const id = frame && pageOfFrame(frame);
     if (id === undefined) return;
+    appFullscreen.revoke(frame);
     displayGone(id);
     carry?.gone(id);
     peer.gone(id);
@@ -345,6 +350,7 @@ const slotIs = (app: string, frame: HTMLIFrameElement, slot: Slot) => {
     // (AND A FRAME THAT ASKED FOR SOMEBODY, `signInAsked`: the dock's words are over its place from then on, whether
     // its page had come up or not. An app's own page that said hello and then asked is as covered as a slot is.)
     const covered = !!slot.cover || atSignIn.has(frame);
+    if (covered) appFullscreen.revoke(frame);
     // (Not drawn, dock.css; and `inert`: no press, no key, and the focus leaves a document that had it.)
     if (covered) frame.dataset.waiting = "1";
     else delete frame.dataset.waiting;
@@ -449,7 +455,8 @@ const frameFor = (app: string, path: string, camera = false): HTMLIFrameElement 
     frame.setAttribute("sandbox", "allow-scripts allow-same-origin allow-forms allow-downloads");
     // Permissions are read when the frame is made. A one-time camera grant
     // belongs to this document alone. Calls use the existing media settings.
-    frame.setAttribute("allow", frameAllow(settings?.get(), app, camera));
+    // Full-window mode belongs to Home. Never let an app cover Home's exit control.
+    frame.setAttribute("allow", frameAllow(settings?.get(), app, camera) + "; fullscreen 'none'");
     frame.dataset.app = app;
     // NOT SHOWN UNTIL ITS PAGE HAS SAID HELLO WITH THE WORD OF ITS LOAD (dock.css; slot.ts): a page takes the
     // person's scheme as its library starts, and until then its box could be the other scheme's inside this
@@ -1050,6 +1057,32 @@ const el = <K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<string,
 /** The icons the apps' own pages told the dock (desk.ts `isIcon`), kept for the next visit. */
 const icons = readIcons(localStorage.getItem(ICONS_KEY));
 
+// Offline Home cannot fetch the store's listing. Reuse only a small
+// raster of its public mark, with the same size limit as a page icon.
+// Do not keep the proxy response or load an address supplied by a frame.
+const rememberListingIcon = ({ app, icon }: App) => {
+    if (!isThroughHome(icon, STORE_APP, "/listing/" + app + "/icon") || Object.hasOwn(icons, app)) return;
+    const image = new Image();
+    image.onload = () => {
+        if (Object.hasOwn(icons, app) || !apps.some((a) => a.app === app && a.icon === icon)) return;
+        try {
+            const canvas = document.createElement("canvas");
+            canvas.width = canvas.height = 40;
+            const context = canvas.getContext("2d");
+            if (!context) return;
+            context.drawImage(image, 0, 0, 40, 40);
+            const png = canvas.toDataURL();
+            if (isIcon(png)) {
+                icons[app] = png;
+                localStorage.setItem(ICONS_KEY, JSON.stringify(icons));
+            }
+        } catch {
+            // A missing icon never prevents a launch.
+        }
+    };
+    image.src = icon;
+};
+
 /** An app's own icon where its page told one; otherwise the first letter of its name on a colour made from its account. */
 const mark = (name: string, label: string, cls = "mark") => {
     // (The listing's own picture, where the app has one in the store; else what its page told the dock.)
@@ -1514,7 +1547,8 @@ const dockSaid = (cards: StoreCard[]) => {
     noteCards(cards);
     const previousApps = apps;
     apps = dockOf(cards, CANDIDATES, who ?? "");
-    if (who && !inDock("pside")) markOfflineIDE(false);
+    if (who) offline.installed(who, apps);
+    appFullscreen.check();
     if (who) for (const prior of previousApps) if (!inDock(prior.app)) displayRemoved(who, prior.app);
     dockRead = true;
     dropGone();
@@ -2490,6 +2524,7 @@ const openPanel = (which: Panel) => {
     if (!who) return;
     const moved = panel !== which;
     panel = which;
+    appFullscreen.check();
     forgot = false;
     document.body.dataset.panel = which;
     drawTop();
@@ -2844,6 +2879,7 @@ const roleRead = () => {
 const confirmedRole = () => {
     roleRead();
     roleConfirmed = true;
+    if (who) offline.confirmed(who, rolePath.map((step) => step.account));
     // (The person acts as themselves again, and the frame has said so: their figures are watched again. `roleChanged`)
     if (!rolePath.length) watchFigures();
     hearMembers();
@@ -2940,6 +2976,10 @@ const sayRole = async (atLeast?: number): Promise<void> => {
         roleAuth = down.said;
         return confirmedRole();
     }
+    // An explicit refusal breaks this route at the first rejected step.
+    // A different signer or a different path to the same role survives.
+    offline.confirmed(as, stack.slice(0, down.kept));
+    offline.forget([as, ...stack.slice(0, down.kept + 1)]);
     if (down.kept > 0 && down.said) {
         // A RUNG COULD NOT BE ENTERED: the person stays in the role they entered it from, and is told in plain words.
         console.debug(`dock: ${stack[down.kept]} was not confirmed through ${stack[down.kept - 1]}: ${down.why ?? ""}`);
@@ -3711,7 +3751,7 @@ document.addEventListener("click", (event) => {
             // (The role the person was in is left with them: the next log-in in this tab starts as the person.)
             forgetKeptRole();
             passOwner(null);
-            markOfflineIDE(false);
+            rememberOfflineAccount(null);
             return void account.signOut();
         case "again":
             // ("Try again", in the place of a value that could not be read: its watch is opened again. The panel stays.)
@@ -3753,23 +3793,43 @@ window.addEventListener("message", (event: MessageEvent) => {
     // Known by the window this page made, and by the origin the browser reports: the app's own.
     if (!page || event.origin !== originOf(page.app, here)) return;
     const app = page.app;
-    if (event.data?.type === "pside-offline-ready") {
-        if (app === "pside" && who && !page.asked && frames.get(app) === page.frame && inDock(app) && slots.get(app)?.greeted) markOfflineIDE(true);
+    const ready = readiness(app, event.data?.type);
+    if (ready !== undefined) {
+        const item = apps.find((a) => a.app === app);
+        if (who && item && !page.asked && frames.get(app) === page.frame && slots.get(app)?.greeted &&
+            !page.frame.dataset.waiting && !left.has(app) && !roleLeft && (!rolePath.length || roleConfirmed)) {
+            offline.register(who, pageSession(app).account, item, ready);
+            if (ready) rememberListingIcon(item);
+        }
         return;
     }
     // An installed app may ask through its own foreground document only.
     // Never delegate display capture to an iframe. Only Home sees the stream.
-    if (event.data?.type === "psibase-display") {
+    if (event.data?.type === "psibase-display" || event.data?.type === "psibase-fullscreen") {
         const port = event.ports[0];
         if (!port || event.ports.length !== 1) return;
         const owner = who;
         const current = () =>
-            !!owner && owner === who && apart === undefined && !roleLeft && !rolePath.length &&
-            !page.asked && active === app && frames.get(app) === page.frame && inDock(app) &&
+            !!owner && owner === who && apart === undefined && !roleLeft &&
+            !page.asked && pages.get(page.id)?.frame === page.frame && active === app && frames.get(app) === page.frame && inDock(app) &&
             !!slots.get(app)?.greeted && !page.frame.dataset.waiting && !left.has(app) &&
             !page.frame.inert && !underAsk && !underBackground && !panel;
-        if (!owner || !current() || !shownNow(page)) return refuseDisplay(port, "Open this app as yourself first.");
-        return requestDisplay({ owner, app, origin: event.origin, page: page.id, current }, event.data, port);
+        if (event.data.type === "psibase-fullscreen") {
+            const route = desk.routes[app];
+            const acting = rolePath;
+            const shown = pageSession(app).account;
+            appFullscreen.handle(event, {
+                frame: page.frame, origin: event.origin, app, name: appOf(app)?.name, owner: shown,
+                avatar: shown ? mark(shown, shown, "avatar") : undefined,
+                current: () => current() && shownNow(page) && route === desk.routes[app] &&
+                    !!shown && acting === rolePath && (!acting.length || roleConfirmed) && pageSession(app).account === shown &&
+                    !asking && !hostWanted && !wanted && !outside && !unpublished && !(app === STORE_APP && carried),
+            });
+            return;
+        }
+        const asSelf = () => current() && !rolePath.length;
+        if (!owner || !asSelf() || !shownNow(page)) return refuseDisplay(port, "Open this app as yourself first.");
+        return requestDisplay({ owner, app, origin: event.origin, page: page.id, current: asSelf }, event.data, port);
     }
     // Home's local pass and camera requests come from an ordinary, greeted
     // app slot. A caller cannot supply the account, role, app or reply origin.
@@ -3953,6 +4013,7 @@ window.addEventListener("message", (event: MessageEvent) => {
         case "route": {
             // ("Account & keys" has one place in the dock, whatever its page says of its own address.)
             if (!isRoute(m.path) || app === KEYS_APP) return;
+            if (desk.routes[app] !== m.path) appFullscreen.revoke(page.frame);
             desk.routes[app] = m.path;
             titles.set(app, said(m.title));
             // (The store's page went elsewhere than the app a place is kept for: the place is let go.)
@@ -4630,6 +4691,7 @@ const ask = (asked: Asked) => {
 let keysWere: HTMLElement | null = null;
 const underAsking = (on: boolean) => {
     underAsk = on;
+    if (on) appFullscreen.check();
     // (A frame the dock covers stays inert when the window goes: `slotIs`.)
     for (const child of $("stage").children) if (child.id !== "ask" && !SHEET_ROOTS.includes(child.id)) child.toggleAttribute("inert", on || underBackground || (child instanceof HTMLIFrameElement && !!child.dataset.waiting));
     if (on) {
@@ -4718,6 +4780,7 @@ const sheetUp = { background: false, signed: false };
 const underSheet = (sheet: keyof typeof sheetUp) => (up: boolean) => {
     sheetUp[sheet] = up;
     underBackground = sheetUp.background || sheetUp.signed;
+    if (underBackground) appFullscreen.check();
     for (const child of $("stage").children) if (!SHEET_ROOTS.includes(child.id)) child.toggleAttribute("inert", underBackground || (child.id !== "ask" && (underAsk || (child instanceof HTMLIFrameElement && !!child.dataset.waiting))));
 };
 const [underBackgroundSheet, underSignedSheet] = [underSheet("background"), underSheet("signed")];
@@ -5080,7 +5143,7 @@ let begun = false;
 const start = (account_: string | null) => {
     if (begun && account_ === who) return;
     begun = true;
-    if (!account_ || (who && who !== account_)) markOfflineIDE(false);
+    rememberOfflineAccount(account_);
     passOwner(account_);
     // Another account (or nobody): nothing of the last one stays loaded, and nothing of its figures stays in the bar.
     unloadAll();
@@ -5559,9 +5622,21 @@ const onDevice = (user: string) => {
     },
 };
 
+// Older preview hosts lack this key check. Missing data must
+// never remove remembered paths or stand in for an online session.
+const checkLoginKeys = () => {
+    if (!answered || !who || !navigator.onLine) return;
+    const read = Reflect.get(accountApi, "loginKeyState");
+    if (typeof read === "function") void offline.reconcile(read);
+};
+window.addEventListener("online", checkLoginKeys);
+document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") checkLoginKeys();
+});
 draw();
 account.on("change", (now) => {
     start(now);
+    checkLoginKeys();
     // (The accounts to switch among became known, or changed: the panel that lists them is drawn again.)
     drawPanels();
 });

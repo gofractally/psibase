@@ -165,10 +165,10 @@ try {
     const denied = send("camera");
     await page.getByRole("button", { name: "Cancel", exact: true }).click();
     assert.equal((await denied).ok, false);
-    assert.equal(await page.locator('iframe[data-app="tickets"]').getAttribute("allow"), "clipboard-write");
+    assert.equal(await page.locator('iframe[data-app="tickets"]').getAttribute("allow"), "clipboard-write; fullscreen 'none'");
     void send("camera").catch(() => undefined);
     await page.getByRole("button", { name: "Allow camera", exact: true }).click();
-    await page.locator('iframe[data-app="tickets"][allow="clipboard-write; camera"]').waitFor();
+    await page.locator(`iframe[data-app="tickets"][allow="clipboard-write; camera; fullscreen 'none'"]`).waitFor();
     await frame.locator("#ready").waitFor();
     assert.equal((await send("camera")).ok, true);
     console.log(engine, "online pass, status, suspension and camera-only permission ok");

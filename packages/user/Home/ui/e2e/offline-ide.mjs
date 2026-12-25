@@ -134,7 +134,7 @@ async function launch(cold) {
             await page.evaluate(() => [
                 window.__home?.account,
                 window.__home?.active,
-                localStorage.getItem("home.offline.pside.v1"),
+                localStorage.getItem("home.offline.logins.v1"),
                 document.body.innerText.slice(0, 380),
             ]),
         );
@@ -168,7 +168,7 @@ try {
     await page.waitForFunction(() => navigator.serviceWorker?.controller);
     const online = page.frameLocator('iframe[data-app="pside"]');
     await checkReady(online);
-    await page.waitForFunction(() => localStorage.getItem("home.offline.pside.v1") === "1");
+    await page.waitForFunction(() => JSON.parse(localStorage.getItem("home.offline.logins.v1") || "{}").apps?.some((a) => a.app === "pside"));
     await edit(online, "First change online");
     await online.locator("#offline-tools").click();
     const save = online.locator(full ? "#offline-save-cargo" : "#offline-save-cpp");

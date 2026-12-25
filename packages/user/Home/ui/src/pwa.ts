@@ -19,7 +19,8 @@
 //   - `keepStorage()`: THE ONE PLACE that asks the browser to keep what
 //     this origin stores (`navigator.storage.persist()`).
 //
-// The shell stores no account data. The sealed pass store is separate.
+// Remembered logins provide a choice of offline profiles. They cannot
+// sign anyone in. The sealed pass store is separate.
 // What is kept is the device's: the network's
 // name, and the dock's own address when the app was put away (forgotten
 // when the account signs out).
@@ -31,7 +32,8 @@ import { deviceNow, howTo, installing, shellKept, standalone } from "./how";
 import { type Level, IMPROVE, LAST_KEY, PWA_NOTE, SESSION_KEY, WAYS_BUILD, canInstall, fitBar, improveAt, installTitle, installedGains, keepsOf, lastOf, levelOf, onComputer, resumeAt, sheetStays, takesOverNow } from "./pwa-core";
 import "./pwa.css";
 import { offerPasses } from "./passes";
-import { editorOnline, offerOfflineIDE } from "./offline-ide";
+import { appOnline, offerOfflineApps } from "./offline-apps";
+import { offline as profiles } from "./offline-account";
 import { APP, MODES, NOT_BUILT, hereOf, networkOf, say } from "./ways-core";
 
 const el = <K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<string, string> = {}, ...kids: (Node | string)[]) => {
@@ -349,7 +351,7 @@ const again = () => {
 const back = async () => {
     if (offline === "no") return;
     if (!(await reachable())) return again();
-    if (editorOnline()) return;
+    if (appOnline()) return;
     offline = "no";
     // (The dock never started: it starts now, from the network.)
     location.reload();
@@ -363,13 +365,49 @@ const drawOffline = () => {
             "section",
             { id: "pwa-offline", "data-when": "boot", role: "alert" },
             el("h1", {}, "You are offline"),
-            el("p", {}, `${at.network} cannot be reached from this device right now. Network features will return when you reconnect.`),
-            el("button", { class: "press", type: "button", "data-pwa": "retry" }, "Try again"),
+            el("p", {}),
+            el("button", { class: "press quiet", type: "button", "data-pwa": "retry" }, "Try again"),
         ),
     );
     const stage = document.getElementById("pwa-offline")!;
+    const selector = el("select", { id: "offline-account-selector", "aria-label": "Offline account" });
+    const forget = el("button", { id: "offline-account-forget", type: "button", class: "press quiet" }, "Forget");
+    const group = el("div", { id: "offline-account-choice" }, selector, forget);
+    const note = el("small", { id: "offline-account-note" }, "This profile is for offline use only.");
+    selector.addEventListener("change", () => {
+        if (selector.value) profiles.select(selector.value.split("/"));
+    });
+    forget.onclick = () => {
+        const { selected } = profiles.snapshot();
+        if (!selected) return;
+        const words = selected.length === 1
+            ? `Forget @${selected[0]} and the roles reached through that login on this device?`
+            : `Forget this route to @${selected.at(-1)} and roles reached through it on this device?`;
+        if (window.confirm(words + " Your keys and saved app data will stay on this device.")) profiles.forget(selected);
+    };
+    const label = () => {
+        const { paths, selected, apps } = profiles.snapshot();
+        const detail = stage.querySelector("p")!;
+        detail.textContent = apps.length ? "Open an app saved on this device." :
+            `${at.network} is unavailable. Open an app that supports offline use while connected to save it here.`;
+        group.hidden = note.hidden = !paths.length;
+        note.textContent = selected ? "This profile is for offline use only." : "Choose a saved profile to see its offline apps.";
+        forget.disabled = !selected;
+        selector.replaceChildren();
+        if (!selected) selector.append(el("option", { value: "", disabled: "" }, "Choose an offline account"));
+        for (const path of paths) {
+            const via = path.length > 1 ? " via @" + path.slice(0, -1).join(" → @") : "";
+            selector.append(el("option", { value: path.join("/") }, "@" + path.at(-1) + via));
+        }
+        selector.value = selected?.join("/") ?? "";
+    };
+    label();
+    profiles.listen(label);
     offerPasses(stage);
-    offerOfflineIDE(stage, () => void back());
+    offerOfflineApps(stage, () => void back());
+    // The offline launchers insert before the first button in the stage.
+    // Attach the selector's nested Forget button only after those inserts.
+    stage.querySelector("p")!.after(group, note);
 };
 window.addEventListener("online", () => void back());
 document.addEventListener("visibilitychange", () => {

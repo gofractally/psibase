@@ -1,0 +1,107 @@
+dialog.offline-app[open] {
+    position: fixed;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    width: 100vw;
+    height: 100dvh;
+    max-height: none;
+    max-width: none;
+    margin: 0;
+    padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
+    border: 0;
+    background: var(--bg);
+    color: var(--text);
+}
+dialog.offline-app > div {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 5px 12px;
+    font-size: 14px;
+    gap: 10px;
+}
+dialog.offline-app button {
+    flex: none;
+    min-height: 34px;
+}
+dialog.offline-app [role="status"],
+#pwa-offline[data-when="boot"] h1 {
+    overflow-wrap: anywhere;
+}
+#offline-account-choice:not([hidden]) {
+    display: flex;
+    max-width: 100%;
+    gap: 6px;
+}
+#offline-account-selector {
+    min-height: 44px;
+    min-width: 0;
+    max-width: 22em;
+    font: inherit;
+    padding: 0 10px;
+    border-radius: 10px;
+    border: 1px solid var(--line);
+    background: var(--bar);
+    color: var(--text);
+}
+#offline-account-note { color: var(--dim); }
+#offline-account-forget:disabled { opacity: .5; cursor: default; }
+#pwa-offline[data-when="boot"] {
+    overflow-y: auto;
+    justify-content: safe center;
+    overscroll-behavior: contain;
+}
+#pwa-offline > * { flex: none; }
+dialog.offline-app iframe {
+    flex: 1;
+    width: 100%;
+    min-height: 0;
+    border: 0;
+    background: var(--bg);
+}
+
+#offline-apps:not([hidden]) {
+    width: min(100%, 26rem);
+    display: grid;
+    gap: 10px;
+    margin: 12px 0;
+}
+#offline-apps button {
+    display: grid;
+    grid-template-columns: 46px minmax(0, 1fr) 12px;
+    column-gap: 14px;
+    align-items: center;
+    padding: 13px 18px 13px 14px;
+    background: var(--bar);
+    border-radius: 16px;
+    border: 1px solid var(--line);
+    text-align: start;
+    overflow-wrap: anywhere;
+}
+#offline-apps button:is(:hover, :focus-visible) { background: var(--hi); border-color: var(--acc); }
+#offline-apps span {
+    display: grid;
+    place-items: center;
+    grid-row: span 2;
+    aspect-ratio: 1;
+    background: var(--hi);
+    color: var(--acc);
+    border-radius: 12px;
+    overflow: hidden;
+    font-size: 22px;
+    font-weight: 700;
+}
+#offline-apps img { width: 100%; height: 100%; object-fit: contain; }
+#offline-apps strong { font-size: 17px; align-self: end; }
+#offline-apps small { grid-column: 2; color: var(--dim); align-self: start; font-size: 14px; }
+#offline-apps button::after {
+    content: "";
+    grid-row: 1 / 3;
+    grid-column: 3;
+    width: 8px;
+    height: 8px;
+    border: solid var(--dim);
+    border-width: 2px 2px 0 0;
+    transform: rotate(45deg);
+}

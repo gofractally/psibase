@@ -678,6 +678,9 @@ Each with the alternative that was not taken.
     while the dock is open leaves the open pages in place. The fuel
     bar turns gray. When this device holds saved tickets the disconnected
     shell also offers **My Tickets**. See [Offline passes](#offline-passes).
+    [Offline apps](OFFLINE-APPS.md) can register a local entry on their own
+    origin. The launcher uses saved profiles for display only. A network
+    reconnect waits for the person to leave an open local workspace.
 32. **How to install is SHOWN, for the browser and device a person is on,
     by one component, wherever installing is offered** (`ui/src/how.ts`;
     2026-12-12, the owner: "The installed web app needs to have some
