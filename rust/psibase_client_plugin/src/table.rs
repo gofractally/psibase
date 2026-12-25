@@ -393,6 +393,41 @@ impl Batch {
 /// assert_eq!(<ReadMark as Row>::BUCKET, Some(Bucket::Local));
 /// assert_eq!(<Watched as Row>::BUCKET, Some(Bucket::Shared));
 /// ```
+///
+/// THERE IS NO DEFAULT. A declaration with no word does not compile, and
+/// the compiler says to choose:
+///
+/// ```compile_fail
+/// use psibase_client_plugin::table;
+/// use psio::{PsszPack, PsszUnpack};
+///
+/// #[derive(PsszPack, PsszUnpack)]
+/// pub struct ReadMark { pub thread: u32, pub seen: u64 }
+/// table!(ReadMark, u32, |row| row.thread);
+/// ```
+///
+/// Nor does one with `persistent`, the word a kept table said before there
+/// were two buckets: it says `local` or `shared` now.
+///
+/// ```compile_fail
+/// use psibase_client_plugin::table;
+/// use psio::{PsszPack, PsszUnpack};
+///
+/// #[derive(PsszPack, PsszUnpack)]
+/// pub struct ReadMark { pub thread: u32, pub seen: u64 }
+/// table!(ReadMark, persistent, u32, |row| row.thread);
+/// ```
+///
+/// (The same, with a word in that place and nothing else changed, compiles.)
+///
+/// ```
+/// use psibase_client_plugin::table;
+/// use psio::{PsszPack, PsszUnpack};
+///
+/// #[derive(PsszPack, PsszUnpack)]
+/// pub struct ReadMark { pub thread: u32, pub seen: u64 }
+/// table!(ReadMark, shared, u32, |row| row.thread);
+/// ```
 #[macro_export]
 macro_rules! table {
     ($row:ty, transient, $key:ty, |$r:ident| $expr:expr) => {
@@ -404,10 +439,6 @@ macro_rules! table {
     ($row:ty, shared, $key:ty, |$r:ident| $expr:expr) => {
         $crate::table!(@impl $row, stringify!($row), ::core::option::Option::Some($crate::table::Bucket::Shared), $key, $r, $expr);
     };
-    // (Until every declaration in the tree says its bucket: what it did.)
-    ($row:ty, persistent, $key:ty, |$r:ident| $expr:expr) => {
-        $crate::table!(@impl $row, stringify!($row), ::core::option::Option::Some($crate::table::Bucket::Local), $key, $r, $expr);
-    };
     // The table's name, where it is not the row type's.
     ($row:ty as $name:literal, transient, $key:ty, |$r:ident| $expr:expr) => {
         $crate::table!(@impl $row, $name, ::core::option::Option::None, $key, $r, $expr);
@@ -417,9 +448,6 @@ macro_rules! table {
     };
     ($row:ty as $name:literal, shared, $key:ty, |$r:ident| $expr:expr) => {
         $crate::table!(@impl $row, $name, ::core::option::Option::Some($crate::table::Bucket::Shared), $key, $r, $expr);
-    };
-    ($row:ty as $name:literal, persistent, $key:ty, |$r:ident| $expr:expr) => {
-        $crate::table!(@impl $row, $name, ::core::option::Option::Some($crate::table::Bucket::Local), $key, $r, $expr);
     };
     (@impl $row:ty, $name:expr, $bucket:expr, $key:ty, $r:ident, $expr:expr) => {
         impl $crate::table::Row for $row {
@@ -431,5 +459,25 @@ macro_rules! table {
                 $expr
             }
         }
+    };
+    // WHAT DOES NOT COMPILE, and what the compiler then says. There is no
+    // default and no other word: the author chooses.
+    // `persistent`, the word a kept table said before there were two buckets.
+    ($row:ty $(as $name:literal)?, persistent, $($rest:tt)*) => {
+        ::core::compile_error!(
+            "table!: `persistent` is no longer a word. Say where the host keeps this table: `local` (this device) or `shared` (all devices of this user). That is: table!(Row, local, Key, |row| row.key); or table!(Row, shared, Key, |row| row.key);"
+        );
+    };
+    // No word.
+    ($row:ty $(as $name:literal)?, $key:ty, |$r:ident| $expr:expr) => {
+        ::core::compile_error!(
+            "table!: say where this table is kept, after the row type: `transient` (the module's memory), `local` (kept by the host for this device) or `shared` (kept by the host for all devices of this user). That is: table!(Row, local, Key, |row| row.key); or with `transient` or `shared` in that place."
+        );
+    };
+    // Anything else.
+    ($($other:tt)*) => {
+        ::core::compile_error!(
+            "table!: a table is declared as table!(Row, <where>, Key, |row| row.key); or table!(Row as \"Name\", <where>, Key, |row| row.key); where <where> is `transient` (the module's memory), `local` (kept by the host for this device) or `shared` (kept by the host for all devices of this user)."
+        );
     };
 }

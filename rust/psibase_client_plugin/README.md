@@ -63,7 +63,9 @@ ToPsszSchema, JsonText` (psio): the last two are what `clpsi describe` and
 ## Where a table is kept: `transient`, `local` or `shared`
 
 Every `table!` says one of three words. There is no default: the author
-chooses.
+chooses. A declaration with no word, or with `persistent` (the word a kept
+table said before there were two buckets), does not compile, and the compiler
+says to choose.
 
 | Word | Where the rows are | Who else sees them |
 |---|---|---|
