@@ -114,7 +114,7 @@ namespace psibase
       std::uint32_t size() const { return count; }
       TreeHash      root() const;
       // As transactionTreePath: nothing where there is no such place.
-      std::optional<std::vector<TreeHash>> path(std::uint32_t index) const;
+      std::optional<std::vector<TreeHash>> path(std::uint32_t place) const;
 
      private:
       TreeHash over(std::uint32_t a, std::uint32_t b) const;
@@ -142,35 +142,36 @@ namespace psibase
    // SHA-256(executionRoot ‖ proofHash): 32, 64 or 48 bytes are hashed
    Checksum256 trxHashOf(const TreeHash& executionRoot, const Checksum256& proofHash);
 
-   // The path of leaf `index`: the other side of each node from the
-   // leaf up to the top, bottom first. Empty for a tree of one leaf.
-   // Nothing when there is no such place: `index` is not below the
+   // The path of the leaf at `place`: the other side of each node from
+   // the leaf up to the top, bottom first. Empty for a tree of one leaf.
+   // Nothing when there is no such place: `place` is not below the
    // number of leaves.
    std::optional<std::vector<TreeHash>> transactionTreePath(const Checksum256&           previous,
                                                             std::span<const Checksum256> leaves,
-                                                            std::uint32_t                index);
+                                                            std::uint32_t                place);
 
-   // The lengths of the hashes of the path of leaf `index` of `count`
-   // leaves, from the leaf up: 32 where the other side is a lone leaf,
-   // 16 where it is a node. Nothing if there is no such leaf.
-   std::optional<std::vector<std::uint8_t>> transactionTreePathLengths(std::uint32_t index,
-                                                                       std::uint32_t count);
+   // The lengths of the hashes of the path of the leaf at `place` of
+   // `numberOfLeaves` leaves, from the leaf up: 32 where the other side
+   // is a lone leaf, 16 where it is a node. Nothing if there is no such
+   // leaf.
+   std::optional<std::vector<std::uint8_t>> transactionTreePathLengths(std::uint32_t place,
+                                                                       std::uint32_t numberOfLeaves);
 
    // A path whose hashes lie one after the other, cut into its hashes.
    // Nothing if there is no such leaf or the bytes are not exactly as
    // long as the path of that leaf is.
-   std::optional<std::vector<TreeHash>> splitTransactionTreePath(std::uint32_t         index,
-                                                                 std::uint32_t         count,
+   std::optional<std::vector<TreeHash>> splitTransactionTreePath(std::uint32_t         place,
+                                                                 std::uint32_t         numberOfLeaves,
                                                                  std::span<const char> bytes);
 
-   // The root that `leaf` at `index` of `count` leaves and `path` fold
-   // to. Nothing if there is no such place, or the path has not the
-   // number of hashes, or a hash has not the length, that the place and
-   // the count ask for. A path proves its leaf when what it folds to is
-   // the block's executionRoot.
+   // The root that `leaf` at `place` of `numberOfLeaves` leaves and
+   // `path` fold to. Nothing if there is no such place, or the path has
+   // not the number of hashes, or a hash has not the length, that the
+   // place and the number of leaves ask for. A path proves its leaf when
+   // what it folds to is the block's executionRoot.
    std::optional<TreeHash> foldTransactionTreePath(const Checksum256&        previous,
                                                    const Checksum256&        leaf,
-                                                   std::uint32_t             index,
-                                                   std::uint32_t             count,
+                                                   std::uint32_t             place,
+                                                   std::uint32_t             numberOfLeaves,
                                                    std::span<const TreeHash> path);
 }  // namespace psibase
