@@ -863,8 +863,21 @@ TEST_CASE("A row that is not a stored block gives no proof, and nothing aborts",
          const std::uint32_t big   = SystemService::maxProofRowPart + 1;
          std::memcpy(changed.data() + at, &big, 4);
          RowReader reader{&changed};
-         CHECK(!blockLogRowProofs(reader).has_value());
+         bool      over = false;
+         CHECK(!blockLogRowProofs(reader, &over).has_value());
+         CHECK(over);
          CHECK(reader.bytes < 5 + psio::to_pssz(block.header).size() + 32 + 16);
+         // (and a row that is refused for anything else is not "over")
+         auto      cut = row;
+         cut.resize(row.size() - 1);
+         RowReader cutReader{&cut};
+         over = true;
+         CHECK(!blockLogRowProofs(cutReader, &over).has_value());
+         CHECK(!over);
+         RowReader wholeReader{&row};
+         over = true;
+         CHECK(blockLogRowProofs(wholeReader, &over).has_value());
+         CHECK(!over);
       }
    }
 }

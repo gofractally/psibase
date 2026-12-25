@@ -449,7 +449,7 @@ TxProofQuery {
 
 answer (status 200; JSON by default, PSSZ with Accept: application/octet-stream):
 TxProofAnswer {
-  outcome: "proof" | "unchanged" | "no_proof" | "unknown" | "not_held"
+  outcome: "proof" | "unchanged" | "no_proof" | "over_limit" | "unknown" | "not_held"
   block:   { number: u32, id: 32 bytes }?
   final:   bool?
   proof:   InclusionProof?
@@ -474,6 +474,7 @@ asker names one; otherwise there is nothing to look in.
 | `proof` | the transaction is in `block`, and here is its proof | `block`, `final`, `proof` |
 | `unchanged` | the asker sent `have`, and the block that holds the transaction has exactly that id | `block`, `final` |
 | `no_proof` | the node looked in a block it holds and has no proof for this asker: the transaction is not in it, or the asker is not one of its senders | `block` only when the asker named it |
+| `over_limit` | the node holds the block and proves nothing of it: a part of it is longer than 2 MiB | `block` when the asker named it, or the record did |
 | `unknown` | the node has no record of the id (or its time has run out) and no block was named | none |
 | `not_held` | the node does not hold the block named or recorded | none |
 
@@ -485,6 +486,13 @@ asker names one; otherwise there is nothing to look in.
 * `no_proof` names the block the chain has at that height NOW, when the asker
   named the height. A header is public, so nothing is given away, and a client
   that holds a proof of block N with another id sees that N was replaced.
+* `over_limit` is said of the BLOCK, not of the transaction: the block is whole
+  and held, it is not a fault and not an absence, and this service makes no
+  proof of any transaction of it (a push answered from such a block has no
+  `proof` either). Whoever names that block is told so, the same bytes whatever
+  the id; a sender is told so of the block its record names. A chain's block
+  may hold 4 MiB of transactions and signatures together (`maxBlockSize`), so
+  an honest block of large transactions can be over the limit.
 * **For an asker who is not a sender the answer is made exactly as if the node
   had no record of the id and the transaction were in no block.** Naming a
   block it gets `no_proof` with that block's id; naming none it gets `unknown`;
@@ -500,16 +508,19 @@ block's number and the accounts the top-level actions were sent as, at most 16
 of them, no trace. It is kept until `keepUntil`:
 
 ```
-keepUntil = expiration + (expiration - time of the block that applied it)
+keepUntil = expiration + (expiration - accepted)
 ```
 
-that is, for as long again after the transaction was applied as it then still
-had to live. `expiration` is what the node keeps for the transaction
-(`TrxLifetime`): for a transaction that is not sequenced its own
-`Tapos::expiration`, at most 10 seconds after the block that applies it, so the
-record lasts at most 20 seconds from that block; for a sequenced one the time
-its last valid head was expected when it was pushed, at most about 120 seconds
-ahead, so at most about 240 seconds. A row whose time has passed is removed at
+that is, for twice the time the transaction had to live when this node took the
+push, counted from then: `accepted` is the time of the node's head when it took
+the first push of the transaction that somebody waited for. A transaction
+applied in its last second is still kept for that whole time after it expires.
+`expiration` is what the node keeps for the transaction (`TrxLifetime`): for a
+transaction that is not sequenced its own `Tapos::expiration`, which the chain
+allows to be at most 10 seconds after the block that applies it, so the record
+lasts about 10 seconds past the expiration at most; for a sequenced one the
+time its last valid head was expected when it was pushed, at most about 120
+seconds ahead, so about 120 seconds past that. A row whose time has passed is removed at
 the end of a block, oldest first, at most 256 a block. After that the id alone
 is `unknown`; with the block's number the proof is made again from the block,
 for as long as the node holds the block.

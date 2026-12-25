@@ -67,6 +67,8 @@ namespace SystemService
          Read&         read;
          std::uint32_t size = 0;  // of the row
          std::uint32_t pos  = 0;
+         // A part that is wanted is longer than the limit
+         bool over = false;
 
          std::uint32_t left() const { return size - pos; }
 
@@ -129,7 +131,12 @@ namespace SystemService
                return false;
             if (!wanted)
                return skip(stored);
-            if (n > maxProofRowPart || stored > maxProofRowPart || left() < stored)
+            if (n > maxProofRowPart || stored > maxProofRowPart)
+            {
+               over = true;
+               return false;
+            }
+            if (left() < stored)
                return false;
             out.resize(stored);
             if (!take(out))
@@ -150,7 +157,12 @@ namespace SystemService
             std::uint32_t n;
             if (!byte(kind) || kind != psibase::storedPartPlain || !length(n))
                return false;
-            if (n > maxProofRowPart || left() < n)
+            if (n > maxProofRowPart)
+            {
+               over = true;
+               return false;
+            }
+            if (left() < n)
                return false;
             out.resize(n);
             return take(out);
@@ -172,6 +184,8 @@ namespace SystemService
             return take(out);
          }
       };
+      template <typename Read>
+      std::optional<BlockProofs> proofsOf(Walk<Read>& walk);
    }  // namespace proof_row_detail
 
    /// Whether the log holds a row for the block `read` reads
@@ -198,10 +212,21 @@ namespace SystemService
    /// What the proofs of a stored block are made from. Nothing if there
    /// is no row, or it is not all of one stored block, or it is not a
    /// block this service can prove a transaction of (the limits above).
+   /// `overLimit`, where given, is set to whether a part over the limit
+   /// is why: such a block is whole and held, and has no proofs here.
    template <typename Read>
-   std::optional<BlockProofs> blockLogRowProofs(Read&& read)
+   std::optional<BlockProofs> blockLogRowProofs(Read&& read, bool* overLimit = nullptr)
    {
       proof_row_detail::Walk<Read> walk{read};
+      auto                         result = proof_row_detail::proofsOf(walk);
+      if (overLimit)
+         *overLimit = walk.over;
+      return result;
+   }
+
+   template <typename Read>
+   std::optional<BlockProofs> proof_row_detail::proofsOf(Walk<Read>& walk)
+   {
       std::vector<char>            header, transactions, subjective, none;
       psibase::Checksum256         proofHash;
       if (!walk.header(header))

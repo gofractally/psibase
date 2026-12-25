@@ -2106,11 +2106,17 @@ TEST_CASE("/tx_proof: a sender is given the proof; anyone else learns nothing")
       auto ahead = askProof(t, aliceSession, TxProofQuery{.id = absent, .block = in + 1000});
       CHECK(ahead.outcome == "not_held");
       CHECK(!ahead.block);
-      // alice's transaction is not in another block she names... but the
-      // record knows where it is, and she is told that
+      // The same id with a block named that is not the record's. alice
+      // is a sender: the record knows where it is, and she is given the
+      // proof of that block. bob is not: he is told of the block HE
+      // named, as of an id that does not exist.
       auto elsewhere = askProof(t, aliceSession, TxProofQuery{.id = id, .block = in - 1});
       CHECK(elsewhere.outcome == "proof");
       CHECK(elsewhere.block == std::optional{block});
+      auto strangerElsewhere = sameAsAbsent(in - 1, std::nullopt);
+      CHECK(strangerElsewhere.outcome == "no_proof");
+      CHECK(strangerElsewhere.block ==
+            std::optional{TxProofBlock{in - 1, storedBlockId(loggedRow(t, in - 1))}});
    }
    SECTION("final: the record is kept for a time, then the block must be named")
    {

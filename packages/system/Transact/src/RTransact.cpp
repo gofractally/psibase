@@ -1222,13 +1222,16 @@ namespace
       return result;
    }
 
-   // Until when the node keeps which block a transaction is in: from the
-   // block that applied it, twice as long as the transaction then still
-   // had to live (`expiration` as this node keeps it: TrxLifetime)
-   TimePointSec keepUntilOf(TimePointSec expiration, BlockTime applied)
+   // Until when the node keeps which block a transaction is in: for
+   // twice the time the transaction had to live when this node took the
+   // push, counted from then. `expiration` as this node keeps it
+   // (TrxLifetime); `accepted` the time of the head when the first push
+   // somebody waits for was taken (TraceClientRow). So one that is
+   // applied in its last second is still kept for its whole life after
+   // it expires. THE ONE PLACE that says how long.
+   TimePointSec keepUntilOf(TimePointSec expiration, TimePointSec accepted)
    {
-      const auto at = std::chrono::floor<Seconds>(applied);
-      return expiration > at ? expiration + (expiration - at) : at;
+      return expiration > accepted ? expiration + (expiration - accepted) : expiration;
    }
 
    // The most rows whose time has passed that one block removes
@@ -1788,7 +1791,7 @@ void RTransact::onTrx(const Checksum256& id, psio::pssz_view<TransactionTrace> t
          auto       table     = WriteOnly{}.open<TxSuccessTable>();
          const auto current   = to<Transact>().currentBlock();
          auto       blockNum  = current.blockNum;
-         const auto keepUntil = keepUntilOf(row->expiration, current.time);
+         const auto keepUntil = keepUntilOf(row->expiration, row->accepted);
          if (isWhole(trace))
             table.put(TxSuccessView{
                 .id = id, .blockNum = blockNum, .trace = trace, .keepUntil = keepUntil});
@@ -2259,6 +2262,15 @@ namespace
       }
    }
 
+   // The time of the head this run reads; the start of time if there is
+   // none
+   TimePointSec headTime()
+   {
+      if (auto stat = getOptionalStatus(); stat && stat->head)
+         return std::chrono::floor<Seconds>(stat->head->header.time);
+      return {};
+   }
+
    // Must be run in a subjective transaction
    void addClient(const Checksum256&                 id,
                   psio::pssz_view<SignedTransaction> trx,
@@ -2266,7 +2278,9 @@ namespace
    {
       auto clients = RTransact{}.open<TraceClientTable>();
       auto row     = clients.get(id).value_or(
-          TraceClientRow{.id = id, .expiration = lifetimeOf(*trx.transaction()).expiration});
+          TraceClientRow{.id         = id,
+                         .expiration = lifetimeOf(*trx.transaction()).expiration,
+                         .accepted   = headTime()});
       row.clients.push_back(client);
       clients.put(row);
       to<HttpServer>().deferReply(client.socket);
@@ -3211,6 +3225,7 @@ namespace
    constexpr std::string_view proofGiven     = "proof";
    constexpr std::string_view proofUnchanged = "unchanged";
    constexpr std::string_view proofNone      = "no_proof";
+   constexpr std::string_view proofOverLimit = "over_limit";
    constexpr std::string_view proofUnknown   = "unknown";
    constexpr std::string_view proofNotHeld   = "not_held";
 
@@ -3285,7 +3300,9 @@ namespace
          return {.outcome = std::string{proofUnchanged}, .block = block, .final = final};
 
       std::optional<InclusionProof> proof;
-      if (auto proofs = blockLogRowProofs(read); proofs && proofs->blockId() == *blockId)
+      bool                          overLimit = false;
+      if (auto proofs = blockLogRowProofs(read, &overLimit);
+          proofs && proofs->blockId() == *blockId)
       {
          if (auto place = proofs->placeOf(query.id); place && proofs->sentAs(*place, user))
          {
@@ -3296,8 +3313,12 @@ namespace
       }
       if (!proof)
       {
-         TxProofAnswer answer{.outcome = std::string{proofNone}};
-         if (named)
+         // A block with a part over the limit is whole and held, and this
+         // service proves nothing of it: that is said of the block, the
+         // same to whoever asks of it, whatever the id. It is named to
+         // one who named it, and to one the record names it for.
+         TxProofAnswer answer{.outcome = std::string{overLimit ? proofOverLimit : proofNone}};
+         if (named || (overLimit && recorded))
             answer.block = block;
          return answer;
       }

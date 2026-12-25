@@ -303,8 +303,12 @@ namespace SystemService
       // too, for whoever waits for `speculative`. Empty otherwise.
       std::vector<char>        trial;
       std::optional<PushBlock> trialHead;
+      // The time of this node's head when it took the first push somebody
+      // waits for: where the time the record is kept is counted from
+      // (TxKeptRecord)
+      psibase::TimePointSec accepted = {};
    };
-   PSIO_REFLECT(TraceClientRow, id, expiration, clients, trial, trialHead)
+   PSIO_REFLECT(TraceClientRow, id, expiration, clients, trial, trialHead, accepted)
 
    using TraceClientTable = psibase::Table<TraceClientRow, &TraceClientRow::id>;
    PSIO_REFLECT_TYPENAME(TraceClientTable)
@@ -480,9 +484,10 @@ namespace SystemService
    /// where somebody waited for the transaction. Write-only state: it
    /// follows forks, as the record does.
    ///
-   /// Kept until `keepUntil`: for as long again after the transaction was
-   /// applied as it then still had to live (onTrx). Rows whose time has
-   /// passed are removed at the end of a block, oldest first.
+   /// Kept until `keepUntil`: for as long again after the transaction's
+   /// expiration as it had to live when this node took the push
+   /// (keepUntilOf). Rows whose time has passed are removed at the end of
+   /// a block, oldest first.
    struct TxKeptRecord
    {
       psibase::Checksum256                id;
@@ -520,10 +525,12 @@ namespace SystemService
    /// The answer to /tx_proof
    struct TxProofAnswer
    {
-      /// "proof", "unchanged", "no_proof", "unknown" or "not_held"
+      /// "proof", "unchanged", "no_proof", "over_limit", "unknown" or
+      /// "not_held"
       std::string outcome;
-      /// proof, unchanged: the block the transaction is in. no_proof: the
-      /// block that was looked in, when the asker named it.
+      /// proof, unchanged: the block the transaction is in. no_proof,
+      /// over_limit: the block that was looked in, when the asker named it
+      /// or (over_limit) the record of the id did.
       std::optional<TxProofBlock> block;
       /// proof, unchanged: whether that block is irreversible on this
       /// node as it answers
