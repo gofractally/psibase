@@ -45,6 +45,8 @@ namespace psibase
    static constexpr NativeTableNum localBuildTable = 28;  // subjective
    // Whether the node hands marked UI events to x-notify (MarkedOutletRow)
    static constexpr NativeTableNum markedOutletTable = 29;  // subjective
+   // The record of recent blocks (RecentBlockRow): the node's alone
+   static constexpr NativeTableNum recentBlockTable = 30;  // objective
 
    static constexpr uint8_t nativeTablePrimaryIndex = 0;
 
@@ -1098,6 +1100,26 @@ namespace psibase
    };
    auto deltaAttestKey() -> KeyPrefixType;
 
+   // The record of recent blocks (doc/consensus/claims-build.md, 2.2): the
+   // id of the block a transaction names with `Tapos::refBlockIndex`, by
+   // slot. A block that becomes the head is written to each slot its
+   // number writes (psibase/claims.hpp, recentBlockSlots), where the
+   // status row is written at the end of the block. Written by the node,
+   // never by a service, and never removed.
+   using RecentBlockKeyType = std::tuple<std::uint16_t, std::uint8_t, std::uint8_t>;
+   auto recentBlockKey(std::uint8_t slot) -> RecentBlockKeyType;
+   struct RecentBlockRow
+   {
+      std::uint8_t slot    = 0;
+      Checksum256  blockId = {};
+
+      static constexpr auto db = psibase::DbId::native;
+      auto                  key() const -> RecentBlockKeyType;
+      // 33 bytes packed
+      PSIO_REFLECT(RecentBlockRow, definitionWillNotChange(), slot, blockId)
+      friend bool operator==(const RecentBlockRow&, const RecentBlockRow&) = default;
+   };
+
    struct Native
    {
       using Tables = ExternTables<void,
@@ -1133,6 +1155,8 @@ namespace psibase
                                   // 28 is the node's own
                                   void,
                                   MarkedOutletTable>;
+      // (30, the record of recent blocks, is the node's own as well: a
+      // service reads its rows by key, recentBlockKey)
       static Tables tables(KvMode mode = KvMode::readWrite)
       {
          return Tables{proxyKvOpen(DbId::native, {}, mode), mode};

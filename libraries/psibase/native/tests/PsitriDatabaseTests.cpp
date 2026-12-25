@@ -3271,6 +3271,102 @@ TEST_CASE("a record of native in a delta is held to the write check of its table
       }
    }
 
+   // The record of recent blocks (table 30,
+   // doc/consensus/claims-build.md, 2.2): a row is taken when it unpacks,
+   // its key is its slot's and the number its id begins with is one that
+   // writes that slot. It is never removed.
+   {
+      auto rowOf = [](std::uint8_t slot, std::uint32_t num)
+      {
+         RecentBlockRow row{.slot = slot};
+         row.blockId.fill(0xab);
+         for (int i = 0; i < 4; ++i)
+            row.blockId[i] = static_cast<std::uint8_t>(num >> (24 - 8 * i));
+         return row;
+      };
+      const std::string notItsSlot = "RecentBlockRow's block does not write its slot";
+      struct Case
+      {
+         std::uint8_t  slot;
+         std::uint32_t num;
+         std::string   refusal;
+      };
+      const Case cases[] = {
+          // (the low 7 bits of the number)
+          {5, 133, ""},
+          {5, 5, ""},
+          {127, 255, ""},
+          {0, 128, ""},
+          {6, 133, notItsSlot},
+          {5, 134, notItsSlot},
+          // (the number's high bits do not name a slot of old blocks)
+          {0x85, 133, notItsSlot},
+          // (the chain's first block: its own slot, and slot 128)
+          {2, 2, ""},
+          {0x80, 2, ""},
+          {0x82, 2, notItsSlot},
+          // (a multiple of 8,192: slot 0, and the old slot of its
+          // quotient; no other number writes an old slot)
+          {0, 8192, ""},
+          {0x81, 8192, ""},
+          {0x80, 8192, notItsSlot},
+          {0x81, 8193, notItsSlot},
+          {0x83, 3 * 8192, ""},
+          {0x80, 128 * 8192, ""},
+          {0x81, 129 * 8192, ""},
+          // (no block has the number 0 or 1)
+          {0, 0, notItsSlot},
+          {0x80, 0, notItsSlot},
+          {1, 1, notItsSlot},
+      };
+      for (const auto& item : cases)
+      {
+         INFO("slot " << unsigned{item.slot} << ", block " << item.num);
+         const auto row = rowOf(item.slot, item.num);
+         const auto key = keyOf(recentBlockKey(item.slot));
+         // (the key: the table, index 0, the slot; the row: 33 bytes)
+         CHECK(key == sd::Bytes{0, 30, 0, item.slot});
+         CHECK(packed(row).size() == 33);
+         const auto got = after(putOf(sd::dbNative, key, packed(row)), key);
+         CHECK(got.refusal == (item.refusal.empty() ? "" : text(30, item.refusal)));
+         CHECK(got.row == (item.refusal.empty() ? std::optional{packed(row)} : std::nullopt));
+      }
+      const auto row = rowOf(5, 133);
+      const auto key = keyOf(recentBlockKey(5));
+      // Bytes that are not exactly its packing
+      auto cut = packed(row);
+      cut.pop_back();
+      auto longer = packed(row);
+      longer.push_back(0);
+      for (const auto& value : {cut, longer, sd::Bytes{}})
+      {
+         const auto got = after(putOf(sd::dbNative, key, value), key);
+         CHECK(got.refusal == text(30, "RecentBlockRow has invalid format"));
+         CHECK(!got.row);
+      }
+      // The row under another slot's key, and under a longer key
+      for (const auto& other : {keyOf(recentBlockKey(6)), sd::Bytes{0, 30, 0, 5, 0}})
+      {
+         const auto got = after(putOf(sd::dbNative, other, packed(row)), other);
+         CHECK(got.refusal == text(30, "RecentBlockRow has incorrect key"));
+         CHECK(!got.row);
+      }
+      // Its removal is refused, of a row that is there and of one that is
+      // not: the row stays
+      {
+         sd::Writer out{7, 7};
+         out.put(sd::dbNative, key, packed(row));
+         out.remove(sd::dbNative, key);
+         const auto got = after(out.finish(), key);
+         CHECK(got.refusal == text(30, "Unrecognized key in nativeConstrained"));
+         CHECK(got.row == std::optional{packed(row)});
+      }
+      {
+         const auto got = after(removeOf(sd::dbNative, key), key);
+         CHECK(got.refusal == text(30, "Unrecognized key in nativeConstrained"));
+      }
+   }
+
    // What a table's write check says besides the form and the key
    {
       // (the code is not the code of its hash)

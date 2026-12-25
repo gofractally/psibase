@@ -7,6 +7,7 @@
 #include <psibase/TransactionContext.hpp>
 #include <psibase/UiEvents.hpp>
 #include <psibase/UsageMeter.hpp>
+#include <psibase/claims.hpp>
 #include <psibase/deltaAttest.hpp>
 #include <psibase/finally.hpp>
 #include <psibase/headerValidation.hpp>
@@ -1375,6 +1376,21 @@ namespace psibase
       status->current.time     = secondAfter(status->head->header.time);
 
       db.kvPut(StatusRow::db, status->key(), *status);
+
+      // The record of recent blocks (doc/consensus/claims-build.md, 2.2):
+      // the new head's id in each slot its number writes. A transaction of
+      // a later block names it by its slot (Tapos::refBlockIndex).
+      {
+         const auto slots = recentBlockSlots(status->head->header.blockNum);
+         auto       put   = [&](std::uint8_t slot)
+         {
+            const RecentBlockRow row{slot, status->head->blockId};
+            db.kvPut(RecentBlockRow::db, row.key(), row);
+         };
+         put(slots.recent);
+         if (slots.old)
+            put(*slots.old);
+      }
 
       if (!storedRow)
          storedRow = std::make_shared<const std::vector<char>>(toStored(current));

@@ -666,6 +666,11 @@ TEST_CASE("A service neither puts nor removes a row of a native table the node a
    psibase::DeltaCommitRow      commitRow{producer, 7, {}};
    commitRow.commit.fill(9);
    psibase::DeltaAttestRow attestRow{.changes = {{2, 2}}};
+   // (block 133 writes slot 5)
+   psibase::RecentBlockRow recentRow{.slot = 5};
+   recentRow.blockId.fill(9);
+   recentRow.blockId[0] = recentRow.blockId[1] = recentRow.blockId[2] = 0;
+   recentRow.blockId[3]                                               = 133;
    struct Row
    {
       const char*       name;
@@ -675,6 +680,8 @@ TEST_CASE("A service neither puts nor removes a row of a native table the node a
    const std::vector<Row> rows{
        {"the commit row", keyOf(psibase::deltaCommitKey(7, producer)), psio::to_pssz(commitRow)},
        {"the attest row", keyOf(psibase::deltaAttestKey()), psio::to_pssz(attestRow)},
+       {"a row of the record of recent blocks", keyOf(psibase::recentBlockKey(5)),
+        psio::to_pssz(recentRow)},
        {"a row of table 27", keyOf(std::tuple{std::uint16_t{27}, std::uint8_t{0}}), {'\x01'}},
    };
    for (const auto& row : rows)
