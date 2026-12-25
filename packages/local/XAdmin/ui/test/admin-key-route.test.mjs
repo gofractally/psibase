@@ -16,6 +16,7 @@
 // yarn test (from packages/local/XAdmin/ui)
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import * as login from "../src/lib/admin-login.ts";
@@ -313,9 +314,11 @@ test("what the vault says of a key is said of a key: its sentence about a passke
 // ------------------------------------------------ the key's way in: what is sent, and what comes of it
 
 const HOST = "x-admin.node.example:8080";
+/** This page's own host as a browser has it (`location.hostname`: no port): what the page's proofs name. */
+const PAGE_HOST = "x-admin.node.example";
 const PASSWORD = "a-one-time-password";
-/** A browser's `fetch` onto the stand-in node (e2e/admin-login-standin.mjs: NOT the node's code), with its cookie. */
-const browser = (standIn) => {
+/** A browser's `fetch` onto the stand-in node (e2e/admin-login-standin.mjs: NOT the node's code), with its cookie. `host`: the stand-in's, with its port. */
+const browser = (standIn, host = HOST) => {
     const sent = [];
     const answers = [];
     let cookie = "";
@@ -323,7 +326,7 @@ const browser = (standIn) => {
         const method = init.method ?? "GET";
         const text = typeof init.body === "string" ? init.body : "";
         sent.push({ method, path, text, body: text ? JSON.parse(text) : undefined });
-        const answer = standIn.handle(method, path, { ...(method === "POST" ? { origin: `https://${HOST}` } : {}), ...(cookie ? { cookie } : {}) }, text);
+        const answer = standIn.handle(method, path, { ...(method === "POST" ? { origin: `https://${host}` } : {}), ...(cookie ? { cookie } : {}) }, text);
         answers.push({ path, signedIn: cookie !== "", body: answer.body });
         if (answer.cookie !== undefined) cookie = answer.cookie.split(";")[0].endsWith("=") ? "" : answer.cookie.split(";")[0];
         return new Response(answer.status === 204 ? null : answer.body, { status: answer.status, headers: answer.contentType ? { "Content-Type": answer.contentType } : {} });
@@ -335,7 +338,7 @@ const armed = () => {
     const standIn = adminLoginStandIn({ host: HOST, rootHost: "node.example", password: PASSWORD });
     const b = browser(standIn);
     const curve = nodeCurve();
-    return { standIn, b, curve, keys: keyRoute(b.ask, curve), client: login.adminLogin(b.ask) };
+    return { standIn, b, curve, keys: keyRoute(b.ask, curve, PAGE_HOST), client: login.adminLogin(b.ask) };
 };
 /** Whether any of these texts holds the key, the unlock secret, or the key's text, in a form a page would write. */
 const holds = (texts, ...secrets) => texts.some((text) => secrets.some((bytes) => [hex(bytes), Buffer.from(bytes).toString("base64url"), Buffer.from(bytes).toString("base64")].some((form) => text.includes(form))) || text.includes(KEY_TEXT));
@@ -431,6 +434,102 @@ test("nothing made from the key is told to a visitor who is not signed in, and t
     // A begin's answer: the challenge, the host, the vault's challenge.
     const begun = JSON.parse(b.answers.findLast((a) => a.path === "/admin-login/key/begin").body);
     assert.deepEqual(Object.keys(begun).sort(), ["challenge", "rpId", "vault"]);
+});
+
+test("the page signs its own host and no other: an answer that names another node gets no proof, no box and no finish", async () => {
+    // THE FAULT: the page signing the host the answer names. Then whatever answers this page's `begin` with ANOTHER
+    // node's answer (that node's challenge, its vault's, its name) is handed a proof and a box which that node takes:
+    // the key's holder, on a page that is not that node's, signs somebody else in there.
+    const OTHER = "x-admin.other.example";
+    const there = adminLoginStandIn({ host: `${OTHER}:8080`, rootHost: "other.example", password: PASSWORD });
+    const atThere = browser(there, `${OTHER}:8080`);
+    // That node's admin is this key (set up at its own admin page), and nobody is signed in to it.
+    assert.deepEqual(await keyRoute(atThere.ask, nodeCurve(), OTHER).enrollKey(PASSWORD, await readKey(KEY_TEXT)), { answer: "made" });
+    await login.adminLogin(atThere.ask).signOut();
+    there.lockVault();
+    assert.equal(there.state.sessions.size, 0);
+    const asked = there.state.vaultAsked ?? 0;
+
+    // This page is at another host. What answers it hands every request on to that node and would hand the finish on too.
+    const handedOn = [];
+    const curve = nodeCurve();
+    const keys = keyRoute(
+        async (path, init = {}) => {
+            handedOn.push(path);
+            return atThere.ask(path, init);
+        },
+        curve,
+        PAGE_HOST,
+    );
+    const key = await readKey(KEY_TEXT);
+    await assert.rejects(keys.signInKey(key), (e) => e instanceof login.AdminLoginError && e.message === login.KEY_OTHER_NODE && !e.message.includes(OTHER));
+    assert.equal(login.KEY_OTHER_NODE, "This page is not the admin page of the node that answered.");
+    // Nothing was signed, nothing was sent after the `begin`, and nobody is signed in there; the key is wiped.
+    assert.deepEqual(handedOn, ["/admin-login/key/begin"]);
+    assert.equal(curve.seen.length, 0, "the sign-in key was used for an answer that names another node");
+    assert.equal(there.state.vaultAsked ?? 0, asked, "the other node's vault was handed a box");
+    assert.equal(there.state.sessions.size, 0, "somebody was signed in to the other node");
+    assert.equal(hex(key), "00".repeat(32));
+
+    // THE NAME IS COMPARED AS IT IS, with this page's own: another node's, this one's in other letters, with a port,
+    // with a dot after it, or its root. None is signed for; none gets a set-up, a made key's password check or a sign-in.
+    for (const named of [OTHER, "X-ADMIN.NODE.EXAMPLE", HOST, `${PAGE_HOST}.`, "node.example"]) {
+        const { standIn, b } = armed();
+        const paths = [];
+        const each = nodeCurve();
+        const renamed = keyRoute(
+            async (path, init = {}) => {
+                paths.push(path);
+                const reply = await b.ask(path, init);
+                if (!path.endsWith("/begin") || !reply.ok) return reply;
+                return new Response(JSON.stringify({ ...(await reply.json()), rpId: named }), { status: 200 });
+            },
+            each,
+            PAGE_HOST,
+        );
+        const refused = (e) => e instanceof login.AdminLoginError && e.message === login.KEY_OTHER_NODE;
+        await assert.rejects(renamed.keyPassword(PASSWORD), refused, named);
+        const typed = await readKey(KEY_TEXT);
+        await assert.rejects(renamed.enrollKey(PASSWORD, typed), refused, named);
+        assert.deepEqual(paths, ["/admin-login/key/enroll/begin", "/admin-login/key/enroll/begin"], named);
+        assert.equal(each.seen.length, 0, named);
+        assert.equal(standIn.state.passkey, undefined, `an admin was set up for an answer that names ${named}`);
+        assert.equal(hex(typed), "00".repeat(32));
+    }
+    // An answer that names no host at all is no challenge.
+    const { b } = armed();
+    const unnamed = keyRoute(async (path, init = {}) => {
+        const reply = await b.ask(path, init);
+        const { rpId: _, ...rest } = await reply.json();
+        return new Response(JSON.stringify(rest), { status: 200 });
+    }, nodeCurve(), PAGE_HOST);
+    await assert.rejects(unnamed.enrollKey(PASSWORD, await readKey(KEY_TEXT)), /gave no challenge/);
+
+    // A PAGE THAT DOES NOT KNOW ITS OWN HOST signs nothing and sends nothing (the host is the page's to give, and is
+    // never taken from an answer).
+    for (const none of [undefined, "", 7]) {
+        const { b: own, curve: unused } = armed();
+        const before = own.sent.length;
+        await assert.rejects(keyRoute(own.ask, unused, none).enrollKey(PASSWORD, await readKey(KEY_TEXT)), /its own host/);
+        assert.equal(own.sent.length, before);
+        assert.equal(unused.seen.length, 0);
+    }
+});
+
+test("the host a proof names is this page's own, as the browser has it", async () => {
+    // What the node checks the proof against is the host the request came to, without its port. The page's own host
+    // name (`location.hostname`) is that: here the node is on port 8080, and the proof it takes names no port.
+    const { standIn, b, keys } = armed();
+    assert.deepEqual(await keys.enrollKey(PASSWORD, await readKey(KEY_TEXT)), { answer: "made" });
+    const begun = JSON.parse(b.answers.findLast((a) => a.path === "/admin-login/key/enroll/begin").body);
+    assert.equal(begun.rpId, PAGE_HOST);
+    assert.equal(standIn.state.passkey.key, true);
+    // The gate hands the route the page's own host, and nothing else gives it one.
+    const gate = readFileSync(new URL("../src/admin-login/gate.tsx", import.meta.url), "utf8");
+    assert.match(gate, /const keys = keyRoute\(undefined, pageCurve, window\.location\.hostname\);/);
+    const route = readFileSync(new URL("../src/lib/admin-key-route.ts", import.meta.url), "utf8").replace(/^\s*(\/\/|\*|\/\*).*$/gm, "");
+    // (The answer's name is compared and never used: no proof is given a host that came from an answer.)
+    assert.doesNotMatch(route, /host:\s*(b|begun|body|reply)\b[.\w]*rpId|host:\s*begun\.host/);
 });
 
 test("a test node is signed in to from a browser by a secret key, and no passkey is asked for", async () => {

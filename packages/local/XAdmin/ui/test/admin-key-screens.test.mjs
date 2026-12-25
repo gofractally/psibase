@@ -348,7 +348,7 @@ test("the key's way is never the first thing offered: one link under the passkey
     assert.match(gate, /other \? \(\s*<OtherOptionsScreen/);
     assert.match(gate, /useState\(false\)/);
     // The key's requests are made by the one thing that makes them, with the page's curve; the passkey's sign-in has none of it.
-    assert.match(gate, /const keys = keyRoute\(undefined, pageCurve\);/);
+    assert.match(gate, /const keys = keyRoute\(undefined, pageCurve, window\.location\.hostname\);/);
     assert.equal(gate.split("node={keys}").length - 1, 2);
 });
 

@@ -171,7 +171,7 @@ const everything = async () => {
         const answer = standIn.handle(init.method ?? "GET", path, { origin: "https://x-admin.node.example:8080", ...(cookie ? { cookie } : {}) }, text);
         if (answer.cookie !== undefined) cookie = answer.cookie.split(";")[0];
         return new Response(answer.body, { status: answer.status });
-    }, curve);
+    }, curve, "x-admin.node.example");
     await keys.keyPassword("a-one-time-password");
     await setup.setUpOwnKey({ enrollKey: (password, bytes) => keys.enrollKey(password, keep("the set-up's request", bytes)) }, "a-one-time-password", TEXT);
     cookie = "";
