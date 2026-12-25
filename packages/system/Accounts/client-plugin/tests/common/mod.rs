@@ -132,6 +132,7 @@ impl Host {
                             psio::to_pssz(&Applied {
                                 id: "abcd".into(),
                                 block: None,
+                                answers: None,
                             }),
                         )
                     }

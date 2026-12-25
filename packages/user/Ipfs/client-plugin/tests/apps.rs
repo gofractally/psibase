@@ -455,6 +455,7 @@ impl Host {
                                     number: 41,
                                     id: String::new(),
                                 }),
+                                answers: None,
                             }),
                             Err(refusal) => {
                                 broker::reply(

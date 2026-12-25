@@ -147,6 +147,7 @@ impl Host {
                             psio::to_pssz(&host::Applied {
                                 id: "a3f1".into(),
                                 block: None,
+                                answers: None,
                             })
                         })
                     }
