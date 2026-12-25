@@ -2,7 +2,7 @@
 //! Rust's own u128 where the values fit: a fault in the wide integers
 //! would otherwise be "agreed" between the model and its own vectors.
 
-use ex_model::fault::Faults;
+use ex_model::fault::{Fault, Faults};
 use ex_model::math::*;
 use ex_model::wide::{w, W};
 
@@ -571,6 +571,116 @@ fn the_hand_over() {
     assert_eq!(buy_room(u64::MAX, u128::MAX, far, NONE), 0);
     let top = Price { m: M_MAX, x: X_MAX };
     assert_eq!(sell_room(1, u64::MAX, u128::MAX, top, NONE), 0);
+}
+
+/// Rule 6's question of a REMAINDER (TS A2's words): on the reserves as they
+/// stand, would the take make a pool leg within the price. The figures are
+/// the three pools of vectors/rest-pool-at-limit where each take ended,
+/// typed. Each answer is shown with the planted fault that turns it round.
+#[test]
+fn a_pool_leg_within_a_price() {
+    let by_now = Faults::one(Fault::LegWithinByPriceNow);
+    let never = Faults::one(Fault::LegWithinNever);
+    let off = Faults::one(Fault::HandOverOff);
+    let k = 100_000_000_000_000_000_000u128;
+
+    // 1,000,000,000 : 100,000,000,000 after a sell of 2,509,414 down to 99.5.
+    let ask = Price { m: 796, x: -3 };
+    let (x, y) = (1_002_509_414u64, 99_749_686_740u64);
+    // The pool stands at 99.50000005. One atom more is paid 99 and leaves
+    // 1,002,509,415 : 99,749,686,641 = 99.4999998: under 99.5. No leg.
+    assert_eq!(sell_proceeds(x, y, k, 1, NONE), 99);
+    let up = Faults::one(Fault::PoolSellRoundsUp);
+    assert_eq!(sell_proceeds(x, y, k, 1, up), 100);
+    assert!(!sell_leg_within(x, y, k, ask, NONE));
+    assert!(sell_leg_within(x, y, k, ask, by_now));
+    // One atom earlier that atom was within (it was paid 100 and sold).
+    assert!(sell_leg_within(x - 1, y + 100, k, ask, NONE));
+    assert!(!sell_leg_within(x - 1, y + 100, k, ask, never));
+    // The hand-over's test still has room for it: its limit of the quote
+    // reserve is isqrt(floor(k * 99.5)) + 1 = 99,749,686,717, the reserve is
+    // 23 over it, and the base reserve it hands in up to is
+    // ceil(k / 99,749,686,717) = 1,002,509,415: one atom.
+    assert_eq!(sell_room(x, y, k, ask, NONE), 1);
+    assert_eq!(sell_room(x, y, k, ask, off), 2);
+
+    // 100,000,000,000 : 1,000,000,000 after a buy of 352,135,126 up to
+    // 660 / 65,536 = 0.01007080078125.
+    let bid = Price { m: 660, x: -16 };
+    let (x, y) = (99_647_864_874u64, 1_003_533_795u64);
+    // The pool stands at 0.010070800777. One atom more costs one quote atom
+    // and leaves 99,647,864,873 : 1,003,533,796 = 0.010070800787: over the
+    // limit. No leg.
+    assert!(!buy_leg_within(x, y, k, bid, NONE));
+    assert!(buy_leg_within(x, y, k, bid, by_now));
+    // One quote atom earlier, at 99,647,864,975 : 1,003,533,794, there was.
+    assert!(buy_leg_within(99_647_864_975, 1_003_533_794, k, bid, NONE));
+    assert!(!buy_leg_within(
+        99_647_864_975,
+        1_003_533_794,
+        k,
+        bid,
+        never
+    ));
+    // The hand-over's limit of the base reserve is isqrt(floor(k / price)) + 1
+    // = 99,647,864,853: the reserve is 21 over it, room by that test.
+    assert_eq!(buy_room(x, k, bid, NONE), 21);
+    assert_eq!(buy_room(x, k, bid, off), 22);
+
+    // 65,536,000 : 660,002 as it was made, a hair above 660 / 65,536: the
+    // limit would let 99 base atoms in (660,002 * 65,536 = 43,253,891,072
+    // against 65,536,099 * 660 = 43,253,825,340), and the pool pays nothing
+    // for them: its first quote atom is paid where the base reserve reaches
+    // ceil(k / 660,001) = 65,536,100, for 100 atoms, and that leaves
+    // 660,001 * 65,536 = 43,253,825,536 under 65,536,100 * 660 =
+    // 43,253,826,000. The take makes no leg; one atom alone says it would.
+    let (x, y) = (65_536_000u64, 660_002u64);
+    let k = x as u128 * y as u128;
+    assert_eq!(sell_proceeds(x, y, k, 99, NONE), 0);
+    assert_eq!(sell_proceeds(x, y, k, 99, up), 1);
+    let one_atom = Faults::one(Fault::SellLegWithinOneAtom);
+    assert_eq!(least_paid_sale(x, y, k, NONE), Some(100));
+    assert_eq!(least_paid_sale(x, y, k, one_atom), Some(1));
+    assert!(!sell_leg_within(x, y, k, bid, NONE));
+    assert!(sell_leg_within(x, y, k, bid, one_atom));
+    // The hand-over's room is those 100 atoms.
+    assert_eq!(sell_room(x, y, k, bid, NONE), 100);
+    assert_eq!(sell_room(x, y, k, bid, off), 101);
+    // One quote atom more in the pool and the 100 atoms are within: a leg.
+    assert!(sell_leg_within(x, y + 1, k + x as u128, bid, NONE));
+    assert!(!sell_leg_within(x, y + 1, k + x as u128, bid, never));
+    // A pool that holds more than its product asks pays for the first atom:
+    // 500 : 3 that keeps 1,000 gives 3 - ceil(1000 / 501) = 1 and stands at
+    // 2 / 501 = 0.003992 after it, under 524 / 131,072 = 0.003998. (With no
+    // atom sold it would be judged at 2 / 500 = 0.004, over it.)
+    let low = Price { m: 524, x: -17 };
+    assert!(!sell_leg_within(500, 3, 1000, low, NONE));
+    assert!(sell_leg_within(500, 3, 1000, low, by_now));
+    // Nothing is paid from the last quote atom, and no reserve passes a u64.
+    assert_eq!(least_paid_sale(4096, 1, 4096, NONE), None);
+    assert_eq!(least_paid_sale(4096, 1, 4096, one_atom), Some(1));
+    let most = u64::MAX as u128 * 2;
+    assert_eq!(least_paid_sale(u64::MAX, 2, most, NONE), None);
+    assert_eq!(least_paid_sale(u64::MAX, 2, most, one_atom), Some(1));
+
+    // The two tests the other way round: 2 : 1 that keeps 2, a bid at 2. One
+    // atom costs ceil(2 / 1) - 1 = 1 and leaves 1 : 2, exactly 2: within.
+    // The hand-over has no room there (`the_least_pool`). Post only asks
+    // this alone and is refused (`place-least-pool`, step 3); rule 6 rests
+    // a remainder unless BOTH say the pool is met.
+    let two = Price { m: 512, x: -8 };
+    assert!(buy_leg_within(2, 1, 2, two, NONE));
+    assert!(!buy_leg_within(2, 1, 2, two, never));
+    // The pool's last base atom is not for sale (N6) at any price.
+    let top = Price { m: M_MAX, x: X_MAX };
+    assert!(!buy_leg_within(1, 1, 1, top, NONE));
+    assert!(buy_leg_within(
+        1,
+        1,
+        1,
+        top,
+        Faults::one(Fault::LegWithinLastAtom)
+    ));
 }
 
 /// A grid price is exact in the printed form, and a pool that stands

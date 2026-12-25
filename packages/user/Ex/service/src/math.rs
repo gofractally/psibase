@@ -549,18 +549,79 @@ pub fn sell_last_room(x: u64, y: u64, k: u128) -> u64 {
     k.saturating_sub(x as u128).min(u64::MAX as u128) as u64
 }
 
+/// THE TAKE'S OWN BOUND, one writing for a limit that is a Ratio and for a
+/// price of the grid. After a buy of `dx` the pool, AS ITS RESERVES THEN
+/// STAND, is not dearer than `quote / base`: `(Y + dy) * base <= (X - dx) *
+/// quote`, `dy` what the leg costs ([`buy_cost`]). Exact (N2).
+fn buy_leaves_within(x: u64, y: u64, k: u128, dx: u64, (quote, base): (u128, u128)) -> bool {
+    let after = y as u128 + buy_cost(x, y, k, dx);
+    cmp_mul(after, base, (x - dx) as u128, quote) != Ordering::Greater
+}
+
+/// The same for a sell: after it the pool is not cheaper than `quote /
+/// base`: `(Y - dy) * base >= (X + dx) * quote`, `dy` what the leg is paid
+/// ([`sell_proceeds`]).
+fn sell_leaves_within(x: u64, y: u64, k: u128, dx: u64, (quote, base): (u128, u128)) -> bool {
+    let rest = y - sell_proceeds(x, y, k, dx);
+    let xn = x as u128 + dx as u128;
+    cmp_mul(rest as u128, base, xn, quote) != Ordering::Less
+}
+
+/// A price of the grid as the two sides of that comparison, `(quote,
+/// base)`: `m * 2^x` over 1, or `m` over `2^-x`.
+fn price_sides(p: Price) -> (u128, u128) {
+    if p.x >= 0 {
+        ((p.m as u128) << p.x as u32, 1)
+    } else {
+        (p.m as u128, 1u128 << (-(p.x as i32)) as u32)
+    }
+}
+
 /// After a buy of `dx` the pool, as its reserves then stand, is not dearer
 /// than the taker's own worst price (rule 9, exact, N2).
 pub fn buy_within(x: u64, y: u64, k: u128, dx: u64, l: Ratio) -> bool {
-    let after = y as u128 + buy_cost(x, y, k, dx);
-    cmp_mul(after, l.base as u128, (x - dx) as u128, l.quote as u128) != Ordering::Greater
+    buy_leaves_within(x, y, k, dx, (l.quote as u128, l.base as u128))
 }
 
 /// After a sell of `dx` the pool is not cheaper than the taker's worst price.
 pub fn sell_within(x: u64, y: u64, k: u128, dx: u64, l: Ratio) -> bool {
-    let rest = y - sell_proceeds(x, y, k, dx);
-    let xn = x as u128 + dx as u128;
-    cmp_mul(rest as u128, l.base as u128, xn, l.quote as u128) != Ordering::Less
+    sell_leaves_within(x, y, k, dx, (l.quote as u128, l.base as u128))
+}
+
+/// WOULD THE TAKE MAKE A POOL LEG WITHIN `p`? (TS A2: "a buy of ONE base atom
+/// from the pool bounded by `P` would be possible".) On the reserves as they
+/// stand, the least a buy takes is one base atom: it is not the pool's last
+/// (N6), and after it the pool is not dearer than the grid price `p`. This
+/// is the take's own bound ([`buy_within`]) at that price, so a take that the
+/// order's own limit ended in the pool leaves it untrue at every price
+/// scale. Post only asks it alone; rule 6 asks it of a REMAINDER beside the
+/// hand-over's test ([`bid_crosses_pool`]).
+pub fn buy_leg_within(x: u64, y: u64, k: u128, p: Price) -> bool {
+    x > MIN_RESERVE && buy_leaves_within(x, y, k, 1, price_sides(p))
+}
+
+/// The fewest base atoms a sell is paid anything for: those that take the
+/// base reserve to `ceil(k / (Y - 1))`, where the pool gives its first quote
+/// atom, and one where it holds more than `k` asks. Nothing where the pool
+/// is at its last quote atom, or the reserve would pass a `u64`. (Where a
+/// base atom is worth less than a quote atom this is many atoms: a leg of
+/// fewer would be paid nothing and is not made, H2.)
+pub fn least_paid_sale(x: u64, y: u64, k: u128) -> Option<u64> {
+    if y <= MIN_RESERVE {
+        return None;
+    }
+    let to = ceil_div(k, (y - 1) as u128);
+    let dx = to.saturating_sub(x as u128).max(1);
+    (dx <= (u64::MAX - x) as u128).then_some(dx as u64)
+}
+
+/// The same for a sell ("a sell of one base atom bounded by `P` would be
+/// possible", and the take makes no leg that is paid nothing): after the
+/// least sale the pool pays for ([`least_paid_sale`]) it is not cheaper than
+/// `p`. A larger sale leaves it cheaper still, so where this is untrue the
+/// take makes no pool leg within `p`, and where it is true it makes one.
+pub fn sell_leg_within(x: u64, y: u64, k: u128, p: Price) -> bool {
+    least_paid_sale(x, y, k).is_some_and(|dx| sell_leaves_within(x, y, k, dx, price_sides(p)))
 }
 
 /// The pool leg of a take's buy: the largest `dx <= left`, `dx <= x - 1`
@@ -595,14 +656,18 @@ pub fn pool_better_than_limit(x: u64, y: u64, l: Ratio) -> bool {
     cmp_mul(y as u128, l.base as u128, x as u128, l.quote as u128) == Ordering::Greater
 }
 
-/// TS A2: a bid at `p` crosses the pool when a buy's pool leg of one atom
-/// before an ask at `p` is possible (the same test as the hand-over).
+/// THE HAND-OVER'S ROOM for one atom: a buy's pool leg of one atom before an
+/// ask at `p` is possible (the same test as the hand-over). Rule 6 asks it
+/// of a REMAINDER, as the first half of its test ([`buy_leg_within`] is the
+/// second). Post only asked it alone until 2026-12-21 and asks only the
+/// second now.
 pub fn bid_crosses_pool(x: u64, k: u128, p: Price) -> bool {
     x > MIN_RESERVE && buy_room(x, k, p) > 0
 }
 
-/// An ask at `p` crosses the pool when a sell's pool leg of one atom before
-/// a bid at `p` is possible.
+/// The same for an ask: a sell's pool leg of one atom before a bid at `p` is
+/// possible. The first half of a remainder's test ([`sell_leg_within`] is
+/// the second).
 pub fn ask_crosses_pool(x: u64, y: u64, k: u128, p: Price) -> bool {
     x < u64::MAX && sell_room(x, y, k, p) > 0
 }
@@ -1004,6 +1069,67 @@ mod tests {
             base_limit(m * m, Price { m: 512, x: -9 }),
             Some(isqrt(m * m) as u128 + 1)
         );
+    }
+
+    /// Rule 6's question of a REMAINDER (TS A2's words): on the reserves as
+    /// they stand, would the take make a pool leg within the price. The
+    /// model's own figures (its `tests/math.rs`, the three pools of
+    /// vectors/rest-pool-at-limit where each take ended), typed.
+    #[test]
+    fn a_pool_leg_within_a_price() {
+        let k = 100_000_000_000_000_000_000u128;
+        // 1,000,000,000 : 100,000,000,000 after a sell of 2,509,414 down to
+        // 99.5: one atom more is paid 99 and leaves 99.4999998. No leg; one
+        // atom earlier there was. The hand-over's room is still one atom.
+        let ask = Price { m: 796, x: -3 };
+        let (x, y) = (1_002_509_414u64, 99_749_686_740u64);
+        assert_eq!(sell_proceeds(x, y, k, 1), 99);
+        assert_eq!(least_paid_sale(x, y, k), Some(1));
+        assert!(!sell_leg_within(x, y, k, ask));
+        assert!(sell_leg_within(x - 1, y + 100, k, ask));
+        assert_eq!(sell_room(x, y, k, ask), 1);
+        // 100,000,000,000 : 1,000,000,000 after a buy of 352,135,126 up to
+        // 660 / 65,536: one atom more costs a quote atom and leaves the
+        // pool over the limit. One quote atom earlier there was a leg. The
+        // hand-over's room is 21 atoms.
+        let bid = Price { m: 660, x: -16 };
+        let (x, y) = (99_647_864_874u64, 1_003_533_795u64);
+        assert!(!buy_leg_within(x, y, k, bid));
+        assert!(buy_leg_within(99_647_864_975, 1_003_533_794, k, bid));
+        assert_eq!(buy_room(x, k, bid), 21);
+        // 65,536,000 : 660,002, a hair above 660 / 65,536: 99 atoms are
+        // within it and paid nothing; the 100 that are paid the first quote
+        // atom leave 65,536,100 : 660,001, under it. No leg. With one quote
+        // atom more in the pool the 100 atoms are within.
+        let (x, y) = (65_536_000u64, 660_002u64);
+        let k = x as u128 * y as u128;
+        assert_eq!(sell_proceeds(x, y, k, 99), 0);
+        assert_eq!(least_paid_sale(x, y, k), Some(100));
+        assert!(!sell_leg_within(x, y, k, bid));
+        assert_eq!(sell_room(x, y, k, bid), 100);
+        assert!(sell_leg_within(x, y + 1, k + x as u128, bid));
+        // A pool that holds more than its product asks pays for the first
+        // atom: 500 : 3 that keeps 1,000 stands at 2 / 501 after it, under
+        // 524 / 131,072.
+        assert_eq!(least_paid_sale(500, 3, 1000), Some(1));
+        assert!(!sell_leg_within(500, 3, 1000, Price { m: 524, x: -17 }));
+        // Nothing is paid from the last quote atom; no reserve passes a u64.
+        assert_eq!(least_paid_sale(4096, 1, 4096), None);
+        assert_eq!(least_paid_sale(u64::MAX, 2, u64::MAX as u128 * 2), None);
+        // 2 : 1 that keeps 2, a bid at 2: one atom costs 1 and leaves 1 : 2,
+        // exactly 2. Within; the pool's last base atom is not for sale.
+        assert!(buy_leg_within(2, 1, 2, Price { m: 512, x: -8 }));
+        let top = Price { m: M_MAX, x: X_MAX };
+        assert!(!buy_leg_within(1, 1, 1, top));
+        // A price with a whole exponent: 3 : 2,000 that keeps 6,000, an ask
+        // at 512 * 2 = 1,024. One atom is paid 2,000 - 1,500 and leaves
+        // 4 : 1,500 = 375, under it; at 3 : 4,200 that keeps 12,600 it
+        // leaves 4 : 3,150 = 787.5, under it too; at 3 : 6,000 that keeps
+        // 18,000 it leaves 4 : 4,500 = 1,125: within.
+        let whole = Price { m: 512, x: 1 };
+        assert!(!sell_leg_within(3, 2000, 6000, whole));
+        assert!(!sell_leg_within(3, 4200, 12_600, whole));
+        assert!(sell_leg_within(3, 6000, 18_000, whole));
     }
 
     #[test]

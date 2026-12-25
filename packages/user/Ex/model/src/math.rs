@@ -547,24 +547,107 @@ pub fn sell_last_room(x: u64, y: u64, k: u128, f: Faults) -> u64 {
     k.saturating_sub(x as u128).min(u64::MAX as u128) as u64
 }
 
+/// THE TAKE'S OWN BOUND, one writing for a limit that is a Ratio and for a
+/// price of the grid. After a buy of `dx` the pool, AS ITS RESERVES THEN
+/// STAND, is not dearer than `quote / base`: `(Y + dy) * base <= (X - dx) *
+/// quote`, `dy` what the leg costs ([`buy_cost`]).
+fn buy_leaves_within(x: u64, y: u64, k: u128, dx: u64, (quote, base): (W, W), f: Faults) -> bool {
+    let after_y = w(y as u128 + buy_cost(x, y, k, dx, f));
+    let after_x = w(x - dx);
+    after_y.mul(base) <= after_x.mul(quote)
+}
+
+/// The same for a sell: after it the pool is not cheaper than `quote /
+/// base`: `(Y - dy) * base >= (X + dx) * quote`, `dy` what the leg is paid
+/// ([`sell_proceeds`]).
+fn sell_leaves_within(x: u64, y: u64, k: u128, dx: u64, (quote, base): (W, W), f: Faults) -> bool {
+    let after_y = w(y - sell_proceeds(x, y, k, dx, f));
+    let after_x = w(x as u128 + dx as u128);
+    after_y.mul(base) >= after_x.mul(quote)
+}
+
+/// A price of the grid as the two sides of that comparison: its value times
+/// `2^64`, over `2^64`.
+fn price_sides(p: Price) -> (W, W) {
+    (p.scaled(), w(1u64).shl(64))
+}
+
 /// After a buy of `dx` the pool, as its reserves then stand, is not dearer
 /// than the taker's own worst price (rule 9; ours: the tested model has no
 /// such bound).
 pub fn buy_within(x: u64, y: u64, k: u128, dx: u64, l: Ratio, f: Faults) -> bool {
-    let after_y = w(y as u128 + buy_cost(x, y, k, dx, f));
-    let after_x = w(x - dx);
     if f.has(Fault::BoundByDivision) {
         // PLANTED: two divisions instead of the cross-multiplication.
-        return after_y.div_floor(after_x) <= w(l.quote / l.base);
+        let after_y = w(y as u128 + buy_cost(x, y, k, dx, f));
+        return after_y.div_floor(w(x - dx)) <= w(l.quote / l.base);
     }
-    after_y.mul(w(l.base)) <= after_x.mul(w(l.quote))
+    buy_leaves_within(x, y, k, dx, (w(l.quote), w(l.base)), f)
 }
 
 /// After a sell of `dx` the pool is not cheaper than the taker's worst price.
 pub fn sell_within(x: u64, y: u64, k: u128, dx: u64, l: Ratio, f: Faults) -> bool {
-    let after_y = w(y - sell_proceeds(x, y, k, dx, f));
-    let after_x = w(x as u128 + dx as u128);
-    after_y.mul(w(l.base)) >= after_x.mul(w(l.quote))
+    sell_leaves_within(x, y, k, dx, (w(l.quote), w(l.base)), f)
+}
+
+/// WOULD THE TAKE MAKE A POOL LEG WITHIN `p`? (TS A2: "a buy of ONE base atom
+/// from the pool bounded by `P` would be possible".) On the reserves as they
+/// stand, the least a buy takes is one base atom: it is not the pool's last
+/// (N6), and after it the pool is not dearer than the grid price `p`. This
+/// is the take's own bound ([`buy_within`]) at that price, so a take that the
+/// order's own limit ended in the pool leaves it untrue at every price
+/// scale. Post only asks it alone; rule 6 asks it of a REMAINDER beside the
+/// hand-over's test ([`bid_crosses_pool`]).
+pub fn buy_leg_within(x: u64, y: u64, k: u128, p: Price, f: Faults) -> bool {
+    if f.has(Fault::LegWithinNever) {
+        // PLANTED: no leg is ever within a price.
+        return false;
+    }
+    if x <= MIN_RESERVE {
+        // PLANTED (LegWithinLastAtom): the pool's last base atom counts.
+        return f.has(Fault::LegWithinLastAtom);
+    }
+    // PLANTED (LegWithinByPriceNow): judged with no atom at all, by the pool as it stands.
+    let dx = !f.has(Fault::LegWithinByPriceNow) as u64;
+    buy_leaves_within(x, y, k, dx, price_sides(p), f)
+}
+
+/// The fewest base atoms a sell is paid anything for: those that take the
+/// base reserve to `ceil(k / (Y - 1))`, where the pool gives its first quote
+/// atom, and one where it holds more than `k` asks. Nothing where the pool
+/// is at its last quote atom, or the reserve would pass a `u64`. (Where a
+/// base atom is worth less than a quote atom this is many atoms: a leg of
+/// fewer would be paid nothing and is not made, H2.)
+pub fn least_paid_sale(x: u64, y: u64, k: u128, f: Faults) -> Option<u64> {
+    if f.has(Fault::SellLegWithinOneAtom) {
+        // PLANTED: one base atom, whether or not the pool pays for it.
+        return Some(1);
+    }
+    if y <= MIN_RESERVE {
+        return None;
+    }
+    let to = ceil_div(k, (y - 1) as u128);
+    let dx = to.saturating_sub(x as u128).max(1);
+    (dx <= (u64::MAX - x) as u128).then_some(dx as u64)
+}
+
+/// The same for a sell ("a sell of one base atom bounded by `P` would be
+/// possible", and the take makes no leg that is paid nothing): after the
+/// least sale the pool pays for ([`least_paid_sale`]) it is not cheaper than
+/// `p`. A larger sale leaves it cheaper still, so where this is untrue the
+/// take makes no pool leg within `p`, and where it is true it makes one.
+pub fn sell_leg_within(x: u64, y: u64, k: u128, p: Price, f: Faults) -> bool {
+    if f.has(Fault::LegWithinNever) {
+        return false;
+    }
+    let dx = if f.has(Fault::LegWithinByPriceNow) {
+        0
+    } else {
+        match least_paid_sale(x, y, k, f) {
+            Some(dx) => dx,
+            None => return false,
+        }
+    };
+    sell_leaves_within(x, y, k, dx, price_sides(p), f)
 }
 
 /// The pool leg of a buy: the largest `dx <= cap`, `dx <= x - 1` (N6: the
@@ -621,14 +704,18 @@ pub fn sell_pool_leg(
     })
 }
 
-/// TS A2: a bid at `p` crosses the pool when a buy's pool leg of one atom
-/// before an ask at `p` is possible (the same test as the hand-over).
+/// THE HAND-OVER'S ROOM for one atom: a buy's pool leg of one atom before an
+/// ask at `p` is possible (the same test as the hand-over). Rule 6 asks it
+/// of a REMAINDER, as the first half of its test ([`buy_leg_within`] is the
+/// second). Post only asked it alone until 2026-12-21 and asks only the
+/// second now.
 pub fn bid_crosses_pool(x: u64, k: u128, p: Price, f: Faults) -> bool {
     x > MIN_RESERVE && buy_room(x, k, p, f) > 0
 }
 
-/// TS A2: an ask at `p` crosses the pool when a sell's pool leg of one atom
-/// before a bid at `p` is possible.
+/// The same for an ask: a sell's pool leg of one atom before a bid at `p` is
+/// possible. The first half of a remainder's test ([`sell_leg_within`] is
+/// the second).
 pub fn ask_crosses_pool(x: u64, y: u64, k: u128, p: Price, f: Faults) -> bool {
     if x == u64::MAX {
         return false;

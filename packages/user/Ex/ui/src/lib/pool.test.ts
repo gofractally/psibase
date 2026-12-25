@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { Level, Pool, PoolPoint } from "../hooks";
-import { buyCost, buyRoom, carried, depthPoints, enter, fee, isqrt, largest, poolBaseTo, poolEntry, sellLastRoom, sellProceeds, sellRoom, sharesWorth } from "./pool";
+import { buyCost, buyLegWithin, buyRoom, carried, depthPoints, enter, fee, isqrt, largest, leastPaidSale, poolBaseTo, poolEntry, sellLastRoom, sellLegWithin, sellProceeds, sellRoom, sharesWorth } from "./pool";
 import { compare, gridRatio } from "./price";
 import { take } from "./take";
 
@@ -332,5 +332,45 @@ describe("the pool is priced from the product it keeps, and hands over to an ord
         const part = take(at, bid(44_926_648n), "SELL", 100_000n, gridRatio({ m: 599, x: -2 }), 32, 0);
         expect([part.base, part.quote]).toEqual([100_000n, 14_975_000n]);
         expect(part.book.map((l) => l.remaining)).toEqual([29_951_648n]);
+    });
+});
+
+describe("a pool leg within a price (what post only asks of the pool)", () => {
+    // the model's own figures (its tests/math.rs, vectors/rest-pool-at-limit and vectors/place-pool-edge), typed
+    const k = 10n ** 20n, ask = { quote: 796n, base: 8n }, bid = { quote: 660n, base: 65_536n }; // prettier-ignore
+    it("where a base atom is worth about 100 quote atoms: one atom more is paid 99 and leaves the pool under 99.5", () => {
+        const X = 1_002_509_414n, Y = 99_749_686_740n; // prettier-ignore
+        expect(sellProceeds(X, Y, k, 1n)).toBe(99n);
+        expect(sellLegWithin(X, Y, k, ask)).toBe(false);
+        expect(sellLegWithin(X - 1n, Y + 100n, k, ask)).toBe(true);
+        // (the hand-over still counts one atom of room there)
+        expect(sellRoom(X, Y, k, ask)).toBe(1n);
+    });
+    it("at 0.01: one atom more costs a quote atom and leaves the pool over the limit", () => {
+        const X = 99_647_864_874n, Y = 1_003_533_795n; // prettier-ignore
+        expect(buyLegWithin(X, Y, k, bid)).toBe(false);
+        expect(buyLegWithin(99_647_864_975n, 1_003_533_794n, k, bid)).toBe(true);
+        expect(buyRoom(X, k, bid)).toBe(21n);
+    });
+    it("a sale the pool would pay nothing for is no leg: the least it pays for is asked", () => {
+        const X = 65_536_000n, Y = 660_002n, kept = X * Y; // prettier-ignore
+        expect(sellProceeds(X, Y, kept, 99n)).toBe(0n);
+        expect(leastPaidSale(X, Y, kept)).toBe(100n);
+        expect(sellLegWithin(X, Y, kept, bid)).toBe(false);
+        expect(sellRoom(X, Y, kept, bid)).toBe(100n);
+        // one grid position lower those 100 atoms are within; so they are with one quote atom more in the pool
+        expect(sellLegWithin(X, Y, kept, { quote: 659n, base: 65_536n })).toBe(true);
+        expect(sellLegWithin(X, Y + 1n, kept + X, bid)).toBe(true);
+    });
+    it("a pool that holds more than its product asks pays for the first atom; none is paid from the last quote atom", () => {
+        expect(leastPaidSale(500n, 3n, 1000n)).toBe(1n);
+        expect(sellLegWithin(500n, 3n, 1000n, { quote: 524n, base: 131_072n })).toBe(false);
+        expect(leastPaidSale(4096n, 1n, 4096n)).toBe(null);
+        expect(sellLegWithin(4096n, 1n, 4096n, { quote: 1n, base: 1n << 60n })).toBe(false);
+    });
+    it("the least pool: one atom of 2 : 1 is bought within 2, and the last atom is not for sale", () => {
+        expect(buyLegWithin(2n, 1n, 2n, { quote: 2n, base: 1n })).toBe(true);
+        expect(buyLegWithin(2n, 1n, 2n, { quote: 1023n, base: 512n })).toBe(false);
+        expect(buyLegWithin(1n, 1n, 1n, { quote: 1n << 60n, base: 1n })).toBe(false);
     });
 });

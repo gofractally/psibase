@@ -1310,7 +1310,20 @@ impl<'a, W: World> Act<'a, W> {
 
     /// The checks of a resting order of `base` at `price` (TS 6 with A2,
     /// A4), funds apart. Nothing is written.
-    fn plan(&mut self, side: u8, price: Price, base: u64) -> R<Rest> {
+    ///
+    /// THE POOL is asked whether the take would make a pool leg within
+    /// `price` on the reserves as they stand (`math::buy_leg_within`,
+    /// `math::sell_leg_within`: the take's own bound, and its rule that a
+    /// leg paid nothing is not made). POST ONLY asks that alone: it is
+    /// refused exactly where the same order placed plain would trade
+    /// something at once, and rests exactly where that one would trade
+    /// nothing. A REMAINDER (`after_take`, rule 6) meets the pool only where
+    /// the hand-over leaves room as well (`math::bid_crosses_pool`,
+    /// `math::ask_crosses_pool`), so that nothing that rested before is
+    /// returned now. A take that the order's own limit ended leaves no leg
+    /// within the price, whatever a base atom is worth in quote atoms: its
+    /// remainder rests, a buy's and a sell's alike.
+    fn plan(&mut self, side: u8, price: Price, base: u64, after_take: bool) -> R<Rest> {
         let offered = if side == BID {
             math::quote_ceil(base, price).ok_or(OVERFLOW)?
         } else {
@@ -1320,11 +1333,17 @@ impl<'a, W: World> Act<'a, W> {
         let other = self.w.best(self.id(), side ^ 1);
         let rank = price.rank();
         if side == BID {
-            if math::bid_crosses_pool(x, k, price) || other.is_some_and(|ask| rank >= ask) {
+            let pool = (!after_take || math::bid_crosses_pool(x, k, price))
+                && math::buy_leg_within(x, y, k, price);
+            if pool || other.is_some_and(|ask| rank >= ask) {
                 return Err(CROSS);
             }
-        } else if math::ask_crosses_pool(x, y, k, price) || other.is_some_and(|bid| rank <= bid) {
-            return Err(CROSS);
+        } else {
+            let pool = (!after_take || math::ask_crosses_pool(x, y, k, price))
+                && math::sell_leg_within(x, y, k, price);
+            if pool || other.is_some_and(|bid| rank <= bid) {
+                return Err(CROSS);
+            }
         }
         let fresh = |g: u32| GenRow {
             market: self.m.id,
@@ -1461,7 +1480,7 @@ impl<'a, W: World> Act<'a, W> {
                 o.amount
             };
             self.need(pays, offered)?;
-            let plan = self.plan(o.side, g, o.amount)?;
+            let plan = self.plan(o.side, g, o.amount, false)?;
             let id = self.rest(plan, o.kind)?;
             return Ok(PlaceOut {
                 order: id,
@@ -1478,7 +1497,7 @@ impl<'a, W: World> Act<'a, W> {
             && l.levels + l.passed < self.max_levels
             && !math::too_small(l.left, g, self.m.bp)
         {
-            plan = self.plan(o.side, g, l.left).ok();
+            plan = self.plan(o.side, g, l.left, true).ok();
         }
         if l.base == 0 && plan.is_none() {
             return Err(NOTHING);
