@@ -30,11 +30,13 @@ index is read from. A signer reads the head as 67 packed bytes from `GET /common
 verify code and stores code compressed), and the budget is stated but not metered or billed
 (step 4). `doc/consensus/claims-build.md` has the steps.
 
-**What does not work at this tip.** The package set does not build: two crates still use the
-old header (Transact's `query-auth` and `admin` plugins); their switch is in work. The
-Supervisor signs the old bytes, so on a chain of this branch the browser's ordinary
-transactions and sign-in are refused; sign-up by passkey, invitations, the node's admin page
-and the terminal client use the new bytes. Two recorded files are stale and their readers red:
+**What does not work at this tip.** The package set has not been built as a whole yet: its
+last two crates (Transact's `query-auth` and `admin` plugins) were switched and
+compile-checked alone. The Supervisor's own packer still writes the old bytes, so on a chain of
+this branch a transaction the Supervisor packs itself is refused; sign-in and what Transact's
+plugins pack, sign-up by passkey, invitations, the node's admin page and the terminal client
+use the new bytes. Which browser flows work end to end is not shown until a chain of this
+branch has been booted. Two recorded files are stale and their readers red:
 the `BlockMessage` frame of `doc/consensus/vectors/peer-messages.json` (until it is captured
 again from a chain of the new form), and the list of action names in
 `libraries/psibase/common/tests/rust-twins.json` (until the C++ build writes it again: it
@@ -54,7 +56,8 @@ still names Transact's `headTapos`).
 | The new rules as functions of the Rust library (`claims.rs`) | to come | #3275 | whole |
 | The new header and `signedHash`: libraries, both nodes, Transact | to come | #3275 | whole |
 | The same: terminal client, Vault's and Invite's pages, the admin page | to come | #3275 | whole |
-| The same: the Supervisor and the plugins that sign | to come | #3275 | not yet |
+| The same: Transact's plugins that sign; a plugin's GET as bytes | to come | #3275 | whole |
+| The same: the Supervisor's own packer and its readers of the head | to come | #3275 | not yet |
 | Claims by code id; code stored compressed | to come | #3275, #2480 | not yet |
 | The budget metered and billed; the size claim of a `setCode` | to come | #3275, #2480 | not yet |
 | The browser's signers, refusals and edge cases, the whole test set | to come | #3275 | not yet |
@@ -72,7 +75,7 @@ still names Transact's `headTapos`).
 Step 2, Rust half, on macOS at the tip that was merged: library `claims_vectors` 14,
 `sign_for_block` 5, unit tests 223; node `system_services` 17, `state_deltas` 14,
 `index_threads` 36, `index_vectors` 2, `ui_event_publish` 4, psinode-net `block_sections` 1,
-psitest `index` 3, the consensus simulation 126 and `delta_join` 8, all passed. psinode-net
+psitest `index` 3, the consensus simulation 127 and `delta_join` 8, all passed. psinode-net
 `golden` 11 of 12 and the library's `psio_twins` 3 of 4 (the two stale files above). The
 signers outside the library and the service tests were compiled, not run. The files of recorded
 blocks were written again by the Rust node; the C++ readers of them have not run.
@@ -82,7 +85,8 @@ reader was built alone). Its first build is of this branch.
 
 Step 2, terminal and pages, their builders' figures at their own tips: terminal client 299
 passed and 1 more with a vault peer; common-lib 378; Vault's pages 421; Invite's pages 100; the
-admin page 293 and its wasm crate 8. No node and no browser was run.
+admin page 293 and its wasm crate 8; Transact's plugins 34 and 11, the plugins' GET 6. No node
+and no browser was run.
 
 Each member was built and tested at its own tip before it was merged here; the merged state is
 built on the Linux build machine and this table says what that showed.
