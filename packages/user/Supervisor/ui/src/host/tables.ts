@@ -159,15 +159,24 @@ const heard = (message: unknown): Told | undefined => {
 
 const MAX_PAGE = 100;
 
-/** page_of of page.rs, over rows sorted by key. */
+/** A key's hex in one case: hex of one case sorts as the bytes do, whichever case the key was written in. */
+const bytesOf = (hex: string) => hex.toLowerCase();
+
+/**
+ * page_of of page.rs, over rows sorted by key.
+ *
+ * A CURSOR IS A KEY'S HEX IN EITHER CASE, as page.rs `key_of` takes it (gofractally/psibase#3279): the cursor handed
+ * out is the key AS KEPT, and the broker writes a key's bytes in upper case. A cursor is held against the keys BY
+ * THEIR BYTES, not by the case of the text.
+ */
 export const pageOf = (sorted: [string, string][], page: Page): Connection => {
     const forward = page.last === null || page.last === undefined;
     if (!forward && page.first !== null && page.first !== undefined) throw new Error("a page is `first` or `last`, not both");
     const size = Math.min(MAX_PAGE, (forward ? page.first : page.last) ?? MAX_PAGE);
     const cursor = (c: string | null) => {
         if (!c) return undefined;
-        if (c.length % 2 !== 0 || !/^[0-9a-f]*$/.test(c)) throw new Error("not a cursor");
-        return c;
+        if (c.length % 2 !== 0 || !/^[0-9A-Fa-f]*$/.test(c)) throw new Error("not a cursor");
+        return bytesOf(c);
     };
     const after = cursor(page.after);
     const before = cursor(page.before);
@@ -177,11 +186,12 @@ export const pageOf = (sorted: [string, string][], page: Page): Connection => {
         block: 0,
     };
     if (after !== undefined && before !== undefined && after >= before) return empty;
-    const window = sorted.filter(([k]) => (after === undefined || k > after) && (before === undefined || k < before));
+    const window = sorted.filter(([k]) => (after === undefined || bytesOf(k) > after) && (before === undefined || bytesOf(k) < before));
     const more = window.length > size;
     const rows = forward ? window.slice(0, size) : window.slice(Math.max(0, window.length - size));
-    const below = after !== undefined && sorted.some(([k]) => k <= after);
-    const above = before !== undefined && sorted.some(([k]) => k >= before);
+    const below = after !== undefined && sorted.some(([k]) => bytesOf(k) <= after);
+    const above = before !== undefined && sorted.some(([k]) => bytesOf(k) >= before);
+    // (The cursor of a row is its key as kept.)
     const edges = rows.map(([k, v]) => ({ node: v, cursor: k }));
     return {
         edges,
