@@ -25,6 +25,7 @@ import {
     type ProofAnswer,
     type ProofRequest,
     afterAnswer,
+    answeredRow,
     askProofs,
     askSoon,
     dueRows,
@@ -36,6 +37,7 @@ import {
     readRequest,
     requestFor,
     setProofsPage,
+    waitAfter,
 } from "./signed-proofs";
 import { type SignedRow, type SignedStore, browserSigned, memorySigned, merged, packedProof, proofOf, rowOf } from "./signed-rows";
 import { packSignedTransaction, packTransaction } from "./transaction";
@@ -309,18 +311,20 @@ describe("what an answer makes of a row", () => {
     ] as const)("`unchanged` is taken only for the block whose id was sent: %s changes nothing", (_name, more) => {
         expect(afterAnswer(provenRow(), answer("unchanged", more), NOW)).toBeUndefined();
     });
-    it("`no_proof` naming another block at the height of the row's proof: the proof is withdrawn, and where the transaction is now is not known", () => {
-        const next = afterAnswer(provenRow(), answer("no_proof", { block: B.block }), NOW);
+    it.each(["no_proof", "over_limit"])("`%s` naming another block at the height of the row's proof: the proof is withdrawn, and where the transaction is now is not known", (outcome) => {
+        const next = afterAnswer(provenRow(), answer(outcome, { block: B.block }), NOW);
         expect(said(next)).toStrictEqual({ proof: undefined, proofRefused: undefined, proofUnchecked: undefined, withdrawn: [{ ...A.block, at: 2000 }], unplaced: { was: A.block.id, named: B.block, at: NOW } });
     });
-    it.each([
-        ["the same block", () => provenRow(), A.block],
-        ["a block at another height", () => provenRow(), HIGHER.block],
-        ["a row that has only the node's word for its block", () => saidRow(), B.block],
-    ] as const)("`no_proof` otherwise changes nothing: %s", (_name, row, block) => {
-        expect(afterAnswer(row(), answer("no_proof", { block }), NOW)).toBeUndefined();
+    describe.each(["no_proof", "over_limit"])("`%s` otherwise changes nothing", (outcome) => {
+        it.each([
+            ["the same block", () => provenRow(), A.block],
+            ["a block at another height", () => provenRow(), HIGHER.block],
+            ["a row that has only the node's word for its block", () => saidRow(), B.block],
+        ] as const)("%s", (_name, row, block) => {
+            expect(afterAnswer(row(), answer(outcome, { block }), NOW)).toBeUndefined();
+        });
     });
-    it.each(["unknown", "not_held", "over_limit", "a word nobody knows", ""])("`%s` changes nothing, whatever it names", (outcome) => {
+    it.each(["unknown", "not_held", "a word nobody knows", ""])("`%s` changes nothing, whatever it names", (outcome) => {
         expect(afterAnswer(provenRow(), answer(outcome, { block: B.block, final: true, proof: B.packed }), NOW)).toBeUndefined();
     });
     it.each([
@@ -459,6 +463,17 @@ const later = () => {
 const depsOf = (store: SignedStore, sends: { ask: AskDeps["ask"] }, more: Partial<AskDeps> = {}): AskDeps => ({ chain: async () => CHAIN, store, account: () => "alice", ask: sends.ask, now: () => NOW, ...more });
 /** Waits until `check` holds: looked at again and again, for a second at most (what it then throws is the test's failure). */
 const seen = (check: () => void) => vi.waitFor(check, { interval: 1 });
+const SECOND = 1000;
+const DAY = 24 * 60 * 60 * SECOND;
+/** A clock that is a day later every time it is read: no row waits by it (the longest wait is a day). */
+const ticking = () => {
+    let time = NOW;
+    return () => (time += DAY);
+};
+/** A row with its record of asking. */
+const askedRow = (n: number, asked: SignedRow["asked"], more: (n: number) => SignedRow = rowN): SignedRow => ({ ...more(n), asked });
+/** What each of alice's rows says of when it was asked about, by the row's name. */
+const askedIn = async (store: SignedStore) => Object.fromEntries((await store.list(CHAIN, "alice")).map((row) => [row.name, row.asked]));
 
 afterEach(async () => {
     setProofsPage(undefined);
@@ -471,23 +486,47 @@ afterEach(async () => {
 describe("the rows a pass asks about", () => {
     it("the newest first, and at most the bound", async () => {
         const store = await storeOf(...[3, 12, 7, 1, 9, 5, 11, 2, 8, 4, 10, 6].map((n) => rowN(n)));
-        expect(names(await dueRows(store, CHAIN, "alice"))).toStrictEqual(["n12", "n11", "n10", "n9", "n8", "n7", "n6", "n5"]);
+        expect(names(await dueRows(store, CHAIN, "alice", NOW))).toStrictEqual(["n12", "n11", "n10", "n9", "n8", "n7", "n6", "n5"]);
     });
     it.each([
         [2, ["n3", "n2"]],
         [-1, []],
     ] as const)("at most as many as the caller says: %s", async (most, due) => {
         const store = await storeOf(rowN(1), rowN(2), rowN(3));
-        expect(names(await dueRows(store, CHAIN, "alice", most))).toStrictEqual(due);
+        expect(names(await dueRows(store, CHAIN, "alice", NOW, most))).toStrictEqual(due);
     });
     it("only rows that something is sent for: not one the node called final, not one it refused", async () => {
         const final = provenN(2);
         const store = await storeOf(rowN(1), { ...final, proof: { ...final.proof!, final: true } }, rowN(3, (id) => ({ level: "speculative", outcome: "trial_failed", id, error: "no" })), rowN(4));
-        expect(names(await dueRows(store, CHAIN, "alice"))).toStrictEqual(["n4", "n1"]);
+        expect(names(await dueRows(store, CHAIN, "alice", NOW))).toStrictEqual(["n4", "n1"]);
     });
     it("only the rows of the account", async () => {
         const store = await storeOf(rowN(1), rowN(2, undefined, "bob"), rowN(3));
-        expect([names(await dueRows(store, CHAIN, "alice")), names(await dueRows(store, CHAIN, "bob"))]).toStrictEqual([["n3", "n1"], ["n2"]]);
+        expect([names(await dueRows(store, CHAIN, "alice", NOW)), names(await dueRows(store, CHAIN, "bob", NOW))]).toStrictEqual([["n3", "n1"], ["n2"]]);
+    });
+    it.each([
+        [0, 0],
+        [1, SECOND],
+        [2, 2 * SECOND],
+        [3, 4 * SECOND],
+        [11, 1024 * SECOND],
+        [17, 65536 * SECOND],
+        [18, DAY],
+        [19, DAY],
+        [5000, DAY],
+    ])("how long a row is left alone after %s answers in a row that changed nothing: %s ms (a second, doubled each time, a day at most)", (times, wait) => {
+        expect(waitAfter(times)).toBe(wait);
+    });
+    it("a row asked about before is left out until its wait is over, to the millisecond; one whose last answer changed something is asked about again at once", async () => {
+        const store = await storeOf(
+            rowN(1),
+            askedRow(2, { at: NOW - SECOND + 1, times: 1 }),
+            askedRow(3, { at: NOW - SECOND, times: 1 }),
+            askedRow(4, { at: NOW, times: 0 }),
+            askedRow(5, { at: NOW - 4 * SECOND + 1, times: 3 }),
+            askedRow(6, { at: NOW - 4 * SECOND, times: 3 }),
+        );
+        expect(names(await dueRows(store, CHAIN, "alice", NOW))).toStrictEqual(["n6", "n4", "n3", "n1"]);
     });
     describe("after a fork notice that names a block", () => {
         /** n5: its proof is of a block one above the block the node's word was for. */
@@ -496,11 +535,56 @@ describe("the rows a pass asks about", () => {
             return storeOf(provenN(1), provenN(2, { blockNum: H + 1 }), saidN(3, { blockNum: H + 2 }), rowN(4), { ...moved, answer: { ...moved.answer!, block: A.block } });
         };
         it("only the rows said to be in a block above it or of that number, by their proof or else by the node's word; none that names no block", async () => {
-            expect(names(await dueRows(await rows(), CHAIN, "alice", 8, H + 1))).toStrictEqual(["n5", "n3", "n2"]);
+            expect(names(await dueRows(await rows(), CHAIN, "alice", NOW, 8, { from: H + 1, heard: NOW }))).toStrictEqual(["n5", "n3", "n2"]);
         });
         it("a row whose block is of that very number is one of them", async () => {
-            expect(names(await dueRows(await rows(), CHAIN, "alice", 8, H))).toContain("n1");
+            expect(names(await dueRows(await rows(), CHAIN, "alice", NOW, 8, { from: H, heard: NOW }))).toContain("n1");
         });
+        it("each row once for the notice, whatever its wait: one asked about up to the moment the notice was heard is asked about, one asked about since is not", async () => {
+            const said = (n: number) => saidN(n, { blockNum: H + 1 });
+            const store = await storeOf(said(1), askedRow(2, { at: NOW - 5, times: 40 }, said), askedRow(3, { at: NOW, times: 40 }, said), askedRow(4, { at: NOW + 1, times: 0 }, said));
+            expect(names(await dueRows(store, CHAIN, "alice", NOW + 9, 8, { from: H + 1, heard: NOW }))).toStrictEqual(["n3", "n2", "n1"]);
+        });
+    });
+});
+
+describe("the row written after an answer: what the answer changed, and the record of asking", () => {
+    it("an answer that changes the row: asked when the request was sent, and no answer yet that changed nothing; the change is taken at the time of the answer", () => {
+        const row = { ...saidRow(), asked: { at: 5, times: 7 } };
+        const next = answeredRow(row, answer("proof", { block: A.block, final: false, proof: A.packed }), NOW, NOW - 30);
+        expect([next.proof?.block, next.proof?.at, next.asked]).toStrictEqual([A.block, NOW, { at: NOW - 30, times: 0 }]);
+    });
+    it.each([
+        ["an answer that changes nothing", () => answer("unknown")],
+        ["bytes that are no answer at all", () => Uint8Array.of(1, 2, 3)],
+    ] as const)("%s: the row as it was, asked when the request was sent, and one more answer that changed nothing", (_name, got) => {
+        const row = provenRow();
+        const once = answeredRow(row, got(), NOW, NOW - 30);
+        expect(once).toStrictEqual({ ...row, asked: { at: NOW - 30, times: 1 } });
+        expect(answeredRow(once, got(), NOW + 50).asked).toStrictEqual({ at: NOW + 50, times: 2 });
+    });
+});
+
+describe("the record of asking in the rows", () => {
+    const asked = async (...writings: SignedRow["asked"][]) => {
+        const store = memorySigned();
+        for (const each of writings) await store.put(CHAIN, each ? askedRow(1, each) : rowN(1));
+        return (await store.list(CHAIN, "alice"))[0].asked;
+    };
+    it("of two writings the later asking stays, whichever is written last", async () => {
+        expect([await asked({ at: 100, times: 2 }, { at: 200, times: 0 }), await asked({ at: 200, times: 0 }, { at: 100, times: 2 })]).toStrictEqual([
+            { at: 200, times: 0 },
+            { at: 200, times: 0 },
+        ]);
+    });
+    it("of two of the same time, the one that counts more answers that changed nothing", async () => {
+        expect([await asked({ at: 200, times: 1 }, { at: 200, times: 3 }), await asked({ at: 200, times: 3 }, { at: 200, times: 1 })]).toStrictEqual([
+            { at: 200, times: 3 },
+            { at: 200, times: 3 },
+        ]);
+    });
+    it("a writing that has none (the fold of the push's own answer, written again) does not lose it", async () => {
+        expect(await asked({ at: 200, times: 3 }, undefined)).toStrictEqual({ at: 200, times: 3 });
     });
 });
 
@@ -510,7 +594,33 @@ describe("a pass", () => {
         const sends = transport();
         const pass = await askProofs(depsOf(store, sends));
         expect(sends.calls).toStrictEqual([12, 11, 10, 9, 8, 7, 6, 5].map((n) => ({ request: { id: nth(n).id }, account: "alice" })));
-        expect(pass).toStrictEqual({ asked: 8, written: 0 });
+        expect(pass).toStrictEqual({ asked: 8, written: 8 });
+    });
+    it("EVERY ANSWER IS WRITTEN, readable or not: the row then says when it was asked about, and how often to no end", async () => {
+        const store = await storeOf(rowN(1), rowN(2), rowN(3));
+        const sends = transport((_request, n) => (n === 1 ? Uint8Array.of(1, 2, 3) : answer("unknown")));
+        let time = NOW;
+        // (the clock is read at the pass's start, as each request is sent, and as each answer is taken: 10 ms apart here)
+        const now = () => (time += 10);
+        expect(await askProofs(depsOf(store, sends, { most: 2, now }))).toStrictEqual({ asked: 2, written: 2 });
+        expect(await askedIn(store)).toStrictEqual({ n3: { at: NOW + 20, times: 1 }, n2: { at: NOW + 40, times: 1 }, n1: undefined });
+    });
+    it("EIGHT ROWS THAT NO NODE CAN SAY ANYTHING OF DO NOT HOLD THE EIGHT PLACES: the pass after asks about the ninth, older row; and they are asked about again when their wait is over", async () => {
+        const store = await storeOf(...Array.from({ length: 9 }, (_, i) => rowN(i + 1)));
+        const passAt = async (now: number) => {
+            const sends = transport();
+            await askProofs(depsOf(store, sends, { now: () => now }));
+            return sends.calls.map((call) => call.request.id);
+        };
+        const eight = [9, 8, 7, 6, 5, 4, 3, 2].map((n) => nth(n).id);
+        expect(await passAt(NOW)).toStrictEqual(eight);
+        expect(await passAt(NOW)).toStrictEqual([nth(1).id]);
+        expect(await passAt(NOW + SECOND - 1)).toStrictEqual([]);
+        expect(await passAt(NOW + SECOND)).toStrictEqual(eight);
+        // (the eight now wait two seconds; the ninth's one second is over, and after this answer it waits two as well)
+        expect(await passAt(NOW + SECOND)).toStrictEqual([nth(1).id]);
+        expect(await passAt(NOW + 3 * SECOND - 1)).toStrictEqual([]);
+        expect(await passAt(NOW + 3 * SECOND)).toStrictEqual(eight);
     });
     it("asks about as many as it is made for, where that is fewer", async () => {
         const sends = transport();
@@ -539,13 +649,15 @@ describe("a pass", () => {
             },
             "request",
         ],
-    ] as const)("it stops at the first request that is not answered: %s", async (_name, second, stopped) => {
+    ] as const)("it stops at the first request that is not answered, and writes nothing for it: %s", async (_name, second, stopped) => {
         const sends = transport((_request, n) => (n === 1 ? second() : answer("unknown")));
-        const pass = await askProofs(depsOf(await storeOf(rowN(1), rowN(2), rowN(3)), sends));
+        const store = await storeOf(rowN(1), rowN(2), rowN(3));
+        const pass = await askProofs(depsOf(store, sends));
         expect(sends.calls.map((call) => call.request.id)).toStrictEqual([nth(3).id, nth(2).id]);
-        expect(pass).toStrictEqual({ asked: 2, written: 0, stopped });
+        expect(pass).toStrictEqual({ asked: 2, written: 1, stopped });
+        expect(await askedIn(store)).toStrictEqual({ n3: { at: NOW, times: 1 }, n2: undefined, n1: undefined });
     });
-    it("each answer is written to its row; and a row answered final is not asked about again", async () => {
+    it("each answer is written to its row; a row answered final is not asked about again; one that an answer changed is asked about again at once, one that it did not change after its wait", async () => {
         const [one, two, three] = [nth(1), nth(2), nth(3)];
         const store = await storeOf(rowN(1), provenN(2), provenN(3));
         const [was, moved, stays] = [blockOf(two.id), blockOf(two.id, { time: 1_700_000_123 }), blockOf(three.id)];
@@ -553,15 +665,18 @@ describe("a pass", () => {
             request.id === three.id ? answer("unchanged", { block: stays.block, final: true }) : request.id === two.id ? answer("proof", { block: moved.block, final: false, proof: moved.packed }) : answer("unknown"),
         );
         const pass = await askProofs(depsOf(store, sends));
-        expect((await store.list(CHAIN, "alice")).map((row) => [row.name, row.proof?.block.id, row.proof?.at, row.proof?.final, row.withdrawn])).toStrictEqual([
-            ["n3", stays.block.id, 2000, true, undefined],
-            ["n2", moved.block.id, NOW, undefined, [{ ...was.block, at: 2000 }]],
-            ["n1", undefined, undefined, undefined, undefined],
+        expect((await store.list(CHAIN, "alice")).map((row) => [row.name, row.proof?.block.id, row.proof?.at, row.proof?.final, row.withdrawn, row.asked])).toStrictEqual([
+            ["n3", stays.block.id, 2000, true, undefined, { at: NOW, times: 0 }],
+            ["n2", moved.block.id, NOW, undefined, [{ ...was.block, at: 2000 }], { at: NOW, times: 0 }],
+            ["n1", undefined, undefined, undefined, undefined, { at: NOW, times: 1 }],
         ]);
-        expect(pass).toStrictEqual({ asked: 3, written: 2 });
-        const again = transport();
-        await askProofs(depsOf(store, again));
-        expect(again.calls.map((call) => call.request)).toStrictEqual([{ id: two.id, block: moved.block.number, have: moved.block.id }, { id: one.id }]);
+        expect(pass).toStrictEqual({ asked: 3, written: 3 });
+        const atOnce = transport();
+        await askProofs(depsOf(store, atOnce));
+        expect(atOnce.calls.map((call) => call.request)).toStrictEqual([{ id: two.id, block: moved.block.number, have: moved.block.id }]);
+        const aSecondOn = transport();
+        await askProofs(depsOf(store, aSecondOn, { now: () => NOW + SECOND }));
+        expect(aSecondOn.calls.map((call) => call.request)).toStrictEqual([{ id: two.id, block: moved.block.number, have: moved.block.id }, { id: one.id }]);
     });
     it("nobody is signed in: nothing is asked, and nothing is read for it", async () => {
         let read = 0;
@@ -591,7 +706,7 @@ describe("a pass", () => {
         });
         const pass = await askProofs(depsOf(await storeOf(rowN(1), rowN(2), rowN(3)), sends, { account: () => who }));
         expect(sends.calls).toStrictEqual([{ request: { id: nth(3).id }, account: "alice" }]);
-        expect(pass).toStrictEqual({ asked: 1, written: 0 });
+        expect(pass).toStrictEqual({ asked: 1, written: 1 });
     });
 });
 
@@ -603,7 +718,7 @@ describe("what starts a pass for the page", () => {
     };
     it("one pass at a time, and what came while it ran is ONE more after it, however often it came", async () => {
         const { first, sends } = firstHeld();
-        setProofsPage(depsOf(await storeOf(rowN(1)), sends));
+        setProofsPage(depsOf(await storeOf(rowN(1)), sends, { now: ticking() }));
         void askSoon();
         await seen(() => expect(sends.calls.length).toBeGreaterThan(0));
         void askSoon();
@@ -647,7 +762,7 @@ describe("what starts a pass for the page", () => {
     });
     it("a notice and an answer's fold, both while a pass runs: each has its pass", async () => {
         const { first, sends } = firstHeld();
-        setProofsPage(depsOf(await storeOf(rowN(1), saidN(2, { blockNum: H + 2 })), sends));
+        setProofsPage(depsOf(await storeOf(rowN(1), saidN(2, { blockNum: H + 2 })), sends, { now: ticking() }));
         void askSoon();
         await seen(() => expect(sends.calls.length).toBeGreaterThan(0));
         void askSoon();
@@ -658,7 +773,7 @@ describe("what starts a pass for the page", () => {
     });
     it("a notice whose own pass was not answered is not sent again at once, and is not forgotten: its rows are asked about first when the next thing happens", async () => {
         const sends = transport((_request, n) => (n === 0 ? { failed: "request" } : answer("unknown")));
-        setProofsPage(depsOf(await storeOf(rowN(1), saidN(2, { blockNum: H + 2 })), sends));
+        setProofsPage(depsOf(await storeOf(rowN(1), saidN(2, { blockNum: H + 2 })), sends, { now: ticking() }));
         await forkNoticed(H + 2);
         expect(sends.calls).toHaveLength(1);
         await askSoon();
@@ -666,7 +781,7 @@ describe("what starts a pass for the page", () => {
     });
     it("nor is one that came while a pass ran that was not answered", async () => {
         const { first, sends } = firstHeld();
-        setProofsPage(depsOf(await storeOf(rowN(1), saidN(2, { blockNum: H + 2 })), sends));
+        setProofsPage(depsOf(await storeOf(rowN(1), saidN(2, { blockNum: H + 2 })), sends, { now: ticking() }));
         void askSoon();
         await seen(() => expect(sends.calls.length).toBeGreaterThan(0));
         const idle = forkNoticed(H + 2);
@@ -692,6 +807,79 @@ describe("what starts a pass for the page", () => {
         setProofsPage(depsOf(await storeOf(rowN(1), saidN(2, { blockNum: H + 2 })), sends));
         await askSoon();
         expect(sends.calls.map((call) => call.request.id)).toStrictEqual([nth(2).id, nth(1).id]);
+    });
+    it("A NOTICE OVER MORE ROWS THAN A PASS ASKS ABOUT: every row said to be at or above its block is asked about ONCE, eight a pass, and the notice ends; the rows then wait as any do; a second notice asks about each of them again", async () => {
+        const store = await storeOf(...Array.from({ length: 20 }, (_, i) => saidN(i + 1, { blockNum: H + 1 })), saidN(21));
+        // (A transport that gives up after a hundred requests: a notice that did not end would be seen here, not waited for.)
+        const sends = transport((_request, n) => (n < 100 ? answer("unknown") : { failed: "request" }));
+        setProofsPage(depsOf(store, sends));
+        const twenty = Array.from({ length: 20 }, (_, i) => nth(20 - i).id);
+        const asked = () => sends.calls.map((call) => call.request.id);
+        await forkNoticed(H + 1);
+        expect(asked()).toStrictEqual(twenty);
+        // (a pass with no notice, at the same time: the twenty wait; the one row below the notice's block was never asked about)
+        await askSoon();
+        expect(asked()).toStrictEqual([...twenty, nth(21).id]);
+        await forkNoticed(H + 1);
+        expect(asked()).toStrictEqual([...twenty, nth(21).id, ...twenty]);
+    });
+    it("a second notice heard while the first's pass runs: the row asked about before it was heard is asked about again for it, the rows asked about after it are not", async () => {
+        const store = await storeOf(...Array.from({ length: 9 }, (_, i) => saidN(i + 1, { blockNum: H + 1 })));
+        const first = later();
+        const sends = transport((_request, n) => (n === 0 ? first.answered : n < 100 ? answer("unknown") : { failed: "request" }));
+        let time = NOW;
+        setProofsPage(depsOf(store, sends, { now: () => (time += 10) }));
+        void forkNoticed(H + 1);
+        await seen(() => expect(sends.calls.length).toBeGreaterThan(0));
+        const idle = forkNoticed(H + 1);
+        first.give(answer("unknown"));
+        await idle;
+        // (the first's pass asked about the full eight, so another is owed: for both notices, and so as of the later hearing)
+        expect(sends.calls.map((call) => call.request.id)).toStrictEqual([9, 8, 7, 6, 5, 4, 3, 2, 9, 1].map((n) => nth(n).id));
+    });
+    it("a page made to ask about no rows: a notice is one pass that asks about nothing, and ends", async () => {
+        const rows = await storeOf(saidN(1, { blockNum: H + 1 }));
+        let listed = 0;
+        // (A store that gives up after fifty listings: a notice that did not end would be seen here, not waited for.)
+        const store = {
+            ...rows,
+            list: async (...of: Parameters<typeof rows.list>) => {
+                if (++listed > 50) throw new Error("no more");
+                return rows.list(...of);
+            },
+        };
+        const sends = transport();
+        setProofsPage(depsOf(store, sends, { most: 0 }));
+        await forkNoticed(H + 1);
+        expect([listed, sends.calls.length]).toStrictEqual([1, 0]);
+    });
+    describe("NOTHING SCHEDULES A PASS", () => {
+        /** A page of two rows after its first pass, under a clock the test moves: both rows now wait a second. */
+        const waiting = async () => {
+            vi.useFakeTimers();
+            const sends = transport();
+            const clock = { time: NOW };
+            setProofsPage(depsOf(await storeOf(rowN(1), rowN(2)), sends, { now: () => clock.time }));
+            await askSoon();
+            return { sends, clock };
+        };
+        afterEach(() => void vi.useRealTimers());
+        it("a pass leaves no timer behind", async () => {
+            await waiting();
+            expect(vi.getTimerCount()).toBe(0);
+        });
+        it("rows that wait are not asked about by the clock alone: an hour on, their wait over thousands of times, nothing more was sent", async () => {
+            const { sends, clock } = await waiting();
+            clock.time += 3600 * SECOND;
+            await vi.advanceTimersByTimeAsync(3600 * SECOND);
+            expect(sends.calls).toHaveLength(2);
+        });
+        it("they are asked about when something else starts a pass after their wait is over", async () => {
+            const { sends, clock } = await waiting();
+            clock.time += SECOND;
+            await askSoon();
+            expect(sends.calls).toHaveLength(4);
+        });
     });
     it("after an answer's fold: the fold first, then a pass; and whoever ran the fold does not wait for the node", async () => {
         const order: string[] = [];

@@ -147,6 +147,13 @@ export type SignedRow = {
      * checks afterwards takes this away.
      */
     unplaced?: { was: string; named: ProvenBlock; at: number };
+    /**
+     * THE RECORD OF ASKING (./signed-proofs.ts): the last request about this row that a node ANSWERED (bytes came
+     * back, readable or not): when it was sent (`at`, ms), and how many answers in a row changed nothing of the row
+     * (`times`). It bounds how often the row is asked about, and says nothing of the transaction. IT NEVER LEAVES
+     * THIS FRAME: what leaves of a row is named in ./signed-reader.ts, and this is not.
+     */
+    asked?: { at: number; times: number };
 };
 
 // (What a reader of a row asks: the node's word in one word, and what is proven to the sender. They are the seam's
@@ -338,14 +345,17 @@ const proofsOf = (there: SignedRow, row: SignedRow): Proofs => {
 /**
  * A row written again (its answer came after a first folding, or two pages folded the same note): what was READ of
  * the transaction is never lost to a later writing that could not read it, an answer is never lost to one that
- * has none, and what the two say of proofs is put together (`proofsOf`).
+ * has none, and what the two say of proofs is put together (`proofsOf`). Of two records of asking the LATER stays;
+ * of two of the same time, the one that counts more answers that changed nothing.
  */
 export const merged = (there: SignedRow | undefined, row: SignedRow): SignedRow => {
     if (!there) return row;
     const base = row.id !== "" || there.id === "" ? row : { ...there, app: row.app || there.app };
     const answer = row.answer ?? there.answer;
-    const { proof: _proof, proofRefused: _refused, proofUnchecked: _unchecked, withdrawn: _withdrawn, unplaced: _unplaced, ...rest } = answer ? { ...base, answer } : base;
-    return { ...rest, ...proofsOf(there, row) };
+    const { proof: _proof, proofRefused: _refused, proofUnchecked: _unchecked, withdrawn: _withdrawn, unplaced: _unplaced, asked: _asked, ...rest } = answer ? { ...base, answer } : base;
+    const [a, b] = [there.asked, row.asked];
+    const asked = !a ? b : !b ? a : b.at > a.at || (b.at === a.at && b.times >= a.times) ? b : a;
+    return asked ? { ...rest, ...proofsOf(there, row), asked } : { ...rest, ...proofsOf(there, row) };
 };
 
 /**

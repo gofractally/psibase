@@ -236,6 +236,21 @@ describe("what leaves of a row: the members named, and of a proof what is proven
         const said = [await readSigned(whose({}), deps), await readSigned(whose({ at: 7, name: "aa00000007" }), deps)];
         expect(said.map((one) => one.ok && one.rows.map((r) => [r.proven?.is, "proof" in r, bytesIn(r)]))).toEqual([[["proven", false, []]], [["proven", false, []]]]);
     });
+    it("THE RECORD OF ASKING NEVER LEAVES: when a node was last asked about a row, and how often to no end, is in no row handed out, to an app or in the frame; and it stays in the store", async () => {
+        const store = memorySigned();
+        await store.put(CHAIN, { ...full(), asked: { at: 9000, times: 3 } });
+        await store.setReader(CHAIN, "alice", "activity", true);
+        const whose = (request: Partial<SignedRequest>) => {
+            const of = signedWhose("activity", own, "alice", ask(request));
+            if (!of.ok) throw new Error(of.message);
+            return of;
+        };
+        const deps = { chain: async () => CHAIN, store: async () => store, fold: async () => undefined };
+        const said = [await readSigned(whose({}), deps), await readSigned(whose({ at: 7, name: "aa00000007" }), deps)];
+        expect(said.map((one) => one.ok && one.rows.map((r) => [r.at, "asked" in r]))).toEqual([[[7, false]], [[7, false]]]);
+        expect((await ownRows(store, CHAIN, "alice")).map((r) => [r.at, "asked" in r])).toEqual([[7, false]]);
+        expect((await store.get(CHAIN, "alice", 7, "aa00000007"))?.asked).toStrictEqual({ at: 9000, times: 3 });
+    });
     it("a developer's and a test's own reading in the frame is the same row with the transaction's bytes as they are kept, and no other bytes", async () => {
         const store = memorySigned();
         await store.put(CHAIN, full());

@@ -15,7 +15,7 @@ proven (which block, and when), never given the proof.
 | | |
 |---|---|
 | a note | written to this origin's `localStorage` (`psibase-client-host-signed-pending:<name>`) by `noteSending`, synchronously, BEFORE the POST: the bytes (up to 16 KiB), the time, the host it goes to, and whose page sent it |
-| a row | in IndexedDB `psibase-client-host-signed`, store `sent`, at `[chain, account, time, name]`: what `host/signed-rows.ts` reads from the bytes (the id, each action's sender, service, method and size, the block it named, its expiration or sequence, how many claims and signatures) and what the node answered (status, level, outcome, block, the id it named, its error text, the action a refusal named); and, where the node gave a proof that its block holds the transaction, the proof once it checked here, or why it did not hold, or that it could not be checked here, and the blocks of earlier proofs that a later one replaced. A trace is never kept |
+| a row | in IndexedDB `psibase-client-host-signed`, store `sent`, at `[chain, account, time, name]`: what `host/signed-rows.ts` reads from the bytes (the id, each action's sender, service, method and size, the block it named, its expiration or sequence, how many claims and signatures) and what the node answered (status, level, outcome, block, the id it named, its error text, the action a refusal named); and, where the node gave a proof that its block holds the transaction, the proof once it checked here, or why it did not hold, or that it could not be checked here, and the blocks of earlier proofs that a later one replaced; and when a node was last asked about the row and how often to no end (below: "The record of asking"). A trace is never kept |
 | a line | store `readers`, at `[chain, account, app]`: `{ allowed, at }`. An app that asked has one |
 
 The newest 5,000 rows of an account are kept. The log outlives a sign-out; "Erase what this
@@ -45,16 +45,36 @@ one whose proven block the node called final: that row is never asked about agai
 |---|---|
 | `proof` | checked here against the row's id and the block the answer names. It holds: it is the row's proof (the block of the proof it had goes to `withdrawn`), with `final` where the node says so. It does not hold: the row says so, with the step, and a proof it had stays |
 | `unchanged` | of the block whose id was sent: `final` where the node says so, and nothing else |
-| `no_proof` naming another block at the height of the row's proof | that proof is withdrawn, and the row says that where the transaction is now is not known (`unplaced`) |
-| any other `no_proof`, `unknown`, `not_held`, `over_limit`, a refused session, a failed request, bytes that are no answer | nothing changes |
+| `no_proof` or `over_limit` naming another block at the height of the row's proof | that proof is withdrawn, and the row says that where the transaction is now is not known (`unplaced`) |
+| any other `no_proof` or `over_limit`, `unknown`, `not_held`, a refused session, a failed request, bytes that are no answer | nothing changes |
 
 No answer ever records that a transaction is in no block.
 
-**When** (there is no timer). A pass (`askProofs`) asks about the account's newest rows that
-something is sent for, at most 8, one request at a time, and stops at the first request that
-is not answered. A pass is started after the fold that follows a push's answer, and by
-`forkNoticed(block)` for the rows said to be in that block or above. One pass at a time for a
-page; what comes while one runs is one more after it.
+**The record of asking.** A row keeps `asked: { at, times }`: when the last request about it
+that a node ANSWERED was sent (bytes came back, readable or not), and how many answers in a
+row changed nothing of it. Every answered request writes it: an answer that changed the row
+sets `times` to 0, one that did not adds 1. A request that is not answered writes nothing.
+Written twice, the later `at` stays (of the same time, the larger `times`). It bounds how
+often a row is asked about and says nothing of the transaction; it never leaves the frame (it
+is not among the members a reader is given).
+
+**When** (there is no timer, and nothing schedules a pass). A pass (`askProofs`) asks about
+rows of the account that something is sent for, newest first, at most 8, one request at a
+time, and stops at the first request that is not answered. One pass at a time for a page;
+what comes while one runs is one more after it.
+
+- A pass that follows the fold after a push's answer asks about the rows no node was asked
+  about yet and those whose wait is over: none after an answer that changed the row, 1 second
+  after one answer that changed nothing, twice as long after each further one, a day at most
+  (`waitAfter`). The wait is a floor between askings that something else starts: nothing
+  happens when it is over. So eight rows that no node can say anything new of do not hold the
+  eight places: they drop out for growing times, and older rows are asked about.
+- `forkNoticed(block)` asks about the rows said to be in that block or above that were not
+  asked about since the notice was heard: each ONCE for the notice, whatever its wait, eight a
+  pass, in as many passes as they need (a pass that asked about eight is followed by another
+  for the same notice; one that asked about fewer ends it). Of several notices before a pass
+  the lowest block and the latest hearing count. A pass that stopped keeps its notice for the
+  next thing that happens.
 
 **Not connected yet:** what sends a request as the person's session, and the host's call of
 `forkNoticed` when the node says the chain switched forks. Until a page gives its passes a
