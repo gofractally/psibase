@@ -7,7 +7,7 @@
 // WHAT AN APP IS TOLD is the account in use and the level, and NEVER THE PERSON (`appSession`): an app presents the
 // same interface whichever member is browsing.
 import { accountNamePattern } from "../../../../shared-ui/lib/account-form.ts";
-import type { Action, Level } from "./roles-hooks";
+import type { Action, Answer, Level } from "./roles-hooks";
 
 /** One role entered: the account, its name for people, and the level the step into it gave. */
 export interface Entered {
@@ -121,7 +121,7 @@ export const rowsListed = <R extends { account: string; owned: boolean; more?: b
  * Who pays, said in the menu while in a role. WORDS ONLY: each account pays for its own step, and nobody but a role's
  * account itself can read that account's fuel, so no bar is drawn for it.
  */
-export const billedWords = (person: string, role: string): string => `Your own step is charged to @${person}; what ${role} then does is charged to ${role}.`;
+export const billedWords = (person: string, role: string): string => `What ${role} sends is charged to ${role}; what you propose for it, to @${person}.`;
 
 /** How deep a path of roles goes. One deeper is not entered, and a send along a longer one is refused in words. */
 export const MAX_PATH = 5;
@@ -173,15 +173,42 @@ export const keysToSign = (set: { keys: readonly string[]; needed: number }, hel
 };
 /** What is signed and sent when the layer in turn ends it: what that layer was handed. */
 export const relaySends = (relay: Relay): Action[] => relay.handed[relay.at];
-/** What the app's call is answered: "sent" where the account in use's own keys signed what it asked for; else it became something that waits, "proposed". */
+/**
+ * THE SEND, AS THE SUPERVISOR'S FRAME IS ASKED FOR IT, when the layer in turn ends it with keys (the owner's rule:
+ * a direct send where one person's signatures are enough, a proposal where several must approve). The actions are
+ * what that layer was handed, EVERY ONE SENT BY THAT LAYER'S ACCOUNT and by nobody else. `account` says which of the
+ * two it is:
+ *   THE ACCOUNT IN USE ENDS IT (no layer answered anything for a parent): what the app asked for goes out AS IT IS,
+ *     sent by the account in use; `account` is that account.
+ *   A LAYER NEARER THE PERSON ENDS IT: what goes out is what the layer above it answered (a proposal, say), sent by
+ *     the layer that ends it, the person at the bottom; `account` is the layer that ANSWERED it.
+ * Undefined: no role (one account, the person): nothing is sent this way.
+ */
+export const relaySend = (relay: Relay): { account: string; actions: Action[] } | undefined => {
+    const by = relay.order[relay.at];
+    if (relay.order.length < 2 || by === undefined) return undefined;
+    return { account: relay.at === 0 ? by : relay.order[relay.at - 1], actions: relaySends(relay).map((action) => ({ ...action, sender: by })) };
+};
+/**
+ * THE KEY USED IS THE PERSON'S OWN, whichever layer ends it. Where a layer OTHER THAN THE PERSON answers keys (an
+ * account the person owns answers what its owner's service answers), the vault is taken to hold of them ONLY THE
+ * PERSON'S OWN KEY, as the person's own sign-in service says it now (`own`: its answer for the person; undefined: it
+ * could not be asked, or it asked on a page). A set that does not name that key, or a person whose own service does
+ * not answer one key that is enough by itself: none is held, and nothing is signed as the account.
+ */
+export const heldAsPerson = (keys: readonly string[], own: Answer | undefined): string[] => {
+    const mine = own && "keys" in own && own.needed === 1 && own.keys.length === 1 ? own.keys[0] : undefined;
+    return mine === undefined ? [] : [...new Set(keys)].filter((key) => key === mine);
+};
+/** What the app's call is answered: "sent" where the account in use itself sent what the app asked for; else it became something that waits, "proposed". */
 export const relayAnswer = (relay: Relay): "sent" | "proposed" => (relay.at === 0 ? "sent" : "proposed");
 
 /** What an account's auth service says of an action it was asked to send (its `working-on`): `none`, it keeps nothing waiting. */
 export type WorkingState = "none" | "deciding" | "sent" | "declined";
 /**
- * WHAT THE APP'S CALL IS ANSWERED, ASKED AFTER THE SEND. A layer above the one that signed may have RUN what it was
- * handed in that same transaction (an owned account: its owner's send is its own; a shared account whose proposal
- * needed no more approvals) or may keep it waiting (a proposal). Each such layer's own auth service is asked about
+ * WHAT THE APP'S CALL IS ANSWERED, ASKED AFTER THE SEND. A layer above the one that sent may have RUN what it was
+ * handed in that same transaction (a shared account whose proposal needed no more approvals) or may keep it waiting
+ * (a proposal). Where the account in use itself sent it, nobody is above: it ran. Each such layer's own auth service is asked about
  * the first action it was handed, and its word (the hook's `working-state`) is read as what it means:
  *   `none`      it keeps nothing of it waiting: it ran there.
  *   `sent`      it sent it: it ran.
@@ -201,8 +228,8 @@ export const relayAnswerAsked = async (relay: Relay, workingOn: (account: string
 
 /**
  * THE DOCK'S OWN APPROVAL, BEFORE ANY KEY IS USED. A send in a role ends where a layer answers keys. If NO LAYER ON
- * THE WAY SHOWED THE PERSON A PAGE OF ITS OWN (an owned account's service has none; a person's own answers keys at
- * once; a shared account whose keys this device holds answers at once too), the person has been shown nothing of
+ * THE WAY SHOWED THE PERSON A PAGE OF ITS OWN (an owned account's service has none and answers its owner's key at
+ * once; a person's own answers keys at once; a shared account whose keys this device holds answers at once too), the person has been shown nothing of
  * what is signed: the dock then shows its own sheet, and no key is asked for until "Approve". Where a layer's own
  * page was shown, that page was the asking, and there is no second one. Not in a role: never.
  *   `shown`: the layers whose page was shown and went on; `pageUp`: the layer in turn answered from its page;
@@ -215,7 +242,9 @@ export const MAX_SHOWN_BYTES = 256;
 export interface ApprovalSheet {
     /** "As <account>": the account in use. */
     title: string;
-    /** THE DOCK'S OWN SENTENCE OF WHAT "Approve" DOES, over the list: who signs, where, as whom it is sent, and that it may wait. Nothing the app wrote is in it. */
+    /** WHO SENDS the transaction that "Approve" signs: the account in use, or the person (what then goes out is that account's layers' own, a proposal). */
+    sender: string;
+    /** THE DOCK'S OWN SENTENCE OF WHAT "Approve" DOES, over the list: who signs and where (WHO SENDS is the line's, and is not said again), and that it may wait ONLY WHERE IT CAN. Nothing the app wrote is in it. */
     says: string;
     /** The dock's own line over the list: whose naming the lines under it are. */
     named: string;
@@ -225,15 +254,24 @@ export interface ApprovalSheet {
     cancel: string;
 }
 /**
- * WHAT THE SHEET SAYS: the account; THE DOCK'S OWN SENTENCE of what "Approve" does (issue 2701: the surface that
- * takes an approval says in its own fixed words what is approved); and every action of `handed[0]` (WHAT THE APP
+ * WHAT THE SHEET SAYS: the account; WHO SENDS the transaction (the layer in turn: it is the one that answered
+ * keys); THE DOCK'S OWN SENTENCE of what "Approve" does (issue 2701: the surface that
+ * takes an approval says in its own fixed words what is approved); and the list of what the app asked for.
+ * NOTHING IS SAID TWICE, AND EVERY WORD IS TRUE OF THE ROAD TAKEN (issue 3031): who sends is the line's alone, and
+ * the sentence says that what is asked may wait as a proposal only where it can:
+ *   THE ACCOUNT IN USE ITSELF SENDS (`at` 0: its service answered keys, one person's approval being enough): what
+ *     the app asked for goes out as it is and runs; nothing can wait, and nothing is said of waiting.
+ *   THE PERSON, OR AN ACCOUNT BETWEEN, SENDS FOR IT: what goes out is an action of the service of the layer above,
+ *     and whether what the app asked for then runs or waits is that service's own word, known after the send.
+ * The list: every action of `handed[0]` (WHAT THE APP
  * ASKED FOR, never what a layer made of it), in order, each as "<service> · <method>", its argument behind
  * "Details": the size, and the bytes up to a bound. A line is the app's own naming (the method is any text it
  * chose): it is drawn set apart as the app's, under the dock's line that says so (approvals.ts `approvalBody`).
  */
 export const approvalOf = (relay: Relay, nameOf: (account: string) => string): ApprovalSheet => ({
     title: `As ${nameOf(relay.order[0])}`,
-    says: `Approve signs the actions below on this device and sends them as ${nameOf(relay.order[0])}. If ${nameOf(relay.order[0])} needs more approvals, they wait as a proposal.`,
+    sender: relay.at === 0 ? `Sent by ${nameOf(relay.order[0])}` : relay.at === relay.order.length - 1 ? `Sent by you, for ${nameOf(relay.order[0])}` : `Sent by ${nameOf(relay.order[relay.at])}, for ${nameOf(relay.order[0])}`,
+    says: relay.at === 0 ? "Approve signs the actions below on this device." : `Approve signs the actions below on this device. If ${nameOf(relay.order[0])} needs more approvals, they wait as a proposal.`,
     named: "What the app asked to send, as it named it:",
     actions: (relay.handed[0] ?? []).map((action) => {
         const hex = typeof action.data === "string" && /^(?:[0-9a-f]{2})*$/i.test(action.data) ? action.data : undefined;
@@ -432,6 +470,19 @@ export const REFUSED = "refused";
 export const isRefusal = (failure: unknown): boolean => (failure as { code?: unknown } | null)?.code === REFUSED;
 /** A failure of the frame's as the dock's carrier gives it on: its words, with its code where it said one. */
 export const failureOf = (message: unknown, code: unknown, otherwise: string): Error => Object.assign(new Error(typeof message === "string" ? message.slice(0, 300) : otherwise), typeof code === "string" ? { code: code.slice(0, 32) } : {});
+/**
+ * THE CODE OF THE FRAME'S ANSWER where a send AS AN ACCOUNT THE PERSON ENTERED was refused by the node because that
+ * account, which pays for what is sent as it, has no fuel (Supervisor host/roles-wire.ts `OUT_OF_FUEL`).
+ */
+export const OUT_OF_FUEL = "out-of-fuel";
+/**
+ * THE DOCK'S PLAIN LINE FOR A SEND IN A ROLE THAT WAS NOT SENT: the window's title, over the way to the page of the
+ * account in use. THE NODE'S WORDS ARE NEVER SHOWN AND NEVER READ HERE: the dock goes by the frame's code, and by
+ * nothing in a failure's text. `OUT_OF_FUEL`: `sender`, the account that sent it (on the direct road the account in
+ * use itself), pays for it and has no fuel. Anything else: that it was not sent as `account`, and no more.
+ */
+export const notSentWords = (failure: unknown, account: string, sender: string, nameOf: (account: string) => string): string =>
+    (failure as { code?: unknown } | null | undefined)?.code === OUT_OF_FUEL ? `It was not sent: ${nameOf(sender)} is out of fuel` : `It was not sent as ${nameOf(account)}`;
 /** The dock's small notice while the role in use cannot be confirmed: said once that has lasted (`saysUnread`). */
 export const cantConfirmWords = (name: string): string => `Can't confirm ${name} just now`;
 /** What a send is answered meanwhile. */

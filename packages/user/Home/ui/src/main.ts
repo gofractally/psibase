@@ -49,7 +49,7 @@ import { type Appearance, type Settings, DOCK_APP, account, keepPreferences, ope
 
 import { askUntilAnswered, unreachedWords, nextWait } from "./reach";
 import { type AskedFrom, type Carried, accountControl, knownWho, welcomeShown, askRuling, askedFrom, askedOnce, stillWhereAsked, helloTo, askingWords, atListing, blockWords, carriedWords, unpublishedWords, holdsPresses, keptPlace, mayFrame, isNetworksOwn, asksStandingFirst, unframedGets, mayGoOn, mutedWords, namedApp, mayBeAccount, strayKindOf, type StrayKind, outsideWords, refusedForNotInstalled, refusedWords, visitorWords, sendingWords, visitorRound, forgetSent, signInAsksTab, pageAsksSignIn, pageAskGets, waitsForStore, STORE_ASKS, strayWords } from "./arrive";
-import { type Entered, type Relay, proposedWords,  roleWordFor, sendHold, roleLeftWords, confirmDown, saysUnread, cantConfirmWords, readThrough, askTillAnswered, oneAnswer, rolesAsked, rolesDrawn, ROLES_AGAIN, stackOnStart, stackFor, notEnteredWords, type RoleNote, roleNoteOf, roleNoteAfter, sendAfterConfirm, shownAccount, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, LEVEL_NAME, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, stripOf, viewRefusal, roleRowWords, roleRowLabel, rowsListed, MORE_WORDS, enteredFrom, mustApprove, approvalOf, keysAfterApproval, relayAnswerAsked, type ApprovalSheet } from "./roles-core";
+import { type Entered, type Relay, proposedWords,  roleWordFor, sendHold, roleLeftWords, confirmDown, saysUnread, cantConfirmWords, readThrough, askTillAnswered, oneAnswer, rolesAsked, rolesDrawn, ROLES_AGAIN, stackOnStart, stackFor, notEnteredWords, type RoleNote, roleNoteOf, roleNoteAfter, sendAfterConfirm, shownAccount, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, LEVEL_NAME, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySend, relaySends, relayStart, returnedTo, stripOf, viewRefusal, roleRowWords, roleRowLabel, rowsListed, MORE_WORDS, enteredFrom, mustApprove, approvalOf, keysAfterApproval, relayAnswerAsked, notSentWords, type ApprovalSheet } from "./roles-core";
 import { type Action, type Role, type Standing, connectRoles, connectRolesSend, makeAccountWays, menuOffers, roles, tellRole } from "./roles-hooks";
 import { ACCOUNT_ROW, KIND_ROOTS, type Asked, type Carrier, type KeyRow, type PageId, CARRIES, startCarrier } from "./carry";
 import { CONTACTS_APP, FUEL_APP, HOSTS_APP, INVITE_APP, KEY_ROOTS_APP, PROFILE_APP, REGISTRY_APP, WALLET_APP, mayAskApps, throughHome } from "./asks";
@@ -85,6 +85,8 @@ import { websiteRow } from "./website";
 import { NET_CLOSE, netPanel as netPanelOf } from "./net-panel";
 import { openApps } from "./open-apps";
 import { seeded, withoutStars } from "./starred";
+import { rechecker, sendAfterRecheck } from "./recheck";
+import { roleAsked } from "./role-asked";
 import { submitAsked } from "./submit-asked";
 import { accountNumber } from "../../../CommonApi/common/packages/common-lib/src/account-number";
 import "./dock.css";
@@ -2791,7 +2793,7 @@ const hearMembers = () => {
         // (Read at the event's block or after: roles-core.ts `eventBlockOf`.)
         membersHeard.set(
             service,
-            hooks.members(service)((now) => void (now.data && roleAuth.includes(service) && reconfirm(now.data.block))),
+            hooks.members(service)((now) => void (now.data && roleAuth.includes(service) && reconfirm(now.data.block).catch(() => undefined))),
         );
     }
 };
@@ -2901,7 +2903,7 @@ const sayRole = async (atLeast?: number): Promise<void> => {
             roleUnreadSaid = true;
             roleNote("unread", cantConfirmWords(roles.nameOf(stack[stack.length - 1])));
         }
-        roleRetry = window.setTimeout(() => void (same() && !roleConfirmed && !roleLeft && confirmNow(atLeast)), nextWait(roleUnread - 1));
+        roleRetry = window.setTimeout(() => void (same() && !roleConfirmed && !roleLeft && confirmNow(atLeast).catch(() => undefined)), nextWait(roleUnread - 1));
         return;
     }
     roleRead();
@@ -2934,41 +2936,52 @@ const sayRole = async (atLeast?: number): Promise<void> => {
 /**
  * THE STACK IN USE IS CONFIRMED AGAIN BY THE FRAME (members changed, or a send is about to go out). The rungs that
  * still confirm are kept; where one is gone the apps are loaded afresh as the account now in use; where none
- * confirms the role is left with the blocking notice (`sayRole`). Resolves when the frame has answered.
+ * confirms the role is left with the blocking notice (`sayRole`). WHICH ASKING IS UNDER WAY, and what becomes of one
+ * that fails, is recheck.ts: it is given the page's state, the asking, and what the page does after it.
  */
-let reconfirming: Promise<void> | undefined;
-const reconfirm = (atLeast?: number): Promise<void> => {
-    // (A confirmation that is under way may have read before the event that now asks: this one follows it.)
-    if (reconfirming && atLeast !== undefined) return reconfirming.then(() => reconfirm(atLeast));
-    // (The stack waits to be asked again because it could not be read, and an event now asks: asked at once, at the event's block.)
-    if (who && rolePath.length && !roleConfirmed && roleUnread > 0 && atLeast !== undefined && !reconfirming) return confirmNow(atLeast);
-    if (!who || !rolePath.length || !roleConfirmed) return reconfirming ?? Promise.resolve();
-    return confirmNow(atLeast);
-};
+const rechecks = rechecker({
+    inRole: () => !!who && rolePath.length > 0,
+    confirmed: () => roleConfirmed,
+    unread: () => roleUnread > 0,
+    begin: (atLeast) => {
+        const as = who;
+        if (!as) return undefined;
+        const before = rolePath;
+        const front = active;
+        const at = front ? desk.routes[front] : undefined;
+        return {
+            ask: () => sayRole(atLeast),
+            after: () => {
+                if (who !== as || rolePath === before || roleLeft) return;
+                // (A rung is gone: no app goes on as the account that was in use.)
+                unloadAll();
+                active = undefined;
+                roleRows.forget();
+                sessionAuth.forget();
+                void readSessionAuth();
+                takeSettings();
+                draw();
+                drawDesktop();
+                readRoles();
+                if (front) show(front, at, false);
+            },
+        };
+    },
+    // (NOT CONFIRMED, AND NOTHING SET TO ASK AGAIN: asked again as a stack that could not be read is, each time after
+    // a longer wait, reach.ts `nextWait`. Until it is confirmed what an app sends is held, roles-core.ts `sendHold`.)
+    later: (atLeast) => {
+        const as = who;
+        const stack = rolePath.map((step) => step.account).join();
+        roleUnread++;
+        window.clearTimeout(roleRetry);
+        roleRetry = window.setTimeout(() => void (who === as && rolePath.map((step) => step.account).join() === stack && !roleConfirmed && !roleLeft && confirmNow(atLeast).catch(() => undefined)), nextWait(roleUnread - 1));
+    },
+    failed: (why) => console.debug(`dock: the role could not be confirmed again: ${String((why as Error | null)?.message ?? why)}`),
+});
+/** A send asks, or an event (`atLeast`: its block). Resolves when the frame has answered; fails where the asking failed. */
+const reconfirm = rechecks.recheck;
 /** The asking itself (`reconfirm`; and the asking again of a stack that could not be read, `sayRole`). */
-const confirmNow = (atLeast?: number): Promise<void> => {
-    const as = who;
-    if (!as) return Promise.resolve();
-    const before = rolePath;
-    const front = active;
-    const at = front ? desk.routes[front] : undefined;
-    const done = sayRole(atLeast).then(() => {
-        if (reconfirming === done) reconfirming = undefined;
-        if (who !== as || rolePath === before || roleLeft) return;
-        // (A rung is gone: no app goes on as the account that was in use.)
-        unloadAll();
-        active = undefined;
-        roleRows.forget();
-        sessionAuth.forget();
-        void readSessionAuth();
-        takeSettings();
-        draw();
-        drawDesktop();
-        readRoles();
-        if (front) show(front, at, false);
-    });
-    return (reconfirming = done);
-};
+const confirmNow = rechecks.now;
 const roleChanged = () => {
     // (In a role the person's figures are not asked for, `watchFigures`: they are watched again once the person acts as
     // themselves and the frame has said so, `confirmedRole`, `leftRoleSeen`.)
@@ -4073,7 +4086,8 @@ const drawAsking = () => {
 // SENDS IN A ROLE (spec section 6, and "Each layer's approval is its own window"). What an app sends while a role is
 // in use is not the person's to send. EACH ACCOUNT ON THE PATH HAS ITS OWN AUTH SERVICE, AND EACH ASKS ON ITS OWN
 // PAGE, in this one window whose body changes: the account in use's first, handed the whole of what is sent; what
-// it answers goes to the service of the account nearer the person; last the person, who signs one transaction.
+// it answers goes to the service of the account nearer the person; it ends at the first layer that answers keys (the
+// account in use itself, where one person's key is enough: its own actions go out as they are; else the person).
 //
 // THE DOCK'S PART, AND NO MORE: the title bar (who asks), the step strip of the path's names, Back to the layer
 // before, Cancel, and the person's own last press. It composes no plan and counts nobody's approvals.
@@ -4163,8 +4177,9 @@ const roleSigned: { account: string; keys: number; needed: number }[] = [];
  * ONCE IS ITS OWN BUSINESS: the dock keeps no list of which does which. One that names its page has the page put in
  * the window AND IS HANDED THE WHOLE, if and only if it is that account's own auth service as the accounts service
  * says it (`mayHandWhole`). AN ACTION FOR THE PARENT: the parent's turn. A SET OF KEYS: it ends here if the vault
- * holds enough of them (`keysToSign`), the vault signs, and the transaction goes out; too few, and nothing is sent
- * and the layer's own page says why.
+ * holds enough of them (`keysToSign`), the vault signs, and ONE transaction goes out, every action of it sent by the
+ * layer that ended it (`relaySend`: the account in use, where its own service says one person's key is enough; the
+ * person, where a layer answered a proposal); too few, and nothing is sent and the layer's own page says why.
  */
 const runRelay = async (mine: Asking, person: string): Promise<void> => {
     for (;;) {
@@ -4234,7 +4249,7 @@ const runRelay = async (mine: Asking, person: string): Promise<void> => {
                     drawAsking();
                     document.getElementById("ask-role-approve")?.focus({ preventScroll: true });
                 }),
-            () => roles.vaultHolds(answer.keys, account, person),
+            () => roles.vaultHolds(answer.keys, account, person, turn),
         );
         delete mine.approval;
         if (!still() || !went.approved) return;
@@ -4246,15 +4261,19 @@ const runRelay = async (mine: Asking, person: string): Promise<void> => {
             if (frame) return roles.pageTold(frame, { needed: answer.needed, held: held.length });
             return refuse(refusedPlainly(`Nothing was sent: this device cannot sign as ${account === person ? "you" : roles.nameOf(account)}`));
         }
+        // WHAT GOES OUT, AND WHO SENDS IT (roles-core.ts `relaySend`): the account in use itself, what its app asked
+        // for as it is; or the layer that ended it, what the layer above it answered. Never a mix.
+        const send = relaySend(relay);
+        if (!send) return refuse(refusedPlainly("Nothing was sent: no account is in use"));
         mine.busy = true;
         drawAsking();
         const needed = answer.needed;
-        return void roles.sign(person, turn, keys, relay.at > 0 ? relay.order[relay.at - 1] : undefined).then(
+        return void roles.sign(person, send.actions, keys, send.account).then(
             async ({ id }) => {
                 if (asking !== mine) return;
                 roleSigned.push({ account, keys: keys.length, needed });
-                // SENT, OR PROPOSED: asked of the layers above the one that signed, AFTER the send (an owned account's
-                // actions ran in that transaction; a shared account's wait). Where one cannot be asked: by position.
+                // SENT, OR PROPOSED: asked of the layers above the one that sent, AFTER the send (a shared account's
+                // wait; the account in use's own send has none above it). Where one cannot be asked: by position.
                 const result = await relayAnswerAsked(relay, roles.workingState).catch(() => relayAnswer(relay));
                 if (asking !== mine) return;
                 if (mine.roleSend) mine.roleSend.reply({ result });
@@ -4271,8 +4290,10 @@ const runRelay = async (mine: Asking, person: string): Promise<void> => {
                 // THE NODE'S REFUSAL HAS NONE OF THE SERVICE'S OWN WORDS (only that the authorization failed): they are
                 // not shown as a reason. A plain line, and the way to the page of the account in use at its own
                 // service, which says how things stand there. (Kept for whoever debugs.)
+                // THE ONE THING SAID MORE, by the frame's code and never by the words: the account that sent it pays
+                // for it and is out of fuel (roles-core.ts `notSentWords`).
                 console.debug(`dock: a send in a role was not sent: ${String((e as Error)?.message ?? e).slice(0, 300)}`);
-                refuse(refusedPlainly(`It was not sent as ${roles.nameOf(relay.order[0])}`), true);
+                refuse(refusedPlainly(notSentWords(e, relay.order[0], send.actions[0]?.sender ?? relay.order[0], roles.nameOf)), true);
             },
         );
     }
@@ -4334,37 +4355,56 @@ const askRole = (app: string, actions: Action[], reply: NonNullable<Asking["role
     draw();
     underAsking(true);
 };
+/**
+ * THE PAGES OF `app` THE DOCK HAS PUT UP IN ITS OWN WINDOW just now, by their windows: the page of an approval
+ * (`ask`), and the page of the layer in turn of a send in a role (`runRelay`: the account's own sign-in service).
+ * The frame of the supervisor's under such a page asks for that app as the frame under a slot's page does
+ * (role-asked.ts, submit-asked.ts).
+ */
+const putUpFor = (app: string): Window[] => {
+    const mine = asking;
+    if (!mine) return [];
+    const layer = mine.layer?.service === app ? (document.getElementById("ask-layer") as HTMLIFrameElement | null)?.contentWindow : undefined;
+    // (A send in a role has no page of the app's in the window: its frame is never loaded.)
+    const page = !mine.roleSend && mine.app === app ? mine.frame.contentWindow : undefined;
+    return [layer, page].filter((one): one is Window => !!one);
+};
 // A LEGACY PAGE'S FRAME ASKS, before each call of its page: is this app used in a role just now? "role": what its
 // plugins send is the dock's to unwind. "none": no role is in use, or the app is the auth service of an account ON
 // THE STACK IN USE (the frame's reading of the chain, `roleAuth`; never the registry's rows): it acts for the person.
-// "unknown": a stack the frame has not confirmed yet; nothing is sent meanwhile.
-window.addEventListener("message", (event: MessageEvent) => {
-    const m = event.data as { type?: unknown; id?: unknown; app?: unknown } | null;
-    if (!m || m.type !== "ROLES_ASK" || typeof m.id !== "string" || event.origin !== originOf("supervisor", here) || !event.source || !isApp(m.app)) return;
-    const slot = frames.get(m.app)?.contentWindow;
-    if (!slot || (event.source as Window).parent !== slot) return;
-    // (BEFORE THE NETWORK HAS ANSWERED WHO IS SIGNED IN nothing is known of a role either: "unknown", and nothing is sent.)
-    const word: ReturnType<typeof roleWordFor> = roleLeft || !answered ? { role: "unknown" } : roleWordFor(who, rolePath.map((step) => step.account), roleConfirmed, roleAuth, m.app);
-    (event.source as Window).postMessage({ type: "ROLES_ASK_REPLY", id: m.id, role: word.role, ...(word.role === "role" ? { as: word.as } : {}) }, event.origin);
-});
+// "unknown": a stack the frame has not confirmed yet; nothing is sent meanwhile. WHO MAY ASK is role-asked.ts.
+window.addEventListener("message", (event: MessageEvent) =>
+    roleAsked(event, {
+        supervisor: () => originOf("supervisor", here),
+        isApp,
+        slotOf: (app) => frames.get(app)?.contentWindow,
+        putUp: putUpFor,
+        // (BEFORE THE NETWORK HAS ANSWERED WHO IS SIGNED IN nothing is known of a role either: "unknown", and nothing is sent.)
+        word: (app) => (roleLeft || !answered ? { role: "unknown" } : roleWordFor(who, rolePath.map((step) => step.account), roleConfirmed, roleAuth, app)),
+    }),
+);
 // THE SUPERVISOR'S FRAME ASKS, before it signs what an app's plugin sends: is a role in use? None: it signs as it
 // always did. One: the send is the dock's to unwind, and the frame holds the app's call until it is over. Heard only
 // from a window of the supervisor's own origin. WHO MAY ASK, AND WHAT IS ANSWERED BEFORE THE STACK IS READ, is
-// submit-asked.ts (a send that is held; no role in use; and the dock's own frame asking for an app that has no frame
-// under the dock, which is always answered at once, and refused while a role is in use): from there on only the
-// question of an app that has a frame, while a role is in use.
+// submit-asked.ts (a window that may not ask, which is refused in words; a send that is held; no role in use; and
+// the dock's own frame asking for an app that has no frame under the dock, which is refused while a role is in use):
+// from there on only the question of an app that has a frame, while a role is in use. EVERY WELL-FORMED QUESTION IS
+// ANSWERED, there or below: the frame signs nothing where it is not answered, and its page's call fails.
 window.addEventListener("message", (event: MessageEvent) => {
     const m = submitAsked(event, {
         supervisor: () => originOf("supervisor", here),
         page: window,
         isApp,
         slotOf: (app) => frames.get(app)?.contentWindow,
+        putUp: putUpFor,
         held: () => sendHold(who, rolePath.map((step) => step.account), roleConfirmed, roleLeft ? roleLeft.name : null),
         acting: () => (who && rolePath.length ? roles.nameOf(rolePath[rolePath.length - 1].account) : null),
     });
-    // (Somebody is signed in wherever a role is in use: the stack is theirs.)
-    if (!m || !who) return;
+    if (!m) return;
     const back = m.back;
+    // (Somebody is signed in wherever a role is in use: the stack is theirs. Were nobody, the question is answered
+    // all the same, and nothing is sent.)
+    if (!who) return back({ role: true, done: true, ok: false, words: "The account you act as is still being confirmed. Try again in a moment" });
     // THE RUNG IT UNWINDS FROM is the dock's own reading of the stack for this app; the account the frame says the
     // plugin was told (`as`) must be that one, or nothing is sent.
     const word = roleWordFor(who, rolePath.map((step) => step.account), roleConfirmed, roleAuth, m.app);
@@ -4379,10 +4419,12 @@ window.addEventListener("message", (event: MessageEvent) => {
     // the account since they entered it sends nothing as it.
     const app = m.app;
     const madeIn = rolePath.map((step) => step.account);
-    void reconfirm().then(() => {
-        const stopped = sendAfterConfirm(madeIn, rolePath.map((step) => step.account), roleLeft ? roleLeft.name : null, roleConfirmed, roles.nameOf);
-        if (stopped) return back({ role: true, done: true, ok: false, words: stopped });
-    askRole(app, read, (answer) => back({ role: true, done: true, ...("result" in answer ? { ok: true, result: answer.result, words: answer.result === "proposed" ? proposedWords(roles.nameOf(sender)) : `as ${roles.nameOf(sender)}` } : { ok: false, words: answer.refused }) }), word.rungs);
+    // (FROM HERE ON recheck.ts: a re-check that fails ends the send, and the frame is told so.)
+    void sendAfterRecheck({
+        recheck: () => reconfirm(),
+        stopped: () => sendAfterConfirm(madeIn, rolePath.map((step) => step.account), roleLeft ? roleLeft.name : null, roleConfirmed, roles.nameOf),
+        go: () => askRole(app, read, (answer) => back({ role: true, done: true, ...("result" in answer ? { ok: true, result: answer.result, words: answer.result === "proposed" ? proposedWords(roles.nameOf(sender)) : `as ${roles.nameOf(sender)}` } : { ok: false, words: answer.refused }) }), word.rungs),
+        back,
     });
 });
 /** Back: to the last layer whose page was shown. What the layers after it answered is forgotten, and it asks again. */

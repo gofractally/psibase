@@ -66,8 +66,8 @@
 //   #signed-missed-many    three were; and two are told of now, one of them one of the three
 //   #signed-missed-more    more were than the supervisor lists (120; it lists 50); and twenty are told of now
 //   #signed-missed-asked   one was, and an app's page reads the record: Home's question stands over the notice
-//   #host-ask, #role-approve, #role-layer, #role-refused (each also with -long): what the dock itself asks a person
-//                          to approve, as pictures (approvals-mock.ts)
+//   #host-ask, #role-approve, #role-approve-person, #role-approve-rung, #role-layer, #role-refused, #role-out-of-fuel (each also with
+//                          -long): what the dock itself asks a person to approve, as pictures (approvals-mock.ts)
 import { approvalsState } from "./approvals-mock";
 import { namedApp } from "./arrive";
 import { mountBackground } from "./background";
