@@ -21,6 +21,37 @@ proven (which block, and when), never given the proof.
 The newest 5,000 rows of an account are kept. The log outlives a sign-out; "Erase what this
 browser kept" removes it; clearing one app's host state removes that app's line.
 
+All of it is this origin's storage in the browser, and it is nowhere else. What an app's page
+or Home has sent is written by this origin's FRAME under that page. How long a browser keeps a
+frame's storage, and for which pages, is the browser's rule: for Safari, see the next section.
+
+## On Safari
+
+Safari keeps what a framed page stores apart for each TOP-LEVEL origin. Each statement here
+says where it was seen. None of them was seen with the log itself: the walk ("Tests", below)
+ran in Chromium.
+
+- **One log for each top-level origin.** Every item `ui/src/host/storage-keys.ts` lists as
+  kept, this log among them, is kept under one app's pages only (said there; checked on
+  Safari itself, 26.3.1: gofractally/psibase#2376). Apps shown inside Home are all under
+  Home's page, and have one log. A transaction sent from an app's page AT ITS OWN ADDRESS is
+  a row of another store, which Activity in Home does not list. Leave to read is a line of
+  the same store: given in Home, it is leave for the log kept under Home and for no other.
+- **The record of asking bounds within one top-level origin.** It is in the row, and there a
+  host is one for each user AND app page (`ui/src/host/remote.ts`; the same check). Each asks
+  about the rows of its own store, in its own passes. That is more requests where a person
+  has pages at several addresses, and never a wrong answer: every answer is checked against
+  the row it is about.
+- **A framed page's storage did not outlive Safari's end**, in a tab of Safari in the iPhone
+  simulator: what a framed page had stored in IndexedDB and in `localStorage` was gone after
+  Safari was ended and started again, while cookies and what top-level pages had stored were
+  still there (gofractally/psibase#3208). The log kept under another page is such storage and
+  has no other home. So of a tab of Safari it cannot be said that the log, or what is proven,
+  outlives Safari's end.
+- **The installed app is NOT measured.** Whether the network installed on a phone's home
+  screen keeps a framed page's storage past its own end has not been measured, on a device or
+  in a simulator.
+
 A row's `state` is one word for what the node said: `sent` (no answer recorded), `unknown`
 (the node stopped waiting), `accepted`, `in-block`, `final`, `not-in`. `differs` is true where
 the node answered with another id than the one that was sent.
@@ -146,11 +177,14 @@ Stated limits; nothing is built for them.
   only by a pass that no notice starts.
 - Two contexts (a document and its host's worker, two tabs) can each ask about a row at the
   same moment, each once: the record of asking is in the one store, so the next pass of either
-  sees the other's.
+  sees the other's. (On Safari that store is one for each top-level origin: "On Safari",
+  above.)
 - A refused session ends the pass and is told to nobody: the host's other requests say it.
-- Nothing here was sent to a running node yet: the request and the answer are held to the node
-  side's vectors (`packages/system/Transact/test/tx-proof-vectors.json`) and to a node that a
-  test stands in for.
+- Sent to a running node, the request was seen from a document only (twice, each answered:
+  "Tests", below). What a worker sends, the fork notice and an event socket that speaks again
+  were not seen on a node: they are held to the node side's vectors
+  (`packages/system/Transact/test/tx-proof-vectors.json`) and to a node that a test stands in
+  for.
 
 ## The seam: every place that pushes
 
@@ -312,9 +346,10 @@ No page of an app and no plugin can reach that object.
 
 ## Not built
 
-- A run against a node of the request for a proof and of the fork notice ("Asking a node for a
-  proof", above: built, and held by tests in which a function stands in for the node). What
-  that section lists under "What is not handled".
+- A run against a node of the fork notice, and of a worker's request for a proof ("Asking a
+  node for a proof", above: built, and held by tests in which a function stands in for the
+  node; a document's request was seen on a node, "Tests", below). What that section lists
+  under "What is not handled".
 - A page that shows what is proven: Activity still says every answer is the network's word.
 - THE NEW ACCOUNT'S FIRST TRANSACTION. In a sign-up the invite's own page sends two
   transactions by itself, from its own origin (`packages/user/Invite/ui/src/accept.ts`): the
@@ -349,7 +384,10 @@ No page of an app and no plugin can reach that object.
 what its answer makes of a row, which rows and when, that nothing schedules a pass, and the
 host's event socket to the passes), `signed-transport.test.ts` (the request as it is sent, and
 each way it fails), `signed-page.test.ts` (who a document and a worker ask as, the token, what
-an entering starts, a pass that stops), `signed-reader.test.ts` (whose log, the leave,
+an entering starts, a pass that stops), `signed-kept-replies.test.ts` (the client held to what
+a Rust node and a C++ node sent and answered; it runs only where `PROOF_KEPT_REPLIES` names
+the folder of those kept files, which are one run's and are not in the repository, and is
+otherwise one test, skipped), `signed-reader.test.ts` (whose log, the leave,
 what leaves of a row, the dock's five actions), `signed-ask.test.ts` (when the person is asked, what ends a question),
 `frame-signed.test.ts`, `frame-signed-ask.test.ts` and `frame-signed-proofs.test.ts` (through
 the real frame; the last: the frame's own asking, and that an allowed app's readings ask no
@@ -366,32 +404,88 @@ ON A NODE: `ui/e2e/signed-log.mjs`, Chromium with a virtual passkey against a ru
 (`tools/page-load/boot-chain.sh`, then `psibase install Activity`):
 
 ```
-PSIBASE_HOST=<host> PLAYWRIGHT_CORE=<dir with node_modules/playwright-core> node signed-log.mjs <https-port>
+PSIBASE_HOST=<host> NODE_EXTRA_CA_CERTS=<the certificate of the chain's CA> PLAYWRIGHT_CORE=<dir with node_modules/playwright-core> node signed-log.mjs <https-port>
 ```
 
-A new account sends a transfer from the wallet's page; the row's id is the id the node
-answered and the SHA-256 the walk takes of the bytes as they left the browser; the row holds
-those bytes and the node's level, outcome and block. Then: every push the browser made has a
-row if a document of this origin sent it; a refused push is a row; the log outlives the tab;
-no app reads it without leave; with leave the page library's call gives the rows; a
+It has 17 steps; the head of the file says each. A new account sends a transfer from the
+wallet's page; the row's id is the id the node answered and the SHA-256 the walk takes of the
+bytes as they left the browser; the row holds those bytes and the node's level, outcome and
+block. Then: every push the browser made has a row if a document of this origin sent it; a
+refused push is a row; the log outlives the tab; no app reads it without leave; with leave the
+page library's call gives the rows (for that page, which is at its own address, the leave is
+written by the walk in this origin's frame, standing in for Home); Activity, shown inside
+Home, is the reason for Home's own question, "Not now" is pressed and Activity shows nothing
+of the log; after Home's own switch in Settings is pressed, Activity lists what was sent; a
 transaction from the App Store's page inside Home names the App Store, shown in Home; signed
-out, nothing is read and the rows are kept. The leave is written by the walk in this
-origin's frame, standing in for Home. It was seen to fail on a supervisor with no log and on
-one that does not note the node's answer.
+out, nothing is read and the rows are kept. It was seen to fail on a supervisor with no log
+and on one that does not note the node's answer.
 
-THE PROOF, in the same walk (written; NOT YET RUN on a node, and so not yet seen to fail):
-the node's answer to the transfer carries its proof, the walk's OWN reader of it
-(`ui/e2e/proof-reader.mjs`: Node's SHA-256 and the rule as the vector file states it, nothing
-of `src/`) comes to the block the node named, and the row says proven in that block; a second
-transfer whose proof the walk changes by one bit on the way to the browser is a row that says
-the proof did not hold, at which step, nothing proven, with the node's word beside it; a new
-tab reads the first row as proven in the same block, checked at the same time; and an app
-with leave is told what is proven while nothing it is given, at any depth, holds the proof
-(the page itself looks through the answer for the header, `proofHash`, the path and what was
-billed, in every form, and for anything as long as the packed proof). The walk's reader and
-its search are held without a browser by `node --test ui/e2e/proof-reader.test.mjs`: every
-case of `doc/consensus/vectors/inclusion-proof.json`, proving and refused. The walk does not
-ask a node for a proof (`/tx_proof`), and shows neither a fork nor the node's word "final".
+THE PROOF, in the same walk, by its step:
+
+- **4.** The node's answer to the transfer carries its proof, the walk's OWN reader of it
+  (`ui/e2e/proof-reader.mjs`: Node's SHA-256 and the rule as the vector file states it,
+  nothing of `src/`) comes to the block the node named, and the row says proven in that block.
+- **5.** A second transfer whose proof the walk changes by one bit on the way to the browser
+  is a row that says the proof did not hold, at which step, nothing proven, with the node's
+  word beside it.
+- **9.** A new tab, the first one closed, reads the first row as proven in the same block,
+  checked at the same time.
+- **10.** The browser's own requests to `/tx_proof` are heard as they leave and as they are
+  answered. The walk routes nothing for them and asks no node itself. Held: the transfer's row
+  comes to say that its block is final, which the answer to its push (waited for until the
+  block) does not say and the node's answer to such a request does; and one about the transfer
+  was answered 200 before the row first said so.
+- **13.** An app with leave is told what is proven while nothing it is given, at any depth,
+  holds the proof (the page itself looks through the answer for the header, `proofHash`, the
+  path and what was billed, in every form, and for anything as long as the packed proof).
+
+The walk's reader and its search are held without a browser by
+`node --test ui/e2e/proof-reader.test.mjs`: every case of
+`doc/consensus/vectors/inclusion-proof.json`, proving and refused.
+
+**What was run on a node.** The whole walk, 17 steps, 17 passed: in headless Chromium, on a
+fresh chain of one producer, of the Rust node built from the node side's branch merged with
+this one. The page the node served was this branch's: its `host.html`, read from the node,
+had the SHA-256 of the one built from this tree.
+
+On the wire, step 10 heard two requests to `/tx_proof`. Both left a document of the
+supervisor's, both were a `POST` of `application/octet-stream` with an `Authorization` header,
+and both were answered 200:
+
+- 71 bytes (id + block + have) about the transfer, naming the block the push's answer named;
+  answered with 63 bytes. Its row said final only after this answer.
+- 38 bytes (id + block) about the second transfer, the one whose proof the walk had changed
+  and the row had refused; answered with 372 bytes.
+
+Which answer each was is not read by the walk. The browser's own question before a request to
+another origin (`OPTIONS`) is not shown by the browser's events.
+
+Six faults were planted, one at a time: one line of `src/` changed, the page built and put on
+a fresh chain as the supervisor's site, the walk run, the line put back. Each was red at its
+own check, with every step before it green:
+
+| the line changed | red at |
+|---|---|
+| `inclusion-proof.ts`: the comparison with the header's `trxHash` turned round (every good proof refused) | 4 |
+| `inclusion-proof.ts`: that comparison made to refuse nothing | 5 |
+| `signed-log.ts`: what is proven said with the time of the reading in place of the time of the check | 9 |
+| `signed-reader.ts`: the packed proof handed to the page under `proven` | 13 |
+| `signed-transport.ts`: nothing sent where there is a token | 10, its first check |
+| `signed-rows.ts`: the fold writes the push's own proof as final | 10, its second check |
+
+The one check of step 15 (Home's landing page stands) has not been seen red.
+
+**What was not run on a node.**
+
+- Safari's engine (WebKit) and Firefox: the walk is Chromium's. What Safari does with the
+  store is under "On Safari", above.
+- The C++ node under a browser. The client is held to that node's kept replies
+  (`signed-kept-replies.test.ts`), and no more.
+- A fork: no chain switched forks. The fork notice is given to the host by a test's stand-in
+  for the event socket.
+- A chain of several producers, where the node's word "final" comes later than the block.
+- The installed app (the network on a phone's home screen), on any device or simulator.
+- A request sent by a host's worker: both requests heard were a document's.
 
 ## For the pull request: what an app with leave is given, before and after
 
@@ -432,5 +526,5 @@ The page library's row type (`SignedLogRow`, `common-lib`) gained `proven`, `unc
 `doc/consensus/vectors/inclusion-proof.json` (the third also
 `packages/system/Transact/test/tx-proof-vectors.json`). Both files come with the node side's
 branch and are not in this one: until that branch is merged, those four do not run from this
-branch alone. Nothing here was run against a node: not the walk's steps for the proof, not
-`/tx_proof`, not a fork.
+branch alone. What was run against a node, and what was not, is under "Tests", above ("ON A
+NODE").
