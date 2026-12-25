@@ -49,6 +49,9 @@ pub fn words(refused: &str) -> String {
         "nothing done" => "Nothing to trade at this price",
         "too many orders" => "Order limit reached",
         "pool too small" => "A pool cannot be left empty",
+        // (The exchange's own refusal that names an amount of collateral, in atoms: the page's words where
+        // nothing says which token they are of.)
+        other if needs_more(other) => "More collateral needed",
         other => {
             let mut c = other.chars();
             return c
@@ -58,6 +61,13 @@ pub fn words(refused: &str) -> String {
         }
     };
     said.to_string()
+}
+
+/// The exchange's sentence `needs more collateral: N` (ui/src/view.ts, `needsMore`).
+fn needs_more(refused: &str) -> bool {
+    refused
+        .strip_prefix("needs more collateral: ")
+        .is_some_and(|figure| !figure.is_empty() && figure.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// What a kind of history entry is called: the page's table (components/account.tsx).

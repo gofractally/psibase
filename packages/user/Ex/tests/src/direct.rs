@@ -1166,6 +1166,54 @@ fn the_quote_of_a_limit_order_says_the_surcharge_the_order_then_pays(
     Ok(())
 }
 
+/// THE QUOTE OF A TRADE IN A MARKET WHOSE FEE IS OVER THE SURCHARGE'S CAP
+/// IS WHAT THE TRADE IS CHARGED. The market's fee is 5% and the cap of the
+/// surcharge is the default 3%: no trade with the pool pays less than the
+/// market's fee, whatever the cap. Bob's buy of 1,000,000 base from a pool
+/// of 1,000,000,000 base and 100,000,000,000 quote pays the pool
+/// 100,100,101 quote and a fee of 5% of what he hands in, 5,268,427, with
+/// no surcharge in it (3% would be 3,095,880). The query service's quote
+/// is asked first and the take is that block's first action: the two say
+/// the same four figures.
+/// (Planted, each alone, in the service's `schedule`: the quote alone lays
+/// its bands out held to the cap; the quote and the trade both do.)
+#[psibase::test_case(packages("Tokens", "Ex"))]
+fn the_quote_of_a_trade_in_a_market_with_a_fee_over_the_cap_is_what_the_trade_is_charged(
+    chain: Chain,
+) -> Result<(), Error> {
+    let (mut b, alice, bob, base, quote) = world(chain);
+    let market = b
+        .create_market(alice, base, quote, 1_000_000_000, 100_000_000_000, 50_000)
+        .id() as u32;
+    b.set_open(EX, 2).ok();
+    let said = super::queries::ask(
+        &b.chain,
+        None,
+        &format!(
+            "{{ public {{ quote(order: {{ market: {market}, side: BUY, amount: 1000000, limit: {{ quote: {}, base: 1 }}, kind: STANDARD }}, atLeast: 0) {{ base quote fee surcharge refused }} }} }}",
+            i64::MAX
+        ),
+    )
+    .unwrap();
+    let q = &said["public"]["quote"];
+    assert!(q["refused"].is_null(), "{q}");
+    let quoted = ["base", "quote", "fee", "surcharge"].map(|f| q[f].as_u64().unwrap());
+    let done = b.take(bob, market, 0, 0, 1_000_000, ratio(u64::MAX, 1), 0);
+    assert_eq!(done.refused, None);
+    let charged = ["base", "quote", "fee", "surcharge"].map(|f| done.u64(f));
+    assert_eq!(
+        quoted, charged,
+        "the quote and the trade (base, quote, fee, surcharge)"
+    );
+    // The trade pays the market's own 5% on what it hands in, not the cap's 3%.
+    assert_eq!(
+        charged,
+        [1_000_000, 100_100_101, 5_268_427, 0],
+        "the trade (base, quote, fee, surcharge)"
+    );
+    Ok(())
+}
+
 /// THE QUOTE OF A MARGIN-MODE ORDER (issue 3011). The query service's
 /// quote has no person: of an order in margin mode it says the trade
 /// itself, the figures it says of the same order in spot mode, and it is
@@ -1243,7 +1291,7 @@ fn the_pool_does_not_lend_what_its_row_does_not_hold(chain: Chain) -> Result<(),
     assert_eq!(moved.error_text(), None);
     let pool_row = crate::rules::pool_row(EX, market);
     assert_eq!(b.at(base, pool_row.clone()), 1_000_000_000);
-    let mut ask = |b: &mut Bench, amount: u64| {
+    let ask = |b: &mut Bench, amount: u64| {
         b.place_limit(
             bob,
             crate::OrderInput {
@@ -1328,5 +1376,176 @@ fn a_persons_positions_are_read_a_page_at_a_time(chain: Chain) -> Result<(), Err
     let three = page(bob, &format!("first: 1, after: \"{second}\""));
     assert_eq!(three["edges"], serde_json::json!([]));
     assert_eq!(page(alice, "first: 100")["edges"], serde_json::json!([]));
+    Ok(())
+}
+
+/// THE POSITIONS' SECOND KEY: (market, token owed, step, round, how many of
+/// its group's covers the row has seen, account). The collection reads a
+/// group's members by it, one row at a time. Three people owe the same
+/// token in one market, each with less collateral than the one before, and
+/// so each on a lower step; and they borrow in the order of their account
+/// numbers, lowest first, so that the order of the key is the REVERSE of
+/// the order of the accounts. Read by the second key, the market's rows
+/// are those three, once each, lowest step first; and another market's row
+/// is not among them. (The market read is one whose number is not the
+/// number of the token owed: a key without the market in it lists nothing
+/// under the market's number. Planted, each alone, in the positions'
+/// second key: the step is left out; the market is left out.)
+#[psibase::test_case(packages("Tokens", "Ex"))]
+fn the_positions_second_key_lists_a_market_by_group(chain: Chain) -> Result<(), Error> {
+    use crate::tables::{PositionRow, PositionTable};
+    let (mut b, alice, bob, base, quote) = world(chain);
+    let carol = b.account("carol");
+    b.fund(carol, quote, 100_000_000_000);
+    let other = b.token(4, true);
+    b.fund(alice, other, 2_000_000_000);
+    let market = b
+        .create_market(alice, base, quote, 1_000_000_000, 100_000_000_000, 1000)
+        .id() as u32;
+    let second = b
+        .create_market(alice, other, quote, 1_000_000_000, 50_000_000_000, 1000)
+        .id() as u32;
+    assert!(market < second);
+    b.set_open(EX, 3).ok();
+    let borrow = |b: &mut Bench, who: AccountNumber, market: u32, collateral: u64| {
+        let moved = b.ex(who).toMargin(market, quote, collateral).trace;
+        assert_eq!(moved.error_text(), None);
+        let sold = b.take(who, market, 1, 1, 1_000_000, ratio(1, u64::MAX), 0);
+        assert_eq!(sold.refused, None);
+        assert!(sold.u64("borrowed") > 0);
+    };
+    // By account number, lowest first: the lowest puts in the most.
+    let mut people = [alice, bob, carol];
+    people.sort_by_key(|a| a.value);
+    for (who, collateral) in people.iter().zip([80_000_000u64, 55_000_000, 35_000_000]) {
+        borrow(&mut b, *who, second, collateral);
+    }
+    // The lowest account number owes in the first market too.
+    borrow(&mut b, people[0], market, 80_000_000);
+    b.chain.start_block();
+    let table = b.chain.open::<PositionRow, PositionTable>();
+    let own = |who: AccountNumber| {
+        table
+            .get_index_pk()
+            .get(&(who, second))
+            .expect("a position")
+    };
+    let steps: Vec<i32> = people.iter().map(|a| own(*a).step).collect();
+    assert!(
+        steps[0] > steps[1] && steps[1] > steps[2],
+        "three steps, each lower than the one before: {steps:?}"
+    );
+    let market = second;
+    assert_ne!(
+        own(people[0]).token,
+        market,
+        "the token owed and the market: two numbers"
+    );
+    type Key = (u32, u32, i32, u32, u32, AccountNumber);
+    let (least, most) = (AccountNumber::new(0), AccountNumber::new(u64::MAX));
+    let listed: Vec<(AccountNumber, u32, i32)> = table
+        .get_index::<Key>(1)
+        .range(
+            (market, 0, i32::MIN, 0, 0, least)
+                ..=(market, u32::MAX, i32::MAX, u32::MAX, u32::MAX, most),
+        )
+        .map(|p| (p.account, p.market, p.step))
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            (people[2], market, steps[2]),
+            (people[1], market, steps[1]),
+            (people[0], market, steps[0])
+        ]
+    );
+    Ok(())
+}
+
+/// NO STEP IS FREE: HE JOINS THE NEAREST GROUP HIS COLLATERAL REACHES. The
+/// market allows two steps in use for a token. Two people owe base, the
+/// one with more collateral on the higher step. A third borrows with more
+/// collateral than either: the ladder would put him on a step of his own
+/// above both, and none is free. Both groups count less collateral than
+/// he has; he joins the one that counts the MOST of it, which is the
+/// higher. The steps in use stay two. (Planted, each alone: he joins the
+/// group that counts the least; the limit of steps is not held.)
+#[psibase::test_case(packages("Tokens", "Ex"))]
+fn filing_with_no_step_free_joins_the_nearest_group_reached(chain: Chain) -> Result<(), Error> {
+    use crate::tables::{PositionRow, PositionTable};
+    let (mut b, alice, bob, base, quote) = world(chain);
+    let carol = b.account("carol");
+    b.fund(carol, quote, 100_000_000_000);
+    let market = b
+        .create_market(alice, base, quote, 1_000_000_000, 100_000_000_000, 1000)
+        .id() as u32;
+    b.set_open(EX, 3).ok();
+    let mut figures = b.params(market).expect("the market's figures");
+    figures.stepsMax = 2;
+    b.set_params(EX, market, figures).ok();
+    let borrow = |b: &mut Bench, who: AccountNumber, collateral: u64| {
+        let moved = b.ex(who).toMargin(market, quote, collateral).trace;
+        assert_eq!(moved.error_text(), None);
+        let sold = b.take(who, market, 1, 1, 1_000_000, ratio(1, u64::MAX), 0);
+        assert_eq!(sold.refused, None);
+        assert!(sold.u64("borrowed") > 0);
+    };
+    borrow(&mut b, alice, 80_000_000);
+    borrow(&mut b, bob, 55_000_000);
+    borrow(&mut b, carol, 100_000_000);
+    b.chain.start_block();
+    let table = b.chain.open::<PositionRow, PositionTable>();
+    let step = |who: AccountNumber| {
+        let row = table.get_index_pk().get(&(who, market));
+        row.expect("a position").step
+    };
+    assert!(
+        step(alice) > step(bob),
+        "two steps in use, the first the higher"
+    );
+    assert_eq!(step(carol), step(alice), "the third joins the higher group");
+    assert_eq!(b.debt(market, base).expect("the debt row").steps, 2);
+    Ok(())
+}
+
+/// WHAT A FILED POSITION'S ROW SAYS OF ITS COLLATERAL: `held` is what its
+/// group counts of its margin row: the collateral counted for its units
+/// and for the allowance of debt (`extra` units) at the step's figure, and
+/// the atoms set aside that no test counts (`allow`, the market's
+/// `roundingAtoms`). The step's row holds the same for its one member.
+/// (Planted: what the group counts forgets the atoms set aside.)
+#[psibase::test_case(packages("Tokens", "Ex"))]
+fn filing_writes_what_the_group_counts_with_the_atoms_set_aside(chain: Chain) -> Result<(), Error> {
+    use crate::tables::{PositionRow, PositionTable, StepRow, StepTable};
+    use ex_model::margin::{counted, rung};
+    let (mut b, alice, _bob, base, quote) = world(chain);
+    let market = b
+        .create_market(alice, base, quote, 1_000_000_000, 100_000_000_000, 1000)
+        .id() as u32;
+    b.set_open(EX, 3).ok();
+    let moved = b.ex(alice).toMargin(market, quote, 80_000_000).trace;
+    assert_eq!(moved.error_text(), None);
+    let sold = b.take(alice, market, 1, 1, 1_000_000, ratio(1, u64::MAX), 0);
+    assert_eq!(sold.refused, None);
+    b.chain.start_block();
+    let figures = b.params(market).expect("the market's figures");
+    let positions = b.chain.open::<PositionRow, PositionTable>();
+    let p = positions.get_index_pk().get(&(alice, market));
+    let p = p.expect("a position");
+    assert!(
+        figures.roundingAtoms > 0 && p.extra > 0,
+        "an allowance is in force"
+    );
+    assert_eq!(p.allow, figures.roundingAtoms as u64);
+    let figure = rung(p.step, ex_model::Faults::NONE);
+    let counts = counted(p.units + p.extra, figure).expect("a count");
+    assert_eq!(p.held, counts + p.allow);
+    let steps = b.chain.open::<StepRow, StepTable>();
+    let key = (market, base, crate::margin::step_key(p.step));
+    let st = steps.get_index_pk().get(&key).expect("the step's row");
+    assert_eq!(
+        (st.members, st.units, st.locked, st.held, st.extra, st.allow),
+        (1, p.units, p.held, p.held, p.extra, p.allow)
+    );
     Ok(())
 }

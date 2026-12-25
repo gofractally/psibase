@@ -4,10 +4,10 @@
 //   ONE     1280 x 800, light   borrows: funds from the wallet to Margin, a margin order, pays back, takes all out
 //   TWO     390 x 844, dark     the same, narrow and dark, with the market's other token put in
 //
-// WHAT IS NOT IN THE SERVICE, AND IS NOT WALKED HERE:
-//   FORCED COVERS. The service sells nobody's collateral: nothing happens when the price reaches the price the page
-//   calls "Liq. price". The page says that price and this walk holds the figure against the model's; that a cover is
-//   made at it is not walked, for nothing makes one.
+// WHAT IS NOT WALKED HERE:
+//   FORCED COVERS. Nothing here brings the price to the price the page calls "Liq. price": the page says that price
+//   and this walk holds the figure against the model's. A cover that is made, and what the people it touches see of
+//   it, is ex-walk-cover.mjs.
 //   A LEND ORDER. There is none in the service (stage 2): nobody places an order to lend. THE POOL LENDS: what a
 //   borrower owes comes out of the market's pool, and whoever holds its shares is the lender. Step 2 is therefore "a
 //   person enters the pool", and what the page says to that person of loans and rates is read and said as it is.

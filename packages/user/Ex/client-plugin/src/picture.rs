@@ -18,7 +18,7 @@
 
 use ex_model::cover::Chase;
 use ex_model::fault::Faults;
-use ex_model::margin::{placed_kind, Debt, Position};
+use ex_model::margin::{placed_kind, Debt};
 use ex_model::math::{ASK, BID};
 use ex_model::params::MarginParams;
 use ex_model::tape::Row;
@@ -106,7 +106,7 @@ pub enum Ev {
         account: u64,
         market: u32,
         held: [u64; 2],
-        owes: Option<Position>,
+        owes: Option<Owed>,
         /// The collateral a unit a forced cover in part wrote on the group
         /// the loan stands in; zero: none, the group's own figure stands.
         ratio: W,
@@ -132,15 +132,76 @@ pub enum Ev {
         sold: u64,
         seq: u64,
     },
-    /// 15, sent to its account alone: a forced cover touched that
-    /// account's loan in `market`, in an action of anybody's. Its figures
-    /// are the history line's to say (the exchange's index keeps it): what
-    /// is taken from the event is that the line exists, and of which market.
-    Covered { account: u64, market: u32 },
+    /// 15, sent to its account alone: THE HAND-OVER for the forced covers
+    /// of that account's loan in `market`, in its own next action there or
+    /// in anybody's that collects it: what left its margin account and what
+    /// it owes less, for all the covers since its loan was last written.
+    /// Its event 10 follows and says the loan after it.
+    Covered {
+        account: u64,
+        market: u32,
+        cover: Cover,
+    },
+    /// 18, sent to its account alone: what a claim left unpaid on an order
+    /// of theirs; the absolute value.
+    OrderUnpaid {
+        account: u64,
+        order: u64,
+        unpaid: u64,
+    },
     /// 16: a market's parameters, whole.
     ParamsChanged { market: u32, params: MarginParams },
     /// 17: the parts that are open.
     OpenChanged { open: u32 },
+}
+
+/// WHAT THE PERSON OWES IN A MARKET, AS IT TRULY IS NOW: what the service's
+/// read `me.margin` answers (the loan's row brought to date against the
+/// record of the group it stands in, forced covers in it) and what the
+/// person's own event 10 says (the row as it was just written, which is to
+/// date). `units`: its part of the token's debt; `principal`, `cost`: what
+/// was borrowed and is not paid back, and what that was traded for.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Owed {
+    pub token: u32,
+    pub step: i32,
+    pub units: u128,
+    pub principal: u64,
+    pub cost: u64,
+}
+
+/// FORCED COVERS OF THE PERSON'S LOAN IN A MARKET, together: all of its
+/// group since the loan's row was last written. As the read `me.margin`
+/// says them while the margin account has not handed over for them, and as
+/// event 15 says them when it does: the same figures.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Cover {
+    /// The token owed.
+    pub token: u32,
+    /// Atoms of the market's other token that leave the margin account for
+    /// them, the charge in it (the read's `owes`, the event's `sold`).
+    pub sold: u64,
+    /// Atoms of the token owed that are owed less.
+    pub repaid: u64,
+    /// The person's part of the charge, atoms of the token sold.
+    pub charge: u64,
+    /// How many covers these are (at least 1).
+    pub covers: u32,
+    /// The last of them: its own second and its number on the tape.
+    pub time: u32,
+    pub seq: u64,
+}
+
+/// FORCED COVERS THE MARGIN ACCOUNT HAS NOT HANDED OVER FOR: the service's
+/// read says the loan as it truly is, and the margin account's row still
+/// holds `cover.sold` that is the pool's (it leaves with the person's next
+/// action in the market, or with anybody's that collects it).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Behind {
+    pub cover: Cover,
+    /// What of the margin account's row of the collateral stays counted for
+    /// the loan once that is handed over (the read's `keeps`).
+    pub keeps: u64,
 }
 
 /// A market's clock: the time of its last step, its average, and the three
@@ -912,8 +973,13 @@ pub struct MyOrder {
     pub remaining: u64,
     /// What it can collect, which is what a claim PAYS it: ALONE in its generation, all the
     /// generation is due; sharing it, `floor(s * (acc - acc0) / 2^64)`, what it earned since it joined
-    /// or was last paid.
+    /// or was last paid, and `unpaid`.
     pub earned: u64,
+    /// What a claim could not pay of what the order had earned up to `acc0` (the row the orders
+    /// are paid from did not hold it, covered borrowers not having handed over): its next claim
+    /// pays it first. As the load or the person's own event 18 said; 0 for every order but such
+    /// a one.
+    pub unpaid: u64,
     pub open: bool,
 }
 
@@ -948,6 +1014,7 @@ impl MyOrder {
                 .shr(64)
                 .to_u64()
                 .unwrap_or(u64::MAX)
+                .saturating_add(self.unpaid)
         };
         self.open = open;
     }
@@ -969,9 +1036,29 @@ pub struct Mine {
     /// THE INDEX of the orders by (market, id): the orders of one market
     /// are a range of it, never a scan of them all.
     pub by_market: BTreeSet<(u32, u64)>,
-    /// By market: what the person owes there (no row: nothing). One loan a
-    /// market. As the load (`me.margin`) or the person's own event 10 said.
-    pub owes: BTreeMap<u32, Position>,
+    /// By market: what the person owes there, AS IT TRULY IS NOW (no row:
+    /// nothing). One loan a market. As a read of `me.margin` (the load;
+    /// and the read that follows event 13, see `stale`) or the person's own
+    /// event 10 said.
+    pub owes: BTreeMap<u32, Owed>,
+    /// By market: THE FORCED COVERS THE MARGIN ACCOUNT HAS NOT HANDED OVER
+    /// FOR (no row: none). As a read of `me.margin` said; the person's own
+    /// events 15 and 10 (the hand-over) end it.
+    pub behind: BTreeMap<u32, Behind>,
+    /// The markets whose row of `owes` IS TO BE READ AGAIN, each with the
+    /// number of the newest forced cover that made it so: a cover of the
+    /// token owed there was heard of (event 13, which names no account and
+    /// no group), and no hand-over of the person's own that reached that
+    /// cover has followed it. A cover writes its group's record and no
+    /// loan's row, so no event says what the loan now is: the read does
+    /// (`me.margin`), once after the block that brought such an event, and
+    /// nothing is worked out here. While a market stands here nothing is
+    /// said of the loan in it.
+    pub stale: BTreeMap<u32, u64>,
+    /// By market: the number of the newest cover the person's own event 15
+    /// of the action being heard said its hand-over reached. Kept from an
+    /// event 15 to the event 10 that follows it, and no longer.
+    pub reached: BTreeMap<u32, u64>,
     /// By market: the collateral a unit that a forced cover in part wrote
     /// on the group the person's loan stands in (no row: none was written,
     /// the group's own figure stands). As the load or event 10 said.
@@ -1007,6 +1094,37 @@ impl Mine {
     pub fn drop_order(&mut self, id: u64) {
         if let Some(order) = self.orders.remove(&id) {
             self.by_market.remove(&(order.market, id));
+        }
+    }
+
+    /// One market's row of a read of `me.margin` is held (or held anew):
+    /// what is owed there, what a cover wrote on its group, and the covers
+    /// not handed over for.
+    pub fn owed(&mut self, (market, owed, ratio, behind): (u32, Option<Owed>, W, Option<Behind>)) {
+        if owed.is_some() && !ratio.is_zero() {
+            self.ratio.insert(market, ratio);
+        } else {
+            self.ratio.remove(&market);
+        }
+        match owed {
+            Some(owed) => self.owes.insert(market, owed),
+            None => self.owes.remove(&market),
+        };
+        match behind {
+            Some(behind) => self.behind.insert(market, behind),
+            None => self.behind.remove(&market),
+        };
+    }
+
+    /// THE READ THAT FOLLOWED A FORCED COVER came: of every market that
+    /// was to be read again, what it says is held, and a market it has no
+    /// row of owes nothing.
+    pub fn read_again(&mut self, rows: Vec<(u32, Option<Owed>, W, Option<Behind>)>) {
+        for market in std::mem::take(&mut self.stale).into_keys() {
+            match rows.iter().find(|row| row.0 == market) {
+                Some(row) => self.owed(*row),
+                None => self.owed((market, None, W::default(), None)),
+            }
         }
     }
 
@@ -1093,7 +1211,14 @@ impl Mine {
                     Some(held) => {
                         if held.acc0 != *acc0 {
                             held.acc0 = *acc0;
-                            held.earned = 0;
+                            // (A claim that the row it is paid from could not pay whole leaves the rest
+                            // to collect: the generation's own event of this action says what is due, and
+                            // event 18, which follows, what stays unpaid on the order.)
+                            let at = held.at();
+                            match self.recent.1.iter().find(|(key, _)| *key == at) {
+                                Some((_, level)) => held.follow(*level),
+                                None => held.earned = held.unpaid,
+                            }
                         }
                     }
                     None => {
@@ -1112,6 +1237,7 @@ impl Mine {
                             margin,
                             remaining: 0,
                             earned: 0,
+                            unpaid: 0,
                             open: true,
                         };
                         match self.recent.1.iter().find(|(key, _)| *key == new.at()) {
@@ -1144,6 +1270,61 @@ impl Mine {
                     self.ratio.insert(*market, *ratio);
                 } else {
                     self.ratio.remove(market);
+                }
+                // The loan's row was just written, and its margin account has handed over for the
+                // covers that hand-over reached. An action's events come by their kind, not in
+                // the order it made them: a cover it made AFTER this hand-over (its event 13 is
+                // heard before this one) is not in the row. So the row is to date only where the
+                // hand-over reached the newest cover heard of; else it is read.
+                self.behind.remove(market);
+                let reached = self.reached.remove(market);
+                if self
+                    .stale
+                    .get(market)
+                    .is_some_and(|made| reached.is_some_and(|reached| reached >= *made))
+                {
+                    self.stale.remove(market);
+                }
+            }
+            // The person's own hand-over: the covers it reached.
+            Ev::Covered {
+                account,
+                market,
+                cover,
+            } if *account == self.user => {
+                let reached = self.reached.entry(*market).or_default();
+                *reached = (*reached).max(cover.seq);
+            }
+            // A forced cover bought the token the person owes in the market: of their group or
+            // of another, which nobody is told. The loan is read again.
+            Ev::CoverMade {
+                market, token, seq, ..
+            } if self.owes.get(market).is_some_and(|o| o.token == *token) => {
+                let made = self.stale.entry(*market).or_default();
+                *made = (*made).max(*seq);
+            }
+            Ev::OrderUnpaid {
+                account,
+                order,
+                unpaid,
+            } if *account == self.user => {
+                let level = |at| {
+                    self.recent
+                        .1
+                        .iter()
+                        .find(|(key, _)| *key == at)
+                        .map(|l| l.1)
+                };
+                if let Some((at, was)) = self.orders.get(order).map(|o| (o.at(), o.unpaid)) {
+                    let level = level(at);
+                    let held = self.orders.get_mut(order).expect("it was there");
+                    held.unpaid = *unpaid;
+                    match level {
+                        Some(level) => held.follow(level),
+                        None => {
+                            held.earned = held.earned.saturating_sub(was).saturating_add(*unpaid)
+                        }
+                    }
                 }
             }
             _ => {}
