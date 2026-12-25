@@ -388,34 +388,73 @@ fn every_refused_record_of_the_vectors_proves_nothing() {
     assert_eq!(of_another_block, PROOFS_OF_ANOTHER_BLOCK);
 }
 
-/// Among the refused bytes are some that a reader which skips what it
-/// does not know unpacks to the very record that proves: only the form
-/// that takes the bytes refuses them, and it is what a receiver of bytes
-/// calls.
+/// THE RULE of the form that takes the bytes, on every byte string of
+/// the file and on each of them with one bit of one byte changed, one
+/// byte left out and one byte put in: the bytes are taken exactly when
+/// they are the packing of the record that is read from them (read,
+/// pack, compare), and what is then said of them is what is said of that
+/// record.
 #[test]
-fn bytes_that_are_not_exactly_the_record_are_refused_though_a_reader_that_skips_takes_them() {
-    let proving = the_case("the middle of five (an odd number of leaves)");
-    let mut taken_by_a_reader_that_skips = 0;
-    for case in refused() {
-        if exact_pssz::<InclusionProof>(&case.packed).is_ok() {
-            continue;
-        }
-        if let Ok(record) = psio::from_pssz::<InclusionProof>(&case.packed) {
-            if check_inclusion_proof(&case.transaction_id, &record, &case.block_id) {
-                assert_eq!(record, proving.proof, "{}", case.name);
-                taken_by_a_reader_that_skips += 1;
+fn the_packed_form_takes_bytes_only_when_they_are_the_packing_of_the_record_they_hold() {
+    let strings: Vec<(Checksum256, Vec<u8>)> = proves()
+        .into_iter()
+        .map(|case| (case.transaction_id, case.packed))
+        .chain(
+            refused()
+                .into_iter()
+                .map(|case| (case.transaction_id, case.packed)),
+        )
+        .collect();
+    assert_eq!(strings.len(), 18 + 19);
+    let (mut tried, mut packings, mut proofs, mut read_and_not_a_packing) = (0, 0, 0, 0);
+    for (id, packed) in &strings {
+        let mut neighbours = vec![packed.clone()];
+        for at in 0..packed.len() {
+            for bit in [0x01, 0x80] {
+                let mut changed = packed.clone();
+                changed[at] ^= bit;
+                neighbours.push(changed);
             }
+            let mut shorter = packed.clone();
+            shorter.remove(at);
+            neighbours.push(shorter);
         }
-        assert!(
-            !check_packed_inclusion_proof(&case.transaction_id, &case.packed, &case.block_id),
-            "{}",
-            case.name
-        );
+        for at in 0..=packed.len() {
+            let mut longer = packed.clone();
+            longer.insert(at, 0);
+            neighbours.push(longer);
+        }
+        for bytes in &neighbours {
+            let read = psio::from_pssz::<InclusionProof>(bytes).ok();
+            let record = read
+                .as_ref()
+                .filter(|record| psio::to_pssz(*record) == *bytes);
+            let by_the_rule = record.and_then(|record| inclusion_proof_block(id, record));
+            assert_eq!(
+                packed_inclusion_proof_block(id, bytes),
+                by_the_rule,
+                "{}",
+                hex(bytes)
+            );
+            tried += 1;
+            packings += usize::from(record.is_some());
+            proofs += usize::from(by_the_rule.is_some());
+            read_and_not_a_packing += usize::from(read.is_some() && record.is_none());
+        }
     }
-    assert!(
-        taken_by_a_reader_that_skips > 0,
-        "the file has no bytes that only the exact check refuses"
+    // (What psio's reader takes of these byte strings that is not a
+    // packing is not held here: the form that takes the bytes does not
+    // lean on it. The number is printed for whoever asks.)
+    println!(
+        "{tried} byte strings: {packings} are a record's packing, {proofs} of them a proof \
+         of some block; {read_and_not_a_packing} are read by psio's reader and are no packing"
     );
+    assert!(tried > 40_000, "{tried}");
+    assert!(packings > 10_000, "{packings}");
+    // (the 18 of the file, the two of `refused` that are proofs of
+    // another block, and their neighbours that are a header of another
+    // block)
+    assert!(proofs > 20, "{proofs}");
 }
 
 /// One bit of each byte of each member, on the longest path: nothing is
