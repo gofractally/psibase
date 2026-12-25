@@ -1205,19 +1205,41 @@ namespace
       return proof ? &*proof : nullptr;
    }
 
-   // The accounts the top-level actions of a transaction were sent as,
-   // from its trace: at most maxKeptSenders, each once
+   // The accounts the top-level actions of a transaction were sent as:
+   // at most maxKeptSenders, each once. They are read from the
+   // transaction itself, which the trace holds: the top of a trace is
+   // not the transaction's actions but the one call of this chain's
+   // processTransaction, sent as nobody, whose arguments are the
+   // transaction (the verification of each signature is beside it, with
+   // other arguments). A trace that was reduced holds no transaction and
+   // gives no accounts: its senders are answered when they name the block.
    std::vector<AccountNumber> sendersOf(psio::pssz_view<psibase::TransactionTrace> trace)
    {
       std::vector<AccountNumber> result;
       for (const auto& at : trace.actionTraces())
       {
-         const AccountNumber sender = at.action().sender();
-         if (std::ranges::find(result, sender) != result.end())
+         const auto action = at.action();
+         if (action.sender().unpack() != AccountNumber{} ||
+             action.service().unpack() != Transact::service ||
+             action.method().unpack() != MethodNumber{})
             continue;
-         if (result.size() == maxKeptSenders)
-            break;
-         result.push_back(sender);
+         const auto                  raw = action.rawData();
+         const std::span<const char> args{raw.data(), raw.size()};
+         if (!psio::validate_pssz<ProcessTransactionArgs>(args).ok())
+            continue;
+         const auto transaction = psio::pssz_view<ProcessTransactionArgs>{args}.transaction();
+         const std::span<const char> bytes = psio::bytes(transaction);
+         if (!psio::validate_pssz<psibase::Transaction>(bytes).ok())
+            continue;
+         for (const auto& sent : psio::pssz_view<psibase::Transaction>{bytes}.actions())
+         {
+            const AccountNumber sender = sent.sender();
+            if (std::ranges::find(result, sender) != result.end())
+               continue;
+            if (result.size() == maxKeptSenders)
+               return result;
+            result.push_back(sender);
+         }
       }
       return result;
    }

@@ -75,16 +75,24 @@ namespace SystemService
    /// be. A block of more has no proofs from this service.
    inline constexpr std::uint32_t maxProofRowTransactions =
        psibase::ConfigRow{}.maxBlockSize / minTransactionBytes;
+   /// The room left, in a part, for what a block of one pushed transaction
+   /// holds beside it: the block's own first transaction, which the node
+   /// puts at the head of every block (`startBlock`: one action without
+   /// data, 64 bytes), and the two places of the list. Without it the
+   /// block of the longest transaction that can be pushed was 60 bytes
+   /// over the limit and had no proof (Transact-test.cpp makes that block).
+   inline constexpr std::uint32_t proofRowBlockStartRoom = 1024;
    /// The longest a part (the transactions, the subjective data) may be,
    /// plain. A block's transactions are at most maxBlockSize bytes, and 4
    /// more for each in their packed list; or the block is of ONE
-   /// transaction, which the rule exempts, and that one is at most what
-   /// can be pushed. A part that is longer is not read: the block has no
+   /// pushed transaction, which the rule exempts, and that one is at most
+   /// what can be pushed, with the block's own first transaction before
+   /// it (proofRowBlockStartRoom). A part that is longer is not read: the block has no
    /// proofs from this service (a chain whose maxBlockSize was raised
    /// past this, the genesis block, a block made by other means than
    /// pushes). The chain has no rule for the length of the subjective
    /// data: the same limit is this service's own for it.
-   inline constexpr std::uint32_t maxProofRowPart = maxProofRowPushed;
+   inline constexpr std::uint32_t maxProofRowPart = maxProofRowPushed + proofRowBlockStartRoom;
    static_assert(psibase::ConfigRow{}.maxBlockSize + 4 * maxProofRowTransactions <= maxProofRowPart,
                  "a block the chain allows has a transactions part over the limit");
    /// The longest a part may be that is stored deflated, as it is

@@ -361,13 +361,15 @@ block over it.
 **The limits** (`BlockProofRow.hpp`). They cover every block the chain's rules
 allow, so that a block within the rules is never without proofs:
 
-* the transactions, packed: 5 MiB. A block's transactions are at most
-  `maxBlockSize` (4 MiB) and 4 bytes more for each; a block of ONE transaction
-  is exempt from that rule, and one pushed transaction is at most 5 MiB with
-  its proofs (`maxPushedTransactionSize`);
+* the transactions, packed: 5 MiB and 1 KiB. A block's transactions are at
+  most `maxBlockSize` (4 MiB) and 4 bytes more for each; a block of ONE pushed
+  transaction is exempt from that rule, and one pushed transaction is at most
+  5 MiB with its proofs (`maxPushedTransactionSize`). The 1 KiB is for the
+  block's own first transaction (`startBlock`, 64 bytes), which every block
+  has before the pushed ones;
 * the transactions' number: 66,576, which is `maxBlockSize` over the 63 bytes
   of the shortest transaction a block can hold (one action, no data);
-* the subjective data, packed: 5 MiB. The chain has no rule for it; this one
+* the subjective data, packed: 5 MiB and 1 KiB. The chain has no rule for it; this one
   is the service's own;
 * a part that is stored deflated: 1 MiB as it is inflated. No node deflates a
   longer one (`storedBlockPlainAbove`).
