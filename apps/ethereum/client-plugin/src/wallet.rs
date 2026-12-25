@@ -125,7 +125,7 @@ pub struct KeptBeacons {
     pub own: String,
     pub next: bool,
 }
-table!(KeptBeacons as "WalletBeacons", persistent, u64, |row| row
+table!(KeptBeacons as "WalletBeacons", shared, u64, |row| row
     .chain_id);
 
 /// WHICH OF THE TWO LISTS of outside hosts: a network's Ethereum nodes
