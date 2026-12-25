@@ -1,3 +1,4 @@
+// @ts-check
 // The figures of "Extend good will" (welcome.html): what a new account is
 // shown before it offers the account that invited it good will in return,
 // and the two calls of Favor's plugin that the step makes. Nothing here
@@ -8,6 +9,17 @@
 // (client-plugin/api/src/lib.rs: `unit: u16`, amounts `u64`). In JSON such
 // an amount is a number, or decimal text where a number would not be exact.
 // Here each is a BigInt, and nothing is a floating-point number.
+//
+// CHECKED BY tsc (`@ts-check`): the two calls made here are typed by the
+// plugin's own maps (plugin.ts), so a call the plugin does not have, or an
+// argument it does not take, stops the page's build. It stays JavaScript
+// because its test runs it under Node as it is (test/goodwill.test.mjs).
+
+/** @typedef {import("./plugin").FavorMethods} FavorMethods */
+/**
+ * One call of Favor's plugin, as `clientPlugin<FavorMethods, FavorEvents>().call` is, for the two methods read here.
+ * @typedef {<K extends "units" | "tie">(method: K, args: FavorMethods[K]["args"]) => Promise<FavorMethods[K]["result"]>} Call
+ */
 
 /** The unit an invite's favor is recorded in: PSI, by its code (the service's `INVITE_UNIT`, `favor_core::PSI`). */
 export const UNIT = 1002;
@@ -19,7 +31,11 @@ export const UNIT = 1002;
  */
 export const DEFAULT_OFFER = 200n;
 
-/** An amount as the plugin gives it, as a BigInt. Absent or empty: 0. Anything that is not a whole number is refused. */
+/**
+ * An amount as the plugin gives it, as a BigInt. Absent or empty: 0. Anything that is not a whole number is refused.
+ * @param {unknown} value
+ * @returns {bigint}
+ */
 export function steps(value) {
     if (value === undefined || value === null || value === "") return 0n;
     if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0) return BigInt(value);
@@ -30,6 +46,9 @@ export function steps(value) {
 /**
  * An amount written for a person in a unit whose smallest step is `places` decimal places of it: the whole part in
  * thousands, and of the fraction no more than is not zero. 2000000 at 4 places: "200". 15050 at 4: "1.505".
+ * @param {bigint} amount
+ * @param {number} places
+ * @returns {string}
  */
 export function written(amount, places) {
     const scale = 10n ** BigInt(places);
@@ -46,6 +65,9 @@ export function written(amount, places) {
  * - `offer`: the good will to extend: the same as was shown, else `DEFAULT_OFFER`.
  * - `back`: how much can then flow back to the inviter through the two: first the favor returning, then the good will.
  * - `already`: what is extended already, or null. Then there is nothing to offer here.
+ * @param {unknown} shown
+ * @param {unknown} extended
+ * @param {number} places
  */
 export function figures(shown, extended, places) {
     const favor = steps(shown) > 0n ? steps(shown) : null;
@@ -58,6 +80,8 @@ export function figures(shown, extended, places) {
  * What the step shows of the account's tie with `inviter`, read through `call` (the plugin's): the unit as the
  * plugin's `units()` has it (its letters and its places), the tie in that unit (null where there is none), and
  * the figures.
+ * @param {Call} call
+ * @param {string} inviter
  */
 export async function read(call, inviter) {
     const unit = (await call("units", {})).find((unit) => unit.code === UNIT);
@@ -69,11 +93,16 @@ export async function read(call, inviter) {
 /**
  * The press: `offer` of good will extended to `inviter`, as the plugin's `extend` takes it. What the tie already
  * says of passing favors on stays as it is; a new one passes them on and keeps nothing, as the inviter's does.
+ * The amount goes as its digits (a template of a BigInt: what the plugin's `u64` takes as text).
+ * @param {string} inviter
+ * @param {bigint} offer
+ * @param {Pick<import("./plugin").Tie, "your_fee_ppm" | "your_forwarding"> | null} tie
+ * @returns {FavorMethods["extend"]["args"]}
  */
 export const extending = (inviter, offer, tie) => ({
     peer: inviter,
     unit: UNIT,
-    amount: offer.toString(),
+    amount: `${offer}`,
     fee_ppm: tie?.your_fee_ppm ?? 0,
     forwarding: tie?.your_forwarding ?? true,
 });
