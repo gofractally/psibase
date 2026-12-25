@@ -227,7 +227,9 @@ executes anything.
 The tree's inner nodes are 16 bytes on purpose: they keep a proof small
 (`TREE_NODE_LENGTH` in `rust/psibase/src/transaction_tree.rs`). Every node
 hashes the id of the block before, its level and its index, so nothing can
-be searched for before the block before is known.
+be searched for before the block before is known. The one exception is the
+first block of a chain: it has 32 zero bytes there, so its tree alone could
+be searched for ahead of time, by whoever boots the chain.
 
 What that leaves: the producer of a block could, with about 2^64 hashes
 done within its own unbroken turn of blocks, make one block id stand over
@@ -722,15 +724,19 @@ the bench chain of section 10 as feeding the two hashes during execution,
 within 1 %: about 0.7 us a transfer, 900 us for a block of 1,300, on a
 quiet machine. The tree hashes each transaction's bytes once, as that
 did, and adds three short hashes a transaction: of its subjective data,
-its leaf, and about one node. It has not been measured on that chain.) A
-node does not make the tree of a body twice: a block
+its leaf, and about one node. It has not been measured on that chain.) The
+Rust node does not make the tree of a body twice: a block
 that passed the check is executed without feeding the tree again, and
 the header it writes has the `trxHash` and the block the `proofHash` that
 were checked. That is safe because execution runs every transaction of
 exactly those sections, in order, or fails the block. A block that did
 not come through this check (one read back from the block log, one a
 producer builds) is hashed as it is executed or built, each transaction's
-leaf from the id its execution computed.
+leaf from the id its execution computed. The C++ node makes the tree twice
+for a block it received: on arrival (`Block::bodyMatchesHeader`) and
+again, from the block's sections, when it executes the block
+(`Block::executionRoot()`). That is a cost and not a difference in what is
+accepted, since both nodes end in the comparison of the block's id.
 V: any block of `blocks`, altered in one byte of `transactions`, of
 `subjectiveData` or of `proofs`, or in its `proofHash` member, or with a
 section one entry short, fails the check with the same header and id; the
