@@ -284,6 +284,12 @@ namespace psibase
       }
    }  // namespace
 
+   std::optional<std::vector<char>> inflatedStoredPart(std::span<const char> deflated,
+                                                       std::size_t           size)
+   {
+      return inflated(deflated, size);
+   }
+
    std::vector<char> toStored(const Block& block)
    {
       std::vector<char> out;

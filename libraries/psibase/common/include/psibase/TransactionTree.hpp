@@ -35,6 +35,11 @@
 
 namespace psibase
 {
+   // The length of a leaf, a whole SHA-256, and of a node, its first
+   // bytes. The one place the node's length is written.
+   inline constexpr std::size_t treeLeafBytes = 32;
+   inline constexpr std::size_t treeNodeBytes = 16;
+
    // A hash of the tree: a leaf (32 bytes), a node (16 bytes), or the
    // root of a tree without leaves (no bytes).
    struct TreeHash
@@ -64,6 +69,10 @@ namespace psibase
                                const Checksum256& subjectiveDataHash);
    Checksum256 failedEventsLeaf(std::span<const char> record);
    Checksum256 deltaCommitsLeaf(std::span<const char> packed);
+   // The same two leaves for a section that is read a piece at a time:
+   // `update` with the section's bytes in order; the leaf is `digest()`
+   Sha256Stream failedEventsLeafOfPieces();
+   Sha256Stream deltaCommitsLeafOfPieces();
 
    // A node. `left` and `right` are each a leaf or a node.
    TreeHash treeNode(const Checksum256& previous,
@@ -95,6 +104,41 @@ namespace psibase
       std::uint32_t     count = 0;
    };
 
+   // The same tree, made once from all its leaves, with every whole node
+   // kept: the path of any leaf is then read and nothing is hashed for it.
+   // For whoever needs many paths of one block.
+   class TransactionTreeLevels
+   {
+     public:
+      TransactionTreeLevels(const Checksum256& previous, std::vector<Checksum256> leaves);
+      std::uint32_t size() const { return count; }
+      TreeHash      root() const;
+      // As transactionTreePath: nothing where there is no such place.
+      std::optional<std::vector<TreeHash>> path(std::uint32_t place) const;
+
+     private:
+      TreeHash over(std::uint32_t a, std::uint32_t b) const;
+
+      TreeHash whole(std::uint32_t level, std::uint32_t j) const;
+
+      // 32 bytes a leaf, and 16 a node: 48 bytes a leaf at most, and
+      // nothing more while the tree is made
+      using Node = std::array<unsigned char, treeNodeBytes>;
+      std::vector<Checksum256> leaves;
+      // nodes[l - 1][j]: the tree over the 2^l leaves from j * 2^l on,
+      // for every j it fits
+      std::vector<std::vector<Node>> nodes;
+      // The trees that end at the last leaf and are not whole, from the
+      // top down: each is the right side of the one before it
+      struct Ragged
+      {
+         std::uint32_t first;
+         TreeHash      hash;
+      };
+      std::vector<Ragged> ragged;
+      std::uint32_t       count = 0;
+   };
+
    // SHA-256(executionRoot ‖ proofHash): 32, 64 or 48 bytes are hashed
    Checksum256 trxHashOf(const TreeHash& executionRoot, const Checksum256& proofHash);
 
@@ -105,6 +149,20 @@ namespace psibase
    std::optional<std::vector<TreeHash>> transactionTreePath(const Checksum256&           previous,
                                                             std::span<const Checksum256> leaves,
                                                             std::uint32_t                place);
+
+   // The lengths of the hashes of the path of the leaf at `place` of
+   // `numberOfLeaves` leaves, from the leaf up: 32 where the other side
+   // is a lone leaf, 16 where it is a node. Nothing if there is no such
+   // leaf.
+   std::optional<std::vector<std::uint8_t>> transactionTreePathLengths(std::uint32_t place,
+                                                                       std::uint32_t numberOfLeaves);
+
+   // A path whose hashes lie one after the other, cut into its hashes.
+   // Nothing if there is no such leaf or the bytes are not exactly as
+   // long as the path of that leaf is.
+   std::optional<std::vector<TreeHash>> splitTransactionTreePath(std::uint32_t         place,
+                                                                 std::uint32_t         numberOfLeaves,
+                                                                 std::span<const char> bytes);
 
    // The root that `leaf` at `place` of `numberOfLeaves` leaves and
    // `path` fold to. Nothing if there is no such place, or the path has

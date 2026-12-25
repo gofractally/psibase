@@ -259,6 +259,7 @@ must find in it:
 | `payload` | the payload of that slot: what the encoder gives for the state |
 | `chain` | the chain id |
 | `records` | for each producer: `producer`, `term`, `votedFor`, `bestConfirm` and `bestPrepared` (`term`, `blockNum`, `id`), `prepares` and `nextPrepares` (`producer`, `signature`; `nextPrepares` may be `null`) |
+| `inclusion-proof.json` | `libraries/psibase/common/tests/inclusion_proof.cpp` (target `psibase-common-tests`), its three test cases tagged `[inclusion-proof]` (which also write the file: `PSIBASE_WRITE_INCLUSION_PROOF_VECTORS=1`). The proof that a transaction is in a block (`packages/system/Transact/include/services/system/InclusionProof.hpp`): for each of eighteen blocks (trees of up to 40 leaves; headers with each optional member a hashed header can have) the packed record, the header's bytes, the block's id, the bytes hashed for the leaf, each step of the fold, the root and the bytes hashed to `trxHash`; `refused`: nineteen byte strings that prove nothing, ten of them records that are changed and nine bytes that are not exactly a record's packing. The record is declared never to change: its packing has no leading length | none yet |
 
 Each side reads the file with the reader its node uses, compares with the
 list, and encodes the state back to `payload`. The Rust test also fails when
