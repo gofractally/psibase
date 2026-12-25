@@ -258,12 +258,29 @@ InclusionProof {
 The type is `SystemService::InclusionProof` in `InclusionProof.hpp` beside this
 service, with the one function that makes it and the one that checks it
 (`checkInclusionProof`). Cases with every value of every step, and records that
-must be refused: `doc/consensus/vectors/inclusion-proof.json`. In JSON a byte
-string is hex and a hash is 64 hex digits, as psio writes them: UPPER-case
-(`A`-`F`). That holds for every hash and byte string of the proof and for a
-`Block`'s `id`; the reply's own `id` is text the service writes, and is
-lower-case. A reader compares bytes, not text, or takes both cases. The vector
-files are lower-case throughout, except where they show the node's JSON.
+must be refused: `doc/consensus/vectors/inclusion-proof.json`.
+
+**The case of hex in the JSON.** Two writers make the hex of a reply. Text the
+service makes itself is lower-case; a hash or a byte string that psio writes
+is UPPER-case (`A`-`F`). Member by member:
+
+| in the push reply | what it is | case |
+|---|---|---|
+| `id` | text made by the service | lower |
+| `head.id`, `block.id` | text made by the service (`PushBlock`) | lower |
+| `refusal.error.trxId`, `refusal.error.bytes` | text made by the service | lower |
+| `proof.siblings`, `proof.proofHash`, `proof.header`, each entry of `proof.subjective` | bytes and a hash, written by psio | UPPER |
+| byte strings and hashes inside `trace` | written by psio | UPPER |
+
+| in the answer of `/tx_proof` | what it is | case |
+|---|---|---|
+| `block.id` | a hash (`TxProofBlock`), written by psio | UPPER |
+| every member of `proof` | as in the push reply | UPPER |
+
+So the block of a push reply is lower-case and the same block in an answer of
+`/tx_proof` is upper-case. A reader compares bytes, not text, or takes both
+cases. The vector files are lower-case throughout, except where they show the
+node's JSON (`json` in `test/tx-proof-vectors.json`).
 
 **The check a reader makes**, with the transaction's id (the SHA-256 of the
 packed transaction it signed):

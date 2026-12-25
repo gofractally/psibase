@@ -577,6 +577,39 @@ TEST_CASE("The node writes hashes and bytes in JSON as upper-case hex", "[tx-pro
          "{\"outcome\":\"unknown\",\"block\":null,\"final\":null,\"proof\":null}");
 }
 
+// PUSH-LEVELS.md, "The case of hex in the JSON": in a push reply the
+// block's id is text the service made (lower-case), the proof's members
+// are written by psio (upper-case)
+TEST_CASE("A push reply's JSON has the block's id in lower case and the proof's hex in upper",
+          "[tx-proof-vectors]")
+{
+   using SystemService::PushBlock;
+   using SystemService::PushReply;
+   const auto  proof = psio::from_pssz<InclusionProof>(joined().packed);
+   const auto  lower = hex(joined().blockId);
+   std::string upperHash = hex(proof.proofHash);
+   for (auto& c : upperHash)
+      if (c >= 'a' && c <= 'f')
+         c = static_cast<char>(c - 'a' + 'A');
+   // (a hash with no letter in it would show nothing)
+   REQUIRE(upperHash != hex(proof.proofHash));
+   REQUIRE(lower.find_first_of("abcdef") != std::string::npos);
+   PushReply reply{.level   = "block",
+                   .outcome = "ok",
+                   .id      = hex(joined().transactionId),
+                   .block   = PushBlock{joined().blockNum, lower},
+                   .proof   = proof};
+   std::vector<char> bytes;
+   psio::to_ijson(reply, bytes);
+   const std::string text{bytes.begin(), bytes.end()};
+   INFO(text);
+   CHECK(text.find("\"id\":\"" + hex(joined().transactionId) + "\"") != std::string::npos);
+   CHECK(text.find("\"block\":{\"number\":" + std::to_string(joined().blockNum) + ",\"id\":\"" +
+                   lower + "\"}") != std::string::npos);
+   CHECK(text.find("\"proofHash\":\"" + upperHash + "\"") != std::string::npos);
+   CHECK(text.find("\"proofHash\":\"" + hex(proof.proofHash) + "\"") == std::string::npos);
+}
+
 TEST_CASE("The vector file of /tx_proof is what this test writes, and reads back",
           "[tx-proof-vectors]")
 {
