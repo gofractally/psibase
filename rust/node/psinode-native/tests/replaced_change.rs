@@ -129,13 +129,7 @@ impl Producing {
 
     fn genesis(&mut self) {
         let transact = wat::parse_str(TRANSACT_WAT).unwrap();
-        let service = |name: AccountNumber, flags: u64, code: &[u8]| GenesisService {
-            service: name,
-            flags,
-            vmType: 0,
-            vmVersion: 1,
-            code: code.to_vec(),
-        };
+        let service = |name: AccountNumber, flags: u64, code: &[u8]| GenesisService::of_module(name, flags, 1, code);
         let data = GenesisActionData {
             debug: None,
             memo: String::new(),
@@ -270,14 +264,10 @@ impl Producing {
 
     /// The rows that make `name` a verify service with `code`.
     fn verify_service(name: &str, code: &[u8]) -> [Put; 2] {
-        let hash = psibase::sha256(code);
+        let stored = CodeByHashRow::of_module(code, 0, 1);
+        let hash = stored.codeHash;
         [
-            Put::CodeByHash(CodeByHashRow {
-                codeHash: hash,
-                vmType: 0,
-                vmVersion: 1,
-                code: code.to_vec(),
-            }),
+            Put::CodeByHash(stored),
             Put::Code(CodeRow {
                 codeNum: account(name),
                 flags: CodeRow::IS_VERIFY,

@@ -774,13 +774,17 @@ impl<R: Read + Seek> PackagedService<R> {
     }
     pub fn get_genesis(&mut self, services: &mut Vec<GenesisService>) -> Result<(), anyhow::Error> {
         for (account, index, info) in &self.services {
-            services.push(GenesisService {
-                service: *account,
-                flags: translate_flags(&info.flags)?,
-                vmType: 0,
-                vmVersion: crate::native_tables::DEFAULT_VM_VERSION,
-                code: read(&mut self.archive.by_index(*index)?)?.into(),
-            })
+            // (Until a package holds its code compressed with its size,
+            // the module is compressed here. The package step of
+            // gofractally/psibase#2480 replaces this line: whoever boots
+            // then hands on what the package holds.)
+            let module = read(&mut self.archive.by_index(*index)?)?;
+            services.push(GenesisService::of_module(
+                *account,
+                translate_flags(&info.flags)?,
+                crate::native_tables::DEFAULT_VM_VERSION,
+                &module,
+            ))
         }
         Ok(())
     }

@@ -66,6 +66,27 @@ impl Chain {
     /// A chain whose genesis record has this debug status and this code
     /// for the conformance service, or what its genesis failed with.
     fn with(name: &str, debug: Option<bool>, conformance: &[u8]) -> Result<Chain, String> {
+        Chain::with_service(name, debug, Chain::conformance_service(conformance))
+    }
+
+    /// The conformance service of a chain's first block, with this module:
+    /// it calls itself in both run modes (gofractally/psibase#2416).
+    fn conformance_service(module: &[u8]) -> GenesisService {
+        GenesisService::of_module(
+            conf(),
+            CodeRow::ALLOW_SUBJECTIVE_MODE | CodeRow::ALLOW_CALLBACK_MODE,
+            1,
+            module,
+        )
+    }
+
+    /// A chain whose first block has this record for the conformance
+    /// service, or what its genesis failed with.
+    fn with_service(
+        name: &str,
+        debug: Option<bool>,
+        conformance: GenesisService,
+    ) -> Result<Chain, String> {
         let scratch = Scratch::new(name);
         let shared = SharedDatabase::open(
             &scratch.join("node"),
@@ -109,30 +130,19 @@ impl Chain {
         self.revision = revision;
     }
 
-    fn genesis(&mut self, debug: Option<bool>, conformance: &[u8]) -> Result<(), String> {
+    fn genesis(&mut self, debug: Option<bool>, conformance: GenesisService) -> Result<(), String> {
         let transact = wat::parse_str(TRANSACT_WAT).unwrap();
-        let service = |name: AccountNumber, flags: u64, code: &[u8]| GenesisService {
-            service: name,
-            flags,
-            vmType: 0,
-            vmVersion: 1,
-            code: code.to_vec(),
-        };
         let data = GenesisActionData {
             debug,
             memo: String::new(),
             services: vec![
-                service(
+                GenesisService::of_module(
                     psibase::TRANSACTION_SERVICE,
                     CodeRow::IS_PRIVILEGED,
+                    1,
                     &transact,
                 ),
-                // It calls itself in both run modes (gofractally/psibase#2416)
-                service(
-                    conf(),
-                    CodeRow::ALLOW_SUBJECTIVE_MODE | CodeRow::ALLOW_CALLBACK_MODE,
-                    conformance,
-                ),
+                conformance,
             ],
         };
         let transaction = Transaction {
@@ -323,12 +333,7 @@ fn write_console_is_imported_on_a_debug_chain_only() {
             .unwrap()
     };
     let status_key = psio::to_key(&psibase::status_key());
-    let code_row = psibase::CodeByHashRow {
-        codeHash: psibase::sha256(CONFORMANCE_DEBUG_WASM),
-        vmType: 0,
-        vmVersion: 1,
-        code: CONFORMANCE_DEBUG_WASM.to_vec(),
-    };
+    let code_row = psibase::CodeByHashRow::of_module(CONFORMANCE_DEBUG_WASM, 0, 1);
     let set_code = put(&psio::to_key(&code_row.key()), &psio::to_pssz(&code_row));
 
     // A genesis service that imports it, on a chain that is not one
@@ -399,6 +404,146 @@ fn write_console_is_imported_on_a_debug_chain_only() {
         );
     }
     assert!(status(&chain).is_debug());
+}
+
+/// The data of a run of the conformance service that opens the native
+/// database to read and write and puts one row.
+fn native_put(key: &[u8], value: &[u8]) -> Vec<u8> {
+    let word = |data: &mut Vec<u8>, n: u32| data.extend_from_slice(&n.to_le_bytes());
+    let bytes = |data: &mut Vec<u8>, b: &[u8]| {
+        data.extend_from_slice(&(b.len() as u32).to_le_bytes());
+        data.extend_from_slice(b);
+    };
+    let mut data = MAGIC.to_vec();
+    word(&mut data, 11);
+    word(&mut data, 2);
+    bytes(&mut data, &[]);
+    word(&mut data, 3);
+    word(&mut data, 16);
+    word(&mut data, 0);
+    bytes(&mut data, key);
+    bytes(&mut data, value);
+    word(&mut data, 0);
+    data
+}
+
+/// Stored code (doc/consensus/claims.md, section 5): a code row holds one
+/// Brotli stream that inflates to exactly the size the row states, within
+/// the limit, or the write fails and its transaction with it. The cases
+/// are those of `stored-code.json`, which the C++ node reads too. The
+/// first block's code is held to the same.
+#[test]
+fn a_code_row_is_held_to_the_size_stated_for_it() {
+    const ABOVE: &str = "the code states a size above the limit for a module";
+    const OTHER_SIZE: &str = "the code does not inflate to the size stated for it";
+    const NOT_A_STREAM: &str = "the code is not one complete Brotli stream";
+    let file: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../doc/consensus/vectors/stored-code.json"
+    ))
+    .unwrap();
+    let mut chain = Chain::new("stored-code");
+    chain.set_privileged(true);
+    let row_of = |code: &[u8], stated: u32, vm_type: u8| {
+        let row = psibase::CodeByHashRow {
+            codeHash: psibase::sha256(code),
+            vmType: vm_type,
+            vmVersion: 1,
+            inflatedSize: stated,
+            code: code.to_vec(),
+        };
+        native_put(&psio::to_key(&row.key()), &psio::to_pssz(&row))
+    };
+
+    // The vector's cases, as rows of a kind of code the chain does not run
+    // (vmType 1): held to the stream and the size, and to nothing else.
+    let (mut taken, mut refused) = (0, 0);
+    for case in file["stated"].as_array().unwrap() {
+        let name = case["name"].as_str().unwrap();
+        let code = unhex(case["code"].as_str().unwrap());
+        let stated = u32::try_from(case["inflatedSize"].as_u64().unwrap()).unwrap();
+        let error = chain.run(row_of(&code, stated, 1)).error_text();
+        match case["outcome"].as_str().unwrap() {
+            "accepted" => {
+                assert_eq!(error, None, "{name}");
+                taken += 1;
+            }
+            "refused" => {
+                let why = if stated > psibase::MAX_INFLATED_CODE {
+                    ABOVE.to_string()
+                } else {
+                    psibase::stored_module(&code, stated)
+                        .expect_err(name)
+                        .to_string()
+                };
+                assert_eq!(error.as_deref(), Some(why.as_str()), "{name}");
+                refused += 1;
+            }
+            other => panic!("{name}: outcome {other}"),
+        }
+    }
+    assert!(taken >= 3 && refused >= 10, "{taken} accepted, {refused} refused");
+
+    // A module the chain runs: the same, and then the admission rule.
+    let module = CONFORMANCE_WASM;
+    let size = module.len() as u32;
+    let code = psibase::compress_code_quick(module);
+    assert_eq!(chain.run(row_of(&code, size, 0)).error_text(), None);
+    for wrong in [size - 1, size + 1, 0] {
+        assert_eq!(
+            chain.run(row_of(&code, wrong, 0)).error_text().as_deref(),
+            Some(OTHER_SIZE),
+            "{wrong} stated for {size}"
+        );
+    }
+    assert_eq!(
+        chain
+            .run(row_of(&code, psibase::MAX_INFLATED_CODE + 1, 0))
+            .error_text()
+            .as_deref(),
+        Some(ABOVE)
+    );
+    // The module as it was built, not compressed, is not code.
+    let plain = chain.run(row_of(module, size, 0)).error_text();
+    assert!(
+        matches!(plain.as_deref(), Some(NOT_A_STREAM) | Some(OTHER_SIZE)),
+        "{plain:?}"
+    );
+    // Bytes that are no module, compressed and at their size: the stream
+    // and the size are right, and admission refuses them.
+    let no_module = psibase::compress_code_quick(b"not a module");
+    let admission = chain
+        .run(row_of(&no_module, 12, 0))
+        .error_text()
+        .expect("bytes that are no module are not admitted");
+    assert!(
+        ![ABOVE, OTHER_SIZE, NOT_A_STREAM].contains(&admission.as_str()),
+        "{admission}"
+    );
+    assert_eq!(chain.run(row_of(&no_module, 12, 1)).error_text(), None);
+
+    // The first block: its services' code is held to the same.
+    let service = |stated: u32| GenesisService {
+        inflatedSize: stated,
+        ..Chain::conformance_service(module)
+    };
+    assert!(Chain::with_service("stored-code-first", None, service(size)).is_ok());
+    for (wrong, why) in [
+        (size + 1, OTHER_SIZE),
+        (size - 1, OTHER_SIZE),
+        (psibase::MAX_INFLATED_CODE + 1, ABOVE),
+    ] {
+        let refused = Chain::with_service("stored-code-first-refused", None, service(wrong)).err();
+        assert_eq!(refused.as_deref(), Some(why), "{wrong} stated for {size}");
+    }
+    let plain = GenesisService {
+        code: module.to_vec(),
+        ..Chain::conformance_service(module)
+    };
+    let refused = Chain::with_service("stored-code-first-plain", None, plain).err();
+    assert!(
+        matches!(refused.as_deref(), Some(NOT_A_STREAM) | Some(OTHER_SIZE)),
+        "{refused:?}"
+    );
 }
 
 /// What the C++ answers do not cover, because a chain service cannot reach

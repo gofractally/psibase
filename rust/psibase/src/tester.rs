@@ -376,8 +376,11 @@ impl Chain {
         let root_host = "\0";
         for mut package in packages {
             for (account, info, code) in package.services() {
-                let hash: [u8; 32] = Sha256::digest(&code).into();
-                let code_hash: Checksum256 = hash.into();
+                // (the package step of gofractally/psibase#2480: a package
+                // then holds this row's code and size, and nothing is
+                // compressed here)
+                let code_by_hash_row = CodeByHashRow::of_module(&code, 0, 0);
+                let code_hash: Checksum256 = code_by_hash_row.codeHash.clone();
 
                 let code_row = CodeRow {
                     codeNum: *account,
@@ -388,12 +391,6 @@ impl Chain {
                 };
                 let key = code_row.key();
                 self.kv_put(DbId::NativeSubjective, &key, &code_row);
-                let code_by_hash_row = CodeByHashRow {
-                    codeHash: code_hash,
-                    vmType: 0,
-                    vmVersion: 0,
-                    code: code.into(),
-                };
                 let key = code_by_hash_row.key();
                 self.kv_put(DbId::NativeSubjective, &key, &code_by_hash_row);
 

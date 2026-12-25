@@ -105,13 +105,7 @@ impl Chain {
             writer,
             revision,
         };
-        let service = |name: AccountNumber, flags: u64, code: Vec<u8>| GenesisService {
-            service: name,
-            flags,
-            vmType: 0,
-            vmVersion: 1,
-            code,
-        };
+        let service = |name: AccountNumber, flags: u64, code: Vec<u8>| GenesisService::of_module(name, flags, 1, &code);
         let mut data = GenesisActionData {
             debug: None,
             memo: String::new(),

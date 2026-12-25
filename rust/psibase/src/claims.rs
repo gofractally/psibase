@@ -231,8 +231,22 @@ pub fn inflated_size(code: &[u8], limit: u64) -> Result<u64, NotCode> {
 /// another hash and another id: to compare deployed code with a build,
 /// inflate and compare the modules, never the ids.
 pub fn compress_code(module: &[u8]) -> Vec<u8> {
+    compress_code_at(module, 11)
+}
+
+/// A module as code, made quickly (the encoder's quality 2): for a row
+/// that is made where it is used and whose bytes nobody else has to make
+/// again (a test's service, a service of the node's own). It is code like
+/// any other, with OTHER bytes than [`compress_code`] gives, so another
+/// hash and another id. Code that is published is made by
+/// [`compress_code`].
+pub fn compress_code_quick(module: &[u8]) -> Vec<u8> {
+    compress_code_at(module, 2)
+}
+
+fn compress_code_at(module: &[u8], quality: i32) -> Vec<u8> {
     let params = brotli::enc::BrotliEncoderParams {
-        quality: 11,
+        quality,
         lgwin: 24,
         large_window: false,
         size_hint: module.len(),

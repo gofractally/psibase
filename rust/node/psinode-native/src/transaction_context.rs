@@ -533,10 +533,16 @@ impl TransactionContext {
                         .borrow_mut()
                         .insert(service.service);
                 }
+                // The first block's code is held to the checks of any
+                // stored code: one stream, the stated size, admission.
+                let module = crate::native_functions::stored_code_module(
+                    &service.code,
+                    service.inflatedSize,
+                )?;
                 if service.vmType == 0 {
                     self.admit_code(
                         &psibase::sha256(&service.code),
-                        &service.code,
+                        &module,
                         service.vmVersion,
                         false,
                     )?;
@@ -546,6 +552,7 @@ impl TransactionContext {
                     service.service,
                     service.vmType,
                     service.vmVersion,
+                    service.inflatedSize,
                     &service.code,
                 )?;
             }

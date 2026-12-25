@@ -59,13 +59,8 @@ fn set_consensus(data: ConsensusData) {
 
 fn set_verify(service: AccountNumber, code: Vec<u8>) {
     let native = native();
-    let codeHash = psibase::sha256(&code);
-    let by_hash = CodeByHashRow {
-        codeHash: codeHash.clone(),
-        vmType: 0,
-        vmVersion: 0,
-        code,
-    };
+    let by_hash = CodeByHashRow::of_module(&code, 0, 0);
+    let codeHash = by_hash.codeHash.clone();
     kv_put(&native, &by_hash.key(), &by_hash);
     let row = CodeRow {
         codeNum: service,

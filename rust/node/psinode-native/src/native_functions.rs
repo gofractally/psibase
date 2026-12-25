@@ -377,10 +377,33 @@ fn admit_stored_code(tc: &TransactionContext, key: &[u8], value: &[u8], local: b
     let Ok(code) = psio::pssz::try_from_pssz_trusted::<CodeByHashRow>(value) else {
         return Ok(());
     };
+    // Every code row holds one Brotli stream that inflates to exactly the
+    // size stated for it; a module the chain runs (vmType 0) is then held
+    // to the admission rule, as before.
+    let module = stored_code_module(&code.code, code.inflatedSize)?;
     if code.vmType != 0 {
         return Ok(());
     }
-    tc.admit_code(&code.codeHash, &code.code, code.vmVersion, local)
+    tc.admit_code(&code.codeHash, &module, code.vmVersion, local)
+}
+
+/// The refusal of code whose stated size is above the limit (the
+/// library's provisional limit, until the chain sets another).
+pub(crate) const CODE_ABOVE_THE_LIMIT: &str = "the code states a size above the limit for a module";
+
+/// THE NODE'S CHECK OF STORED CODE (doc/consensus/claims.md, section 5):
+/// the module `code` holds, where `code` is one Brotli stream that
+/// inflates to exactly `inflated_size` bytes and that size is within the
+/// limit. Never more than the stated size is inflated. A refusal fails
+/// the write, and with it the transaction (C++ `storedCodeModule`).
+pub(crate) fn stored_code_module(code: &[u8], inflated_size: u32) -> Result<Vec<u8>> {
+    check_as(
+        inflated_size <= psibase::MAX_INFLATED_CODE,
+        Cause::Code,
+        CODE_ABOVE_THE_LIMIT,
+    )?;
+    psibase::stored_module(code, inflated_size)
+        .map_err(|why| Error::caused(Cause::Code, why.to_string()))
 }
 
 fn verify_remove_code_by_hash_row(tc: &TransactionContext, value: &[u8]) {

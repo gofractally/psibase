@@ -603,15 +603,49 @@ impl CodeRow {
     psio::Serde,
 )]
 pub struct CodeByHashRow {
+    /// SHA-256 of `code`, the COMPRESSED bytes
     pub codeHash: Checksum256,
     pub vmType: u8,
     pub vmVersion: u8,
+    /// What `code` inflates to, in bytes, as whoever stored it stated.
+    /// The node checks it when the row is written
+    /// (doc/consensus/claims.md, section 5).
+    pub inflatedSize: u32,
 
+    /// The module, compressed: one Brotli stream
     pub code: Vec<u8>,
 }
 
 impl CodeByHashRow {
     pub const DB: DbId = DbId::Native;
+
+    /// The row of `code`, which is a module already compressed and
+    /// inflates to `inflated_size` bytes. Nothing is checked here: the
+    /// node checks the row when it is written.
+    pub fn of_code(code: Vec<u8>, inflated_size: u32, vm_type: u8, vm_version: u8) -> Self {
+        CodeByHashRow {
+            codeHash: crate::sha256(&code),
+            vmType: vm_type,
+            vmVersion: vm_version,
+            inflatedSize: inflated_size,
+            code,
+        }
+    }
+
+    /// The row of a module that is compressed here, quickly
+    /// ([`crate::compress_code_quick`]): for a test's service or a service
+    /// of the node's own. Published code is compressed once, by its
+    /// builder, and comes here through [`CodeByHashRow::of_code`].
+    pub fn of_module(module: &[u8], vm_type: u8, vm_version: u8) -> Self {
+        let size = u32::try_from(module.len()).expect("a module is under 4 GiB");
+        Self::of_code(crate::compress_code_quick(module), size, vm_type, vm_version)
+    }
+
+    /// The module the row holds: `code` inflated, which must come to
+    /// exactly `inflatedSize` bytes.
+    pub fn module(&self) -> Result<Vec<u8>, crate::NotCode> {
+        crate::stored_module(&self.code, self.inflatedSize)
+    }
     pub fn key(&self) -> (NativeTable, NativeIndex, Checksum256, u8, u8) {
         (
             CODE_BY_HASH_TABLE,
