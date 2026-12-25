@@ -22,6 +22,7 @@ if(DEFINED IS_NATIVE)
         block_sections.cpp
         delta_attest.cpp
         state_checksum.cpp
+        transaction_tree.cpp
         push_refusal.cpp
         zip.cpp
     )
