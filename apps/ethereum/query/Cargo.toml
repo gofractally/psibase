@@ -15,4 +15,5 @@ serde.workspace = true
 serde_json.workspace = true
 ethbridge = { path = "../service" }
 ethrelay = { path = "../../eth-relay/service" }
+ethrelay-core = { path = "../../eth-relay/core" }
 signing = { path = "../../signing/service" }

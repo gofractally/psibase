@@ -28,6 +28,15 @@
 //! never reads a name, or anything else, from a coin's contract: all it
 //! knows of a coin is what the vault's `Registered` event said.
 //!
+//! WHAT A WALLET SHOWS OF A TOKEN is registered with the token service
+//! where the token is made (`tokens.describe`), and no wallet asks the
+//! bridge's own code for it: ETH's is [`DESCRIPTION`]; a coin's is its
+//! contract's address, whole and in the checksum form
+//! ([`coin_description`]), which is all the bridge can say of it for
+//! certain. The `eth` account may put other words there when it names the
+//! coin. What the bridge holds for an account is named [`HELD_NAME`]
+//! (`tokens.nameKind`).
+//!
 //! WHAT IS KEPT, AND FOR HOW LONG. A credited deposit, a finished request
 //! (paid or cancelled) and a settled batch are history: each is kept
 //! [`RETENTION_SECONDS`] (548 days) from when it was credited, finished or
@@ -68,6 +77,24 @@ pub const TOKEN_NAME: &str = "eth";
 pub const GIVEN_UP: tokens::TokenSettings = tokens::TokenSettings::UNRECALLABLE
     .with(tokens::TokenSettings::UNFREEZABLE)
     .with(tokens::TokenSettings::UNCANCELLABLE);
+/// What ETH's token is, in the bridge's words: a wallet shows it beside
+/// the token's unique name (`tokens.describe`: at most 60 characters). No
+/// token of the bridge has a display name or words for a coin's rim: each
+/// is shown by its unique name.
+pub const DESCRIPTION: &str = "Ether, kept 1 for 1 by the bridge";
+/// The bridge's name for what it holds for an account ([`HELD`]): a wallet
+/// shows it under the bridge's account name where it would otherwise say
+/// the kind's number (`tokens.nameKind`: at most 24 bytes). They are the
+/// words of the app's own Bridge screen, and the Bitcoin bridge's.
+pub const HELD_NAME: &str = "Held for you";
+/// What a coin's token is, in the bridge's words: the contract it stands
+/// for, whole, as an Ethereum wallet writes it (56 characters of the 60 a
+/// description may have). A contract's own name and symbol are a
+/// stranger's words, and an address cut short can be imitated: this is
+/// what a person compares before they trust a coin's name.
+pub fn coin_description(contract: &EthAddress) -> String {
+    format!("Ethereum coin {}", bridge::address_text(contract))
+}
 /// The decimals of ETH, and the places its units have here (one is 10 gwei).
 pub const ETH_DECIMALS: u8 = 18;
 pub const ETH_PLACES: u8 = 8;
@@ -1002,6 +1029,11 @@ pub mod service {
         );
         t.setState(token, tokens::STATE_REJECT);
         t.setOffer(token, HELD, Some(HELD_SETTINGS));
+        // WHAT A WALLET SHOWS OF IT is registered with the token service,
+        // once, here: what the token is, and the name of what the bridge
+        // holds for an account (of every coin: the kind is one).
+        t.describe(token, String::new(), DESCRIPTION.into(), String::new());
+        t.nameKind(HELD.0, HELD_NAME.into());
         let c = Config {
             chain_id,
             deployment,
@@ -1036,8 +1068,9 @@ pub mod service {
     /// proves the vault's `Registered` event (in the Ethereum block
     /// `block`), once for each coin. Makes the coin's token, with the
     /// places the vault fixed as its precision and NO NAME (the `eth`
-    /// account names it, once, with the token service's `setName`), and
-    /// answers the token's number.
+    /// account names it, once, with the token service's `setName`), says
+    /// what it is to the token service (the contract's address:
+    /// [`coin_description`]), and answers the token's number.
     #[action]
     fn register(block: String, fact_json: String) -> u32 {
         let c = live();
@@ -1057,6 +1090,14 @@ pub mod service {
         );
         t.setState(token, tokens::STATE_REJECT);
         t.setOffer(token, HELD, Some(HELD_SETTINGS));
+        // What a wallet shows of it until the `eth` account says more:
+        // the contract it stands for.
+        t.describe(
+            token,
+            String::new(),
+            coin_description(&r.coin),
+            String::new(),
+        );
         let coin = Coin {
             token,
             contract: r.coin,

@@ -33,17 +33,27 @@ apps/ethereum/
     api/                its interface, and the schema a view's queries are prepared against
                         (schema.bin; schema.graphql is the same with every field described)
     src/queries.rs      what it asks the query service, and how it applies the service's events
-    src/wallet.rs       the account's own Ethereum wallet (addresses, what they hold, sending, coins, nodes)
+    src/wallet.rs       the account's own Ethereum wallet (addresses, what they hold, sending, coins, nodes,
+                        beacon nodes)
     src/evm.rs          Ethereum's forms for it: 256-bit numbers, RLP, a type 2 transaction, an address, JSON-RPC
+    src/own.rs          a deposit the person brings over themselves: moving in from the wallet, following a
+                        deposit, making its proof, publishing it (see "A deposit the person brings over")
+    src/evidence.rs     a proof step made from what an Ethereum node and a beacon node answer, and checked
+    src/trie.rs         Ethereum's receipts trie, built of a block's receipts, with the proof of one
     tests/              the plugin behind a played host (live.rs, prove.rs), and its schema;
                         wallet.rs: the wallet behind a played vault, a played `outside` call and a played node,
                         and against the development node; wallet_host/: what plays them;
+                        own.rs: a deposit brought over, against the development node and its test beacon
+                        chain, with the relay's and the bridge's own rules as the chain; evidence.rs: each
+                        check against the relay's own validator; data/: slices of real blocks (its README)
                         page_queries.rs: what it answers the page's queries, kept as the page's fixtures
   cli/                the terminal view: a second view of the plugin  -> cli/cli.wasm.br
     tests/screen.rs     the view's queries opened on the plugin itself, its screen read as text
+    tests/fixtures/     the plugin's own answers of a deposit brought over (client-plugin/tests/own.rs writes them)
   site/               the page: a third view of the plugin (React), five screens  -> site/
-    src/queries/        its six queries, prepared when it is built (tools/page-queries.mjs -> src/generated/)
+    src/queries/        its eight queries, prepared when it is built (tools/page-queries.mjs -> src/generated/)
     src/components/     the sheets of the Bridge screen (Move in, Move out, Bring another token, a batch),
+                        the Wallet's Move in, the deposits a person brings over, the beacon nodes,
                         and how a coin, an address, an amount and a call are drawn: one place each
     src/fixtures/       the plugin's own bytes for each state the page draws: what its tests read
     src/lib/            the plugin's calls, an amount of the bridge's token, an amount of a coin,
@@ -57,16 +67,18 @@ apps/ethereum/
   offchain/fixtures/  makes the test evidence: the vault run in an EVM (its own workspace; native, NOT deployed)
     tests/vault_rules.rs  the vault's rules, held in that EVM against the hostile coin and receiver
   offchain/devnode/   a TEST TOOL: a development Ethereum node in memory, for the wallet's tests and walk;
-                      in its evidence mode it serves the test evidence's own chain
+                      in its evidence mode it serves the test evidence's own chain, and with `--beacon`
+                      a TEST beacon chain around its blocks, for a deposit a person brings over
                       (a member of that workspace; native, NOT deployed, built only by ./build.sh devnode)
   tools/              page-queries.mjs (prepares the page's queries), app-folder.mjs (lays out ethereum.app/)
   tests/              the first-time walk on a real chain (the fourth of tools/check-app's checks)
     walk.sh             the set-up, from the command line; then the two below
     browser.mjs         a person in a browser: the page in Home's frame, the money flow of three coins
                         watched on it (the test evidence's own three batches); then her own Ethereum
-                        wallet, against the development node behind an https front
+                        wallet, against the development node behind an https front; and in it the
+                        deposits she moves in from the Wallet and brings over herself, with no relayer
     terminal.mjs        `clpsi open eth` beside the open page, as the same account: a coin's request
-                        asked in one shows in the other
+                        asked in one shows in the other; a deposit brought over by its hash
     side.sh, lib.sh     everybody else, one step at a time, and the command line's own checks;
                         the development node's faucet
   build.sh            ./build.sh makes ethereum.app/; ./build.sh test
@@ -82,7 +94,7 @@ the tool that prepares its queries).
 
 ```sh
 ./build.sh                        # everything, then ethereum.app/
-./build.sh test                   # the rules (5), the test evidence (27), the development node (17), the plugin (65), the page (100), the terminal view (14), 9 tests on a simulated chain
+./build.sh test                   # the rules (5), the test evidence (30), the development node (28), the plugin (96, and one that is run by hand), the page (112), the terminal view (17), 10 tests on a simulated chain
 ./build.sh fixtures               # writes the Ethereum test evidence again (see below)
 ./build.sh devnode                # builds the development Ethereum node, a TEST TOOL (see below)
 ../../tools/check-app ethereum    # the four checks; deploys signing and eth-relay first
@@ -136,6 +148,7 @@ path and never writes.
 | `batches` | anybody | the newest 20 batches, each with its payments and without their requests |
 | `batch(nonce)` | anybody | the batch (as `batches` answers it), for each signer whether its provider has published its signature (asked of the signing app, as of the read), and the call once two are gathered |
 | `credited(ids)` | anybody | for each of at most 32 of the vault's deposit ids, whether it is credited (from the guard, so also for a deposit whose row is gone) |
+| `relay` | anybody | what the Ethereum relay holds that a proof of finality must agree with, as the relay answers it (its `findState`): the network as JSON, the period, that period's committee's root and the next one's, the finalized slot and root; null before the relay is set up |
 
 `mine` and `held` asked by another account, by nobody, through another
 app's host or through `/proxy/` are refused in the same words. A batch's
@@ -281,9 +294,12 @@ step fails with nothing published.
 ### The views
 
 - **The terminal view** (`cli/`, `clpsi open eth`): six screens (Bridge,
-  Deposit, Withdraw, Activity, Explorer, Relay), all drawn from five live
+  Deposit, Withdraw, Activity, Explorer, Relay), all drawn from six live
   queries of the plugin (`cli/src/queries.rs`). It has no fetch, cache or
-  event handler, and no key that reads again. EVERY COIN: the first
+  event handler, and no key that reads this network again (`r` on the
+  Deposit screen asks the plugin to read ETHEREUM, for a deposit the
+  person brings over: "A deposit the person brings over themselves").
+  EVERY COIN: the first
   screen lists the coins, one line each (its label; what is held of it,
   what is in the vault and what is locked, with the coin's own places),
   and under a coin nobody named its contract and, in quotes, what that
@@ -299,7 +315,7 @@ step fails with nothing published.
   plugin learns that this client has no vault.)
 - **The page** (`site/`, at `eth.<network>`, drawn in Home's frame; opened
   as a tab of its own it hands the tab to Home at the same place): five
-  screens, all drawn from six live queries of the plugin
+  screens, all drawn from eight live queries of the plugin
   (`site/src/queries/`, prepared when the page is built against
   `client-plugin/api/schema.bin`) and read through the generated types.
   Its places are Wallet, Bridge, Relay and a gear, Settings; About is
@@ -343,8 +359,9 @@ step fails with nothing published.
   coins of its own: the coins on the screen are those of the plugin's
   answer now. Of the bridge it calls seven of the plugin's functions
   (`withdraw`, `cancel`, `deposit_call`, `approve_call`, `register_call`,
-  `batch_call`, `claim_call`), of the wallet the eleven below, and no
-  other plugin. Nothing in it reads again by itself: where a query ended
+  `batch_call`, `claim_call`), of the wallet the eleven below, of a
+  deposit the person brings over the nine of that part, and no other
+  plugin. Nothing in it reads again by itself: where a query ended
   or is not followed there is "Read again", which opens it again. What it
   works out for itself is one sum (the amount and the coin's fee, both
   the plugin's), an amount of a coin written and read with that coin's
@@ -360,14 +377,15 @@ step fails with nothing published.
 | (Ethereum) the coin's `approve(vault, amount)` | `approve_call(token, amount)`: shown, not sent | Deposit (2) `d`, the first of a coin's two calls | Bridge, Move in, "1. Allow the vault" |
 | (Ethereum) `vault.register(coin)` | `register_call(contract)`: shown, not sent | Deposit (2) `b` | Bridge, Bring another token |
 | `register(block, fact)` with its evidence: anybody proves a coin's registration | `prove(steps)`, where the event is the vault's own | Relay (6) `p`, a file's path | |
-| `deposit(block, fact)` with its evidence | `prove(steps)` | Relay (6) `p` | |
+| `deposit(block, fact)` with its evidence | `prove(steps)`; `deposit_bring(hash)`, with the proof the plugin made itself | Relay (6) `p`; Deposit (2) `o` | Wallet and Bridge, a deposit's "Bring it over" |
+| (Ethereum) the same deposit and approve, SENT: signed by the person's vault | `movein_quote`, `movein_send` | (a terminal has no vault) | Wallet, Move in |
 | `withdraw(token, receiver, amount)` | `withdraw(token, address, amount)` | Withdraw (3) `w`, of the coin chosen | Bridge, Move out |
 | `cancel(request)` | `cancel(request)` | Activity (4) `c` | Bridge, a row's Cancel |
 | `makeBatch()` | `make_batch()` | Relay (6) `m` | |
 | `gather(batch, signer)` | `gather(batch, signer)` | a batch on Explorer (5), `g` | |
 | (Ethereum) `vault.execute(...)` | `batch_call(nonce)`: shown, not sent | a batch, `x` | Bridge, a row's batch |
 | (Ethereum) `vault.claimFor(coin, recipient)` | `claim_call(token, recipient)`: shown, not sent | Relay (6) `c` (of the coin chosen); Activity (4), what the vault keeps, `c` | Bridge, a kept payment's Claim |
-| `complete(batch, block, fact)`, `relay(fact, child)` with their evidence | `prove(steps)` | Relay (6) `p` | |
+| `complete(batch, block, fact)`, `relay(fact, child)` with their evidence | `prove(steps)`; `relay` also by `deposit_bring`, for the finality and the headers under a deposit | Relay (6) `p`; Deposit (2) `o` | a deposit's "Bring it over" |
 | `clean(n)`: anybody removes up to 64 expired records | | | |
 | `requestKeys`, `init` | the service account's own, once: not a user's | | |
 
@@ -471,9 +489,8 @@ contract's address: any contract may say "USDT". A contract that answers
 no decimals has none, and an amount of it is the whole number it is.
 
 **What is NOT in this part.** Coins that came in are seen only as what
-an address holds: there is no list of them. Moving in to the bridge from
-this wallet (the bridge's Move in still shows a call for a wallet of the
-person's own). Any proof of what a node says, and the beacon servers. A
+an address holds: there is no list of them. Any proof of what a node says
+an address holds (a deposit into the bridge is proven: the next part). A
 single raw private key; a Ledger's other path; a BIP39 passphrase.
 Speeding up or cancelling a send, and any contract call but an ERC20
 `transfer`. A send whose outcome the node did not say (it stopped
@@ -548,6 +565,289 @@ that page depends on. Using it here would mean building this page from
 another app's source, or copying the file: so Receive shows the address
 in text, with Copy, and no picture.
 
+## A deposit the person brings over themselves
+
+A deposit is credited when its proof is published here. Anybody may
+publish it; **the person can do it themselves, from this app, and rely on
+nobody else** (`client-plugin/src/own.rs`, `src/evidence.rs`,
+`src/trie.rs`). The Wallet moves a coin in with one review and one press;
+a deposit sent from any wallet is named by its transaction's hash; and
+when Ethereum has made it final, one press ("Bring it over") publishes the
+proof, and the bridge credits the account the deposit names. Whoever
+publishes is paid the publisher's part of the bridge's fee
+(`publisherBps` of it: half, as the walk's bridge is set up), so here that
+part is the person's own.
+
+**Nothing is read because time passed.** A deposit's state changes only by
+a read the person caused: a screen that lists deposits was opened, the
+person came back to it (the page library's `dock.onVisibility`), or "Read
+again" was pressed. A row says when to come back. No timer, no event and
+no live query's own answer reaches an outside host; a test holds every
+request the played client saw to the intent it was asked in
+(`tests/own.rs`, `REACH`), with a quarter of an hour of the client's clock
+gone by while two deposits are on their way.
+
+| Intent | Asks | Does |
+|---|---|---|
+| `movein_quote(from, token, units)` | an Ethereum node | THE REVIEW, with nothing signed: the address's count, what it holds, the fees and, for a coin, what the vault may already take of it (`allowance`). Answers every Ethereum transaction the press would send, in order, each in words with the most its fee can be; the bridge's fee, the publisher's part of it, and what the account is credited. Refused in words: more than the address holds, no ETH for the fees, what the node says would fail |
+| `movein_send(from, token, units)` | the vault (`vault_sign`, ONE asking for all the transactions), then that node | sends exactly what was last reviewed for these three, each transaction in order (`eth_sendRawTransaction`), and lists the deposit as sent. The review is taken by the call: a second one finds none and sends nothing |
+| `deposit_add(hash)` | as `deposit_read` | lists the deposit of that Ethereum transaction (64 hex digits, with or without `0x`) and reads |
+| `deposit_read()` | an Ethereum node; a beacon node where finality has to be proven | ONE READ of every deposit on the list that is not over: below. Publishes nothing |
+| `deposit_bring(hash)` | nobody outside | BRING IT OVER: publishes the proof the last read made, and nothing else. Refused where no proof is ready, and while one is under way |
+| `deposit_forget(hash)` | nobody | takes a deposit off the list |
+| `beacons_pick(address)`, `beacons_own(address)`, `beacons_next(on)` | nobody | the beacon nodes, as `servers_*` are the Ethereum nodes |
+
+**For a coin a move in is two or three transactions**: where the vault is
+already allowed an unspent amount that is not the one asked, that
+allowance is set to nothing first (Tether's contract refuses to change an
+allowance that is not zero); then the coin's `approve(vault, amount)` for
+exactly the amount; then the vault's `depositToken`. An allowance that is
+already exactly the amount is not asked for again. For ETH it is the
+vault's `deposit` alone. The node cannot estimate a transaction that
+follows one not yet in a block, so the gas of an `approve` after a reset
+(100,000) and of a `depositToken` after an `approve` (300,000) are STATED
+BOUNDS; what is not used is not paid for.
+
+**One read** (`deposit_read`), for each deposit that is not over:
+
+1. Its receipt, from the Ethereum node picked. No receipt: sent, not in a
+   block. A transaction that failed, or one that holds no `Deposit` event
+   OF THE BRIDGE'S OWN VAULT by the bridge's own rule
+   (`ethbridge_core::deposit`, the function the service reads a proof
+   with): nothing to bring over, in words.
+2. The bridge's query service: which of the deposits it has credited
+   (`credited(ids)`, asked 32 at a time, which is that query's own bound:
+   one that is credited, by anybody's proof, is not proven again), and
+   what the relay holds that a proof of finality must agree with
+   (`relay`: its network, its period's committee and the next one's, its
+   finalized block). A transaction that made MORE THAN 32 deposits is
+   said to be more than a proof from an app brings over at once, and that
+   a relayer can bring them over. The headers the relay holds are the
+   relay's own plugin's live answer: no node is asked for them.
+3. Where the relay holds a block at or after the deposit's and is not
+   about to go stale, the proof walks back from that block and NO BEACON
+   NODE IS ASKED. Otherwise the beacon node is asked twice: its newest
+   finality update (`/eth/v1/beacon/light_client/finality_update`), and
+   the updates from the period before the relay's through the newest
+   finality's own period (`/eth/v1/beacon/light_client/updates`). The
+   second is where the keys of the committee that signed come from (a
+   period's committee is the one the period before names as the next),
+   and they are part of the proof; and where the relay is one or more
+   sync-committee periods behind, each of those periods' updates is a
+   step that brings it through. Each is held to the network and the
+   committee THE RELAY holds, never to what the beacon node names, and to
+   everything the relay's validator checks but the committee's signature
+   (below). A finalized block before the deposit's: "In Ethereum block N.
+   Ethereum has made final up to block M", and when to come back.
+   HOW FAR BEHIND A RELAY MAY BE is the relay's own word, not a number
+   here: it takes no finality once it has gone longer without one than
+   it trusts one for (`expiresAt`, as its plugin shows it; its operator
+   sets it up anew then). From two minutes before that moment the row
+   says so and nothing is offered. A beacon node whose newest finality is
+   more than seven periods after the relay's is refused as not of now
+   (seven periods are the longest a relay can be set to trust).
+   FROM GLOAS, by the relay's schedule, a finality update names the
+   Ethereum block it builds on by its hash and nothing more of it: that
+   block's header is asked of the person's Ethereum node
+   (`eth_getBlockByHash`), held here to that hash, and carried in the
+   step. A node that does not have the block, or answers another for it,
+   is said of that node by its name.
+4. The execution headers from that block back to the deposit's, asked 16
+   at a time, EACH ENCODED AND HASHED HERE and held to the hash its child
+   names (a node's own `hash` member is not read). At most 128 in one
+   proof: a deposit further back takes a second read and press, and the
+   row says so.
+5. Every receipt of the deposit's block, asked 24 at a time
+   (`eth_getTransactionReceipt`: a whole block's `eth_getBlockReceipts`
+   does not fit a client's 1 MiB in general); a batch whose answer is
+   longer is asked in two halves, down to one receipt. The receipts' trie
+   is built here (`src/trie.rs`) and ITS ROOT MUST BE THE ONE THE PROVEN
+   HEADER NAMES, before anything is offered. A node that left a receipt
+   out, changed one or answered another block's costs the person the read
+   and nothing else. Then the receipt's proof, checked as the relay's
+   validator checks it (`ReceiptProof::check`), whose fact must be that
+   deposit by the bridge's rule.
+
+The row then says "proof ready", and what the press sends: how many proof
+steps in how many transactions.
+
+**What a row proves, and what is the node's word.** Until a row says
+"proof ready", everything on it is as the person's Ethereum node says. A
+proof, once made, proves THE DEPOSIT THE ROW SHOWS: the vault's event
+(its number, coin, amount and account), in a receipt under a header the
+relay holds or will hold. That this deposit was made by the transaction
+whose hash was named stays the node's word: a block's receipts are keyed
+by a transaction's place, not by its hash, and no header commits to the
+hash from an app's reach. So for a deposit named by its hash the person
+reads the row (the amount, the coin, the account) before the press; and
+for a deposit THIS WALLET SENT, what was sent is kept, and a receipt that
+shows another deposit under its hash, or none, is not believed (the row
+says so, and to pick another node). A deposit is shown as "credited" only
+where its receipt was proven on this device; one that the bridge has
+credited already, as the node says which deposit it is, is "nothing to
+bring over", with the node named and "That it made it is not checked on
+this device."
+
+**A deposit's states** (`moves.deposits[].state`): 0 sent; 1 in a block
+(`block`); 2 final on Ethereum (a proof could not be made, and why); 3
+proof ready (`steps`, `transactions`, and `short`: how many blocks the
+relay is still short of the deposit's after them); 4 credited; 5 nothing
+to bring over. `said` is the plugin's sentence for a person, and
+`bringing` is true while a press is under way.
+
+**Bring it over** publishes the steps the read made, in their order,
+through the same path as `prove` (the bridge's plugin opens the
+transaction and adds its action; the relay's plugin attaches the
+evidence), IN AS FEW TRANSACTIONS AS A HOST'S BOUNDS ALLOW: at most 8
+pieces of evidence and 1 MiB of proofs and claims a transaction
+(`host::MAX_EVIDENCE`, `MAX_PROOFS_TOTAL`), and at most one finality
+update, which begins its transaction. What a transaction's fuel comes to
+is not known beforehand: the row says how many steps go in how many
+transactions. The relay as its own plugin shows it at the press is
+compared with the relay the proof was made for; where it has moved on
+(somebody else's proof), NOTHING IS SENT and a read makes the proof anew.
+A transaction the chain refuses ends the press there, in words; what was
+applied before it stays.
+
+**A client whose host takes no evidence for an app's validator publishes
+nothing.** Every step's evidence is for `ethrelay+255`, attached by the
+relay's own plugin. A host takes it by the rule that lets an app's own
+plugin name its validator (gofractally/psibase#2954, commit 0314f0bd18),
+which this branch's base has: the walk publishes its proofs through it
+(see "What was run in a real client"). A host without that rule holds
+what a piece of evidence may name to an app's name
+(`rust/psibase_broker/src/broker.rs`, `valid_app`, in `tx_prove`), and a
+validator's name is not one. There the press ends with the host's words
+(`"ethrelay+255" is not an account's name`) and "nothing was published";
+the row goes back to "final on Ethereum" with that sentence, and a read
+makes the proof again (seen in a real client on an older base, in the
+run of 22 December 2026, 03:05). The same holds for `prove`.
+
+**What is checked on the device, and the one thing that is not.**
+Everything the relay's validator checks of a witness is checked here
+first, by the relay's own code where it has it (`ethrelay_core`: a
+header's hash, a receipt's proof) and for a finality update by
+`evidence::update_fact`, which is `Update::check` LESS THE COMMITTEE'S BLS
+SIGNATURE: the plugin links no BLS. A test holds that function to the
+validator's own check, case by case (`tests/evidence.rs`). So a beacon
+node that lies about anything but the signature is refused on the device.
+One that answers a well-formed update with a signature that is not the
+committee's gets as far as the chain: the validator refuses the
+transaction's evidence before any action runs, nothing is published, and
+the row says so.
+
+**Another account signs in while a call waits.** One client serves
+whoever is signed in, and each of these calls waits several times: for
+the device's tables, the bridge, the relay's plugin, an outside node, the
+vault, the chain. After every one of those waits, and before its answer
+is looked at, the call holds the account to the one it began for. Where
+somebody else is signed in by then the call ends there ("another account
+signed in meanwhile"): nobody is asked anything more, nothing more is
+handed to this network or to an Ethereum node, and nothing is written or
+shown under the other account. That holds inside one asking too: the
+next node is not tried where the first gave no answer, and the second
+request of a read that takes two is not sent (the wallet's own reads
+among them). A proof of two transactions whose first
+was published before that publishes no second: it would be the other
+account's transaction, at its cost. One thing may run to its end: the
+reading of what the device keeps, which is read for whoever is signed in
+when it begins and is dropped where that changed. The tests hold each
+call's exact list of waits and sign another account in at each
+(`tests/own.rs`, `another_account_signs_in_while_...`), so a wait added
+later is a failing test until it is listed.
+
+**What is kept, and where.** The list is ON THIS DEVICE ONLY, for the
+account, in one more persistent table of the plugin (`OwnDeposit`: the
+transaction's hash, its coin, amount and account as last read, its state,
+its block; at most 20 a network, and one that is over makes way first,
+taken off in the same write as the new row is written: where all twenty
+are still on their way, one more is refused, at a move in before the
+vault is asked to sign).
+`moves.kept` says so in words, and a view shows them. A proof is not
+kept: a read makes it again. On another device the person names the
+deposit by its hash.
+
+**The schema** adds two fields, for this app's own view only: `moves`
+(the list, `reading`, and what the last read has to say that is of no one
+deposit) and `beacons` (the beacon nodes for the network, as `servers`
+lists the Ethereum nodes). For Ethereum itself the app names
+`ethereum-beacon-api.publicnode.com` and `lodestar-mainnet.chainsafe.io`;
+for Sepolia `ethereum-sepolia-beacon-api.publicnode.com` and
+`lodestar-sepolia.chainsafe.io`; for any other network none. A beacon
+node is an outside host like any other: asked through the client's
+`outside` call, `https://` by name only, and a host the person never
+allowed is said to be NOT ALLOWED, never "not answering". And the
+other way about, for both lists of nodes: one that gives no answer is no
+longer said to be not allowed because the client refused it before (the
+person may have allowed it since): nothing is claimed of that then.
+
+**On the page.** The Wallet has "Move in" (`components/move-in-wallet.tsx`:
+Review, then Move in, as Send is two presses). The Wallet and the Bridge
+screen list "Moving in" where the person follows a deposit
+(`components/deposits.tsx`, `hooks/use-own-deposits.ts`): each row's
+amount, state, account and the plugin's sentence, "Bring it over" where
+the proof is ready, "Read again", and "Take off the list" for every row
+but one whose press is under way (the one rule, the terminal view's
+too). The
+Bridge screen's Move in still shows the call for a wallet of the person's
+own, and under it takes the deposit's transaction hash. Settings lists the
+beacon nodes under the Ethereum nodes (`components/beacon-nodes.tsx`).
+The page tells the plugin (`deposit_read`) whenever one of the two
+screens is opened or come back to, and on "Read again"; nothing else.
+WHETHER ANYTHING IS THEN READ is the plugin's to know (a deposit on its
+way: where there is none it asks nobody), and the page holds no rule
+about it.
+
+**In the terminal view.** The Deposit screen (2) lists the same rows from
+its sixth query, each with its account and the first digits of its hash:
+`h` names a deposit by its hash (which reads), `r` reads, and NOTHING
+ELSE READS there (opening the screen does not). `o` brings over the one
+deposit whose proof is ready and `x` takes the one that can go off the
+list; where there are several, each asks WHICH, by the first digits of
+its hash, and says which it took. `n` and `e` name the person's own
+Ethereum node and beacon node (`clpsi outside allow eth <host>` allows a
+host there). A terminal has no vault, so it sends nothing to Ethereum: it
+brings over what was sent elsewhere.
+
+**What an app cannot prove today.** A block with ONE receipt longer than
+1 MiB (a client's bound on an outside host's answer): the row says so,
+and that a relayer can bring it over. Of 80 blocks asked on 21 December
+2026 (40 of Ethereum's, 26,683,273 to 26,683,312, and 40 of Sepolia's,
+12,387,144 to 12,387,183) none had one: the longest single receipt was
+318,833 bytes; six of Ethereum's 40 had ALL their receipts together over
+1 MiB (up to 1,738,367 bytes), which is why they are asked in parts.
+
+**Who shows the relay the next committee.** The relay learns the next
+period's committee only from an update that names it AND whose finalized
+block is not before the one the relay holds (`ethrelay`'s `update`:
+"Ethereum finalized slot regression/skip"); without it, at its period's
+end it takes no update at all, and its operator has to set it up anew. A
+beacon node's newest finality update names no next committee; the update
+that does is the period's "best" one (`updates?start_period=`), which
+stands early in its period: asked on 21 December 2026, Ethereum's was at
+slot 65 of 8192 of the period before and at slot 1452 of the current one
+(the newest finality was then at slot 6848), and Sepolia's at slot 64 of
+both. So a proof made here carries THE NEWEST PERIOD'S OWN UPDATE before
+the newest finality (in the newest's place where its finality is the
+newest already) whenever the newest finality alone would leave the relay
+without the next committee: above all when the proof is what brings the
+relay into a new period, which that update does itself, naming the
+committee after. It costs the first person of each period one more
+transaction. The update is left out, and the newest finality is brought
+all the same, where the beacon node has none of that period yet, where
+it does not hold, or where the relay would not take it.
+
+WHAT IS LEFT: a relay that somebody brought into its period by a newest
+finality alone (a relayer run without a period, or an app from before
+this) and that has since been moved past the period's update. Nothing a
+person's proof carries can show it the next committee then, and it stops
+at the period's end. Closing that needs a change of the relay's own rule
+(to take the next committee from an update whose finality is older than
+its own, without moving back), which is not made here. NOT RUN: any of
+this against a real network's relay; it is read from the relay's rules
+and those answers, and held by tests on the test beacon chain
+(`client-plugin/tests/own.rs`).
+
 ## What it depends on
 
 - **`apps/eth-relay`** (`ethrelay`, and its validator `ethrelay+255`): which
@@ -564,7 +864,17 @@ in text, with Copy, and no picture.
   `eth` by `init`. Another coin's token has no name until the `eth`
   account gives it one (the token service's own action: the bridge has no
   naming action, and what a contract says its name is is never taken), so
-  it is `eth.#<number>` until then and `eth.<name>` after. What the bridge
+  it is `eth.#<number>` until then and `eth.<name>` after. What a wallet
+  shows of a token is registered with the token service where the token
+  is made (`describe`), and no wallet asks the bridge's code for it:
+  ETH's is "Ether, kept 1 for 1 by the bridge"; a coin's is the contract
+  it stands for, whole and in the checksum form ("Ethereum coin
+  0x5b18…6b24" written out, 56 characters), which is what a person
+  compares before they trust a coin's name. The `eth` account may put
+  other words there when it names the coin. What the bridge holds for an
+  account is named "Held for you" (`nameKind` of kind 16), so that a
+  wallet says those words and not "type 16". No token has a display
+  name, and no picture is registered yet. What the bridge
   credits is HELD FOR the account by the bridge (`<token>.<account>.16`,
   of each coin's token), which the account may
   withdraw into its own balance once it has accepted the token. A
@@ -825,7 +1135,7 @@ test coins created on it, behind Ethereum's JSON-RPC over plain HTTP on
 `eth_getTransactionCount`, `eth_call`, `eth_estimateGas`, `eth_gasPrice`,
 `eth_maxPriorityFeePerGas`, `eth_feeHistory`, `eth_sendRawTransaction`,
 `eth_getTransactionReceipt`, `eth_getTransactionByHash`,
-`eth_getBlockByNumber`, `eth_getLogs`.
+`eth_getBlockByNumber`, `eth_getBlockByHash`, `eth_getLogs`.
 
 ```sh
 ./build.sh devnode      # builds it, and says where it is
@@ -833,6 +1143,7 @@ eth-devnode serve --key-file <file> [--port <port>] [--chain-id <id>]
 eth-devnode give-eth --port <port> --key-file <file> <address> <wei>
 eth-devnode give-coins --port <port> --key-file <file> <coin> <address> <units>
 eth-devnode serve --evidence [--port <port>]             # the test evidence's own chain (below)
+eth-devnode serve --evidence --beacon <network.json>     # and a TEST beacon chain around its blocks (below)
 eth-devnode give-eth --evidence --port <port> <address> <wei>
 eth-devnode give-coins --evidence --port <port> <coin> <address> <units>
 ```
@@ -859,8 +1170,42 @@ key that library makes; nothing of it is written here), which holds what
 the evidence's run left it. `--key-file` with `--evidence`, and a chain id
 other than 1337, are refused. Its line of JSON adds `evidence`, `vault`
 and `refuser`. The walk uses this mode, so that her Wallet's read asks the
-very vault the walk's bridge is bound to. NO PROOF THE BRIDGE CHECKS COMES
-FROM THIS NODE: every one is the evidence file's.
+very vault the walk's bridge is bound to.
+
+**Its test beacon chain.** `--beacon <network.json>` (the relay's network
+as JSON: genesis root, genesis time, forks) makes the node answer, on the
+same port, the two routes a light client asks a beacon node: `GET
+/eth/v1/beacon/light_client/finality_update` and
+`/eth/v1/beacon/light_client/updates?start_period=&count=`
+(`src/beacon.rs`). It is A TEST CHAIN OF ONE KNOWN KEY, signing as all
+512 members of every sync committee by the rule the relay's own test
+beacon uses (`dev_beacon`), on the clock of that network: a slot's
+execution block is the node's newest block dated before the slot's end,
+and the newest finalized slot is three behind the clock, so a block is
+final there 24 to 36 seconds after its date (Ethereum takes about a
+quarter of an hour); the evidence's own blocks are final from the start.
+The headers, state roots and branches are true to the layout the relay's
+validator checks, and the signature is a real BLS signature of that test
+committee: the relay takes its updates exactly as it takes a real
+network's, with the test committee in place of Ethereum's. Where the
+network's schedule has a Gloas fork, a finalized header of a slot from
+the fork on is in Gloas's form: no payload header, and in its place the
+hash of the execution block (`execution_block_hash`) with its branch;
+that block's header is then asked of the node itself
+(`eth_getBlockByHash`), as a relayer or a person's own proof asks a real
+Ethereum node. `--clock <file>` is FOR A TEST THAT MOVES THE TIME ITSELF:
+the node's time is then the seconds that file says, read at every
+request, and not the machine's; a block is dated by it and the beacon
+chain's slot is counted from it, so the plugin's tests of a deposit on
+its way wait for nothing and do not depend on how long the machine takes
+(the walk runs on the machine's own clock). Its line of
+JSON adds `"beacon": true`. This links `blst` (a C library, through
+`ethrelay-core`'s `bls`) into the TEST TOOL, and into nothing that is
+deployed. In the walk the proofs of the deposits a person brings over
+themselves are MADE from this node (its blocks, and this beacon chain),
+on her device, and published by her press ("What was run in a real
+client"). Every other proof the walk's chain takes is the evidence
+file's.
 
 What it does not do. A transaction is in a block of its own at once, or
 refused: there is no pool, and nothing is ever pending. Only the latest
@@ -871,7 +1216,7 @@ least limit that succeeds, and for a transfer of ETH or of a coin the two
 agree (a test sends with exactly the estimate, and with one gas less).
 Only type 2 transactions with an empty access list are taken. There are
 no filters but `eth_getLogs`, no accounts of its own, no consensus:
-nothing here is final in any sense.
+nothing here is final in any sense but its test beacon chain's.
 
 Nothing but `./build.sh devnode` builds the program, and it is no part of
 `ethereum.app/`. `./build.sh test` runs its tests (the chain's additions
@@ -903,10 +1248,13 @@ which starts and stops its own node on a free port.
   service, the plugin and both views take any ERC20 coin (tests: the
   whole life of ETH and of two coins on a simulated chain; the walk moves
   three coins on a real node). Not done:
-  - The app's own wallet does not send a deposit, an approve or a
-    registration, and no view gathers a proof: each call is SHOWN, for an
-    Ethereum wallet of the person's own, and `prove` takes its steps from
-    a file, in the terminal view.
+  - The app's own wallet sends a deposit and a coin's approve (Wallet,
+    Move in) and the plugin makes and publishes a deposit's proof ("A
+    deposit the person brings over themselves"). It does not send a
+    registration, a batch's execution or a claim: each of those calls is
+    SHOWN, for an Ethereum wallet of the person's own. And the proof of a
+    registration or of a batch's execution is still somebody's file:
+    `prove` takes its steps from a file, in the terminal view.
   - A coin is drawn as text. The issuer's plugin draws no coin for it,
     here or in Home's Wallet (`account_kinds`).
   - Nothing in the app names a coin: the `eth` account does, with the
@@ -951,11 +1299,12 @@ which starts and stops its own node on a free port.
   opened it, or the bridge last said the batch). In the terminal view,
   leaving a batch and opening it again reads it again.
 - **The page does less than the terminal view, of the bridge.** Its
-  wallet does not move in to the bridge: the page still shows each call
-  (to move in, to bring a coin, to execute a batch, to send on what the
-  vault kept) for a wallet of the person's own. It has no `prove`,
-  `make_batch` or `gather`: publishing a proof, making a batch and
-  gathering a signature are the terminal view's. It lists what the plugin holds (an account's
+  wallet moves in to the bridge and a deposit is brought over on it; for
+  the rest the page still shows each call (to bring a coin, to execute a
+  batch, to send on what the vault kept) for a wallet of the person's
+  own. It has no `prove`, `make_batch` or `gather`: publishing a proof
+  from a file, making a batch and gathering a signature are the terminal
+  view's. It lists what the plugin holds (an account's
   newest 50 of each) with no search and no paging, and a deposit carries
   no time, so "Under way" is the withdrawals, then the deposits, each
   newest first.
@@ -1020,6 +1369,69 @@ which starts and stops its own node on a free port.
   terminal view says its one line of the wallet; and at the end her
   address is the one the walk makes, by its own Keccak-256, of her
   vault's public key at m/44'/60'/0'/0/0.
+  **Her own deposits are walked there too, to the end** (run of 22
+  December 2026, 08:28, Chromium at 1280x800, at commit 4d6638cb07: 114
+  steps, all passed). No relayer runs in
+  this part and `side.sh` proves nothing. Settings names no built-in
+  beacon node for chain 1337, refuses plain http in the plugin's words,
+  and takes the front as her own beacon node without asking it. Move in
+  from the Wallet reviews 0.02 ETH as ONE transaction with the most its
+  fee can be, the bridge's fee (0.00002 eth, of which 0.00001 for whoever
+  brings it over) and what she gets; one press sends exactly that
+  transaction, and HER VAULT ASKS HER NOTHING for it (no passkey prompt,
+  no sheet of Home's); the row says "sent" with no read. For 72 seconds
+  with the page open the front sees no request, while the test beacon
+  chain makes the block final. She comes back: one read (her node; the
+  beacon node's two routes, once each) makes the proof on her device,
+  "Bring it over sends 2 proof steps in 1 transaction of this network.",
+  and the relay and the vault are what they were. 50 of the Tether-like
+  coin is reviewed as TWO transactions (approve of exactly 50, then the
+  deposit) and sent with one press, again with no prompt and no sheet;
+  on the node she holds 50 less, the vault 50 more, and the allowance is
+  spent; read at once its row says its block and "Ethereum has made
+  final up to block 10"; after the wait one read on the Bridge screen
+  makes both proofs (the coin's 2 steps; the first one's 4, with two
+  headers further back). The Bridge screen, the Wallet, the review of a
+  coin's move in and Settings fit at 390 wide (the review's words ran
+  out of their part there in the run before, and the list's items now
+  wrap). Named by its hash on the Bridge screen: what is no hash is
+  refused in words, her send of 0.25 ETH is "no deposit into the
+  bridge's vault", the evidence's own deposit is "Credited." for her,
+  and each of the two is taken off the list. A third deposit (0.03 ETH,
+  sent from the Wallet) is named IN THE TERMINAL VIEW by its hash, with
+  `n` and `e` naming her two nodes and `clpsi outside allow` her host:
+  its line says "proof ready", 2 steps in 1 transaction, and the open
+  page shows nothing new. BRING IT OVER, pressed on the Bridge screen
+  for her first deposit, publishes its proof in ONE transaction of this
+  network as `alicesmith` (4 proof steps: Ethereum's finality as the
+  test beacon chain signed it, the headers back to her deposit's block,
+  her deposit's receipt) and asks no node; with nothing else pressed the
+  row says credited (1.5 s after the press in that run), 0.02045 eth is
+  held for her (0.01998 credited, and the 0.00001 for whoever brings a
+  deposit over, which is her), and no passkey is asked for. She comes
+  back to the Bridge screen: the relay has moved on since the coin's
+  proof was made (her own first proof moved it), the read makes that
+  proof anew for the relay as it is now, and its Bring it over credits
+  it in 1 step: 99.725 `eth.usdt` held for her, 100 in the vault. THE
+  THIRD DEPOSIT IS BROUGHT OVER IN THE TERMINAL VIEW: its device kept
+  the deposit and not its proof, `r` reads again, `o` publishes 2 steps
+  in 1 transaction signed by the terminal's key for her, its line says
+  credited, and the open page shows it credited with nothing pressed
+  and no reload, and 0.050435 eth held. On the page her own row of that
+  deposit says credited by itself (this device had proven its receipt,
+  and the bridge says the credit to her account), and Read again leaves
+  it so. Each deposit is then taken off the list with its own press. At
+  the end the bridge's query service, asked as her, lists the 3 deposits
+  she brought over herself, each with its fee and its bounty to
+  `alicesmith`, before the three the publisher proved.
+  NOT RUN IN ANY REAL CLIENT: a real beacon node asked by the app;
+  Home's question about a beacon node (the walk's is the same host as
+  her Ethereum node, allowed already); another account signing in while
+  a call waits (the plugin's tests play it at every wait of every
+  call); a relay a period behind, a deposit more than 128 blocks back, a
+  block whose receipts take more than one answer, a proof in more than
+  one transaction, an allowance of another amount set to nothing first
+  (each is a test of the plugin's).
   WHAT PLAYS ETHEREUM THERE: the development node (below) in its
   evidence mode, behind an
   https front the walk starts, with the network's own certificate,
@@ -1055,12 +1467,17 @@ which starts and stops its own node on a free port.
   the page's and the terminal view's own tests stay behind a played host
   (the node, the wallet's and the relay's plugins are the tests'; for
   the page, the plugin's answers are its own bytes, played).
-- **The vault and an Ethereum node are outside programs.** For the bridge
-  the walk takes no proof from an Ethereum node: it uses the test
-  chain's blocks and proofs (above) and a TEST beacon chain. For the
-  wallet its Ethereum is the development node in its evidence mode: the
-  evidence's own chain, so the vault there is the one the bridge is
-  bound to and says what it keeps. Nothing the wallet sends there is
-  proven to the bridge.
+- **The vault and an Ethereum node are outside programs.** For the
+  bridge's flow the walk takes no proof from an Ethereum node: it uses
+  the test chain's blocks and proofs (above) and a TEST beacon chain.
+  For the wallet its Ethereum is the development node in its evidence
+  mode: the evidence's own chain, so the vault there is the one the
+  bridge is bound to and says what it keeps. The proofs of the deposits
+  she moves in from the Wallet there are made by her own plugin, from
+  that node's blocks and its TEST beacon chain, and published by her
+  press (above); no real Ethereum
+  node and no real beacon node was asked by the app in any test or walk
+  (the public ones were asked by hand, for the fixtures of
+  `client-plugin/tests/data` and the figures above).
 - **Not launch-ready**: no live vault, no independent providers, no keeper;
   a mainnet launch needs an audit of the vault and of the proof binding.
