@@ -498,12 +498,65 @@ pub fn create_boot_transactions_as<R: Read + Seek>(
     )
 }
 
+/// When a boot's transactions expire. The first block names the hash of
+/// every transaction after it (`startBoot`), so each one's expiration is
+/// fixed when the boot is built and cannot be set again later.
+///
+/// The chain does not hold a boot's transactions to the short window of
+/// ordinary ones (Transact, `checkTapos`: only "transaction has expired",
+/// and a time that fits in 32 bits of seconds when it is recorded), so how
+/// far ahead they expire is the builder's choice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BootExpiration {
+    /// One time for all of them.
+    Same(TimePointSec),
+    /// A window for EACH transaction, not one window shared by the whole
+    /// boot: the first block expires `step_seconds` after `built`, and each
+    /// transaction after it `step_seconds` after the one before it (the
+    /// k-th after the first block: `built + (k + 1) * step_seconds`). A
+    /// boot of any length then leaves every transaction its own time.
+    Stepped {
+        built: TimePointSec,
+        step_seconds: i64,
+    },
+}
+
+impl BootExpiration {
+    /// What a boot gives each of its transactions: five minutes.
+    pub const STEP_SECONDS: i64 = 5 * 60;
+
+    /// [`BootExpiration::Stepped`] by [`BootExpiration::STEP_SECONDS`], for
+    /// a boot built at `built`.
+    pub fn stepped(built: TimePointSec) -> Self {
+        BootExpiration::Stepped {
+            built,
+            step_seconds: Self::STEP_SECONDS,
+        }
+    }
+
+    /// The expiration of the first block's transactions (`place` 0) and of
+    /// the `place`-th transaction after it.
+    fn of(&self, place: usize) -> TimePointSec {
+        match *self {
+            BootExpiration::Same(expiration) => expiration,
+            BootExpiration::Stepped {
+                built,
+                step_seconds,
+            } => TimePointSec::from_ticks(
+                built
+                    .ticks()
+                    .saturating_add(step_seconds.saturating_mul(place as i64 + 1)),
+            ),
+        }
+    }
+}
+
 /// [`create_boot_transactions_as`] with an OPENING: actions that are the
 /// boot's last before it is finished ([`get_initial_actions`]). An opening
 /// action that fails leaves a chain that cannot be finished, and it must
 /// not rely on a signature: a boot's actions carry none. The opening is
 /// one transaction, and is refused if its actions' data add up to more
-/// than the size at which the builder cuts between groups (1 MiB): that
+/// than the size at which the builder cuts between groups (2 MiB): that
 /// size is where a boot is cut, not a cap, and a larger group would be
 /// neither refused nor cut here and would fail only at the node.
 #[allow(clippy::too_many_arguments)]
@@ -513,6 +566,40 @@ pub fn create_boot_transactions_with<R: Read + Seek>(
     initial_producer: impl Into<AccountName>,
     install_ui: bool,
     expiration: TimePointSec,
+    service_packages: &mut [PackagedService<R>],
+    essential_services: &EssentialServices,
+    compression_level: u32,
+    opening: Vec<Action>,
+) -> Result<
+    (
+        Vec<SignedTransaction>,
+        Vec<(String, Vec<SignedTransaction>, bool)>,
+    ),
+    anyhow::Error,
+> {
+    create_boot_transactions_expiring(
+        block_signing_key,
+        producer_account,
+        initial_producer,
+        install_ui,
+        BootExpiration::Same(expiration),
+        service_packages,
+        essential_services,
+        compression_level,
+        opening,
+    )
+}
+
+/// [`create_boot_transactions_with`] with the transactions' expirations as
+/// `expiration` says: one for all, or a window for each
+/// ([`BootExpiration`]).
+#[allow(clippy::too_many_arguments)]
+pub fn create_boot_transactions_expiring<R: Read + Seek>(
+    block_signing_key: &Option<AnyPublicKey>,
+    producer_account: ProducerAccount,
+    initial_producer: impl Into<AccountName>,
+    install_ui: bool,
+    expiration: BootExpiration,
     service_packages: &mut [PackagedService<R>],
     essential_services: &EssentialServices,
     compression_level: u32,
@@ -540,20 +627,30 @@ pub fn create_boot_transactions_with<R: Read + Seek>(
     }
     let schemas = get_schemas(&mut service_packages[..]);
     validate_dependencies(service_packages, &schemas)?;
+    // The first block's transactions are pushed as one piece: one time.
+    let first_block = expiration.of(0);
     let mut boot_transactions = vec![genesis_transaction(
-        expiration,
+        first_block,
         service_packages,
         essential_services,
     )?];
 
-    const TARGET_SIZE: usize = 1024 * 1024;
+    const TARGET_SIZE: usize = crate::TRANSACTION_TARGET_SIZE;
     anyhow::ensure!(
         opening.iter().map(|act| act.rawData.len()).sum::<usize>() <= TARGET_SIZE,
         "the opening is too large for one transaction"
     );
+    // The builder makes the transactions after the first block one by one,
+    // in the order they are sent: each is given its place's expiration.
+    let place = std::cell::Cell::new(0usize);
     let mut builder = TransactionBuilder::new(TARGET_SIZE, |actions| {
+        place.set(place.get() + 1);
         Ok(SignedTransaction {
-            transaction: psio::pssz::Nested::new(&without_tapos(actions, expiration)).unwrap(),
+            transaction: psio::pssz::Nested::new(&without_tapos(
+                actions,
+                expiration.of(place.get()),
+            ))
+            .unwrap(),
             proofs: vec![],
             subjectiveData: None,
         })
@@ -581,7 +678,7 @@ pub fn create_boot_transactions_with<R: Read + Seek>(
                 service_packages,
                 &schemas,
             )?,
-            expiration,
+            first_block,
         ))
         .unwrap(),
         proofs: vec![],
@@ -599,7 +696,7 @@ pub fn create_boot_transactions_with<R: Read + Seek>(
     boot_transactions.push(SignedTransaction {
         transaction: psio::pssz::Nested::new(&without_tapos(
             vec![transact::Wrapper::pack().startBoot(transaction_ids)],
-            expiration,
+            first_block,
         ))
         .unwrap(),
         proofs: vec![],
@@ -1072,6 +1169,82 @@ mod tests {
         assert_ne!(expected[0].1, expected[1].1);
     }
 
+    /// A boot built with a window for each transaction: the first block
+    /// expires five minutes after the boot is built and each transaction
+    /// after it five minutes after the one before it, and the first block
+    /// still names the transactions as they are. Built the old way, all
+    /// have the one time given. (The fault: a boot whose transactions share
+    /// one window, which a long or slow boot outruns part-way and can then
+    /// never finish.)
+    #[test]
+    fn each_boot_transaction_expires_five_minutes_after_the_one_before_it() {
+        let producer: AccountNumber = "prod".parse().unwrap();
+        let built = TimePointSec::from_ticks(1_800_000_000);
+        // (An opening that fills a transaction by itself, so that the boot
+        // is cut into several transactions after the first block.)
+        let build = |expiration: BootExpiration| {
+            let mut packages = [package("Accounts", "network")];
+            create_boot_transactions_expiring(
+                &None,
+                ProducerAccount::Open,
+                producer,
+                false,
+                expiration,
+                &mut packages,
+                &EssentialServices::empty(),
+                0,
+                vec![Action {
+                    sender: producer,
+                    service: "tokens".parse().unwrap(),
+                    method: "big".into(),
+                    rawData: vec![0u8; crate::TRANSACTION_TARGET_SIZE].into(),
+                }],
+            )
+            .unwrap()
+        };
+        let unpacked = |trx: &SignedTransaction| {
+            psio::from_pssz::<Transaction>(trx.transaction.bytes()).unwrap()
+        };
+        let seconds = |trx: &SignedTransaction| unpacked(trx).tapos.expiration.ticks();
+
+        let (first_block, groups) = build(BootExpiration::stepped(built));
+        let later: Vec<&SignedTransaction> = groups.iter().flat_map(|(_, txs, _)| txs).collect();
+        assert!(later.len() >= 2, "{} after the first block", later.len());
+        assert_eq!(BootExpiration::STEP_SECONDS, 300);
+        for trx in &first_block {
+            assert_eq!(seconds(trx), built.ticks() + 300);
+        }
+        let mut before = built.ticks() + 300;
+        for (k, trx) in later.iter().enumerate() {
+            assert_eq!(
+                seconds(trx),
+                before + 300,
+                "transaction {} after the first block",
+                k + 1
+            );
+            before = seconds(trx);
+        }
+        // The first block names each of them by the hash of what it is.
+        let ids: Vec<crate::Checksum256> = later
+            .iter()
+            .map(|trx| {
+                crate::Checksum256::from(<[u8; 32]>::from(Sha256::digest(trx.transaction.bytes())))
+            })
+            .collect();
+        assert_eq!(
+            unpacked(first_block.last().unwrap()).actions,
+            vec![transact::Wrapper::pack().startBoot(ids)]
+        );
+
+        let (first_block, groups) = build(BootExpiration::Same(built));
+        for trx in first_block
+            .iter()
+            .chain(groups.iter().flat_map(|(_, txs, _)| txs))
+        {
+            assert_eq!(seconds(trx), built.ticks());
+        }
+    }
+
     /// An opening too large for one transaction is refused when the boot is
     /// built, in words; one that just fits is not.
     #[test]
@@ -1096,8 +1269,8 @@ mod tests {
                 }],
             )
         };
-        assert!(of(1024 * 1024).is_ok());
-        let refused = of(1024 * 1024 + 1)
+        assert!(of(2 * 1024 * 1024).is_ok());
+        let refused = of(2 * 1024 * 1024 + 1)
             .err()
             .expect("an opening over the limit was taken");
         assert_eq!(
