@@ -493,7 +493,10 @@ export function settleLeft(
  * another window in front and taking it away is the same trick. Never
  * while the page is not visible.
  *
- * Decline is not held: a decline nobody meant costs one more question.
+ * Decline is not held by THIS rule: a decline nobody meant costs one more
+ * question. Both buttons are held by another, while they have not stood
+ * still (standing.ts): a press must not land on a button that has just
+ * come to be where another was.
  */
 export const mayApprove = (
     now: number,

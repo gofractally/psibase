@@ -47,6 +47,7 @@ import {
     meaningWords,
     minutesLeft,
     readDecidedWords,
+    SETTLE_MS,
     requestId,
     requestUser,
     screenFor,
@@ -58,6 +59,7 @@ import {
     standingWords,
     switchFirst,
 } from "./ask";
+import { standing, standingParts } from "./standing";
 
 // (In a frame this page is a question's sheet: approve.html ends it shortly after its last line.)
 if (framed()) document.documentElement.dataset.framed = "";
@@ -171,6 +173,48 @@ const approvable = () =>
         dock.visible(),
     );
 
+// WHEN THE BUTTONS TAKE A PRESS AT ALL (standing.ts, gofractally/psibase#2945).
+// The window this page is shown in is another page's to size, and that
+// page makes it taller after the question is drawn (seen: in steps, for
+// about a tenth of a second); a page can be scrolled; a line can come
+// above the buttons. A press that was on its way then lands on whatever
+// stands there now. That was NOT seen to happen; this is so that it
+// cannot. NEITHER BUTTON takes a press until all of them have stood
+// where they are, in a window of the same size and scroll, for the
+// moment Approve is held back anyway (`SETTLE_MS`), and any move starts
+// that moment again for all of them. Decline is held too: a "no" that
+// lands on a moved "yes" would be the fault, and a "no" held for a
+// moment costs nothing. (It also shows a person what the page around
+// this one does anyway: that page takes no press for the sheet in its
+// first moment, and until now Decline looked live through it.)
+/** The balance is not enough for what is asked: Approve is not offered. */
+let short = false;
+let setting = false;
+/** Which of the question's buttons take a press now. */
+const setLive = () => {
+    // (Its look may tell of a move, which comes here again: once is enough.)
+    if (setting) return;
+    setting = true;
+    try {
+        const still = stood.still();
+        const approve = $<HTMLButtonElement>("approve");
+        approve.disabled = pressing || short || !approvable() || !still;
+        $<HTMLButtonElement>("approve-also").disabled = approve.disabled;
+        $<HTMLButtonElement>("decline").disabled = pressing || !still;
+    } finally {
+        setting = false;
+    }
+};
+const stood = standing(
+    () => [$("approve"), $("approve-also"), $("decline")],
+    SETTLE_MS,
+    // (Moved: held. Stood for the moment: live again, if nothing else holds them.)
+    () => {
+        if (asked && !$("decide").hidden) setLive();
+    },
+    standingParts(clock),
+);
+
 const only = (section: "wait" | "decide" | "other") => {
     for (const name of ["wait", "decide", "other"])
         $(name).hidden = name !== section;
@@ -238,9 +282,8 @@ const drawDecide = (ask: Asking) => {
               ]
             : [],
     );
-    const approve = $<HTMLButtonElement>("approve");
-    approve.textContent = approveLabel(ask);
-    approve.disabled = pressing || (!!left && !left.enough) || !approvable();
+    $("approve").textContent = approveLabel(ask);
+    short = !!left && !left.enough;
     // Drawn again when the moment is over, so that the button comes alive.
     window.clearTimeout(settling);
     const wait = settleLeft(clock(), shownAt, focusedAt);
@@ -251,13 +294,15 @@ const drawDecide = (ask: Asking) => {
     const also = $<HTMLButtonElement>("approve-also");
     also.hidden = !offered;
     also.textContent = offered ? standingLabel(ask) : "";
-    also.disabled = approve.disabled;
-    $<HTMLButtonElement>("decline").disabled = pressing;
     const minutes = minutesLeft(ask, now());
     $("time").textContent =
         minutes <= 1
             ? "This request can be decided for less than a minute more."
             : `This request can be decided for ${minutes} more minutes.`;
+    // LAST, when everything is drawn: which buttons take a press, from
+    // where they now stand (a question that has just come on screen has
+    // moved: it stands for its moment first).
+    setLive();
 };
 
 const drawOver = (ask: Asking, how: "approved" | "declined" | "expired") => {
@@ -588,6 +633,11 @@ function shown(): void {
 
 const decide = (allow: boolean, standing = false) => {
     if (!id || pressing) return;
+    // THE BUTTONS HAVE STOOD WHERE THEY ARE FOR THE MOMENT, or the press is
+    // not taken, whichever button it is on: looked at here, at the press,
+    // since a move can come in the same instant and before any event of it
+    // (standing.ts). The buttons are drawn held, and nothing is decided.
+    if (!stood.still()) return setLive();
     // The rule itself, whatever the button looked like when it was pressed.
     if (allow && !approvable()) return;
     const deciding = asked;
