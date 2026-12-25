@@ -24,17 +24,23 @@ Historical implementations of TaPoS have required a recent reference block, resu
 
 ## The reference block
 
-TaPoS can reference any of the past 127 blocks or 1 out of every 4096 blocks in the past 6 days.
+One byte, `refBlockIndex`, names a block the node still remembers. If the current head is
+block `H`:
 
-If the TaPoS reference is `R`, where `R <= 127`, and the current block height is `H`, then the referenced block number would be \\( H - R \\).
- 
-If `R > 127`, then the referenced block number would be:
- 
-\\[ \left( \left( \frac{H}{4096} \right) - \left( R - 127 \right) \right) \times 4096 \\]
+- An index under 128 names the newest block, at or before `H`, whose number has those low 7
+  bits. That reaches the 128 newest blocks.
+- An index of 128 or more names the newest block whose number is a multiple of 8,192 and
+  whose number divided by 8,192 has those low 7 bits. That reaches 128 old blocks, one in
+  every 8,192: about 12 days at a block a second. It is for a transaction signed offline.
+  No block has the number 0, so the first block of a chain stands in that place (index 128)
+  until block 1,048,576 takes it: a young chain has an old block to name from the start.
 
-If 1 block is produced per second, then in 6 days the total number of blocks would be 518,400. If only 1 out of every 4096 blocks can be referenced, then that's 126 possible reference blocks. Since there are 253 total possible reference blocks, the reference field requires only one byte.
+The node keeps the whole id of each of these 256 blocks. An index whose place was never
+filled names nothing, and the transaction is refused. The exact rule, with the cases both
+node implementations check, is in the source tree: `doc/consensus/claims.md` (section 4).
 
-This design enables more flexibility for offline signing while still allowing easy reference to any of the recent blocks.
+This design enables more flexibility for offline signing while still allowing easy reference
+to any of the recent blocks.
 
 ## The checksum
 

@@ -20,7 +20,9 @@ const SEQUENCED_LIFETIME_BLOCKS: u32 = 120;
 const MAX_EXPIRED_REMOVED: usize = 2;
 /// The most accounts an event names (psibase/UiEvent.hpp)
 pub const MAX_UI_EVENT_AUDIENCE: usize = 64;
-const NO_BLOCK: &str = "transaction references non-existing block";
+// The node's own words for the same thing (`BlockContext::signed_hash_of`):
+// whichever check a transaction meets first, a signer reads one refusal.
+const NO_BLOCK: &str = psibase::NAMES_NO_BLOCK;
 
 pub fn check(condition: bool, message: &str) {
     if !condition {

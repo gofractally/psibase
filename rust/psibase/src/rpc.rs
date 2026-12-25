@@ -1061,7 +1061,7 @@ mod tapos_tests {
             "duplicate transaction",
             "The transaction expired before it was in a block.",
             "transaction sequence 5 is not above the last of alice",
-            "transaction references non-existing block",
+            crate::NAMES_NO_BLOCK,
             "Login expired",
             "",
         ] {
