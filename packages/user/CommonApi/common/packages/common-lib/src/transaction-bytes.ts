@@ -413,14 +413,16 @@ const SIGNING_HEAD_KNOWN = 66;
 /**
  * The head from its packed bytes: one byte, the size of the members that
  * follow (66 today; more once the record gains members, which are passed
- * over), then the members. Throws on bytes that are not one, and on a head
+ * over), then the members, and nothing after them: later members are
+ * covered by the size growing, so bytes beyond the size it states are not
+ * a head. Throws on bytes that are not one, and on a head
  * that contradicts itself: an index that does not name its block under its
  * own head (`namedBlock`), or an id that does not begin with its block's
  * number (most significant byte first, as every block's id does).
  */
 export const readSigningHead = (packed: Uint8Array): SigningHead => {
     const NOT_ONE = "not a packed signing head";
-    if (packed.length < 1 || packed[0] < SIGNING_HEAD_KNOWN || packed.length < 1 + packed[0]) throw new Error(NOT_ONE);
+    if (packed.length < 1 || packed[0] < SIGNING_HEAD_KNOWN || packed.length !== 1 + packed[0]) throw new Error(NOT_ONE);
     const view = viewOf(packed.subarray(1));
     const final = view.getUint8(49);
     if (final > 1) throw new Error(NOT_ONE);
