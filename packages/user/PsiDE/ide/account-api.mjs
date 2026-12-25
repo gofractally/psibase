@@ -58,7 +58,9 @@ export function linkedAccounts(files, parts = [], index = {}) {
   const pins = decode(files.get("dependencies.lock"))?.interfaces;
   for (const [name, pin] of Object.entries(pins ?? {})) {
     use(name, "dependencies.lock");
-    if (Array.isArray(pin?.methods)) for (const method of pin.methods) use(name, "dependencies.lock", {method});
+    if (Array.isArray(pin?.methods))
+      for (const method of pin.methods)
+        use(name, "dependencies.lock", { method });
   }
   const deps = app?.dependencies;
   if (Array.isArray(deps)) for (const name of deps) use(name, manifest);
@@ -171,8 +173,9 @@ export async function apiCatalog() {
 }
 // Read the current build, never an installed lookalike from the SDK.
 export function builtAccounts(outputs) {
-  const result = [];
+  const result = new Map();
   for (const [path, data] of outputs ?? []) {
+    if (path.startsWith("source/")) continue;
     if (
       !/^schema\/[^/]+\.json$/.test(path) &&
       !path.endsWith("/service.schema.json")
@@ -181,22 +184,34 @@ export function builtAccounts(outputs) {
     const schema = decode(data)?.schema;
     const name = schema?.service;
     if (typeof name !== "string" || !accountPattern.test(name)) continue;
+    // Service exports duplicate the linked schema for downstream consumers.
+    // Prefer the project's local schema and its checked documentation.
+    const exported = path.startsWith("interfaces/");
+    if (
+      result.has(name) &&
+      (exported || !result.get(name).path.startsWith("interfaces/"))
+    )
+      continue;
     const ui = decode(outputs.get("schema/" + name + ".ui-events.json"));
     const sdl =
       name === decode(outputs.get("psibase.json"))?.account
         ? text(outputs.get("schema/node.graphql"))
         : "";
-    result.push({
+    result.set(name, {
       name,
       path,
       schema,
       ui,
       sdl,
       bytes: data,
-      docs: outputs.get(path.replace(/\.json$/, ".docs.json")),
+      docs: outputs.get(
+        exported
+          ? path.replace(/\.schema\.json$/, ".docs.json")
+          : path.replace(/\.json$/, ".docs.json"),
+      ),
     });
   }
-  return result;
+  return [...result.values()];
 }
 export async function projectService({ schema, ui, sdl, docs, bytes }) {
   const service = serviceAPI(schema, ui, sdl);

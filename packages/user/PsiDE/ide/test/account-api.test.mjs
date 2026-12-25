@@ -1,10 +1,36 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { linkedAccounts, apiCatalog, apiSections } from "../account-api.mjs";
+import {
+  linkedAccounts,
+  apiCatalog,
+  apiSections,
+  builtAccounts,
+} from "../account-api.mjs";
 import { projectInfo } from "../app-view.mjs";
 import { readTree } from "../host.mjs";
 import { fileURLToPath } from "node:url";
 const enc = (s) => new TextEncoder().encode(s);
+test("one project API per service even when exporting schema copies", () => {
+  const schema = enc('{"schema":{"service":"tickets"}}');
+  const docs = enc("checked project docs");
+  const exported = enc("exported docs");
+  const entries = [
+    ["source/extra/service.schema.json", enc('{"schema":{"service":"extra"}}')],
+    ["interfaces/tickets/service.schema.json", schema],
+    ["interfaces/tickets/service.docs.json", exported],
+  ];
+  assert.equal(builtAccounts(new Map(entries))[0].docs, exported);
+  entries.push(
+    ["schema/tickets.json", schema],
+    ["schema/tickets.docs.json", docs],
+  );
+  for (const rows of [entries, [...entries].reverse()]) {
+    const result = builtAccounts(new Map(rows));
+    assert.equal(result.length, 1);
+    assert.equal(result[0].path, "schema/tickets.json");
+    assert.equal(result[0].docs, docs);
+  }
+});
 test("Tickets combines component, policy and Cargo dependencies, excluding local implementations", async () => {
   const files = await readTree(
     fileURLToPath(new URL("../examples/tickets", import.meta.url)),
