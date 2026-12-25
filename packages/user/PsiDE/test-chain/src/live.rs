@@ -2,7 +2,59 @@
 //! service VM. An account selected by the test harness supplies every sender.
 use super::*;
 use psibase::{Claim, StatusRow, Tapos};
-use std::rc::Rc;
+use std::{cell::RefCell, rc::Rc};
+
+// Stage the compiled project as raw bytes outside the bounded script buffer.
+// The fixed slot list prevents a project replacing authorization, HTTP or
+// token services. Boot consumes the slots once in the current worker.
+const PROJECT: [&str; 3] = ["tickets", "tickets+1", "verify-tkt"];
+const MAX_MODULE: usize = 8 << 20;
+type Slots = [Vec<u8>; 3];
+thread_local! {
+    static STAGED: RefCell<Slots> = RefCell::new(Slots::default());
+}
+
+#[cfg(any(target_family = "wasm", test))]
+#[no_mangle]
+pub extern "C" fn chain_stage_input(index: u32, size: u32) -> u32 {
+    let len = size as usize;
+    if !(8..=MAX_MODULE).contains(&len) || index as usize >= PROJECT.len() {
+        return 0;
+    }
+    STAGED.with(|buf| {
+        let mut slots = buf.borrow_mut();
+        // Zero even a reused allocation before exposing it to the host.
+        slots[index as usize] = vec![0; len];
+        slots[index as usize].as_mut_ptr() as u32
+    })
+}
+
+fn project_modules(digests: Option<[String; 3]>, manifest: &mut Value) -> R<Option<Slots>> {
+    let slots = STAGED.take();
+    let Some(expected) = digests else {
+        if slots.iter().any(|b| !b.is_empty()) {
+            return Err("Project modules require a complete hash list".into());
+        }
+        return Ok(None);
+    };
+    let services = manifest["services"]
+        .as_array_mut()
+        .ok_or("Missing services")?;
+    for (i, account) in PROJECT.iter().enumerate() {
+        let data = &slots[i];
+        if !(8..=MAX_MODULE).contains(&data.len()) || hx(sha256(data)) != expected[i] {
+            return Err(format!("{account} project Wasm missing or hash mismatch"));
+        }
+        let item = services
+            .iter_mut()
+            .find(|m| m["account"] == *account)
+            .ok_or("Missing service")?;
+        // Do not attribute locally built bytes to the original package.
+        *item = json!({"account":account, "source":"project", "size":data.len(),
+                       "sha256":expected[i], "kitSha256":item["sha256"]});
+    }
+    Ok(Some(slots))
+}
 
 const USERS: &[&str] = &["alice", "bob", "carol", "door", "other"];
 #[derive(Deserialize)]
@@ -12,6 +64,7 @@ enum Request {
         now: u32,
         #[serde(default)]
         seed: bool,
+        services: Option<[String; 3]>,
     },
     Query {
         now: u32,
@@ -80,8 +133,13 @@ fn status_row(chain: &mut Chain) -> R<&mut Vec<u8>> {
 
 pub fn run(session: &mut Option<Session>, input: &[u8]) -> R<Value> {
     let request: Request = serde_json::from_slice(input).map_err(err)?;
-    if let Request::Boot { now, seed } = request {
-        let (new, report) = Session::boot(now, seed)?;
+    if let Request::Boot {
+        now,
+        seed,
+        services,
+    } = request
+    {
+        let (new, report) = Session::boot(now, seed, services)?;
         *session = Some(new);
         return Ok(report);
     }
@@ -141,13 +199,18 @@ impl Session {
         }
         Ok(())
     }
-    fn boot(now: u32, seed: bool) -> R<(Self, Value)> {
-        let (reference, mut services, state) = baseline()?;
+    fn boot(now: u32, seed: bool, services: Option<[String; 3]>) -> R<(Self, Value)> {
+        let (reference, mut manifest, state) = baseline()?;
+        let slots = project_modules(services, &mut manifest)?;
         if now < reference.clock || now > u32::MAX - 86400 {
             return Err("Test clock outside supported range".into());
         }
         let mut sess = Self {
-            vm: Runtime::live()?,
+            vm: Runtime::live(
+                slots
+                    .as_ref()
+                    .map(|m| PROJECT.into_iter().zip(m.iter().map(Vec::as_slice))),
+            )?,
             state,
             block: reference.block - 1,
         };
@@ -202,7 +265,7 @@ impl Session {
             return Err(format!("Could not initialize test ledgers: {reason}"));
         }
         let extras: Value = serde_json::from_str(kit::LIVE).map_err(err)?;
-        services["services"]
+        manifest["services"]
             .as_array_mut()
             .unwrap()
             .extend_from_slice(extras["services"].as_array().unwrap());
@@ -211,7 +274,7 @@ impl Session {
             accounts.insert(user, user_number(user)?.value.to_string());
         }
         let report = json!({"ok":true,"block":sess.block,"clock":now,"chainId":reference.chain_id,"accounts":accounts,
-            "services":services["services"],"token":1,"seed":seed,"kit":kit_hash()});
+            "services":manifest["services"],"token":1,"seed":seed,"kit":kit_hash()});
         Ok((sess, report))
     }
     fn submit(&mut self, actions: Vec<Action>, evidence: Vec<Evidence>) -> R<Value> {

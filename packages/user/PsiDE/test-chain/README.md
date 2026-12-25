@@ -22,6 +22,14 @@ Build the browser library with `--features live`. Its `chain_live` entry point s
 
 The extra hashes in `kit/live.json` cover the network's HTTP service and the three additional query modules. Verify them with `python3 packages/user/PsiDE/test-chain/prepare.py "$PSIBASE_PACKAGE_DIR" --live`. The original scenario lock and CLI report remain independent of these browser RPC inputs.
 
+### Running a rebuilt Tickets project
+
+The browser host stages exactly three rebuilt services in a new local worker. It first allocates each binary using `chain_stage_input(index, byte_length)` and copies bytes into the returned address. Slots 0, 1 and 2 correspond to `server/tickets.wasm`, `server/tickets+1.wasm` and `server/verify-tkt.wasm`. A zero address rejects an invalid index or size. The limit is 8 MiB per service. The JSON script size limit stays at 2 MiB.
+
+The next `boot` passes a `services` array of three lowercase SHA-256 hex strings in that order. The runtime consumes the buffers once, checks the raw hashes, validates Wasm and the service ABI, and installs the code before seeding example events. The interpreter may add a memory export to a private execution copy. Each project entry in the returned service list reports the supplied module’s `sha256`, its original `kitSha256` and `source` set to `project`. Incomplete or inconsistent replacements fail the boot. Without staged code or hashes the pinned deployment is used.
+
+The worker keeps other service identities, test permissions, action definitions and the baseline state fixed. Use compatible actions and tables or refresh the kit before testing an ABI change. Changing the compiled client or any of the three services starts a new session. UI-only rebuilds can keep the local ledger. The scripted `chain_test` runner and clpsi’s native parity reference always use their own locked modules.
+
 ## Rebuilding
 
 Read [native/README.md](native/README.md) to verify the test snapshot or capture a new one. A build from the checked-in kit needs no node or package server. Use the matching Psibase checkout and Rust toolchain with wasm32-wasip1 and Wasmtime. These commands run from the repository root. Set PSIDE_DIR to the independent browser source folder.

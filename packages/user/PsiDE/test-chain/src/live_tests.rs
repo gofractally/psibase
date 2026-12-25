@@ -147,3 +147,60 @@ fn live_node_rpc_and_reset() {
             .contains("test account"));
     }
 }
+
+#[test]
+fn rebuilt_services_are_scoped_to_one_boot() {
+    let mut session = None;
+    let mut reference: Reference = serde_json::from_slice(kit::FIXTURE).unwrap();
+    let now = reference.clock;
+    let mut modules: Slots = [
+        &include_bytes!("../kit/tickets.z")[..],
+        &include_bytes!("../kit/tickets+1.z")[..],
+        &include_bytes!("../kit/verify-tkt.z")[..],
+    ]
+    .map(|file| miniz_oxide::inflate::decompress_to_vec_zlib(file).unwrap());
+
+    // Exercise a real service code change and a trailing custom section.
+    let old = b"only the organizer";
+    let new = b"only the lab owner";
+    let pos = modules[0]
+        .windows(old.len())
+        .position(|b| b == old)
+        .unwrap();
+    modules[0][pos..pos + old.len()].copy_from_slice(new);
+    for module in &mut modules {
+        module.extend_from_slice(b"\x00\x05\x03lab\x01");
+    }
+    let services = modules.each_ref().map(|data| hx(sha256(data)));
+    let message = json!({"op":"boot","now":now,"seed":true,"services":services});
+    let raw = serde_json::to_vec(&message).unwrap();
+    assert_eq!(chain_stage_input(3, 8), 0);
+    assert_eq!(chain_stage_input(0, MAX_MODULE as u32 + 1), 0);
+    assert!(run(&mut session, &raw).unwrap_err().contains("missing"));
+    let mut damaged = modules.clone();
+    damaged[2].pop();
+    STAGED.set(damaged);
+    assert!(run(&mut session, &raw)
+        .unwrap_err()
+        .contains("hash mismatch"));
+    assert!(session.is_none());
+    STAGED.set(modules);
+    let boot = request(&mut session, message);
+    for (i, name) in PROJECT.iter().enumerate() {
+        let service = boot["services"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["account"] == *name)
+            .unwrap();
+        assert_eq!(service["source"], "project");
+        assert_eq!(service["sha256"], services[i]);
+        assert_ne!(service["kitSha256"], services[i]);
+    }
+    reference.steps[2].error = Some("only the lab owner".into());
+    native_step(&mut session, &reference, 2);
+    assert!(run(&mut session, &raw).is_err());
+    request(&mut session, json!({"op":"boot","now":now,"seed":true}));
+    reference.steps[2].error = Some("only the organizer".into());
+    native_step(&mut session, &reference, 2);
+}

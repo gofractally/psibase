@@ -91,10 +91,50 @@ impl Runtime {
         }))
     }
     #[cfg(feature = "live")]
-    pub fn live() -> Result<Rc<Self>, String> {
+    pub fn live<'a>(
+        replacements: Option<impl Iterator<Item = (&'a str, &'a [u8])>>,
+    ) -> Result<Rc<Self>, String> {
         let mut runtime = Self::new(&[])?;
         let vm = Rc::get_mut(&mut runtime).ok_or("Runtime already shared")?;
         kit::extend(&vm.engine, &mut vm.modules)?;
+        if let Some(modules) = replacements {
+            use wasmi::{
+                FuncType,
+                ValType::{I32, I64},
+            };
+            for (name, bytes) in modules {
+                if !matches!(name, "tickets" | "tickets+1" | "verify-tkt") {
+                    return Err("Unsupported replacement".into());
+                }
+                let id = Account::from_exact(name).map_err(|e| e.to_string())?.value;
+                let entry = vm.modules.get_mut(&id).ok_or("Unknown project service")?;
+                // Validate the supplied binary before adding any execution-only
+                // memory export. Code identities always refer to the original.
+                wasmi::Module::validate(&vm.engine, bytes).map_err(|e| format!("{name}: {e}"))?;
+                let module = wasmi::Module::new(&vm.engine, kit::expose_memory(bytes)?)
+                    .map_err(|e| format!("{name}: {e}"))?;
+                for (method, ty) in [
+                    ("start", FuncType::new([I64], [])),
+                    ("called", FuncType::new([I64, I64, I64, I32, I32], [])),
+                    ("psibase_alloc", FuncType::new([I32], [I32])),
+                ] {
+                    if module.get_export(method).as_ref().and_then(|e| e.func()) != Some(&ty) {
+                        return Err(format!("{name}: invalid service export {method}"));
+                    }
+                }
+                if let Some(bad) = module
+                    .imports()
+                    .find(|i| i.module() != "env" || i.ty().func().is_none())
+                {
+                    return Err(format!(
+                        "{name}: unsupported import {}.{}",
+                        bad.module(),
+                        bad.name()
+                    ));
+                }
+                *entry = module;
+            }
+        }
         Ok(runtime)
     }
 

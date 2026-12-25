@@ -137,6 +137,7 @@ pub fn expose_memory(data: &[u8]) -> Result<Vec<u8>, String> {
             let entries = at;
             for _ in 0..count {
                 let size = leb(data, &mut at)?;
+                let name = at;
                 at = at
                     .checked_add(size)
                     .filter(|&p| p < end)
@@ -144,7 +145,7 @@ pub fn expose_memory(data: &[u8]) -> Result<Vec<u8>, String> {
                 let kind = data[at];
                 at += 1;
                 let index = leb(data, &mut at)?;
-                if kind == 2 && index == 0 {
+                if kind == 2 && index == 0 && &data[name..name + size] == b"memory" {
                     return Ok(data.to_vec());
                 }
             }
