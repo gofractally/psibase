@@ -6311,30 +6311,31 @@ pub(crate) mod tests {
     /// key's signature of the hash of that block's whole id and the
     /// transaction's id: not of the id.
     ///
-    /// The node refuses the push in the two ways a transaction is refused
-    /// that names a block the chain does not hold. Neither says that
-    /// another block was signed than is there: the plugin is told, in the
-    /// refusal's words, and nothing is signed again.
+    /// The node refuses the push as a transaction is refused that names a
+    /// block the chain does not hold: in the ONE wording the node and
+    /// Transact both say (`psibase::NAMES_NO_BLOCK`), which reaches clpsi
+    /// in two forms, the node's own plain words and its answer to a
+    /// service's abort. It does not say that another block was signed than
+    /// is there: the plugin is told, in the refusal's words, and nothing is
+    /// signed again. (clpsi tells this refusal from no other: it passes
+    /// the words on.)
     #[tokio::test]
     async fn the_head_is_asked_once_after_the_yes_and_the_passphrase_and_a_refused_push_is_not_signed_again(
     ) {
         use p256::ecdsa::signature::hazmat::PrehashVerifier;
         use p256::pkcs8::DecodePublicKey;
-        let transacts = "transaction references non-existing block";
-        let hex: String = transacts.bytes().map(|b| format!("{b:02x}")).collect();
+        let words = psibase::NAMES_NO_BLOCK;
+        let hex: String = words.bytes().map(|b| format!("{b:02x}")).collect();
         let refusals = [
             // The node's own words, as it writes them where no service ran.
+            ("the node's plain words", words.to_string()),
+            // The same words from Transact, as the node answers a service's abort.
             (
-                psibase::NAMES_NO_BLOCK.to_string(),
-                psibase::NAMES_NO_BLOCK,
-            ),
-            // Transact's, as the node answers a service's abort.
-            (
-                crate::refusal::answer("service", "", &hex, transacts),
-                transacts,
+                "the answer to Transact's abort",
+                crate::refusal::answer("service", "", &hex, words),
             ),
         ];
-        for (at, (answer, words)) in refusals.into_iter().enumerate() {
+        for (at, (form, answer)) in refusals.into_iter().enumerate() {
             let (mut driver, shop, _one, _two, home) = two_terminals(&format!("order-{at}"));
             let mall = a_mall(&mut driver);
             has_a_locked_key(&mut driver, &home);
@@ -6417,7 +6418,7 @@ pub(crate) mod tests {
                         failure(kind::CHAIN, words)
                     ),
                 ],
-                "refused with: {words}"
+                "refused in the form: {form}"
             );
 
             // WHAT WAS PUSHED.
@@ -6444,7 +6445,7 @@ pub(crate) mod tests {
                     is_of(&id),
                 ),
                 (3, head.signature_budget(1), true, false),
-                "refused with: {words}"
+                "refused in the form: {form}"
             );
         }
     }
