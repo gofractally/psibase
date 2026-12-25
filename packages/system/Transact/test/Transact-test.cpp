@@ -596,11 +596,15 @@ TEST_CASE("Test push_transaction")
          // The chain's own check of its proofs
          CHECK(Result<void>{t.pushTransaction(signedNaming)}.failed(
              "the transaction names a block this chain does not hold"));
-         // Pushed to a node: refused before any run is started for it
+         // Pushed to a node: refused before any run is started for it.
+         // The first check a push meets is Transact's own of the header
+         // (checkFirstAuth), which says it in Transact's words.
          auto reply = t.post(Transact::service, "/push_transaction?wait_for=block",
                              PsszBody{std::move(signedNaming)});
          CHECK(reply.status == HttpStatus::internalServerError);
-         ownRefusalOf(reply, "the transaction names a block this chain does not hold");
+         const std::string body{reply.body.begin(), reply.body.end()};
+         INFO(body);
+         CHECK(body.find("transaction references non-existing block") != std::string::npos);
          CHECK(t.from(Accounts::service).to<Accounts>().getAuthOf(alice).returnVal() ==
                AuthSig::AuthSig::service);
       }
