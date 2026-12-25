@@ -4,7 +4,7 @@
   "e = pattern >> 13, m = pattern & 0x1fff; e == 0: value = m; e > 0: value = (8192 + m) << (e - 1)",
   "gas = limit * value / top, rounded down (the product needs more than 64 bits)",
   "a transaction that names a block at or after changeBlock, or no block, is held to (limit, setup); one that names an earlier block to the previous pair",
-  "the pair may change in a block only if it never changed or the last change is at least 1,048,576 blocks back",
+  "the pair may change in a block only if the current and the previous pair are equal (it never changed) or the last change is at least 1,048,576 blocks back",
   "a transaction with no claim states the budget 0",
   "each claim's run draws `setup` and then what it uses; a run may use at most gas - claims * setup, and so may all runs together; accepted, the sender is billed `gas`"
  ],
@@ -832,6 +832,26 @@
    "changeBlock": 1053576,
    "block": 2102152,
    "outcome": "accepted"
+  },
+  {
+   "name": "equal pairs and a change block one block back",
+   "limit": "1000000000",
+   "setup": "50000",
+   "previousLimit": "1000000000",
+   "previousSetup": "50000",
+   "changeBlock": 9000,
+   "block": 9001,
+   "outcome": "accepted"
+  },
+  {
+   "name": "equal limits, another setup, one block back",
+   "limit": "1000000000",
+   "setup": "60000",
+   "previousLimit": "1000000000",
+   "previousSetup": "50000",
+   "changeBlock": 9000,
+   "block": 9001,
+   "outcome": "refused"
   }
  ],
  "budget": [
@@ -979,6 +999,46 @@
     "999950001"
    ],
    "outcome": "refused: a run is over the budget",
+   "billed": null
+  },
+  {
+   "name": "exactly the setups of two claims, runs of nothing",
+   "limit": "1048512",
+   "setup": "50",
+   "claimBudget": 100,
+   "gas": "100",
+   "used": [
+    "0",
+    "0"
+   ],
+   "outcome": "accepted",
+   "billed": "100"
+  },
+  {
+   "name": "exactly the setups of two claims, a run of one unit",
+   "limit": "1048512",
+   "setup": "50",
+   "claimBudget": 100,
+   "gas": "100",
+   "used": [
+    "1",
+    "0"
+   ],
+   "outcome": "refused: a run is over the budget",
+   "billed": null
+  },
+  {
+   "name": "one claim more than the budget has setups for",
+   "limit": "1048512",
+   "setup": "50",
+   "claimBudget": 100,
+   "gas": "100",
+   "used": [
+    "0",
+    "0",
+    "0"
+   ],
+   "outcome": "refused: the budget is under the setup of its claims",
    "billed": null
   }
  ]
