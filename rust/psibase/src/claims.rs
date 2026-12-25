@@ -17,6 +17,11 @@ pub const TRANSACTION_TAG: &str = "psibase:transaction:v1";
 /// block: a sign-in, which is never put in a block. No block has this id.
 pub const NO_BLOCK_ID: Checksum256 = [0; 32];
 
+/// What a node refuses a transaction with whose `refBlockIndex` names a
+/// slot of the record of recent blocks that was never written. The same
+/// text in both nodes.
+pub const NAMES_NO_BLOCK: &str = "the transaction names a block this chain does not hold";
+
 /// The bytes whose SHA-256 is [`signed_hash`]: the tag, the whole id of
 /// the block the transaction names, the transaction's id. 86 bytes.
 pub fn signed_hash_preimage(block_id: &Checksum256, transaction_id: &Checksum256) -> [u8; 86] {
@@ -373,5 +378,22 @@ impl SigningHead {
     /// this head's block.
     pub fn signed_hash(&self, transaction_id: &Checksum256) -> Checksum256 {
         signed_hash(&self.refBlockId, transaction_id)
+    }
+
+    /// The 86 bytes a signer that hashes what it is given (every
+    /// `Signer` of this library does, with SHA-256) is given for the
+    /// packed transaction, so that what it signs is
+    /// [`signed_hash`](Self::signed_hash). For a program that puts a
+    /// transaction together by itself; the header it packed must name this
+    /// head's block (`refBlockIndex`) and state its budget.
+    pub fn bytes_to_sign(&self, packed_transaction: &[u8]) -> [u8; 86] {
+        signed_hash_preimage(&self.refBlockId, &sha256(packed_transaction))
+    }
+
+    /// [`hash_tapos`](Self::hash_tapos) with the budget stated for
+    /// `claims` claims, each the check of one signature or of a proof that
+    /// needs no more. `None` where the chain's limit does not cover them.
+    pub fn hash_tapos_for(&self, claims: usize) -> Option<Tapos> {
+        Some(Tapos { claimBudget: self.signature_budget(claims)?, ..self.hash_tapos() })
     }
 }
