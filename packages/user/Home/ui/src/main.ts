@@ -51,6 +51,7 @@ import { askUntilAnswered, unreachedWords, nextWait } from "./reach";
 import { type AskedFrom, type Carried, accountControl, knownWho, welcomeShown, askRuling, askedFrom, askedOnce, stillWhereAsked, helloTo, askingWords, atListing, blockWords, carriedWords, unpublishedWords, holdsPresses, keptPlace, mayFrame, isNetworksOwn, asksStandingFirst, unframedGets, mayGoOn, mutedWords, namedApp, mayBeAccount, strayKindOf, type StrayKind, outsideWords, refusedForNotInstalled, refusedWords, visitorWords, sendingWords, visitorRound, forgetSent, signInAsksTab, pageAsksSignIn, pageAskGets, waitsForStore, STORE_ASKS, strayWords } from "./arrive";
 import { type Entered, type Relay, proposedWords,  roleWordFor, sendHold, roleLeftWords, confirmDown, saysUnread, cantConfirmWords, readThrough, askTillAnswered, oneAnswer, rolesAsked, rolesDrawn, ROLES_AGAIN, stackOnStart, stackFor, notEnteredWords, type RoleNote, roleNoteOf, roleNoteAfter, sendAfterConfirm, shownAccount, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, LEVEL_NAME, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, stripOf, viewRefusal, roleRowWords, roleRowLabel, rowsListed, MORE_WORDS, enteredFrom, mustApprove, approvalOf, keysAfterApproval, relayAnswerAsked, type ApprovalSheet } from "./roles-core";
 import { type Action, type Role, type Standing, connectRoles, connectRolesSend, makeAccountWays, menuOffers, roles, tellRole } from "./roles-hooks";
+import { type Noted, roleFront } from "./role-front";
 import { ACCOUNT_ROW, KIND_ROOTS, type Asked, type Carrier, type KeyRow, type PageId, CARRIES, startCarrier } from "./carry";
 import { CONTACTS_APP, FUEL_APP, HOSTS_APP, INVITE_APP, KEY_ROOTS_APP, PROFILE_APP, REGISTRY_APP, WALLET_APP, mayAskApps, throughHome } from "./asks";
 // (What the dock shows of another app's state, and what it does there: asked of the one hooks module, whichever the build has.)
@@ -245,6 +246,18 @@ let pending: { app: string; path: string | undefined; push: boolean; asker?: str
 const ASK_HOLD_MS = 1200;
 /** app → its frame, for the account signed in. */
 const frames = new Map<string, HTMLIFrameElement>();
+/**
+ * THE APP IN FRONT ACROSS A CHANGE OF ROLE (role-front.ts, the one rule; gofractally/psibase#2930): what is in front
+ * is noted when the role changes (`roleChanged`, `confirmNow`, `leftRole`), and once the role is taken the note says
+ * what comes in front. IT STANDS ONLY WHILE THE PERSON OPENED NOTHING SINCE, and the keeper is told what they open
+ * (`fronts.opened()`), in three places: an app (`show`, with a new entry of the tab's history); the dock's own page,
+ * which is Settings and the home screen (`showDesktop`, the one way there: "Settings", "Home", the close of the app
+ * in front, the page in front asking for Home); a step Back or Forward, wherever it leads (`popstate`). What the dock
+ * does by itself at a change of role (it draws, takes the frames down, puts up the notice of a role that was left)
+ * tells it nothing. WHERE THE APP THAT COMES BACK HAS TO WAIT before it may be framed (`show`, its two waits), the
+ * keeper holds it, and the same rule says what comes out of the wait (`fronts.held`).
+ */
+const fronts = roleFront({ active: () => active, at: (app) => desk.routes[app], frames });
 /**
  * EVERY frame of an app's page the dock made, by a number of the dock's own: an app's page on the stage, and an
  * app's approval page on top of another (`asked`: what it was put up for). A message is taken from a window that
@@ -769,22 +782,40 @@ const showVisitor = (app: string, path: string | undefined, push: boolean, asker
 const show = (app: string, path: string | undefined, push: boolean, asker?: string, how?: Carried["how"]): void => {
     if (!isApp(app)) return;
     if (!who) return showVisitor(app, path, push, asker);
+    // (A NEW ENTRY OF THE TAB'S HISTORY: the person opened something, by a press of their own or through the page in
+    // front. The app noted at a change of role does not come back over it: `fronts`.)
+    if (push) fronts.opened();
     // (A role was left unasked and the notice is not acknowledged: NO APP IS FRAMED meanwhile. It comes up on OK.)
-    if (roleLeft) return void (roleLeft = { ...roleLeft, front: app, at: path });
+    if (roleLeft) return void (roleLeft = { ...roleLeft, front: fronts.note({ app, at: path }) });
+    // (THROUGH HERE AGAIN AFTER ONE OF THE TWO WAITS BELOW, as it was asked for. BUT THE APP THAT COMES BACK AFTER A
+    // CHANGE OF ROLE, which the dock shows by itself (no new entry, nobody's asking), comes out of the wait by the one
+    // rule: not over what the person opened meanwhile, and not as the app that comes up on OK. `fronts.held`. WHAT
+    // THE PERSON ASKED FOR IS NOT HELD: a press and the page in front are not asked about here, and a step Back or
+    // Forward told the keeper first, so the keeper does not take it for the app coming back.)
+    const waits = (): (() => void) => {
+        const held = push || asker || how ? undefined : fronts.held(app, path);
+        return () => {
+            if (!held) return show(app, path, push, asker, how);
+            const back = held.back();
+            if (back) show(back.app, back.at, false);
+        };
+    };
     // (Whether it is the auth service of an account on the stack in use is not known until the frame has confirmed
     // the stack: shown through here again when it has.)
     if (!mayShow(app) && rolePath.length && !roleConfirmed) {
         const as = who;
         const before = rolePath;
-        return void roleWaiters.push(() => void (who === as && (roleLeft || rolePath === before) && show(app, path, push, asker, how)));
+        const again = waits();
+        return void roleWaiters.push(() => void (who === as && (roleLeft || rolePath === before) && again()));
     }
     // (Whether it is the account in use's own auth service is not known yet: asked of the accounts service first.)
     // (AN ARRIVAL WAITS FOR THE ANSWER: "could not be asked" is not "it is not this account's", and concludes nothing.)
     if (!mayShow(app) && !sessionAuth.known(inUse(who, rolePath))) {
         const as = who;
         const of = inUse(who, rolePath);
+        const again = waits();
         // (The role was left unasked meanwhile: the app asked for is the one that comes up on OK, `roleLeft`.)
-        return void readSessionAuth().then((is) => who === as && (roleLeft ? show(app, path, push, asker, how) : is && inUse(as, rolePath) === of && show(app, path, push, asker, how)));
+        return void readSessionAuth().then((is) => who === as && (roleLeft ? again() : is && inUse(as, rolePath) === of && again()));
     }
     // Which apps this network has is not known yet: shown when it is.
     // (Or the list is only this device's copy of the store's last answer: NO APP IS FRAMED FROM THE COPY. What was
@@ -993,6 +1024,9 @@ const keyboardTo = (app: string) => {
 };
 
 const showDesktop = (push: boolean) => {
+    // (THE DOCK'S OWN PAGE IS ASKED FOR, the home screen or Settings: the app noted at a change of role does not come
+    // back over it. Told HERE, the one way to that page, so that no caller can forget it: `fronts`.)
+    fronts.opened();
     active = undefined;
     carried = undefined;
     pending = undefined;
@@ -2820,14 +2854,14 @@ const confirmedRole = () => {
 };
 /**
  * A ROLE WAS LEFT WITHOUT THE PERSON ASKING (the frame did not confirm it), and the notice of it is not acknowledged
- * yet (`leftRole`): its name, and the app that was in front. UNTIL OK NOTHING GOES OUT AS THE PERSON: no app is
- * framed, no page is told who is signed in, and what a plugin sends is held (roles-core.ts `sendHold`).
+ * yet (`leftRole`): its name, and the note of the app that was in front (`fronts`). UNTIL OK NOTHING GOES OUT AS THE
+ * PERSON: no app is framed, no page is told who is signed in, and what a plugin sends is held (roles-core.ts `sendHold`).
  */
-let roleLeft: { name: string; front?: string; at?: string } | null = null;
+let roleLeft: { name: string; front?: Noted } | null = null;
 const leftRole = (name: string) => {
     // (The app in front; or the one an address asked for that still waits for the store's list, `pending`.)
-    const front = active ?? pending?.app;
-    roleLeft = { name, ...(roleLeft?.front ? { front: roleLeft.front, at: roleLeft.at } : front ? { front, at: active ? desk.routes[front] : pending?.path } : {}) };
+    const front = active ? fronts.note() : pending ? fronts.note({ app: pending.app, at: pending.path }) : undefined;
+    roleLeft = { name, ...(roleLeft?.front ? { front: roleLeft.front } : front ? { front } : {}) };
     // (Whatever was typed for the role goes with its frames; the app in front is loaded afresh, as the person, on OK.)
     unloadAll();
     active = undefined;
@@ -2839,20 +2873,24 @@ const leftRole = (name: string) => {
     document.body.append(el("div", { id: "role-left", role: "alertdialog", "aria-modal": "true", "aria-labelledby": "role-left-words" }, el("div", { class: "card" }, el("p", { id: "role-left-words" }, roleLeftWords(name, who ? roles.nameOf(who) : "")), ok)));
     ok.focus();
 };
-/** OK: the notice is acknowledged. The person is themselves from here, and the app that was in front is loaded afresh. */
+/**
+ * OK: the notice is acknowledged. The person is themselves from here, and the app that was in front is loaded afresh
+ * (not where they opened the dock's own page since, by a step Back: `fronts`).
+ */
 const leftRoleSeen = () => {
     const left = roleLeft;
     document.getElementById("role-left")?.remove();
     if (!left) return;
     roleLeft = null;
-    console.debug(`dock: the notice of the role that was left is acknowledged; in front: ${left.front ?? "nothing"}`);
     for (const go of roleWaiters.splice(0)) go();
     takeSettings();
     // (The person acts as themselves again: their figures are watched again. `roleChanged`)
     watchFigures();
     draw();
     drawDesktop();
-    if (left.front && who) show(left.front, left.at, false);
+    const back = who ? left.front?.back() : undefined;
+    console.debug(`dock: the notice of the role that was left is acknowledged; in front: ${back?.app ?? "nothing"}`);
+    if (back) show(back.app, back.at, false);
 };
 /**
  * WHO THE PAGE OF `app` IS TOLD IS SIGNED IN (roles-core.ts `shownAccount`): answered when the stack in use is
@@ -2950,13 +2988,15 @@ const confirmNow = (atLeast?: number): Promise<void> => {
     const as = who;
     if (!as) return Promise.resolve();
     const before = rolePath;
-    const front = active;
-    const at = front ? desk.routes[front] : undefined;
+    const front = fronts.note();
     const done = sayRole(atLeast).then(() => {
         if (reconfirming === done) reconfirming = undefined;
         if (who !== as || rolePath === before || roleLeft) return;
         // (A rung is gone: no app goes on as the account that was in use.)
         unloadAll();
+        // (What comes in front again, by what is in front now that the frames are down: the app noted; or what the
+        // person opened while the frame was asked, an app loaded afresh, or the dock's own page and no app. `fronts`.)
+        const back = front.back();
         active = undefined;
         roleRows.forget();
         sessionAuth.forget();
@@ -2965,7 +3005,7 @@ const confirmNow = (atLeast?: number): Promise<void> => {
         draw();
         drawDesktop();
         readRoles();
-        if (front) show(front, at, false);
+        if (back) show(back.app, back.at, false);
     });
     return (reconfirming = done);
 };
@@ -2979,8 +3019,8 @@ const roleChanged = () => {
     roleUnread = 0;
     roleUnreadSaid = false;
     window.clearTimeout(roleRetry);
-    const front = active;
-    const at = front ? desk.routes[front] : undefined;
+    // (NOTED: the app in front and its place. `fronts`.)
+    const front = fronts.note();
     const as = who;
     const before = rolePath;
     keepRole();
@@ -3003,11 +3043,13 @@ const roleChanged = () => {
             drawDesktop();
             readRoles();
         }
-        // (A role that was left unasked: the app comes up when the notice is acknowledged, `leftRoleSeen`.)
-        if (roleLeft) return void (roleLeft = front && !roleLeft.front ? { ...roleLeft, front, at } : roleLeft);
-        // (Its page went with the frames, and it is still the app noted as in front: loaded afresh, as the account
-        // now in use. Not where the person opened something else meanwhile, which then is the app in front.)
-        if (front && (!active || (active === front && !frames.has(front)))) show(front, at, false);
+        // (A role that was left unasked: the app comes up when the notice is acknowledged, `leftRoleSeen`. Where the
+        // notice has no note of its own, this change's: it says on OK whether the person opened something since.)
+        if (roleLeft) return void (roleLeft = roleLeft.front ? roleLeft : { ...roleLeft, front });
+        // (Its page went with the frames: loaded afresh, as the account now in use. NOT WHERE THE PERSON OPENED
+        // SOMETHING SINCE, an app, Settings or the home screen: that is what is in front. The one rule: `fronts`.)
+        const back = front.back();
+        if (back) show(back.app, back.at, false);
     });
 };
 /** One role deeper: only one the registry lists for the account in use, at the level it gives NOW. */
@@ -3981,6 +4023,8 @@ window.addEventListener("message", (event: MessageEvent) => {
 });
 
 window.addEventListener("popstate", () => {
+    // (Back or Forward is the person's own step, wherever it leads: an app, Settings, the home screen. `fronts`.)
+    fronts.opened();
     const at = parse(location.pathname, location.search, location.hash);
     // (Back or Forward during a welcome, to anywhere but the step it stands at: the person left it.)
     if (desk.welcome && welcomeStep()?.app !== at?.app) endWelcome();
@@ -5294,6 +5338,21 @@ const onDevice = (user: string) => {
     get role() {
         const stack = stackFor(knownWho(answered, who), rolePath);
         return who && stack.length ? { path: [who, ...stack.map((step) => step.account)], account: inUse(who, stack), level: levelOf(stack) } : null;
+    },
+    /**
+     * Whether the supervisor's frame has answered for the role in use as it is now (for nobody's role too, once one was
+     * left). False from a change of role until then: the role is not taken yet. For a walk: when a change of role is over.
+     */
+    get roleConfirmed() {
+        return roleConfirmed;
+    },
+    /**
+     * Whether the accounts service has answered which auth service the account now in use has (the answer may be
+     * "none"). False from a change of role until then, and while it could not be asked. For a walk: when an app that
+     * waited for that answer (`show`) has been shown, or held back.
+     */
+    get authAnswered() {
+        return !!who && !!sessionAuth.known(inUse(who, rolePath));
     },
     /** What the vault signed for sends in a role: the account whose keys, how many, of how many needed. */
     get roleSigned() {
