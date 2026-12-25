@@ -40,9 +40,9 @@
 //    the subjective data, packed (never unpacked)             5 MiB
 //    for each transaction: its id and place (36 bytes),
 //      its leaf (32), the nodes above it (under 16):
-//      84 bytes x 66,576 transactions                       5.4 MiB
+//      84 bytes x 68,759 transactions                       5.5 MiB
 //    the piece a section is hashed through                 0.06 MiB
-//                                                    about 17.5 MiB
+//                                                    about 17.6 MiB
 //
 // A part that is deflated is at most 1 MiB and is held twice, deflated
 // and inflated, only until it is inflated: 2 MiB where the plain form
@@ -66,7 +66,7 @@ namespace SystemService
    /// data (Transact refuses a transaction with no action, and a refused
    /// transaction is in no block). proof_memory.cpp packs that
    /// transaction and fails if it is shorter.
-   inline constexpr std::uint32_t minTransactionBytes = 63;
+   inline constexpr std::uint32_t minTransactionBytes = 61;
    /// The most one pushed transaction is, with its proofs: RTransact's
    /// maxPushedTransactionSize, which RTransact.cpp holds to this.
    inline constexpr std::uint32_t maxProofRowPushed = 5 * 1024 * 1024;

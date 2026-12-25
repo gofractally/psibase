@@ -164,8 +164,10 @@ namespace
    constexpr std::size_t perTransaction = 36 + 32 + 16;
    constexpr std::size_t theSum = 2 * std::size_t{maxProofRowHeader} + 2 * std::size_t{maxProofRowPart} +
                                   perTransaction * maxProofRowTransactions + proofRowPiece;
-   // "about 17.5 MiB" of 32
-   static_assert(theSum <= 35 * MiB / 2);
+   // "about 17.6 MiB" of 32 (18,426,252 bytes with 68,759 transactions)
+   static_assert(maxProofRowTransactions == 68'759);
+   static_assert(theSum == 18'426'252);
+   static_assert(theSum <= 71 * MiB / 4);
 
    // The shortest transaction a block can hold: one action, no data
    Transaction shortest(std::uint64_t sender)
