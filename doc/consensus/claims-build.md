@@ -260,14 +260,105 @@ The first block now leaves rows a chain before this part did not have, so every 
 after it is another: `vectors/state-delta-reference.json` is written again by the node
 (the same keys, other ids), and a capture of a chain made before this part does not replay.
 
+### 3.2 A transaction's claim names its checker by code id (the node)
+
+WRITTEN OUT, NOT BUILT. It changes no byte of a transaction: the 8 bytes of a claim that
+held an account now hold a code id. A chain works again only when the node (this part), the
+services (3.3) and the signers (3.4) have all moved: they join the happy-path branch together.
+
+```
+Claim      = verifier 8 bytes, rawData bytes        packed as before (claims.md, section 2)
+VerifyArgs = signedHash 32 bytes, claim, proof      packed as before; the first member's name
+```
+
+**The id as a number.** An action's `sender` and `service` are 64-bit numbers. Where one of
+them carries a code id it is the id's 8 bytes read as a little-endian number, so the packed
+action holds the id's bytes in their order.
+
+**The check of one claim of a transaction.** It is made on the state the transaction's proofs
+are checked against (the state at the start of the block), in this order; the first that
+fails refuses the transaction:
+
+| # | Check | Refused with |
+|---|---|---|
+| V1 | `verifier` is not 8 zero bytes | `a transaction's claim names no code` |
+| V2 | the id is bound (table 31, 3.1); `codeHash` is what it is bound to | `the claim names code this chain does not hold` |
+| V3 | a code row of that hash with `vmType` 0 is stored: a row of table 3 whose key begins `0003 | 00 | codeHash | 00`. Where several are (one hash under several `vmVersion`), the first in key order; they hold the same bytes | the same text |
+| V4 | the module is loaded: compiled, or taken from the node's cache | what loading any code is refused with |
+| V5 | it is run (below) and returns `true` | the checker's own abort text, or `the claim's code did not accept the proof` |
+
+- V1 to V3 are made in every check, whether or not the node holds the compiled module, so
+  that a node which has it and one which does not agree (as for a service's code row today).
+- **One profile.** The module is compiled under the strict profile (`vmVersion` 0) and the
+  limits of the chain's settings for proofs (native table 6), whatever version the row was
+  stored under: one id, one behaviour. It is admitted again before it is compiled, as any
+  code is when it is loaded. A module the strict profile does not take refuses every claim
+  that names it.
+- **No account.** The run has no account and no flag of one: it is never privileged, and
+  the flag `isVerify` of whoever holds the bytes is not read. (The flag keeps its other use:
+  it lists a service in the consensus record, for producers' claims.)
+- **The entry.** `called`, with `sender` 0, `service` the id as a number, `method`
+  `verifySys`, and `VerifyArgs` as the arguments. The claim is accepted when the run ends
+  without an abort and the value it returned (`setRetval`) is exactly the one byte `01`.
+  No return value, any other bytes (`00`, `01 00`, ...): refused, `the claim's code did not
+  accept the proof`. An abort: refused with the checker's text, as before.
+- **What it may call.** `call` with `service` the id of other verify code and `sender` its
+  own id (any other sender: `service is not authorized to call as another sender`, the
+  refusal a service without the privilege gets today). The callee is found by V2 and V3
+  (its texts say `verify code calls code this chain does not hold`), loaded by V4, and runs
+  under the same rules; what it returns goes to its caller, which decides. A call that asks
+  for another run mode (either of the two run-mode flags) is refused, `verify code may not
+  change the run mode`; any other flag value as today (`Invalid call flags: N`). How many
+  different codes one check may run, and how deep, are the limits verify mode has today
+  (the proof settings' number of services; the chain's depth).
+- **Nothing else.** No database, clock, randomness, socket or event, as verify mode refuses
+  them today, each with its present text.
+- **A node's own shortcut** (a token from its local pre-check that a proof was already run):
+  it skips V4 and V5 only. V1 to V3 read the state and are made either way: code that was
+  held when the token was made may be gone.
+- **A producer's claim is not changed here.** Its 8 bytes still name the account of a listed
+  verify service, and a block's signature is checked as before, until step 5.
+- Gone with this part: running a transaction's claim by account. There is no second path.
+
+Tests, failing first (Rust; checkers are small modules written as text):
+
+1. A checker that returns `true` is accepted by its id; the same code under two accounts,
+   and under an account without `isVerify`, is accepted the same.
+2. Returns nothing, `00`, `01 00`, or aborts: refused, each with its text.
+3. A zero id; an id never bound; an id bound whose code was removed (and accepted again once
+   any account stores the bytes again); a row of that hash with `vmType` 1 only.
+4. V1 to V3 are made when the module is cached: remove the code after a successful check.
+5. A checker that calls another by id and returns what it got; one that calls an id not
+   held; one that names another sender; one that opens a database.
+6. Compiled strict whatever the row's version: a module whose result differs between the
+   two profiles gives the strict result when stored under version 1.
+7. The entry's bytes: the action for a given id and `VerifyArgs`, from the vector file
+   (`code-id.json`, a new member `entry`).
+8. A block's signature under a listed verify service is checked as before.
+
+### 3.3 The services (written out before it is built; in outline here)
+
+- The standard checkers return `true` from `verifySys`; nothing else in them changes.
+- An auth service stores, beside each key, the id of its checker (the member it has today
+  for the checker's account, 8 bytes either way) and accepts a claim only where `verifier`
+  and `rawData` are that pair. When a key is registered the id must be the id of the code
+  that a standard checker's account for that kind of key holds at that moment (the service
+  reads the account's code row): today's rule, by id. Replacing a standard checker's code
+  changes no stored pair.
+- One new call lets a service have a checker run by id inside a transaction.
+
+### 3.4 The signers (the browser's and the terminal's hosts; the owner's answer is asked)
+
+A signer reads the pair the auth service stored and puts its id in the claim. Which app may
+attach which proof stays by account, with one added refusal by hash, unless the owner says
+otherwise (board ask `2026-12-25-ea-evidence-by-code-id`).
+
 ## Steps 3 to 5, in outline (each is written out here before it is built)
 
-- **Step 3.** Native table 31, the node's alone: code id to full hash (3.1 above, written
-  out). Still in outline: `Claim.service` becomes `verifier` (8 bytes). A verify run finds
-  its code by id, under the
-  strict profile, and accepts only on the returned `true`. `call` in verify mode takes a code
-  id. One new call lets a service run a checker by id. The auth services store the id beside
-  each key. Code is one Brotli stream whose uploader states what it inflates to; the node
+- **Step 3.** Native table 31, the node's alone: code id to full hash (3.1 above, built in
+  the Rust node). A claim names its checker by id: 3.2 above for the node, 3.3 and 3.4 for
+  the services and the signers. Code is one Brotli stream whose uploader states what it
+  inflates to; the node
   holds the row to it when the row is written (in a transaction, in a state delta, in the
   first block), and counts it once, never at its removal (`claims.md`, section 5, which
   says what of this is built). The decoder is one Rust crate, run by both native node
