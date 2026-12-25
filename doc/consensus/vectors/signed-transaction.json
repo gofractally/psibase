@@ -1,0 +1,878 @@
+{
+ "about": "gofractally/psibase#3275, change 3 (design: #3274): the transaction's header, its id, what a key signs, and the block one byte names. Bytes are lower-case hex; 64-bit integers are decimal text. The block ids are made up by the generator (doc/consensus/vectors/claim_vectors.py).",
+ "tag": "psibase:transaction:v1",
+ "rule": [
+  "id = SHA-256(transaction)",
+  "signedHash = SHA-256(tag | blockId | id): 22 + 32 + 32 = 86 bytes",
+  "refBlockIndex under 128 names the newest block whose number has those low 7 bits; 128 or more names the newest multiple of 8,192 whose number / 8,192 has those low 7 bits; the first block of a chain is 2, and a slot never written names nothing"
+ ],
+ "header": [
+  {
+   "expiration": "0",
+   "flags": 0,
+   "refBlockIndex": 0,
+   "claimBudget": 0,
+   "packed": "00000000000000000000000000"
+  },
+  {
+   "expiration": "1",
+   "flags": 0,
+   "refBlockIndex": 0,
+   "claimBudget": 0,
+   "packed": "01000000000000000000000000"
+  },
+  {
+   "expiration": "4294967295",
+   "flags": 0,
+   "refBlockIndex": 0,
+   "claimBudget": 0,
+   "packed": "ffffffff000000000000000000"
+  },
+  {
+   "expiration": "1700000000",
+   "flags": 0,
+   "refBlockIndex": 0,
+   "claimBudget": 0,
+   "packed": "00f15365000000000000000000"
+  },
+  {
+   "expiration": "-9223372036854775808",
+   "flags": 0,
+   "refBlockIndex": 0,
+   "claimBudget": 0,
+   "packed": "00000000000000800000000000"
+  },
+  {
+   "expiration": "9223372036854775807",
+   "flags": 0,
+   "refBlockIndex": 0,
+   "claimBudget": 0,
+   "packed": "ffffffffffffff7f0000000000"
+  },
+  {
+   "expiration": "1700000000",
+   "flags": 0,
+   "refBlockIndex": 7,
+   "claimBudget": 8192,
+   "packed": "00f15365000000000000070020"
+  },
+  {
+   "expiration": "1700000000",
+   "flags": 1,
+   "refBlockIndex": 7,
+   "claimBudget": 8192,
+   "packed": "00f15365000000000100070020"
+  },
+  {
+   "expiration": "1700000000",
+   "flags": 2,
+   "refBlockIndex": 7,
+   "claimBudget": 8192,
+   "packed": "00f15365000000000200070020"
+  },
+  {
+   "expiration": "1700000000",
+   "flags": 3,
+   "refBlockIndex": 7,
+   "claimBudget": 8192,
+   "packed": "00f15365000000000300070020"
+  },
+  {
+   "expiration": "1700000000",
+   "flags": 0,
+   "refBlockIndex": 0,
+   "claimBudget": 8192,
+   "packed": "00f15365000000000000000020"
+  },
+  {
+   "expiration": "1700000000",
+   "flags": 0,
+   "refBlockIndex": 2,
+   "claimBudget": 8192,
+   "packed": "00f15365000000000000020020"
+  },
+  {
+   "expiration": "1700000000",
+   "flags": 0,
+   "refBlockIndex": 127,
+   "claimBudget": 8192,
+   "packed": "00f153650000000000007f0020"
+  },
+  {
+   "expiration": "1700000000",
+   "flags": 0,
+   "refBlockIndex": 128,
+   "claimBudget": 8192,
+   "packed": "00f15365000000000000800020"
+  },
+  {
+   "expiration": "1700000000",
+   "flags": 0,
+   "refBlockIndex": 255,
+   "claimBudget": 8192,
+   "packed": "00f15365000000000000ff0020"
+  },
+  {
+   "expiration": "1700000000",
+   "flags": 0,
+   "refBlockIndex": 7,
+   "claimBudget": 0,
+   "packed": "00f15365000000000000070000"
+  },
+  {
+   "expiration": "1700000000",
+   "flags": 0,
+   "refBlockIndex": 7,
+   "claimBudget": 1,
+   "packed": "00f15365000000000000070100"
+  },
+  {
+   "expiration": "1700000000",
+   "flags": 0,
+   "refBlockIndex": 7,
+   "claimBudget": 8191,
+   "packed": "00f1536500000000000007ff1f"
+  },
+  {
+   "expiration": "1700000000",
+   "flags": 0,
+   "refBlockIndex": 7,
+   "claimBudget": 35243,
+   "packed": "00f1536500000000000007ab89"
+  },
+  {
+   "expiration": "1700000000",
+   "flags": 0,
+   "refBlockIndex": 7,
+   "claimBudget": 65535,
+   "packed": "00f1536500000000000007ffff"
+  }
+ ],
+ "transactions": [
+  {
+   "name": "one action, one claim, a recent block",
+   "tapos": {
+    "expiration": "1800000008",
+    "flags": 0,
+    "refBlockIndex": 3,
+    "claimBudget": 8192
+   },
+   "transaction": "1500000008d2496b000000000000030020150000003e000000040000001c00000000000000008f170900000000f46aa61f000000000000483b1c00000000017f80ff040000000c00000093a44bbb96c751210c0000003036301006072a8648ce3d020106052b8104000a03220002207bba70bc66309baa582a6ac120fd52d68026c51f6326f8ccedcbd2c1b7eb82",
+   "id": "460b0c0939f2b1b602d71de8c4684104d3d4a254850c294f0a8d3326c19c39bc",
+   "namedBlock": 387,
+   "blockId": "000001839a51ae855aa243d1908c6f49e6363a9c3b9b4234effd31631ae377e9",
+   "preimage": "707369626173653a7472616e73616374696f6e3a7631000001839a51ae855aa243d1908c6f49e6363a9c3b9b4234effd31631ae377e9460b0c0939f2b1b602d71de8c4684104d3d4a254850c294f0a8d3326c19c39bc",
+   "signedHash": "410089b6751d5402f9d0357e878bfe2cca18833349cc4a11571602604e34e081"
+  },
+  {
+   "name": "the same transaction on a fork with another block 387",
+   "tapos": {
+    "expiration": "1800000008",
+    "flags": 0,
+    "refBlockIndex": 3,
+    "claimBudget": 8192
+   },
+   "transaction": "1500000008d2496b000000000000030020150000003e000000040000001c00000000000000008f170900000000f46aa61f000000000000483b1c00000000017f80ff040000000c00000093a44bbb96c751210c0000003036301006072a8648ce3d020106052b8104000a03220002207bba70bc66309baa582a6ac120fd52d68026c51f6326f8ccedcbd2c1b7eb82",
+   "id": "460b0c0939f2b1b602d71de8c4684104d3d4a254850c294f0a8d3326c19c39bc",
+   "namedBlock": 387,
+   "blockId": "00000183c7708199814088c6d3c1923e7fdabc68cc5d32238006c446a8ad16ba",
+   "preimage": "707369626173653a7472616e73616374696f6e3a763100000183c7708199814088c6d3c1923e7fdabc68cc5d32238006c446a8ad16ba460b0c0939f2b1b602d71de8c4684104d3d4a254850c294f0a8d3326c19c39bc",
+   "signedHash": "51083d4c4e777a7ab43c49acaf43ec4b584b054e96afc37e7587cdbd875e32d2",
+   "note": "the id is the same; what a key signs is not"
+  },
+  {
+   "name": "sequenced, an old block",
+   "tapos": {
+    "expiration": "1800000008",
+    "flags": 2,
+    "refBlockIndex": 129,
+    "claimBudget": 8192
+   },
+   "transaction": "1500000008d2496b000000000200810020150000003e000000040000001c00000000000000008f170900000000f46aa61f000000000000483b1c00000000017f80ff040000000c00000093a44bbb96c751210c0000003036301006072a8648ce3d020106052b8104000a03220002207bba70bc66309baa582a6ac120fd52d68026c51f6326f8ccedcbd2c1b7eb82",
+   "id": "a301721501b97c2bcff8edef6bff1e7378b1340e362b66e359b1d523c2cccdb8",
+   "namedBlock": 8192,
+   "blockId": "00002000eff5c19f0972751ba3150028f041d4a3558bf3ea28f354294ce9b985",
+   "preimage": "707369626173653a7472616e73616374696f6e3a763100002000eff5c19f0972751ba3150028f041d4a3558bf3ea28f354294ce9b985a301721501b97c2bcff8edef6bff1e7378b1340e362b66e359b1d523c2cccdb8",
+   "signedHash": "db7ebb3eb4be38cfbac62752f42421c075afc0af9b2a81cf851325978d3b4a04"
+  },
+  {
+   "name": "two actions, two claims",
+   "tapos": {
+    "expiration": "1800000008",
+    "flags": 0,
+    "refBlockIndex": 3,
+    "claimBudget": 16384
+   },
+   "transaction": "1500000008d2496b0000000000000300401500000062000000080000002d0000001c00000000000000008f170900000000f46aa61f000000000000483b1c00000000017f80ff1c00000000000000008f170900000000f46aa61f000000000000483b1c00000008000000500000000c00000093a44bbb96c751210c0000003036301006072a8648ce3d020106052b8104000a03220002207bba70bc66309baa582a6ac120fd52d68026c51f6326f8ccedcbd2c1b7eb820c000000191c49b64864b6ba0c0000000102",
+   "id": "dd107d2858b7982141af52f285fb00697e2153b05aa398abdca438f8a62f3053",
+   "namedBlock": 387,
+   "blockId": "000001839a51ae855aa243d1908c6f49e6363a9c3b9b4234effd31631ae377e9",
+   "preimage": "707369626173653a7472616e73616374696f6e3a7631000001839a51ae855aa243d1908c6f49e6363a9c3b9b4234effd31631ae377e9dd107d2858b7982141af52f285fb00697e2153b05aa398abdca438f8a62f3053",
+   "signedHash": "f98f9c502e6d2e1af7e1e01c781016c0acaea0bb78d560620464aa0e8c2b2c4e"
+  },
+  {
+   "name": "no claim",
+   "tapos": {
+    "expiration": "1800000008",
+    "flags": 0,
+    "refBlockIndex": 3,
+    "claimBudget": 0
+   },
+   "transaction": "1500000008d2496b000000000000030000150000003e000000040000001c00000000000000008f170900000000f46aa61f000000000000483b1c00000000017f80ff",
+   "id": "78fc8f33b8dc717c8dc5e31c06f067ff69f89a8f036f42cc0cf208e33429bd6c",
+   "namedBlock": 387,
+   "blockId": "000001839a51ae855aa243d1908c6f49e6363a9c3b9b4234effd31631ae377e9",
+   "preimage": "707369626173653a7472616e73616374696f6e3a7631000001839a51ae855aa243d1908c6f49e6363a9c3b9b4234effd31631ae377e978fc8f33b8dc717c8dc5e31c06f067ff69f89a8f036f42cc0cf208e33429bd6c",
+   "signedHash": "254f4a532dcd9ef021feb2bf91500f9ee5211d6bddd26c00bc797a0c87f95912",
+   "note": "nothing signs it, and its budget is 0"
+  },
+  {
+   "name": "a sign-in: it names no block",
+   "tapos": {
+    "expiration": "1800000008",
+    "flags": 0,
+    "refBlockIndex": 0,
+    "claimBudget": 8192
+   },
+   "transaction": "1500000008d2496b000000000000000020150000003d000000040000001c00000000000000008f1709000000b8f5f1d21f000000000000483b1c000000aabbccdd040000000c00000093a44bbb96c751210c0000003036301006072a8648ce3d020106052b8104000a03220002207bba70bc66309baa582a6ac120fd52d68026c51f6326f8ccedcbd2c1b7eb82",
+   "id": "c8e688ff6fec883c1ce57a6308741a022b4c68d3b07db13fa0e671851ae23509",
+   "namedBlock": null,
+   "blockId": "0000000000000000000000000000000000000000000000000000000000000000",
+   "preimage": "707369626173653a7472616e73616374696f6e3a76310000000000000000000000000000000000000000000000000000000000000000c8e688ff6fec883c1ce57a6308741a022b4c68d3b07db13fa0e671851ae23509",
+   "signedHash": "23f3072cd5c06ab8bfc0a71f54cd4df3b02e03cc66964e7c73672f95cccf341c",
+   "note": "32 zero bytes stand where a block's id would; such a transaction is never in a block"
+  }
+ ],
+ "namedBlock": [
+  {
+   "head": 2,
+   "refBlockIndex": 0,
+   "names": null
+  },
+  {
+   "head": 2,
+   "refBlockIndex": 1,
+   "names": null
+  },
+  {
+   "head": 2,
+   "refBlockIndex": 2,
+   "names": 2
+  },
+  {
+   "head": 2,
+   "refBlockIndex": 3,
+   "names": null
+  },
+  {
+   "head": 2,
+   "refBlockIndex": 127,
+   "names": null
+  },
+  {
+   "head": 2,
+   "refBlockIndex": 128,
+   "names": null
+  },
+  {
+   "head": 2,
+   "refBlockIndex": 129,
+   "names": null
+  },
+  {
+   "head": 2,
+   "refBlockIndex": 130,
+   "names": null
+  },
+  {
+   "head": 2,
+   "refBlockIndex": 255,
+   "names": null
+  },
+  {
+   "head": 3,
+   "refBlockIndex": 0,
+   "names": null
+  },
+  {
+   "head": 3,
+   "refBlockIndex": 1,
+   "names": null
+  },
+  {
+   "head": 3,
+   "refBlockIndex": 2,
+   "names": 2
+  },
+  {
+   "head": 3,
+   "refBlockIndex": 3,
+   "names": 3
+  },
+  {
+   "head": 3,
+   "refBlockIndex": 127,
+   "names": null
+  },
+  {
+   "head": 3,
+   "refBlockIndex": 128,
+   "names": null
+  },
+  {
+   "head": 3,
+   "refBlockIndex": 129,
+   "names": null
+  },
+  {
+   "head": 3,
+   "refBlockIndex": 130,
+   "names": null
+  },
+  {
+   "head": 3,
+   "refBlockIndex": 255,
+   "names": null
+  },
+  {
+   "head": 128,
+   "refBlockIndex": 0,
+   "names": 128
+  },
+  {
+   "head": 128,
+   "refBlockIndex": 1,
+   "names": null
+  },
+  {
+   "head": 128,
+   "refBlockIndex": 2,
+   "names": 2
+  },
+  {
+   "head": 128,
+   "refBlockIndex": 3,
+   "names": 3
+  },
+  {
+   "head": 128,
+   "refBlockIndex": 127,
+   "names": 127
+  },
+  {
+   "head": 128,
+   "refBlockIndex": 128,
+   "names": null
+  },
+  {
+   "head": 128,
+   "refBlockIndex": 129,
+   "names": null
+  },
+  {
+   "head": 128,
+   "refBlockIndex": 130,
+   "names": null
+  },
+  {
+   "head": 128,
+   "refBlockIndex": 255,
+   "names": null
+  },
+  {
+   "head": 129,
+   "refBlockIndex": 0,
+   "names": 128
+  },
+  {
+   "head": 129,
+   "refBlockIndex": 1,
+   "names": 129
+  },
+  {
+   "head": 129,
+   "refBlockIndex": 2,
+   "names": 2
+  },
+  {
+   "head": 129,
+   "refBlockIndex": 3,
+   "names": 3
+  },
+  {
+   "head": 129,
+   "refBlockIndex": 127,
+   "names": 127
+  },
+  {
+   "head": 129,
+   "refBlockIndex": 128,
+   "names": null
+  },
+  {
+   "head": 129,
+   "refBlockIndex": 129,
+   "names": null
+  },
+  {
+   "head": 129,
+   "refBlockIndex": 130,
+   "names": null
+  },
+  {
+   "head": 129,
+   "refBlockIndex": 255,
+   "names": null
+  },
+  {
+   "head": 130,
+   "refBlockIndex": 0,
+   "names": 128
+  },
+  {
+   "head": 130,
+   "refBlockIndex": 1,
+   "names": 129
+  },
+  {
+   "head": 130,
+   "refBlockIndex": 2,
+   "names": 130
+  },
+  {
+   "head": 130,
+   "refBlockIndex": 3,
+   "names": 3
+  },
+  {
+   "head": 130,
+   "refBlockIndex": 127,
+   "names": 127
+  },
+  {
+   "head": 130,
+   "refBlockIndex": 128,
+   "names": null
+  },
+  {
+   "head": 130,
+   "refBlockIndex": 129,
+   "names": null
+  },
+  {
+   "head": 130,
+   "refBlockIndex": 130,
+   "names": null
+  },
+  {
+   "head": 130,
+   "refBlockIndex": 255,
+   "names": null
+  },
+  {
+   "head": 386,
+   "refBlockIndex": 0,
+   "names": 384
+  },
+  {
+   "head": 386,
+   "refBlockIndex": 1,
+   "names": 385
+  },
+  {
+   "head": 386,
+   "refBlockIndex": 2,
+   "names": 386
+  },
+  {
+   "head": 386,
+   "refBlockIndex": 3,
+   "names": 259
+  },
+  {
+   "head": 386,
+   "refBlockIndex": 127,
+   "names": 383
+  },
+  {
+   "head": 386,
+   "refBlockIndex": 128,
+   "names": null
+  },
+  {
+   "head": 386,
+   "refBlockIndex": 129,
+   "names": null
+  },
+  {
+   "head": 386,
+   "refBlockIndex": 130,
+   "names": null
+  },
+  {
+   "head": 386,
+   "refBlockIndex": 255,
+   "names": null
+  },
+  {
+   "head": 387,
+   "refBlockIndex": 0,
+   "names": 384
+  },
+  {
+   "head": 387,
+   "refBlockIndex": 1,
+   "names": 385
+  },
+  {
+   "head": 387,
+   "refBlockIndex": 2,
+   "names": 386
+  },
+  {
+   "head": 387,
+   "refBlockIndex": 3,
+   "names": 387
+  },
+  {
+   "head": 387,
+   "refBlockIndex": 127,
+   "names": 383
+  },
+  {
+   "head": 387,
+   "refBlockIndex": 128,
+   "names": null
+  },
+  {
+   "head": 387,
+   "refBlockIndex": 129,
+   "names": null
+  },
+  {
+   "head": 387,
+   "refBlockIndex": 130,
+   "names": null
+  },
+  {
+   "head": 387,
+   "refBlockIndex": 255,
+   "names": null
+  },
+  {
+   "head": 8191,
+   "refBlockIndex": 0,
+   "names": 8064
+  },
+  {
+   "head": 8191,
+   "refBlockIndex": 1,
+   "names": 8065
+  },
+  {
+   "head": 8191,
+   "refBlockIndex": 2,
+   "names": 8066
+  },
+  {
+   "head": 8191,
+   "refBlockIndex": 3,
+   "names": 8067
+  },
+  {
+   "head": 8191,
+   "refBlockIndex": 127,
+   "names": 8191
+  },
+  {
+   "head": 8191,
+   "refBlockIndex": 128,
+   "names": null
+  },
+  {
+   "head": 8191,
+   "refBlockIndex": 129,
+   "names": null
+  },
+  {
+   "head": 8191,
+   "refBlockIndex": 130,
+   "names": null
+  },
+  {
+   "head": 8191,
+   "refBlockIndex": 255,
+   "names": null
+  },
+  {
+   "head": 8192,
+   "refBlockIndex": 0,
+   "names": 8192
+  },
+  {
+   "head": 8192,
+   "refBlockIndex": 1,
+   "names": 8065
+  },
+  {
+   "head": 8192,
+   "refBlockIndex": 2,
+   "names": 8066
+  },
+  {
+   "head": 8192,
+   "refBlockIndex": 3,
+   "names": 8067
+  },
+  {
+   "head": 8192,
+   "refBlockIndex": 127,
+   "names": 8191
+  },
+  {
+   "head": 8192,
+   "refBlockIndex": 128,
+   "names": null
+  },
+  {
+   "head": 8192,
+   "refBlockIndex": 129,
+   "names": 8192
+  },
+  {
+   "head": 8192,
+   "refBlockIndex": 130,
+   "names": null
+  },
+  {
+   "head": 8192,
+   "refBlockIndex": 255,
+   "names": null
+  },
+  {
+   "head": 8193,
+   "refBlockIndex": 0,
+   "names": 8192
+  },
+  {
+   "head": 8193,
+   "refBlockIndex": 1,
+   "names": 8193
+  },
+  {
+   "head": 8193,
+   "refBlockIndex": 2,
+   "names": 8066
+  },
+  {
+   "head": 8193,
+   "refBlockIndex": 3,
+   "names": 8067
+  },
+  {
+   "head": 8193,
+   "refBlockIndex": 127,
+   "names": 8191
+  },
+  {
+   "head": 8193,
+   "refBlockIndex": 128,
+   "names": null
+  },
+  {
+   "head": 8193,
+   "refBlockIndex": 129,
+   "names": 8192
+  },
+  {
+   "head": 8193,
+   "refBlockIndex": 130,
+   "names": null
+  },
+  {
+   "head": 8193,
+   "refBlockIndex": 255,
+   "names": null
+  },
+  {
+   "head": 16384,
+   "refBlockIndex": 0,
+   "names": 16384
+  },
+  {
+   "head": 16384,
+   "refBlockIndex": 1,
+   "names": 16257
+  },
+  {
+   "head": 16384,
+   "refBlockIndex": 2,
+   "names": 16258
+  },
+  {
+   "head": 16384,
+   "refBlockIndex": 3,
+   "names": 16259
+  },
+  {
+   "head": 16384,
+   "refBlockIndex": 127,
+   "names": 16383
+  },
+  {
+   "head": 16384,
+   "refBlockIndex": 128,
+   "names": null
+  },
+  {
+   "head": 16384,
+   "refBlockIndex": 129,
+   "names": 8192
+  },
+  {
+   "head": 16384,
+   "refBlockIndex": 130,
+   "names": 16384
+  },
+  {
+   "head": 16384,
+   "refBlockIndex": 255,
+   "names": null
+  },
+  {
+   "head": 1048575,
+   "refBlockIndex": 0,
+   "names": 1048448
+  },
+  {
+   "head": 1048575,
+   "refBlockIndex": 1,
+   "names": 1048449
+  },
+  {
+   "head": 1048575,
+   "refBlockIndex": 2,
+   "names": 1048450
+  },
+  {
+   "head": 1048575,
+   "refBlockIndex": 3,
+   "names": 1048451
+  },
+  {
+   "head": 1048575,
+   "refBlockIndex": 127,
+   "names": 1048575
+  },
+  {
+   "head": 1048575,
+   "refBlockIndex": 128,
+   "names": null
+  },
+  {
+   "head": 1048575,
+   "refBlockIndex": 129,
+   "names": 8192
+  },
+  {
+   "head": 1048575,
+   "refBlockIndex": 130,
+   "names": 16384
+  },
+  {
+   "head": 1048575,
+   "refBlockIndex": 255,
+   "names": 1040384
+  },
+  {
+   "head": 1048576,
+   "refBlockIndex": 0,
+   "names": 1048576
+  },
+  {
+   "head": 1048576,
+   "refBlockIndex": 1,
+   "names": 1048449
+  },
+  {
+   "head": 1048576,
+   "refBlockIndex": 2,
+   "names": 1048450
+  },
+  {
+   "head": 1048576,
+   "refBlockIndex": 3,
+   "names": 1048451
+  },
+  {
+   "head": 1048576,
+   "refBlockIndex": 127,
+   "names": 1048575
+  },
+  {
+   "head": 1048576,
+   "refBlockIndex": 128,
+   "names": 1048576
+  },
+  {
+   "head": 1048576,
+   "refBlockIndex": 129,
+   "names": 8192
+  },
+  {
+   "head": 1048576,
+   "refBlockIndex": 130,
+   "names": 16384
+  },
+  {
+   "head": 1048576,
+   "refBlockIndex": 255,
+   "names": 1040384
+  },
+  {
+   "head": 1056768,
+   "refBlockIndex": 0,
+   "names": 1056768
+  },
+  {
+   "head": 1056768,
+   "refBlockIndex": 1,
+   "names": 1056641
+  },
+  {
+   "head": 1056768,
+   "refBlockIndex": 2,
+   "names": 1056642
+  },
+  {
+   "head": 1056768,
+   "refBlockIndex": 3,
+   "names": 1056643
+  },
+  {
+   "head": 1056768,
+   "refBlockIndex": 127,
+   "names": 1056767
+  },
+  {
+   "head": 1056768,
+   "refBlockIndex": 128,
+   "names": 1048576
+  },
+  {
+   "head": 1056768,
+   "refBlockIndex": 129,
+   "names": 1056768
+  },
+  {
+   "head": 1056768,
+   "refBlockIndex": 130,
+   "names": 16384
+  },
+  {
+   "head": 1056768,
+   "refBlockIndex": 255,
+   "names": 1040384
+  }
+ ]
+}
