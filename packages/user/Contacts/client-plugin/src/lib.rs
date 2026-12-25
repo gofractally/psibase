@@ -43,7 +43,7 @@ use api::{events, problem, what, ApiHandler, Contact, Imported, Outcome, Skipped
 use psibase::AccountNumber;
 use psibase_client_plugin::{
     self as pcp, envelope, host, kind, live::Live, table, Batch, Error, Notify, Page, Remote,
-    Result, Signal, Table,
+    Result, Row, Signal, Table,
 };
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 use serde::Deserialize;
@@ -284,6 +284,8 @@ thread_local! {
     static CHANGED: Signal = Signal::new();
     /// How often what is held was read from the host's tables.
     static LOADS: Cell<u64> = const { Cell::new(0) };
+    /// How often the host confirmed a write of this plugin's own (`wrote`).
+    static WRITES: Cell<u64> = const { Cell::new(0) };
 }
 
 fn state<R>(f: impl FnOnce(&mut State) -> R) -> R {
@@ -317,6 +319,7 @@ pub(crate) fn announce() {
 /// after the host's answer and never before it: what is held is what the
 /// rows are, not what was asked for.
 fn wrote(fold: impl FnOnce(&mut Held)) {
+    WRITES.with(|w| w.set(w.get() + 1));
     HELD.with(|h| fold(&mut h.borrow_mut()));
     announce();
 }
@@ -358,8 +361,9 @@ fn other_app() -> Result<String> {
     Ok(sender)
 }
 
-/// Reads the persistent table into memory, once. Every method that looks
-/// at the list awaits this first.
+/// Reads the kept tables into memory, once (and again when the host says
+/// one of them changed under the plugin: `rows_changed`). Every method that
+/// looks at the list awaits this first.
 async fn loaded() -> Result<()> {
     loop {
         match state(|s| s.phase) {
@@ -431,6 +435,40 @@ async fn load() -> Result<()> {
         Table::<Suggested>::new().erase_if(&row.app, row).await?;
     }
     Ok(())
+}
+
+/// THE HOST SAYS A KEPT TABLE CHANGED UNDER THIS PLUGIN: another instance of
+/// it (another tab or window of the same person) wrote rows. What is held
+/// is read again where the table is one it is read from; the runtime then
+/// has every open query answered again (`export!`).
+///
+/// - A plugin that has read nothing yet reads nothing now: its first read
+///   is of the rows as they are.
+/// - A read that is under way may be of the rows as they were: it is waited
+///   for, and the rows are read again.
+/// - A write of this plugin's own that the host confirms while the rows are
+///   read again (`wrote`) may be missing from what was read: the rows are
+///   read once more, until a read saw no such write.
+async fn rows_changed(change: pcp::table::Changed) -> Result<()> {
+    if ![Kept::NAME, Setting::NAME, Permission::NAME, Asked::NAME].contains(&change.table.as_str())
+    {
+        return Ok(());
+    }
+    loop {
+        match state(|s| s.phase) {
+            Phase::New => return Ok(()),
+            Phase::Loading => LOADED.with(Signal::clone).wait().await,
+            Phase::Loaded => break,
+        }
+    }
+    loop {
+        let writes = WRITES.with(Cell::get);
+        state(|s| s.phase = Phase::New);
+        loaded().await?;
+        if WRITES.with(Cell::get) == writes {
+            return Ok(());
+        }
+    }
 }
 
 /// Which of `names` (account names, well formed) are accounts of this
@@ -1271,6 +1309,7 @@ psibase_client_plugin::export! {
     contract: 2,
     interfaces: [api::api::Tag, api::events::api::Tag],
     tables: [Kept, Setting, Permission, Asked, Chosen, Suggested],
+    table_changed: rows_changed,
     dispatch: |m: psibase_client_plugin::Incoming| async move {
         api::api_dispatch(&Contacts, &m.method, &m.body).await
     },
