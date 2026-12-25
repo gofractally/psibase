@@ -1022,7 +1022,7 @@ namespace SystemService
             check(
                 !bootTransactions.empty(),
                 "fatal error: All boot transactions have been pushed, but finishBoot was not run.");
-            check(!tapos.refBlockIndex, "transaction references non-existing block");
+            check(!tapos.refBlockIndex, namesNoBlock);
             if (!speculative)
             {
                check(id == bootTransactions.front(),
@@ -1048,7 +1048,7 @@ namespace SystemService
             // here: the block's whole id is part of what its keys signed,
             // and the node checks the proofs with it.
             const auto named = namedBlock(stat.head->header.blockNum, tapos.refBlockIndex);
-            check(named.has_value(), "transaction references non-existing block");
+            check(named.has_value(), namesNoBlock);
 
             // A SEQUENCED TRANSACTION THAT NAMES ITS BLOCK IN THE SHORT
             // FORM LIVES AS LONG AS THAT BLOCK IS RECENT: the head is at
@@ -1061,7 +1061,7 @@ namespace SystemService
          }
          else
          {
-            check(!tapos.refBlockIndex, "transaction references non-existing block");
+            check(!tapos.refBlockIndex, namesNoBlock);
          }
          return transactStatus && transactStatus->enforceAuth;
       }

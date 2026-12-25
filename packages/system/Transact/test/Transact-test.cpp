@@ -602,13 +602,14 @@ TEST_CASE("Test push_transaction")
              "the transaction names a block this chain does not hold"));
          // Pushed to a node: refused before any run is started for it.
          // The first check a push meets is Transact's own of the header
-         // (checkFirstAuth), which says it in Transact's words.
+         // (checkFirstAuth), which says it in the node's words.
          auto reply = t.post(Transact::service, "/push_transaction?wait_for=block",
                              PsszBody{std::move(signedNaming)});
          CHECK(reply.status == HttpStatus::internalServerError);
          const std::string body{reply.body.begin(), reply.body.end()};
          INFO(body);
-         CHECK(body.find("transaction references non-existing block") != std::string::npos);
+         CHECK(body.find(namesNoBlock) != std::string::npos);
+         CHECK(body.find("non-existing") == std::string::npos);
          CHECK(t.from(Accounts::service).to<Accounts>().getAuthOf(alice).returnVal() ==
                AuthSig::AuthSig::service);
       }
@@ -3413,11 +3414,11 @@ TEST_CASE("Transact sequenced: it names a block the chain holds, in either form"
    // Index 0 is block 128's, the index after the head's is the next
    // block's, and 129 is block 8,192's: no such block yet
    CHECK(c.push(trx([](Tapos& tapos) { tapos.refBlockIndex = 0; }))
-             .failed("transaction references non-existing block"));
+             .failed(namesNoBlock));
    CHECK(c.push(trx([&](Tapos& tapos) { tapos.refBlockIndex = (head + 1) & 0x7f; }))
-             .failed("transaction references non-existing block"));
+             .failed(namesNoBlock));
    CHECK(c.push(trx([](Tapos& tapos) { tapos.refBlockIndex = 0x81; }))
-             .failed("transaction references non-existing block"));
+             .failed(namesNoBlock));
    CHECK(accountRow(t, c.alice).txSequence == 0);
    // The head's index is as fillTaposSequenced gives it
    CHECK(c.push(trx([](Tapos&) {})).succeeded());
