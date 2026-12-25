@@ -1151,10 +1151,12 @@ class KeyAdmin(Admin):
     def finish_body(self, key, begun, purpose, host=None):
         '''What the page sends to a `finish` after the `begin` that
         answered `begun`: the challenge, the box, and the proof over both.
-        `purpose` and `host` are what the proof is made for; the host is
-        the `rpId` of the `begin` unless another is given.'''
+        `purpose` and `host` are what the proof is made for. The host is
+        THE PAGE'S OWN (`self.host`: the name its browser has, without a
+        port) unless another is given, and never the `rpId` an answer
+        names: the page signs no host that a node tells it.'''
         box = self.box_for(key, begun)
-        proof = key.prove(purpose, host or begun['rpId'], begun['challenge'], box or b'')
+        proof = key.prove(purpose, host or self.host, begun['challenge'], box or b'')
         body = {'challenge': begun['challenge'], 'signature': b64(proof)}
         if box is not None:
             body['box'] = b64(box)
@@ -1176,6 +1178,14 @@ class KeyAdmin(Admin):
         '''A sign-in by key; `purpose`, `host`: what its proof is made for,
         if not a sign-in at this host'''
         return self.post('/admin-login/key/finish', self.finish_body(key, self.key_begin(), purpose, host))
+
+class TcpKeyAdmin(KeyAdmin, TcpAdmin):
+    '''The same page over loopback TCP, on the port the node listens at:
+    the requests name the host WITH its port (as a browser's do), and the
+    page's own host, which its proofs name, is the name without it.'''
+    def __init__(self, node, port):
+        TcpAdmin.__init__(self, node, port)
+        self.told = []
 
 def spellings(data):
     '''Bytes as they could be told: hex, base64url, and standard base64
@@ -1659,6 +1669,62 @@ class TestAdminKey(unittest.TestCase):
         reply = admin.sign_in_key(key)
         self.assertEqual(reply.status_code, 200, reply.text)
         self.assertEqual(admin.get('/config', dict(REMOTE, **session_of(reply))).status_code, 200)
+        self.nothing_told(admin, key)
+
+    @testutil.psinode_test
+    def test_key_on_a_port(self, cluster):
+        # A NODE SERVED ON A PORT THAT IS NOT 80 OR 443, not a test node. A
+        # browser's requests name the host with the port; the page's own
+        # host (location.hostname) is the name without it, and that is what
+        # a proof names. The node checks a proof against the host a request
+        # came to, without its port, so the key is set up and signs in
+        # there. (The fault this catches: the node or the page counting the
+        # port into the host of a proof, which no case on the UNIX socket,
+        # where there is no port, would show.)
+        need_tls(self)
+        port = free_port()
+        self.assertNotIn(port, (80, 443))
+        a = cluster.make_node('a', listen=[tls_listener(port)], start=False, extra_args=TLS,
+                              env={VARIABLE: PASSWORD})
+        a.insecure_test_mode = False
+        a.start()
+        admin = TcpKeyAdmin(a, port)
+        (key, other) = vector_keys()[:2]
+        with_port = '%s:%d' % (admin.host, port)
+        self.assertEqual(admin.host, 'x-admin.psibase.localhost')
+        self.assertEqual(admin.origin, 'https://' + with_port)
+
+        # Set-up: the answer names the admin host as the page has it (no
+        # port), and the proof over that host is taken
+        reply = admin.post('/admin-login/key/enroll/begin', {'password': PASSWORD})
+        self.assertEqual(reply.status_code, 200, reply.text)
+        begun = reply.json()
+        self.assertEqual(begun['rpId'], admin.host)
+        body = admin.finish_body(key, begun, 'enroll')
+        body['publicKey'] = b64(key.spki())
+        reply = admin.post('/admin-login/key/enroll/finish', body)
+        self.assertEqual((reply.status_code, reply.json()), (200, {'signedIn': True, 'vault': 'made'}), reply.text)
+        session = session_of(reply)
+        state = admin.state(session)
+        self.assertEqual((state['signedIn'], state['authorized'], state['keyAdmin']), (True, True, True))
+        self.assertEqual(admin.get('/config', session).status_code, 200)
+        self.assertEqual(admin.get('/config').status_code, 401)
+        self.assertEqual(admin.post('/admin-login/out', None, session).status_code, 204)
+
+        # Sign-in, the same
+        begun = admin.key_begin()
+        self.assertEqual(begun['rpId'], admin.host)
+        reply = admin.post('/admin-login/key/finish', admin.finish_body(key, begun, 'sign-in'))
+        self.assertEqual((reply.status_code, reply.json()), (200, {'signedIn': True, 'vault': 'unlocked'}), reply.text)
+        self.assertEqual(admin.get('/config', session_of(reply)).status_code, 200)
+
+        # A proof that names the host WITH the port is not one for this
+        # node (no page makes one: its own host has no port), nor is another
+        # key's; neither gives a session
+        for (who, host) in [(key, with_port), (other, None)]:
+            reply = admin.sign_in_key(who, host=host)
+            self.assertEqual((reply.status_code, reply.json()), (403, {'error': NOT_THE_KEY}), host)
+            self.assertNotIn('Set-Cookie', reply.headers)
         self.nothing_told(admin, key)
 
     @testutil.psinode_test
