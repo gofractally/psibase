@@ -59,7 +59,10 @@ the point: a signature cannot be moved to another fork or another chain.
 
 A sign-in is a transaction that is never put in a block. It names no block: `refBlockIndex` is
 0 and 32 zero bytes stand in place of `blockId`. No block has that id, so a sign-in can never
-be used as a transaction, nor a transaction as a sign-in.
+be used as a transaction, nor a transaction as a sign-in. Its one action, `loginSys`, carries
+`rootHost` (text) and `nonce` (u32), in that order: a sign-in is accepted once and expires on a
+whole second, so the signer puts in `nonce` any number two sign-ins of that second do not
+share (the fraction of the second, or a count).
 
 A proof is what it was: for a signature, the signature of `signedHash` under the claim's key.
 
@@ -243,7 +246,8 @@ pair the node has forgotten. A sign-in is held to the current pair.
 
 1. The person says yes. Nothing a person waits on comes after this.
 2. Read the head from the node, one answer from one state: the block to name (its index and
-   whole id), the head's time, and `L` and `setup` in force for that block.
+   whole id), the head's time, and `L` and `setup` in force for that block. It is
+   `GET /common/tapos/head`, answered as one packed record, `SigningHead` (below).
 3. Build the transaction: `expiration` from the head's time, `refBlockIndex`, one claim for
    each key (`verifier` and `rawData` as the auth service has them), and the smallest
    `claimBudget` whose gas covers `setup` plus the proof's need for each claim.
@@ -254,6 +258,25 @@ pair the node has forgotten. A sign-in is held to the current pair.
 
 What one proof needs is published with each standard checker (to begin with as constants of
 the libraries, measured on the one engine that meters).
+
+### The head a signer reads
+
+```
+SigningHead   1 byte    66: the size of the members that follow (the record may gain members)
+              4 bytes   headNum        u32
+              8 bytes   headTime       i64, whole seconds: count an expiration from this
+              1 byte    refBlockIndex  the block to name
+              4 bytes   refBlockNum    u32
+              32 bytes  refBlockId     its whole id: what goes into signedHash
+              1 byte    isFinal        1 if the named block is final, else 0
+              8 bytes   claimGasLimit  u64   L for a transaction that names that block
+              8 bytes   claimGasSetup  u64   setup
+```
+
+67 bytes, `application/octet-stream`. The node names the newest final block while its record
+still holds it (the head is less than 128 blocks past it), otherwise the head itself, with
+`isFinal` 0: a signature for a block that is not final is no signature on a fork without it.
+It is not consensus: no node keeps it. A sign-in reads it for `L` and `setup` only.
 
 ## 9. Fixed, and what may still move
 
@@ -299,7 +322,7 @@ ever carries. Checks of producers' signatures are not metered.
 
 | File | What it pins |
 |---|---|
-| `vectors/signed-transaction.json` | the 13 bytes; id and `signedHash`; the block an index names |
+| `vectors/signed-transaction.json` | the 13 bytes; id and `signedHash`; the named block; the head |
 | `vectors/claim-gas.json` | the pattern; the pair in force; when it may change; the sums |
 | `vectors/code-id.json` | the id of code; the binding rule |
 

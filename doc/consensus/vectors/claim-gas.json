@@ -980,6 +980,46 @@
    ],
    "outcome": "refused: a run is over the budget",
    "billed": null
+  },
+  {
+   "name": "exactly the setups of two claims, runs of nothing",
+   "limit": "1048512",
+   "setup": "50",
+   "claimBudget": 100,
+   "gas": "100",
+   "used": [
+    "0",
+    "0"
+   ],
+   "outcome": "accepted",
+   "billed": "100"
+  },
+  {
+   "name": "exactly the setups of two claims, a run of one unit",
+   "limit": "1048512",
+   "setup": "50",
+   "claimBudget": 100,
+   "gas": "100",
+   "used": [
+    "1",
+    "0"
+   ],
+   "outcome": "refused: a run is over the budget",
+   "billed": null
+  },
+  {
+   "name": "one claim more than the budget has setups for",
+   "limit": "1048512",
+   "setup": "50",
+   "claimBudget": 100,
+   "gas": "100",
+   "used": [
+    "0",
+    "0",
+    "0"
+   ],
+   "outcome": "refused: the budget is under the setup of its claims",
+   "billed": null
   }
  ]
 }

@@ -148,6 +148,32 @@
    "packed": "00f1536500000000000007ffff"
   }
  ],
+ "signingHead": [
+  {
+   "name": "the newest final block is named",
+   "headNum": 390,
+   "headTime": "1800000000",
+   "refBlockIndex": 3,
+   "refBlockNum": 387,
+   "refBlockId": "000001839a51ae855aa243d1908c6f49e6363a9c3b9b4234effd31631ae377e9",
+   "isFinal": true,
+   "claimGasLimit": "4294967296",
+   "claimGasSetup": "100000",
+   "packed": "428601000000d2496b000000000383010000000001839a51ae855aa243d1908c6f49e6363a9c3b9b4234effd31631ae377e9010000000001000000a086010000000000"
+  },
+  {
+   "name": "the head names itself",
+   "headNum": 387,
+   "headTime": "1800000000",
+   "refBlockIndex": 3,
+   "refBlockNum": 387,
+   "refBlockId": "000001839a51ae855aa243d1908c6f49e6363a9c3b9b4234effd31631ae377e9",
+   "isFinal": false,
+   "claimGasLimit": "4294967296",
+   "claimGasSetup": "100000",
+   "packed": "428301000000d2496b000000000383010000000001839a51ae855aa243d1908c6f49e6363a9c3b9b4234effd31631ae377e9000000000001000000a086010000000000"
+  }
+ ],
  "transactions": [
   {
    "name": "one action, one claim, a recent block",

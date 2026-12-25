@@ -39,6 +39,21 @@ def tapos(expiration, flags, ref_block_index, claim_budget):
     return struct.pack("<qHBH", expiration, flags, ref_block_index, claim_budget)
 
 
+def signing_head(head_num, head_time, ref_block_index, ref_block_num, ref_block_id, is_final,
+                 claim_gas_limit, claim_gas_setup):
+    """What a signer reads (not consensus; it may gain members, so the size of its members
+    goes first; PSSZ writes that size in one byte for a record that can never pass 255 bytes):
+    67 bytes = the byte 66, then headNum (u32), headTime (i64 seconds), refBlockIndex (u8),
+    refBlockNum (u32), refBlockId (32), isFinal (one byte, 0 or 1), claimGasLimit (u64),
+    claimGasSetup (u64)."""
+    assert len(ref_block_id) == 32
+    members = (struct.pack("<IqBI", head_num, head_time, ref_block_index, ref_block_num)
+               + ref_block_id + struct.pack("<BQQ", 1 if is_final else 0, claim_gas_limit,
+                                            claim_gas_setup))
+    assert len(members) == 66
+    return bytes([66]) + members
+
+
 def action(sender, service, method, raw):
     """sender, service, method: the 8 bytes of each number, least significant first."""
     assert len(sender) == len(service) == len(method) == 8
@@ -260,6 +275,17 @@ def signed_transaction_file():
     credit = action(ALICE, TOKENS, CREDIT, bytes.fromhex("00017f80ff"))
     one_claim = [claim(verifier, KEY)]
     b387 = block_id(387, "signed-transaction.json: block 387")
+    # The head a signer reads: the final block named (387, head 390), and a head that names
+    # itself because no final block is near (not final).
+    heads = []
+    for name, head_num, ref_num, final in (("the newest final block is named", 390, 387, True),
+                                           ("the head names itself", 387, 387, False)):
+        heads.append({
+            "name": name, "headNum": head_num, "headTime": "1800000000",
+            "refBlockIndex": ref_num & 0x7F, "refBlockNum": ref_num, "refBlockId": hx(b387),
+            "isFinal": final, "claimGasLimit": "4294967296", "claimGasSetup": "100000",
+            "packed": hx(signing_head(head_num, 1_800_000_000, ref_num & 0x7F, ref_num, b387,
+                                      final, 4_294_967_296, 100_000))})
     b387_other = block_id(387, "signed-transaction.json: block 387 on another fork")
     b8192 = block_id(8192, "signed-transaction.json: block 8192")
     tx = [
@@ -297,6 +323,7 @@ def signed_transaction_file():
                  "those low 7 bits; the first block of a chain is 2, and it stands for the multiple "
                  "0 until block 1,048,576 takes that slot; a slot never written names nothing"],
         "header": header_cases,
+        "signingHead": heads,
         "transactions": tx,
         "namedBlock": named,
     }
@@ -355,6 +382,17 @@ def claim_gas_file():
             used = [g - S + 1]
         g2, outcome = budget_outcome(L, S, pattern, used)
         budget.append({"name": name, "limit": str(L), "setup": str(S), "claimBudget": pattern,
+                       "gas": str(g2), "used": [str(u) for u in used], "outcome": outcome,
+                       "billed": str(g2) if outcome == "accepted" else None})
+    # The edge no pattern of the pair above meets: a budget that is EXACTLY the setups of its
+    # claims (accepted; its runs may use nothing). Under the limit `top` the gas is the value.
+    for name, pattern, used in (
+            ("exactly the setups of two claims, runs of nothing", 100, [0, 0]),
+            ("exactly the setups of two claims, a run of one unit", 100, [1, 0]),
+            ("one claim more than the budget has setups for", 100, [0, 0, 0])):
+        g2, outcome = budget_outcome(TOP, 50, pattern, used)
+        assert g2 == 100
+        budget.append({"name": name, "limit": str(TOP), "setup": "50", "claimBudget": pattern,
                        "gas": str(g2), "used": [str(u) for u in used], "outcome": outcome,
                        "billed": str(g2) if outcome == "accepted" else None})
     return {
