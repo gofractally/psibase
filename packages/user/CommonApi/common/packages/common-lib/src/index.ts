@@ -4,6 +4,8 @@ export * from "./rpc";
 export * from "./refusal";
 // A transaction's header: the head block's time and the two modes of replay protection.
 export * from "./tapos";
+// The transaction's bytes as doc/consensus/claims.md fixes them (the 13-byte header, a claim's code id, the id, what a key signs, the block an index names, the budget), as pure functions. Under one name: no node speaks these bytes yet, and the helpers beside it (`packTransaction`, `Tapos`) still build the present form.
+export * as transactionBytes from "./transaction-bytes";
 export * from "./verifier";
 export * from "./wif";
 export * from "./webauthn-recover";
