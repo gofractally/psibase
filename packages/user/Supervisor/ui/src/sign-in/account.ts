@@ -20,6 +20,7 @@ import { takeSent } from "./switch-sent";
 import { handoverKeys, lastHandle, tellVaultChosen, unlockedByHandle } from "./passkey";
 import { clearGuestSession, rootHost } from "../guest-session";
 import { signupFailed } from "./failed";
+import { partnerNameFor, sameAccount } from "./same-account";
 import { RECOVER, SHOW_KEYS, carriedPress, carryOf, handedWords, idLine, keysBlock, provenBlock, standingOf } from "./handed-keys";
 import { type HandoverRequest, askedNow, forgetRequest, handoverWords, heldForKeys, keptRequest, returnNow, takeChosen } from "./handover-request";
 import { publicKeyPem, sha256Hex } from "./key-format";
@@ -952,8 +953,11 @@ export const runAccountStep = async (ctx: PageContext) => {
                 return;
             }
             const status = await api<Status>("/status");
-            const sponsored = !!status.inviter && record.partner === status.inviter;
-            granted = granted || status.recovery?.account === name;
+            // (Each of these is two texts of one account from two places: the key service's and the sign-up
+            // service's, and the service's and the name typed. A service writes an account that has no short number
+            // as `#` and thirteen letters: compared by number, never as text. same-account.ts.)
+            const sponsored = sameAccount(record.partner, status.inviter);
+            granted = granted || sameAccount(status.recovery?.account, name);
 
             if (record.state === "normal") {
                 // Nothing for a partner to do: either this passkey holds the
@@ -981,7 +985,7 @@ export const runAccountStep = async (ctx: PageContext) => {
                 frame(
                     `${name} ${describe(record)}`,
                     record.partner
-                        ? `Its recovery partner is ${record.partner}. Ask them to open their recovery page and approve; ${name} can send them its new keys from Manage accounts.`
+                        ? `Its recovery partner is ${partnerNameFor(record.partner, status.inviter)}. Ask them to open their recovery page and approve; ${name} can send them its new keys from Manage accounts.`
                         : `${name} has no recovery partner, so nobody can release it.`,
                 );
                 links(backLink);
