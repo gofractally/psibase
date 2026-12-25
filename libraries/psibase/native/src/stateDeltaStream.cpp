@@ -165,7 +165,8 @@ namespace psibase::state_delta
          const auto text  = schedule->toText();
          Bytes      frame;
          frame.reserve(41 + block.size() + text.size());
-         frame.push_back(frameSet);
+         // assign, not push_back: GCC 15 warns there (-Wfree-nonheap-object)
+         frame.assign(1, frameSet);
          put32(frame, checkpoint);
          frame.insert(frame.end(), id.begin(), id.end());
          put32(frame, static_cast<std::uint32_t>(block.size()));
@@ -226,7 +227,8 @@ namespace psibase::state_delta
                      " names no state delta");
       Bytes frame;
       frame.reserve(49 + header.size() + delta.size());
-      frame.push_back(frameDelta);
+      // assign, not push_back: GCC 15 warns there (-Wfree-nonheap-object)
+      frame.assign(1, frameDelta);
       put32(frame, blockNum);
       frame.insert(frame.end(), named->id.begin(), named->id.end());
       put64(frame, named->size);

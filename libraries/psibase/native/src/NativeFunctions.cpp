@@ -2366,7 +2366,8 @@ namespace psibase
       // the keys and (when values are asked for) the values.
       std::vector<char> packed;
       packed.reserve(size);
-      packed.push_back(more ? 1 : 0);
+      // assign, not push_back: GCC 15 warns there (-Wfree-nonheap-object)
+      packed.assign(1, more ? 1 : 0);
       put32(packed, need);
       put32(packed, scanResultFixed);
       put32(packed, 0);

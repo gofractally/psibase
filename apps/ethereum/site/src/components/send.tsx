@@ -1,4 +1,4 @@
-import { type FormEvent, useId, useState } from "react";
+import { type FormEvent, useId, useRef, useState } from "react";
 
 import { useSession } from "@/hooks/use-session";
 import { coinText, coinUnits, hexOfUnits, unitsOfHex } from "@/lib/coin-amount";
@@ -9,9 +9,12 @@ import { Address, type Coin, coinLabel } from "@/components/ui";
 /**
  * SEND: a coin, who to, and how much. TWO PRESSES. "Review" asks the
  * plugin what this send would cost now (`wallet_quote`: it asks an
- * Ethereum node, signs nothing) and the fee is shown; "Send" then sends
- * exactly what was reviewed (`wallet_send`: the vault signs it). Anything
- * typed after a review drops it. The address goes on as it was typed (the
+ * Ethereum node, signs nothing), and WHAT IT REVIEWED IS SHOWN, in the
+ * plugin's own answer: how much of which coin, to whom, and the fee.
+ * "Send" then sends exactly that (`wallet_send`: the vault signs it), so
+ * what the press sends is on the screen. Anything typed after a review
+ * drops it, and a review still on its way with it: its answer, when it
+ * comes, is the review of nothing. The address goes on as it was typed (the
  * plugin reads it) and the amount as the whole number of the coin's
  * smallest part; every refusal is in the plugin's words, but that of
  * something typed that is not a number of this coin.
@@ -38,34 +41,44 @@ export const Send = ({
     const [to, setTo] = useState("");
     const [amount, setAmount] = useState("");
     const [reviewed, setReviewed] = useState<{ send: SendArgs; quote: Quote }>();
-    const [asked, setAsked] = useState<{ busy: boolean; refusal?: string }>({ busy: false });
+    const [asked, setAsked] = useState<{ busy: false | "review" | "send"; refusal?: string }>({ busy: false });
+    // Which review was asked for last: the answer to any other is for nothing on the screen.
+    const asking = useRef(0);
     const coin = coins.find((one) => one.contract === contract) ?? coins[0];
     if (!coin) return null;
     const has = held(coin.contract);
-    // (What was reviewed is for what was typed then.)
+    // (What was reviewed is for what was typed then; so is a review on its way.)
     const typedAgain = () => {
+        asking.current++;
         setReviewed(undefined);
-        setAsked((now) => ({ busy: now.busy }));
+        setAsked((now) => ({ busy: now.busy === "send" ? "send" : false }));
     };
     const review = (event: FormEvent) => {
         event.preventDefault();
         const typed = coinUnits(amount, coin.decimals);
         if (typed.units === undefined) return setAsked({ busy: false, refusal: typed.refusal });
         const send = { from, coin: coin.contract, to, amount: hexOfUnits(typed.units) };
-        setAsked({ busy: true });
+        const mine = ++asking.current;
+        setAsked({ busy: "review" });
         walletQuote(plugin, account, send).then(
             (quote) => {
+                if (asking.current !== mine) return;
                 setReviewed({ send, quote });
                 setAsked({ busy: false });
             },
-            (error) => setAsked({ busy: false, refusal: refusalOf(error) }),
+            (error) => {
+                if (asking.current !== mine) return;
+                setAsked({ busy: false, refusal: refusalOf(error) });
+            },
         );
     };
     const send = () => {
         if (!reviewed) return;
-        setAsked({ busy: true });
+        setAsked({ busy: "send" });
         walletSend(plugin, account, reviewed.send).then(onClose, (error) => setAsked({ busy: false, refusal: refusalOf(error) }));
     };
+    // The coin of the review, as the plugin's answer names it: one of the list, or none of it.
+    const reviewedCoin = reviewed && coins.find((one) => one.contract === reviewed.quote.coin);
     return (
         <form className="sheet" onSubmit={review} aria-labelledby={`${id}-title`} data-testid="send">
             <h3 id={`${id}-title`}>Send</h3>
@@ -123,6 +136,24 @@ export const Send = ({
             {reviewed && (
                 <div data-testid="send-quote">
                     <div className="kv">
+                        <span>Sending</span>
+                        <b data-testid="send-what">
+                            {reviewedCoin ? (
+                                `${coinText(unitsOfHex(reviewed.quote.amount), reviewedCoin.decimals)} ${coinLabel(reviewedCoin)}`
+                            ) : (
+                                <>
+                                    {`${unitsOfHex(reviewed.quote.amount)}`} of the smallest part of the coin at <Address digits={reviewed.quote.coin} />
+                                </>
+                            )}
+                        </b>
+                    </div>
+                    <div className="kv">
+                        <span>To</span>
+                        <b data-testid="send-whom">
+                            <Address digits={reviewed.quote.to} />
+                        </b>
+                    </div>
+                    <div className="kv">
                         <span>Ethereum&apos;s fee</span>
                         <b data-testid="send-fee">about {coinText(unitsOfHex(reviewed.quote.fee), 18)} ETH</b>
                     </div>
@@ -143,11 +174,11 @@ export const Send = ({
             )}
             <div className="bar">
                 {reviewed ? (
-                    <button type="button" className="b" disabled={asked.busy} onClick={send} data-testid="send-go">
+                    <button type="button" className="b" disabled={asked.busy !== false} onClick={send} data-testid="send-go">
                         Send
                     </button>
                 ) : (
-                    <button type="submit" className="b" disabled={asked.busy} data-testid="send-review">
+                    <button type="submit" className="b" disabled={asked.busy !== false} data-testid="send-review">
                         Review
                     </button>
                 )}

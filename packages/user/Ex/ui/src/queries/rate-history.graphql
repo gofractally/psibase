@@ -1,0 +1,1 @@
+query($market: Int!, $token: Int!, $interval: Int!, $last: Int, $before: Int) { rateHistory(market: $market, token: $token, interval: $interval, last: $last, before: $before) { start token ratePpm borrowed lendable } }

@@ -1,0 +1,11 @@
+[package]
+name = "ex-client-api"
+description = "The interface of the exchange's client plugin: its live schema (markets, book, tape, orders, balances, history, previews) and the person's intents"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+psio.workspace = true
+psibase_client_plugin = { path = "../../../../../rust/psibase_client_plugin" }
