@@ -46,7 +46,7 @@ pub struct Kept {
     pub since: u64,
     pub wins: Vec<api::Win>,
 }
-pcp::table!(Kept as "Waiting", persistent, String, |row| row.account.clone());
+pcp::table!(Kept as "Waiting", local, String, |row| row.account.clone());
 
 /// WHAT AN ACCOUNT'S VIEW COUNTS FOR IT TO SEE (`count`), and whether
 /// the person wants the machine silent (`mute`): for show, and kept by
@@ -61,7 +61,7 @@ pub struct Counted {
     pub rate: u32,
     pub muted: bool,
 }
-pcp::table!(Counted as "Counts", persistent, String, |row| row.account.clone());
+pcp::table!(Counted as "Counts", local, String, |row| row.account.clone());
 
 impl Counted {
     /// The account's row; one of nothing where none is kept.
