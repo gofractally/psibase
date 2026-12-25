@@ -12,9 +12,19 @@
 //   - FOR WHOM: the app whose page it was sent for, the account it is filed
 //     under (the first action's sender, or who the sender of the push said);
 //   - WHAT THE NODE ANSWERED (`answer`): ITS WORD, not a proof. The block it
-//     names is where it SAYS the transaction is. A proof that the block
-//     holds the transaction is asked for later and checked against `id`
-//     (gofractally/psibase: the transaction tree; not built yet).
+//     names is where it SAYS the transaction is;
+//   - WHAT IS PROVEN TO THE SENDER (`proof`): with that answer the node gives
+//     its proof that the block it names holds the transaction
+//     (gofractally/psibase#3278). The fold checks it (./inclusion-proof.ts)
+//     against `id`, the id of the bytes that were sent, and against the block
+//     named, and a row holds only a proof that CHECKED, with the block it is
+//     of. One that did not check is a fact of the row too (`proofRefused`),
+//     and so is one that could not be checked at all (`proofUnchecked`).
+//     IT IS THE SENDER'S OWN ASSURANCE and is for nobody else: it is not made
+//     to be shown to a third party, and nothing that pays or convinces one
+//     may rely on it (why: the top of ./inclusion-proof.ts). It does not say
+//     that the block is final or still the chain's: that stays the node's
+//     word.
 // It is the person's own record. It is kept when they sign out and read only
 // for who is signed in; "Erase what this browser kept" and a change of the
 // network's chain remove it (storage-keys.ts). Nothing reads it on a timer.
@@ -28,12 +38,13 @@
 // whatever it was. Bytes that cannot be read are a row all the same, with
 // why (`unread`), no id and no actions.
 import { sha256 } from "@noble/hashes/sha256";
-import { bytesToHex } from "@noble/hashes/utils";
+import { bytesToHex, hexToBytes } from "@noble/hashes/utils";
 
 import * as psio from "../../../../../../external/psio/js/src/index";
 import { appNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
 import { accountName, accountNumberFromString } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
-import { type Note, type NotedAnswer, type SignedPath, dropHeld, fromBase64, heldBytes, heldNotes, notedNames, readNote, removeNote } from "./signed-log";
+import { InclusionProofRecord, checkInclusionProof } from "./inclusion-proof";
+import { NOTED_PROOF, type Note, type NotedAnswer, type NotedProof, type SignedPath, dropHeld, fromBase64, heldBytes, heldNotes, notedNames, readNote, removeNote } from "./signed-log";
 import { HOST_SIGNED_DB, HOST_SIGNED_READERS, HOST_SIGNED_STORE } from "./storage-keys";
 
 const { record, list, optional, nested } = psio;
@@ -60,6 +71,10 @@ export const MOST_ACTIONS = 64;
 export const MOST_LISTED = 200;
 /** For how long a page keeps what it sent in memory while no answer has come: after it, a late answer is added to the row already written. */
 export const HELD_FOR_MS = 10 * 60 * 1000;
+/** The most blocks of earlier proofs a row names (`withdrawn`); the oldest go first. */
+export const MOST_WITHDRAWN = 8;
+/** The most of the words for why a proof did not check, or was not checked. */
+export const PROOF_WORDS = 200;
 
 export type SignedAction = { sender: string; service: string; method: string; /** The bytes of its arguments. */ size: number };
 export type SignedTapos = {
@@ -104,9 +119,88 @@ export type SignedRow = {
     background?: true;
     words?: string;
     answer?: NotedAnswer;
+    /**
+     * THE SENDER'S OWN ASSURANCE that a block holds this transaction: the node's proof, here only where it CHECKED,
+     * against `id` (the id of the bytes that were sent, never the node's word for it) and against the block the node
+     * named in the same answer. `packed`: the proof's record as it was checked. `block`: the block it is of.
+     * `at`: when it was checked (ms). `final`: the node's later word that this block is irreversible; nothing sets it
+     * yet, and a proof without it says nothing of whether its block is still the chain's.
+     * It is for the sender and nobody else: not made to be shown to a third party (./inclusion-proof.ts says why).
+     */
+    proof?: { packed: Uint8Array; block: ProvenBlock; at: number; final?: true };
+    /** The node gave a proof and it did NOT check: the step that refused it ("record": it is not the record of a proof at all) and why, and when. */
+    proofRefused?: { step: string; why: string; at: number };
+    /** The node gave a proof and NOTHING WAS CHECKED: why (it was too long to be kept, or this row has no id to check one against), and when. It says nothing of that proof. */
+    proofUnchecked?: { why: string; at: number };
+    /** The blocks of earlier proofs that a later proof of ANOTHER block took the place of, newest first, at most `MOST_WITHDRAWN`: each with when its proof had been checked. */
+    withdrawn?: (ProvenBlock & { at: number })[];
 };
 
+/** A block as a proof that checked names it: its number and its id (64 lower-case hex digits). */
+export type ProvenBlock = { number: number; id: string };
+
 export { type SignedState, idDiffers, stateOf } from "./signed-log";
+
+/**
+ * WHAT IS PROVEN TO THE SENDER of a row's transaction, kept apart from what the node says (`stateOf`):
+ *   "proven"    the node's proof checked: the block of this id holds the transaction. The sender's own assurance,
+ *               and NOT that the block is final or still the chain's (that is the node's word: `stateOf`);
+ *   "refused"   the node gave a proof and it did not check, and no proof of this transaction has checked;
+ *   undefined   neither: no proof was given, or none could be checked (the row's `proofUnchecked` says which).
+ * A proof that checked stays what is proven when a later one did not check: the later one is the row's `proofRefused`.
+ */
+export type SignedProven = { is: "proven"; block: ProvenBlock; at: number } | { is: "refused"; step: string; why: string; at: number };
+export const provenOf = (row: Pick<SignedRow, "proof" | "proofRefused">): SignedProven | undefined => {
+    if (row.proof) return { is: "proven", block: { number: row.proof.block.number, id: row.proof.block.id }, at: row.proof.at };
+    if (row.proofRefused) return { is: "refused", step: row.proofRefused.step, why: row.proofRefused.why, at: row.proofRefused.at };
+    return undefined;
+};
+
+/**
+ * The record of a reply's `proof` member, packed: the member is read as psio reads the JSON a node writes (I-JSON:
+ * numbers, and bytes as hex of either case; a member the record has not is passed over), and what is packed is the
+ * record alone. Throws, in psio's words, for what is not the record.
+ */
+export const packedProof = (given: unknown): Uint8Array => InclusionProofRecord.jsonToPssz(JSON.stringify(given), "ijson");
+
+const proofWords = (text: string) => text.slice(0, PROOF_WORDS);
+const saidOf = (e: unknown) => String((e as Error)?.message ?? e);
+
+/**
+ * WHAT THE FOLD MAKES OF THE PROOF AN ANSWER CARRIED (`carried`: the note's, ./signed-log.ts), for a row whose bytes
+ * have the id `id` ("": they could not be read, or were not kept) and whose answer named `block` (undefined: none):
+ *   nothing carried            nothing;
+ *   one too long to be kept,
+ *   or no id                   `proofUnchecked`: nothing can be checked, and nothing is said of the proof;
+ *   no block named             `proofRefused` at "blockId": a proof is of a block, and it is the block the SAME
+ *                              answer names or it is nothing (it is never asked which block it is of);
+ *   not the record             `proofRefused` at "record";
+ *   the check refuses          `proofRefused` at the check's step, in its words;
+ *   the check passes           `proof`, with the record as it was checked and the block the check found.
+ * Never throws.
+ */
+export const proofOf = (carried: NotedProof, id: string, block: { id: string } | undefined, at: number): Pick<SignedRow, "proof" | "proofRefused" | "proofUnchecked"> => {
+    if (carried.proof === undefined || carried.proof === null) {
+        if (typeof carried.proofOver !== "number") return {};
+        const size = carried.proofOver > 0 ? `a proof of ${carried.proofOver} characters, more than the ${NOTED_PROOF} that are kept` : "a proof that could not be kept";
+        return { proofUnchecked: { why: proofWords(`the node gave ${size}`), at } };
+    }
+    if (id === "") return { proofUnchecked: { why: "the node gave a proof, and the bytes that were sent are not here to check it against", at } };
+    if (!block) return { proofRefused: { step: "blockId", why: "the node gave a proof and named no block for it to be of", at } };
+    try {
+        let packed: Uint8Array;
+        try {
+            packed = packedProof(carried.proof);
+        } catch (e) {
+            return { proofRefused: { step: "record", why: proofWords(`what the node gave is not the record of a proof: ${saidOf(e)}`), at } };
+        }
+        const checked = checkInclusionProof(packed, hexToBytes(id), block.id);
+        if (!checked.proven) return { proofRefused: { step: checked.step, why: proofWords(checked.why), at } };
+        return { proof: { packed, block: { number: checked.blockNum, id: checked.blockId }, at } };
+    } catch (e) {
+        return { proofUnchecked: { why: proofWords(`the node's proof could not be checked: ${saidOf(e)}`), at } };
+    }
+};
 
 type Read = Pick<SignedRow, "id" | "actions" | "actionCount" | "tapos" | "claims" | "proofs">;
 
@@ -158,8 +252,11 @@ const asked = (row: SignedRow, account: string): SignedRow => {
     return { ...row, account, ...(spell ? { actions: row.actions.map((action) => (action.sender === key ? { ...action, sender: account } : action)) } : {}) };
 };
 
-/** The row of a note and the bytes it was written for (`sent`: absent where neither the note nor a page holds them). */
-export const rowOf = (name: string, note: Note, sent: Uint8Array | undefined): SignedRow => {
+/**
+ * The row of a note and the bytes it was written for (`sent`: absent where neither the note nor a page holds them).
+ * `now`: the time a proof the answer carried is checked at.
+ */
+export const rowOf = (name: string, note: Note, sent: Uint8Array | undefined, now: number = Date.now()): SignedRow => {
     const row: SignedRow = { v: 1, name, at: note.at, path: note.path, app: note.app ?? "", account: note.person ?? "", to: note.to ?? "", id: "", actions: [], actionCount: 0, claims: 0, proofs: 0, size: note.size };
     if (note.shell) row.shell = note.shell;
     if (note.as) row.as = note.as;
@@ -176,19 +273,66 @@ export const rowOf = (name: string, note: Note, sent: Uint8Array | undefined): S
         }
         if (sent.length <= KEPT_BYTES) row.bytes = sent;
     }
+    // (After the bytes are read: a proof is checked against THEIR id, and against the block the same answer names.)
+    Object.assign(row, proofOf(note, row.id, note.answer?.block, now));
     return row;
+};
+
+type Proofs = Pick<SignedRow, "proof" | "proofRefused" | "proofUnchecked" | "withdrawn">;
+/** The later of two that each say when; of two of the same time, the second. */
+const laterOf = <T extends { at: number }>(first: T | undefined, second: T | undefined): T | undefined => (!first ? second : !second ? first : second.at >= first.at ? second : first);
+
+/**
+ * What two writings of a row say of proofs, as one:
+ *   - a proof is never lost to a writing that has none;
+ *   - of two proofs of the SAME block the one checked first stays (and what either says of that block being final);
+ *   - of two proofs of DIFFERENT blocks the one checked later is the proof, and the other's block is `withdrawn`
+ *     (newest first, each once, at most `MOST_WITHDRAWN`);
+ *   - a proof that did not check, or was not checked, never takes the place of a proof; the later of two such stays;
+ *     and a proof clears those of an earlier time than it (one of a later time stays beside it).
+ */
+const proofsOf = (there: SignedRow, row: SignedRow): Proofs => {
+    const out: Proofs = {};
+    const gone = [...(there.withdrawn ?? []), ...(row.withdrawn ?? [])];
+    const [a, b] = [there.proof, row.proof];
+    if (a && b && a.block.id !== b.block.id) {
+        const [kept, left] = b.at >= a.at ? [b, a] : [a, b];
+        out.proof = kept;
+        gone.push({ number: left.block.number, id: left.block.id, at: left.at });
+    } else if (a && b) {
+        const first = b.at < a.at ? b : a;
+        out.proof = a.final || b.final ? { ...first, final: true } : first;
+    } else if (a ?? b) out.proof = a ?? b;
+    const seen = new Set<string>();
+    const withdrawn = gone
+        .sort((x, y) => y.at - x.at)
+        .filter((one) => {
+            const key = `${one.id} ${one.at}`;
+            if (seen.has(key)) return false;
+            seen.add(key);
+            return true;
+        })
+        .slice(0, MOST_WITHDRAWN);
+    if (withdrawn.length > 0) out.withdrawn = withdrawn;
+    const since = Math.max(a?.at ?? Number.NEGATIVE_INFINITY, b?.at ?? Number.NEGATIVE_INFINITY);
+    const refused = laterOf(there.proofRefused, row.proofRefused);
+    if (refused && !(refused.at < since)) out.proofRefused = refused;
+    const unchecked = laterOf(there.proofUnchecked, row.proofUnchecked);
+    if (unchecked && !(unchecked.at < since)) out.proofUnchecked = unchecked;
+    return out;
 };
 
 /**
  * A row written again (its answer came after a first folding, or two pages folded the same note): what was READ of
- * the transaction is never lost to a later writing that could not read it, and an answer is never lost to one that
- * has none.
+ * the transaction is never lost to a later writing that could not read it, an answer is never lost to one that
+ * has none, and what the two say of proofs is put together (`proofsOf`).
  */
 export const merged = (there: SignedRow | undefined, row: SignedRow): SignedRow => {
     if (!there) return row;
     const base = row.id !== "" || there.id === "" ? row : { ...there, app: row.app || there.app };
     const answer = row.answer ?? there.answer;
-    return answer ? { ...base, answer } : base;
+    const { proof: _proof, proofRefused: _refused, proofUnchecked: _unchecked, withdrawn: _withdrawn, ...rest } = answer ? { ...base, answer } : base;
+    return { ...rest, ...proofsOf(there, row) };
 };
 
 /**
@@ -475,7 +619,7 @@ const pageChain = (): Promise<string> =>
 let pageStore: SignedStore | undefined;
 export const browserSigned = (): SignedStore => (pageStore ??= globalThis.indexedDB ? idbSigned(globalThis.indexedDB) : memorySigned());
 
-export type FoldDeps = { chain(): Promise<string>; store: SignedStore; notes?: Storage; most?: number };
+export type FoldDeps = { chain(): Promise<string>; store: SignedStore; notes?: Storage; most?: number; /** The time a proof is checked at (default: now). */ now?(): number };
 
 /**
  * EVERY NOTE BECOMES A ROW (or is written over its row, when its answer came after a first folding), and is then
@@ -508,7 +652,7 @@ export const foldNoted = async (deps: FoldDeps = { chain: pageChain, store: brow
                 sent = undefined;
             }
         }
-        const row = rowOf(name, note, sent);
+        const row = rowOf(name, note, sent, deps.now?.() ?? Date.now());
         await deps.store.put(chain, row);
         ++written;
         touched.add(row.account);
