@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>AI • Permission</title>
+    <link rel="stylesheet" href="./app.css" />
+    <script type="module" src="./approve.js"></script>
+  </head>
+  <body class="approval">
+    <main>
+      <header>
+        <img src="./icon.svg" alt="" width="34" height="34" /><strong>AI</strong
+        ><span id="who"></span>
+      </header>
+      <div id="message" role="status">Checking the request…</div>
+      <div id="decision" hidden>
+        <h1 id="title"></h1>
+        <p id="details"></p>
+        <p class="quote"><b>The app says</b><br /><bdi id="purpose"></bdi></p>
+        <p id="scope"></p>
+        <div class="options">
+          <label
+            >Maximum calls<select id="calls">
+              <option value="1">1 call</option>
+              <option value="12">12 calls</option>
+              <option value="72">72 calls</option>
+            </select></label
+          >
+          <label
+            >Allow for<select id="seconds">
+              <option value="60">1 minute</option>
+              <option value="300">5 minutes</option>
+              <option value="1800">30 minutes</option>
+            </select></label
+          >
+        </div>
+        <p id="budget" class="hint"></p>
+        <div class="row">
+          <button id="decline" class="secondary">Decline</button
+          ><button id="allow">Allow</button>
+        </div>
+      </div>
+    </main>
+  </body>
+</html>

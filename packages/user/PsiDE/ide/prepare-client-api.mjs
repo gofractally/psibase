@@ -34,6 +34,18 @@ const match = (ok, what) => {
 const entries = {};
 
 function installed(account, name) {
+  // AI and PsiDE are locally built clients. Their digests are reviewed and
+  // checked below just like the plugins from the package mirror.
+  if (account === "ai") {
+    const manifest = read(join(repo, "packages/user/Cargo.toml"), "utf8");
+    const workspace = manifest.split("[workspace.package]")[1]?.split("\n[")[0];
+    const version = workspace?.match(/^version\s*=\s*"([^"]+)"/m)?.[1];
+    match(version, "Missing AI workspace version");
+    const file = process.env.PSIDE_AI_PLUGIN || join(
+      repo, "build/target-plugin/wasm32-wasip1/release/ai_client_plugin.wasm",
+    );
+    return { version, wasm: read(file) };
+  }
   if (account === "pside")
     return {
       version: JSON.parse(read(join(root, "package.json"))).version,
@@ -292,6 +304,28 @@ function liveQuery(dir, methods) {
   return { live, sdl, liveSha256: hash(binary) };
 }
 
+// Explain JSON contracts that the binary's String signatures cannot express.
+// These notes only annotate existing methods on reviewed, pinned clients.
+function describeInference(account, methods) {
+  if (account !== "ai" && account !== "pside") return;
+  const notes = {
+    status: "Read JSON with ready, provider, model, formats and remaining calls. Keep AI open in Home.",
+    infer: "Return one raw provider response. Use submit and poll for longer tasks.",
+    submit: 'Send a JSON string such as {"provider":"local","format":"chat","purpose":"Suggest a move","input":{"model":"default","messages":[{"role":"user","content":"Pick one move."}]}}. AI requests consent and returns a job ID. Never include a credential.',
+    poll: "Read JSON for your job. The state is queued, running, done (reply contains a JSON string) or failed (error). Reading a terminal result consumes it.",
+    cancel: "Stop your unfinished job by ID. A call already sent to the model may still be billed.",
+  };
+  for (const method of methods) {
+    if (account === "pside" && !/^ai(?:_|$)/.test(method.name)) continue;
+    const name = account === "ai" ? method.name :
+      method.name === "ai" ? "infer" : method.name.slice(3);
+    const detail = Object.hasOwn(notes, name) ? notes[name] : undefined;
+    method.description = detail
+      ? (account === "ai" ? "Call from your app’s client plugin. " : "PsiDE view only. ") + detail
+      : "AI view only. Other apps cannot call this method.";
+  }
+}
+
 for (const [account, [name, sha256]] of Object.entries(trusted)) {
   const { wasm, version } = installed(account, name);
   match(hash(wasm) === sha256, "Unreviewed client for @" + account);
@@ -299,6 +333,7 @@ for (const [account, [name, sha256]] of Object.entries(trusted)) {
   const kind = account === "transact" ? "wit" : "pssz";
   const exported =
     kind === "wit" ? wit(wasm, docs) : pssz(pluginSchema(wasm), docs);
+  describeInference(account, exported.methods);
   entries[account] = {
     account,
     package: name,

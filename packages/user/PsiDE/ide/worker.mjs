@@ -1,4 +1,4 @@
-let lab;
+let lab, debuggerSession;
 const previewCache = {};
 import { treeId } from "./git.mjs";
 import { checkPinned as checkSDK, toolchain } from "./pinned.mjs";
@@ -7,6 +7,18 @@ onmessage = async (e) => {
   if (e.data?.reply != null) return; // Dedicated listener handles embedded SDK reads.
   const { seq, files } = e.data;
   try {
+    if (e.data.debug) {
+      if (e.data.debug.action === "launch") {
+        const { debugSession } = await import("./debug-session.mjs");
+        debuggerSession = await debugSession(files, e.data.debug, (line) =>
+          postMessage({ seq, line }),
+        );
+      }
+      if (!debuggerSession) throw Error("Launch the debugger first.");
+      const debug = await debuggerSession.run(e.data.debug);
+      postMessage({ seq, debug });
+      return;
+    }
     if (e.data.typecheck || e.data.verifyDraft) {
       const { inspectDraft } = await import("./ai-check.mjs");
       const result = await inspectDraft(files, e.data, (line) =>

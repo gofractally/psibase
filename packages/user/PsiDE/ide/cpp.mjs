@@ -2,6 +2,7 @@
 import { MemFS } from "./sdk/cpp/fs.mjs";
 import { WASI, ExitError } from "./sdk/cpp/wasi.mjs";
 import { bytes } from "./sdk/input.mjs";
+import { safePath } from "./files.mjs";
 import { headerFiles } from "./project-libraries.mjs";
 let tools;
 async function execute(module, fs, args) {
@@ -30,7 +31,7 @@ async function execute(module, fs, args) {
       args[0] + " · " + (output.trim() || failure.message || "failed"),
     );
 }
-export async function compileCpp(source, project = new Map()) {
+export async function compileCpp(source, project = new Map(), debugPath) {
   tools ??= Promise.all(
     ["clang", "wasm-ld"].map(async (name) =>
       WebAssembly.compile(await bytes("cpp/" + name + ".wasm")),
@@ -42,7 +43,8 @@ export async function compileCpp(source, project = new Map()) {
   const [clang, ld] = await tools;
   const fs = new MemFS();
   for (const dir of ["/work", "/tmp", "/sysroot"]) fs.mkdir(dir);
-  fs.writeFile("/work/main.cpp", source);
+  const entry = debugPath ? "/work/" + safePath(debugPath) : "/work/main.cpp";
+  fs.writeFile(entry, source);
   const include = new Set();
   for (const [path,data] of headerFiles(project)) {
     fs.writeFile("/work/"+path,data);
@@ -58,9 +60,9 @@ export async function compileCpp(source, project = new Map()) {
     "-nostdinc",
     ...include,
     "-Werror=date-time",
-    "-O1",
+    ...(debugPath ? ["-O0", "-g", "-gdwarf-4"] : ["-O1"]),
     "-c",
-    "/work/main.cpp",
+    entry,
     "-o",
     "/work/main.o",
   ]);
@@ -68,7 +70,7 @@ export async function compileCpp(source, project = new Map()) {
     "wasm-ld",
     "--no-entry",
     "--export-all",
-    "--strip-all",
+    ...(debugPath ? [] : ["--strip-all"]),
     "/work/main.o",
     "-o",
     "/work/main.wasm",

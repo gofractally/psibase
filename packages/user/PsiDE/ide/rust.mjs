@@ -2,6 +2,7 @@
 // or Node 22. Run prepare-rust.mjs once to stage the Psiserve SDK.
 import { MemFS } from "./sdk/rust/fs.mjs";
 import { WASI, ExitError } from "./sdk/rust/wasi.mjs";
+import { safePath } from "./files.mjs";
 import libraries from "./sdk/rust/libs.mjs";
 
 const sdk = new URL("./sdk/rust/", import.meta.url);
@@ -41,7 +42,7 @@ async function toolchain() {
  * @param {string} source
  * @returns {Promise<Uint8Array>} The linked module. Errors include rustc diagnostics.
  */
-export async function compileRust(source, plan = new Map(), sources = new Map()) {
+export async function compileRust(source, plan = new Map(), sources = new Map(), debugPath) {
   if (typeof source !== "string")
     throw new TypeError("Expected Rust source text.");
   const [compiler, libs] = await toolchain();
@@ -51,7 +52,8 @@ export async function compileRust(source, plan = new Map(), sources = new Map())
   libraries.forEach((name, i) =>
     fs.writeFile("/sysroot/lib/rustlib/" + target + "/lib/" + name, libs[i]),
   );
-  fs.writeFile("/work/lib.rs", source);
+  const root = debugPath ? "/work/" + safePath(debugPath) : "/work/lib.rs";
+  fs.writeFile(root, source);
 
   const crates = new Map();
   for (const [name,lib] of plan) {
@@ -70,7 +72,7 @@ export async function compileRust(source, plan = new Map(), sources = new Map())
     await compile(entry,out,id,args);
     crates.set(name,id+"="+out);
   }
-  return compile("/work/lib.rs","/work/lib.wasm",null,
+  return compile(root,"/work/lib.wasm",null,
     [...crates.values()].flatMap(dep=>["--extern",dep]));
 
   async function compile(entry,out,id,args) {
@@ -92,7 +94,10 @@ export async function compileRust(source, plan = new Map(), sources = new Map())
       "--color",
       "never",
       "-Cpanic=abort",
-      "-Copt-level=1",
+      ...(debugPath
+        ? ["-Copt-level=0", "-Cdebuginfo=2", "-Cdwarf-version=4", "-Cstrip=none",
+           ...(id ? [] : ["--crate-name", "pside_debug"])]
+        : ["-Copt-level=1"]),
       // A freestanding library needs no WASI startup object or libc.
       "-Clink-self-contained=no",
       ...(plan.size?["-Ldependency=/work"]:[]),

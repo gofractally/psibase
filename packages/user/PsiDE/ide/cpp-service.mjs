@@ -39,12 +39,13 @@ async function mountSdk(fs, pack) {
   }
 }
 
-async function run(fs, tool, args, binary, log) {
+async function run(fs, tool, args, binary, log, debug) {
   let out = "";
   const print = (text) => {
     if (out.length < 16384) out += text;
   };
-  const wasi = new WASI({
+  const Host = debug ? (await import("./cargo-driver.mjs")).bufferedWasi(WASI) : WASI;
+  const wasi = new Host({
     args: [tool, ...args],
     env: ["LANG=C", "PWD=/work", "TMPDIR=/tmp", "SOURCE_DATE_EPOCH=946684800"],
     preopens: ["/", "/work", "/sdk", "/bindings", "/tmp"],
@@ -86,6 +87,7 @@ export async function compileCppService(
   log = () => {},
   cache,
   bindings = new Map(),
+  debug = false,
 ) {
   const inputs = new Map();
   const roots = new Set();
@@ -118,7 +120,7 @@ export async function compileCppService(
     "-std=c++23",
     "-fno-exceptions",
     "-fno-stack-protector",
-    "-O1",
+    ...(debug ? ["-O0", "-g", "-gdwarf-4"] : ["-O1"]),
     "-DPSIO_CODEC_ABORT_HANDLER=psibase_psio_codec_abort",
     "-DCOMPILING_WASM",
     "-DCOMPILING_SERVICE",
@@ -150,7 +152,7 @@ export async function compileCppService(
     "-z",
     "stack-size=65536",
     "--no-merge-data-segments",
-    "--strip-all",
+    ...(debug ? [] : ["--strip-all"]),
     "/tmp/service.o",
     "-L/sdk/lib",
     "-lpsibase-service-base",
@@ -173,15 +175,15 @@ export async function compileCppService(
     for (const entry of fs.entries.values())
       if (entry.kind === "file") entry.mtime_ns = epoch;
     log("Clang  " + source + " · C++23 PSIDK");
-    await run(fs, "clang++", clang, await loadSdk(lock, "clang.wasm"), log);
+    await run(fs, "clang++", clang, await loadSdk(lock, "clang.wasm"), log, debug);
     log("wasm-ld  " + source);
-    await run(fs, "wasm-ld", ld, await loadSdk(lock, "wasm-ld.wasm"), log);
+    await run(fs, "wasm-ld", ld, await loadSdk(lock, "wasm-ld.wasm"), log, debug);
     const output = fs.readFile("/tmp/service.wasm");
     if (!output?.length || !WebAssembly.validate(output))
       throw Error("wasm-ld did not produce a valid service module");
     return output;
   };
-  if (!cache) return compile();
+  if (debug || !cache) return compile();
   const key = new Map(inputs);
   key.set("psidk.json", pin);
   return cache.run(

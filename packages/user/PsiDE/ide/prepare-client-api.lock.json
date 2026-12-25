@@ -3,6 +3,10 @@
     "Accounts",
     "5ffd01aa810d48da4ed75d680f46f3fe9e0c54883036389fbada377dc46799f6"
   ],
+  "ai": [
+    "Ai",
+    "61de1ed1956debd5e0bee4ed69115e1d7f4b8be3ea6f518c02f81742a2032555"
+  ],
   "appstore": [
     "AppStore",
     "8279f26061cfc0a8303d8cedcb6f5ecd6090dd878383e6810fb80d55b52b2d5e"
@@ -93,7 +97,7 @@
   ],
   "pside": [
     "PsiDE",
-    "2841693c78b1fc128d6c11c1673c8415b9b154273fa196d348901baccd82596e"
+    "489c2b22f711a170a9f4570bc361a0b42b5584c760e645cb1bbdca1b3d053f6a"
   ],
   "relay": [
     "Relay",

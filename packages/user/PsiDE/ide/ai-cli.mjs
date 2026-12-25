@@ -13,12 +13,14 @@ import {
   projectTool,
   agentContext,
   runAgent,
+  agentDebugger,
   draftGit,
   applyPatch,
   manageDependencies,
 } from "./ai-workspace.mjs";
 import { chainTools } from "./ai-tools.mjs";
-import { nodeChain } from "./ai-chain-node.mjs";
+import { nodeChain, spawnDebugWorker } from "./ai-chain-node.mjs";
+import { createDebugger } from "./debug.mjs";
 import { testFunding } from "./test-funding.mjs";
 import { Readable } from "node:stream";
 import { EventEmitter } from "node:events";
@@ -27,6 +29,7 @@ import { createAiRelay } from "./ai-relay.mjs";
 const toolNames = [
   ...gitReads,
   "chain",
+  "debug",
   "list",
   "ls",
   "find",
@@ -209,15 +212,15 @@ export async function main(argv) {
   }
   const output = (x) => console.log(JSON.stringify(x, null, 2));
   if (v.tool === "tools") return output(chainTools);
-  if (v.tool === "chain") {
+  if (v.tool === "chain" || v.tool === "debug") {
     const script = v.path && project.get(v.path);
     if (!script)
       throw Error(
-        "Supply --path to a project JSON array of test chain actions.",
+        "Supply --path to a project JSON array of " + v.tool + " actions.",
       );
     const steps = JSON.parse(new TextDecoder().decode(script));
     if (!Array.isArray(steps) || !steps.length || steps.length > 128)
-      throw Error("Provide between 1 and 128 chain steps.");
+      throw Error("Provide between 1 and 128 " + v.tool + " steps.");
     const matches = (actual, expected) => {
       if (actual === expected) return true;
       if (
@@ -232,12 +235,15 @@ export async function main(argv) {
           Object.hasOwn(actual, key) && matches(actual[key], value),
       );
     };
-    const lab = nodeChain(log);
+    const lab =
+      v.tool === "debug"
+        ? agentDebugger(createDebugger(log, spawnDebugWorker))
+        : nodeChain(log);
     try {
       let last;
       const results = [];
       for (const step of steps) {
-        if (step.id === "$pending") {
+        if (v.tool === "chain" && step.id === "$pending") {
           const { app, row, id } = last?.pending ?? {};
           const expect = step.expect;
           const identified =
@@ -252,7 +258,7 @@ export async function main(argv) {
         }
         last = await lab.run(project, step, signal);
         if (step.assert && !matches(last, step.assert))
-          throw Error("Chain assertion failed after " + step.action);
+          throw Error(v.tool + " assertion failed after " + step.action);
         if (last.reply?.error && !step.assert?.reply?.error)
           throw Error(last.reply.error);
         results.push(last);
@@ -311,6 +317,7 @@ export async function main(argv) {
     );
   index.maxCalls = !v.model || v.model === "studio" ? 36 : 12;
   const lab = nodeChain(log);
+  index.debug = createDebugger(log, spawnDebugWorker);
   index.chain = (tree, input, signal) => lab.run(tree, input, signal);
   const context = agentContext(project, positionals.join(" "), index);
   const model = v.model ?? "studio";
@@ -347,7 +354,10 @@ export async function main(argv) {
     signal,
     progress: log,
     stage: () => {},
-  }).finally(() => lab.dispose());
+  }).finally(() => {
+    lab.dispose();
+    index.debug.dispose();
+  });
   if (r.tree !== project) {
     if (!v.output)
       throw Error("Specify a new --output folder to save the project.");

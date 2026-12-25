@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>AI • Connections</title>
+    <link rel="icon" href="./icon.svg" />
+    <link rel="stylesheet" href="./app.css" />
+    <script type="module" src="./app.js"></script>
+  </head>
+  <body>
+    <main>
+      <header>
+        <img src="./icon.svg" alt="" width="40" height="40" /><strong>AI</strong
+        ><span id="who"></span>
+      </header>
+      <h1>Model access</h1>
+      <p class="intro">
+        Connect once, then choose which apps can send requests. Keep this tab
+        open when you switch apps in Home.
+      </p>
+      <div id="message" role="status">Checking for the local companion…</div>
+      <button id="retry" hidden>Try again</button>
+      <fieldset id="setup" disabled>
+        <section>
+          <div class="topline">
+            <h2>Local model</h2>
+            <small>ON THIS MAC</small>
+          </div>
+          <p>
+            Enter the address shown by your local model server. Use an
+            OpenAI-compatible chat endpoint.
+          </p>
+          <label for="origin">Server address</label>
+          <div class="row">
+            <input
+              id="origin"
+              type="url"
+              spellcheck="false"
+              autocapitalize="off"
+              placeholder="http://localhost:port"
+            /><button id="find-models" class="secondary">Find models</button>
+          </div>
+          <label for="model">Model</label>
+          <div class="row">
+            <select id="model" disabled>
+              <option value="">Choose a model</option></select
+            ><button id="connect-local" disabled>Connect model</button>
+          </div>
+          <p class="hint">Up to 72 calls in this session.</p>
+        </section>
+        <section>
+          <div class="topline">
+            <h2>OpenAI</h2>
+            <small>CLOUD</small>
+          </div>
+          <p id="cloud">
+            Set a call limit for this session in the Mac dialog. Your provider
+            may charge for requests.
+          </p>
+          <div class="row">
+            <button id="connect-openai" disabled>Connect OpenAI</button
+            ><span>Pairing code <b id="pair">—</b></span>
+          </div>
+          <p class="hint">
+            Enter your key only in the Mac dialog with this code. The companion
+            keeps it in memory for up to 30 minutes.
+          </p>
+        </section>
+      </fieldset>
+      <div id="active" hidden>
+        <section class="session">
+          <small id="source"></small>
+          <h2 id="title"></h2>
+          <p id="budget"></p>
+          <div class="row">
+            <button id="disconnect">Disconnect all</button
+            ><span id="activity" role="status"></span
+            ><button id="stop" hidden>Revoke app</button>
+          </div>
+        </section>
+        <section>
+          <h2>App permissions</h2>
+          <p>
+            When you revoke access, requests already sent to the provider may
+            still incur charges.
+          </p>
+          <div id="grants"></div>
+        </section>
+      </div>
+    </main>
+  </body>
+</html>

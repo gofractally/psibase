@@ -4,6 +4,10 @@ mod link;
 use anyhow::{bail, Result};
 use std::fs;
 fn main() -> Result<()> {
+    // The debugger must apply the same ABI rewrite and validation as release
+    // builds. Walrus relocates the compiler's DWARF addresses as it rewrites
+    // code. Enable this only for the dedicated client/service debug link.
+    let debug = std::env::args().nth(2).as_deref() == Some("--debug");
     match std::env::args().nth(1).as_deref() {
         Some("manifest") => {
             let docs: Vec<String> = serde_json::from_slice(&fs::read("/tmp/input")?)?;
@@ -16,7 +20,8 @@ fn main() -> Result<()> {
         Some(mode @ ("client" | "schema")) => {
             let mut config = walrus::ModuleConfig::new();
             config
-                .generate_name_section(false)
+                .generate_dwarf(debug)
+                .generate_name_section(debug)
                 .generate_producers_section(false);
             let mut m = config.parse(&fs::read("/tmp/input")?)?;
             // The current Rust stdlib probes fd 3 for preopened directories.
@@ -71,7 +76,8 @@ fn main() -> Result<()> {
         Some("service") => {
             let mut config = walrus::ModuleConfig::new();
             config
-                .generate_name_section(false)
+                .generate_dwarf(debug)
+                .generate_name_section(debug)
                 .generate_producers_section(false);
             let mut service = config.parse(&fs::read("/tmp/input")?)?;
             let system = config.parse(&fs::read("/tmp/polyfill")?)?;

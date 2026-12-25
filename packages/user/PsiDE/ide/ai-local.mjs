@@ -333,9 +333,9 @@ export const appleRunner = (path) => async (prompt, signal) =>
 export async function askForKey(signal, pairCode) {
   if (!/^[0-9]{6}$/.test(pairCode)) throw Error("Missing pairing code.");
   const dialog =
-    'set grant to display dialog "Only continue if PsiDE shows code ' +
+    'set grant to display dialog "Only continue if AI in Home shows code ' +
     pairCode +
-    '. Enter your OpenAI API key for this tab. Choose a maximum number of requests in 30 minutes. Usage may incur charges. The key stays in this local process." default answer "" with hidden answer buttons {"Cancel", "12 calls", "72 calls"} default button "12 calls" cancel button "Cancel" with title "PsiDE  •  OpenAI" giving up after 120';
+    '. Enter your OpenAI API key for this tab. Choose a maximum number of requests in 30 minutes. Usage may incur charges. The key stays in this local process." default answer "" with hidden answer buttons {"Cancel", "12 calls", "72 calls"} default button "12 calls" cancel button "Cancel" with title "AI  •  OpenAI" giving up after 120';
   const answer = await pipe(
     "/usr/bin/osascript",
     [

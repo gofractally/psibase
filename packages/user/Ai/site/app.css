@@ -1,0 +1,196 @@
+:root {
+  font:
+    16px/1.5 -apple-system,
+    BlinkMacSystemFont,
+    system-ui,
+    sans-serif;
+  color: #123d36;
+  background: #f5f7f3;
+  --green: #153e37;
+  --pale: #def494;
+  --edge: #d6ded8;
+}
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+}
+main {
+  width: min(660px, 100%);
+  margin: auto;
+  padding: clamp(20px, 5vw, 44px) 20px 40px;
+}
+header,
+.row,
+.topline,
+.options {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+header {
+  margin-bottom: 30px;
+  font-size: 22px;
+}
+header img {
+  border-radius: 11px;
+}
+#who,
+small {
+  margin-left: auto;
+  font:
+    600 12px/1.5 ui-monospace,
+    monospace;
+  letter-spacing: 0.03em;
+}
+h1,
+h2,
+p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+h1 {
+  font-size: clamp(36px, 6vw, 50px);
+  font-weight: 610;
+  letter-spacing: -0.045em;
+  line-height: 1.16;
+}
+h2 {
+  font-size: 23px;
+  letter-spacing: -0.03em;
+}
+p {
+  margin: 8px 0 16px;
+  color: #465e58;
+}
+.intro {
+  font-size: 17px;
+  max-width: 54ch;
+  margin-bottom: 22px;
+}
+fieldset {
+  border: 0;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+}
+section {
+  padding: clamp(16px, 4vw, 26px);
+  border: 1px solid var(--edge);
+  background: white;
+  border-radius: 19px;
+  margin: 15px 0;
+}
+label {
+  display: block;
+  margin: 14px 0 6px;
+  font-size: 14px;
+  font-weight: 600;
+}
+input,
+button,
+select {
+  font: inherit;
+  line-height: 1.35;
+  padding: 11px 14px;
+  min-height: 45px;
+  max-width: 100%;
+  border: 1px solid var(--edge);
+  border-radius: 10px;
+  background: white;
+  color: inherit;
+}
+input,
+select {
+  flex: 1 1 200px;
+  min-width: 0;
+  width: 100%;
+}
+button {
+  font-weight: 600;
+  background: var(--green);
+  color: white;
+  cursor: pointer;
+  border-color: transparent;
+}
+button.secondary {
+  color: var(--green);
+  background: #eef3ed;
+}
+button:hover {
+  filter: brightness(0.92);
+}
+button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.hint {
+  font-size: 14px;
+  margin: 12px 0 0;
+}
+#pair {
+  font:
+    650 17px ui-monospace,
+    monospace;
+}
+.session {
+  color: white;
+  background: var(--green);
+}
+.session p,
+.session small {
+  color: #d6e3d7;
+}
+.session button {
+  background: var(--pale);
+  color: var(--green);
+}
+.session h2 {
+  margin: 10px 0;
+  font-size: 26px;
+}
+#grants > div {
+  border-top: 1px solid var(--edge);
+  margin-top: 18px;
+  padding-top: 18px;
+  overflow-wrap: anywhere;
+}
+#message:not(:empty) {
+  padding: 14px 16px;
+  background: #e5ebdb;
+  border-radius: 12px;
+  margin-bottom: 14px;
+  overflow-wrap: anywhere;
+}
+.approval {
+  background: white;
+}
+.approval main {
+  padding: 16px;
+  max-width: 490px;
+}
+.approval header {
+  margin-bottom: 18px;
+}
+.approval h1 {
+  font-size: 24px;
+}
+.approval p {
+  font-size: 14px;
+  margin-bottom: 10px;
+}
+.quote {
+  border-left: 3px solid #88b1a7;
+  background: #f5f7f3;
+  padding: 9px 14px;
+}
+.options label,
+.approval button {
+  flex: 1;
+  min-width: 120px;
+}
+.options select {
+  margin-top: 5px;
+}

@@ -65,3 +65,20 @@ test("native and component clients preserve arguments, results and live fields",
   );
   assert.equal(accounts.transact.kind, "wit");
 });
+
+test("AI contracts distinguish client calls, scoped jobs and the provider's own controls", () => {
+  const ai = new Map(accounts.ai.methods.map((m) => [m.name, m]));
+  for (const name of ["status", "submit", "poll", "cancel", "infer"]) {
+    const proxy = accounts.pside.methods.find(
+      (m) => m.name === (name === "infer" ? "ai" : "ai_" + name),
+    );
+    assert.deepEqual(ai.get(name).args, proxy.args);
+    assert.equal(ai.get(name).result, proxy.result);
+    assert.match(proxy.description, /PsiDE view only/);
+    assert.match(ai.get(name).description, /client plugin/);
+  }
+  assert.match(ai.get("submit").description, /"purpose"/);
+  assert.match(ai.get("poll").description, /queued, running, done/);
+  for (const name of ["connect", "disconnect", "next", "complete", "request", "decide", "grants", "revoke"])
+    assert.match(ai.get(name).description, /AI view only/);
+});

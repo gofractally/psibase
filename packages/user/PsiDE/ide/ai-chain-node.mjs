@@ -10,18 +10,20 @@ if (parentPort && workerData?.psideAgent) {
 }
 
 export function nodeChain(progress) {
-  return createAgentChain(progress, () => {
-    const w = new Worker(new URL(import.meta.url), {
-      workerData: { psideAgent: true },
-      env: { PSIDE_CACHE_DIR: process.env.PSIDE_CACHE_DIR || "" },
-    });
-    const port = {
-      postMessage: (data) => w.postMessage(data),
-      terminate: () => w.terminate(),
-    };
-    w.on("message", (data) => port.onmessage?.({ data }));
-    w.on("error", (err) => port.onerror?.(err));
-    w.on("messageerror", (err) => port.onmessageerror?.(err));
-    return port;
+  return createAgentChain(progress, spawnDebugWorker);
+}
+
+export function spawnDebugWorker() {
+  const w = new Worker(new URL(import.meta.url), {
+    workerData: { psideAgent: true },
+    env: { PSIDE_CACHE_DIR: process.env.PSIDE_CACHE_DIR || "" },
   });
+  const port = {
+    postMessage: (data) => w.postMessage(data),
+    terminate: () => w.terminate(),
+  };
+  w.on("message", (data) => port.onmessage?.({ data }));
+  w.on("error", (err) => port.onerror?.(err));
+  w.on("messageerror", (err) => port.onmessageerror?.(err));
+  return port;
 }

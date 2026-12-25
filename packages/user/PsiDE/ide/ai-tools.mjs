@@ -188,6 +188,44 @@ const chain = tool(
   },
   ["action"],
 );
+const debug = tool(
+  "debug",
+  "Debug local Rust/C++ source. Launch with path and method plus args encoded as JSON text, or service steps encoded as JSON text. Replace breakpoints on launch or stepping. Inspect a zero-based stack frame, optionally a variable by name.",
+  {
+    action: {
+      type: "string",
+      enum: [
+        "launch",
+        "continue",
+        "stepInto",
+        "stepOver",
+        "stepOut",
+        "stepBack",
+        "breakpoints",
+        "inspect",
+        "stop",
+      ],
+    },
+    path: text,
+    method: text,
+    args: text,
+    user: text,
+    steps: text,
+    breakpoints: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: { path: text, line: { type: "integer", minimum: 1 } },
+        required: ["path", "line"],
+        additionalProperties: false,
+      },
+    },
+    frame: { type: "integer", minimum: 0 },
+    name: text,
+    offset: { type: "integer", minimum: 0 },
+  },
+  ["action"],
+);
 const preview = tool(
   "preview",
   "Use the isolated browser preview. Inspect visible text and controls after each action.",
@@ -210,12 +248,15 @@ const preview = tool(
   },
   ["action"],
 );
-export const chainTools = [...agentTools, native, chain];
+const nativeTools = [...agentTools, native, chain];
+export const chainTools = [...nativeTools, debug];
 export const providerTools = (prompt) => {
   const list =
     prompt.startsWith("You are a developer in PsiDE.") &&
     prompt.includes("Test chain available.")
-      ? chainTools
+      ? prompt.includes("Source debugger available.")
+        ? chainTools
+        : nativeTools
       : agentTools;
   return prompt.startsWith(
     "You are a developer in PsiDE. Browser preview available.",
@@ -229,6 +270,18 @@ function matches(value, schema) {
   if (schema.type === "array")
     return (
       Array.isArray(value) && value.every((item) => matches(item, schema.items))
+    );
+  if (schema.type === "object")
+    return (
+      !!value &&
+      typeof value === "object" &&
+      !Array.isArray(value) &&
+      schema.required.every((key) => Object.hasOwn(value, key)) &&
+      Object.keys(value).every(
+        (key) =>
+          Object.hasOwn(schema.properties, key) &&
+          matches(value[key], schema.properties[key]),
+      )
     );
   if (schema.type === "integer")
     return (

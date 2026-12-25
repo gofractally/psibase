@@ -10,9 +10,13 @@ Open PsiDE in the installed Home app while connected. Wait for **Offline ready**
 
 Run Tickets on a private browser chain. Buy a ticket, approve its transfer, switch accounts, scan a signed entry code and see the result. Edit the UI script to test the Home frame or use a service scenario to compare browser and clpsi results.
 
+## Debug Rust and C++
+
+Set source breakpoints, step through calls and inspect variables in any mapped stack frame. Replay test-chain transactions in either direction. Reuse the same debugging tools from a scripted clpsi run or ask the agent to investigate a failing case.
+
 ## Review AI edits
 
-Describe a project or change in the editor. A project agent can search the source, inspect APIs, run tests and review diffs. Ask it to save its changes as local commits on a draft branch. Open the reviewed copy to keep those commits. Start from an empty project or inspect source from apps listed on your network. Chat with a local model or connect to OpenAI through a local companion. Practice mode works offline. The assistant has no deployment tools.
+Describe a project or change in the editor. A project agent can search the source, inspect APIs, run tests and review diffs. Ask it to save its changes as local commits on a draft branch. Open the reviewed copy to keep those commits. Start from an empty project or inspect source from apps listed on your network. Use a local model or approve a shared model connection in the AI app. You choose the purpose, call allowance and duration. Practice mode works offline. The assistant has no deployment tools.
 
 ## Check a release
 

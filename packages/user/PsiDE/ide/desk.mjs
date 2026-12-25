@@ -1,3 +1,4 @@
+import { attachDebugger } from "./debug-panel.mjs";
 import { attachCapture } from "./ai-capture.mjs";
 import { attachAssistant } from "./ai-panel.mjs";
 import { showDependencies } from "./dependencies.mjs";
@@ -492,6 +493,7 @@ function box(title, info) {
   $("frame").replaceChildren(d);
 }
 function invalidate() {
+  debugPanel.invalidate();
   stopCheck();
   $("ui-test").hidden = true;
   $("stats").style.color = "";
@@ -559,14 +561,17 @@ function cursor() {
 }
 function showCursor(offset) {
   const s = edit.value.slice(0, offset);
+  const line = s.split("\n").length;
+  debugPanel.cursor(line);
   $("cursor").textContent = edit.readOnly
     ? "Read only"
     : "Ln " +
-      s.split("\n").length +
+      line +
       "   Col " +
       (s.length - s.lastIndexOf("\n"));
 }
 function sync() {
+  debugPanel.scroll();
   $("numbers").scrollTop = $("paint").scrollTop = edit.scrollTop;
   $("paint").scrollLeft = edit.scrollLeft;
 }
@@ -615,6 +620,7 @@ async function openEditor(toggle = false) {
   $("vim").disabled = edit.readOnly;
   $("vim").setAttribute("aria-pressed", String(vimEnabled));
   paint();
+  debugPanel.gutter();
   if (!vimEnabled || edit.readOnly) {
     if (toggle) edit.focus();
     return;
@@ -636,7 +642,9 @@ async function openEditor(toggle = false) {
         edit.oninput();
       },
       onCursor: showCursor,
+      onLine: debugPanel.sourceClick,
     });
+    debugPanel.gutter();
     if (
       !$("editor-settings").open &&
       (toggle || matchMedia("(pointer: fine)").matches)
@@ -837,7 +845,7 @@ function openApi(row, service) {
   highlightFile(true);
   pane("code");
 }
-function openFile(path, switchPane = true, generated = false) {
+function openFile(path, switchPane = true, generated = false, at = 0) {
   closeAccountApi();
   const data = (generated ? built.files : files).get(path);
   generatedPath = generated ? path : null;
@@ -869,11 +877,42 @@ function openFile(path, switchPane = true, generated = false) {
   }
   $("rename").disabled = $("remove").disabled = !path || generated;
   edit.scrollTop = edit.scrollLeft = 0;
-  edit.setSelectionRange(0, 0);
+  edit.setSelectionRange(at, at);
   openEditor();
   highlightFile(true);
   if (switchPane) pane("code");
 }
+const debugPanel = attachDebugger({
+  current: () => ({
+    files,
+    key: workspace,
+    path: generatedPath || dependency ? null : active,
+  }),
+  showCode() {
+    closeAccountApi();
+    pane("code");
+  },
+  say,
+  vim: () => vimEditor,
+  reveal(path, line, column = 1) {
+    const content = text(files.get(path)).replace(/\r\n?/g, "\n");
+    const lines = content.split("\n");
+    if (!Number.isSafeInteger(line) || line < 1 || line > lines.length) return;
+    const at =
+      lines.slice(0, line - 1).reduce((n, l) => n + l.length + 1, 0) +
+      Math.max(0, Math.min(lines[line - 1].length, column - 1));
+    if (path !== active || generatedPath) openFile(path, true, false, at);
+    if (vimEditor) vimEditor.reveal(at);
+    else {
+      edit.setSelectionRange(at, at);
+      const height = parseFloat(getComputedStyle(edit).lineHeight);
+      edit.scrollTop = Math.max(0, (line - 1) * height + 18 - edit.clientHeight / 3);
+      edit.scrollLeft = 0;
+      sync();
+      showCursor(at);
+    }
+  },
+});
 const expanded = new Map();
 function folder(name, id, open, depth = 0, count) {
   const details = node("details", "");
@@ -909,6 +948,7 @@ function fileRow({ path, name, role, generated, target }, depth = 1) {
   return b;
 }
 function tree(reveal = false) {
+  debugPanel.refresh();
   const info = projectInfo(files);
   // The hosted offline panel can recommend a kit without reading project files.
   try {
@@ -1309,6 +1349,7 @@ function present(result, test = false) {
   );
 }
 function run(show = true, ready, checked, options = {}) {
+  if (show) debugPanel.close();
   stopCheck();
   $("ui-test").hidden = true;
   if (pending) return;

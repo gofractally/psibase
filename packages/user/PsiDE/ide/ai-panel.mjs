@@ -1,4 +1,6 @@
+import { discoverAI } from "./ai-client.mjs";
 import { createAgentChain } from "./ai-chain.mjs";
+import { createDebugger } from "./debug.mjs";
 import { createPreview } from "./ai-preview.mjs";
 import { pickCheckout } from "./ai-checkout.mjs";
 import {
@@ -78,8 +80,11 @@ export function attachAssistant({ snapshot, openCopy }) {
       );
     });
   };
+  const home =
+    !!document.querySelector('meta[name="pside-host"][content="psibase"]') &&
+    window !== top;
   let companion,
-    cloud,
+    shared,
     preferred,
     discovering = false,
     discovery = 0;
@@ -114,21 +119,11 @@ export function attachAssistant({ snapshot, openCopy }) {
       body: JSON.stringify(body),
     }).catch((e) => {
       if (signal.aborted) throw e;
-      cloud = companion = null;
+      companion = null;
       throw Error("Cannot reach the Mac companion.");
     });
     const response = await res.json();
-    if (
-      path === "openai" &&
-      cloud &&
-      !res.ok &&
-      Number.isInteger(response.remaining)
-    )
-      cloud.remaining = response.remaining;
-    if (!res.ok && response.error?.includes("expired")) {
-      cloud = null;
-      companion = null;
-    }
+    if (!res.ok && response.error?.includes("expired")) companion = null;
     if (!res.ok)
       throw Error(
         response.error || "The companion could not complete the request.",
@@ -310,7 +305,7 @@ export function attachAssistant({ snapshot, openCopy }) {
     ))
       el.disabled = busy;
     $("tools").hidden = !agentMode();
-    $("budget-row").hidden = mode.value !== "studio";
+    $("budget-row").hidden = !["shared", "studio"].includes(mode.value);
     $("budget").disabled = busy || !!request;
     $("folder").disabled = busy || !!request;
     $("stop").hidden = !pending;
@@ -326,21 +321,20 @@ export function attachAssistant({ snapshot, openCopy }) {
     $("count").textContent = draft ? draft.size + " files" : "";
     const choice = mode.value,
       manual = choice === "manual",
-      paid = choice === "relay" || choice === "openai";
+      paid =
+        choice === "relay" ||
+        (choice === "shared" && shared?.provider === "openai");
     $("paste").hidden = !manual;
     $("copy").hidden = !manual;
     $("inspect").hidden = manual || paid || discovering;
-    $("connect").hidden = !companion?.canConnect || discovering;
-    $("connect").textContent = cloud ? "Disconnect OpenAI" : "Connect OpenAI…";
-    $("connect").disabled =
-      !!image || busy || !!request || (!cloud && !!history.length);
-    $("connect").title = cloud
-      ? "Forget the API key now"
-      : "Opens a private macOS dialog. Reset the chat first to change providers.";
-    $("refresh").hidden = !bridge || discovering;
-    $("refresh").textContent = companion
-      ? "Refresh models"
-      : "Reconnect to this Mac";
+    $("connect").hidden = !home || discovering;
+    $("connect").textContent = shared ? "Manage AI" : "Connect in AI…";
+    $("connect").disabled = busy;
+    $("connect").title =
+      "Open @ai in Home to choose a provider and manage permissions.";
+    $("refresh").hidden = (!home && !bridge) || discovering;
+    $("refresh").textContent =
+      home || companion ? "Refresh models" : "Reconnect to this Mac";
     $("refresh").disabled = !!image || busy || !!request || !!history.length;
     $("refresh").title = history.length
       ? "Reset the chat before changing models."
@@ -363,12 +357,14 @@ export function attachAssistant({ snapshot, openCopy }) {
             ? "Try command"
             : "Send";
     $("privacy").textContent = discovering
-      ? "Finding models on this Mac…"
+      ? "Finding available models…"
       : paid
         ? "OpenAI can receive project and attached source, preview text and test-chain results. Sending may use all remaining calls and incur charges. " +
-          ((choice === "relay" ? relay : cloud)?.remaining ?? 0) +
+          ((choice === "relay" ? relay : shared)?.remaining ?? 0) +
           " calls left."
         : {
+            shared:
+              "Your selected @ai model receives requests, source snippets, test and debug results through Home. Approve access in AI.",
             manual: "Fallback for a separate chat. No automatic transfer.",
             practice:
               "Offline simulator with three commands. No model or API key.",
@@ -389,7 +385,7 @@ export function attachAssistant({ snapshot, openCopy }) {
       : "Automatic context · focused edits";
   }
   function agentMode() {
-    return ["studio", "openai", "relay"].includes(mode.value);
+    return ["studio", "shared", "relay"].includes(mode.value);
   }
   function showContext() {
     const panel = $("files");
@@ -564,12 +560,14 @@ export function attachAssistant({ snapshot, openCopy }) {
       git ??= draftGit(base, state.repo);
       index.git = git;
       if (checkout) index.checkout = checkout.files;
-      const provider = mode.value === "relay" ? relay : cloud;
-      index.maxCalls =
-        mode.value === "studio"
-          ? Number($("budget").value)
-          : Math.min(72, provider?.remaining || 12);
-      index.preview = index.chain = true;
+      const provider = mode.value === "relay" ? relay : shared;
+      index.maxCalls = ["studio", "shared"].includes(mode.value)
+        ? Math.min(
+            Number($("budget").value),
+            mode.value === "shared" ? shared.remaining : Infinity,
+          )
+        : Math.min(72, provider?.remaining || 12);
+      index.preview = index.chain = index.debug = true;
       catalog = index;
       showContext();
       const question = task.value.trim();
@@ -622,7 +620,7 @@ export function attachAssistant({ snapshot, openCopy }) {
     }
   }
   $("ask").onclick = () =>
-    prepare(["manual", "relay", "openai"].includes(mode.value));
+    prepare(["manual", "relay", "shared"].includes(mode.value));
   $("inspect").onclick = () => prepare(true);
   $("copy").onclick = async () => {
     $("raw").focus();
@@ -702,8 +700,13 @@ export function attachAssistant({ snapshot, openCopy }) {
             if (!response.ok) throw Error(body.error || "Request failed.");
             return body.reply;
           }
-          if (model === "openai" && !cloud?.remaining)
-            throw Error("Reconnect OpenAI for more calls.");
+          if (model === "shared") {
+            if (!shared?.remaining)
+              throw Error("Reconnect the provider in AI to continue.");
+            const answer = await shared.ask(prompt, signal);
+            shared.remaining--;
+            return answer;
+          }
           if (image) {
             if (
               image.sharing.aborted ||
@@ -725,13 +728,14 @@ export function attachAssistant({ snapshot, openCopy }) {
               .reply;
           }
           const result = await fromMac(model, { prompt }, signal);
-          if (model === "openai" && cloud) cloud.remaining = result.remaining;
           return result.reply;
         };
         const progress = (s) => {
           if (current()) say(String(s).slice(0, 180));
         };
         const lab = createAgentChain(progress);
+        const debug = createDebugger(progress);
+        index.debug = debug;
         index.chain = (tree, input, sig) => lab.run(tree, input, sig);
         const preview = createPreview(lab);
         index.preview = (tree, input, sig) => preview.run(tree, input, sig);
@@ -814,11 +818,20 @@ export function attachAssistant({ snapshot, openCopy }) {
         } finally {
           preview.dispose();
           lab.dispose();
+          debug.dispose();
+          delete index.debug;
           delete index.chain;
           delete index.preview;
         }
         if (!current() || !valid()) return;
-        log(model === "studio" ? labels.studio : "OpenAI", result.message);
+        log(
+          model === "studio"
+            ? labels.studio
+            : model === "shared"
+              ? "@ai · " + shared.model
+              : "OpenAI",
+          result.message,
+        );
         history.push({ role: "assistant", text: result.message });
         if (result.report?.ok) {
           approved = true;
@@ -837,11 +850,9 @@ export function attachAssistant({ snapshot, openCopy }) {
       } else if (mode.value === "practice") {
         reply = practiceReply(prompt);
         from = "Practice · simulated reply";
-      } else if (["studio", "apple", "openai"].includes(mode.value)) {
+      } else if (["studio", "apple"].includes(mode.value)) {
         const which = mode.value;
-        if (which === "openai" && !cloud?.remaining)
-          throw Error("Reconnect OpenAI to start a new session.");
-        from = which === "openai" ? "OpenAI · " + cloud.model : labels[which];
+        from = labels[which];
         request = null;
         $("raw").value = "";
         controls();
@@ -852,7 +863,6 @@ export function attachAssistant({ snapshot, openCopy }) {
         );
         const answer = await fromMac(which, { prompt }, signal);
         if (!current()) return;
-        if (which === "openai" && cloud) cloud.remaining = answer.remaining;
         reply = answer.reply;
       } else if (mode.value === "device") {
         request = null;
@@ -1045,7 +1055,13 @@ export function attachAssistant({ snapshot, openCopy }) {
   });
   function selectModels(device = false) {
     const options = [];
-    if (cloud) options.push(["openai", "OpenAI · " + cloud.model]);
+    if (shared)
+      options.push([
+        "shared",
+        shared.model +
+          " · @ai" +
+          (shared.provider === "openai" ? " · OpenAI" : " · local"),
+      ]);
     if (relay) options.push(["relay", "OpenAI · " + relay.model]);
     for (const m of companion?.models || [])
       if (m === "apple" || m === "studio") options.push([m, labels[m]]);
@@ -1079,9 +1095,14 @@ export function attachAssistant({ snapshot, openCopy }) {
   async function discover() {
     const epoch = ++discovery;
     discovering = true;
-    relay = null;
+    relay = shared = null;
+    const ai = home
+      ? import("./sdk/deps/common-lib.js")
+          .then(({ clientPlugin }) => discoverAI(clientPlugin()))
+          .catch(() => null)
+      : null;
     if (companion && companion.deadline <= Date.now()) {
-      cloud = companion = null;
+      companion = null;
     }
     const active = () => epoch === discovery && dlg.open;
     mode.replaceChildren(new Option("Finding models…", ""));
@@ -1106,7 +1127,9 @@ export function attachAssistant({ snapshot, openCopy }) {
         if (active() && info?.model && info.token) relay = info;
       }
     } catch {}
+    const connection = await ai;
     if (!active()) return;
+    shared = connection;
     discovering = false;
     studio?.sync();
     selectModels();
@@ -1136,42 +1159,24 @@ export function attachAssistant({ snapshot, openCopy }) {
     } catch {}
   }
   $("connect").onclick = () =>
-    work(async (signal, current) => {
-      if (cloud) {
-        try {
-          await fromMac("disconnect", {}, signal);
-        } catch (e) {
-          if (!/expired/.test(e.message)) throw e;
-        }
-        if (!current()) return;
-        cloud = companion = null;
-        preferred = null;
-        if (mode.value === "openai") {
-          mode.value = "practice";
-        }
-        await discover();
-        say("OpenAI disconnected. Local models stay available.");
-      } else {
-        say(
-          "Check code " +
-            companion.pairCode +
-            " in the macOS dialog. Enter the API key there only.",
-        );
-        const info = await fromMac("connect", {}, signal);
-        if (!current()) return;
-        cloud = info;
-        companion.deadline = info.deadline;
-        mode.add(new Option("OpenAI · " + cloud.model, "openai"), 0);
-        mode.value = preferred = "openai";
-        say(
-          "Key held in memory for 30 minutes. Reviewed requests go to OpenAI.",
-        );
-      }
-      controls();
+    work(async () => {
+      if (!home) return;
+      const { dock } = await import("./sdk/deps/common-lib.js");
+      say(
+        "Choose a provider in AI. Leave it open, return to PsiDE and refresh models.",
+      );
+      dock.open("ai", "/");
     });
   $("refresh").onclick = () =>
     work(async (signal, current) => {
-      if (history.length || request || !bridge) return;
+      if (history.length || request) return;
+      if (home) {
+        await discover();
+        if (!current()) return;
+        if (shared) return say(shared.model + " is available through @ai.");
+        if (!bridge)
+          return say("Connect a provider in AI, then refresh models.");
+      }
       if (!companion || companion.deadline <= Date.now()) {
         await discover();
         if (!current()) return;

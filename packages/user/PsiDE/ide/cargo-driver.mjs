@@ -26,11 +26,9 @@ function failUnless(ok, message) {
   if (!ok) throw Error(message);
 }
 
-// WASI's fd_readdir must include a truncated final entry. Otherwise libc
-// interprets the first full directory buffer as EOF in a large -L directory.
-class CargoWasi extends WASI {
-  // rustc writes its archives in small blocks. Preserve the logical length
-  // while avoiding a full copy of the archive on every append.
+// Both rustc archives and Clang's DWARF objects arrive in small blocks.
+// Keep the logical length and avoid copying the whole file on each append.
+export const bufferedWasi = (Base) => class extends Base {
   buffers = new WeakMap();
   _fd_write(fd, ptr, count, out) {
     const slot = this.fds.get(fd);
@@ -66,6 +64,10 @@ class CargoWasi extends WASI {
     this._writeU32(out, size);
     return 0;
   }
+};
+// WASI's fd_readdir must include a truncated final entry. Otherwise libc
+// interprets the first full directory buffer as EOF in a large -L directory.
+class CargoWasi extends bufferedWasi(WASI) {
   _fd_readdir(fd, ptr, length, cookie, out) {
     const dir = this.fds.get(fd);
     if (!dir || !["preopen_dir", "dir"].includes(dir.kind)) return 8;
@@ -179,11 +181,11 @@ const read = (name) => bytes("cargo/" + name);
 export async function cargoTools() {
   const module = await WebAssembly.compile(await read("tools.wasm"));
   const polyfill = await read("polyfill.wasm");
-  const run = (op, input) => {
+  const run = (op, input, debug) => {
     const fs = volume();
     fs.writeFile("/tmp/input", input);
     if (op === "service") fs.writeFile("/tmp/polyfill", polyfill);
-    execute(module, fs, ["pside-cargo-tools", op]);
+    execute(module, fs, ["pside-cargo-tools", op, ...(debug ? ["--debug"] : [])]);
     const result = fs.readFile("/tmp/output");
     failUnless(result, "No output from " + op);
     return result;
@@ -194,11 +196,11 @@ export async function cargoTools() {
         text.decode(run("manifest", encode(JSON.stringify(docs)))),
       );
     },
-    service(wasm) {
-      return run("service", wasm);
+    service(wasm, debug) {
+      return run("service", wasm, debug);
     },
-    client(wasm) {
-      return run("client", wasm);
+    client(wasm, debug) {
+      return run("client", wasm, debug);
     },
     schema(wasm) {
       return run("schema", wasm);
@@ -482,7 +484,10 @@ export async function loadClang(load = bytes) {
   );
   return clang;
 }
-export async function cargoDriver(project, log = () => {}, attempt = {}, cache) {
+export async function cargoDriver(project, log = () => {}, attempt = {}, cache, debugCrates) {
+  // A debug build has a separate driver lifetime. It can never read or write
+  // release cache entries, even if a caller accidentally passed a cache.
+  if (debugCrates) cache = undefined;
   const tools = await cargoTools();
   const graph = JSON.parse(text.decode(await read("manifest.json")));
   const units = await resolveUnits(project, graph, tools);
@@ -554,6 +559,7 @@ export async function cargoDriver(project, log = () => {}, attempt = {}, cache) 
       HOST: target,
       PROFILE: "release",
     };
+    const debug = debugCrates?.has(name);
     const args = [
       "rustc",
       "--sysroot",
@@ -566,10 +572,10 @@ export async function cargoDriver(project, log = () => {}, attempt = {}, cache) 
       "--crate-type",
       type,
       "-Clink-arg=--import-undefined",
-      "-Copt-level=s",
+      debug ? "-Copt-level=0" : "-Copt-level=s",
       "-Ccodegen-units=1",
       "-Cembed-bitcode=no",
-      "-Cstrip=symbols",
+      ...(debug ? ["-Cdebuginfo=2", "-Cdwarf-version=4", "-Cstrip=none"] : ["-Cstrip=symbols"]),
       "-Cpanic=abort",
       "--color=never",
       "-Ldependency=/deps",
@@ -685,7 +691,7 @@ export async function cargoDriver(project, log = () => {}, attempt = {}, cache) 
         service: "@" + name,
       });
       log("Link  " + name + " · service ABI");
-      const linked = tools.service(wasm);
+      const linked = tools.service(wasm, !!debugCrates);
       failUnless(
         WebAssembly.validate(linked),
         "Invalid linked service " + name,

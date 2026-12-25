@@ -6,6 +6,7 @@ import { promisify } from "node:util";
 import { readFileSync, writeFileSync, renameSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { inferenceProvider, readInference } from "./ai-provider.mjs";
 import { createAiRelay, readPrompt } from "./ai-relay.mjs";
 import {
   appleRunner,
@@ -40,7 +41,7 @@ async function approveServer(address, signal) {
   const script = [
     "on run argv",
     "set address to item 1 of argv",
-    'set msg to "Let PsiDE check " & address & " for local models? Only allow the address shown by your own model server. Selecting a model lets PsiDE send your coding requests and project context there."',
+    'set msg to "Let the development companion check " & address & " for local models? Only allow the address shown by your own model server. Connected apps may send approved requests to this model."',
     'set answer to display dialog msg with title "PsiDE · Local models" buttons {"Cancel","Allow"} default button "Cancel" cancel button "Cancel" giving up after 90',
     'if gave up of answer then return "cancelled"',
     "return button returned of answer",
@@ -110,6 +111,7 @@ export function createCompanion({
   local,
   apple,
   keyPrompt,
+  shared = false,
 }) {
   const sessions = new Map();
   let selected = local?.settings || null,
@@ -159,7 +161,17 @@ export function createCompanion({
     if (
       req.headers.host !== host ||
       req.headers.origin !== origin ||
-      !routes.includes(req.url)
+      (shared
+        ? ![
+            "/ai/session",
+            "/ai/discover",
+            "/ai/select",
+            "/ai/connect",
+            "/ai/disconnect",
+            "/ai/refresh",
+            "/ai/infer",
+          ].includes(req.url)
+        : !routes.includes(req.url))
     )
       return fail(403, "Access denied.");
     res.setHeader("Access-Control-Allow-Origin", origin);
@@ -223,9 +235,34 @@ export function createCompanion({
         s.controller.signal,
         peer.signal,
         AbortSignal.timeout(
-          ["/ai/studio", "/ai/vision"].includes(req.url) ? 600000 : 180000,
+          ["/ai/studio", "/ai/vision", "/ai/infer"].includes(req.url)
+            ? 600000
+            : 180000,
         ),
       ]);
+      if (shared && req.url === "/ai/infer") {
+        const input = await readInference(req).catch(() => null);
+        if (!input) return fail(400, "Invalid model request.");
+        let connector = s.cloud;
+        if (input.provider === "local") {
+          if (!s.ready || !s.selection)
+            return fail(403, "Connect a local model in AI.");
+          s.inference ??= inferenceProvider(s.selection);
+          connector = s.inference;
+        }
+        if (!connector) return fail(403, "Connect the provider in AI.");
+        try {
+          const reply = await connector.run(input, signal);
+          if (s.deadline <= Date.now() || signal.aborted)
+            return fail(403, "AI connection ended.");
+          return send(200, { reply, remaining: connector.session().remaining });
+        } catch {
+          return fail(
+            502,
+            "AI request failed. Check the provider, request settings and session budget.",
+          );
+        }
+      }
       if (req.url === "/ai/discover" || req.url === "/ai/select") {
         if (!local) return fail(403, "Local model setup is unavailable here.");
         const select = req.url === "/ai/select";
@@ -249,6 +286,7 @@ export function createCompanion({
             return fail(400, "Find models again and choose one from the list.");
           const target = { origin: address, model, format: list.format };
           local.save(target);
+          s.inference = null;
           s.selection = selected = target;
           s.ready = ready = true;
           s.pendingModels = null;
@@ -356,7 +394,9 @@ export function createCompanion({
           const grant = await keyPrompt(signal, s.pairCode);
           const key = typeof grant === "string" ? grant : grant?.key;
           if (signal.aborted || !key) throw Error();
-          s.cloud = createAiRelay(cloudModel, key, grant.calls);
+          s.cloud = shared
+            ? inferenceProvider({ model: cloudModel, key, calls: grant.calls })
+            : createAiRelay(cloudModel, key, grant.calls);
           s.deadline = Date.now() + sessionMs;
           return send(200, {
             model: cloudModel,
@@ -500,6 +540,14 @@ if (
     host: "bridge.tix31.localhost:9667",
     local,
     apple,
+    keyPrompt: null,
+  });
+  const aiOrigin = "https://ai.tix31.localhost:9657";
+  const ai = createCompanion({
+    origin: aiOrigin,
+    host: "bridge.tix31.localhost:9667",
+    shared: true,
+    local,
     keyPrompt: process.platform === "darwin" ? askForKey : null,
   });
   const server = createServer(
@@ -509,7 +557,7 @@ if (
       requestTimeout: 20000,
       headersTimeout: 12000,
     },
-    listen,
+    (req, res) => (req.headers.origin === aiOrigin ? ai : listen)(req, res),
   );
   server.listen(9667, "127.0.0.1", () =>
     console.log(

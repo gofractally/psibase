@@ -555,6 +555,9 @@ export function agentContext(tree, task, index, history = [], active = "") {
     ? Math.min(100, Math.max(1, index.maxCalls))
     : 36;
   const extra = [
+    index.debug
+      ? 'Source debugger available. Use {"tool":"debug","action":"launch","path":"src/math.rs","method":"sum","args":"[2,3]","breakpoints":[{"path":"src/math.rs","line":7}]} with actual project paths, Rust or C++ export and one-based lines. For a service, use a plugin method and JSON object args with user, or steps as a JSON array of test actions. Empty breakpoints stop at entry. On pause use continue, stepInto, stepOver, stepOut, stepBack (service trace only), breakpoints, inspect (frame 0 is the top, optional variable name or locals offset), or stop. Movement accepts replacement breakpoints. Source changes discard the session. Report whether the session is live or a trace.'
+      : "",
     index.chain
       ? 'Test chain available. For apps with shared state, transactions or payments begin with {"tool":"native","action":"init","account":"myapp","title":"My App"} on the EMPTY tree. This installs only pinned Cargo and PsiDE metadata, no starter code. Write the service, query service, plugin and UI yourself following the returned SDK guide. Reread it via {"tool":"native","action":"guide"}. Use example to inspect Tickets. Test the compiled app before finish. Do not substitute browser-only state for a network feature. Native apps use chain to test. Use preview too when available. Omit the web-only checks array. ' +
         'Use {"tool":"chain","action":"start","user":"alice"} to build and run the draft. Preview shares that ledger. Actions: switch with user (alice, bob, carol, door, other or empty guest), status (inspect trusted balances, pending Home permission or Wallet approval and last receipt), call with method and args (JSON object or JSON text, invokes your compiled plugin), live or query with query (GraphQL selection against plugin or service), approve or decline with exact pending id, reset (empty ledger). Source edits reset the chain. Use status after UI interactions when a preview is available. Inspect the owning app, requester, user, operation, amount, recipient and scope before any decision. Test refusal and success and check the actual account balances and query results. No live funds.'
@@ -709,6 +712,147 @@ function readTool(current, a, index, tree, git, artifacts) {
     return snapshotCommand(current, a, fileText, git);
   return projectTool(current, a, index, tree);
 }
+// One debugger per draft. Movement can replace the breakpoint set. Inspect
+// pages locals from the last pause without evaluating model-supplied code.
+export function agentDebugger(engine) {
+  let source,
+    snapshot,
+    points = [];
+  function dispose() {
+    engine?.dispose?.();
+    source = snapshot = undefined;
+    points = [];
+  }
+  function checkFile(tree, path) {
+    if (
+      !/\.(?:rs|cpp|cc|cxx|hpp|h)$/.test(path) ||
+      fileText(tree, path) == null
+    )
+      throw Error("Choose Rust or C++ source in the draft.");
+    return path;
+  }
+  const parse = (x) => (typeof x === "string" ? JSON.parse(x) : x);
+  async function run(tree, a, signal) {
+    if (!engine?.run)
+      throw Error("Source debugger unavailable in this session.");
+    const { action, frame = 0, offset = 0, name } = a;
+    if (
+      ![
+        "launch",
+        "continue",
+        "stepInto",
+        "stepOver",
+        "stepOut",
+        "stepBack",
+        "breakpoints",
+        "inspect",
+        "stop",
+      ].includes(action)
+    )
+      throw Error("Unsupported debug action.");
+    if (action === "stop") {
+      dispose();
+      return { state: "stopped" };
+    }
+    if (source !== tree || action === "launch") dispose();
+    if (action !== "launch" && snapshot?.state !== "paused")
+      throw Error("Launch the debugger on this revision first.");
+    if (action === "stepBack" && !snapshot?.mode?.includes("trace"))
+      throw Error("Step back requires a recorded trace.");
+    if (action !== "inspect") {
+      if (a.breakpoints !== undefined) {
+        if (!Array.isArray(a.breakpoints) || a.breakpoints.length > 256)
+          throw Error("Supply up to 256 breakpoints.");
+        points = a.breakpoints.map(({ path, line }) => {
+          if (!Number.isSafeInteger(line) || line < 1)
+            throw Error("Breakpoint lines start at 1.");
+          return { path: checkFile(tree, path), line };
+        });
+      }
+      const input = { action, breakpoints: points };
+      if (action === "launch") {
+        input.path = checkFile(tree, a.path);
+        if (a.user != null) input.user = string(a.user, 64);
+        if (a.steps != null) {
+          input.steps = parse(a.steps);
+          if (
+            !Array.isArray(input.steps) ||
+            !input.steps.length ||
+            input.steps.length > 128
+          )
+            throw Error("Supply 1 to 128 test steps.");
+        } else {
+          input.method = string(a.method, 256);
+          input.args = parse(a.args);
+          if (!input.method) throw Error("Launch with a method or steps.");
+        }
+      }
+      source = tree;
+      snapshot = undefined;
+      snapshot = await engine.run(tree, input, signal);
+      signal.throwIfAborted();
+    }
+    const {
+      state,
+      mode,
+      position,
+      total,
+      reason,
+      note,
+      result,
+      frames = [],
+      breakpoints = [],
+    } = snapshot;
+    if (state === "finished") dispose();
+    if (
+      ![frame, offset].every((i) => Number.isSafeInteger(i) && i >= 0) ||
+      (action === "inspect" && !frames[frame])
+    )
+      throw Error("Choose a valid zero-based frame and locals offset.");
+    const start = frame - (frame % 16);
+    const locals = frames[frame]?.locals ?? [];
+    const entries = Array.isArray(locals)
+      ? locals
+      : Object.entries(locals).map(([name, value]) => ({ name, value }));
+    const selected =
+      name == null ? entries : entries.filter((v) => v.name === name);
+    if (name != null && !selected.length)
+      throw Error("Variable not in this frame.");
+    const view = {
+      state,
+      mode,
+      position,
+      total,
+      reason,
+      note,
+      result,
+      depth: frames.length,
+      frames: frames
+        .slice(start, start + 16)
+        .map(({ path, line, column, name }, i) => ({
+          frame: start + i,
+          name,
+          path,
+          line,
+          column,
+        })),
+      frame,
+      count: selected.length,
+      offset,
+      locals: selected.slice(offset, offset + 16),
+      breakpointCount: breakpoints.length,
+      breakpoints: breakpoints.slice(0, 32),
+    };
+    const data = JSON.stringify(view, (_, v) =>
+      typeof v === "bigint" ? v.toString() : v,
+    );
+    if (!clean(data))
+      throw Error("Debug output may contain credentials. Details withheld.");
+    return JSON.parse(data);
+  }
+  return { run, dispose };
+}
+
 export async function runAgent({
   context,
   index,
@@ -723,6 +867,11 @@ export async function runAgent({
     base = tree,
     artifacts,
     title = null;
+  const debug = agentDebugger(index.debug);
+  function setCurrent(next) {
+    if (current !== next) debug.dispose();
+    current = next;
+  }
   const git = index.git || draftGit(tree, index.repo);
   const events = [];
   const limit = context.limit || 36;
@@ -795,7 +944,7 @@ export async function runAgent({
         signal.throwIfAborted();
         title = string(a.title, 50) || a.account;
         git.record(current, project);
-        current = project;
+        setCurrent(project);
         artifacts = undefined;
         stage(current, title, "Configure Rust SDK");
         events.push({
@@ -805,6 +954,18 @@ export async function runAgent({
           guide,
         });
         progress("Configured Rust SDK for @" + a.account);
+        continue;
+      }
+      if (a.tool === "debug") {
+        progress("Debugger · " + a.action);
+        const snapshot = await debug.run(current, a, signal);
+        signal.throwIfAborted();
+        events.push({ request: a, result: clip(compact(snapshot), 11000) });
+        progress(
+          "Debugger · " +
+            snapshot.state +
+            (snapshot.mode ? " · " + snapshot.mode : ""),
+        );
         continue;
       }
       if (a.tool === "chain") {
@@ -917,7 +1078,7 @@ export async function runAgent({
         const saved = files ? changed(current, files) : undefined;
         if (files) {
           git.record(current, files);
-          current = files;
+          setCurrent(files);
           artifacts = undefined;
           stage(current, title, message);
         }
@@ -936,7 +1097,7 @@ export async function runAgent({
       if (gitWrites.includes(gitAction(a))) {
         const saved = await git.write(current, a, signal);
         artifacts = undefined;
-        current = saved.tree;
+        setCurrent(saved.tree);
         if (gitAction(a) !== "git commit") base = current;
         const { result } = saved;
         stage(current, title, null, result);
@@ -1063,7 +1224,7 @@ export async function runAgent({
       git.record(current, next);
       artifacts = undefined;
       const saved = changed(current, next);
-      current = next;
+      setCurrent(next);
       stage(current, title, a.message);
       events.push({
         tool: a.tool,

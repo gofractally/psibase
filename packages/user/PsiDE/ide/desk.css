@@ -2328,3 +2328,155 @@ article.show-api > .tab, article.show-api > .editor {display:none}
 #git-patch .hunk {background:#192c40;color:#94c8f5}
 #git-more {margin-top:12px}
 @media(max-width:480px){.commit-row {display:grid;grid-template-columns:repeat(3,auto);justify-content:start}.commit-row>div {grid-column:1/-1}}
+
+/* The debugger belongs to PsiDE, outside the application preview. */
+.bar.tab {container-type:inline-size}
+#debug-open {
+  padding:4px 8px;
+  gap:5px;
+  flex-shrink:0;
+  border:1px solid #435063;
+  color:#d0ddeb;
+}
+#debug-open[aria-pressed="true"] {color:#f5d483;background:#3a3221;border-color:#675733}
+#debug-open svg {width:15px;height:15px}
+@container (max-width:530px) {
+  #debug-open span {display:none}
+  #debug-open {padding:5px}
+}
+@container (max-width:390px) {
+  #debug-open:not([hidden]) ~ #ai-open svg {display:none}
+  #badge {display:none}
+  #debug-open,#ai-open,#vim {padding:4px}
+  #rename,#settings {min-width:22px;padding:0}
+  #remove {padding-inline:1px}
+}
+main.debugging #preview {display:none}
+#debug-panel {
+  display:flex;
+  flex-direction:column;
+  min-height:0;
+  min-width:0;
+  background:#10151b;
+  font-size:13px;
+  --warm:#f2ca76;
+  --red:#ff807e;
+}
+#debug-body {overflow:auto;scrollbar-width:thin;min-height:0;flex:1}
+#debug-panel .bar {border-color:transparent}
+#debug-body > details,#debug-feedback {border-bottom:1px solid var(--edge);padding:0 15px}
+#debug-body > details[open] {padding-bottom:12px}
+#debug-feedback {background:var(--bg);padding-block:14px}
+#debug-mode {display:block;color:var(--muted);font-size:11px;font-weight:650;letter-spacing:.08em;text-transform:uppercase}
+#debug-status {display:block;margin-top:5px;font-size:14px;font-weight:600;overflow-wrap:anywhere}
+#debug-status::before {content:"";display:inline-block;width:8px;height:8px;border-radius:50%;background:currentColor;margin:0 8px 1px 0}
+#debug-feedback[data-state="paused"] #debug-status {color:var(--warm)}
+#debug-feedback[data-state="error"] #debug-status {color:var(--red)}
+#debug-feedback[data-state="finished"] #debug-status {color:var(--accent)}
+#debug-feedback[data-state="busy"] #debug-status {color:#a1cafa}
+#debug-note,.debug-hint {font-size:12px;color:#a2b1c1;line-height:1.5;overflow-wrap:anywhere}
+#debug-note:not(:empty) {margin-top:7px;white-space:pre-wrap}
+p.debug-hint {margin:8px 0 0}
+#debug-body > details > summary {
+  font-weight:600;
+  margin:0;
+  padding:13px 0;
+  user-select:none;
+  cursor:pointer;
+  overflow-wrap:anywhere;
+}
+#debug-body > details > summary span {color:var(--muted);font-size:12px;margin-left:5px}
+#debug-panel fieldset {border:0;margin:0;padding:0;min-width:0;display:grid;gap:11px}
+#debug-panel label {display:grid;gap:5px;min-width:0;color:var(--muted);font-size:12px;font-weight:550}
+#debug-panel select,#debug-panel input,#debug-args {
+  color:var(--text);
+  min-width:0;
+  width:100%;
+  font:12px/1.45 Menlo,Consolas,monospace;
+  border:1px solid #34404b;
+  border-radius:6px;
+  padding:7px;
+  background:var(--deep);
+  outline-color:var(--accent);
+}
+#debug-panel input,#debug-args {cursor:text}
+#debug-options:disabled {opacity:.7}
+#debug-args {white-space:pre-wrap;resize:vertical;max-height:38vh;min-height:45px}
+#debug-panel .debug-controls {
+  display:flex;
+  gap:5px;
+  padding:0 10px 10px;
+  background:#151c23;
+  border-bottom:1px solid var(--edge);
+}
+.debug-controls button {
+  flex:1 1 0;
+  padding:6px 1px;
+  font-size:11px;
+  font-weight:600;
+  flex-direction:column;
+  gap:4px;
+}
+#debug-run {min-width:66px}
+#debug-stop:enabled {color:var(--red)}
+#debug-stop svg {fill:currentColor}
+#debug-chain-fields {display:grid;grid-template-columns:1fr 1.25fr;gap:8px}
+#debug-jump {display:grid;grid-template-columns:minmax(60px,1fr) auto auto;gap:6px;margin-top:6px}
+#debug-jump button {padding:6px 10px;font-size:12px}
+#debug-frames {max-height:26vh;overflow:auto}
+#debug-frames button,.debug-point {display:flex;width:100%;align-items:center;gap:8px;justify-content:flex-start}
+#debug-frames button {padding:7px 8px;text-align:left;color:var(--text);font-weight:500}
+#debug-frames button[aria-pressed=true] {background:#393225;color:var(--warm)}
+#debug-frames small {font:12px Menlo,monospace;opacity:.8}
+#debug-frames button span,#debug-frames code,.debug-point button:first-child,#debug-variables summary > * {
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;
+}
+#debug-frames button span {margin-left:auto;font-size:11px;max-width:52%;direction:rtl;text-align:left}
+#debug-frames code,.debug-point button:first-child,#debug-variables code {font:12px/1.6 Menlo,Consolas,monospace}
+.debug-point button:first-child {display:block;flex:1;color:var(--text);text-align:left;padding-left:1px}
+.debug-point button:last-child {font-size:17px;padding:3px 8px}
+.debug-point::before {content:"";flex:none;width:9px;height:9px;border-radius:50%;background:var(--red)}
+#debug-variables details + details {border-top:1px solid #232a32}
+#debug-variables summary {
+  display:flex;
+  align-items:center;
+  padding:6px 1px;
+  gap:7px;
+  cursor:pointer;
+}
+#debug-variables summary::before {content:"▸";font-size:11px;color:var(--muted)}
+#debug-variables details[open] summary::before {content:"▾"}
+#debug-variables code:first-child {color:#a6cfff;max-width:50%}
+#debug-variables code:last-child {color:var(--accent);margin-left:auto;max-width:55%}
+#debug-variables small {color:var(--muted)}
+#debug-variables pre,#debug-result {
+  background:var(--deep);padding:10px;border-radius:5px;margin:7px 0;
+  white-space:pre-wrap;overflow-wrap:anywhere;max-height:31vh;overflow:auto;
+  font:12px/1.5 Menlo,Consolas,monospace;
+}
+#debug-result {color:var(--accent)}
+/* Plain and CodeMirror line numbers share the same breakpoint affordance. */
+.editor.debug-source #numbers {pointer-events:auto;cursor:pointer;width:55px}
+.editor.debug-source #paint,.editor.debug-source #source {left:60px;width:calc(100% - 60px)}
+.editor.debug-source #numbers:hover,.editor.debug-source .cm-lineNumbers .cm-gutterElement:hover {color:#b4c3d2}
+.editor.debug-source .cm-lineNumbers .cm-gutterElement {cursor:pointer;position:relative;min-width:56px}
+#debug-lines {position:absolute;inset:0;pointer-events:none}
+#debug-lines > span {position:absolute;left:0;right:0}
+#debug-lines .debug-location,#vim-editor .cm-line.debug-location {background:#e4ac3326;box-shadow:inset 0 1px #c995332e,inset 0 -1px #c995332e}
+#vim-editor .cm-gutterElement.debug-current {background:#4c3c21;color:#ffe196}
+#debug-lines .debug-dot::before,#vim-editor .cm-lineNumbers .cm-gutterElement.debug-mark::before {
+  position:absolute;content:"";left:5px;top:50%;transform:translateY(-50%);
+  width:10px;height:10px;border-radius:50%;background:#ff807e;
+}
+@media (max-width:810px) {
+  main.debugging[data-pane="code"] {display:grid;grid-template-columns:100%;grid-template-rows:minmax(120px,1fr) minmax(150px,45%)}
+  main.debugging[data-pane="code"] article>.output {display:none}
+  main.debugging:not([data-pane="code"]) #debug-panel {display:none}
+  main.debugging[data-pane="preview"] #preview {display:flex}
+  #debug-panel {border-top:1px solid #3c4855}
+  #debug-panel .bar {min-height:31px;height:31px}
+  #debug-panel .debug-controls {padding-bottom:5px}
+  .debug-controls button {flex-direction:row;gap:3px}
+  .debug-controls button svg {width:14px;height:14px}
+}
+@media (max-width:365px) {.debug-controls button svg{display:none}}

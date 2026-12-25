@@ -53,6 +53,10 @@ The web worker and the terminal plugin use the same Rust interpreter and locked 
 
 This is an application test chain. It executes real service code in a bounded interpreter, with a fresh in-memory database and a pending block. It uses test account authorization, direct local RPC and no billing. It does not sync an arbitrary live network, simulate peer consensus, certify CPU or storage charges, or model reconnects and live account sessions. The separate browser scenario covers the preview iframe and Home interactions. The Tickets browser project builds the page against its generated plugin schema and runs locally rebuilt application services. The service tests run against the pinned chain kit independently of edits to that page. Use native psitest and a full integration environment before rollout.
 
+## Source debugger
+
+Open a Rust or C++ file, choose **Debug**, set a breakpoint with F9 and press F5. Select a call frame to inspect its parameters and locals. Use F10 to step over, F11 to step into and Shift + F11 to return. Standalone functions support live suspension or replay. Test-chain scenarios record a trace you can step through in either direction. The [debugging guide](Debugging.md) covers Tickets, the agent and scripted clpsi runs.
+
 ## Vim mode
 
 Open **Editor settings → Key bindings** or click **Vim** next to the file name to switch between the standard editor and CodeMirror with Vim bindings. The preference applies across projects and persists in browser storage when available. The status line shows the current mode. Use `i` to insert, Escape for Normal, `v` for Visual, `/` to search, `u` to undo and `Ctrl+R` to redo. Vim also supports commands such as `:%s/old/new/g`. Enter `:w` to save locally or `:build` to build and preview. Both work offline. Project autosave and the regular build shortcut remain active. Each file opens with a fresh undo history. Binary assets stay read-only.
@@ -61,7 +65,7 @@ The bundled `vim.mjs` contains the third-party notices. To rebuild only this opt
 
 ## Edit with AI
 
-Click **AI** to work with the current project or **New app · empty project** to start from zero. Use **Connect local model** and **Refresh models** on the local Mac site. On the local Home network, use LM Studio or Apple Intelligence directly, or choose **Connect OpenAI** and enter a key in the matching macOS dialog. The [assistant guide](AI-assistant.md) covers the available models, local setup and limits. Review each proposed change and run the checks before opening a separate copy.
+Click **AI** to work with the current project or **New app · empty project** to start from zero. Use **Connect local model** and **Refresh models** on the local Mac site. On the local Home network, use LM Studio or Apple Intelligence directly, or choose **Connect in AI** to share one provider connection with other apps through Home. The [assistant guide](AI-assistant.md) covers the available models, local setup and limits. Review each proposed change and run the checks before opening a separate copy.
 
 In desktop Chrome with the updated Home shell, **Share preview** asks for access to the rendered app. Choose whether to allow optional local model review and how long Home should remember the decision. The browser asks you to choose its source each time you start a new share. See the [image review instructions](AI-assistant.md#share-a-preview-with-a-local-model).
 

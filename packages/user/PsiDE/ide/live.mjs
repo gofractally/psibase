@@ -2,6 +2,7 @@
 // vault or signed network transaction is shared with the surrounding IDE.
 import {
   carrier,
+  observePlugin,
   ClientHost,
   createPql,
   createTableStore,
@@ -38,6 +39,7 @@ export async function createLab(
   seed = true,
   services,
   account = "tickets",
+  observer,
 ) {
   // Only the application channel can use a project plugin. The runtime checks
   // the account again against the services and accounts in its own ledger.
@@ -68,7 +70,7 @@ export async function createLab(
             "+1 to use the preview.",
     );
   const [run, lock] = await Promise.all([
-    createRuntime(),
+    createRuntime(bytes, observer?.service),
     bytes("live.lock").then((b) => JSON.parse(decode(b))),
   ]);
   const mods = new Map();
@@ -84,6 +86,7 @@ export async function createLab(
     WebAssembly.compile(code),
     ...pinned.map(load),
   ]);
+  if (observer?.plugin) observePlugin(client,observer.plugin);
   mods.set(account, client);
   post({
     type: "log",

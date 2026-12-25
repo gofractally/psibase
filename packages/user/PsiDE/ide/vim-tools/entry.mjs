@@ -1,8 +1,11 @@
 // CodeMirror and its parsers run entirely in the editor. Do not expose the
 // document, commands or clipboard to the preview iframe or build worker.
-import { EditorState } from "@codemirror/state";
+import { Compartment, EditorState, RangeSet } from "@codemirror/state";
 import {
   EditorView,
+  Decoration,
+  GutterMarker,
+  gutterLineClass,
   drawSelection,
   highlightActiveLine,
   highlightActiveLineGutter,
@@ -64,14 +67,40 @@ let actions;
 Vim.defineEx("write", "w", () => actions?.save());
 Vim.defineEx("build", "bui", () => actions?.run());
 
-export function mount({ parent, path, source, onChange, onCursor, save, run }) {
+class LineMark extends GutterMarker {
+  constructor(cls) {
+    super();
+    this.elementClass = cls;
+  }
+}
+
+export function mount({
+  parent,
+  path,
+  source,
+  onChange,
+  onCursor,
+  onLine,
+  save,
+  run,
+}) {
+  const marks = new Compartment();
   const view = new EditorView({
     parent,
     doc: source.value,
     selection: { anchor: source.selectionStart },
     extensions: [
       vim({ status: true }),
-      lineNumbers(),
+      marks.of([]),
+      lineNumbers({
+        domEventHandlers: {
+          mousedown(view, range, event) {
+            if (event.button !== 0) return false;
+            onLine?.(view.state.doc.lineAt(range.from).number);
+            return true;
+          },
+        },
+      }),
       highlightActiveLine(),
       highlightActiveLineGutter(),
       history(),
@@ -112,6 +141,36 @@ export function mount({ parent, path, source, onChange, onCursor, save, run }) {
   view.dispatch({ effects: EditorView.scrollIntoView(source.selectionStart) });
   return {
     focus: () => view.focus(),
+    reveal(offset) {
+      view.dispatch({
+        selection: { anchor: offset },
+        effects: EditorView.scrollIntoView(offset, { y: "center" }),
+      });
+    },
+    marks(lines, selected) {
+      const doc = view.state.doc;
+      const inside = (n) => Number.isSafeInteger(n) && n >= 1 && n <= doc.lines;
+      const locations = new Set(lines.filter(inside));
+      if (inside(selected)) locations.add(selected);
+      const points = [...locations].map((n) =>
+        new LineMark(
+          (lines.includes(n) ? "debug-mark " : "") +
+            (selected === n ? "debug-current" : ""),
+        ).range(doc.line(n).from),
+      );
+      const extras = [gutterLineClass.of(RangeSet.of(points, true))];
+      if (inside(selected))
+        extras.push(
+          EditorView.decorations.of(
+            Decoration.set([
+              Decoration.line({ class: "debug-location" }).range(
+                doc.line(selected).from,
+              ),
+            ]),
+          ),
+        );
+      view.dispatch({ effects: marks.reconfigure(extras) });
+    },
     close() {
       const offset = view.state.selection.main.head;
       const scrollTop = view.scrollDOM.scrollTop;

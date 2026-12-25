@@ -3,9 +3,12 @@ import { bytes } from "./sdk/input.mjs";
 // One browser invocation of the shared Rust test harness. The Wasm interpreter
 // only exposes the Psibase host ABI to inner services. These are the limited
 // Rust standard-library imports of the outer harness.
-export async function createRuntime(get = bytes) {
-  const wasm = await get("test-chain.wasm");
+export async function createRuntime(get = bytes, observer) {
+  const wasm = await get(observer?"debug-service.wasm":"test-chain.wasm");
   const { instance } = await WebAssembly.instantiate(wasm, {
+    pside: {observe(site, reg, bits, ptr, len) {
+      observer(site,reg,bits,new DataView(instance.exports.memory.buffer, ptr>>>0, len>>>0));
+    }},
     wasi_snapshot_preview1: {
       fd_write: () => 8,
       environ_sizes_get(a, b) {

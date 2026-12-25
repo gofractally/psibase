@@ -19,6 +19,12 @@ mod commands {
     interface! {
         pub trait Api = "pside" {
             fn login(user: String, service: String, chain: String);
+            /// Inference uses the model configured by the user in @ai.
+            fn ai_status() -> String;
+            fn ai(request: String) -> String;
+            fn ai_submit(request: String) -> String;
+            fn ai_poll(id: String) -> String;
+            fn ai_cancel(id: String);
             /// List templates available without a network request.
             fn cmd_templates() -> Progress;
             /// Generate the source folder as one ZIP in a user-selected location.
@@ -181,6 +187,31 @@ impl ApiHandler for PsiDE {
             return Err(Error::of(kind::REFUSED, "Only the broker can sign you in."));
         }
         Ok(())
+    }
+
+    async fn ai_status(&self) -> Result<String> {
+        own_view()?;
+        ai_client_api::provider().status().await
+    }
+
+    async fn ai(&self, request: String) -> Result<String> {
+        own_view()?;
+        ai_client_api::provider().infer(request).await
+    }
+
+    async fn ai_submit(&self, request: String) -> Result<String> {
+        own_view()?;
+        ai_client_api::provider().submit(request).await
+    }
+
+    async fn ai_poll(&self, id: String) -> Result<String> {
+        own_view()?;
+        ai_client_api::provider().poll(id).await
+    }
+
+    async fn ai_cancel(&self, id: String) -> Result<()> {
+        own_view()?;
+        ai_client_api::provider().cancel(id).await
     }
 
     async fn cmd_templates(&self) -> Result<Progress> {

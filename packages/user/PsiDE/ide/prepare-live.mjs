@@ -64,6 +64,7 @@ writeFileSync(join(dir, "sdk/live.lock"), JSON.stringify(lock, null, 2) + "\n");
 await esbuild.build({
   stdin: {
     contents: `
+export {observePlugin} from "./wasm-module";
 export {carrier} from '../../../../Home/ui/src/carry';
 export {ClientHost, toHex, fromHex} from './host';
 export {createPql} from './pql';
@@ -89,6 +90,20 @@ export {accountNumberFromString, accountName} from '../../../../CommonApi/common
         // Inject the local event transport and local package ownership resolver only
         // in this sandbox build. ClientHost still owns subscriptions, consent, submit,
         // streams, sessions and all routing through supervisor.wasm.
+        // The debugger registers the exact private module, never a name.
+        // No plugin imports this callback in a normal Home session.
+        api.onLoad({ filter: /\/host\/wasm-module\.ts$/ }, ({ path }) => {
+          const source = readFileSync(path, "utf8");
+          const marker = "const instance = await WebAssembly.instantiate(module, imports);";
+          if (!source.includes(marker)) throw Error("Supervisor plugin host changed");
+          return {loader:"ts",contents:`
+const observers = new WeakMap();
+export function observePlugin(module,observer){ observers.set(module,observer); }
+` + source.replace(marker,`
+    const hook=observers.get(module);
+    if(hook) imports.env={__pside_debug:(pc,reg,bits)=>hook(pc,reg,bits,data())};
+    `+marker)};
+        });
         api.onLoad({ filter: /\/host\/host\.ts$/ }, ({ path }) => {
           let contents = readFileSync(path, "utf8");
           for (const [a, b] of [

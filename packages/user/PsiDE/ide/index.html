@@ -101,6 +101,9 @@
           <span class="type" id="badge"></span><b id="filename"></b
           ><span id="read-only" hidden>Generated</span
           ><span class="spacer"></span
+          ><button class="plain" id="debug-open" aria-label="Debug" aria-controls="debug-panel" aria-pressed="false" hidden title="Debug native source · F5 to start">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4v16l12-8Z"/><circle cx="18" cy="17" r="4" /></svg><span>Debug</span>
+          </button
           ><button class="plain" id="ai-open" aria-haspopup="dialog" aria-controls="ai-dialog" title="Edit a separate draft with the AI assistant"><svg viewBox="0 0 24 24"><path d="M10 3q0 8-8 8 8 0 8 9 0-9 8-9-8 0-8-8Zm9 10q0 5-4 5 4 0 4 5 0-5 4-5-4 0-4-5Z"/></svg>AI</button
           ><button
             class="plain"
@@ -124,6 +127,7 @@
         <section id="account-api" hidden aria-label="Account API"></section>
         <section class="editor">
           <div id="vim-editor" hidden></div>
+          <div id="debug-lines" aria-hidden="true"></div>
           <pre id="numbers" aria-hidden="true"></pre>
           <pre id="paint" aria-hidden="true"></pre>
           <textarea
@@ -172,6 +176,78 @@
           <pre id="console-output" tabindex="0" aria-label="Untrusted app output"></pre>
         </details>
         <div id="stats"></div>
+      </section>
+      <section id="debug-panel" hidden aria-label="Source debugger">
+        <div class="bar">
+          <b>Debugger</b><span class="spacer"></span>
+          <button id="debug-close" class="plain" title="Stop and return to preview" aria-label="Close debugger">Close</button>
+        </div>
+        <div class="debug-controls" role="group" aria-label="Execution controls">
+          <button id="debug-run" class="primary" title="Start debugging (F5)" aria-label="Start debugging" aria-keyshortcuts="F5">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4v16l13-8Z"/></svg><span>Start</span>
+          </button>
+          <button id="debug-over" title="Step over (F10)" aria-keyshortcuts="F10" disabled>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 13a9 9 0 1 1 18 0m-5-3 5 4 2-6"/><circle cx="12" cy="18" r="2"/></svg>Over
+          </button>
+          <button id="debug-into" title="Step into (F11)" aria-keyshortcuts="F11" disabled>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v12m-5-5 5 5 5-5"/><circle cx="12" cy="20" r="2"/></svg>Into
+          </button>
+          <button id="debug-out" title="Step out (Shift + F11)" aria-keyshortcuts="Shift+F11" disabled>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 14V2m-5 5 5-5 5 5"/><circle cx="12" cy="20" r="2"/></svg>Out
+          </button>
+          <button id="debug-back" title="Step back in trace (Shift + F10)" aria-keyshortcuts="Shift+F10" hidden disabled>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5v14m15-14L8 12l11 7Z"/></svg>Back
+          </button>
+          <button id="debug-stop" title="Stop debugging (Shift + F5)" aria-keyshortcuts="Shift+F5" disabled>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2" /></svg>Stop
+          </button>
+        </div>
+        <div id="debug-body">
+          <div id="debug-feedback">
+            <span id="debug-mode"></span>
+            <b id="debug-status" role="status">Ready</b>
+            <div id="debug-note"></div>
+            <pre id="debug-result" hidden></pre>
+          </div>
+          <details id="debug-config" open>
+            <summary>Launch settings</summary>
+            <fieldset id="debug-options">
+              <label>Source file<select id="debug-source"></select></label>
+              <div id="debug-chain-fields" hidden>
+                <label>Test account<select id="debug-user">
+                  <option>alice</option><option>bob</option><option>carol</option><option>door</option><option>other</option><option value="">Signed out</option>
+                </select></label>
+                <label>Run<select id="debug-kind"><option value="call">Plugin call</option><option value="steps">Scenario</option></select></label>
+              </div>
+              <label id="debug-method-field"><span>Exported function</span>
+                <input id="debug-method" list="debug-methods" spellcheck="false" autocomplete="off" />
+                <datalist id="debug-methods"></datalist>
+              </label>
+              <label><span id="debug-args-title">Arguments · JSON array</span>
+                <textarea id="debug-args" wrap="soft" rows="2" spellcheck="false"></textarea>
+              </label>
+              <div class="debug-hint" id="debug-signature"></div>
+            </fieldset>
+          </details>
+          <details id="debug-stack" hidden open>
+            <summary>Call stack <span id="debug-depth"></span></summary>
+            <div id="debug-frames" role="group" aria-label="Call stack"></div>
+          </details>
+          <details id="debug-scope" hidden open>
+            <summary>Variables <span id="debug-frame-name"></span></summary>
+            <div id="debug-variables"></div>
+          </details>
+          <details open>
+            <summary>Breakpoints <span id="debug-count"></span></summary>
+            <div id="debug-breakpoints"></div>
+            <form id="debug-jump">
+              <input id="debug-line" type="number" min="1" placeholder="Line" aria-label="Source line" required />
+              <button type="submit" value="go">Go to line</button>
+              <button type="submit" value="toggle" title="Toggle breakpoint on this line (F9)" aria-keyshortcuts="F9">Toggle</button>
+            </form>
+            <p class="debug-hint">Click a line number or press F9 in the editor. Without breakpoints, execution stops on entry.</p>
+          </details>
+        </div>
       </section>
     </main>
     <footer>

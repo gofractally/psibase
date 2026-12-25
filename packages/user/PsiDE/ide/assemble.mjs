@@ -29,8 +29,10 @@ for (const file of [
   "mark.svg",
   "desk.css",
   "desk.mjs",
+  "debug.mjs","debug-panel.mjs","debug-compile.mjs","debug-probes.mjs","debug-session.mjs",
   "ai-core.mjs",
   "ai-panel.mjs",
+  "ai-client.mjs",
   "ai-workspace.mjs",
   "ai-git.mjs",
   "github.mjs",
@@ -153,6 +155,7 @@ await put("psibase.json", {
   account: "pside",
   site: { "single-page": false, "content-policy": policy },
   dependencies: {
+    ai: { reason: "Use a model you connect in AI for approved assistant requests." },
     ipfs: { reason: "Store the reviewed release in your Files." },
     appstore: { reason: "Approve the exact release before making it live." },
   },

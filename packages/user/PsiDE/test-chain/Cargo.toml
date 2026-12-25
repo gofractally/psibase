@@ -24,3 +24,5 @@ ecdsa = { version = "0.16", default-features = false, features = ["verifying"] }
 [features]
 # Browser session runtime. The clpsi scenario runner only needs the base kit.
 live = []
+# Only the separate debug worker loads this host extension.
+debug-hooks = ["live"]

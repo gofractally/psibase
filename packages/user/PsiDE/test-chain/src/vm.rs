@@ -356,6 +356,19 @@ fn linker(engine: &Engine) -> R<Linker<Host>> {
             l.func_wrap("env", $name, $f).map_err(bad)?
         };
     }
+    // The observer receives a temporary read-only window on this call's
+    // linear memory. No wider host state or chain handle crosses the ABI.
+    #[cfg(all(feature = "debug-hooks", target_arch = "wasm32"))]
+    abi!("__pside_debug", |c: C, site: i32, reg: i32, bits: i64| -> R<()> {
+        #[link(wasm_import_module = "pside")]
+        unsafe extern "C" {
+            fn observe(site: i32, reg: i32, bits: i64, ptr: *const u8, len: usize);
+        }
+        let data = memory(&c)?.data(&c);
+        // SAFETY: the observer only reads these bytes synchronously.
+        unsafe { observe(site, reg, bits, data.as_ptr(), data.len()) };
+        Ok(())
+    });
     // HTTP imports these for session mutation. RPCs must never enter
     // a subjective transaction in the browser chain.
     #[cfg(feature = "live")]
