@@ -35,6 +35,10 @@ const FAULTS = [
     { name: "an argument is open without a press", file: MADE, find: `el("details", {}, el("summary", {}, "Details")`, put: `el("details", { open: "" }, el("summary", {}, "Details")` },
     { name: "what somebody else wrote has no ground of its own", file: SAID, find: "border-radius: 0 8px 8px 0; background: var(--bg); color: var(--text); font-style: normal;", put: "border-radius: 0 8px 8px 0; background: none; color: var(--text); font-style: normal;" },
     { name: "what somebody else wrote has no rule down its edge", file: SAID, find: ".app-said { display: block; margin: 0; padding: 8px 12px; border-left: 3px solid var(--dim);", put: ".app-said { display: block; margin: 0; padding: 8px 12px; border-left: 0;" },
+    // ---- a send in a role that another app's plugin added an action to: the dock's line of who added it ----
+    { name: "the line of who added an action is drawn under every action", file: MADE, find: `...(action.added ? [el("small", { class: "added-by" }, action.added)] : [])`, put: `el("small", { class: "added-by" }, sheet.actions.find((one) => one.added)?.added ?? "")` },
+    { name: "the line of who added an action is set apart as the app's", file: MADE, find: `[el("small", { class: "added-by" }, action.added)]`, put: `[el("small", { class: "added-by app-said" }, action.added)]` },
+    { name: "the line of who added an action is pushed out of the window", file: ROLES, find: "#ask-approve-list .added-by { display: block; padding-top: 2px;", put: "#ask-approve-list .added-by { display: block; position: relative; left: 100vw; padding-top: 2px;" },
     // ---- a send in a role: a layer's own page ----
     { name: "the title bar does not say whose page follows", file: MADE, find: WHY, put: WHY.replace("What follows is @${at.service}'s own page. It asks", "It asks") },
     { name: "the title bar names the service by its listing's name, raw", file: MADE, find: `    app: namedApp(at.service, at.name),`, put: `    app: at.name,` },
