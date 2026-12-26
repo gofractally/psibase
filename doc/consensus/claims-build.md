@@ -491,11 +491,17 @@ the privilege gets. It is there for its text.
     (`sha256_is_the_same_in_every_kind_of_run`, `index_threads`).
 12. A producer's claim goes by account as before, in the mode for listed verify services.
 
-Not tested by id: the call depth (the same counter as for any call, tested there). Not
-made yet: the entry's bytes as a vector both languages read (`code-id.json`, a new member
-`entry`). The three tests that sign with a key (two of `system_services`, one of
-`consensus_sim`) were red with this part alone, because their claims named an account and
-their checker returned nothing; they pass since the services' part (3.3).
+Not tested by id: the call depth (the same counter as for any call, tested there). The
+entry's bytes are a vector both languages read: `code-id.json`, member `entry` (the
+method's 8 bytes, and four cases, each with the hash a key signs, the claim, the proof,
+the packed arguments and the packed action; one case's id has its top byte set, which
+fixes the order of the id's bytes as a number). The Rust library is held to it
+(`the_entry_to_a_claims_code_is_the_files_bytes`: `make_verify`, which is what the node
+hands the code); the file was written by a program that uses no node's code. The node
+program written in C++ has no test of it yet. The three tests that sign with a key (two
+of `system_services`, one of `consensus_sim`) were red with this part alone, because
+their claims named an account and their checker returned nothing; they pass since the
+services' part (3.3).
 
 ### 3.3 The services
 

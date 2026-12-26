@@ -532,6 +532,40 @@ assert len(SERVICE_MODULE) == 41
 CODE_ID_TABLE = 31
 
 
+VERIFY_SYS = bytes.fromhex("0000000000cffd7c")       # the method verifySys
+
+
+def verify_args(signed, claim_bytes, proof):
+    """What the code a claim names is handed to check one proof: the record of the hash a key
+    signs, the claim as the transaction holds it, and the proof. 40 as a u32 (the size of the
+    fixed part: the hash and two offsets), the hash, the offset of the claim from the start of
+    the fixed part (40), the offset of the proof, the claim's bytes, then the proof's bytes
+    with no length before them."""
+    assert len(signed) == 32
+    return u32(40) + signed + u32(40) + u32(40 + len(claim_bytes)) + claim_bytes + proof
+
+
+def entry_cases():
+    key = b"\x02" + bytes(range(0x40, 0x60))
+    cases = [
+        ("a key's claim and a proof of 64 bytes", sha256(EMPTY_MODULE)[:8], key,
+         bytes(range(0x80, 0xC0))),
+        ("a claim with no data and an empty proof", sha256(MODULE_1)[:8], b"", b""),
+        ("an id whose last byte is the number's highest", bytes.fromhex("0102030405060788"),
+         b"\x00", b"\xff"),
+        ("a proof of 300 bytes", sha256(b"another verifier")[:8], key, bytes(300)),
+    ]
+    out = []
+    for i, (name, code_id, raw, proof) in enumerate(cases):
+        signed = sha256(b"entry vector %d" % i)
+        args = verify_args(signed, claim(code_id, raw), proof)
+        out.append({"name": name, "signedHash": hx(signed), "codeId": hx(code_id),
+                    "number": str(int.from_bytes(code_id, "little")), "rawData": hx(raw),
+                    "proof": hx(proof), "args": hx(args),
+                    "action": hx(action(bytes(8), code_id, VERIFY_SYS, args))})
+    return out
+
+
 def code_id_key(code_id):
     """The key of the row of native table 31 that binds `code_id`: the table (2 bytes, most
     significant first), the index (zero) and the id."""
@@ -629,6 +663,15 @@ def code_id_file():
                   "row": {"codeId": hx(h[:8]), "codeHash": hx(h),
                           "key": hx(code_id_key(h[:8])), "value": hx(code_id_row(h))},
                   "rows": rows},
+        "entry": {"note": "how a node enters the code a claim names, to check one proof: ONE "
+                          "action. sender: the zero account. service: the claim's codeId, its "
+                          "8 bytes as they are (as a number: least significant byte first; "
+                          "`number` is that number in decimal). method: verifySys (`method`: "
+                          "its 8 bytes). rawData (`args`): the packed record of signedHash "
+                          "(what a key signs), the claim as the transaction holds it, and the "
+                          "proof. `action` is the packed action, as a trace has it.",
+                  "method": hx(VERIFY_SYS),
+                  "cases": entry_cases()},
     }
 
 
