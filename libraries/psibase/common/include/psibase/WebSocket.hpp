@@ -64,12 +64,33 @@ namespace psibase
       /// - Every message the socket had accepted is written before the
       ///   close frame, as for any close.
       ///
-      /// The two node programs do the same in all of this: a payload of
-      /// the wrong form fails the call, with the cause `argument`, in the
-      /// same three sentences checked in the same order; a payload given
-      /// after the close was asked is checked and not kept; and the frame
-      /// carries the same at every close, also at one the node forces and
-      /// at the node's stop.
+      /// The two node programs do the same in this: a payload of the wrong
+      /// form fails the call, with the cause `argument`, in the same three
+      /// sentences checked in the same order; a payload given after the
+      /// close was asked is checked and not kept; a close the node forces
+      /// without a code of its own, and the node's stop, carry what the
+      /// service gave, else 1000; and a close of the node's own carries
+      /// the node's code and reason.
+      ///
+      /// THEY DIFFER IN THREE NARROW ORDERS OF EVENTS. The list above is
+      /// what the node program written in C++ does in each of them; the
+      /// one written in Rust does this:
+      /// (a) The node sets a code of its own AFTER the service's close
+      ///     was asked and before the frame is written. C++ writes the
+      ///     node's code. The Rust connection takes no further command
+      ///     once it is closing: it writes what the service gave, else
+      ///     1000, and sets the close no limit of time, which a close of
+      ///     the node's own has.
+      /// (b) The node stops after it has set a code of its own for a
+      ///     socket and before that socket's connection has taken it.
+      ///     C++ writes the node's code. Rust writes what the service
+      ///     gave, else 1000.
+      /// (c) The node stops while messages the socket had accepted wait
+      ///     to be written. C++ writes them and then the close frame.
+      ///     Rust writes the close frame at once, and they are not sent.
+      ///     (This was so before a service could give a payload.)
+      /// A fourth difference, what becomes of a socket whose service
+      /// failed on a message, is gofractally/psibase#3392.
       ///
       /// A SOCKET THAT IS NO WEBSOCKET, sent this flag and a payload of
       /// the right form: what becomes of the send is that kind of
