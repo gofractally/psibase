@@ -3203,6 +3203,7 @@ dependencies = [
  "bip32",
  "hex",
  "k256",
+ "psio",
 ]
 
 [[package]]

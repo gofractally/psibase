@@ -10,5 +10,17 @@ serde_json = "1.0"
 ureq = {version="2.12",features=["json"]}
 rand = "0.8"
 fs2 = "0.4"
+# A request is signed on a proof from block headers (src/proof.rs,
+# gofractally/psibase#2732). The proof is checked with the relay's own
+# checks, used as they are; the producers' signatures are verified here,
+# with the crates the chain's verify services use. Like the psibase crates
+# of the rest of this app, the relay's two are taken from the checkout
+# `tools/configure.mjs` points at.
+relay-core = "0.29.0"
+merkle-core = "0.29.0"
+psibase = "0.29.0"
+psio = "0.1.0"
+k256 = { version = "0.13", features = ["ecdsa"] }
+p256 = { version = "0.13", features = ["ecdsa"] }
 
 [workspace]
