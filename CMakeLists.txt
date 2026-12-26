@@ -895,7 +895,7 @@ ExternalProject_Add(AuthDelegateClientPlugin
     INSTALL_COMMAND     ""
 )
 # (One cargo at a time in packages/user's target directory.)
-add_dependencies(AuthDelegateClientPlugin UnionVoteUi)
+add_dependencies(AuthDelegateClientPlugin RolesUiClientPlugins)
 
 # Build service packages
 include(libraries/psibase/sdk/pack_service.cmake)
@@ -1404,17 +1404,6 @@ add_dependencies(MultiAuth RolesUiAuthMultiPlugin)
 # from ui/new/dist.
 add_dependencies(MultiAuth_ext AuthMultiNew_js)
 add_dependencies(MultiAuth AuthMultiNew_js)
-
-# Union Vote (packages/user/UnionVote): built and in the package index, so that a chain can install it and
-# the App Store can list it (its postinstall and postboot: `appstore.listIfReady`). Its site's modules are
-# built by packages/system/MultiAuth/ui/roles-ui.cmake (UnionVoteUi).
-cargo_psibase_package(
-    OUTPUT ${SERVICE_DIR}/UnionVote.psi
-    PATH packages/user/UnionVote
-    TARGET_DIR ${USER_WORKSPACE_TARGET}
-    DEPENDS UnionVoteUi
-)
-add_dependencies(UnionVote_ext UnionVoteUi)
 
 cargo_psibase_package(
     OUTPUT ${SERVICE_DIR}/TestDefiner.psi
@@ -2646,13 +2635,13 @@ psibase_package(
     # a development chain has the store from its boot. Everything the AppStore
     # package depends on (Accounts AuthDelegate AuthSig Events EventsService
     # HttpServer Ipfs Profiles Transact) is in this set already.
-    # Roles, MultiAuth, UnionVote (shared accounts, gofractally/psibase#2536):
+    # Roles, MultiAuth (shared accounts, gofractally/psibase#2536):
     # a development chain has them from its boot, as the roles demo does.
     # Forum: as in ProdDefault (this set contains that one).
     # VerifyP384 and VerifyP384Listing: as in ProdDefault.
     PACKAGE_DEPENDS Accounts Aes AuthAny AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliCodec BrotliSvc ClientData CommonApi Config Contacts CpuLimit Credentials Db Merkle Relay
                     Docs DiffAdjust Evaluations Events Explorer Favor Host HostLoginPrompt HttpServer Identity Invite Ipfs Kdf KeyRoots Nft Packages Permissions Producers Profiles Registry ReservedNames
-                    Sites SetCode StagedTx Subgroups Supervisor Vault Tokens Transact VirtualServer WebCrypto WsAuth Www Cli Home Genesis AppStore Mining Roles MultiAuth UnionVote
+                    Sites SetCode StagedTx Subgroups Supervisor Vault Tokens Transact VirtualServer WebCrypto WsAuth Www Cli Home Genesis AppStore Mining Roles MultiAuth
                     Forum VerifyP384 VerifyP384Listing
 )
 
@@ -2672,7 +2661,7 @@ psibase_package(
     # this set and signs an account up by invite
     # (packages/user/Favor/service/src/invite_tests.rs).
     # Roles and MultiAuth (shared accounts, gofractally/psibase#2536) are
-    # here. UnionVote, a demonstration, is not.
+    # here.
     # Forum (gofractally/psibase#2387): a network made by Create has the app
     # from its boot, listed in the store by its own postboot. Everything it
     # declares (Accounts AppStore Host HttpServer Ipfs Profiles Transact) is
@@ -2773,7 +2762,7 @@ endfunction()
 write_package_index(package-index ${SERVICE_DIR} 1
     Accounts AccountsService Aes AuthAny AuthNone AuthDyn AuthDelegate AuthDelegateService AuthRecover AuthSig AuthSigService Base64 Branding BrotliCodec BrotliSvc ClientData CommonApi Contacts CpuLimit Credentials Db DevDefault ProdDefault PrivDefault
     Docs DiffAdjust DynLd Events EventsService Evaluations Favor Forum KeyRoots KeyNotes Genesis Explorer Host HostLoginPrompt Identity Invite InviteService Ipfs Kdf Kvtests Merkle MultiAuth Nft Nop Minimal Packages Permissions PowerPlay Producers Profiles Hosts Mailbox Relay RelayTest SingleProd TestDefault HttpServer Registry Roles
-    Sites SetCode StagedTx Subgroups Supervisor TestUsers Tokens TestIssuers TestStorage TestDefiner UnionVote Escrow AppStore Mining Bridge Transact TransactService VerifyBls VerifyBr1 VerifyK1 VerifyP384 VerifyP384Listing VerifyR1 VirtualServer WebCrypto Home WsAuth Www Cli Activity Vault Config
+    Sites SetCode StagedTx Subgroups Supervisor TestUsers Tokens TestIssuers TestStorage TestDefiner Escrow AppStore Mining Bridge Transact TransactService VerifyBls VerifyBr1 VerifyK1 VerifyP384 VerifyP384Listing VerifyR1 VirtualServer WebCrypto Home WsAuth Www Cli Activity Vault Config
     XAdmin XCommonApi XDb XDefault XEvents XIndex XIntro XHttp XIpfs XKeys XPackages XPeers XProxy XRun XSignup XSites XTimer XTransact XUsage)
 
 install(

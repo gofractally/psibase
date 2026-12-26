@@ -18,6 +18,7 @@ set(PSIBASE_RETIRED_PACKAGES
     Chat
     Mail
     Teams
+    UnionVote
 )
 
 if(NOT DEFINED SERVICE_DIR OR SERVICE_DIR STREQUAL "")

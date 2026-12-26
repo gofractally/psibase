@@ -177,12 +177,6 @@ if(DEFINED IS_WASM)
     # at a host. These ran by hand only.
     add_usr_cargo_psibase_test(Hosts)
     add_usr_cargo_psibase_test(Mailbox)
-    # Union Vote, the auth service whose members vote by weight
-    # (gofractally/psibase#2536) and the second service that writes to the
-    # registry of roles: a motion passes by votes held, only members propose
-    # and vote, the unsigned send, and what the registry is told. This ran
-    # by hand only: no gate or train had it.
-    add_usr_cargo_psibase_test(UnionVote)
     # x-files, the node-local file service: its crate is under local/ and
     # is a member of the user workspace, so it is built into that target
     # directory with the user suites.

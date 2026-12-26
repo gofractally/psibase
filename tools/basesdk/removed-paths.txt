@@ -80,3 +80,17 @@ packages/user/Teams/
 # app is installed from its own repository: packages/user/Home/ui/e2e/peer.mjs (Chat),
 # packages/user/Config/ui/e2e/install-package.mjs (its PRESENT_APPS setting),
 # packages/local/XAdmin/ui/e2e/production-walk.mjs (its STORE_WITHOUT setting).
+
+## own repository: the demonstration auth service
+# UnionVote: an auth service whose members vote by weight, with its plugin, client plugin,
+# terminal view and pages. The shared account app (packages/system/MultiAuth) stays.
+packages/user/UnionVote/
+# A status page of the accounts app cites a file of the folder in a line of evidence, as
+# text it shows; nothing opens the path.
+#~ packages/system/Accounts/ui/src/spec-status.ts packages/user/UnionVote/
+# Walks against a running chain that open the app stay as they are; each runs where the
+# app is installed from its own repository: packages/user/Home/ui/e2e/roles.mjs,
+# tools/landing/roles-demo-walk.mjs (tools/landing/roles-demo-setup.sh leaves the union
+# out where the service is not installed), packages/user/Config/ui/e2e/install-package.mjs
+# (its INSTALL_APPS setting), packages/local/XAdmin/ui/e2e/production-walk.mjs (its
+# STORE_WITHOUT setting).

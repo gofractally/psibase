@@ -247,13 +247,5 @@
   "line": 19,
   "symbol": "pub enum Event {",
   "max": 140
- },
- {
-  "service": "union-vote",
-  "what": "the emit site of the one UI event (the members of a union changed); the readers are the caller's argument",
-  "path": "packages/user/UnionVote/service/src/events.rs",
-  "line": 52,
-  "symbol": "pub fn emit_members_changed(account: AccountNumber, readers: Vec<Account>)",
-  "calls": "emit_members_changed\\("
  }
 ]
