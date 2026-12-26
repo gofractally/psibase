@@ -620,6 +620,40 @@ fn a_proposal_holds_only_the_accounts_own_actions() {
     .is_err());
 }
 
+/// THE FAULT THIS CATCHES: the `wrap` answer packed with a member beside
+/// its three (a list of keys to sign with, a count of them: this plugin
+/// answers neither, and nothing reads either). A host reads the answer by
+/// the plugin's schema: `kind`, `actions`, `reason`, in that order, and
+/// nothing else.
+#[test]
+fn a_wrap_answer_is_its_kind_its_actions_and_its_reason_and_nothing_else() {
+    let no = refused("There is nothing to send.");
+    assert_eq!(
+        psio::to_pssz(&no),
+        psio::to_pssz(&(
+            "refused".to_string(),
+            Vec::<Act>::new(),
+            "There is nothing to send.".to_string()
+        ))
+    );
+    let ask = WrapAsk {
+        account: "acme-llc".to_string(),
+        proposer: "alice".to_string(),
+        actions: vec![act("acme-llc", "tokens", "credit", &[1])],
+        ..WrapAsk::default()
+    };
+    let yes = wrapped(&ask, "posters", 3600).unwrap();
+    assert_eq!(yes.actions.len(), 1);
+    assert_eq!(
+        psio::to_pssz(&yes),
+        psio::to_pssz(&(
+            "parent-actions".to_string(),
+            yes.actions.clone(),
+            String::new()
+        ))
+    );
+}
+
 #[test]
 fn a_send_through_a_shared_account_becomes_the_proposers_one_propose() {
     let ask = WrapAsk {

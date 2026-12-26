@@ -250,24 +250,15 @@ pub struct Outcome {
     pub can_approve: Vec<String>,
 }
 
-/// A key a transaction may be signed with: the verify service and the
-/// public key as the chain keeps it.
-#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
-pub struct KeyClaim {
-    pub service: String,
-    pub data: Vec<u8>,
-}
-
-/// What `wrap` answers: exactly one of three (`kind`).
+/// What `wrap` answers: exactly one of two (`kind`). It names no key to
+/// sign with: this plugin's `wrap` answers what the parent sends instead,
+/// or why nothing is sent.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Wrapped {
     /// `parent-actions`: `actions` is what the parent sends instead.
-    /// `keys`: sign the actions as they are with `needed` of `keys`.
     /// `refused`: `reason` says why.
     pub kind: String,
     pub actions: Vec<Act>,
-    pub keys: Vec<KeyClaim>,
-    pub needed: u8,
     pub reason: String,
 }
 
