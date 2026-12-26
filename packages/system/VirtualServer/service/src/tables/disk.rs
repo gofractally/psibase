@@ -96,6 +96,8 @@ pub fn in_use_share(bytes: u64, paid: u64, cost_in_use: u64) -> u64 {
 /// `curve * (multiplier - floor) / floor`. Nothing at the floor.
 pub fn network_surge(curve: u64, multiplier: u64) -> u64 {
     let over = multiplier.saturating_sub(SURGE_FLOOR);
+    // (A CAP, NOT A FAILURE: no fee held at 2^64 - 1 is charged or kept,
+    // the total it is part of fails, `Price::total`.)
     mul_div(curve as u128, over as u128, SURGE_FLOOR as u128).min(u64::MAX as u128) as u64
 }
 
@@ -129,6 +131,7 @@ pub fn account_surge(curve: u64, bytes: u64, average: u64, allowance: u64, facto
     // (e1^2 - e0^2) = (e1 - e0)(e1 + e0); each under 2^65.
     let mean_excess = mul_div(e1 - e0, e1 + e0, 2 * bytes as u128);
     let scaled = mul_div(curve as u128, factor_ppm as u128, PPM);
+    // (A CAP, NOT A FAILURE, as the network surge's: `Price::total`.)
     mul_div(scaled, mean_excess, allowance as u128).min(u64::MAX as u128) as u64
 }
 
@@ -178,6 +181,9 @@ pub fn divide(bytes: u64, sum_paid: u64) -> u128 {
 /// The pool bytes that accrue to an account with `paid` bytes paid for
 /// while the figure rises by `rise`. Rounded down: against the account.
 pub fn accrues(paid: u64, rise: u128) -> u64 {
+    // (A CAP, NOT A FAILURE: this is read at the start of every billed
+    // transaction, and no more of it is ever taken than the account's
+    // bytes paid for, `redeem`.)
     mul_div(paid as u128, rise, FIGURE_ONE).min(u64::MAX as u128) as u64
 }
 
@@ -240,6 +246,7 @@ impl DiskAccountRow {
     /// The pool bytes accrued to the account, brought up to the pool's
     /// figure as it is.
     pub fn accrued_at(&self, pool: &DiskPool) -> u64 {
+        // (A CAP, NOT A FAILURE, for the reason at `accrues`.)
         self.accrued
             .saturating_add(accrues(self.paid, pool.figure.wrapping_sub(self.reading)))
     }
@@ -279,9 +286,15 @@ impl DiskPool {
         self.figure = self.figure.wrapping_add(divide(bytes, among));
     }
 
-    /// Takes `bytes` out.
+    /// Takes `bytes` out. NEVER HELD AT 0: taking more than the pool has
+    /// fails in words (`disk accounting underflow`), as the bytes
+    /// reserved in all do, which the pool's bytes are counted among.
+    /// (On books that agree it cannot: what is taken is bytes accrued
+    /// to an account, and all accounts' accrued bytes together are never
+    /// more than the pool's, each share being rounded down, `divide`
+    /// and `accrues`.)
     fn take(&mut self, bytes: u64) {
-        self.bytes -= bytes.min(self.bytes);
+        self.bytes = sub_or_fail(self.bytes, bytes, WHAT);
     }
 }
 
@@ -592,6 +605,15 @@ pub struct Disk {
 /// none of them wraps. The lines that cannot pass their type say why.
 const WHAT: &str = "disk accounting";
 
+/// Bytes as they enter THE SURGE MEASURE (the network's rate of taking
+/// disk, a signed count): held at the largest signed number. A CAP, NOT
+/// A FAILURE, here and where the measure is added to: it is no money and
+/// no count of bytes held, only what moves the surge multiplier at a
+/// block's start, and that must not fail.
+fn measured(bytes: u64) -> i64 {
+    i64::try_from(bytes).unwrap_or(i64::MAX)
+}
+
 /// `more` joins one of the figures a transaction's payer is told
 /// (`Moved`): a sum over the transaction's root actions.
 fn tally(sum: &mut u64, more: u64) {
@@ -616,19 +638,36 @@ impl Disk {
         &mut self.pricing.pool
     }
 
-    /// The account's bytes paid for change by `delta`: its accrued bytes
-    /// are brought up to date first, the sum of all bytes paid for
-    /// follows, and what is then accrued to it beyond its bytes paid for
-    /// is deposited again.
-    fn paid_changes(&mut self, account: AccountNumber, delta: i128) {
+    /// The account's bytes paid for grow, or fall, by `bytes`: its
+    /// accrued bytes are brought up to date first, the sum of all bytes
+    /// paid for follows, and what is then accrued to it beyond its bytes
+    /// paid for is deposited again.
+    ///
+    /// THE TWO FIGURES MOVE BY EXACTLY `bytes`, NEVER HELD AT A BOUND
+    /// (`disk accounting overflow`, `disk accounting underflow`). This
+    /// is the only place either is written, and both by the same
+    /// amount, so the sum is the sum of the accounts' figures:
+    /// * A FALL CANNOT FAIL. `bytes` is at most the account's bytes paid
+    ///   for at both callers of `credit` (`settle_root_action` frees no
+    ///   more than `removed.min(paid)`; `redeem` takes
+    ///   `accrued.min(paid)`), and the sum holds the account's figure.
+    /// * A RISE has no bound this code could state (the figures are not
+    ///   held to the bytes stored: a row another payer removes stays in
+    ///   its payer's figure until the pool is redeemed). It is checked.
+    fn paid_changes(&mut self, account: AccountNumber, bytes: u64, grows: bool) {
         let pool = self.pool().clone();
         let row = self.account(account);
         row.accrue(&pool);
-        let paid = (row.paid as i128 + delta).clamp(0, u64::MAX as i128) as u64;
-        let change = paid as i128 - row.paid as i128;
-        row.paid = paid;
+        let moved = |figure: u64| {
+            if grows {
+                add_or_fail(figure, bytes, WHAT)
+            } else {
+                sub_or_fail(figure, bytes, WHAT)
+            }
+        };
+        row.paid = moved(row.paid);
         let pool = self.pool();
-        pool.sum_paid = (pool.sum_paid as i128 + change).clamp(0, u64::MAX as i128) as u64;
+        pool.sum_paid = moved(pool.sum_paid);
         self.deposit_again(account);
     }
 
@@ -641,7 +680,9 @@ impl Disk {
             return;
         }
         let excess = row.accrued - row.paid;
-        let others = self.pool().sum_paid.saturating_sub(row.paid);
+        // (Not below zero: the sum holds this account's figure,
+        // `paid_changes`. Checked all the same.)
+        let others = sub_or_fail(self.pool().sum_paid, row.paid, WHAT);
         if others == 0 {
             self.pool().take(excess);
             // (The pool's bytes are counted with the reserved, `to_pool`,
@@ -735,9 +776,11 @@ impl Disk {
         let taken = self.pricing.take(bytes);
         debug_assert_eq!(taken, price.curve);
         let surge = self.surge();
-        surge.taken = surge.taken.saturating_add(bytes as i64);
+        surge.taken = surge.taken.saturating_add(measured(bytes));
         let (block, window) = (surge.block, surge.acct_window_blocks);
         let row = self.account(account);
+        // (A CAP, NOT A FAILURE: the account's average of bytes taken, a
+        // measure. At the cap the account pays the most surge there is.)
         row.taken = row.taken_at(block, window).saturating_add(bytes);
         row.last_block = block;
         add_fee(price.surge());
@@ -750,7 +793,9 @@ impl Disk {
         self.pricing.reserved = add_or_fail(self.pricing.reserved, bytes, WHAT);
         let row = self.account(account);
         row.reserved = add_or_fail(row.reserved, bytes, WHAT);
-        row.cost_basis = row.cost_basis.saturating_add(price.curve);
+        // (MONEY: a give-back pays from the basis. Never held at the
+        // largest number.)
+        row.cost_basis = add_or_fail(row.cost_basis, price.curve, WHAT);
         account::moved(account, |m| {
             tally(&mut m.bought, bytes);
             tally(&mut m.curve, price.curve);
@@ -777,7 +822,7 @@ impl Disk {
         row.reserved -= bytes;
         row.cost_basis -= share;
         let surge = self.surge();
-        surge.taken = surge.taken.saturating_sub(bytes as i64);
+        surge.taken = surge.taken.saturating_sub(measured(bytes));
         add_fee(fee);
         account::moved(account, |m| tally(&mut m.sold, bytes));
         paid
@@ -852,8 +897,11 @@ impl Disk {
         // stored, the capacity taken less the reserved, so the sum is at
         // most the capacity taken.)
         self.pricing.reserved = add_or_fail(self.pricing.reserved, bytes, WHAT);
+        // (Checked the same way, and as unable to fail: the pool's bytes
+        // are counted among the reserved ones, whose sum just above did
+        // not pass.)
         let pool = self.pool();
-        pool.bytes = pool.bytes.saturating_add(bytes);
+        pool.bytes = add_or_fail(pool.bytes, bytes, WHAT);
         let among = pool.sum_paid;
         pool.divide(bytes, among);
         account::moved(payer, |m| tally(&mut m.pooled, bytes));
@@ -864,14 +912,16 @@ impl Disk {
         // (No more than is stored: a row that was written before the
         // service counted, or under another rule of what a row costs
         // than it is removed under, frees bytes that were never
-        // counted. Never an abort: the count stops at nothing.)
+        // counted. The COUNT never aborts: it stops at nothing.)
         let bytes = bytes.min(self.pricing.used());
         if bytes == 0 {
             return;
         }
         let (returned, released) = self.pricing.give_back(bytes);
         let surge = self.surge();
-        surge.taken = surge.taken.saturating_sub(returned as i64);
+        surge.taken = surge.taken.saturating_sub(measured(returned));
+        // (What the curve released is the fee receiver's: money, and a
+        // sum that fails in words where it passes 64 bits, `add_fee`.)
         add_fee(released);
         let _ = (payer, returned);
     }
@@ -882,14 +932,15 @@ impl Disk {
         if from_reservation > 0 {
             let share = basis_share(from_reservation, row.reserved, row.cost_basis);
             self.pricing.reserved = sub_or_fail(self.pricing.reserved, from_reservation, WHAT);
-            self.paid_changes(payer, from_reservation as i128);
+            self.paid_changes(payer, from_reservation, true);
             let row = self.account(payer);
             // (`from_reservation` is at most the account's reserved
             // bytes, and `share` at most its cost basis, `basis_share`.)
             row.reserved -= from_reservation;
             row.cost_basis -= share;
-            // Cost follows the bytes into use.
-            row.cost_in_use = row.cost_in_use.saturating_add(share);
+            // Cost follows the bytes into use. (Money: never held at
+            // the largest number.)
+            row.cost_in_use = add_or_fail(row.cost_in_use, share, WHAT);
             account::moved(payer, |m| tally(&mut m.from_reserve, from_reservation));
         }
         // (`from_reservation` is at most `bytes`.)
@@ -898,10 +949,10 @@ impl Disk {
             return 0;
         }
         let price = self.take(payer, from_market);
-        self.paid_changes(payer, from_market as i128);
+        self.paid_changes(payer, from_market, true);
         // (The curve's price, never the surge fee.)
         let row = self.account(payer);
-        row.cost_in_use = row.cost_in_use.saturating_add(price.curve);
+        row.cost_in_use = add_or_fail(row.cost_in_use, price.curve, WHAT);
         account::moved(payer, |m| {
             tally(&mut m.from_market, from_market);
             tally(&mut m.curve, price.curve);
@@ -920,12 +971,12 @@ impl Disk {
         let share = in_use_share(bytes, row.paid, row.cost_in_use);
         // (What is accrued beyond the bytes paid for that remain is
         // deposited again.)
-        self.paid_changes(account, -(bytes as i128));
+        self.paid_changes(account, bytes, false);
         let row = self.account(account);
         row.reserved = add_or_fail(row.reserved, bytes, WHAT);
         // (`share` is at most the cost in use, `in_use_share`.)
         row.cost_in_use -= share;
-        row.cost_basis = row.cost_basis.saturating_add(share);
+        row.cost_basis = add_or_fail(row.cost_basis, share, WHAT);
         share
     }
 
@@ -1037,6 +1088,11 @@ pub fn sell(account: AccountNumber, bytes: u64) {
 }
 
 /// The sum of what a transaction's root actions stored.
+///
+/// (A CAP, NOT A FAILURE: figures for the payer's billing event and,
+/// with no payer, for the curve's count of bytes nobody paid for, which
+/// stops at what there is, `CapacityPricing::account`. No charge is
+/// worked out from them.)
 pub fn total(storage: &[StorageUsage]) -> StorageUsage {
     let mut whole = StorageUsage::default();
     for part in storage {

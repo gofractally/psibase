@@ -338,7 +338,9 @@ impl CapacityPricing {
     /// without a payer): the bytes left move by `net`, within what there
     /// is, and the collateral does not. The count of unpaid bytes follows.
     /// The row is NOT written (`put`). It never aborts: it runs at the
-    /// start of every block.
+    /// start of every block. (So the count of unpaid bytes is held at
+    /// its bounds, A CAP AND NOT A FAILURE: it is a figure to show, and
+    /// no price is worked out from it.)
     pub(crate) fn account(&mut self, net: i128) {
         if net > 0 {
             let amount = u64::try_from(net)

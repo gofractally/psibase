@@ -4567,11 +4567,24 @@ more cases:
 - `buffer capacity overflow` (NEW): a price so high that what a simple action costs, or a
   buffer capacity counted from it, does not fit 64 bits;
 - `disk accounting overflow` and `disk accounting underflow` (NEW): a figure of the disk
-  accounts that has no bound of its own (the bytes reserved, in all and for an account;
-  what a transaction's payer is told it moved; the count of what is stored when billing
-  starts) would pass 64 bits, or go below zero. The bytes reserved in all fail so
-  wherever they change, and an account's wherever they grow: at four places they were
-  held at 0 or at the largest number instead;
+  accounts that has no bound of its own would pass 64 bits, or go below zero: the bytes
+  reserved, in all and for an account; an account's cost basis and its cost in use, which
+  are money (a give-back pays from the basis); the bytes of the pool of freed bytes; an
+  account's bytes paid for and the sum of all accounts'; what a transaction's payer is
+  told it moved; the count of what is stored when billing starts. Each fails so wherever
+  it changes, and a line that cannot fail says by what bound. Most of them were held at
+  0 or at the largest number instead. (The pool's bytes and the bytes paid for change at
+  the start of a billed transaction too, where what the pool has accrued to the payer is
+  redeemed: on books that disagree such a transaction now fails there, in these words,
+  where it went on with a figure held at 0. BY READING, no sequence of actions makes the
+  books disagree; no test reaches these.) STILL HELD AT A BOUND, each saying so where it
+  is: the surge measure and an account's average of bytes taken (measures and no money;
+  the first is what moves the surge multiplier at a block's start, and at the cap of the
+  second an account pays the most surge there is); the bytes accrued to an account from
+  the pool (no more is ever redeemed than its bytes paid for); a transaction's storage in
+  all and the count of unpaid bytes (figures to show, and the count runs at every block's
+  start); and the two surge fees where they are worked out (no fee so held is charged:
+  its total fails);
 - `Billable unit must be greater than 0` (NEW): `cpu_min_unit` and `net_min_unit`, which
   the service's own account sends as it sends its other prices, refuse 0. Use is divided
   by the unit. Before the refusal a unit of 0 for bandwidth was taken, and every
