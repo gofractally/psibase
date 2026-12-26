@@ -386,6 +386,20 @@ class TestFetch(unittest.TestCase):
             server.more_headers = [('Cache-Control', quoted)]
             self.assertEqual(kept_by({'Authorization': 'Bearer ' + ended}),
                              ([quoted], ['Basic realm="up"']))
+
+            # A STORE BETWEEN THE SERVER AND THE CLIENT may go by a header
+            # of its own, `CDN-Cache-Control` or `Surrogate-Control`, and
+            # keep an answer by it whatever `Cache-Control` tells the
+            # client. An answer that carries either gets no sign, also
+            # beside `Cache-Control: no-store`.
+            #
+            # Before: `no-store` was enough, and the sign went on an answer
+            # such a store may keep. Fails if either header is not looked
+            # at.
+            for name in ['CDN-Cache-Control', 'Surrogate-Control']:
+                server.more_headers = [('Cache-Control', 'no-store'), (name, 'max-age=60')]
+                self.assertEqual(kept_by({'Authorization': 'Bearer ' + ended}),
+                                 (['no-store'], ['Basic realm="up"']), name)
         finally:
             server.shutdown()
             t.join()
