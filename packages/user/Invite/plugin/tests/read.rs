@@ -2,11 +2,17 @@
 //! each thing the host can hand back for the query comes to. And, further
 //! down, what the exports that ask about the active invite, or act on it,
 //! answer (src/active.rs), with a played token table in the plugin's place.
+//! And, in read/token.rs, what a link's text and the device's kept records
+//! come to (src/token.rs), with a played device.
 
 #[path = "../src/active.rs"]
 mod active;
 #[path = "../src/read.rs"]
 mod read;
+#[path = "../src/token.rs"]
+mod token;
+#[path = "read/token.rs"]
+mod token_tests;
 
 use active::{Invites, Refused};
 use read::{invite_of, NotRead};

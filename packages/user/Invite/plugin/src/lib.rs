@@ -18,6 +18,7 @@ use db::*;
 
 mod active;
 mod read;
+mod token;
 
 use bindings::exports::{
     invite::{self},
@@ -167,6 +168,19 @@ impl From<active::Refused> for Error {
     }
 }
 
+/// What a link's text, or the invite it names, can bring about (token.rs):
+/// the plugin's error, and no stop.
+impl From<token::Refused> for Error {
+    fn from(refused: token::Refused) -> Self {
+        match refused {
+            token::Refused::TokenNotRead => TokenNotRead.into(),
+            token::Refused::TokenDoesNotOpen => TokenDoesNotOpen.into(),
+            token::Refused::InviteNotRead(why) => QueryError(why).into(),
+            token::Refused::NoActiveInvite => NoActiveInvite.into(),
+        }
+    }
+}
+
 impl active::Invites for Live {
     type Failed = Error;
 
@@ -224,7 +238,7 @@ impl Invitee for InvitePlugin {
     fn import_invite_token(token: String) -> Result<u32, Error> {
         // (An invite that could not be read is that failure, and is not
         // "no longer valid or expired".)
-        match InviteTokensTable::import(token)? {
+        match InviteTokensTable::import(&token)? {
             Some(invite_id) => Ok(invite_id),
             None => Err(InviteNotValid.into()),
         }
@@ -318,8 +332,8 @@ impl Inviter for InvitePlugin {
 
     #[psibase_plugin::authorized(Low)]
     fn delete_invite(token: String) -> Result<(), Error> {
-        let decoded = InviteTokensTable::decode_invite_token(token)?;
-        Invite::Wrapper::add_to_tx().delInvite(decoded.0);
+        let invite_id = InviteTokensTable::invite_id_of(&token)?;
+        Invite::Wrapper::add_to_tx().delInvite(invite_id);
 
         Ok(())
     }

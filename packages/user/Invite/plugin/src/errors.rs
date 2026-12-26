@@ -13,4 +13,10 @@ pub enum ErrorTypes {
     CannotCreateAccount,
     #[error("Invalid account name")]
     InvalidAccountName,
+    // (The two that an invite link can bring about. A link is text anybody
+    // can write: it stopped the plugin. src/token.rs.)
+    #[error("This invite link cannot be read. It may be incomplete: ask for it to be sent again.")]
+    TokenNotRead,
+    #[error("This invite link does not open its invite. It may be incomplete or changed: ask for it to be sent again.")]
+    TokenDoesNotOpen,
 }
