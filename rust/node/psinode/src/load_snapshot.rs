@@ -599,6 +599,10 @@ fn verify_links(database: &Database, blocks: &[BlockNum], status: &StatusRow) ->
             }
         }
         if let Some(head) = &status.head {
+            native(psinode_native::fork_db::check_deployment_mode(
+                Some(head.header.deploymentRoot.is_some()),
+                &info.header,
+            ))?;
             let linked = if num == head.header.blockNum {
                 info.blockId == head.blockId
             } else if num.checked_add(1) == Some(head.header.blockNum) {
@@ -825,6 +829,9 @@ fn verify_state(database: &Database, status: &StatusRow) -> Result<()> {
         consensus_state_hash(&status.consensus) == head.header.consensusState,
         "Consensus state does not match block header",
     )?;
+    native(psinode_native::fork_db::check_deployment_head(
+        database, head,
+    ))?;
     let auth_services = get_auth_services(database)?;
     let expected = match &status.consensus.next {
         Some(next) => &next.consensus.services,
@@ -1139,6 +1146,12 @@ pub fn load_snapshot(
         Some(old_status) => {
             if old_status.chainId != new_status.chainId {
                 return refuse("Snapshot is for a different chain");
+            }
+            if let (Some(old), Some(head)) = (&old_status.head, &new_status.head) {
+                native(psinode_native::fork_db::check_deployment_mode(
+                    Some(old.header.deploymentRoot.is_some()),
+                    &head.header,
+                ))?;
             }
         }
         None => verify_chain_id(&database, &blocks, &new_status)?,

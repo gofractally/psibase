@@ -822,7 +822,7 @@ pub fn partition_root_of(leaf: Checksum256, path: &EventPath) -> Option<Checksum
 
 /// THE MEMBERS OF ANOTHER CHAIN'S HEADER THAT ARE READ, from its bytes as
 /// carried (relay.md: `previous`, the block number, `commitNum`,
-/// `consensusState`, the event root). Nothing else is read here; whatever
+/// `consensusState`, the event and deployment roots). Nothing else is read here; whatever
 /// else the bytes hold is hashed with the rest.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HeaderRead {
@@ -834,6 +834,7 @@ pub struct HeaderRead {
     pub commitNum: BlockNum,
     pub consensusState: Checksum256,
     pub eventMerkleRoot: Checksum256,
+    pub deploymentRoot: Option<Checksum256>,
     /// sha256 of the bytes, with the block number over the first four.
     pub id: Checksum256,
 }
@@ -842,7 +843,8 @@ pub struct HeaderRead {
 // fixed part, then the fixed-size members in order: previous 32, blockNum
 // 4, time 4, producer 8, term 4, commitNum 4, consensusState 32,
 // trxHash 32, eventMerkleRoot 32 (152 bytes; the places of the optional
-// members follow, `previousDelta` the last, and are not read here). (`tests::the_header_is_read_where_the_node_puts_it`
+// members follow; the exact reader supplies the optional deployment root).
+// (`tests::the_header_is_read_where_the_node_puts_it`
 // pins this against the node's own type.)
 const HEADER_FIXED: usize = 152;
 
@@ -862,7 +864,7 @@ pub fn read_header(bytes: &[u8]) -> Option<HeaderRead> {
     if bytes.len() < 4 + HEADER_FIXED {
         return None;
     }
-    psibase::exact_pssz::<psibase::BlockHeader>(bytes).ok()?;
+    let header = psibase::exact_pssz::<psibase::BlockHeader>(bytes).ok()?;
     let fixed = u32::from_le_bytes(bytes[0..4].try_into().unwrap()) as usize;
     if fixed < HEADER_FIXED || 4 + fixed > bytes.len() {
         return None;
@@ -877,6 +879,7 @@ pub fn read_header(bytes: &[u8]) -> Option<HeaderRead> {
         commitNum: u32::from_le_bytes(bytes[56..60].try_into().unwrap()),
         consensusState: word32(bytes, 60),
         eventMerkleRoot: word32(bytes, 124),
+        deploymentRoot: header.deploymentRoot,
         id,
     })
 }

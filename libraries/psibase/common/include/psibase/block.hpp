@@ -522,6 +522,9 @@ namespace psibase
       // (doc/consensus/delta-set-attestation.md): absent in every other
       // block, and then the header has the bytes it had.
       std::optional<DeltaSetRef> deltaSet;
+      // The deployment commitment when enabled, included in the block id.
+      // A trailing optional so earlier headers retain their exact bytes.
+      std::optional<Checksum256> deploymentRoot;
       PSIO_REFLECT(BlockHeader,
                    previous,
                    blockNum,
@@ -535,18 +538,19 @@ namespace psibase
                    newConsensus,
                    authCode,
                    previousDelta,
-                   deltaSet)
+                   deltaSet,
+                   deploymentRoot)
    };
 
    // The bytes a block's id is the hash of, from a header's packed bytes
    // (doc/consensus/header-v2.md, section 2; rule L1: a light-record
    // header is exactly these bytes): the header with authCode absent and
    // every other member as it is. Not "the code cut out": with
-   // previousDelta or deltaSet present the place of authCode stays and
+   // any later member present the place of authCode stays and
    // holds one byte 00. Nothing is unpacked and packed again: the answer
    // is made of the bytes given. They must be exactly the packing of the
    // header (isExactPssz, L3): a member this program does not know (a
-   // place after deltaSet) is refused, as a place at the end that holds
+   // place after deploymentRoot) is refused, as a place at the end that holds
    // nothing is. Throws if the bytes are not that.
    // The twin of header_without_auth_code in rust/psibase/src/block_id.rs.
    std::vector<char> headerWithoutAuthCode(std::span<const char> packed);

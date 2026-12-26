@@ -38,7 +38,7 @@ struct Profile {
 pub struct Site {
     pub id: String,
     pub files: Directory,
-    pub receipt: Receipt,
+    pub receipt: Option<Receipt>,
     pub binaries: BTreeMap<String, String>,
 }
 pub const CORE: [&str; 4] = ["home", "supervisor", "vault", "common-api"];
@@ -116,16 +116,11 @@ fn site(account: &str, s: RawSite, chain: &str, height: u32) -> Check<Site> {
             map.insert(path.clone(), (id.clone(), len)).is_none(),
             "Duplicate file",
         )?;
-        if let Some(base) = path
-            .strip_prefix("/server/")
-            .and_then(|p| p.strip_suffix(".wasm"))
-        {
-            let name = match base {
-                "service" => account.to_owned(),
-                "query" => format!("{account}+1"),
-                other => other.to_owned(),
-            };
-            binaries.insert(name, id);
+        if let Some(name) = service_owner(account, &path) {
+            check(
+                binaries.insert(name, id).is_none(),
+                "Duplicate service file",
+            )?;
         }
         links.push((path, cid, tsize));
     }
@@ -138,12 +133,52 @@ fn site(account: &str, s: RawSite, chain: &str, height: u32) -> Check<Site> {
     Ok(Site {
         id: root.to_string(),
         files: map,
-        receipt: s.receipt,
+        receipt: Some(s.receipt),
         binaries,
     })
 }
+/// Use the same numbered accounts as the network's app installer. Historical
+/// packages can also have a named service. Node-local code is never deployed.
+pub(crate) fn service_owner(account: &str, path: &str) -> Option<String> {
+    let file = path.strip_prefix('/')?;
+    if file == psibase::app_folder::NODE_LOCAL_FILE {
+        return None;
+    }
+    match psibase::app_folder::code_sub(file) {
+        Some(0) => Some(account.to_owned()),
+        Some(n) => Some(format!("{account}+{n}")),
+        None => Some(
+            file.strip_prefix("server/")?
+                .strip_suffix(".wasm")?
+                .to_owned(),
+        ),
+    }
+}
+#[test]
+fn matches_deployment_targets() {
+    for (path, want) in [
+        ("service", "game"),
+        ("query", "game+1"),
+        ("index1", "game+2"),
+        ("index252", "game+253"),
+        ("validate", "game+255"),
+        ("extra", "extra"),
+    ] {
+        assert_eq!(
+            service_owner("game", &format!("/server/{path}.wasm")).as_deref(),
+            Some(want)
+        );
+    }
+    assert!(service_owner("game", "/server/nodelocal.wasm").is_none());
+    assert!(service_owner("game", "/client/client-plugin.wasm").is_none());
+}
+
 impl Catalog {
+    #[cfg(test)]
     pub fn load(authority: &str, dir: &Path) -> Check<Self> {
+        Self::parse(authority, dir, &Self::read(authority)?)
+    }
+    pub fn read(authority: &str) -> Check<Vec<u8>> {
         let path = if let Some(path) = std::env::var_os("PSIDE_TRUSTED_CHECKPOINT") {
             let path = PathBuf::from(path);
             check(path.is_absolute(), "Use an absolute checkpoint path")?;
@@ -157,7 +192,7 @@ impl Catalog {
                 .join(format!("{}.json", authority.replace(':', "_")))
         };
         let bytes=fs::read(&path).map_err(|_|format!("No trusted deployment checkpoint for {authority}. Install a checkpoint from the network operator before opening this network."))?;
-        Self::parse(authority, dir, &bytes)
+        Ok(bytes)
     }
     pub fn parse(authority: &str, dir: &Path, bytes: &[u8]) -> Check<Self> {
         check(bytes.len() <= 32 * 1024 * 1024, "Checkpoint is too large")?;
@@ -270,7 +305,10 @@ impl Catalog {
         let mut query = String::from("{identity{chain irreversible}");
         for &a in names {
             if let Some(site) = self.sites.get(a) {
-                want.insert(("ipfs", a), &site.receipt);
+                want.insert(
+                    ("ipfs", a),
+                    site.receipt.as_ref().ok_or("Missing site receipt")?,
+                );
             }
             for (service, r) in &self.codes {
                 if service.split('+').next() == Some(a)

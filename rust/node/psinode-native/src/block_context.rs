@@ -705,6 +705,18 @@ impl BlockContext {
                 blockNum: current.header.blockNum,
             });
         }
+        // Genesis selects the protocol. A follower takes that decision
+        // from the received genesis below. No later block can enable or
+        // drop the commitment, regardless of local process settings.
+        let previous = match &status.head {
+            Some(head) => head.header.deploymentRoot,
+            None => (std::env::var("PSIBASE_DEPLOYMENT_GENESIS").as_deref() == Ok("1"))
+                .then(psibase::deployments::empty),
+        };
+        *self.db.deployments.borrow_mut() = crate::deployments::Changes {
+            previous,
+            ..Default::default()
+        };
         status.current = current.header.clone();
         if !self.is_read_only {
             self.db.kv_put(StatusRow::DB, &nt::status_key(), &status)?;
@@ -789,6 +801,18 @@ impl BlockContext {
             src.header.term,
             src.header.commitNum,
         )?;
+        if self.is_genesis_block.get() {
+            self.db.deployments.borrow_mut().previous = src
+                .header
+                .deploymentRoot
+                .map(|_| psibase::deployments::empty());
+        } else {
+            check(
+                self.db.deployments.borrow().previous.is_some()
+                    == src.header.deploymentRoot.is_some(),
+                "deployment commitment mode changed",
+            )?;
+        }
         self.active.set(false);
         {
             let mut current = self.current.borrow_mut();
@@ -1373,6 +1397,14 @@ impl BlockContext {
             status.current.eventMerkleRoot = root;
         }
 
+        // Kept in this revision and its delta before hashing/signing. The
+        // received value is never copied: the executor recomputes the ID.
+        current.header.deploymentRoot = crate::deployments::finish(
+            &self.db,
+            current.header.blockNum,
+            self.db.deployments.take(),
+        )?;
+        status.current.deploymentRoot = current.header.deploymentRoot;
         // Also calculates blockId
         let mut head = BlockInfo::new(current.header.clone());
         // authCode can be loaded from the database. We don't need an extra

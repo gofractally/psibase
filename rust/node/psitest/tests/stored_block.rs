@@ -291,11 +291,11 @@ fn a_test_pushes_blocks_given_their_stored_rows() {
         "{stderr}"
     );
 
-    // L3: three more places holding nothing (previousDelta and deltaSet
-    // absent, and a fifth place no node knows). A reader that skips reads
+    // L3: four more empty places (previousDelta, deltaSet and deploymentRoot
+    // absent, and a sixth place no node knows). A reader that skips reads
     // it as the genesis header; it is not exactly that header's packing,
     // and the row is refused.
-    let (not_exact, row) = with_more_places(3);
+    let (not_exact, row) = with_more_places(4);
     let read: psibase::BlockHeader =
         psio::from_pssz(&not_exact).expect("a reader that skips reads it");
     assert_eq!(psio::to_pssz(&read), header, "as the genesis header");

@@ -590,6 +590,9 @@ pub fn verify_native_row_of_delta(key: &[u8], value: Option<&[u8]>) -> Result<()
         ));
     }
     let table = native_table_of(key);
+    if table == psibase::deployments::TABLE {
+        return crate::deployments::validate(key, value);
+    }
     let checked = (|| {
         let Some(value) = value else {
             return check_as(

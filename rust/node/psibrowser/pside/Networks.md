@@ -5,19 +5,23 @@ Open PsiDE and choose a network. The choice happens before any local node, devel
 | Mode | What opens | Who supplies the apps |
 |---|---|---|
 | Local development | The desktop editor and a private node on this Mac | The signed bundle and projects installed in this workspace |
-| Verified hosted network | The selected network’s Home through a private WebKit origin | PsiDE verifies deployed files against a trusted checkpoint and checks their current versions with an observer. |
+| Verified hosted network | The selected network’s Home through a private WebKit origin | PsiDE verifies deployments using the installed producer enrollment or an operator checkpoint with a trusted observer. |
 
-For Hosted, enter the network domain or its Home URL. For example, `https://home.tix31.localhost:9657/` opens a network already running on this Mac. Each hosted network needs HTTPS for its app subdomains, an installed checkpoint and a reachable trusted observer. API-only endpoints, plain HTTP, credentials in URLs, paths and the private development domain are rejected.
+For Hosted, enter the network domain or its Home URL. For example, `https://home.tix31.localhost:9657/` opens a network already running on this Mac. Each hosted network needs HTTPS for its app subdomains, an installed trust profile and a reachable proof source. API-only endpoints, plain HTTP, credentials in URLs, paths and the private development domain are rejected.
 
 Choose **Use this choice at startup** to skip the picker next time. **PsiDE → Change Network…** (⌘,) restarts the app on another network. Local development uses its normal editor shutdown and node stop. Each hosted HTTPS domain and port has a distinct WebKit website store and a separate namespace for Vault passkeys. Changing the endpoint changes that identity. Local development keeps a separate workspace. The last eight addresses are remembered on this Mac.
 
 **What the verification indicator covers**
 
-PsiDE checks deployed files before handing them to WebKit. The installer supplies the chain ID and deployment receipts. The observer supplies current deployment information independently of the website. A historical Merkle proof alone cannot establish that an app is still current. If the observer is unreachable, a deployment changes, or a proof or file fails its check, the requested files stay blocked. Ask the network operator for an updated checkpoint after a release. Use ⌘, to change networks.
+PsiDE checks deployed files before handing them to WebKit. The operator installs one of two trust profiles.
 
-The title bar shows the network. Pages see an isolated name ending in `.pside.test`. A new deployment set uses a new WebKit profile to isolate cached executable content. Save local projects before switching. This preview has no automatic migration of browser storage between deployment sets. Hosted requires connectivity and disables service workers. Local development is independent.
+**Signed network** — On an enrolled single-producer network, PsiDE checks the signed deployment root and requests each app’s proof as needed. No separate observer is required. Reopen the network if an active app changes. The client remembers the highest verified block and refuses older blocks. A server can still delay an unseen update within the 90-second freshness window. The signer must be dedicated to this chain.
 
-The operator and observer are trusted. A network with unsigned blocks such as the tix31 test chain cannot prove finality from producer signatures. The Mac can check the website against the operator's socket, but a compromise of the whole operator invalidates that freshness assumption. Live API data, user content and transaction execution still require their own security checks. See [verification and deployment operations](verified/README.md).
+**Legacy network** — The installer supplies the chain ID and deployment receipts. The observer supplies current deployment information independently of the website. A historical Merkle proof alone cannot establish that an app is still current. If the observer is unreachable, a deployment changes, or a proof or file fails its check, the requested files stay blocked. Ask the network operator for an updated checkpoint after a release. Use ⌘, to change networks.
+
+The title bar shows the network. Pages see an isolated name ending in `.pside.test`. Signed networks isolate browser storage by enrollment. Legacy networks isolate it by deployment set. Save local projects before switching. This preview has no automatic migration of browser storage between deployment sets. Hosted requires connectivity and disables service workers. Local development is independent.
+
+Legacy mode trusts the operator and observer. A network with unsigned blocks such as the tix31 test chain cannot prove finality from producer signatures. The Mac can check the website against the operator's socket, but a compromise of the whole operator invalidates that freshness assumption. Live API data, user content and transaction execution still require their own security checks. See [verification and deployment operations](verified/README.md).
 
 ## Local AI
 

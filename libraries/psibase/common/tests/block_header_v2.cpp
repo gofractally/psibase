@@ -71,6 +71,7 @@ TEST_CASE("block header v2: the vectors", "[block][header-v2]")
       CHECK(header.newConsensus.has_value() == c["hasNewConsensus"].GetBool());
       CHECK(header.authCode.has_value() == c["hasAuthCode"].GetBool());
       CHECK(header.previousDelta.has_value() == c["hasPreviousDelta"].GetBool());
+      CHECK_FALSE(header.deploymentRoot.has_value());
       CHECK(psio::to_pssz(header) == packed);
 
       // The members as the file names them. Bytes that only go round do not
@@ -101,6 +102,31 @@ TEST_CASE("block header v2: the vectors", "[block][header-v2]")
       auto without = header;
       without.authCode.reset();
       CHECK(psio::to_pssz(without) == hashed);
+   }
+}
+
+TEST_CASE("block header v2: deployment roots are signed", "[block][header-v2]")
+{
+   auto        doc   = loadVectors();
+   const auto& cases = doc["deploymentCases"];
+   REQUIRE(cases.IsArray());
+   REQUIRE(cases.Size() == 4);
+   for (const auto& c : cases.GetArray())
+   {
+      INFO("case " << c["name"].GetString());
+      const auto packed = unhex(c["header"]);
+      const auto hashed = unhex(c["hashed"]);
+      const auto id     = checksum(c["id"]);
+      auto header = psio::from_pssz<BlockHeader>(std::span<const char>{packed});
+      CHECK(header.deploymentRoot == checksum(c["deploymentRoot"]));
+      CHECK(psio::to_pssz(header) == packed);
+      CHECK(headerWithoutAuthCode(packed) == hashed);
+      CHECK(packedHeaderBlockId(packed) == id);
+      CHECK(packedHeaderBlockId(hashed) == id);
+      CHECK(BlockInfo{header}.blockId == id);
+      header.deploymentRoot.reset();
+      CHECK(BlockInfo{header}.blockId != id);
+      CHECK_THROWS(headerWithoutAuthCode(std::span<const char>{packed}.first(packed.size() - 1)));
    }
 }
 
@@ -191,21 +217,21 @@ TEST_CASE("block header v2: the head of a packed status row", "[block][header-v2
    }
 
    // P: the id is of the header's bytes as the row has them. A row whose
-   // head's header has three more places, each holding nothing, reads
+   // head's header has four more places, each holding nothing, reads
    // (with a reader that skips) as the same header, and that header
    // packed again has the id the row gives; what the row holds is not a
    // header's bytes.
    REQUIRE(at(plain, 0) == 152 + 8);  // two places after the fixed members
-   std::vector<char> longer = le32(152 + 8 + 12);
+   std::vector<char> longer = le32(152 + 8 + 16);
    append(longer, plain, 4, 4 + 152);
    for (std::size_t place = 0; place < 2; ++place)
    {
-      const auto shifted = le32(static_cast<std::uint32_t>(at(plain, 4 + 152 + 4 * place) + 12));
+      const auto shifted = le32(static_cast<std::uint32_t>(at(plain, 4 + 152 + 4 * place) + 16));
       longer.insert(longer.end(), shifted.begin(), shifted.end());
    }
-   for (int i = 0; i < 3; ++i)
+   for (int i = 0; i < 4; ++i)
    {
-      const auto end = le32(static_cast<std::uint32_t>(plain.size() - 4 + 12));
+      const auto end = le32(static_cast<std::uint32_t>(plain.size() - 4 + 16));
       longer.insert(longer.end(), end.begin(), end.end());
    }
    append(longer, plain, 4 + 152 + 8, plain.size());
@@ -213,7 +239,7 @@ TEST_CASE("block header v2: the head of a packed status row", "[block][header-v2
    const auto        consensus = 4 + at(packed, 4 + 40);
    std::vector<char> other(packed.begin(), packed.begin() + 4 + 40);
    {
-      const auto moved = le32(static_cast<std::uint32_t>(consensus - 4 + 12));
+      const auto moved = le32(static_cast<std::uint32_t>(consensus - 4 + 16));
       other.insert(other.end(), moved.begin(), moved.end());
    }
    append(other, packed, 4 + 44, head + 4 + 36);

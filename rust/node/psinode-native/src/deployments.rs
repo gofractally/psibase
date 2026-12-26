@@ -1,0 +1,551 @@
+//! Native table 30. An account's unsigned 64-bit wire value is its radix key.
+//! Only actual forks and present accounts have rows. A branch carries its
+//! two child references, so replacing a leaf never reads the sibling subtrees.
+//! Rows are ordinary objective revision data: undo, forks, snapshots and
+//! state deltas see the same writes as the block whose header commits them.
+use crate::{
+    db::Database,
+    error::{check, Error, Result},
+};
+use psibase::{
+    deployments::{branch, empty, Deployment, Proof, TABLE},
+    files_format as files, AccountNumber, Checksum256 as Hash, CodeRow, DbId,
+};
+use std::{collections::BTreeSet, sync::OnceLock, time::Instant};
+
+const ROOT: [u8; 3] = [0, TABLE as u8, 0];
+const NODE: [u8; 3] = [0, TABLE as u8, 1];
+fn ipfs() -> AccountNumber {
+    static ID: OnceLock<AccountNumber> = OnceLock::new();
+    *ID.get_or_init(|| AccountNumber::from_exact("ipfs").unwrap())
+}
+fn root_prefix() -> &'static [u8] {
+    static KEY: OnceLock<Vec<u8>> = OnceLock::new();
+    KEY.get_or_init(|| psio::to_key(&(ipfs(), 5u16, 0u8)))
+}
+
+#[derive(Default)]
+pub(crate) struct Changes {
+    pub previous: Option<Hash>,
+    pub accounts: BTreeSet<u64>,
+}
+impl Changes {
+    pub fn record(&mut self, db: DbId, key: &[u8]) {
+        if self.previous.is_none() {
+            return;
+        }
+        let hit = match db {
+            DbId::Native => key.len() == 11 && key.starts_with(&[0, psibase::CODE_TABLE as u8, 0]),
+            DbId::Service => key.len() == 19 && key.starts_with(root_prefix()),
+            _ => false,
+        };
+        if hit {
+            self.accounts
+                .insert(u64::from_be_bytes(key[key.len() - 8..].try_into().unwrap()));
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Link {
+    prefix: u64,
+    len: u8,
+    hash: Hash,
+}
+fn common(a: u64, b: u64) -> u8 {
+    (a ^ b).leading_zeros() as u8
+}
+fn mask(a: u64, len: u8) -> u64 {
+    if len == 0 {
+        0
+    } else {
+        a & (u64::MAX << (64 - len))
+    }
+}
+fn side(a: u64, len: u8) -> usize {
+    ((a >> (63 - len)) & 1) as usize
+}
+impl Link {
+    fn key(self) -> [u8; 12] {
+        let mut k = [0; 12];
+        k[..3].copy_from_slice(&NODE);
+        k[3] = self.len;
+        k[4..].copy_from_slice(&self.prefix.to_be_bytes());
+        k
+    }
+    fn read(b: &[u8]) -> Result<Self> {
+        check(b.len() == 41, "invalid deployment link length")?;
+        let x = Self {
+            prefix: u64::from_be_bytes(b[..8].try_into().unwrap()),
+            len: b[8],
+            hash: b[9..].try_into().unwrap(),
+        };
+        check(
+            x.len <= 64 && x.prefix == mask(x.prefix, x.len),
+            "invalid deployment prefix",
+        )?;
+        Ok(x)
+    }
+    fn pack(self) -> [u8; 41] {
+        let mut b = [0; 41];
+        b[..8].copy_from_slice(&self.prefix.to_be_bytes());
+        b[8] = self.len;
+        b[9..].copy_from_slice(&self.hash);
+        b
+    }
+    fn parent(k: [Link; 2]) -> Result<Link> {
+        let len = common(k[0].prefix, k[1].prefix);
+        check(
+            len < k[0].len && len < k[1].len && k[0].prefix < k[1].prefix,
+            "invalid deployment fork",
+        )?;
+        Ok(Self {
+            prefix: mask(k[0].prefix, len),
+            len,
+            hash: branch(63 - len, &k[0].hash, &k[1].hash),
+        })
+    }
+}
+fn children(b: &[u8]) -> Result<[Link; 2]> {
+    check(b.len() == 82, "invalid deployment branch length")?;
+    Ok([Link::read(&b[..41])?, Link::read(&b[41..])?])
+}
+fn leaf(a: u64, b: &[u8]) -> Result<Deployment> {
+    check(b.len() == 66, "invalid deployment length")?;
+    let d = Deployment {
+        account: a,
+        site: b[..32].try_into().unwrap(),
+        code: b[32..64].try_into().unwrap(),
+        vm: b[64..].try_into().unwrap(),
+    };
+    check(a != 0 && !d.removed(), "empty deployment leaf")?;
+    Ok(d)
+}
+pub(crate) fn validate(key: &[u8], value: Option<&[u8]>) -> Result<()> {
+    if key == ROOT {
+        if let Some(b) = value {
+            Link::read(b)?;
+        }
+        return Ok(());
+    }
+    check(
+        key.len() == 12 && key.starts_with(&NODE) && key[3] <= 64,
+        "invalid deployment key",
+    )?;
+    let prefix = u64::from_be_bytes(key[4..].try_into().unwrap());
+    check(mask(prefix, key[3]) == prefix, "invalid deployment prefix")?;
+    if let Some(b) = value {
+        if key[3] == 64 {
+            leaf(prefix, b)?;
+        } else {
+            check(
+                key == Link::parent(children(b)?)?.key(),
+                "deployment branch at wrong prefix",
+            )?;
+        }
+    }
+    Ok(())
+}
+
+trait Rows {
+    fn read(&self, k: &[u8]) -> Result<Option<Vec<u8>>>;
+    fn write(&self, k: &[u8], v: Option<&[u8]>) -> Result<()>;
+}
+impl Rows for Database {
+    fn read(&self, k: &[u8]) -> Result<Option<Vec<u8>>> {
+        Ok(self.kv_get_raw(DbId::Native, k)?)
+    }
+    fn write(&self, k: &[u8], v: Option<&[u8]>) -> Result<()> {
+        Ok(match v {
+            Some(value) => self.kv_put_raw(DbId::Native, k, value),
+            None => self.kv_remove_raw(DbId::Native, k),
+        }?)
+    }
+}
+
+#[derive(Default)]
+struct Stats {
+    reads: u64,
+    writes: u64,
+    bytes: u64,
+    added: i64,
+    changed: u64,
+    max_depth: u32,
+}
+struct Tree<'a, R> {
+    db: &'a R,
+    root: Option<Link>,
+    stats: Stats,
+}
+impl<'a, R: Rows> Tree<'a, R> {
+    fn open(db: &'a R) -> Result<Self> {
+        let root = db.read(&ROOT)?.map(|v| Link::read(&v)).transpose()?;
+        Ok(Self {
+            db,
+            root,
+            stats: Stats {
+                reads: 1,
+                ..Default::default()
+            },
+        })
+    }
+    fn digest(&self) -> Hash {
+        self.root.map_or_else(empty, |x| x.hash)
+    }
+    fn fork(&mut self, link: Link) -> Result<[Link; 2]> {
+        self.stats.reads += 1;
+        let b = self
+            .db
+            .read(&link.key())?
+            .ok_or_else(|| Error::msg("deployment fork missing"))?;
+        let kids = children(&b)?;
+        check(
+            Link::parent(kids)? == link,
+            "deployment subtree does not match previous header",
+        )?;
+        Ok(kids)
+    }
+    fn put(&mut self, key: &[u8], v: Option<&[u8]>, old: usize) -> Result<()> {
+        self.stats.writes += 1;
+        self.stats.bytes += (key.len() + v.map_or(0, <[u8]>::len)) as u64;
+        let cost = |n: usize| if n == 0 { 0 } else { (key.len() + n) as i64 };
+        self.stats.added += cost(v.map_or(0, <[u8]>::len)) - cost(old);
+        self.db.write(key, v)
+    }
+    fn put_fork(&mut self, kids: [Link; 2], new: bool) -> Result<Link> {
+        let parent = Link::parent(kids)?;
+        let mut b = [0; 82];
+        b[..41].copy_from_slice(&kids[0].pack());
+        b[41..].copy_from_slice(&kids[1].pack());
+        self.put(&parent.key(), Some(&b), if new { 0 } else { 82 })?;
+        Ok(parent)
+    }
+    fn update(&mut self, d: Deployment) -> Result<()> {
+        let a = d.account;
+        let mut cursor = self.root;
+        let mut parents = Vec::new();
+        while let Some(link) = cursor {
+            if link.len == 64 || common(a, link.prefix) < link.len {
+                break;
+            }
+            let kids = self.fork(link)?;
+            let edge = side(a, link.len);
+            parents.push((link, kids, edge));
+            cursor = Some(kids[edge]);
+        }
+        let exists = cursor.is_some_and(|l| l.len == 64 && l.prefix == a);
+        let mut next = if d.removed() {
+            if !exists {
+                return Ok(());
+            }
+            self.put(&cursor.unwrap().key(), None, 66)?;
+            None
+        } else {
+            let fresh = Link {
+                prefix: a,
+                len: 64,
+                hash: d.leaf(),
+            };
+            if Some(fresh) == cursor {
+                return Ok(());
+            }
+            let mut bytes = [0; 66];
+            bytes[..32].copy_from_slice(&d.site);
+            bytes[32..64].copy_from_slice(&d.code);
+            bytes[64..].copy_from_slice(&d.vm);
+            self.put(&fresh.key(), Some(&bytes), if exists { 66 } else { 0 })?;
+            if let Some(old) = cursor.filter(|_| !exists) {
+                Some(self.put_fork(
+                    if old.prefix < a {
+                        [old, fresh]
+                    } else {
+                        [fresh, old]
+                    },
+                    true,
+                )?)
+            } else {
+                Some(fresh)
+            }
+        };
+        self.stats.changed += 1;
+        self.stats.max_depth = self.stats.max_depth.max(parents.len() as u32);
+        for (p, mut kids, edge) in parents.into_iter().rev() {
+            next = Some(if let Some(n) = next {
+                kids[edge] = n;
+                self.put_fork(kids, false)?
+            } else {
+                self.put(&p.key(), None, 82)?;
+                kids[1 - edge]
+            });
+        }
+        self.root = next;
+        Ok(())
+    }
+    fn finish(&mut self, old: Hash) -> Result<()> {
+        if self.digest() != old {
+            self.put(
+                &ROOT,
+                self.root.map(Link::pack).as_ref().map(|v| v.as_slice()),
+                if old == empty() { 0 } else { 41 },
+            )?;
+        }
+        Ok(())
+    }
+    fn proof(&mut self, account: u64) -> Result<Option<Proof>> {
+        let Some(mut link) = self.root else {
+            return Ok(None);
+        };
+        let mut siblings = Vec::new();
+        let mut bits = 0;
+        loop {
+            if common(account, link.prefix) < link.len {
+                return Ok(None);
+            }
+            if link.len == 64 {
+                let data = self
+                    .db
+                    .read(&link.key())?
+                    .ok_or_else(|| Error::msg("missing deployment"))?;
+                let deployment = leaf(account, &data)?;
+                check(deployment.leaf() == link.hash, "deployment data mismatch")?;
+                siblings.reverse();
+                return Ok(Some(Proof {
+                    deployment,
+                    mask: bits,
+                    siblings,
+                }));
+            }
+            let kids = self.fork(link)?;
+            let edge = side(account, link.len);
+            bits |= 1u64 << (63 - link.len);
+            siblings.push(kids[1 - edge].hash);
+            link = kids[edge];
+        }
+    }
+}
+
+/// A loaded revision must carry the deployment directory its head signed.
+/// The empty directory and a chain without commitments both omit ROOT.
+pub(crate) fn check_root(db: &Database, expected: Option<Hash>) -> Result<()> {
+    let tree = Tree::open(db)?;
+    check(
+        tree.root.map(|link| link.hash) == expected.filter(|hash| *hash != empty()),
+        "deployment directory disagrees with head commitment",
+    )
+}
+
+pub fn proof(db: &Database, account: AccountNumber) -> Result<Option<Proof>> {
+    Tree::open(db)?.proof(account.value)
+}
+
+// RootTable primary key (ipfs,5,0,account), then the stored top folder
+// (ipfs,102,digest). Read the final committed rows, never a UI event or
+// a transaction's uncommitted candidate. An ordinary user file change
+// that leaves the /site entry alone causes no directory write.
+#[derive(psio::PsszPack, psio::PsszUnpack)]
+struct Top {
+    account: AccountNumber,
+    folder: Hash,
+}
+fn deployment(db: &Database, a: u64) -> Result<Deployment> {
+    let id = AccountNumber::new(a);
+    let mut d = Deployment {
+        account: a,
+        ..Default::default()
+    };
+    if let Some(row) = db.kv_get::<CodeRow, _>(DbId::Native, &psibase::code_key(id))? {
+        if row.codeHash != [0; 32] {
+            d.code = row.codeHash;
+            d.vm = [row.vmType, row.vmVersion];
+        }
+    }
+    if let Some(top) = db.kv_get::<Top, _>(DbId::Service, &(ipfs(), 5u16, 0u8, id))? {
+        check(top.account == id, "IPFS account mismatch")?;
+        let key = psio::to_key(&(ipfs(), 102u16, top.folder));
+        let data = db
+            .kv_get_raw(DbId::Service, &key)?
+            .ok_or_else(|| Error::msg("IPFS root data missing"))?;
+        let folder: files::StoredFolder =
+            psio::from_pssz(&data).map_err(|_| Error::msg("invalid IPFS folder"))?;
+        let name = psio::pssz::BoundedRawString(b"site".to_vec());
+        if let Some(site) = folder.0.get(&name).filter(|v| v.kind == files::FOLDER) {
+            let cid =
+                files::Cid::from_bytes(&site.id).ok_or_else(|| Error::msg("invalid site CID"))?;
+            check(!cid.is_raw(), "invalid site codec")?;
+            d.site = cid.digest;
+        }
+    }
+    Ok(d)
+}
+
+pub(crate) fn finish(db: &Database, block: u32, changes: Changes) -> Result<Option<Hash>> {
+    let Some(previous) = changes.previous else {
+        return Ok(None);
+    };
+    if changes.accounts.is_empty() {
+        return Ok(Some(previous));
+    }
+    let start = Instant::now();
+    let mut t = Tree::open(db)?;
+    check(
+        t.digest() == previous,
+        "deployment directory disagrees with previous header",
+    )?;
+    let count = changes.accounts.len();
+    for account in changes.accounts {
+        if account != 0 {
+            t.update(deployment(db, account)?)?;
+        }
+    }
+    t.finish(previous)?;
+    if std::env::var_os("PSIBASE_DEPLOYMENT_METRICS").is_some() {
+        let s = &t.stats;
+        eprintln!("DEPLOYMENT block={block} candidates={count} changed={} reads={} writes={} write_bytes={} added_bytes={} max_depth={} us={}",s.changed,s.reads,s.writes,s.bytes,s.added,s.max_depth,start.elapsed().as_micros());
+    }
+    Ok(Some(t.digest()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{cell::RefCell, collections::BTreeMap};
+
+    type Memory = RefCell<BTreeMap<Vec<u8>, Vec<u8>>>;
+    impl Rows for Memory {
+        fn read(&self, k: &[u8]) -> Result<Option<Vec<u8>>> {
+            Ok(self.borrow().get(k).cloned())
+        }
+        fn write(&self, k: &[u8], v: Option<&[u8]>) -> Result<()> {
+            validate(k, v)?;
+            if let Some(b) = v {
+                self.borrow_mut().insert(k.to_vec(), b.to_vec());
+            } else {
+                assert!(self.borrow_mut().remove(k).is_some());
+            }
+            Ok(())
+        }
+    }
+    fn site(account: u64) -> Deployment {
+        Deployment {
+            account,
+            site: [1; 32],
+            ..Default::default()
+        }
+    }
+    fn clear(account: u64) -> Deployment {
+        Deployment {
+            account,
+            ..Default::default()
+        }
+    }
+    fn install(db: &Memory, items: impl Iterator<Item = u64>) -> Hash {
+        let mut tree = Tree::open(db).unwrap();
+        for a in items {
+            tree.update(site(a)).unwrap()
+        }
+        tree.finish(empty()).unwrap();
+        tree.digest()
+    }
+
+    #[test]
+    fn canonical_under_permutation_and_complete_removal() {
+        let ids = [u64::MAX, 1, 2, 3, 5, 7, 1 << 63, (1 << 63) + 1, 37, 38];
+        let a = Memory::default();
+        let b = Memory::default();
+        let mut old = install(&a, ids.into_iter());
+        assert_eq!(old, install(&b, ids.into_iter().rev()));
+        assert_eq!(a, b);
+        for (i, account) in ids.into_iter().enumerate() {
+            let mut tree = Tree::open(&a).unwrap();
+            let proof = tree.proof(account).unwrap().unwrap();
+            assert!(proof.verify(account, &old));
+            tree.update(clear(account)).unwrap();
+            tree.finish(old).unwrap();
+            assert!(tree.proof(account).unwrap().is_none());
+            assert!(!proof.verify(account, &tree.digest()));
+            assert_eq!(a.borrow().len(), 2 * (ids.len() - i - 1));
+            old = tree.digest();
+        }
+        assert_eq!(old, empty());
+        assert!(a.borrow().is_empty());
+    }
+
+    #[test]
+    fn full_depth_proof_corruption_and_missing_rows() {
+        let db = Memory::default();
+        let root = install(
+            &db,
+            std::iter::once(u64::MAX).chain((0..64).map(|i| u64::MAX ^ (1 << i))),
+        );
+        let mut tree = Tree::open(&db).unwrap();
+        let mut p = tree.proof(u64::MAX).unwrap().unwrap();
+        assert_eq!(p.mask, u64::MAX);
+        assert!(p.verify(u64::MAX, &root));
+        p.siblings[33][9] ^= 1;
+        assert!(!p.verify(u64::MAX, &root));
+        let key = tree.root.unwrap().key();
+        db.borrow_mut().get_mut(key.as_slice()).unwrap()[10] ^= 1;
+        assert!(tree.proof(u64::MAX).is_err());
+        db.borrow_mut().remove(key.as_slice());
+        assert!(tree.proof(u64::MAX).is_err());
+    }
+
+    #[test]
+    fn ten_thousand_apps_update_one_path_only() {
+        let db = Memory::default();
+        let ids = (1..=10_000u64).map(|n| n.wrapping_mul(0x9e3779b97f4a7c15));
+        let old = install(&db, ids.clone());
+        assert_eq!(db.borrow().len(), 20_000);
+        let a = ids.clone().last().unwrap();
+        let mut tree = Tree::open(&db).unwrap();
+        for id in ids {
+            assert!(tree.proof(id).unwrap().unwrap().verify(id, &old));
+        }
+        let proof = tree.proof(a).unwrap().unwrap();
+        let depth = proof.siblings.len() as u64;
+        tree.update(site(a)).unwrap();
+        tree.update(clear(0)).unwrap();
+        tree.finish(old).unwrap();
+        assert_eq!(tree.stats.writes, 0);
+        let mut tree = Tree::open(&db).unwrap();
+        tree.update(Deployment {
+            code: [9; 32],
+            ..site(a)
+        })
+        .unwrap();
+        tree.finish(old).unwrap();
+        assert_eq!(tree.stats.reads, 1 + depth);
+        assert_eq!(tree.stats.writes, 2 + depth);
+        assert_eq!(tree.stats.added, 0);
+        let changed = tree.digest();
+        assert!(!proof.verify(a, &changed));
+        tree.update(clear(a)).unwrap();
+        tree.finish(changed).unwrap();
+        assert_eq!(tree.stats.added, -172);
+        let removed = tree.digest();
+        tree.update(site(a)).unwrap();
+        tree.finish(removed).unwrap();
+        assert_eq!(tree.stats.added, 0);
+        assert_eq!(Tree::open(&db).unwrap().digest(), old);
+    }
+
+    #[test]
+    fn record_only_primary_deployment_keys() {
+        let a = ipfs();
+        let code = psio::to_key(&psibase::code_key(a));
+        let top = psio::to_key(&(ipfs(), 5u16, 0u8, a));
+        let mut c = Changes::default();
+        c.record(DbId::Native, &code);
+        assert!(c.accounts.is_empty());
+        c.previous = Some(empty());
+        c.record(DbId::Service, &code);
+        c.record(DbId::Native, &top);
+        c.record(DbId::Service, &psio::to_key(&(ipfs(), 5u16, 1u8, a)));
+        assert!(c.accounts.is_empty());
+        c.record(DbId::Native, &code);
+        assert_eq!(std::mem::take(&mut c.accounts), BTreeSet::from([a.value]));
+        c.record(DbId::Service, &top);
+        c.record(DbId::Service, &top);
+        assert_eq!(c.accounts, BTreeSet::from([a.value]));
+    }
+}

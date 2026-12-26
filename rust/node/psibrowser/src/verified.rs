@@ -1,6 +1,7 @@
 //! Hosted WebKit's only network path. It never processes a site response
 //! supplied by the origin. Only bytes that match the selected file are used.
 //! Metadata, MIME, routing, security policy and generated documents are local.
+use crate::{deployments::Site, live_deployments::Live};
 use crate::{
     deployments::{self, Catalog, Check, CORE},
     verified_common as common,
@@ -8,7 +9,42 @@ use crate::{
     verified_site,
     verified_transport::{self, Request, Response, Transport},
 };
+use serde_json::Value;
 use std::path::Path;
+
+pub(crate) trait Pages {
+    fn root(&self) -> &str;
+    fn chain(&self) -> &str;
+    fn site(&self, a: &str) -> Option<&Site>;
+    fn linkage(&self, a: &str) -> Option<&Value>;
+    fn policy(&self, id: &str) -> Option<&Vec<u8>>;
+    fn service_file(&self, site: &Site, id: &str, body: &[u8]) -> Check<()>;
+}
+impl Pages for Catalog {
+    fn root(&self) -> &str {
+        &self.root
+    }
+    fn chain(&self) -> &str {
+        &self.chain
+    }
+    fn site(&self, a: &str) -> Option<&Site> {
+        self.sites.get(a)
+    }
+    fn linkage(&self, a: &str) -> Option<&Value> {
+        self.linkage.get(a)
+    }
+    fn policy(&self, id: &str) -> Option<&Vec<u8>> {
+        self.policy.get(id)
+    }
+    fn service_file(&self, site: &Site, id: &str, body: &[u8]) -> Check<()> {
+        Catalog::service_file(self, site, id, body)
+    }
+}
+
+enum Provider {
+    Historic(Catalog),
+    Signed(Live),
+}
 
 pub struct Hosted {
     pub root: String,
@@ -17,12 +53,30 @@ pub struct Hosted {
 }
 
 pub fn open(authority: &str, dir: &Path) -> Check<Hosted> {
-    let catalog = Catalog::load(authority, dir)?;
-    let root = catalog.root.clone();
-    let fingerprint = catalog.fingerprint.clone();
-    let fetch = Fetch::new(authority, &root, &catalog.witness)?;
-    // A change to an unrelated app must not lock the user out of Home.
-    catalog.live(&fetch, &CORE, true)?;
+    #[derive(serde::Deserialize)]
+    struct Version {
+        format: u32,
+    }
+    let bytes = Catalog::read(authority)?;
+    let version: Version =
+        serde_json::from_slice(&bytes).map_err(|_| "Malformed network enrollment")?;
+    let (catalog, root, fingerprint, fetch) = match version.format {
+        1 => {
+            let c = Catalog::parse(authority, dir, &bytes)?;
+            let fetch = Fetch::new(authority, &c.root, &c.witness)?;
+            c.live(&fetch, &CORE, true)?;
+            let (root, id) = (c.root.clone(), c.fingerprint.clone());
+            (Provider::Historic(c), root, id, fetch)
+        }
+        2 => {
+            let c = Live::open(authority, dir, &bytes)?;
+            let fetch = Fetch::new(authority, &c.root, "signed:")?;
+            c.confirm(&fetch, &CORE)?;
+            let (root, id) = (c.root.clone(), c.fingerprint.clone());
+            (Provider::Signed(c), root, id, fetch)
+        }
+        _ => return Err("Unknown enrollment format".into()),
+    };
     let trace = std::env::var_os("PSIDE_VERIFY_TRACE").is_some();
     let transport = verified_transport::start(&root, 443, move |req| {
         let start = std::time::Instant::now();
@@ -79,15 +133,19 @@ fn header<'a>(headers: &'a [(String, String)], name: &str) -> &'a str {
 fn route(req: &Request) -> &str {
     req.target.split('?').next().unwrap_or("")
 }
-fn dispatch(c: &Catalog, f: &Fetch, req: &Request) -> Check<Response> {
+fn dispatch(provider: &Provider, f: &Fetch, req: &Request) -> Check<Response> {
+    let root = match provider {
+        Provider::Historic(c) => &c.root,
+        Provider::Signed(c) => &c.root,
+    };
     let app = req
         .host
-        .strip_suffix(&c.root)
+        .strip_suffix(root)
         .and_then(|s| s.strip_suffix('.'))
         .ok_or("Unknown application origin")?;
     let path = route(req);
     let dest = header(&req.headers, "sec-fetch-dest");
-    if !between_hosts(&c.root, app, req) {
+    if !between_hosts(root, app, req) {
         return Ok(Response {
             status: 403,
             headers: Vec::new(),
@@ -102,6 +160,62 @@ fn dispatch(c: &Catalog, f: &Fetch, req: &Request) -> Check<Response> {
         });
     }
     let mut names = CORE.to_vec();
+    let c = match provider {
+        Provider::Signed(live) => {
+            let owner = if !matches!(req.method.as_str(), "GET" | "HEAD")
+                || is_data(path, &req.method)
+                || app == "x-signup"
+                || matches!(
+                    path,
+                    "/common/chainid"
+                        | "/common/rootdomain"
+                        | "/common/thisservice"
+                        | "/common/enter"
+                        | "/common/enter.js"
+                        | "/common/enter.css"
+                )
+                || (app == "appstore" && path.starts_with("/listing/"))
+                || matches!(
+                    (app, path),
+                    ("sites", "/plugin-hashes") | ("ipfs", "/plugin-ids")
+                ) {
+                None
+            } else if path.starts_with("/common/") {
+                Some("common-api")
+            } else {
+                Some(app)
+            };
+            if let Some(a) = owner {
+                if !names.contains(&a) {
+                    names.push(a)
+                }
+            }
+            let participants = live.participants(
+                app,
+                req.method == "POST"
+                    && (app == "supervisor" || path.ends_with("/push_transaction")),
+            )?;
+            names.extend(participants.iter().map(String::as_str));
+            names.sort_unstable();
+            names.dedup();
+            let page = live.page(f, &names, owner)?;
+            let mut response = reply(&page, f, req, app, path, dest)?;
+            // Do not turn a successful state-changing POST into an apparent
+            // failure if it just published a new version.
+            if req.method != "POST" || matches!(dest, "iframe" | "document" | "frame") {
+                live.finish(f, &page, &names)?;
+            }
+            if path == "/common/chainid" && req.method == "GET" && response.status == 200 {
+                // Supervisor samples this locally generated endpoint for its
+                // liveQuery floor. Use the authenticated tip we just checked.
+                let (height, id) = live.head_stamp()?;
+                response.headers.push(("Psibase-Block".into(), height));
+                response.headers.push(("Psibase-Block-Id".into(), id));
+            }
+            return Ok(response);
+        }
+        Provider::Historic(c) => c,
+    };
     if !names.contains(&app) {
         names.push(app)
     }
@@ -127,7 +241,7 @@ impl Origin for Fetch {
     }
 }
 fn reply(
-    c: &Catalog,
+    c: &impl Pages,
     f: &impl Origin,
     req: &Request,
     app: &str,
@@ -136,7 +250,7 @@ fn reply(
 ) -> Check<Response> {
     let read = matches!(req.method.as_str(), "GET" | "HEAD");
     if read {
-        if let Some(local) = common::serve(&c.root, app, &c.chain, &req.target) {
+        if let Some(local) = common::serve(c.root(), app, c.chain(), &req.target) {
             return Ok(local);
         }
     }
@@ -154,12 +268,12 @@ fn reply(
     }
     let signin = matches!(path, "/common/enter" | "/common/accept-session") && req.method == "POST";
     if signin {
-        if header(&req.headers, "origin") != format!("https://supervisor.{}", c.root) {
+        if header(&req.headers, "origin") != format!("https://supervisor.{}", c.root()) {
             return Err("Unexpected sign-in origin".into());
         }
         let upstream = f.fetch(app, req)?;
         let mut local = match (path, upstream.status) {
-            ("/common/enter", 200) => common::returning(&c.root, app, &req.body),
+            ("/common/enter", 200) => common::returning(c.root(), app, &req.body),
             ("/common/accept-session", 200) => common::accepted(&req.body),
             ("/common/enter", 303) => Response {
                 status: 303,
@@ -190,8 +304,7 @@ fn reply(
             .and_then(|q| q.strip_suffix(r#"") { deps { name service }}}"#))
             .ok_or("Unsupported dependency query")?;
         let linkage = c
-            .linkage
-            .get(name)
+            .linkage(name)
             .ok_or("No trusted linkage for that service")?;
         let body = serde_json::to_vec(&serde_json::json!({"data":{"depsFor":linkage}}))
             .map_err(|_| "Invalid linkage")?;
@@ -202,7 +315,7 @@ fn reply(
                 ("content-type".into(), "application/json".into()),
                 (
                     "access-control-allow-origin".into(),
-                    format!("https://supervisor.{}", c.root),
+                    format!("https://supervisor.{}", c.root()),
                 ),
             ],
         });
@@ -224,15 +337,14 @@ fn reply(
         // The listing handler may expand compressed icons. Use their
         // verified, preloaded representation so no recompression is needed.
         if let Some((id, _)) = c
-            .sites
-            .get(account)
+            .site(account)
             .and_then(|s| s.files.get("/appstore/img/icon.svg.br"))
         {
             if !psibase::files_format::compress::accepts_br(header(&req.headers, "accept-encoding"))
             {
                 return Err("Icon requires Brotli".into());
             }
-            let body = c.policy.get(id).ok_or("Missing verified icon")?.clone();
+            let body = c.policy(id).ok_or("Missing verified icon")?.clone();
             return data(Response {
                 status: 200,
                 body,
@@ -245,7 +357,7 @@ fn reply(
         let icon = f.fetch(app, req)?;
         let response = data(icon)?;
         if response.status == 200 && req.method == "GET" {
-            let id = c.sites.get(account).and_then(|site| {
+            let id = c.site(account).and_then(|site| {
                 site.files
                     .get("/appstore/img/icon.svg")
                     .or_else(|| site.files.get("/appstore/img/icon.svg.br"))
@@ -263,10 +375,7 @@ fn reply(
     } else {
         app
     };
-    let site = c
-        .sites
-        .get(owner)
-        .ok_or("This app has no verified deployment")?;
+    let site = c.site(owner).ok_or("This app has no verified deployment")?;
     let mut download = Request {
         host: req.host.clone(),
         method: "GET".into(),
@@ -289,20 +398,20 @@ fn reply(
         if r.status != 200 || !matches!(header(&r.headers, "content-encoding"), "" | "identity") {
             return Err("Could not read invitation details".into());
         }
-        return Ok(common::invite(&c.root, &req.target, &r.body));
+        return Ok(common::invite(c.root(), &req.target, &r.body));
     }
     download
         .headers
         .push(("accept-encoding".into(), "br".into()));
     let r = verified_site::serve(
-        &c.root,
+        c.root(),
         owner,
         &site.id,
         &req.target,
         header(&req.headers, "accept-encoding"),
         &site.files,
         |id| {
-            if let Some(v) = c.policy.get(id) {
+            if let Some(v) = c.policy(id) {
                 return Ok(v.clone());
             }
             let bytes = verified_bytes(id, f.fetch(app, &download)?)?;
@@ -359,6 +468,7 @@ fn data(mut r: Response) -> Check<Response> {
         .unwrap_or("")
     {
         "application/json" => "application/json",
+        "application/pssz" => "application/pssz",
         "text/plain" => "text/plain",
         "image/svg+xml" => "image/svg+xml",
         "image/jpeg" => "image/jpeg",
@@ -376,6 +486,9 @@ fn data(mut r: Response) -> Check<Response> {
                 | "access-control-allow-headers"
                 | "access-control-allow-credentials"
                 | "access-control-expose-headers"
+                // RPC freshness metadata stays on data replies only. These
+                // values never affect deployment trust or the high-water mark.
+                | "psibase-block" | "psibase-block-id" | "psibase-waited"
         )
     });
     r.headers.push(("Content-Type".into(), kind.into()));
@@ -462,6 +575,25 @@ mod test {
         }
     }
     #[test]
+    fn live_query_keeps_binary_data_and_stamps() {
+        let mut r = packet(200, vec![0, 0xff, 1]);
+        r.headers[0].1 = "application/pssz".into();
+        for (k, v) in [
+            ("psibase-block", "16"),
+            ("psibase-block-id", "abc"),
+            ("psibase-waited", "1"),
+        ] {
+            r.headers.push((k.into(), v.into()));
+        }
+        let clean = data(r).unwrap();
+        assert_eq!(clean.body, vec![0, 0xff, 1]);
+        assert_eq!(header(&clean.headers, "content-type"), "application/pssz");
+        assert_eq!(header(&clean.headers, "psibase-block"), "16");
+        assert_eq!(header(&clean.headers, "psibase-block-id"), "abc");
+        assert_eq!(header(&clean.headers, "psibase-waited"), "1");
+        assert_eq!(header(&clean.headers, "link"), "");
+    }
+    #[test]
     fn hostile_headers_and_dynamic_redirects() {
         assert!(data(packet(302, vec![])).is_err());
         let clean = data(packet(200, b"script".to_vec())).unwrap();
@@ -490,6 +622,36 @@ mod test {
         r.headers.push(("sec-fetch-mode".into(), "navigate".into()));
         r.headers[1].1 = format!("https://home.{root}");
         assert!(between_hosts(root, "vault", &r));
+    }
+    #[test]
+    #[ignore = "requires an enrolled signed chain, served from its matching HTTPS authority"]
+    fn signed_chain_assets() {
+        let dir = std::env::temp_dir().join(format!("pside-assets-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let authority = std::env::var("PSIDE_TEST_AUTHORITY").unwrap();
+        let live = Live::open(&authority, &dir, &Catalog::read(&authority).unwrap()).unwrap();
+        let f = Fetch::new(&authority, &live.root, "signed:").unwrap();
+        for (app, path) in [
+            ("home", "/index.html"),
+            ("supervisor", "/sign-in.html"),
+            ("vault", "/enter.html"),
+            ("appstore", "/index.html"),
+        ] {
+            let req = request(&live.root, app, path);
+            let mut names = CORE.to_vec();
+            if !names.contains(&app) {
+                names.push(app);
+            }
+            let page = live.page(&f, &names, Some(app)).unwrap();
+            let good = reply(&page, &f, &req, app, path, "document").unwrap();
+            assert_eq!(good.status, 200);
+            live.finish(&f, &page, &names).unwrap();
+            let mut bad = good.body;
+            bad[0] ^= 1;
+            assert!(reply(&page, &Tamper(bad), &req, app, path, "document").is_err());
+        }
+        drop(live);
+        fs::remove_dir_all(dir).unwrap();
     }
     struct Tamper(Vec<u8>);
     impl Origin for Tamper {

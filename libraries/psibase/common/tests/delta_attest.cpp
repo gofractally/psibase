@@ -208,7 +208,7 @@ TEST_CASE("delta attest: DeltaSetRef, packed", "[delta-attest]")
    CHECK(!psio::validate_pssz<DeltaSetRef>(std::span<const char>{packed.data(), 35}).ok());
 }
 
-// A header with deltaSet: the last optional member, the fourth place
+// A header with deltaSet in its fourth place and no deploymentRoot
 // after the fixed members, and in the block id
 TEST_CASE("delta attest: headers with deltaSet", "[delta-attest][block][header-v2]")
 {
@@ -300,21 +300,24 @@ TEST_CASE("delta attest: headers with deltaSet", "[delta-attest][block][header-v
       CHECK_THROWS_WITH(headerWithoutAuthCode(four),
                         ContainsSubstring("not a packed block header"));
       CHECK_THROWS_WITH(packedHeaderBlockId(four), ContainsSubstring("not a packed block header"));
+      const auto five = withEmptyLastPlace(four);
+      CHECK_THROWS_WITH(headerWithoutAuthCode(five), ContainsSubstring("not a packed block header"));
       // With one more place, which this program does not know, a reader
       // that skips reads the header of `three` from other bytes. They
       // are not what packing that header gives, so they are not a
       // header either: their hash would be another id for the same
       // header (doc/consensus/header-v2.md, L3; the forms of `refused`
       // of block-header-v2.json are held in exact_pssz.cpp).
-      const auto five = withEmptyLastPlace(four);
-      auto read5 = psio::from_pssz<BlockHeader>(std::span<const char>{five});
-      CHECK(!read5.deltaSet);
-      CHECK(read5.previousDelta == read[2].previousDelta);
-      CHECK(psio::to_pssz(read5) == three);
+      const auto six = withEmptyLastPlace(five);
+      auto read6 = psio::from_pssz<BlockHeader>(std::span<const char>{six});
+      CHECK(!read6.deltaSet);
+      CHECK(!read6.deploymentRoot);
+      CHECK(read6.previousDelta == read[2].previousDelta);
+      CHECK(psio::to_pssz(read6) == three);
       CHECK_THROWS_WITH(
-          headerWithoutAuthCode(five),
+          headerWithoutAuthCode(six),
           ContainsSubstring("its bytes are not exactly the packing of the header they hold"));
-      CHECK_THROWS_WITH(packedHeaderBlockId(five), ContainsSubstring("not a packed block header"));
+      CHECK_THROWS_WITH(packedHeaderBlockId(six), ContainsSubstring("not a packed block header"));
       // and a set that is cut short is not one
       auto cut = unhex(headers[1]["header"]);
       cut.pop_back();

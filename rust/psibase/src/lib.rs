@@ -2,6 +2,7 @@ mod account_number;
 mod action_template;
 mod actions;
 pub mod app_deploy;
+pub mod deployments;
 pub mod app_folder;
 pub mod app_profile;
 mod auth;

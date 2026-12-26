@@ -119,6 +119,7 @@ fn header_of(name: &str, consensus: bool, code: bool, delta: bool) -> BlockHeade
         authCode: code.then(auth_code),
         previousDelta: delta.then(previous_delta),
         deltaSet: None,
+        deploymentRoot: None,
     }
 }
 
@@ -164,37 +165,75 @@ fn refused_forms() -> Vec<(&'static str, &'static str, Vec<u8>, Vec<u8>)> {
         (name, what, base.clone(), with_places(base, extra))
     };
     vec![
-        form("fivePlacesFourthAndFifthEmpty",
-             "the header `previousDelta` with five places: the fourth (deltaSet) and the fifth (a member no node knows) hold nothing",
-             &three, &[b"", b""]),
+        form("sixPlacesLastThreeEmpty",
+             "the header `previousDelta` with empty deltaSet, deploymentRoot and unknown sixth place",
+             &three, &[b"", b"", b""]),
         form("fourPlacesFourthEmpty",
              "the header `previousDelta` with four places: the fourth (deltaSet) holds nothing, and a member that is absent at the end has no place",
              &three, &[b""]),
-        form("unknownFifthAfterAnEmptyFourth",
-             "the header `previousDelta` with five places: deltaSet holds nothing, the fifth holds the byte 2a",
-             &three, &[b"", b"\x2a"]),
-        form("unknownFifthHoldsANumber",
-             "the header `previousDelta` as a later program with a fifth member packs it: deltaSet absent, the fifth holds the number 7 in four bytes",
-             &three, &[b"", &[7, 0, 0, 0]]),
-        form("unknownFifthHoldsBytes",
-             "the same, the fifth holds 01 and the bytes 01 02 03 04",
-             &three, &[b"", &[1, 1, 2, 3, 4]]),
-        form("unknownFifthHoldsANumberAfterDeltaSet",
-             "a header with previousDelta and deltaSet (through 255) and a fifth place that holds the number 7 in four bytes",
-             &four, &[&[7, 0, 0, 0]]),
-        form("unknownFifthHoldsBytesAfterDeltaSet",
-             "the same, the fifth holds 01 and the bytes 01 02 03 04",
-             &four, &[&[1, 1, 2, 3, 4]]),
-        form("unknownFifthAfterDeltaSet",
-             "a header with previousDelta and deltaSet (through 255) and a fifth place that holds the byte 2a",
-             &four, &[b"\x2a"]),
-        form("fifthEmptyAfterDeltaSet",
-             "the same header with a fifth place that holds nothing",
-             &four, &[b""]),
+        form("unknownSixthAfterAnEmptyFourth",
+             "the header `previousDelta` with deltaSet and deploymentRoot absent and the sixth place holding byte 2a",
+             &three, &[b"", b"", b"\x2a"]),
+        form("unknownSixthHoldsANumber",
+             "the same with the number 7 in four bytes in the sixth place",
+             &three, &[b"", b"", &[7, 0, 0, 0]]),
+        form("unknownSixthHoldsBytes",
+             "the same with 01 and the bytes 01 02 03 04 in the sixth place",
+             &three, &[b"", b"", &[1, 1, 2, 3, 4]]),
+        form("unknownSixthHoldsANumberAfterDeltaSet",
+             "a header with previousDelta and deltaSet (through 255), deploymentRoot absent and the sixth place holding the number 7 in four bytes",
+             &four, &[b"", &[7, 0, 0, 0]]),
+        form("unknownSixthHoldsBytesAfterDeltaSet",
+             "the same with 01 and the bytes 01 02 03 04 in the sixth place",
+             &four, &[b"", &[1, 1, 2, 3, 4]]),
+        form("unknownSixthAfterDeltaSet",
+             "the same with the byte 2a in the sixth place",
+             &four, &[b"", b"\x2a"]),
+        form("sixthEmptyAfterDeltaSet",
+             "the same with the sixth place empty",
+             &four, &[b"", b""]),
         form("onePlaceEmpty",
              "the header `neither` with one place (newConsensus) that holds nothing",
              &none, &[b""]),
     ]
+}
+
+// Kept separate so the seven original headers, their hashes, and their
+// IDs remain stable test inputs. Include a zero root (present, not absent).
+fn deployment_cases() -> Vec<Value> {
+    [
+        ("neither", false, false, false, false),
+        ("authCode", false, true, false, false),
+        ("previousDelta", false, false, true, false),
+        ("all", true, true, true, true),
+    ]
+    .into_iter()
+    .map(|(name, consensus, code, delta, set)| {
+        let mut header = header_of(name, consensus, code, delta);
+        let root = if name == "neither" {
+            [0u8; 32]
+        } else {
+            sha256(b"psibase deployment root vector")
+        };
+        header.deploymentRoot = Some(root);
+        header.deltaSet = set.then(|| psibase::DeltaSetRef {
+            through: 255,
+            id: sha256(b"psibase header v2 vector delta set"),
+        });
+        let bytes = psio::to_pssz(&header);
+        header.authCode = None;
+        let hashed = psio::to_pssz(&header);
+        let mut id = sha256(&hashed);
+        id[..4].copy_from_slice(&header.blockNum.to_be_bytes());
+        json!({
+            "name": format!("deploymentRoot-{name}"),
+            "deploymentRoot": hex(&root),
+            "header": hex(&bytes),
+            "hashed": hex(&hashed),
+            "id": hex(&id),
+        })
+    })
+    .collect()
 }
 
 fn made() -> Value {
@@ -239,6 +278,7 @@ fn made() -> Value {
     json!({
         "comment": "doc/consensus/header-v2.md. header: the PSSZ of the BlockHeader. hashed: the PSSZ of the same header with authCode absent and every other member kept (previousDelta too). id: SHA-256(hashed) with blockNum, most significant byte first, over its first four bytes. members.newConsensus is the PSSZ of the Consensus (one CFT producer `prod` with the claim verify-sig a1a2a3, one service verify-sig, the default wasmConfig, no aggregateFinality). Made by rust/node/psinode-net/tests/block_header_v2.rs.",
         "cases": cases,
+        "deploymentCases": deployment_cases(),
         "refusedNote": "L2 of doc/consensus/header-v2.md: bytes are a header only if they are exactly the packing of the header read from them. Each of `refused` is NOT a header: a node that is given it, as a header or inside a block, a record or a proof, refuses it before it takes any hash. `of` is the packed header it was made from by adding places. `aReaderThatSkipsReadsIt`: whether a PSSZ reader that skips places it does not know (psio's plain decode) reads these bytes, and then it reads the header `of`: two byte strings for one header, which is why they are refused. That member is a fact about such a reader, not a rule. `why` is the Rust node's text and is not consensus.",
         "refused": refused_forms().into_iter().map(|(name, what, of, bytes)| {
             let skipped = psio::from_pssz::<BlockHeader>(&bytes).ok();

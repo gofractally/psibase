@@ -396,15 +396,15 @@ TEST_CASE("a test pushes blocks given their stored rows")
    //   there and empty, where the packing has no place. No reader takes
    //   these bytes as a header (`fourPlacesFourthEmpty` of
    //   doc/consensus/vectors/block-header-v2.json is the same form).
-   // - three more: the fifth is a place this program has no member for.
+   // - four more: the sixth is a place this program has no member for.
    //   A reader that skips what it does not know reads the same header
-   //   from them (`fivePlacesFourthAndFifthEmpty`), and they are not what
+   //   from them (`sixPlacesLastThreeEmpty`), and they are not what
    //   packing that header gives.
    const auto        stored = storedHeaderBytes(rows[0]);
    std::vector<char> header{stored.begin(), stored.end()};
    const auto        fixed = le32(header, 0);
    REQUIRE(fixed == 152 + 2 * 4);
-   for (std::size_t more : {1, 3})
+   for (std::size_t more : {1, 4})
    {
       INFO(more << " more places");
       std::vector<char> longer;
@@ -417,7 +417,7 @@ TEST_CASE("a test pushes blocks given their stored rows")
       longer.insert(longer.end(), header.begin() + 4 + fixed, header.end());
       const bool aReaderThatSkipsReadsIt =
           psio::validate_pssz<BlockHeader>(std::span<const char>{longer}).ok();
-      CHECK(aReaderThatSkipsReadsIt == (more == 3));
+      CHECK(aReaderThatSkipsReadsIt == (more == 4));
       if (aReaderThatSkipsReadsIt)
          CHECK(psio::to_pssz(psio::from_pssz<BlockHeader>(std::span<const char>{longer})) ==
                header);

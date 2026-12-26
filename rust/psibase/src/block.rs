@@ -746,6 +746,11 @@ pub struct BlockHeader {
     // none. It is part of the block hash. A trailing optional: a header
     // without it has the bytes it had before the member existed.
     pub deltaSet: Option<DeltaSetRef>,
+
+    /// Commitment to this block's app deployments when enabled. The
+    /// trailing optional keeps historical headers byte-for-byte intact.
+    /// When present it is part of the block ID, including in light records.
+    pub deploymentRoot: Option<Checksum256>,
 }
 
 /// What names an attested delta set

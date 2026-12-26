@@ -237,6 +237,7 @@ impl Script {
                         size: u64::from(self.num),
                     }),
                     deltaSet: next.delta_set,
+                    deploymentRoot: None,
                     ..Default::default()
                 },
                 ..Default::default()
@@ -1141,6 +1142,15 @@ fn a_changed_header_or_confirm_is_refused_and_nothing_is_recorded() {
     changed[3].auxConsensusData = None;
     refused("no confirm", changed, "Consensus data missing");
 
+    // Skipped block numbers do not permit changing commitment mode.
+    let mut changed = headers.clone();
+    changed[1].block.header.deploymentRoot = Some(psibase::deployments::empty());
+    refused(
+        "activation after genesis",
+        changed,
+        "deployment commitment mode changed",
+    );
+
     // A header of the change that names another set than the chain's.
     let mut changed = headers.clone();
     changed[1].block.header.newConsensus = Some(consensus(true, &["a", "b", "c", "x"]));
@@ -1161,6 +1171,27 @@ fn a_changed_header_or_confirm_is_refused_and_nothing_is_recorded() {
     let (_dir, chain, result) = join(&source, &[], 10);
     assert!(result.is_err());
     nothing_recorded(&chain);
+}
+
+#[test]
+fn a_snapshot_cannot_invent_a_deployment_root_or_change_modes() {
+    let mut source = bft_chain(None, 12);
+    let headers = headers_for_a_new_node(&source);
+    // The fixture signs the supplied state's checksum and uses its new
+    // header ID. A valid checksum alone cannot establish these invariants.
+    for (root, why) in [
+        ([8; 32], "deployment directory disagrees"),
+        (
+            psibase::deployments::empty(),
+            "deployment commitment mode changed",
+        ),
+    ] {
+        source.blocks[10 - 2].block.header.deploymentRoot = Some(root);
+        let (_dir, chain, result) = join(&source, &headers, 10);
+        let error = result.unwrap_err();
+        assert!(error.contains(why), "{error}");
+        nothing_recorded(&chain);
+    }
 }
 
 /// The `finality` part of a producer change record: the first confirm the
@@ -1768,6 +1799,7 @@ fn the_worked_examples_of_the_write_up() {
         authCode: None,
         previousDelta: None,
         deltaSet: None,
+        deploymentRoot: None,
     };
     let header_bytes = light_header_bytes(&header);
     assert_eq!(
@@ -1825,7 +1857,13 @@ fn the_worked_examples_of_the_write_up() {
             .collect()
     };
     let mut with_delta = 0;
-    for case in vectors["cases"].as_array().unwrap() {
+    let mut with_root = 0;
+    for case in vectors["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .chain(vectors["deploymentCases"].as_array().unwrap())
+    {
         let name = case["name"].as_str().unwrap();
         let header: BlockHeader =
             psio::from_pssz(&unhex(case["header"].as_str().unwrap())).unwrap();
@@ -1834,9 +1872,13 @@ fn the_worked_examples_of_the_write_up() {
         let read = psinode_native::fork_db::read_light_header(&held).unwrap();
         assert_eq!(hex(&read.blockId), case["id"].as_str().unwrap(), "{name}");
         assert_eq!(read.header.previousDelta, header.previousDelta, "{name}");
+        assert_eq!(read.header.deltaSet, header.deltaSet, "{name}");
+        assert_eq!(read.header.deploymentRoot, header.deploymentRoot, "{name}");
+        with_root += usize::from(read.header.deploymentRoot.is_some());
         with_delta += usize::from(read.header.previousDelta.is_some());
     }
-    assert_eq!(with_delta, 4);
+    assert_eq!(with_delta, 6);
+    assert_eq!(with_root, 4);
 
     let record = ProducerChangeRecord {
         start: 5,
@@ -2157,6 +2199,17 @@ fn the_proof_of_an_attested_set_from_the_chains_first_block() {
     let mut bad = proof.clone();
     bad.reveal.proofKind = psibase::DeltaRevealRecord::END_SIGNATURE;
     refused(&bad, &genesis, "not of the kind");
+    // A commitment introduced after the chain's first block, including
+    // across the gap from the last producer change to the reveal.
+    for index in 0..proof.reveal.headers.len() {
+        let mut bad = proof.clone();
+        let mut header = read_light_header(&bad.reveal.headers[index])
+            .unwrap()
+            .header;
+        header.deploymentRoot = Some(psibase::deployments::empty());
+        bad.reveal.headers[index] = light_header_bytes(&header);
+        refused(&bad, &genesis, "deployment commitment mode changed");
+    }
     // Another set than the header names.
     let mut bad = proof.clone();
     bad.reveal.id = psibase::sha256(b"another set");

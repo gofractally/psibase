@@ -175,6 +175,26 @@ impl std::fmt::Display for ProducerSet {
     }
 }
 
+/// The synthetic block before genesis has no mode. Every real block,
+/// including light records across gaps, keeps the choice made at genesis.
+pub fn check_deployment_mode(known: Option<bool>, next: &BlockHeader) -> Result<()> {
+    check(
+        known.is_none_or(|enabled| enabled == next.deploymentRoot.is_some()),
+        "deployment commitment mode changed",
+    )
+}
+
+/// Check restored state against its header before publishing or signing it.
+pub fn check_deployment_head(db: &Database, head: &BlockInfo) -> Result<()> {
+    if head.header.deploymentRoot.is_some() {
+        check(
+            psibase::block_id(&head.header) == head.blockId,
+            "deployment header differs from head id",
+        )?;
+    }
+    crate::deployments::check_root(db, head.header.deploymentRoot)
+}
+
 fn read_status(db: &Database) -> Result<Option<StatusRow>> {
     Ok(db.kv_get::<StatusRow, _>(StatusRow::DB, &nt::status_key())?)
 }
@@ -414,6 +434,7 @@ impl BlockHeaderState {
         // Reads the active producer set from the database
         let db = Database::new(system_context.shared_database.clone(), revision.clone());
         let _session = db.start_read()?;
+        check_deployment_head(&db, &info)?;
         let mut result = BlockHeaderState {
             info,
             revision: Some(revision),
@@ -442,6 +463,10 @@ impl BlockHeaderState {
         info: BlockInfo,
         revision: Option<ConstRevisionPtr>,
     ) -> Result<BlockHeaderState> {
+        check_deployment_mode(
+            (prev.block_num() >= 2).then_some(prev.info.header.deploymentRoot.is_some()),
+            &info.header,
+        )?;
         let mut result = BlockHeaderState {
             info,
             revision,
@@ -1864,13 +1889,15 @@ impl ForkDb {
                 this.by_order_index.insert(state.order(), *state.block_id());
                 this.states.insert(*state.block_id(), state);
             }
-            Some(_) => {
+            Some(head) => {
+                let mode = Some(head.header.deploymentRoot.is_some());
                 // Add blocks in [irreversible, head]
                 // for now ignore other forks
                 let mut revision = Some(head_revision);
                 while let Some(rev) = revision {
                     // Initialize state
                     let info = this.read_head(&rev)?;
+                    check_deployment_mode(mode, &info.header)?;
                     let id = info.blockId;
                     let num = info.header.blockNum;
                     let previous = info.header.previous;
@@ -4240,7 +4267,11 @@ impl ForkDb {
         let Some(status) = read_status(&db)? else {
             return Err(Error::msg("Missing status row"));
         };
-        check(status.head.is_some(), "StatusRow missing head")?;
+        let head = status
+            .head
+            .as_ref()
+            .ok_or_else(|| Error::msg("StatusRow missing head"))?;
+        check_deployment_head(&db, head)?;
         Ok(status)
     }
 

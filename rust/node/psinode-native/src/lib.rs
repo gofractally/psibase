@@ -41,6 +41,7 @@ pub mod bucket_set;
 pub mod budget;
 pub mod clock;
 pub mod db;
+pub mod deployments;
 pub mod db_mode;
 pub mod delta_attest;
 pub mod error;

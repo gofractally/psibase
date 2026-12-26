@@ -171,6 +171,9 @@ pub fn check_producer_change_shape(record: &ProducerChangeRecord) -> Result<()> 
     let start = read_light_header(&record.startHeader)?;
     let commit = read_light_header(&record.commitHeader)?;
     let end = read_light_header(&record.endHeader)?;
+    let mode = Some(start.header.deploymentRoot.is_some());
+    check_deployment_mode(mode, &commit.header)?;
+    check_deployment_mode(mode, &end.header)?;
     check(
         start.header.blockNum == record.start
             && commit.header.blockNum == record.commit
@@ -224,6 +227,7 @@ pub fn check_producer_change_shape(record: &ProducerChangeRecord) -> Result<()> 
         let mut previous = end;
         for bytes in &finality.headers {
             let next = read_light_header(bytes)?;
+            check_deployment_mode(mode, &next.header)?;
             check(
                 next.header.blockNum == previous.header.blockNum + 1 && next.header.previous == previous.blockId,
                 "the headers of the finality part of a producer change record are not a chain from its end",
@@ -760,6 +764,7 @@ impl ForkDb {
                 revision: revision.clone(),
                 records: PendingLightRecords::default(),
                 last_header: None,
+                deployment_mode: Some(state.info.header.deploymentRoot.is_some()),
                 bytes_since_verified: 0,
             })
         };

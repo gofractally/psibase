@@ -2105,6 +2105,15 @@ pub fn handle_request(node: &Rc<Node>, req: Rc<Request>, peer: Peer, reply: Repl
             }
             None => {}
         }
+        // Optional, public deployment receipts only. The normal /native/
+        // admin dispatch, lock gate and session handling are unchanged.
+        if crate::deployment::enabled(&req.target) && !node.system.vault_gate.closed() {
+            if let Some(meter) = node.system.usage_meter() {
+                meter.enforce_quota(usage_record.as_ref());
+            }
+            send_now(crate::deployment::response(node, &req, &builder));
+            return Ok(());
+        }
         data.body = req.body.clone();
 
         let system = &node.system;

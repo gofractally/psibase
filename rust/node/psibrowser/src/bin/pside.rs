@@ -15,6 +15,14 @@ mod webcrypto;
 
 #[path = "../deployments.rs"]
 mod deployments;
+#[path = "../../../psinode-http/src/deployment_wire.rs"]
+mod deployment_wire;
+#[path = "../signed_deployments.rs"]
+mod signed_deployments;
+#[path = "../verified_folder.rs"]
+mod verified_folder;
+#[path = "../live_deployments.rs"]
+mod live_deployments;
 #[path = "../verified.rs"]
 mod verified;
 #[path = "../verified_common.rs"]

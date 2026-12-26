@@ -129,6 +129,12 @@ impl Network {
         let mut options = base_client().https_only(true);
         if self.host == "localhost" || self.host.ends_with(".localhost") {
             options = options.dns_resolver(Arc::new(Loopback));
+            #[cfg(any(test, feature = "pside-webkit-test"))]
+            if let Some(path) = std::env::var_os("PSIDE_TEST_CA") {
+                let pem = std::fs::read(path).map_err(|_| "Cannot open test CA")?;
+                let cert = reqwest::Certificate::from_pem(&pem).map_err(|_| "Invalid test CA")?;
+                options = options.tls_certs_only([cert]);
+            }
         }
         options
             .build()
@@ -238,7 +244,9 @@ impl Fetch {
         if !local.host.strip_suffix(".pside.test").is_some_and(label) {
             return Err("Expected a private WebKit network".into());
         }
-        let (witness, proof, unix) = if let Some(path) = witness.strip_prefix("unix:") {
+        let (witness, proof, unix) = if witness == "signed:" {
+            (source.clone(), source.client()?, false)
+        } else if let Some(path) = witness.strip_prefix("unix:") {
             let client = base_client()
                 .unix_socket(socket_path(path)?)
                 .build()
@@ -378,6 +386,50 @@ impl Fetch {
             })
             .collect();
         Ok(reply)
+    }
+
+    /// No cookies, local administrative headers, redirects or transport decoding.
+    pub fn evidence(&self, account: &str, path: &str) -> Result<Vec<u8>, String> {
+        if !matches!(account, "" | "ipfs")
+            || !path.starts_with('/')
+            || path.starts_with("//")
+            || path.contains(['#', '\\'])
+        {
+            return Err("Invalid evidence path".into());
+        }
+        let url = format!("{}{path}", self.source.origin(account));
+        let max = if account.is_empty() {
+            256 << 10
+        } else {
+            4 << 20
+        };
+        let req = self
+            .upstream
+            .get(url)
+            .timeout(Duration::from_secs(8))
+            .header("accept-encoding", "identity")
+            .header("cache-control", "no-store");
+        let req = if account.is_empty() {
+            req.header("accept", crate::deployment_wire::MIME)
+        } else {
+            req
+        };
+        let response = self.runtime.block_on(read(req, max))?;
+        if response.status != 200 {
+            return Err(format!(
+                "Deployment evidence unavailable (HTTP {})",
+                response.status
+            ));
+        }
+        if account.is_empty()
+            && !response.headers.iter().any(|(k, v)| {
+                k.eq_ignore_ascii_case("content-type")
+                    && v.eq_ignore_ascii_case(crate::deployment_wire::MIME)
+            })
+        {
+            return Err("Expected binary deployment evidence".into());
+        }
+        Ok(response.body)
     }
 
     // A locally supplied service and complete GraphQL query, never a WebKit
