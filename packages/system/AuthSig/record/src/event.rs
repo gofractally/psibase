@@ -35,10 +35,13 @@
 
 use psio::{PsszPack, PsszUnpack};
 
-/// What a subscriber is sent for an event (psibase/UiEvent.hpp,
-/// `UiEventBody`): the service that emitted it, written by the node
-/// whatever the service wrote; the event's type; the event's data, which
-/// the node does not look at.
+/// What a subscriber is sent for an event: the service that emitted it,
+/// written by the node whatever the service wrote; the event's type; the
+/// event's data, which the node does not look at.
+///
+/// A COPY of the node's declaration, member for member: `UiEventBody` in
+/// libraries/psibase/common/include/psibase/UiEvent.hpp and its twin in
+/// rust/node/psinode-native/src/ui_events.rs. A change there is made here.
 #[derive(PsszPack, PsszUnpack)]
 struct Body {
     service: u64,
