@@ -248,6 +248,27 @@ pub fn claim_work() -> ClaimWork {
     CLAIM_WORK.with(std::cell::Cell::get)
 }
 
+/// THE ONE READER OF A TRANSACTION FOR THE CHECK OF ITS PROOFS
+/// (doc/consensus/claims-build.md, 4.3): the serialization library's
+/// CHECKED reader, which holds the bytes to their structure and to
+/// everything the type declares. Every kind of node reads a transaction
+/// that came in a block by this, at the door of the block and in the
+/// check, a node that runs no code of a claim too: the bytes one kind
+/// refuses every kind refuses, at the same place and in the same words.
+/// It is the reader the library makes the action for a claim's code with
+/// (`psibase::make_verify_of`), which is therefore never the first to
+/// refuse a transaction.
+///
+/// (The trusted reader holds bytes to nothing their type declares. It
+/// takes the same bytes for as long as `Transaction` and what it holds
+/// declare nothing; with a bound declared there, a node that checks
+/// refused in the library, before any run, a transaction that a node
+/// that runs none took.)
+pub fn read_transaction(transaction: &[u8]) -> Result<psibase::Transaction> {
+    psio::from_pssz::<psibase::Transaction>(transaction)
+        .map_err(|e| Error::msg(format!("invalid transaction: {e}")))
+}
+
 /// What a transaction was found to be by the checks made before any code
 /// of a claim is run (`BlockContext::before_runs`).
 enum BeforeRuns {
@@ -1862,8 +1883,7 @@ impl BlockContext {
     ) -> Result<BeforeRuns> {
         use psibase::claim_gas;
         self.check_active()?;
-        let body = psio::pssz::try_from_pssz_trusted::<psibase::Transaction>(transaction)
-            .map_err(|e| Error::msg(format!("invalid transaction: {e}")))?;
+        let body = read_transaction(transaction)?;
         let budget = body.tapos.claimBudget;
         let claims = body.claims.len();
         let refused = |refusal: claim_gas::Refusal| Error::caused(Cause::Gas, refusal.to_string());
@@ -1935,9 +1955,8 @@ impl BlockContext {
         if let BeforeRuns::NoClaim = self.before_runs(transaction, &id, proofs)? {
             return Ok(());
         }
-        // (decoded by `before_runs` a moment ago)
-        let body = psio::pssz::try_from_pssz_trusted::<psibase::Transaction>(transaction)
-            .map_err(|e| Error::msg(format!("invalid transaction: {e}")))?;
+        // (read by `before_runs` a moment ago, by the same reader)
+        let body = read_transaction(transaction)?;
         for claim in &body.claims {
             crate::execution_context::check_claimed_code(&self.db, claim.service)?;
         }

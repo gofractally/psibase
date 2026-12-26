@@ -8842,7 +8842,7 @@ fn a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_r
             answer("checks", &block, false),
         ]
     };
-    let cases: [(&str, Made, [Option<&str>; 3]); 29] = [
+    let cases: [(&str, Made, [Option<&str>; 3]); 30] = [
         // B1
         (
             "a budget and no claim",
@@ -9049,10 +9049,26 @@ fn a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_r
             },
             [Some(NO_CODE), Some(NO_CODE), Some(OVER)],
         ),
-        // (and a transaction within the rules is applied by all three)
+        // (and a transaction within the rules is applied by all three,
+        // with one claim and with two)
         (
             "a claim within its budget",
             &|at| vec![within(at)],
+            [None, None, None],
+        ),
+        (
+            "two claims within their budget",
+            &|at| {
+                vec![claims_trx(
+                    at.on.chain.head_slot(),
+                    two,
+                    &[
+                        burns(at.on.burner, BURNER_FIXED),
+                        burns(at.on.burner, BURNER_FIXED + 1),
+                    ],
+                    None,
+                )]
+            },
             [None, None, None],
         ),
         // G6, THE TWO PARTS THAT NEED NO RUN: a transaction that changes

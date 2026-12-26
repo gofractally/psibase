@@ -794,8 +794,8 @@ pub fn validate_transaction_signatures(
         return Ok(traces);
     };
     for (transaction, proofs) in block.transactions.iter().zip(proofs) {
-        let claims = psio::pssz::try_from_pssz_trusted::<psibase::Transaction>(transaction.bytes())
-            .map_err(|e| Error::msg(format!("invalid transaction: {e}")))?
+        // (the one reader of the check, on every kind of node)
+        let claims = crate::block_context::read_transaction(transaction.bytes())?
             .claims
             .len();
         check(

@@ -4115,22 +4115,41 @@ node asks them is below ("What a check costs a node").
   that is held, and a node that asked B0 of them could not boot a chain (found in the
   building, by the tests of the tester and of the state deltas, which failed on it). A
   transaction with a proof and no claim is asked B0 and then refused by B0a.
-- **The transaction is read by two readers, and they take the same bytes.** The check
-  reads the packed transaction with the serialization library's reader that checks the
-  structure of the bytes and holds them to nothing a type declares
-  (`try_from_pssz_trusted`: `before_runs`, and the door of a block). The action that
-  is handed to a claim's code is made from the same bytes by the reader that also holds
-  a value to what its type declares (`from_pssz`, in the library's `make_verify_of`);
-  where that one fails, the check refuses with B0a's text, before the claim's run. The
-  two readers differ ONLY in what a type DECLARES: a cap on the encoded size, a bound
-  on a member's length, an order, an invariant. `Transaction` and what it holds
-  (`Tapos`, `Action`, `Claim`, the numbers of accounts and methods, the bytes) declare
-  none of these, so no transaction's bytes are taken by the one and refused by the
-  other: nothing is refused there, with a run or without, by any node. A declaration
-  added to one of those types would make it otherwise: a node that checks would then
-  refuse, before any run and in B0a's words, a transaction that a node that runs no
-  code of a claim takes (below). Such a declaration is a change of consensus, and is
-  to be asked by the first reader too.
+- **One reader decides: the checked one, for every kind of node** (BUILT in the Rust
+  node: `block_context::read_transaction`). The serialization library has two readers
+  of a packed value. The CHECKED one holds the bytes to their structure and to
+  everything the type DECLARES: a cap on the encoded size, a bound on a member's
+  length, an order, an invariant (`from_pssz`). The TRUSTED one holds them to their
+  structure only (`try_from_pssz_trusted`); it is for bytes a program wrote itself.
+  The check reads a transaction that came in a block with the checked reader, at the
+  door of the block and where `before_runs` begins, on a node that checks and on one
+  that runs no code of a claim alike. A transaction whose bytes that reader refuses
+  is refused by every kind of node, at the same place, as `invalid transaction:` and
+  the reader's words. It is also the reader the library makes the action for a claim's
+  code with (`make_verify_of`), which is therefore never the first to refuse.
+  - Why it matters. As first built the check read with the trusted reader, and only
+    `make_verify_of`, which a node that runs no code never reaches, with the checked
+    one. `Transaction` and what it holds (`Tapos`, `Action`, `Claim`, the numbers of
+    accounts and methods, the bytes) declare nothing today, so the two readers took
+    the same bytes and no block was judged differently. With a bound declared there
+    they part: a node that checks refuses in the library, before any run and in B0a's
+    words, a transaction that a node that runs none takes. SHOWN ONCE, by a bound of
+    one claim planted on `Transaction` and taken out again: a block of one transaction
+    with two claims within their budget was executed by the node that runs none, with
+    the proofs section and without, and refused by the node that checks (`proofs and
+    claims must have same size`); with the one reader, refused by all three as
+    `invalid transaction: pssz: BoundedList overflow`.
+  - No test holds this on the tree as it is, and none honest can: what tells the two
+    readers apart is a declaration, and there is none. A declaration added to one of
+    those types is a change of consensus; the block above is the case to try it with
+    (the row `two claims within their budget` of 25a, written by the fast write).
+  - Where the trusted reader still reads a transaction, and decides nothing the check
+    decides: in the block's execution of it, after the check, on bytes the checked
+    reader took (the value is the same: the flags, the budget and the number of claims
+    for G6, the form of the node's own transaction at the start of a block, the
+    genesis transaction); and in the count of proofs against claims that a producer's
+    queue and the tester make at their own doors before they enter the check, which
+    reads the transaction again.
 - **What a check costs a node: at most the budget, on every path but one** (BUILT in the
   Rust node; `the_work_for_a_transactions_proofs_is_within_the_budget_it_states`). THE
   WORK A NODE DOES FOR THE PROOFS OF ONE TRANSACTION IS BOUNDED BY THE BUDGET THE
@@ -4833,7 +4852,7 @@ pages of an instance not drawn, made with and grown by).
     proofs; and with the pages an instance is made with not drawn: the block of a
     transaction over its budget, applied.)
 25a. `a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_run`
-    (4.3): twenty-nine blocks, each made by a producer that did not check its
+    (4.3): thirty blocks, each made by a producer that did not check its
     transactions' proofs, and each answered by three nodes built alike: one that takes
     the producers' word, given the block with its proofs section; the same, given it
     without; and one that checks. Each is given to the node's own function for a block's
@@ -4869,8 +4888,10 @@ pages of an instance not drawn, made with and grown by).
       a claim that names no code; no claim and a change of the pair): refused by all
       three. With the second changing the pair by a claim, and with two within the
       rules: applied by all three.
-    - No claim, the budget 0 and a block not held; a claim within its budget: applied
-      by all three.
+    - No claim, the budget 0 and a block not held; a claim within its budget; two
+      claims within their budget: applied by all three. (The last is the block that
+      showed the two readers of 4.3 apart, under a bound planted on `Transaction` for
+      the showing: "One reader decides".)
 
     (Seen failing with the node as it was, which asked only B0a there: the first four
     blocks applied, with the section and without. Then with the node that asked B1, B0,
