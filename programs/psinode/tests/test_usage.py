@@ -446,6 +446,10 @@ class TestUsage(unittest.TestCase):
         self.assertEqual(asks({**cookie, **page_of('x-usage')}), 'account:alice')
         # A page of another host
         self.assertEqual(asks({**cookie, **page_of(SERVICE)}), 'ip:' + address)
+        # ... and a page that has no origin to name: a browser writes "null"
+        # for a sandboxed frame, and for a form sent on by a redirect across
+        # hosts. That is not this host's own page either.
+        self.assertEqual(asks({**cookie, 'Origin': 'null'}), 'ip:' + address)
 
     @testutil.psinode_test
     def test_cookie_by_another_hosts_page_that_names_no_origin(self, cluster):

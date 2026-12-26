@@ -96,6 +96,10 @@ class TestConnect(unittest.TestCase):
         self.assertTrue(await opens(cookie))
         # The cookie with a socket that a page of another host opens: nobody
         self.assertEqual(await refused({**cookie, **page}), 401)
+        # ... and one opened by a page that has no origin to name (a
+        # sandboxed frame: a browser writes "null"), which is not this
+        # host's own page either
+        self.assertEqual(await refused({**cookie, 'Origin': 'null'}), 401)
 
 if __name__ == '__main__':
     testutil.main()
