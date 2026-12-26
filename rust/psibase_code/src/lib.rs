@@ -157,8 +157,8 @@ pub fn compress_code(module: &[u8]) -> Vec<u8> {
 /// bytes than [`compress_code`] gives, so another hash and another id.
 /// That is no promise: bytes that neither setting can compress CAN come
 /// out the same from both (a test holds that they do at the eight sizes
-/// it tries from 1 to 262,144 bytes, and that at 262,145 bytes they do
-/// not). Code that is published is made by [`compress_code`].
+/// it tries from 1 to 262,144 bytes). Code that is published is made by
+/// [`compress_code`].
 pub fn compress_code_quick(module: &[u8]) -> Vec<u8> {
     compress_code_at(module, 2)
 }
@@ -332,11 +332,12 @@ mod tests {
     /// first bits than that form's, so other bytes.
     ///
     /// AGAINST EACH OTHER: the same bytes at every size tried up to
-    /// 262,144 bytes. At 262,145 bytes they differ: the published setting
-    /// writes more than one piece there. So "the same" can happen and is
-    /// no rule, and nothing may lean on it beyond what is held here. (The
-    /// last assertion holds only that the sentence "not of every such
-    /// module" is true of this encoder; no code relies on it.)
+    /// 262,144 bytes. Nothing is held of a larger size. (One byte more
+    /// and this version of the encoder was seen to give other bytes at
+    /// the published setting than at the quick one. That is not asserted:
+    /// no fault of this crate could turn it red, and another version of
+    /// the encoder could.) So "the same" can happen and is no rule, and
+    /// nothing may lean on it beyond what is held here.
     #[test]
     fn what_the_compressors_make_of_bytes_that_do_not_compress() {
         for len in [
@@ -352,12 +353,6 @@ mod tests {
                 assert_ne!(quick, kept, "{len} bytes");
                 assert_eq!(stored_module(&quick, len as u32).as_ref(), Ok(&module));
             }
-        }
-        let module = noise(262_145);
-        let (quick, published) = (compress_code_quick(&module), compress_code(&module));
-        assert_ne!(quick, published);
-        for code in [quick, published] {
-            assert_eq!(stored_module(&code, 262_145).as_ref(), Ok(&module));
         }
     }
 

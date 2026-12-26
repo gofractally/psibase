@@ -130,9 +130,9 @@ namespace psibase
    /// otherwise the encoder's highest quality, for code that is published.
    /// As a rule the two give different bytes, so different hashes. That
    /// is no promise: bytes that neither can compress can come out the
-   /// same from both (seen at eight sizes from 1 to 262,144 bytes, and
-   /// not at 262,145; a test of `rust/psibase_code` holds both). Either way
-   /// the stream states a window fitted to the module
+   /// same from both (seen at eight sizes from 1 to 262,144 bytes; a test
+   /// of `rust/psibase_code` holds it). Either way the stream states a
+   /// window fitted to the module
    /// (doc/consensus/claims.md, section 5, "The window").
    StatedCode compressCode(std::span<const char> module, bool quick);
 #endif
