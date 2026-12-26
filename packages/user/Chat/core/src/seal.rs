@@ -5,7 +5,8 @@
 //! HKDF(ECDH(eph, the recipient's enc key)). The whole envelope is signed
 //! by the sender.
 
-use crate::keys::{self, digest, Identity, PinnedKey};
+use crate::keys::{self, sha256, Identity, PinnedKey};
+use crate::label::{digest, Label};
 use crate::wire::{
     self, Account, Message, Sealed, SealedHeader, Slot, WireError, MAX_SEALED, MAX_SLOTS,
     SUITE_P256,
@@ -16,9 +17,7 @@ use hkdf::Hkdf;
 use sha2::Sha256;
 use zeroize::Zeroizing;
 
-pub const DOMAIN_SEALED: &[u8] = b"psibase chat/1/sealed";
 pub const INFO_SLOT: &[u8] = b"psibase chat/1/slot";
-const SALT_RANDOM: &[u8] = b"psibase chat/1/seal-random";
 
 /// Random bytes one `seal` takes.
 pub const SEAL_RANDOM: usize = 64;
@@ -70,14 +69,14 @@ fn header_aad(sealed: &Sealed) -> Result<[u8; 32], WireError> {
         eph: sealed.eph,
         slots: sealed.slots.clone(),
     };
-    Ok(digest(b"", &wire::pack(&header)?))
+    Ok(sha256(&wire::pack(&header)?))
 }
 
 /// What the sender signs: SHA-256("psibase chat/1/sealed" | pssz(Sealed with sig zeroed)).
 pub fn signed_digest(sealed: &Sealed) -> Result<[u8; 32], WireError> {
     let mut unsigned = sealed.clone();
     unsigned.sig = [0u8; 64];
-    Ok(digest(DOMAIN_SEALED, &wire::pack(&unsigned)?))
+    Ok(digest(Label::Sealed, &wire::pack(&unsigned)?))
 }
 
 /// Seals `message` from `from` to every key of `recipients` (the sender
@@ -107,7 +106,7 @@ pub fn seal(
     }
     let plain = Zeroizing::new(wire::pack(message).map_err(|_| SealError::TooLarge)?);
 
-    let hk = Hkdf::<Sha256>::new(Some(&digest(SALT_RANDOM, &plain[..])), random);
+    let hk = Hkdf::<Sha256>::new(Some(&digest(Label::SealRandom, &plain[..])), random);
     let eph_secret = keys::scalar(&hk, b"eph");
     let eph = keys::compress(&eph_secret.public_key());
     let mut content_key = Zeroizing::new([0u8; 32]);

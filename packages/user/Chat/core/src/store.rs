@@ -2,7 +2,7 @@
 //! key for the row's place, with the place (table, key) as AAD. A row
 //! opens only where it was written.
 
-use crate::keys::digest;
+use crate::keys::sha256;
 use crate::wire::{self, Row, RowAad, MAX_ROW};
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
@@ -32,7 +32,7 @@ fn place(
         key: key.to_vec(),
     })
     .map_err(|_| StoreError::TooLarge)?;
-    let aad = digest(b"", &aad);
+    let aad = sha256(&aad);
     let mut row_key = Zeroizing::new([0u8; 32]);
     Hkdf::<Sha256>::new(None, store_key)
         .expand_multi_info(&[INFO_ROW, &aad], &mut *row_key)

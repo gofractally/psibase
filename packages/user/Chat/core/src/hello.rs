@@ -10,13 +10,10 @@
 //! replayed `Hello` cannot be followed by a `Proof`, which covers the
 //! fresh nonce of the other side.
 
-use crate::keys::{digest, verify_digest, Identity, PinnedKey};
+use crate::keys::{verify_digest, Identity, PinnedKey};
+use crate::label::{digest, Label};
 use crate::wire::{self, Account, CallBind, CallBindSigned, Hello, Proof, SignedHello, Transcript};
 use crate::Id;
-
-pub const DOMAIN_HELLO: &[u8] = b"psibase chat/1/hello";
-pub const DOMAIN_PROOF: &[u8] = b"psibase chat/1/proof";
-pub const DOMAIN_CALLBIND: &[u8] = b"psibase chat/1/callbind";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HelloError {
@@ -36,7 +33,7 @@ pub enum HelloError {
 
 fn hello_digest(hello: &Hello) -> [u8; 32] {
     digest(
-        DOMAIN_HELLO,
+        Label::Hello,
         &wire::pack(hello).expect("a Hello is fixed-size"),
     )
 }
@@ -47,7 +44,7 @@ fn proof_digest(signer: &Hello, peer: &Hello) -> [u8; 32] {
         peer: peer.clone(),
     };
     digest(
-        DOMAIN_PROOF,
+        Label::Proof,
         &wire::pack(&transcript).expect("a Transcript is fixed-size"),
     )
 }
@@ -139,7 +136,7 @@ fn bind_digest(account: Account, version: u32, bind: &CallBind) -> [u8; 32] {
         fp_remote: bind.fp_remote,
     };
     digest(
-        DOMAIN_CALLBIND,
+        Label::CallBind,
         &wire::pack(&signed).expect("a CallBindSigned is fixed-size"),
     )
 }

@@ -1,13 +1,11 @@
 //! Conversation ids.
 
+use crate::label::{digest, Label};
 use crate::wire::Account;
 use crate::Id;
-use sha2::{Digest, Sha256};
 
-pub const DOMAIN_DM: &[u8] = b"psibase chat/1/dm";
-pub const DOMAIN_GROUP: &[u8] = b"psibase chat/1/group";
-
-fn first16(hash: [u8; 32]) -> Id {
+/// The first 16 bytes of a digest: an id.
+pub(crate) fn first16(hash: [u8; 32]) -> Id {
     let mut out = [0u8; 16];
     out.copy_from_slice(&hash[..16]);
     out
@@ -16,11 +14,10 @@ fn first16(hash: [u8; 32]) -> Id {
 /// The conversation of two accounts (or of one with itself): the first 16
 /// bytes of SHA-256("psibase chat/1/dm" | min | max), accounts as u64 LE.
 pub fn dm(a: Account, b: Account) -> Id {
-    let mut h = Sha256::new();
-    h.update(DOMAIN_DM);
-    h.update(a.min(b).to_le_bytes());
-    h.update(a.max(b).to_le_bytes());
-    first16(h.finalize().into())
+    let mut bytes = [0u8; 16];
+    bytes[..8].copy_from_slice(&a.min(b).to_le_bytes());
+    bytes[8..].copy_from_slice(&a.max(b).to_le_bytes());
+    first16(digest(Label::Dm, &bytes))
 }
 
 /// The id of a group: the first 16 bytes of
@@ -28,9 +25,8 @@ pub fn dm(a: Account, b: Account) -> Id {
 /// random bytes the creator chose. Derived, so that no group's id can be
 /// the id of a 1:1 conversation.
 pub fn group(creator: Account, salt: &[u8; 16]) -> Id {
-    let mut h = Sha256::new();
-    h.update(DOMAIN_GROUP);
-    h.update(creator.to_le_bytes());
-    h.update(salt);
-    first16(h.finalize().into())
+    let mut bytes = [0u8; 24];
+    bytes[..8].copy_from_slice(&creator.to_le_bytes());
+    bytes[8..].copy_from_slice(salt);
+    first16(digest(Label::Group, &bytes))
 }

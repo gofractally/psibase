@@ -34,7 +34,7 @@ The helper is two modules of `rust/psibase_client_plugin` (a plugin and a view a
 - `src/message_calls.rs` — the pairing of a request with its replies (§7). On its own so it can be taken out.
 
 The file is written by a test (`UPDATE_SCHEMA=1 cargo test -p chat-core --test schema`), committed
-(`site-settings/message-schema`, 28,120 bytes) and compared by the same test on every run: a change to a
+(`site-settings/message-schema`, 29,491 bytes) and compared by the same test on every run: a change to a
 message type that is not also a change to the published file fails.
 
 ## 3. The envelope
@@ -76,7 +76,7 @@ Each type is declared one or the other, and the helper refuses the mismatch both
 a sealed type sent clear, a clear type claiming to be sealed. A reader of the schema can therefore see what
 an observer of the carrier sees.
 
-Chat's types (`core/src/schema.rs`, app `chat`, version 1):
+Chat's types (`core/src/schema.rs`, app `chat`, version 3):
 
 | type | | what protects it |
 |---|---|---|
@@ -84,12 +84,17 @@ Chat's types (`core/src/schema.rs`, app `chat`, version 1):
 | `intro` | sealed | sealed to the recipient's pinned key; holds an `introduction` |
 | `knock`, `welcome` | clear | signed with the sender's chain-registered key; no content (§9) |
 | `room-line` | clear | a public room's line: signed by its author, readable by anyone by design |
+| `room-note` | clear | a note on a message of a public room (it is taken back; it is the pinned one, or none is): signed by its author, readable by anyone by design. The signature says who wrote the note, not that they may: what a device believes of a line or a note, and passes on, is decided in `core/src/room.rs` |
+| `room-ask`, `room-answer` | clear | one device's ask of another for a public room's earlier messages, or for the notes made while it was away, and the answer. Unsigned, because nothing is believed for their sake: every line and note in an answer is signed by its own author and judged by the asker like any other, the asker takes only what it asked for, and what an answer says beyond them (that it left nothing out, that the room starts there) is one peer's word |
 | `hello`, `proof` | clear | the channel handshake; they carry public keys and proofs only |
 | `part`, `typing`, `ack`, `call`, `call-offer`, `call-answer`, `call-bind`, `summary`, `have`, `want`, `fetched`, `state` | clear in the envelope | only ever on an already encrypted channel between two verified ends (the carrier rule below) |
 
 Which type may ride which carrier is also declared once (`Carrier::takes`): the mailbox takes `mail` only;
-`dock.peer` takes `intro`, `knock`, `welcome`, and `part`; a channel takes everything but those three and
-`room-line`. A type on the wrong carrier is refused.
+`dock.peer` takes `intro`, `knock`, `welcome`, and `part`; a channel takes everything but those three,
+`room-line`, `room-note`, `room-ask` and `room-answer`; a room's carrier takes those four and nothing else. A type
+on the wrong carrier is refused. A frame of a room's carrier is as large as a channel's (16 KiB): an answer with
+earlier messages fills one (at most 16320 bytes, 64 lines and 65 notes), and a line and a note keep their own
+bounds inside it.
 
 `part` THROUGH `dock.peer` is the one case of a `part` outside a verified channel, and it carries one thing
 only: the pieces of a sealed `intro` that is larger than the introducer passes in one blob (4096 bytes; an
@@ -107,6 +112,39 @@ it is dropped and acknowledged.
 Additive. One number for the whole schema, raised when a type is added. A receiver handed a higher version
 reads a type it knows by its own definition and refuses a name it does not know. A type's meaning never
 changes under its name: a changed message is a new name.
+
+**One type was changed in place, and why that broke nothing.** `room-line` gained `after`: at most 3 ids of the
+newest messages of the room that the writer's device held when it wrote the line, inside what the line signs, so
+that a reader can tell that a message named by a line it holds is missing. That is a changed type under an old
+name, which the rule above forbids. It was done once because no client has ever sent a `room-line` (§10): there
+is no older line and no older reader of one. The number stayed 1 for it.
+
+**Version 2** adds `room-note`: one more name, as the rule says. Every envelope Chat packs says version 2 from
+then on; a reader of version 1 reads each type it knows as before, and refuses `room-note` as a name it does not
+know.
+
+**Two more changes in place, for the same reason.** No client has ever sent a `room-line` or a `room-note` (§10):
+there is no older one and no older reader of one, and the number stays 2. `room-line`: the `id` its writer picked
+is gone, and `salt`, 16 random bytes of the writer, stands in its place. A line's id is computed by every device
+from the line's author and from what the author signed (`core/src/clear.rs`, `room_line_id`). `room-note`: its own
+`id` is gone too (computed the same way, under a label of the notes' own); and "taken back" names its line by a
+record: the line's id and, when the line's own author takes it back, the 32 bytes that author signed, by which
+anybody sees that the note's author wrote the line. And `room-line` gained `expire`: the seconds after which the
+line ends by its writer's own wish, 0 for none of its own; when a line ends is one function, `line_end` in
+`core/src/room.rs`.
+
+**Version 3** adds `room-ask` and `room-answer`: two more names, as the rule says, and the call `earlier` that
+pairs them. Every envelope Chat packs says version 3 from then on. `room-line` and `room-note` did not change
+with it: a room's name is one type in the Rust code now (`RoomName`), and it packs as the text it was.
+
+**One more change in place, for the same reason.** No client has ever sent a `room-ask` (§7): there is no older
+one and no older answerer of one, and the number stays 3. No field of `room-ask` or `room-answer` changed and
+both pack as they did. What changed is what one value says: `most` 0 with a range is AN ASK FOR NOTES ALONE, by
+which a device that was away asks for the notes made since. It is answered with no line and with the notes
+inside the range the newest first, whatever they say, a note's place being its time and then its id; an answer
+of 65 notes may have more under the last, and the asker asks that peer on from there. Before, such an ask was
+answered with the notes in the order of their kinds, which cannot be asked on (`ROOMS-DESIGN.md` section 12; the
+rule is in `core/src/held.rs`).
 
 ## 6. What the dock checks — STRICT OR WARN AWAITS THE OWNER
 
@@ -140,7 +178,9 @@ live only. It documents what answers what; it promises no answer.
 - A call is never queued: an envelope with an `id` is refused on the mailbox path.
 
 Chat declares `knock: knock -> welcome`, `call: call-offer -> call-answer`, `sync: summary -> have`,
-`fetch: want -> fetched`. In use: `knock` (through the dock), and `sync` and `fetch` over a data channel between
+`fetch: want -> fetched`, `earlier: room-ask -> room-answer` (a room's lines and notes are kept by every device
+and are no call's half; the ask and its answer are kept by nobody, so they alone carry an `id` on a room's
+carrier; no client sends them yet). In use: `knock` (through the dock), and `sync` and `fetch` over a data channel between
 two devices of one account (`client-plugin/src/direct.rs`: each device asks the other what it holds of a space
 and then for what it lacks; a `have` list longer than one frame goes on in plain `have` frames after the reply).
 `call` is for the calls, which are not built.
@@ -189,4 +229,4 @@ Open:
   type is sent and taken by the direct carrier (DESIGN.md, "Transport": as built).
 - Chat's CLI view decodes nothing yet; `describe` exists and is tested for it.
 - The stable id and name of one's own instances (§8).
-- The room line is a type with sign and verify; nothing sends one.
+- The room line and the room note are types with sign and verify; nothing sends one.

@@ -1,7 +1,8 @@
 //! Chat's core: all of its cryptography, every wire and stored format
 //! (pssz, by psio's derives), the group membership log, the
-//! last-writer-wins state map, the receive rules and the direct-channel
-//! handshake.
+//! last-writer-wins state map, the receive rules, the direct-channel
+//! handshake, what a device believes of a public room's lines and of
+//! the notes on them, and what it keeps of the room.
 //!
 //! Nothing here touches a host, a chain, a clock or a source of
 //! randomness: a caller passes the time and the random bytes. So the same
@@ -15,12 +16,15 @@
 pub mod clear;
 pub mod conv;
 pub mod group;
+pub mod held;
 pub mod hello;
 pub mod keys;
+pub mod label;
 pub mod order;
 pub mod parts;
 pub mod receive;
 pub mod recon;
+pub mod room;
 pub mod schema;
 pub mod seal;
 pub mod state;

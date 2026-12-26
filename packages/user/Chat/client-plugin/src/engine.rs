@@ -25,6 +25,7 @@ use chat_client_api::{self as api, events};
 use chat_core::clear;
 use chat_core::group::{self, Applied, Group, GroupError};
 use chat_core::keys::{valid_key, Key};
+use chat_core::label::Label;
 use chat_core::order;
 use chat_core::receive::{receive, Lookup, Membership, Received, Reject};
 use chat_core::schema::{self, Carrier, ChatWire, Messages};
@@ -95,7 +96,7 @@ pub struct Core {
     /// Mails to acknowledge.
     pub acks: Vec<u64>,
     /// THE MAILS OF THE INBOX THAT WERE HANDLED HERE: each one's id, and the digest of its bytes
-    /// ([`HANDLED`]). A mail stays in the inbox until its acknowledgement lands. Met again meanwhile
+    /// ([`handled_mark`]). A mail stays in the inbox until its acknowledgement lands. Met again meanwhile
     /// (`catch_up` reads the inbox from its first page), it is known by these BEFORE it is opened, and is
     /// not opened again ([`process`]). By its bytes too: the ids are a counter of the service's, so after
     /// a fork an id may be another mail's, which must be opened. An id is let go of when the chain says
@@ -1465,8 +1466,10 @@ pub enum Source {
     Own,
 }
 
-/// What the digest of a handled mail's bytes is made under ([`Core::handled`]).
-const HANDLED: &[u8] = b"psibase chat/1/handled";
+/// What a handled mail's bytes are known by ([`Core::handled`]).
+fn handled_mark(bytes: &[u8]) -> [u8; 32] {
+    chat_core::keys::digest(Label::Handled, bytes)
+}
 
 /// One envelope that came by the chain's mailbox: `mail` is its id in the
 /// inbox (none: it is not there, a call handed it in). It is placed, and
@@ -1477,7 +1480,7 @@ const HANDLED: &[u8] = b"psibase chat/1/handled";
 pub async fn process(mail: Option<u64>, bytes: &[u8]) {
     let Ok(identity) = identity() else { return };
     let guard = lock().await;
-    let mark = mail.map(|id| (id, chat_core::keys::digest(HANDLED, bytes)));
+    let mark = mail.map(|id| (id, handled_mark(bytes)));
     let known =
         mark.is_some_and(|(id, digest)| with(|core| core.handled.get(&id) == Some(&digest)));
     // (None: it was placed before, and is not placed again.)
@@ -2465,10 +2468,17 @@ pub async fn author(identity: &Identity, conv: &Id, what: What) -> Result<()> {
     Ok(())
 }
 
+/// What an operation that was issued again is known by, while this instance
+/// lives: SHA-256 of the conversation's id and then the packed operation,
+/// with no label.
+fn reissue_mark(conv: &Id, what: &What) -> [u8; 32] {
+    chat_core::keys::sha256(&[&conv[..], &psio::to_pssz(what)[..]].concat())
+}
+
 /// Operations of the user's own that a fork dropped are issued again, once.
 async fn reissue(identity: &Identity, conv: &Id, redo: Vec<What>) -> Result<()> {
     for what in redo {
-        let mark = chat_core::keys::digest(conv, &psio::to_pssz(&what));
+        let mark = reissue_mark(conv, &what);
         if !with(|core| core.reissued.insert(mark)) {
             continue;
         }
@@ -3938,5 +3948,25 @@ pub async fn follow() -> Result<()> {
         if !heard {
             let _ = host::sleep(2_000).await;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chat_core::keys::sha256;
+
+    /// By the label's text as it is written here, and SHA-256.
+    #[test]
+    fn a_handled_mail_is_marked_under_the_handled_label() {
+        let input = [&b"psibase chat/1/handled"[..], b"a mail"].concat();
+        assert_eq!(handled_mark(b"a mail"), sha256(&input));
+    }
+
+    #[test]
+    fn an_operation_issued_again_is_marked_by_a_hash_with_no_label() {
+        let (conv, what) = ([3u8; 16], What::Leave);
+        let input = [&conv[..], &psio::to_pssz(&what)[..]].concat();
+        assert_eq!(reissue_mark(&conv, &what), sha256(&input));
     }
 }

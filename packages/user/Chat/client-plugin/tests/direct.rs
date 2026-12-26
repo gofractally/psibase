@@ -73,7 +73,7 @@ fn description(what: &str, cid: &str, pad: usize) -> String {
 }
 
 fn fingerprint(cid: &str, node: usize) -> Vec<u8> {
-    chat_core::keys::digest(cid.as_bytes(), &[node as u8]).to_vec()
+    chat_core::keys::sha256(&[cid.as_bytes(), &[node as u8]].concat()).to_vec()
 }
 
 impl<'a> Net<'a> {

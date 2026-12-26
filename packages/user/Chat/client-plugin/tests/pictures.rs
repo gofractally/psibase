@@ -4,7 +4,7 @@
 mod common;
 use chat_client_plugin::api::{OutPicture, Picture, MAX_PICTURE_BYTES};
 use chat_core::group::Group;
-use chat_core::keys::digest;
+use chat_core::keys::sha256;
 use chat_core::wire::{Body, GroupPicture, Message, PictureRef, What};
 use chat_core::{seal, Identity};
 use common::*;
@@ -41,7 +41,7 @@ fn pixels(seed: u8, len: usize) -> Vec<u8> {
 }
 
 fn hash_of(bytes: &[u8]) -> String {
-    hex(&digest(b"", bytes))
+    hex(&sha256(bytes))
 }
 
 fn hex(bytes: &[u8]) -> String {
