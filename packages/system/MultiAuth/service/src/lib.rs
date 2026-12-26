@@ -2003,12 +2003,17 @@ pub mod service {
         read::record(sender).map_or(Vec::new(), |record| read::set_of(&record).approvers())
     }
 
+    /// The number asked: `control` for a method that changes control (or
+    /// a pattern that can), `needed` for any other method. WITH NO METHOD
+    /// NAMED THE QUESTION IS ABOUT EVERY ACTION (`psibase::auth::is_auth`),
+    /// the control actions among them: the larger of the two.
     fn needed_for_method(set: &MemberSet, method: &Option<ServiceMethod>) -> usize {
         match method {
             Some(method) if is_control_pattern(method.service, method.method) => {
                 set.control as usize
             }
-            _ => set.needed as usize,
+            Some(_) => set.needed as usize,
+            None => set.needed.max(set.control) as usize,
         }
     }
 
@@ -2031,10 +2036,18 @@ pub mod service {
     ///
     /// FROM A WALK AT MOST ONE SEAT IS COUNTED. The answer is yes only
     /// where
-    /// - the account itself is among them, for what `needed` may do (as it
-    ///   was: gofractally/psibase#2666); or
+    /// - the account itself is among them, for what `needed` may do: a
+    ///   method that is named and changes no control
+    ///   (gofractally/psibase#2666); or
     /// - the number asked (`needed`, or `control` for a change of control)
     ///   is at most 1, and at least one Approve member is among them.
+    ///
+    /// WITH NO METHOD NAMED the question is about every action, the control
+    /// actions among them: the number asked is the larger of the two, and
+    /// the account's own word is not taken, as it is not for a control
+    /// action. (Answered at `needed` with the own word taken, one member
+    /// of an account that needs one, and two for a change of control,
+    /// stood behind "all actions".)
     ///
     /// The reason: a walk cannot tell two acts of two people from one act
     /// of one person behind two members (an account that a member owns).
@@ -2062,10 +2075,12 @@ pub mod service {
             // The account itself stands behind the question (it accepted a
             // staged transaction, by a route that does not say with how
             // many approvals): that is enough for what `needed` may do, and
-            // for nothing else (gofractally/psibase#2666). For anything
-            // else its members are looked at as if it had not.
+            // for nothing else (gofractally/psibase#2666): not for a
+            // control action, and not where no method is named, which asks
+            // about every action. For anything else its members are looked
+            // at as if it had not.
             if authorizers.contains(&sender)
-                && !matches!(&method, Some(m) if is_control_pattern(m.service, m.method))
+                && matches!(&method, Some(m) if !is_control_pattern(m.service, m.method))
             {
                 return true;
             }
@@ -2075,14 +2090,22 @@ pub mod service {
     }
 
     /// Whether the rejecters a walk found close the question for `sender`.
-    /// By the rule of `isAuthSys` A WALK GIVES ONE SEAT, however many
-    /// members it found behind whoever rejected. The answer is yes only
-    /// where
+    ///
+    /// THE ACCOUNT'S OWN WORD REJECTS: yes where the account itself is
+    /// among `rejecters`, whatever the method. A refusal needs no control
+    /// rule; the account rejects by a transaction of its own with enough
+    /// keys or by a proposal of its own. (Without this, where not every
+    /// seat is needed nothing closed what was asked for the account.)
+    ///
+    /// Otherwise, by the rule of `isAuthSys`, A WALK GIVES ONE SEAT,
+    /// however many members it found behind whoever rejected. The answer
+    /// is yes only where
     /// - an Approve member that is an account is among `rejecters`
     ///   (nobody rejecting closes nothing); and
     /// - with that one seat taken away, fewer approving seats are left
-    ///   than the number asked. The seats are EVERY approving seat of the
-    ///   record, its keys included (`approving_seats`): the ones
+    ///   than the number asked (`needed_for_method`: the larger of the two
+    ///   where no method is named). The seats are EVERY approving seat of
+    ///   the record, its keys included (`approving_seats`): the ones
     ///   `validate` counts toward `needed`.
     ///
     /// (Weighed against the accounts alone, an account of one account and
@@ -2096,6 +2119,9 @@ pub mod service {
         method: Option<ServiceMethod>,
     ) -> bool {
         read::record(sender).is_some_and(|record| {
+            if rejecters.contains(&sender) {
+                return true;
+            }
             let set = read::set_of(&record);
             set.count_among(&rejecters) >= 1
                 && 1 + needed_for_method(&set, &method) > approving_seats(&set)
