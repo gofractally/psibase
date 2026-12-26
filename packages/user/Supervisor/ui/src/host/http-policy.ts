@@ -1,3 +1,5 @@
+import { accountRoutes, checkAccountRequest } from "./github-policy";
+
 // Rules shared by the supervisor frame and its network-only child.
 // An app selects a stored policy by name and version. It never supplies
 // an absolute request URL, credentials, a redirect policy or a proxy.
@@ -35,6 +37,7 @@ function pathOnly(path: unknown, route = false): string {
     }
     // Encoded separators are valid in branch names. Never match on a
     // decoded prefix, and reject traversal even across such separators.
+    // eslint-disable-next-line no-control-regex -- Reject decoded control bytes in paths.
     if (/[\\?#%;\x00-\x1f\x7f]/.test(decoded) || decoded.includes("//") || decoded.split("/").some((part) => part === "." || part === "..")) return bad();
     return raw;
 }
@@ -45,6 +48,7 @@ export function checkedPolicy(raw: unknown): HttpPolicy {
         typeof raw.label !== "string" ||
         !raw.label.trim() ||
         raw.label.length > 160 ||
+        // eslint-disable-next-line no-control-regex -- Approval labels must not contain control bytes.
         /[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/.test(raw.label) ||
         typeof raw.delegated !== "boolean" ||
         !(raw.auth === "bearer" || raw.auth === "x-api-key" || raw.auth === "none") ||
@@ -78,7 +82,8 @@ export function checkedInput(policy: HttpPolicy, input: unknown): HttpInput {
     if (!record(input) || typeof input.path !== "string" || typeof input.method !== "string") return bad();
     const { method, path } = input;
     const p = pathOnly(path);
-    if (!policy.routes.some((r) => r.method === method && (p === r.path || (r.prefix && p.startsWith(r.path.endsWith("/") ? r.path : r.path + "/")))))
+    const account = accountRoutes(policy);
+    if (!account && !policy.routes.some((r) => r.method === method && (p === r.path || (r.prefix && p.startsWith(r.path.endsWith("/") ? r.path : r.path + "/")))))
         return bad();
     const url = new URL(path, policy.origin);
     if (url.origin !== policy.origin || url.pathname !== p || url.hash || url.username || url.password) return bad();
@@ -102,5 +107,7 @@ export function checkedInput(policy: HttpPolicy, input: unknown): HttpInput {
     if (body !== undefined && (typeof body !== "string" || (method === "GET" && body !== "") || new TextEncoder().encode(body).length > HTTP_LIMIT))
         return bad();
     if (method !== "GET" && !headers["content-type"]) headers["content-type"] = "application/json";
-    return { method, path, headers, ...(method !== "GET" && typeof body === "string" ? { body } : {}) };
+    const result = { method, path, headers, ...(method !== "GET" && typeof body === "string" ? { body } : {}) };
+    if (account) checkAccountRequest(policy, result);
+    return result;
 }

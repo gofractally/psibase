@@ -374,3 +374,107 @@ describe("Apple Intelligence", () => {
         expect(never).not.toHaveBeenCalled();
     });
 });
+
+describe("GitHub account credentials", () => {
+    const slot = "github-account";
+    const caller = { ...owner, via: "github", app: "github" };
+    const repo = "/repos/:owner/:repo";
+    const reader: HttpPolicy = {
+        label: "All repositories",
+        origin: "https://api.github.com",
+        auth: "bearer",
+        delegated: true,
+        routes: [
+            { method: "GET", path: "/user/repos" },
+            { method: "GET", path: repo },
+            ...["branches", "commits", "compare", "git/ref/heads", "git/commits", "git/trees", "git/blobs"].map((suffix) =>
+                ({ method: "GET", path: repo + "/" + suffix, prefix: true })),
+        ],
+    };
+    const writer: HttpPolicy = {
+        ...reader,
+        routes: [
+            ...reader.routes,
+            ...["commits", "trees", "blobs", "refs"].map((type) => ({ method: "POST", path: repo + "/git/" + type })),
+            { method: "PATCH", path: repo + "/git/refs/heads", prefix: true },
+        ],
+    };
+    const list = "/user/repos?per_page=100&page=2&sort=full_name&direction=asc";
+    const sha = "a".repeat(40);
+    const grant = { ...ready, policy: reader, name: slot };
+
+    it.each(["github", "pside"])("keeps the exact repository token format for %s", async (app) => {
+        const { run, vault } = harness();
+        const exact = { ...reader, routes: [{ method: "GET", path: "/repos/one/demo" }] };
+        const stamped = { ...owner, via: app, app };
+        vault.mockResolvedValueOnce({ ok: true, value: { name: "github-a", state: "pending" } });
+        await run({ ...setup, policy: { ...exact, token: { prefix: "fake" } }, name: "github-a" }, stamped);
+        expect(vault).toHaveBeenCalledWith(expect.objectContaining({ request: {
+            ...setup, name: "github-a", policy: { ...exact, token: { prefix: "github_pat_", label: "GitHub fine-grained token" } },
+        } }));
+        expect(() => checkedInput(exact, { method: "GET", path: "/repos/two/demo" })).toThrow();
+    });
+
+    it("checks the broker identity, token slot, API and exact operations before prompting", async () => {
+        const { vault, run, show } = harness();
+        const cmd = { ...setup, name: slot, policy: reader };
+        await expect(run(cmd, owner)).rejects.toThrow();
+        await expect(run({ ...cmd, name: "github-a" }, caller)).rejects.toThrow();
+        for (const patch of [
+            { origin: "https://example.org" }, { auth: "none" }, { delegated: false },
+            { routes: [{ method: "GET", path: "/repos", prefix: true }] },
+            { routes: [...reader.routes, { method: "GET", path: "/user" }] },
+            { routes: [{ method: "GET", path: "/user/repos", prefix: true }, ...reader.routes.slice(1)] },
+        ]) await expect(run({ ...cmd, policy: { ...reader, ...patch } }, caller)).rejects.toThrow();
+        expect(vault).not.toHaveBeenCalled();
+        vault.mockResolvedValueOnce({ ok: true, value: { name: slot, state: "pending" } });
+        await run(cmd, caller);
+        expect(show).toHaveBeenCalledWith(caller, ticket);
+        expect(vault).toHaveBeenCalledWith(expect.objectContaining({ request: {
+            ...cmd, policy: expect.objectContaining({
+                label: expect.stringContaining("list and fetch across all repositories"),
+                token: { prefix: "github_pat_", label: "GitHub fine-grained token" },
+            }),
+        } }));
+    });
+
+    it("checks a delegated operation before debit and gives the caller only the network response", async () => {
+        const { run, vault, send } = harness();
+        vault.mockResolvedValue({ ok: true, value: grant });
+        const read = (path: string) => run({ action: "request", method: "GET", version, name: slot, path }, { ...caller, app: "pside" });
+        await expect(read("/repos/alice/private/hooks")).rejects.toThrow();
+        expect(vault).toHaveBeenCalledTimes(1);
+        expect(send).not.toHaveBeenCalled();
+        for (const path of [list, "/repos/team-one/a", "/repos/other/demo/git/trees/" + sha + "?recursive=1"]) {
+            expect(JSON.parse(await read(path))).toEqual(result);
+            expect(send).toHaveBeenCalledWith(reader, expect.objectContaining({ path }), secret, expect.any(AbortSignal));
+        }
+    });
+
+    it("allows only the list and Git data API, including encoded branch separators", async () => {
+        const url = "/repos/example-org/test.repo";
+        const valid = ["", "/branches?per_page=100&page=1", "/branches/feature%2Fone", "/git/ref/heads/release/v1",
+            "/commits?sha=" + sha + "&per_page=30&page=1", "/compare/" + sha + "..." + sha + "?per_page=1",
+            "/git/blobs/" + sha, "/git/commits/" + sha, "/git/trees/" + sha, "/git/trees/" + sha + "?recursive=1"];
+        for (const suffix of valid) expect(checkedInput(reader, { method: "GET", path: url + suffix }).path).toBe(url + suffix);
+        const send = vi.fn(async () => new Response("{}"));
+        for (const path of ["/user", "/user/repos", list + "&other=1", "/repos/me", "/repos/me%2Ffake/demo",
+            "/repos/me/../other", "/repos/team/secret/settings", "/repos/me/demo/git/refs/tags/new",
+            url + "/branches/a%2F..%2Fb", url + "/git/blobs/" + sha + "?q=private", url + "/git/ref/heads/foo?token=test"])
+            await expect(credentialFetch(writer, { method: "GET", path }, secret, signal, send)).rejects.toThrow();
+        expect(send).not.toHaveBeenCalled();
+    });
+
+    it("limits writing to Git objects and non-forced branch updates", () => {
+        const req = (suffix: string, data: object, method = "POST") =>
+            ({ path: "/repos/team/tools/git/" + suffix, method, body: JSON.stringify(data) });
+        for (const input of [req("blobs", {}), req("commits", {}), req("trees", {}),
+            req("refs", { ref: "refs/heads/dev", sha }), req("refs/heads/test/one", { sha, force: false }, "PATCH")]) {
+            expect(checkedInput(writer, input).path).toBe(input.path);
+            expect(() => checkedInput(reader, input)).toThrow();
+        }
+        for (const input of [req("refs", { ref: "refs/tags/dev", sha }), req("refs/heads/main", { sha, force: true }, "PATCH"),
+            req("refs/heads/main", { sha }, "DELETE"), req("refs", { ref: "refs/heads/../other", sha }), req("hooks", {})])
+            expect(() => checkedInput(writer, input)).toThrow();
+    });
+});

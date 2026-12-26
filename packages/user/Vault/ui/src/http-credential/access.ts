@@ -15,6 +15,8 @@ export interface Policy {
     auth: "bearer" | "x-api-key" | "none";
     delegated: boolean;
     routes: { method: "POST" | "GET" | "PATCH" | "PUT" | "DELETE"; path: string; prefix?: boolean }[];
+    // Optional format for a prefixed token, supplied by the trusted transport.
+    token?: { label: string; prefix: string };
     expires?: number;
     maxCalls?: number;
 }
@@ -106,6 +108,10 @@ function checkPolicy(p: Policy) {
         p.routes.length > 32
     )
         invalid();
+    if (p.token !== undefined && (
+        p.auth === "none" || !p.token || typeof p.token.prefix !== "string" || !/^[a-zA-Z0-9_]{1,32}$/.test(p.token.prefix) ||
+        typeof p.token.label !== "string" || !p.token.label.trim() || p.token.label.length > 64 || /[\p{Cc}\p{Cf}]/u.test(p.token.label)
+    )) invalid();
     let url: URL;
     try {
         url = new URL(p.origin);
@@ -162,6 +168,7 @@ function checkDiscovery(app: string, saved: Grant, proposal: Policy) {
     const route = proposal.routes.at(-1);
     if (
         app !== "ai" ||
+        old.token || proposal.token ||
         old.origin !== proposal.origin ||
         old.auth !== proposal.auth ||
         old.delegated !== proposal.delegated ||
@@ -322,13 +329,8 @@ export async function decide(request: Decision, getKey: Key, store = stored) {
         if ((expires ?? Infinity) <= Date.now()) invalid("The requested access has expired.");
         if (typeof secret !== "string" || (policy.auth === "none" ? secret !== "" : !/^[\x21-\x7e]{1,4096}$/.test(secret)))
             invalid("Enter a valid credential without spaces.");
-        if (
-            policy.origin === "https://api.github.com" &&
-            (app === "pside" || app === "github") &&
-            name.startsWith("github-") &&
-            !/^github_pat_[a-zA-Z0-9_]{1,256}$/.test(secret)
-        )
-            invalid("Enter a fine-grained GitHub personal access token.");
+        if (policy.token && (!secret.startsWith(policy.token.prefix) || !/^[a-zA-Z0-9_]{1,256}$/.test(secret.slice(policy.token.prefix.length))))
+            invalid("Enter a valid " + policy.token.label + " beginning with " + policy.token.prefix + ".");
         const key = await getKey(account, app);
         try {
             const grant: Grant = { version: token(), policy: { ...policy, expires, maxCalls }, remaining: maxCalls, secret };

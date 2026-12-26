@@ -175,21 +175,18 @@ describe("Vault HTTP credentials", () => {
         await expect(approve(nonce, "private\r\nother")).rejects.toThrow();
         await expect(approve(nonce, "abc ".repeat(2000))).rejects.toThrow();
     });
-    it.each(["pside", "github"])("requires a fine-grained GitHub token for %s", async (app) => {
-        await send({ ...setup, name: "github-project", policy: { ...policy, origin: "https://api.github.com" } }, app, "alice", app);
+    it("enforces the transport token format without selecting the provider", async () => {
+        const token = { prefix: "example_", label: "Example access token" };
+        for (const bad of [{ prefix: "" }, { prefix: ".*" }, { label: "fake\nlabel" }, { prefix: "x".repeat(33) }]) {
+            await expect(send({ ...setup, policy: { ...policy, token: { ...token, ...bad } } })).rejects.toThrow();
+        }
+        await expect(send({ ...setup, policy: { ...policy, token, auth: "none" } })).rejects.toThrow();
+        await send({ ...setup, policy: { ...policy, token } });
         const nonce = await show(ticket);
-        await expect(approve(nonce)).rejects.toThrow(/fine-grained/);
-        await expect(approve(nonce, "ghp_SyntheticClassicToken")).rejects.toThrow(/fine-grained/);
-        await expect(approve(nonce, "github_pat_")).rejects.toThrow(/fine-grained/);
-        expect(await approve(nonce, "github_pat_TestOnly123")).toEqual({ done: true });
-    });
-    it.each([
-        ["github", "github-project", "https://example.org"],
-        ["github", "other", "https://api.github.com"],
-        ["other", "github-project", "https://api.github.com"],
-    ])("keeps the GitHub token rule scoped to app, credential and origin (%s, %s, %s)", async (app, name, origin) => {
-        await send({ ...setup, name, policy: { ...policy, origin } }, app, "alice", app);
-        expect(await approve(await show(ticket))).toEqual({ done: true });
+        for (const secret of [fake, "example_", "example_invalid!", "example_" + "a".repeat(257)])
+            await expect(approve(nonce, secret)).rejects.toThrow(/Example access token/);
+        expect(await approve(nonce, "example_TestOnly_123")).toEqual({ done: true });
+        expect((await send(status)).policy?.token).toEqual(token);
     });
     it("accepts a keyless localhost service with explicit approval", async () => {
         await send({ ...setup, policy: { ...policy, origin: "http://localhost:11765", auth: "none" } });

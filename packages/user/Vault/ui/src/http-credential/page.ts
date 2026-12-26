@@ -77,9 +77,8 @@ const keyLabels: Record<string, string> = {
 
 function render(r: Review) {
     review = r;
-    const { account, app, name, policy, replace } = r;
-    const github = (app === "pside" || app === "github") && name.startsWith("github-") && policy.origin === "https://api.github.com";
-    const label = github ? "GitHub fine-grained token" : (keyLabels[policy.origin] ?? "API key");
+    const { account, app, policy, replace } = r;
+    const label = policy.token?.label ?? keyLabels[policy.origin] ?? "API key";
     const keyless = policy.auth === "none";
     text("account", "@" + account);
     text("title", "Allow @" + app + " to connect?");
@@ -116,7 +115,7 @@ function render(r: Review) {
         return;
     }
     text("key-label", label);
-    if (github) text("hint", "Use a fine-grained token for this repository. Vault encrypts the token on this device.");
+    if (policy.token) text("hint", "Use a token beginning with " + policy.token.prefix + ". Vault encrypts the token on this device.");
     if (policy.origin === "https://api.anthropic.com" && policy.auth === "x-api-key") {
         text(
             "hint",

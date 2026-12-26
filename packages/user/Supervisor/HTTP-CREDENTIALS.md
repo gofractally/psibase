@@ -58,6 +58,14 @@ The optional job ID uses the name grammar. The response has `status`, `headers` 
 
 Use `{"action":"cancel","name":"translation","job":"…"}` to stop a pending request in the same Supervisor frame. An owner can cancel delegated work. Use `{"action":"forget","name":"translation"}` to delete a grant and cancel work in that frame. Already-sent requests can still be executed or billed. Forgetting a connection does not revoke the credential at the provider.
 
+## Repository connections
+
+The GitHub client can keep a connection for a specific repository or request one account connection named `github-account`. The latter covers the repositories accessible to the user's fine-grained token. In Vault the user chooses how long to keep the connection and can limit the request count. A connection's permissions are a ceiling. Sharing access with another app still requires the GitHub plugin's own permission checks.
+
+Supervisor binds the account profile to the `github` plugin, a bearer token at `https://api.github.com`, repository discovery at `GET /user/repos`, and Git data operations under `/repos/:owner/:repo`. The two placeholders are recognized only in this fixed route set. They cannot be used to introduce wildcard routes for other apps or destinations. The read profile permits repository metadata, branches, heads, commits, comparisons, trees and blobs. The write profile adds Git object creation, branch creation and non-forced branch updates. The network iframe checks concrete request paths again before attaching the token. Redirects, deletion, force-push and repository administration are unavailable.
+
+The trusted transport can attach a token label and required literal prefix to a Vault approval. Vault validates the prefix and token characters without any provider-specific repository logic. A submitted plugin policy cannot override those fields. Existing single-repository connections remain scoped to their original path. Connecting another account profile never widens a saved single-repository grant.
+
 ## Deploy and test
 
 Upgrade Home, Vault, Supervisor and the broker Wasm together, including the path-specific content policies for the Vault confirmation page and Supervisor network frame. Rebuild consuming plugins with the updated client plugin crate. A cached Home can load the upgrade through **Update network**.
