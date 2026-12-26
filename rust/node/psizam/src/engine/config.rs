@@ -145,12 +145,13 @@ pub enum Costs {
     /// `end`; one more for each page a `memory.grow` is granted and each
     /// element a `table.grow` is granted. The gas of the index threads.
     Engine,
-    /// One for EVERY operator the code executes, `nop`, `drop`, `block`,
-    /// `loop`, `return` and `unreachable` too. Nothing for `else` and
-    /// `end`, which are no instructions of their own: they mark where a
-    /// `block`, a `loop`, an `if` or a function body ends. A `memory.grow`
-    /// and a `table.grow` cost that 1 and nothing by their size, whatever
-    /// is asked and whatever is granted.
+    /// EVERY operator the code executes counts, `nop`, `drop`, `block`,
+    /// `loop`, `return` and `unreachable` too: 1, or its weight where it
+    /// has one ([`claim_weights`]). Nothing for `else` and `end`, which are
+    /// no instructions of their own: they mark where a `block`, a `loop`,
+    /// an `if` or a function body ends. A `memory.grow` and a `table.grow`
+    /// cost their weight and nothing by their size, whatever is asked and
+    /// whatever is granted.
     EveryOperator,
 }
 
@@ -174,8 +175,46 @@ pub mod claim_draws {
     pub const PAGE_BYTES: u64 = 65536;
 }
 
-/// The table of [`Costs::EveryOperator`].
+/// WHAT AN OPERATOR WEIGHS IN THE COUNT OF A CLAIM'S RUN WHERE IT IS NOT 1
+/// (`doc/consensus/claims-build.md`, 4.1, "The weights"). A unit is to buy
+/// at most a nanosecond of a reference host in any code a claim may name,
+/// under the default limits for proofs: each weight is the smallest power
+/// of two that brings the measured rows of its operators to that, on both
+/// hosts (`measure_what_a_counted_unit_buys`, the engine crate's tests).
+///
+/// An entry of the engine's table is one byte: no weight is over 255, and
+/// the largest here is 128.
+pub mod claim_weights {
+    /// A load of any width and kind: the address may be one the last load
+    /// gave, anywhere in the memory, so each can wait for memory.
+    pub const LOAD: u8 = 4;
+    /// An integer `div` or `rem`, 32 or 64 bits, signed or not.
+    pub const DIVIDE: u8 = 4;
+    /// An integer `popcnt`, which one of the hosts has no instruction for.
+    pub const POPCNT: u8 = 4;
+    /// A call through a table: the bounds, the signature, and a target
+    /// that cannot be foreseen.
+    pub const CALL_INDIRECT: u8 = 4;
+    /// `table.init`, for the operator; its elements count 1 each besides.
+    pub const TABLE_INIT: u8 = 2;
+    /// `elem.drop`.
+    pub const ELEM_DROP: u8 = 8;
+    /// `table.grow`, granted or refused.
+    pub const TABLE_GROW: u8 = 16;
+    /// `memory.grow`, granted or refused: the node is asked each time.
+    /// (The pages granted are paid besides, by the node: `claim_draws`.)
+    pub const MEMORY_GROW: u8 = 32;
+    /// `memory.fill`, for the operator; its bytes count 1 each besides. A
+    /// fill of no byte at an address in memory never written takes this
+    /// engine as long on one host as a fill of thousands
+    /// (`doc/consensus/claims-build.md`, 4.1).
+    pub const MEMORY_FILL: u8 = 128;
+}
+
+/// The table of [`Costs::EveryOperator`]: 1 for every operator, and the
+/// weights of [`claim_weights`].
 pub fn every_operator_cost() -> wasmtime::OperatorCost {
+    use claim_weights::*;
     let mut cost = wasmtime::OperatorCost::new();
     cost.Nop = 1;
     cost.Drop = 1;
@@ -183,6 +222,32 @@ pub fn every_operator_cost() -> wasmtime::OperatorCost {
     cost.Loop = 1;
     cost.Return = 1;
     cost.Unreachable = 1;
+    macro_rules! weigh {
+        ($weight:expr; $($operator:ident)*) => { $( cost.$operator = $weight; )* };
+    }
+    // Every load the engine names. (Those of floats, of 128 bits and the
+    // atomic ones are in no code a claim may name; they are loads all the
+    // same, and no entry is left to be thought of later.)
+    weigh!(LOAD;
+        I32Load I64Load F32Load F64Load
+        I32Load8S I32Load8U I32Load16S I32Load16U
+        I64Load8S I64Load8U I64Load16S I64Load16U I64Load32S I64Load32U
+        I32AtomicLoad I64AtomicLoad I32AtomicLoad8U I32AtomicLoad16U
+        I64AtomicLoad8U I64AtomicLoad16U I64AtomicLoad32U
+        V128Load V128Load8x8S V128Load8x8U V128Load16x4S V128Load16x4U
+        V128Load32x2S V128Load32x2U
+        V128Load8Splat V128Load16Splat V128Load32Splat V128Load64Splat
+        V128Load32Zero V128Load64Zero
+        V128Load8Lane V128Load16Lane V128Load32Lane V128Load64Lane);
+    weigh!(DIVIDE;
+        I32DivS I32DivU I32RemS I32RemU I64DivS I64DivU I64RemS I64RemU);
+    weigh!(POPCNT; I32Popcnt I64Popcnt);
+    weigh!(CALL_INDIRECT; CallIndirect ReturnCallIndirect);
+    weigh!(TABLE_INIT; TableInit);
+    weigh!(ELEM_DROP; ElemDrop);
+    weigh!(TABLE_GROW; TableGrow);
+    weigh!(MEMORY_GROW; MemoryGrow);
+    weigh!(MEMORY_FILL; MemoryFill);
     // A grow costs nothing by its size. What an instance may grow to is
     // bounded by the limits its code is held to, and the pages cost nothing
     // more until they are written, which is counted. With a unit for each
@@ -792,17 +857,18 @@ mod tests {
             granted,
             refused,
         };
-        // What the whole entry counts, and what it has counted when the
-        // grow is asked: the function, `local.get`, `memory.grow`
-        const WHOLE: u64 = 8;
-        const TO_THE_GROW: u64 = 3;
+        // What the whole entry counts (a `memory.grow` is 32, the other
+        // seven 1 each), and what it has counted when the grow is asked:
+        // the function, `local.get`, `memory.grow`
+        const WHOLE: u64 = 7 + 32;
+        const TO_THE_GROW: u64 = 2 + 32;
 
         // COVERED BY THE BOUND, to the unit: the run was given what two
         // pages cost. (THIS IS ALSO THE KNOWN GAP, pinned as it is and not
         // as it should be: claims-build.md, 4.1, "At the grow itself",
-        // "WHAT DOES NOT, OPEN". By the grow the run has used three units
+        // "WHAT DOES NOT, OPEN". By the grow the run has used 34 units
         // of that, the function, `local.get` and `memory.grow`, so it is
-        // three short of the price and is granted the grow all the same;
+        // 34 short of the price and is granted the grow all the same;
         // its host finds it over when it draws for the pages. An engine
         // that hands its limiter the gas of the run refuses this grow.)
         assert_eq!(
@@ -958,8 +1024,8 @@ mod tests {
                     (func (export "run") (param i32) (result i32)
                       (call_indirect (type $t) (i32.const 0))))"#,
                 argument: 0,
-                gas: 1 + 2 + 2,
-                count: "1 the function; 2: i32.const call_indirect; 2: the function called, its i32.const",
+                gas: 1 + (1 + 4) + 2,
+                count: "1 the function; 5: i32.const 1, call_indirect 4; 2: the function called, its i32.const",
             },
             Count {
                 name: "if, the first arm",
@@ -1008,8 +1074,8 @@ mod tests {
                 name: "memory.fill of 4096 bytes",
                 text: FILL,
                 argument: 4096,
-                gas: 1 + 5 + 4096,
-                count: "1 the function; 5: i32.const i32.const local.get memory.fill i32.const; 4096 bytes",
+                gas: 1 + (4 + 128) + 4096,
+                count: "1 the function; 132: i32.const i32.const local.get i32.const 1 each, memory.fill 128; 4096 bytes",
             },
             Count {
                 name: "memory.fill of 64 bytes, the size a constant",
@@ -1018,8 +1084,8 @@ mod tests {
                       (memory.fill (i32.const 0) (i32.const 7) (i32.const 64))
                       (i32.const 0)))"#,
                 argument: 0,
-                gas: 1 + 5 + 64,
-                count: "1 the function; 5: i32.const i32.const i32.const memory.fill i32.const; 64 bytes",
+                gas: 1 + (4 + 128) + 64,
+                count: "1 the function; 132: four i32.const 1 each, memory.fill 128; 64 bytes",
             },
             Count {
                 name: "memory.copy of 4096 bytes",
@@ -1048,8 +1114,8 @@ mod tests {
                     (func (export "run") (param $n i32) (result i32)
                       (memory.grow (local.get $n))))"#,
                 argument: 3,
-                gas: 1 + 2,
-                count: "1 the function; 2: local.get memory.grow; nothing for the 3 pages",
+                gas: 1 + (1 + 32),
+                count: "1 the function; 33: local.get 1, memory.grow 32; nothing for the 3 pages",
             },
             Count {
                 name: "memory.grow of 3 pages, granted, the pages a constant",
@@ -1057,8 +1123,8 @@ mod tests {
                     (func (export "run") (param i32) (result i32)
                       (memory.grow (i32.const 3))))"#,
                 argument: 0,
-                gas: 1 + 2,
-                count: "1 the function; 2: i32.const memory.grow; nothing for the 3 pages",
+                gas: 1 + (1 + 32),
+                count: "1 the function; 33: i32.const 1, memory.grow 32; nothing for the 3 pages",
             },
             Count {
                 name: "memory.grow of 1 page, refused",
@@ -1066,8 +1132,8 @@ mod tests {
                     (func (export "run") (param $n i32) (result i32)
                       (memory.grow (local.get $n))))"#,
                 argument: 1,
-                gas: 1 + 2,
-                count: "1 the function; 2: local.get memory.grow; nothing for the page",
+                gas: 1 + (1 + 32),
+                count: "1 the function; 33: local.get 1, memory.grow 32; nothing for the page",
             },
             Count {
                 name: "memory.grow of 1 page, refused, the pages a constant",
@@ -1075,8 +1141,8 @@ mod tests {
                     (func (export "run") (param i32) (result i32)
                       (memory.grow (i32.const 1))))"#,
                 argument: 0,
-                gas: 1 + 2,
-                count: "1 the function; 2: i32.const memory.grow; nothing for the page",
+                gas: 1 + (1 + 32),
+                count: "1 the function; 33: i32.const 1, memory.grow 32; nothing for the page",
             },
             Count {
                 name: "memory.grow of 1 page, refused, the constant read from a local",
@@ -1085,8 +1151,8 @@ mod tests {
                       (local.set $p (i32.const 1))
                       (memory.grow (local.get $p))))"#,
                 argument: 0,
-                gas: 1 + 4,
-                count: "1 the function; 4: i32.const local.set local.get memory.grow; nothing for the page",
+                gas: 1 + (3 + 32),
+                count: "1 the function; 35: i32.const local.set local.get 1 each, memory.grow 32; nothing for the page",
             },
             Count {
                 name: "memory.grow of 1 page, refused, the constant read from a local in a loop",
@@ -1098,8 +1164,8 @@ mod tests {
                         (br_if $next (i32.const 0)))
                       (local.get $r)))"#,
                 argument: 0,
-                gas: 1 + 9,
-                count: "1 the function; 9: i32.const local.set loop local.get memory.grow local.set i32.const br_if local.get; nothing for the page",
+                gas: 1 + (8 + 32),
+                count: "1 the function; 40: i32.const local.set loop local.get 1 each, memory.grow 32, local.set i32.const br_if local.get 1 each; nothing for the page",
             },
             Count {
                 name: "table.fill of 10 elements",
@@ -1133,8 +1199,8 @@ mod tests {
                       (table.init $e (i32.const 0) (i32.const 0) (local.get $n))
                       (i32.const 0)))"#,
                 argument: 4,
-                gas: 1 + 5 + 4,
-                count: "1 the function; 5: i32.const i32.const local.get table.init i32.const; 4 elements",
+                gas: 1 + (4 + 2) + 4,
+                count: "1 the function; 6: i32.const i32.const local.get i32.const 1 each, table.init 2; 4 elements",
             },
             Count {
                 name: "table.grow of 5 elements, granted",
@@ -1143,8 +1209,8 @@ mod tests {
                     (func (export "run") (param $n i32) (result i32)
                       (table.grow (ref.null func) (local.get $n))))"#,
                 argument: 5,
-                gas: 1 + 3,
-                count: "1 the function; 3: ref.null local.get table.grow; nothing for the 5 elements",
+                gas: 1 + (2 + 16),
+                count: "1 the function; 18: ref.null local.get 1 each, table.grow 16; nothing for the 5 elements",
             },
             Count {
                 name: "table.grow of 1 element, refused",
@@ -1153,8 +1219,8 @@ mod tests {
                     (func (export "run") (param $n i32) (result i32)
                       (table.grow (ref.null func) (local.get $n))))"#,
                 argument: 1,
-                gas: 1 + 3,
-                count: "1 the function; 3: ref.null local.get table.grow; nothing for the element",
+                gas: 1 + (2 + 16),
+                count: "1 the function; 18: ref.null local.get 1 each, table.grow 16; nothing for the element",
             },
             Count {
                 name: "table.grow of 1 element, refused, the elements a constant",
@@ -1163,8 +1229,71 @@ mod tests {
                     (func (export "run") (param i32) (result i32)
                       (table.grow (ref.null func) (i32.const 1))))"#,
                 argument: 0,
-                gas: 1 + 3,
-                count: "1 the function; 3: ref.null i32.const table.grow; nothing for the element",
+                gas: 1 + (2 + 16),
+                count: "1 the function; 18: ref.null i32.const 1 each, table.grow 16; nothing for the element",
+            },
+            // THE OPERATORS THAT WEIGH MORE THAN 1 (claims-build.md, 4.1,
+            // "The weights"), each beside plain ones
+            Count {
+                name: "loads of every width",
+                text: r#"(module (memory (export "memory") 1)
+                    (func (export "run") (param i32) (result i32)
+                      (i32.add
+                        (i32.add (i32.load (i32.const 0)) (i32.load8_s (i32.const 4)))
+                        (i32.add
+                          (i32.load16_u (i32.const 8))
+                          (i32.wrap_i64
+                            (i64.add (i64.load (i32.const 16)) (i64.load32_u (i32.const 24))))))))"#,
+                argument: 0,
+                gas: 1 + 5 * (1 + 4) + 5,
+                count: "1 the function; five times 5: i32.const 1 and a load 4 (i32.load i32.load8_s i32.load16_u i64.load i64.load32_u); 5: i32.add i32.add i32.add i64.add i32.wrap_i64",
+            },
+            Count {
+                name: "i32 division and remainder",
+                text: r#"(module (memory (export "memory") 1)
+                    (func (export "run") (param $n i32) (result i32)
+                      (i32.rem_u
+                        (i32.div_s (local.get $n) (i32.const 3))
+                        (i32.rem_s (i32.div_u (local.get $n) (i32.const 2)) (i32.const 7)))))"#,
+                argument: 100,
+                gas: 1 + 5 + 4 * 4,
+                count: "1 the function; 5: local.get i32.const local.get i32.const i32.const; four times 4: i32.div_s i32.div_u i32.rem_s i32.rem_u",
+            },
+            Count {
+                name: "i64 division and remainder",
+                text: r#"(module (memory (export "memory") 1)
+                    (func (export "run") (param $n i32) (result i32) (local $w i64)
+                      (local.set $w (i64.extend_i32_u (local.get $n)))
+                      (i32.wrap_i64
+                        (i64.rem_u
+                          (i64.div_s (local.get $w) (i64.const 3))
+                          (i64.rem_s (i64.div_u (local.get $w) (i64.const 2)) (i64.const 7))))))"#,
+                argument: 100,
+                gas: 1 + 9 + 4 * 4,
+                count: "1 the function; 9: local.get i64.extend_i32_u local.set local.get i64.const local.get i64.const i64.const i32.wrap_i64; four times 4: i64.div_s i64.div_u i64.rem_s i64.rem_u",
+            },
+            Count {
+                name: "popcnt",
+                text: r#"(module (memory (export "memory") 1)
+                    (func (export "run") (param $n i32) (result i32)
+                      (i32.add
+                        (i32.popcnt (local.get $n))
+                        (i32.wrap_i64 (i64.popcnt (i64.const 255))))))"#,
+                argument: 7,
+                gas: 1 + 4 + 2 * 4,
+                count: "1 the function; 4: local.get i64.const i32.wrap_i64 i32.add; twice 4: i32.popcnt i64.popcnt",
+            },
+            Count {
+                name: "elem.drop",
+                text: r#"(module (memory (export "memory") 1)
+                    (table 4 funcref)
+                    (elem $e func $leaf $leaf)
+                    (func $leaf (result i32) (i32.const 7))
+                    (func (export "run") (param i32) (result i32)
+                      (elem.drop $e) (elem.drop $e) (i32.const 0)))"#,
+                argument: 0,
+                gas: 1 + 2 * 8 + 1,
+                count: "1 the function; twice 8: elem.drop, the second of a segment already dropped; 1 i32.const",
             },
             // WHAT A MODULE RUNS BEFORE THE CALL, AND WHAT IS DONE FOR IT
             // WHEN ITS INSTANCE IS MADE (claims-build.md, 4.4, "The order
@@ -1211,8 +1340,8 @@ mod tests {
                     (func (export "run") (param i32) (result i32)
                       (i32.load8_u (i32.const 16))))"#,
                 argument: 0,
-                gas: 1 + 2,
-                count: "1 the function; 2: i32.const i32.load8_u. Nothing for the 16 bytes the segment places when the instance is made",
+                gas: 1 + (1 + 4),
+                count: "1 the function; 5: i32.const 1, i32.load8_u 4. Nothing for the 16 bytes the segment places when the instance is made",
             },
             Count {
                 name: "an active table segment",
@@ -1224,8 +1353,8 @@ mod tests {
                     (func (export "run") (param i32) (result i32)
                       (call_indirect (type $t) (i32.const 3))))"#,
                 argument: 0,
-                gas: 1 + 2 + 2,
-                count: "1 the function; 2: i32.const call_indirect; 2: the function called, its i32.const. Nothing for the 4 elements the segment places when the instance is made",
+                gas: 1 + (1 + 4) + 2,
+                count: "1 the function; 5: i32.const 1, call_indirect 4; 2: the function called, its i32.const. Nothing for the 4 elements the segment places when the instance is made",
             },
         ]
     }
@@ -1264,9 +1393,9 @@ mod tests {
                 name: "after a bulk operator",
                 text: FILL,
                 argument: 4096,
-                gas: 4102,
-                fails_with: 4101,
-                looks: "the last look is after the fill, with 4101 used; 1 more follows it",
+                gas: 4229,
+                fails_with: 4228,
+                looks: "the last look is after the fill, with 4228 used (the fill's 128 among them); 1 more follows it",
             },
             Limit {
                 name: "what a start section's function uses is the call's",
@@ -1346,11 +1475,11 @@ mod tests {
     fn unit_vector_text() -> String {
         let about = "gofractally/psibase#3275, step 4: the unit of a claim's gas, which is what the engine counts for a run of verify code under the node's cost table (claims.md, section 7; claims-build.md, 4.1 and 4.4). Every module exports `run`, a function of one i32 parameter and one i32 result. A case is run IN THE ORDER A NODE ENTERS A CLAIM'S CODE: an instance of `module` is made (the bytes, as hex; `text` is the same module as text), which places its active segments and its globals and runs nothing of the module; THEN it is given its gas; then the function its start section names is run, if it has one; then its export `start` is called with the i64 1, if it has one; then `run` is called with `argument`. In `counts`, `gas` is what all of that has used when the call ends, given more than it needs, and `count` says how to count it by hand. In `limits`, `gas` is the same, and `given` says for each amount of gas whether the call ends and, where it does, what is left. In `no_end` the module never ends: with each amount of `given` it fails, wherever in that order it loops, and nothing is left.";
         let rule = [
-            "1 for each operator executed, but else and end, which are nothing",
+            "1 for each operator executed, but else and end, which are nothing, and but the operators that weigh more: 4 a load of any width, 4 an integer div or rem, 4 an integer popcnt, 4 a call_indirect, 2 a table.init, 8 an elem.drop, 16 a table.grow, 32 a memory.grow, 128 a memory.fill (the whole table, entry by entry: claim-gas-costs.json)",
             "1 more for each function of the module that begins to run, called by the module or entered from outside",
             "1 more for each byte of a memory.fill, memory.copy or memory.init",
             "1 more for each element of a table.fill, table.copy or table.init",
-            "nothing more for a memory.grow or a table.grow: each is the operator's 1, whatever is asked and whatever is granted",
+            "nothing more for a memory.grow or a table.grow: each is the operator's own weight, whatever is asked and whatever is granted",
             "the engine looks at the gas left where a function begins, at the head of each turn of a loop and after a bulk operator (a fill, a copy or an init, of memory or of a table; not a grow) whose size is not a constant of at most 128, and stops a call that has by then used as much as it was given, or more",
             "a limit R is held exactly by giving R + 1: the call is over R exactly where it fails for gas or ends with nothing left",
             "everything the module itself runs is counted, in this order: the function its start section names, its export start, the call. The gas is given after the instance is made and before any of them",
@@ -1630,7 +1759,7 @@ mod tests {
 
     /// The cost vector file as the node's table makes it.
     fn cost_vector_text() -> String {
-        let about = "gofractally/psibase#3275, step 4: the cost table the node gives the engine for a run of verify code, WHOLE (claims.md, section 7; claims-build.md, 4.1). `operators`: what each operator the engine knows counts where it is executed, by the engine's name for it, in the engine's order: 1 for every one but Else and End, which count nothing. `bySize`: what is counted more for each byte, page or element of an operator whose work has a size. The engine counts one thing this table does not hold: 1 for each function of the module that begins to run. `node`: what the node draws from the same gas besides, which the engine does not count: `call` for each call to the node but `abortMessage`, before the call is looked at; `byteCopied` for each byte the node copies out of or into the caller's memory; `byteHashed` for each byte `sha256` hashes, in place of `byteCopied`; and for each page of `pageBytes` bytes that an instance of verify code holds (those its memory is made with and those it grows by, each once) the chain's `setup` divided by `pagesASetup`, rounded down. The Rust node's engine crate makes this file from the table it gives the engine and fails where the two differ, so that an engine whose own table changes (an operator it gains, a cost it sets otherwise) cannot change a count unseen.";
+        let about = "gofractally/psibase#3275, step 4: the cost table the node gives the engine for a run of verify code, WHOLE (claims.md, section 7; claims-build.md, 4.1). `operators`: what each operator the engine knows counts where it is executed, by the engine's name for it, in the engine's order: 1 for every one but Else and End, which count nothing, and but the ones that weigh more (every load 4; the integer div and rem 4; the integer popcnt 4; CallIndirect and ReturnCallIndirect 4; TableInit 2; ElemDrop 8; TableGrow 16; MemoryGrow 32; MemoryFill 128). An entry is one byte: no weight can be over 255. `bySize`: what is counted more for each byte, page or element of an operator whose work has a size. The engine counts one thing this table does not hold: 1 for each function of the module that begins to run. `node`: what the node draws from the same gas besides, which the engine does not count: `call` for each call to the node but `abortMessage`, before the call is looked at; `byteCopied` for each byte the node copies out of or into the caller's memory; `byteHashed` for each byte `sha256` hashes, in place of `byteCopied`; and for each page of `pageBytes` bytes that an instance of verify code holds (those its memory is made with and those it grows by, each once) the chain's `setup` divided by `pagesASetup`, rounded down. The Rust node's engine crate makes this file from the table it gives the engine and fails where the two differ, so that an engine whose own table changes (an operator it gains, a cost it sets otherwise) cannot change a count unseen.";
         let [operators, by_size] = cost_entries(&every_operator_cost());
         let mut out = String::from("{\n");
         out += &format!("  \"about\": {},\n", quoted(about));
@@ -1661,18 +1790,38 @@ mod tests {
     /// table is the engine's own with some entries set
     /// ([`every_operator_cost`]), so an engine whose own table changes
     /// would change a count with no line of this crate changing. Here
-    /// every entry is held: to the rule (1 for every operator, nothing for
-    /// `else` and `end`; 1 for each byte or element of a fill, a copy or
-    /// an init, nothing for a page or an element of a grow), and to the
+    /// every entry is held: to the rule (1 for every operator, or its
+    /// weight where it has one, nothing for `else` and `end`; 1 for each
+    /// byte or element of a fill, a copy or an init, nothing for a page or
+    /// an element of a grow), and to the
     /// vector file, which lists them all
     /// (`PSIZAM_WRITE_CLAIM_GAS_COST_VECTORS=1` writes it again).
     #[test]
     fn the_cost_of_every_operator_is_written_out() {
         let [operators, by_size] = cost_entries(&every_operator_cost());
+        let mut weighted = 0;
         for (name, cost) in &operators {
-            let rule = u64::from(!matches!(name.as_str(), "Else" | "End"));
+            let rule = match name.as_str() {
+                "Else" | "End" => 0,
+                // every load, of any width and kind
+                load if load.contains("Load") => 4,
+                "I32DivS" | "I32DivU" | "I32RemS" | "I32RemU" => 4,
+                "I64DivS" | "I64DivU" | "I64RemS" | "I64RemU" => 4,
+                "I32Popcnt" | "I64Popcnt" => 4,
+                "CallIndirect" | "ReturnCallIndirect" => 4,
+                "TableInit" => 2,
+                "ElemDrop" => 8,
+                "TableGrow" => 16,
+                "MemoryGrow" => 32,
+                "MemoryFill" => 128,
+                _ => 1,
+            };
+            weighted += usize::from(rule > 1);
             assert_eq!(*cost, rule, "{name}");
         }
+        // (38 loads, 8 of div and rem, 2 popcnt, 2 indirect calls, and the
+        // five that stand alone)
+        assert_eq!(weighted, 38 + 8 + 2 + 2 + 5);
         // (the listing was read: these are operators every module has)
         for name in [
             "Unreachable",

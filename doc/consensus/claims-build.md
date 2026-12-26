@@ -3018,12 +3018,30 @@ its fuel, with the cost of each operator set by the node; BUILT as the engine se
 
 | What runs | Units |
 |---|---|
-| any operator but the two below, where it is executed (also `nop`, `drop`, `block`, `loop`, `return`, `unreachable`; `if` is one whichever arm runs; a branch is one, taken or not; `loop` is one each time it is entered from above, not each turn) | 1 |
+| any operator but those below, where it is executed (also `nop`, `drop`, `block`, `loop`, `return`, `unreachable`; `if` is one whichever arm runs; a branch is one, taken or not; `loop` is one each time it is entered from above, not each turn) | 1 |
 | `else`, `end` (they mark where a `block`, a `loop`, an `if` or a function body ends) | 0 |
+| a load of any width and kind | 4 |
+| an integer `div` or `rem` (32 or 64 bits, signed or not) | 4 |
+| an integer `popcnt` | 4 |
+| `call_indirect` (and `return_call_indirect`) | 4 |
+| `table.init` | 2 |
+| `elem.drop` | 8 |
+| `table.grow` | 16 |
+| `memory.grow` | 32 |
+| `memory.fill` | 128 |
 | a function of the module that BEGINS TO RUN, whoever entered it: a `call` or `call_indirect` of the module, or the node entering an export (`called`, `start`, the start function, `psibase_alloc`) | 1 more |
 | `memory.fill`, `memory.copy`, `memory.init` | 1 more for each byte |
 | `table.fill`, `table.copy`, `table.init` | 1 more for each element |
-| `memory.grow`, `table.grow` | nothing more: the operator's 1, whatever is asked and whatever is granted |
+| `memory.grow`, `table.grow` | nothing more: the operator's own weight, whatever is asked and whatever is granted |
+
+THE WEIGHTS (BUILT: `claim_weights` beside the cost table; `claim-gas-costs.json` lists
+every entry, and the unit vectors hold a case of each weighted class). An operator
+weighs more than 1 where a row of the measuring test showed that at 1 a unit of it buys
+more than a nanosecond of a reference host under the default limits for proofs; its
+weight is the smallest power of two that brings its rows to at most that on both hosts
+(the rows: `measure_what_a_counted_unit_buys` of the engine crate's tests). AN ENTRY OF THE ENGINE'S
+TABLE IS ONE BYTE: no operator can weigh more than 255, and the largest weight is 128.
+The entries for a size (a byte, an element, a page) are one byte each as well.
 
 So a call to a function of the module costs 2 before the function's own operators: 1 for
 `call`, 1 for the function. An operator that is not executed counts nothing. The count
@@ -3039,13 +3057,16 @@ would have to make them alike, which is where they drift. (The engine's own tabl
 the index threads' gas is, counts nothing for `nop`, `drop`, `block`, `loop`, `return` and
 `unreachable`. It is NOT used for claims.)
 
-**The vectors of the unit** are `vectors/claim-gas-unit.json`: 31 modules small enough to
+**The vectors of the unit** are `vectors/claim-gas-unit.json`: 36 modules small enough to
 count by hand, each with the bytes of the module, the argument its export `run` is
 called with, what the call has used when it ends, and the count spelled out. A case is run
 in the order a node enters a claim's code (4.4): the instance is made, then given its gas,
 then the function its start section names runs, then its export `start`, then `run`. Five
-of the 31 are of that order: a start section, an export `start`, both (the count tells
+of the 36 are of that order: a start section, an export `start`, both (the count tells
 which ran first), an active data segment and an active table segment (nothing for either).
+Five are of the weights: loads of every width, the integer division and remainder of 32
+and of 64 bits, `popcnt`, `elem.drop`; a fill, a grow of memory and of a table, a
+`table.init` and a call through a table are in the cases that were there, at their weight.
 `limits` has four modules with what a call does for each amount of gas around what it uses,
 and `no_end` three that never end, wherever they loop (the start section's function, the
 export `start`, the call): each stops with nothing left, whatever it is given. The Rust
@@ -3055,11 +3076,12 @@ same file.
 
 **The table, whole** is `vectors/claim-gas-costs.json`: the cost of EVERY operator the
 engine knows (628 of them), by the engine's name for it, and the 16 costs by size. The
-node does not write the table out to make it: it takes the engine's own and sets eight
-entries (`nop`, `drop`, `block`, `loop`, `return` and `unreachable` to 1, the two grows by
-size to 0), so what an operator costs is the engine's word wherever the node says nothing.
+node does not write the table out to make it: it takes the engine's own and sets the
+entries it has a word on (`nop`, `drop`, `block`, `loop`, `return` and `unreachable` to 1;
+the 55 operators that weigh more, to their weight; the two grows by size to 0), so what
+an operator costs is the engine's word wherever the node says nothing.
 An engine that moves (an operator it gains, a default it changes) would change a count
-with no vector of the 31 noticing, unless a case happened to use that operator. So the
+with no vector of the 36 noticing, unless a case happened to use that operator. So the
 whole table is written out and compared: the Rust node's engine crate makes the file's
 text from the table it gives the engine and fails where the file differs, byte for byte
 (`the_cost_of_every_operator_is_written_out`, which also holds every entry to the rule
@@ -4469,7 +4491,7 @@ The four read `vectors/claim-gas-unit.json` and run the bytes it holds, in the o
 4.4 ("The order of calls"); the file is what the tables of the tests make, so a count
 changes in both or the tests fail.
 
-1. `what_each_cost_table_counts`: the 31 modules of `counts`, each using exactly what
+1. `what_each_cost_table_counts`: the 36 modules of `counts`, each using exactly what
    the file says: one operator; `nop`, `drop` and `block`; `return`; a function called
    and one entered through a table; `if` with either arm; operators that are not
    reached; a loop of 100 turns and of none; `memory.fill` (a size read and a constant
@@ -4480,7 +4502,7 @@ changes in both or the tests fail.
    both in their order; an active data segment and an active table segment, each nothing.
    Beside the file: what the engine's own table gives for seven of them, and that the
    count is written down before an `unreachable` traps.
-2. `the_count_is_the_same_however_the_engine_is_set`: every one of the 31 under both
+2. `the_count_is_the_same_however_the_engine_is_set`: every one of the 36 under both
    profiles, with service debugging, and in a pool.
 3. `a_limit_is_exact_when_the_call_is_given_one_more`: the four modules of `limits`
    (the head of a loop's turn, where a function begins, after a bulk operator, and a

@@ -6149,6 +6149,9 @@ const NODE_CALL: u64 = 500;
 /// How a checker of these tests accepts: `setRetval` with the one byte
 /// 01. The call, and the byte.
 const ACCEPTS: u64 = NODE_CALL + 1;
+/// What `(drop (memory.grow (i32.const n)))` counts, granted or refused:
+/// the constant, `memory.grow` at its weight of 32, and `drop`.
+const A_GROW: u64 = 1 + 32 + 1;
 
 /// ONE RUN OF THE CODE `id` NAMES, AS A CLAIM'S CODE IS RUN (verify mode
 /// by id, a context of its own), handed `args`, given `gas`, the node
@@ -6898,7 +6901,7 @@ fn a_grow_a_run_cannot_pay_ends_it_at_the_grow_with_nothing_mapped() {
 
     // ONE CODE, made with one page, that grows by two and accepts
     let grows = stored(&mut chain, &with_memory("1 4", "", GROW));
-    let counted = FRAME + 3;
+    let counted = FRAME + A_GROW;
     let held = |gas: u64| claim_run_held(&chain, grows, &[], gas, draws);
     // (all it needs and one more: accepted, three pages)
     assert_eq!(
@@ -6923,8 +6926,8 @@ fn a_grow_a_run_cannot_pay_ends_it_at_the_grow_with_nothing_mapped() {
     // THE KNOWN GAP, PINNED AS IT IS AND NOT AS IT SHOULD BE (4.1, "At
     // the grow itself", "WHAT DOES NOT, OPEN"). What the node knows is
     // what the run had when its gas was last set: given exactly the two
-    // pages when the entry begins, the run has three units less at the
-    // grow (the function, the constant, the operator) and the grow is
+    // pages when the entry begins, the run has 34 units less at the
+    // grow (the function, the constant, the operator's 32) and the grow is
     // granted all the same. Three pages are mapped, and the run is over
     // at its next call to the node, where the two pages are drawn. With
     // an engine that hands its limiter the gas of the run this run ends
@@ -6960,7 +6963,7 @@ fn a_grow_a_run_cannot_pay_ends_it_at_the_grow_with_nothing_mapped() {
     // grow needs: the run ends at the callee's grow, and the check holds
     // the two pages its instances were made with.
     let calls = stored_checker(&mut chain, "", &call_and_drop(&id_of(grows), METHOD));
-    let counted = 14 + ANSWERED + ACCEPTS + FRAME + 3;
+    let counted = 14 + ANSWERED + ACCEPTS + FRAME + A_GROW;
     let whole = counted + SETUP + 4 * PAGE;
     let held = |gas: u64| claim_run_held(&chain, calls, &[], gas, draws);
     assert_eq!(
@@ -6993,7 +6996,7 @@ fn a_grow_a_run_cannot_pay_ends_it_at_the_grow_with_nothing_mapped() {
             &format!("{GROW} {}", call_and_drop(&id_of(grows), METHOD)),
         ),
     );
-    let counted = 1 + 3 + 10 + 3 + ANSWERED + ACCEPTS + FRAME + 3;
+    let counted = 1 + A_GROW + 10 + 3 + ANSWERED + ACCEPTS + FRAME + A_GROW;
     let whole = counted + SETUP + 6 * PAGE;
     let held = |gas: u64| claim_run_held(&chain, grows_and_calls, &[], gas, draws);
     assert_eq!(
@@ -7042,8 +7045,8 @@ fn with_memory(memory: &str, items: &str, body: &str) -> Vec<u8> {
 ///
 /// The counts are by hand: the function (1), the body, and the three
 /// operators and the call of the accept; a grow is three operators (the
-/// constant, `memory.grow`, `drop`) and costs nothing by its size in the
-/// engine's count.
+/// constant, `memory.grow` at its weight of 32, `drop`: [`A_GROW`]) and
+/// costs nothing by its size in the engine's count.
 #[test]
 fn the_memory_of_a_claims_code_is_paid_by_the_page() {
     use psibase::claim_gas::Run;
@@ -7117,10 +7120,10 @@ fn the_memory_of_a_claims_code_is_paid_by_the_page() {
     );
 
     // THE PAGES IT GROWS BY: made with one, grown by two. In the count the
-    // grow is its three operators; the two pages are drawn when the entry
+    // grow is its three operators (34); the two pages are drawn when the entry
     // ends.
     let grows = stored(&mut chain, &with_memory("1 4", "", GROW));
-    let grows_counted = FRAME + 3;
+    let grows_counted = FRAME + A_GROW;
     assert_eq!(
         kept(&chain, grows, draws),
         Run {
@@ -7166,7 +7169,7 @@ fn the_memory_of_a_claims_code_is_paid_by_the_page() {
     assert_eq!(
         kept(&chain, grows_first, draws),
         Run {
-            counted: 4 + FRAME,
+            counted: 1 + A_GROW + FRAME,
             called: 0,
             pages: 3
         }
@@ -7218,7 +7221,7 @@ fn the_memory_of_a_claims_code_is_paid_by_the_page() {
     assert_eq!(
         kept(&chain, calls_twice, draws),
         Run {
-            counted: 24 + 2 * ANSWERED + ACCEPTS + 2 * (FRAME + 3),
+            counted: 24 + 2 * ANSWERED + ACCEPTS + 2 * (FRAME + A_GROW),
             called: 1,
             pages: 4
         }
@@ -7227,7 +7230,7 @@ fn the_memory_of_a_claims_code_is_paid_by_the_page() {
     // calls its own id) pays for what that entry grew by: the first entry
     // is the function, four operators that look at the method, the ten of
     // the call and the accept; the second the function, the four, the
-    // three of the grow and `return`.
+    // three operators of the grow (34) and `return`.
     let grows_inside = stored(
         &mut chain,
         &with_memory(
@@ -7243,7 +7246,7 @@ fn the_memory_of_a_claims_code_is_paid_by_the_page() {
     assert_eq!(
         kept(&chain, grows_inside, draws),
         Run {
-            counted: 18 + NODE_CALL + ACCEPTS + 9,
+            counted: 18 + NODE_CALL + ACCEPTS + 6 + A_GROW,
             called: 0,
             pages: 2
         }
@@ -7273,10 +7276,11 @@ fn the_memory_of_a_claims_code_is_paid_by_the_page() {
 
 /// What [`burner`] uses besides what its proof asks for, where it is
 /// handed arguments and accepts: its `psibase_alloc` (2), its function
-/// (1), reading the number (7), `block` and `loop` (2), the test that ends
-/// the loop (4), the last fill's operators (5), and the accept (3 and its
+/// (1), reading the number (6 operators at 1 and the load at 4), `block`
+/// and `loop` (2), the test that ends the loop (4), the last fill's
+/// operators (4 at 1 and the fill at 128), and the accept (3 and its
 /// call).
-const BURNER_FIXED: u64 = 2 + 1 + 7 + 1 + 1 + 4 + 5 + 3 + ACCEPTS;
+const BURNER_FIXED: u64 = 2 + 1 + (6 + 4) + 1 + 1 + 4 + (4 + 128) + 3 + ACCEPTS;
 /// The same for one that aborts in place of accepting (an abort costs
 /// nothing).
 const BURNER_ABORTS: u64 = BURNER_FIXED - ACCEPTS;
@@ -7285,9 +7289,10 @@ const BURNER_ABORTS: u64 = BURNER_FIXED - ACCEPTS;
 /// arguments (of a packed `VerifyArgs`, the last 8 bytes of the proof) are
 /// a number `n`, and its run counts [`BURNER_FIXED`] and exactly `n` more
 /// before it accepts (or aborts with "no": `accepts` false). A whole turn
-/// of its loop is 32,768 units: 13 operators and a fill of 32,755 bytes;
-/// what is left under a turn is one fill of that many bytes. `grows`: it
-/// first grows its memory, made with one page, by so many (3 more).
+/// of its loop is 32,768 units: 12 operators at 1, a fill at 128 and its
+/// 32,628 bytes; what is left under a turn is one fill of that many
+/// bytes. `grows`: it first grows its memory, made with one page, by so
+/// many ([`A_GROW`] more).
 fn burner_with(grows: u32, accepts: bool) -> Vec<u8> {
     let grow = if grows == 0 {
         String::new()
@@ -7315,7 +7320,7 @@ fn burner_with(grows: u32, accepts: bool) -> Vec<u8> {
     (block $done
       (loop $more
         (br_if $done (i64.lt_u (local.get $n) (i64.const 32768)))
-        (memory.fill (i32.const 4096) (i32.const 0) (i32.const 32755))
+        (memory.fill (i32.const 4096) (i32.const 0) (i32.const 32628))
         (local.set $n (i64.sub (local.get $n) (i64.const 32768)))
         (br $more)))
     (memory.fill (i32.const 4096) (i32.const 0) (i32.wrap_i64 (local.get $n)))
@@ -7423,14 +7428,14 @@ fn the_checker_of_the_budget_tests_counts_what_its_proof_says() {
         assert_eq!(
             run,
             Some(psibase::claim_gas::Run {
-                counted: BURNER_FIXED + 3 + more,
+                counted: BURNER_FIXED + A_GROW + more,
                 called: 0,
                 pages: 3
             }),
             "{more}"
         );
     }
-    assert_eq!(BURNER_FIXED, 525);
+    assert_eq!(BURNER_FIXED, 655);
 }
 
 /// A chain whose conformance service has the privilege, which holds the
@@ -7582,7 +7587,7 @@ fn the_checks_of_a_transactions_budget_are_made_in_their_order() {
     let least = BURNER_FIXED + PAGE;
 
     // B0 before all: a slot of the record that holds no block
-    let unheld = claims_trx(100, one, &[burns(id, 600)], None);
+    let unheld = claims_trx(100, one, &[burns(id, 700)], None);
     assert_eq!(
         chain.check_proofs(&unheld).err().as_deref(),
         Some(NAMES_NO_BLOCK)
@@ -7616,7 +7621,7 @@ fn the_checks_of_a_transactions_budget_are_made_in_their_order() {
     );
     // B0a before the budget: a claim with no proof, and a proof with no
     // claim, under a budget that is refused too
-    let mut no_proof = claims_trx(slot, 0, &[burns(id, 600)], None);
+    let mut no_proof = claims_trx(slot, 0, &[burns(id, 700)], None);
     no_proof.proofs.clear();
     assert_eq!(chain.check_proofs(&no_proof).err().as_deref(), Some(SIZES));
     let mut no_claim = claims_trx(slot, one, &[], None);
@@ -7631,9 +7636,9 @@ fn the_checks_of_a_transactions_budget_are_made_in_their_order() {
     // B2: under a setup for each claim, before any claim is looked at (a
     // claim that names no code is not refused as that)
     let under = claim_gas::smallest(DEFAULT_PAIR.limit, DEFAULT_PAIR.setup).unwrap() - 1;
-    assert_eq!(refused(0, &[burns(id, 600)]).as_deref(), Some(UNDER_SETUP));
+    assert_eq!(refused(0, &[burns(id, 700)]).as_deref(), Some(UNDER_SETUP));
     assert_eq!(
-        refused(under, &[burns(id, 600)]).as_deref(),
+        refused(under, &[burns(id, 700)]).as_deref(),
         Some(UNDER_SETUP)
     );
     assert_eq!(
@@ -7641,7 +7646,7 @@ fn the_checks_of_a_transactions_budget_are_made_in_their_order() {
         Some(UNDER_SETUP)
     );
     assert_eq!(
-        refused(one, &[burns(id, 600), burns(id, 600)]).as_deref(),
+        refused(one, &[burns(id, 700), burns(id, 700)]).as_deref(),
         Some(UNDER_SETUP)
     );
     assert_eq!(
@@ -7679,7 +7684,12 @@ fn the_checks_of_a_transactions_budget_are_made_in_their_order() {
     let wide = claim_gas::budget(DEFAULT_PAIR, &[800_000]).unwrap();
     let most = left(wide, 1);
     assert_eq!(most, 802_350);
-    let grown = |counted: u64| (growing, (counted - BURNER_FIXED - 3).to_le_bytes().to_vec());
+    let grown = |counted: u64| {
+        (
+            growing,
+            (counted - BURNER_FIXED - A_GROW).to_le_bytes().to_vec(),
+        )
+    };
     assert_eq!(
         check(wide, &[grown(most - 3 * PAGE)]).unwrap().runs,
         vec![Run {
@@ -7695,7 +7705,7 @@ fn the_checks_of_a_transactions_budget_are_made_in_their_order() {
     // (the same count fits the budget by far where the code does not grow)
     assert!(check(wide, &[burns(id, most - 3 * PAGE + 1)]).is_ok());
     // (under the budget of one page its count alone would fit: over)
-    assert_eq!(refused(one, &[grown(600)]).as_deref(), Some(OVER));
+    assert_eq!(refused(one, &[grown(700)]).as_deref(), Some(OVER));
     // NOTHING LEFT IS OVER, WHATEVER ELSE THE RUN DID. This code aborts
     // when it has used what its proof says: within the budget the claim
     // is refused by its abort; where the run has used the budget and one
@@ -7804,13 +7814,13 @@ fn the_checks_of_a_transactions_budget_are_made_in_their_order() {
     // A CLAIM ITS CODE REFUSES is refused as that, within its budget; the
     // claims after it are not run (one trace: the first claim's)
     assert_eq!(
-        refused(two, &[(refusing, b"a proof".to_vec()), burns(id, 600)]).as_deref(),
+        refused(two, &[(refusing, b"a proof".to_vec()), burns(id, 700)]).as_deref(),
         Some(NOT_ACCEPTED)
     );
     let trx = claims_trx(
         slot,
         two,
-        &[(refusing, b"a proof".to_vec()), burns(id, 600)],
+        &[(refusing, b"a proof".to_vec()), burns(id, 700)],
         None,
     );
     let (traces, _) =
@@ -7819,7 +7829,7 @@ fn the_checks_of_a_transactions_budget_are_made_in_their_order() {
             .verify_proofs(trx.transaction.bytes(), &trx.proofs, None, None, &[]);
     assert_eq!(traces.len(), 1);
     // (accepted: a trace for each claim that was run)
-    let trx = claims_trx(slot, two, &[burns(id, 600), burns(id, 700)], None);
+    let trx = claims_trx(slot, two, &[burns(id, 700), burns(id, 800)], None);
     let (traces, checked) =
         chain
             .proofs_block()
@@ -8351,10 +8361,10 @@ fn a_change_of_the_claim_gas_pair_is_held_to_the_proofs_of_its_transaction() {
         not_accepted(OVER)
     );
     // TWO CLAIMS, EACH RUN WITHIN THE PAIR WRITTEN AND THE TWO TOGETHER
-    // OVER. The budget (635) states 635 under a limit of 1,048,512; two
-    // setups of 4 leave 627, a page is 1, and each run used 526.
+    // OVER. The budget (635) states 1,270 under a limit of 2,097,024; two
+    // setups of 4 leave 1,262, a page is 1, and each run used 656.
     let to = Pair {
-        limit: 1_048_512,
+        limit: 2 * 1_048_512,
         setup: 4,
     };
     let two = |on: &Changing| {
@@ -8370,7 +8380,7 @@ fn a_change_of_the_claim_gas_pair_is_held_to_the_proofs_of_its_transaction() {
     // (one of them alone is within it)
     assert_eq!(case(to, &[300_000, 300_000], &least).0, None);
     let to = Pair {
-        limit: 2 * 1_048_512,
+        limit: 4 * 1_048_512,
         setup: 4,
     };
     assert_eq!(case(to, &[300_000, 300_000], &two).0, None);
@@ -9562,7 +9572,7 @@ fn the_code_a_service_asks_is_held_to_the_budget_of_one_claim() {
         ask(
             &mut chain,
             growing,
-            &number(most - 3 * page - BURNER_FIXED - 3)
+            &number(most - 3 * page - BURNER_FIXED - A_GROW)
         ),
         accepted
     );
@@ -9570,7 +9580,7 @@ fn the_code_a_service_asks_is_held_to_the_budget_of_one_claim() {
         ask(
             &mut chain,
             growing,
-            &number(most - 3 * page - BURNER_FIXED - 3 + 1)
+            &number(most - 3 * page - BURNER_FIXED - A_GROW + 1)
         ),
         Err(OVER.to_string())
     );
