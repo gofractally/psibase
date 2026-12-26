@@ -77,6 +77,20 @@ fn name(account: &str) -> Result<psibase::AccountNumber, Error> {
     account_number(account).ok_or_else(|| ErrorType::InvalidAccountName("").into())
 }
 
+/// THE ONE READ OF THE NODE'S LIST OF CHECKERS (`GET /common/checkers`): which checker account holds which code
+/// now. It is read each time a new key is to be made a member and never kept. The answer's bytes have one
+/// reader, the library's (`psibase::Checkers::of_bytes`): it is called here, and nothing else in this plugin
+/// reads them. A read that fails, or an answer the reader refuses, is no list: no key is given an id then.
+fn current_checkers() -> Result<psibase::Checkers, Error> {
+    let answer = Server::get_bytes("/common/checkers")?;
+    psibase::Checkers::of_bytes(&answer).map_err(|why| {
+        ErrorType::Refused(format!(
+            "The node's list of this chain's checkers cannot be read: {why}."
+        ))
+        .into()
+    })
+}
+
 /// THE ACCOUNT'S OWN KEYS AS THE HOST'S CLAIMS: what `wrap` answers where this device holds enough of them.
 /// Each of `keys` is a key of the record with the id of its checker's code AS THE RECORD HOLDS IT (`logic::
 /// key_members`: the id stored with the key, which need not be the id of the code any checker account holds
@@ -128,30 +142,35 @@ impl HookAuth for AuthMulti {
         }
 
         // The account's own keys, where this device holds enough of them:
-        // then it ends here and nothing is proposed.
+        // then it ends here and nothing is proposed. A read that failed on
+        // the way (the record, a member of it, the vault) still ends in a
+        // proposal, and its words go with it (`logic::own_keys`): it is not
+        // taken for "this device does not hold enough of them".
         let record = ask(format!(
             "query {{ record(account: \"{account}\") {{ members {{ checker key level }} approvalsNeeded controlNeeded membersHidden }} }}"
         ))
-        .ok()
-        .map(|data| data["record"].clone());
-        if let Some(record) = &record {
-            let keys = key_members(record);
-            let needed = needed_for(record, &acts);
-            if needed > 0 && keys.len() >= needed as usize {
-                let claims = own_key_claims(keys);
-                if RolesHost::vault_holds(&claims).unwrap_or(0) >= needed {
-                    return Ok(WrapAnswer::Keys(KeySet {
-                        keys: claims,
-                        needed,
-                    }));
-                }
+        .map(|data| data["record"].clone())
+        .map_err(|error| error.message);
+        let unread = match own_keys(
+            &account,
+            record.as_ref().map_err(String::as_str),
+            &acts,
+            |keys| RolesHost::vault_holds(&own_key_claims(keys.to_vec())).map_err(|e| e.message),
+        ) {
+            OwnKeys::Sign { keys, needed } => {
+                return Ok(WrapAnswer::Keys(KeySet {
+                    keys: own_key_claims(keys),
+                    needed,
+                }))
             }
-        }
+            OwnKeys::Propose { unread } => unread,
+        };
 
         // Otherwise by proposal, which the next account toward the person makes.
         let Some(parent) = parent else {
-            return Ok(WrapAnswer::Refused(format!(
-                "{account} sends by proposal, and nobody is there to propose it."
+            return Ok(WrapAnswer::Refused(nobody_proposes(
+                &account,
+                unread.as_deref(),
             )));
         };
         name(&parent)?;
@@ -167,6 +186,7 @@ impl HookAuth for AuthMulti {
         }
         Ok(WrapAnswer::Ask(AskPage {
             path: format!("/ask.html?account={account}"),
+            reason: unread,
         }))
     }
 
@@ -252,7 +272,7 @@ impl Api for AuthMulti {
         reason: String,
     ) -> Result<(), Error> {
         own_page_only("propose-set-record")?;
-        let members: Vec<NewMember> = members
+        let mut members: Vec<NewMember> = members
             .into_iter()
             .map(|m| NewMember {
                 account: m.account,
@@ -262,6 +282,14 @@ impl Api for AuthMulti {
                 label: m.label,
             })
             .collect();
+        // A NEW KEY (handed in with no checker) is given the id of the code
+        // its type's checker account holds now. The node's list is read
+        // only where there is one; a key that came with its checker is
+        // taken as it was read.
+        if members.iter().any(is_new_key) {
+            settle_new_keys(&mut members, &current_checkers()?)
+                .map_err(|text| Error::from(ErrorType::Refused(text)))?;
+        }
         let args = set_record_proposal(
             &account, &members, needed, control, public, lifetime, &reason,
         )
@@ -293,15 +321,22 @@ impl Api for AuthMulti {
         own_page_only("describe")?;
         let act = act(&action);
         // THE RECORD AS IT IS NOW, of the account whose record the action changes, as the service answers
-        // whoever is signed in. Where it is not answered, the action is described and nothing is compared.
-        let now = compared_account(&act).and_then(|account| {
-            let data = ask(format!(
-                "query {{ record(account: \"{account}\") {{ {RECORD_NOW_FIELDS} }} }}"
-            ))
-            .ok()?;
-            record_now(&account, &data["record"])
-        });
-        let said = logic::describe(&act, now.as_ref());
+        // whoever is signed in. Where it is not answered, the action is described and nothing is compared;
+        // where the read FAILED, the words it failed with are a caution of the description
+        // (`record_to_compare`): whoever approves is told that nothing was compared, and why.
+        let (now, unread) = match compared_account(&act) {
+            Some(account) => {
+                let answer = ask(format!(
+                    "query {{ record(account: \"{account}\") {{ {RECORD_NOW_FIELDS} }} }}"
+                ))
+                .map(|data| data["record"].clone())
+                .map_err(|error| error.message);
+                record_to_compare(&account, answer.as_ref().map_err(String::as_str))
+            }
+            None => (None, None),
+        };
+        let mut said = logic::describe(&act, now.as_ref());
+        said.cautions.extend(unread);
         // ANOTHER SERVICE'S ACTION: what its own plugin says of it (the host's `render-action`) is passed on
         // as that service's line. This plugin says nothing of it.
         let says = if action.service == SERVICE {
@@ -410,7 +445,7 @@ mod tests {
             { "level": "approve", "checker": first, "key": "0aff10" },
             { "level": "approve", "checker": second, "key": "1b" },
         ]});
-        let claims = super::own_key_claims(super::key_members(&record));
+        let claims = super::own_key_claims(super::key_members(&record).unwrap());
         let said: Vec<(&[u8], &[u8])> = claims
             .iter()
             .map(|claim| (claim.checker.as_slice(), claim.raw_data.as_slice()))

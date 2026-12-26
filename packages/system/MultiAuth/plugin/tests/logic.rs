@@ -296,33 +296,417 @@ fn a_key_is_taken_only_with_the_8_bytes_of_its_checker() {
         key(Some(CHECKER.to_vec()), Some(Vec::new())).unwrap_err(),
         "A member's key is empty."
     );
+    // THE FAULT: 8 zero bytes packed as a key's checker. In a claim they mean "no code".
+    assert_eq!(
+        key(Some(vec![0; 8]), Some(vec![4, 5, 6])).unwrap_err(),
+        "A key's checker is 8 zero bytes, which name no code."
+    );
+}
+
+/// What a node answers `GET /common/checkers` in the named case of the vectors that hold every reader of
+/// it (doc/consensus/vectors/checkers.json), read by the library's reader.
+fn checkers(case: &str) -> psibase::Checkers {
+    let file: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../doc/consensus/vectors/checkers.json"
+    ))
+    .unwrap();
+    let case = file["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|one| one["name"] == case)
+        .unwrap_or_else(|| panic!("no case {case:?} in the vectors"));
+    let packed = case["packed"].as_str().unwrap();
+    let bytes: Vec<u8> = (0..packed.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(&packed[at..at + 2], 16).unwrap())
+        .collect();
+    psibase::Checkers::of_bytes(&bytes).unwrap()
+}
+
+/// The list in which each key type's default checker account holds code of its own.
+const THREE: &str =
+    "the default checker of each key type (verify-k1, verify-r1, verify-384) with the three ids";
+/// What `verify-r1` and `verify-k1` hold in it.
+const R1_NOW: [u8; 8] = [0x98, 0xa7, 0x9e, 0x4e, 0xef, 0x21, 0x5b, 0x72];
+const K1_NOW: [u8; 8] = [0x93, 0xa4, 0x4b, 0xbb, 0x96, 0xc7, 0x51, 0x21];
+
+/// A key's DER SubjectPublicKeyInfo: the type's fixed head, and a point (which no reader here examines).
+fn der(head: &[u8]) -> Vec<u8> {
+    let mut der = head.to_vec();
+    der.push(0x04);
+    der.extend([0x5a; 64]);
+    der
+}
+
+fn p256() -> Vec<u8> {
+    der(&[
+        0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x08,
+        0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00,
+    ])
+}
+
+fn k1() -> Vec<u8> {
+    der(&[
+        0x30, 0x56, 0x30, 0x10, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x05,
+        0x2b, 0x81, 0x04, 0x00, 0x0a, 0x03, 0x42, 0x00,
+    ])
+}
+
+fn key_handed_in(checker: Option<Vec<u8>>, key: Vec<u8>) -> NewMember {
+    NewMember {
+        account: None,
+        checker,
+        key: Some(key),
+        level: "approve".to_string(),
+        label: String::new(),
+    }
+}
+
+/// THE FAULT: a new key (handed in with no checker) refused, packed under a made-up id (zeros, the
+/// checker account's number, another type's entry), or under an id a page worked out. It is given the id
+/// of the code that the checker account of ITS type holds now in the node's list, by the library's one
+/// function for that; and what is then packed is the key as a claim under exactly that id.
+#[test]
+fn a_new_key_is_given_the_id_its_types_checker_account_holds_now() {
+    let list = checkers(THREE);
+    let mut members = vec![
+        NewMember {
+            account: Some("alice".to_string()),
+            checker: None,
+            key: None,
+            level: "approve".to_string(),
+            label: String::new(),
+        },
+        key_handed_in(None, p256()),
+        key_handed_in(None, k1()),
+    ];
+    assert_eq!(
+        members.iter().map(is_new_key).collect::<Vec<_>>(),
+        [false, true, true]
+    );
+    settle_new_keys(&mut members, &list).unwrap();
+    assert_eq!(members[0].checker, None, "an account is given no checker");
+    assert_eq!(members[1].checker.as_deref(), Some(&R1_NOW[..]));
+    assert_eq!(members[2].checker.as_deref(), Some(&K1_NOW[..]));
+    // The library's function, and no other rule: the same ids.
+    assert_eq!(list.for_key(&p256()), Ok(R1_NOW));
+    assert_eq!(list.for_key(&k1()), Ok(K1_NOW));
+    assert_ne!(
+        R1_NOW,
+        name("verify-r1").value.to_le_bytes(),
+        "the account's number is no id"
+    );
+    // None of them is a new key any more, and what is packed is each key under its id.
+    assert!(!members.iter().any(is_new_key));
+    let args = set_record_proposal("acme-llc", &members, 1, 1, false, 0, "").unwrap();
+    let (_, actions, _, _): Proposed = psio::from_pssz(&args).unwrap();
+    let (_, packed, ..): Record = psio::from_pssz(&actions[0].rawData).unwrap();
+    let claimed: Vec<_> = packed
+        .iter()
+        .filter_map(|member| member.key.as_ref())
+        .map(|claim| (psibase::claimed_code_id(claim), claim.rawData.clone()))
+        .collect();
+    assert_eq!(claimed, [(R1_NOW, p256()), (K1_NOW, k1())]);
+}
+
+/// THE FAULT: the checker of a key that STAYS replaced by the id of the code its type's checker account
+/// holds now (the service would take that for a new key, and the key could never be given back the id it
+/// had). A key that came with 8 bytes is taken as it was read, whatever the list says of its type.
+#[test]
+fn a_key_that_came_with_its_checker_is_taken_as_it_was_read_and_never_replaced() {
+    let list = checkers(THREE);
+    // (The id the record holds for the key is not what `verify-r1` holds now.)
+    assert_ne!(CHECKER, R1_NOW);
+    let mut members = vec![
+        key_handed_in(Some(CHECKER.to_vec()), p256()),
+        key_handed_in(None, p256()),
+    ];
+    assert_eq!(
+        members.iter().map(is_new_key).collect::<Vec<_>>(),
+        [false, true]
+    );
+    settle_new_keys(&mut members, &list).unwrap();
+    assert_eq!(members[0].checker.as_deref(), Some(&CHECKER[..]));
+    assert_eq!(members[1].checker.as_deref(), Some(&R1_NOW[..]));
+    // Where no member is new, the list is not looked at: an empty one changes nothing.
+    let mut stays = vec![key_handed_in(Some(CHECKER.to_vec()), p256())];
+    settle_new_keys(&mut stays, &psibase::Checkers::default()).unwrap();
+    assert_eq!(stays[0].checker.as_deref(), Some(&CHECKER[..]));
+}
+
+/// THE FAULT: a new key given a made-up id where the list has no checker for its type (zeros, the
+/// account's number, another type's entry), or the other members settled while one could not be. Nothing
+/// is settled, and the words say why, in the library's words.
+#[test]
+fn a_new_key_is_refused_in_words_where_the_list_has_no_checker_for_its_type() {
+    // Only `verify-r1` is listed: a secp256k1 key has no checker on this chain.
+    let one = checkers("one entry");
+    let mut members = vec![key_handed_in(None, p256()), key_handed_in(None, k1())];
+    let before = members.clone();
+    assert_eq!(
+        settle_new_keys(&mut members, &one).unwrap_err(),
+        "A new key cannot be made a member: this chain has no checker for that type of key (its \
+         node lists no code for `verify-k1`): no transaction can be signed with such a key here."
+    );
+    assert_eq!(
+        members, before,
+        "nothing is settled where one key cannot be"
+    );
+    // No checker of keys at all.
+    assert!(settle_new_keys(&mut members, &psibase::Checkers::default()).is_err());
+    assert!(settle_new_keys(&mut members, &checkers("the empty list")).is_err());
+    // Bytes that are no key of a type any checker takes.
+    let mut not_a_key = vec![key_handed_in(None, vec![4, 5, 6])];
+    assert_eq!(
+        settle_new_keys(&mut not_a_key, &checkers(THREE)).unwrap_err(),
+        "A new key cannot be made a member: no verify service takes this kind of key."
+    );
+    assert_eq!(not_a_key[0].checker, None);
+}
+
+/// THE FAULT: a failed read of the record an action is compared with dropped, so that the action is
+/// described with nothing compared and no word of why. The words the read failed with come back as a
+/// caution; a record that was answered and is not shown (its people hidden) is no failure and says nothing.
+#[test]
+fn a_record_to_compare_with_that_could_not_be_read_is_a_caution_in_the_reads_words() {
+    assert_eq!(
+        record_to_compare("acme", Err("Http request error: the node did not answer")),
+        (
+            None,
+            Some(
+                "acme's record as it is now could not be read (Http request error: the node did \
+                 not answer): what this would change is not compared with it."
+                    .to_string()
+            )
+        )
+    );
+    let hidden = json!({ "members": [], "membersHidden": true });
+    assert_eq!(record_to_compare("acme", Ok(&hidden)), (None, None));
+    let whole = json!({
+        "members": [{ "account": "alice", "checker": null, "key": null, "level": "approve", "label": "" }],
+        "membersHidden": false, "definedBy": null, "approvalsNeeded": 1, "approvers": 1,
+        "public": false, "controlNeeded": 1, "lifetime": 604800,
+    });
+    let (now, unread) = record_to_compare("acme", Ok(&whole));
+    assert_eq!(unread, None);
+    assert_eq!(now.expect("the record is whole").members.len(), 1);
 }
 
 #[test]
 fn the_keys_of_a_record_are_its_approving_key_members() {
     let record = json!({ "members": [
         { "account": "alice", "level": "approve", "checker": null, "key": null },
+        { "account": "bob", "level": "approve", "checker": null, "key": "" },
         { "level": "approve", "checker": CHECKER, "key": "0aff10" },
+        // (Whoever may not approve is no key to sign with.)
         { "level": "view", "checker": CHECKER, "key": "0b" },
-        { "level": "approve", "checker": CHECKER, "key": "0g" },
-        { "level": "approve", "checker": null, "key": "0c" },
-        { "level": "approve", "checker": CHECKER, "key": "" },
-        // A checker is the 8 bytes of an id, and nothing else is read as one: not a name in text, not the
-        // id in hex text, not 7 numbers, not a number that is no byte.
-        { "level": "approve", "checker": "verify-k1", "key": "0d" },
-        { "level": "approve", "checker": "8f11c000ff017a3d", "key": "0e" },
-        { "level": "approve", "checker": [1, 2, 3, 4, 5, 6, 7], "key": "0f" },
-        { "level": "approve", "checker": [1, 2, 3, 4, 5, 6, 7, 256], "key": "1a" },
+        { "level": "propose", "checker": CHECKER, "key": "0c" },
         { "level": "approve", "checker": OTHER_CHECKER, "key": "1b" },
     ]});
     assert_eq!(
         key_members(&record),
-        vec![
+        Ok(vec![
             (CHECKER, vec![0x0a, 0xff, 0x10]),
             (OTHER_CHECKER, vec![0x1b])
-        ]
+        ])
     );
-    assert_eq!(key_members(&json!({})), vec![]);
+    assert_eq!(key_members(&json!({})), Ok(vec![]));
+    assert_eq!(key_members(&json!(null)), Ok(vec![]));
+}
+
+/// THE FAULT: a member that cannot be read SKIPPED, so that the record is taken to have fewer keys than
+/// it has and the send goes by proposal as if this device had been found not to hold enough of them. The
+/// record is refused whole, and the words say which member (from 1, in the record's order) and what is
+/// wrong with it.
+///
+/// A checker is the 8 bytes of an id, and nothing else is read as one: not a name in text, not the id in
+/// hex text, not 7 numbers, not a number that is no byte. And not 8 zero bytes: they name no code.
+#[test]
+fn a_member_that_cannot_be_read_refuses_the_record_and_says_which_and_why() {
+    let after_two = |member: serde_json::Value| {
+        key_members(&json!({ "members": [
+            { "account": "alice", "level": "approve", "checker": null, "key": null },
+            { "level": "approve", "checker": CHECKER, "key": "0aff10" },
+            member,
+        ]}))
+    };
+    for (member, why) in [
+        (
+            json!({ "level": "approve", "checker": CHECKER, "key": "0g" }),
+            "its key is not bytes",
+        ),
+        (
+            json!({ "level": "approve", "checker": CHECKER, "key": 12 }),
+            "its key is not bytes",
+        ),
+        (
+            json!({ "level": "approve", "checker": null, "key": "0c" }),
+            "it is a key without its checker",
+        ),
+        (
+            json!({ "level": "approve", "checker": CHECKER, "key": "" }),
+            "it has a checker and no key",
+        ),
+        (
+            json!({ "level": "approve", "checker": CHECKER, "key": null }),
+            "it has a checker and no key",
+        ),
+        (
+            json!({ "level": "approve", "checker": "verify-k1", "key": "0d" }),
+            "its checker is not 8 bytes",
+        ),
+        (
+            json!({ "level": "approve", "checker": "8f11c000ff017a3d", "key": "0e" }),
+            "its checker is not 8 bytes",
+        ),
+        (
+            json!({ "level": "approve", "checker": [1, 2, 3, 4, 5, 6, 7], "key": "0f" }),
+            "its checker is not 8 bytes",
+        ),
+        (
+            json!({ "level": "approve", "checker": [1, 2, 3, 4, 5, 6, 7, 256], "key": "1a" }),
+            "its checker is not 8 bytes",
+        ),
+        (
+            json!({ "level": "approve", "checker": [0, 0, 0, 0, 0, 0, 0, 0], "key": "1c" }),
+            "its checker is 8 zero bytes, which name no code",
+        ),
+        (
+            json!({ "checker": CHECKER, "key": "1d" }),
+            "its level cannot be read",
+        ),
+        (
+            json!({ "level": "owner", "checker": CHECKER, "key": "1e" }),
+            "its level cannot be read",
+        ),
+    ] {
+        assert_eq!(
+            after_two(member.clone()),
+            Err(format!("member 3: {why}")),
+            "{member}"
+        );
+    }
+    // (The same reader, where a record is compared: such a record is not whole.)
+    assert_eq!(
+        checker_of(&json!([0, 0, 0, 0, 0, 0, 0, 0])),
+        Err("its checker is 8 zero bytes, which name no code".to_string())
+    );
+    assert_eq!(checker_of(&json!(CHECKER)), Ok(CHECKER));
+}
+
+/// THE FAULT: something of the account's own keys that could not be read taken for an answer, and the
+/// send passed on to a proposal with no word of it: a record the service did not answer taken for a
+/// record without keys, an unreadable member for a member that is no key, a vault that did not answer
+/// for a vault that holds none. Each still ends in a proposal, and each is said, in the words it failed
+/// with; "by proposal" with nothing said is kept for where everything was read.
+#[test]
+fn a_send_that_goes_by_proposal_because_something_was_not_read_says_what_and_why() {
+    let acts = [act("acme", "tokens", "credit", &[1, 2, 3])];
+    let record = json!({
+        "members": [
+            { "account": "alice", "level": "approve", "checker": null, "key": null },
+            { "level": "approve", "checker": CHECKER, "key": "0aff10" },
+            { "level": "approve", "checker": OTHER_CHECKER, "key": "1b" },
+        ],
+        "approvalsNeeded": 2, "controlNeeded": 3, "membersHidden": false,
+    });
+    let keys = vec![
+        (CHECKER, vec![0x0a, 0xff, 0x10]),
+        (OTHER_CHECKER, vec![0x1b]),
+    ];
+    let never = |_: &[(psibase::CodeId, Vec<u8>)]| -> Result<u8, String> {
+        panic!("the vault is asked only about a record that was read and has enough keys")
+    };
+
+    // Everything read, and this device holds enough: signed here, with the record's keys under its ids.
+    assert_eq!(
+        own_keys("acme", Ok(&record), &acts, |asked| {
+            assert_eq!(asked, &keys[..]);
+            Ok(2)
+        }),
+        OwnKeys::Sign {
+            keys: keys.clone(),
+            needed: 2
+        }
+    );
+    // Everything read, and it does not: by proposal, and nothing failed, so nothing is said.
+    assert_eq!(
+        own_keys("acme", Ok(&record), &acts, |_| Ok(1)),
+        OwnKeys::Propose { unread: None }
+    );
+    // (So is a record with fewer keys than it needs, and one that is not shown: the vault is not asked.)
+    assert_eq!(
+        own_keys(
+            "acme",
+            Ok(&json!({ "members": [], "approvalsNeeded": 1 })),
+            &acts,
+            never
+        ),
+        OwnKeys::Propose { unread: None }
+    );
+    assert_eq!(
+        own_keys("acme", Ok(&json!(null)), &acts, never),
+        OwnKeys::Propose { unread: None }
+    );
+
+    // THE RECORD WAS NOT READ.
+    assert_eq!(
+        own_keys(
+            "acme",
+            Err("Http request error: the node did not answer"),
+            &acts,
+            never
+        ),
+        OwnKeys::Propose {
+            unread: Some(
+                "acme sends by proposal here: its record could not be read \
+                 (Http request error: the node did not answer)"
+                    .to_string()
+            )
+        }
+    );
+    // A MEMBER OF IT CANNOT BE READ: the other keys are not counted without it.
+    let mut garbled = record.clone();
+    garbled["members"][2]["checker"] = json!([0, 0, 0, 0, 0, 0, 0, 0]);
+    garbled["approvalsNeeded"] = json!(1);
+    assert_eq!(
+        own_keys("acme", Ok(&garbled), &acts, never),
+        OwnKeys::Propose {
+            unread: Some(
+                "acme sends by proposal here: its record could not be read \
+                 (member 3: its checker is 8 zero bytes, which name no code)"
+                    .to_string()
+            )
+        }
+    );
+    // THE VAULT DID NOT ANSWER.
+    assert_eq!(
+        own_keys("acme", Ok(&record), &acts, |_| Err(
+            "the vault is locked".to_string()
+        )),
+        OwnKeys::Propose {
+            unread: Some(
+                "acme sends by proposal here: which of its keys this device holds could not be \
+                 read (the vault is locked)"
+                    .to_string()
+            )
+        }
+    );
+
+    // Where nobody is there to propose, the refusal carries it too.
+    assert_eq!(
+        nobody_proposes("acme", None),
+        "acme sends by proposal, and nobody is there to propose it."
+    );
+    assert_eq!(
+        nobody_proposes(
+            "acme",
+            Some("acme sends by proposal here: its record could not be read (x)")
+        ),
+        "acme sends by proposal, and nobody is there to propose it. \
+         (acme sends by proposal here: its record could not be read (x).)"
+    );
 }
 
 #[test]
