@@ -561,14 +561,17 @@ fn the_vectors_are_what_the_rule_gives() {
 
 /// A `transact` that runs the script a transaction carries after the
 /// marker `DPL!`, on the `native` database: `01 klen key vlen(2) value`
-/// puts a row, `02 klen key` removes one, `03` fails, `00` ends. A
-/// transaction without the marker (the first block's, `startBlock`) does
-/// nothing.
+/// puts a row, `02 klen key` removes one, `03` fails, `04 llen lower ulen
+/// upper` removes the rows from `lower` up to `upper` (`kvRemoveRange`, at
+/// most 1024 of them), `00` ends. A transaction without the marker (the
+/// first block's, `startBlock`) does nothing.
 const TRANSACT: &str = r#"
 (module
   (import "env" "kvOpen" (func $kvOpen (param i32 i32 i32 i32) (result i32)))
   (import "env" "kvPut" (func $kvPut (param i32 i32 i32 i32 i32 i32) (result i64)))
   (import "env" "kvRemove" (func $kvRemove (param i32 i32 i32)))
+  (import "env" "kvRemoveRange"
+    (func $kvRemoveRange (param i32 i32 i32 i32 i32 i32 i32) (result i64)))
   (memory (export "memory") 2)
   ;; (the transaction is placed at 1024 for processTransaction)
   (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
@@ -604,6 +607,13 @@ const TRANSACT: &str = r#"
           (drop (call $kvPut (local.get $h) (local.get $p) (local.get $klen)
             (i32.add (local.get $v) (i32.const 2)) (local.get $vlen) (i32.const 0)))
           (local.set $p (i32.add (i32.add (local.get $v) (i32.const 2)) (local.get $vlen)))))
+      (if (i32.eq (local.get $op) (i32.const 4))
+        (then
+          (local.set $vlen (i32.load8_u (local.get $v)))
+          (drop (call $kvRemoveRange (local.get $h) (local.get $p) (local.get $klen)
+            (i32.add (local.get $v) (i32.const 1)) (local.get $vlen)
+            (i32.const 0) (i32.const 1024)))
+          (local.set $p (i32.add (i32.add (local.get $v) (i32.const 1)) (local.get $vlen)))))
       (br $ops))))
 "#;
 
@@ -612,6 +622,8 @@ const TRANSACT: &str = r#"
 enum Op {
     Put(Vec<u8>, Vec<u8>),
     Remove(Vec<u8>),
+    /// Every row from the first key up to the second, in one call.
+    RemoveRange(Vec<u8>, Vec<u8>),
     /// The transaction fails here: what it wrote is undone and it is not
     /// in the block.
     Fail,
@@ -676,6 +688,12 @@ fn script(n: u32, ops: &[Op]) -> SignedTransaction {
             Op::Remove(key) => {
                 data.extend_from_slice(&[2, key.len() as u8]);
                 data.extend_from_slice(key);
+            }
+            Op::RemoveRange(lower, upper) => {
+                data.extend_from_slice(&[4, lower.len() as u8]);
+                data.extend_from_slice(lower);
+                data.push(upper.len() as u8);
+                data.extend_from_slice(upper);
             }
             Op::Fail => data.push(3),
         }
@@ -1083,17 +1101,36 @@ fn written(forms: &[Form]) -> Vec<Op> {
 /// other. Every row goes through the node's write checks in a transaction
 /// of its block; block 7 shows the check of the rows of code entries is in
 /// that way, with a row it does not admit.
+///
+/// A NODE THAT FOLLOWS ENDS EACH OF THOSE BLOCKS WITH THE SAME TREE. A
+/// second node is sent every block as it is made. It takes each one, its
+/// own rows give the root of the block's header, and its table 33 is the
+/// producer's row for row: after the puts, after the removals of code
+/// rows and of rows of code entries, and when every row is gone.
 #[test]
 fn every_form_of_code_row_and_entries_row_ends_its_block_with_the_root_of_the_vectors() {
     let file = vectors();
     let forms = forms();
     let account = |name: &str| forms.iter().find(|form| form.name == name).unwrap().account;
     let mut node = Node::new("forms");
+    let mut follower = Node::new("forms-follower");
+    let mut follow = |node: &Node, block: &SignedBlock, what: &str| {
+        let what = format!("the node that follows, {what}");
+        assert_eq!(
+            follower.receive(block),
+            Ok(Some(id_of(block))),
+            "{what}: rejected: {:?}",
+            follower.db.last_rejected
+        );
+        check(&follower, block, &what);
+        assert_eq!(table(&follower.native()), table(&node.native()), "{what}");
+    };
 
     // The first block's root is of the tree after the first block's
     // writes: the leaf of `transact`.
     let first = node.produce(Vec::new());
     let alone = check(&node, &first, "the first block");
+    follow(&node, &first, "the first block");
     let first_table = table(&node.native());
     let own = leaves(&node.native());
     assert_eq!(own.len(), 1, "the first block's one service");
@@ -1103,6 +1140,7 @@ fn every_form_of_code_row_and_entries_row_ends_its_block_with_the_root_of_the_ve
     let third = node.produce(vec![script(1, &ops)]);
     assert_eq!(scripts(&third), 1, "the puts were taken");
     let all = check(&node, &third, "every form");
+    follow(&node, &third, "every form");
     let all_table = table(&node.native());
     // Each leaf's row is the file's, and an account the file gives no
     // leaf has none.
@@ -1146,6 +1184,7 @@ fn every_form_of_code_row_and_entries_row_ends_its_block_with_the_root_of_the_ve
     )]);
     assert_eq!(scripts(&fourth), 1, "the removals were taken");
     check(&node, &fourth, "rows removed");
+    follow(&node, &fourth, "rows removed");
     let native = node.native();
     let leaf_row = |name: &str| native.get(&node_key(64, account(name))).map(Vec::len);
     assert_eq!(leaf_row("code row and kind 1"), Some(66));
@@ -1165,6 +1204,7 @@ fn every_form_of_code_row_and_entries_row_ends_its_block_with_the_root_of_the_ve
         "the same rows have the same root"
     );
     assert_eq!(table(&node.native()), all_table);
+    follow(&node, &fifth, "every form again");
 
     // Block 6: every row removed. The tree of the first block.
     let mut removals: Vec<Op> = Vec::new();
@@ -1180,6 +1220,7 @@ fn every_form_of_code_row_and_entries_row_ends_its_block_with_the_root_of_the_ve
     assert_eq!(scripts(&sixth), 1, "the removals were taken");
     assert_eq!(hex(&check(&node, &sixth, "every row removed")), hex(&alone));
     assert_eq!(table(&node.native()), first_table);
+    follow(&node, &sixth, "every row removed");
 
     // Block 7. The rows of code entries above went through the node's
     // write check: a row it does not admit (its kinds do not rise) fails
@@ -1201,6 +1242,7 @@ fn every_form_of_code_row_and_entries_row_ends_its_block_with_the_root_of_the_ve
     let seventh = node.produce(vec![script(5, &[refused])]);
     assert_eq!(scripts(&seventh), 0, "the write check refused the row");
     assert_eq!(hex(&check(&node, &seventh, "a row refused")), hex(&alone));
+    follow(&node, &seventh, "a row refused");
 }
 
 /// A DAMAGED ROW IS THE NODE'S OWN FAILURE, AND NO BLOCK IS JUDGED BY IT.
@@ -2083,6 +2125,145 @@ fn the_end_of_a_block_is_bounded_by_the_accounts_it_wrote() {
         "{did:?}"
     );
     check(&node, &eighth, "five accounts in one block");
+}
+
+/// A ROW PUT AND REMOVED IN ONE BLOCK LEAVES THE TREE AS IT WAS. An account
+/// that has no leaf is given a code row, and a row of code entries, and
+/// loses them again before the block ends: in one transaction, and in two
+/// transactions of the block. Its rows were written, so the end of the
+/// block looks at it (one account, its two rows read), finds it has none,
+/// and puts no row of the tree: the root is the root of the block before
+/// and table 33 is as it was. The node that follows takes each block.
+#[test]
+fn a_row_put_and_removed_in_one_block_leaves_the_tree_as_it_was() {
+    let mut node = Node::new("put-removed");
+    let mut follower = Node::new("put-removed-follower");
+    let first = node.produce(Vec::new());
+    assert_eq!(follower.receive(&first), Ok(Some(id_of(&first))));
+    let [alice, bob, carol] = ["alice", "bob", "carol"].map(named);
+    // Two accounts with a leaf, so that the tree has a fork to read.
+    let third = node.produce(vec![script(
+        1,
+        &[
+            put_code(alice, [0xa1; 32], 0, 1),
+            put_code(bob, [0xb1; 32], 0, 1),
+        ],
+    )]);
+    assert_eq!(scripts(&third), 1);
+    let root = check(&node, &third, "two accounts with a leaf");
+    assert_eq!(follower.receive(&third), Ok(Some(id_of(&third))));
+    let rows = table(&node.native());
+
+    let put = [
+        put_code(carol, [0xc1; 32], 0, 1),
+        put_entries(carol, &[(1, [0xc2; 32]), (7, [0xc7; 32])]),
+    ];
+    let removed = [remove_code(carol), put_entries(carol, &[])];
+    let both: Vec<Op> = put.iter().chain(&removed).cloned().collect();
+    for (what, transactions) in [
+        ("in one transaction", vec![script(2, &both)]),
+        (
+            "in two transactions",
+            vec![script(3, &put), script(4, &removed)],
+        ),
+    ] {
+        let kept = transactions.len();
+        let before = work();
+        let block = node.produce(transactions);
+        let did = since(before);
+        assert_eq!(scripts(&block), kept, "{what}: the transactions were taken");
+        assert_eq!(
+            (did.candidates, did.row_reads, did.tree_writes),
+            (1, 2, 0),
+            "{what}: one account looked at, no row of the tree put: {did:?}"
+        );
+        assert_eq!(hex(&check(&node, &block, what)), hex(&root), "{what}");
+        assert_eq!(table(&node.native()), rows, "{what}");
+        assert!(
+            !node.native().contains_key(&code_key(carol))
+                && !node.native().contains_key(&entries_key(carol)),
+            "{what}: the account has neither row"
+        );
+        assert_eq!(
+            follower.receive(&block),
+            Ok(Some(id_of(&block))),
+            "{what}: the node that follows"
+        );
+        check(&follower, &block, what);
+    }
+}
+
+/// A RANGE REMOVAL OVER THE ROWS OF CODE ENTRIES TAKES EACH ACCOUNT'S LEAF
+/// WITH ITS ROW. Three accounts have a row of code entries, one of them a
+/// code row as well, and a fourth has a code row alone. One call of
+/// `kvRemoveRange` over the whole of native table 34 removes the three
+/// rows. The end of the block looks at those three accounts and no other:
+/// the two that had the row alone have no leaf, the one with a code row
+/// has the leaf of its code row (66 bytes), and the fourth is as it was.
+/// The root in the header is the root of the tree of what is left, and
+/// the node that follows takes the block and has the same table 33.
+#[test]
+fn a_range_removal_over_rows_of_code_entries_changes_each_accounts_leaf() {
+    let mut node = Node::new("range");
+    let mut follower = Node::new("range-follower");
+    let first = node.produce(Vec::new());
+    assert_eq!(follower.receive(&first), Ok(Some(id_of(&first))));
+    let [alice, bob, carol, dave] = ["alice", "bob", "carol", "dave"].map(named);
+    let third = node.produce(vec![script(
+        1,
+        &[
+            put_entries(alice, &[(1, [0xa2; 32])]),
+            put_entries(bob, &[(2, [0xb3; 32]), (255, [0xbf; 32])]),
+            put_code(carol, [0xc1; 32], 0, 1),
+            put_entries(carol, &[(1, [0xc2; 32]), (7, [0xc7; 32])]),
+            put_code(dave, [0xd1; 32], 0, 1),
+        ],
+    )]);
+    assert_eq!(scripts(&third), 1);
+    check(&node, &third, "four accounts with a leaf");
+    assert_eq!(follower.receive(&third), Ok(Some(id_of(&third))));
+    let native = node.native();
+    let leaf_row = |native: &Table, account: u64| native.get(&node_key(64, account)).map(Vec::len);
+    assert_eq!(leaf_row(&native, carol), Some(66 + 33));
+    let dave_leaf = native[&node_key(64, dave)].clone();
+
+    // Every key of native table 34: from the table's prefix up to the
+    // next prefix.
+    let lower = entries_key(0)[..3].to_vec();
+    let mut upper = lower.clone();
+    upper[2] += 1;
+    for account in [alice, bob, carol] {
+        let key = entries_key(account);
+        assert!(lower <= key && key < upper, "the range holds the row");
+    }
+    assert!(!(lower <= code_key(carol) && code_key(carol) < upper));
+
+    let before = work();
+    let fourth = node.produce(vec![script(2, &[Op::RemoveRange(lower, upper)])]);
+    let did = since(before);
+    assert_eq!(scripts(&fourth), 1, "the range removal was taken");
+    assert_eq!(
+        (did.candidates, did.row_reads),
+        (3, 6),
+        "the three accounts whose row went, and no other: {did:?}"
+    );
+    check(&node, &fourth, "the rows of code entries removed");
+    let native = node.native();
+    for account in [alice, bob, carol] {
+        assert!(!native.contains_key(&entries_key(account)));
+    }
+    assert_eq!(leaf_row(&native, alice), None);
+    assert_eq!(leaf_row(&native, bob), None);
+    assert_eq!(leaf_row(&native, carol), Some(66));
+    assert_eq!(native[&node_key(64, dave)], dave_leaf);
+    assert_eq!(
+        follower.receive(&fourth),
+        Ok(Some(id_of(&fourth))),
+        "the node that follows: rejected: {:?}",
+        follower.db.last_rejected
+    );
+    check(&follower, &fourth, "the node that follows");
+    assert_eq!(table(&follower.native()), table(&native));
 }
 
 // ── The order the accounts of a block are taken in ──────────────────────────
