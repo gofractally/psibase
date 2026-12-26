@@ -515,6 +515,198 @@ quiet("a press while a quiet entry is on its way is the round that leaves", asyn
 });
 
 // ---------------------------------------------------------------------
+// The quiet return: the node names an account for the page, and the page
+// found that this device holds nothing to act as it.
+
+const RETURNED = "psibase.account.returned-quietly.v1";
+/** The vault's frame gives the round its request. */
+const requested = async (p, frame, request) => {
+    frame.fire("load");
+    p.answer(frame, VAULT, { v: 1, id: frame.posted[0][0].id, type: "enter/begun", request });
+    await settle();
+};
+/** A return that was asked for: what it has resolved with so far (undefined: not yet). */
+const returning = (p, round) => {
+    const state = { said: undefined };
+    void p.account.returnQuietly(round).then((left) => (state.said = left));
+    return state;
+};
+
+quiet("the quiet return: a page the node names an account for goes through the sign-in page quietly, once in a tab for that account", async () => {
+    const tab = store();
+    const p = await page({ whoami: [{ account: "alice" }], session: tab, path: "/send?x=1#frag" });
+    const left = returning(p);
+    await settle();
+    assert.equal(p.frames.length, 1);
+    const [asks] = p.frames;
+    assert.equal(asks.src, `${SUPERVISOR}/signed-in.html`, "the supervisor's page is asked first whether this browser is signed in");
+    assert.equal(tab.getItem(RETURNED), null, "nothing is noted before it says yes");
+    signedIn(p, asks, true);
+    await settle();
+    assert.equal(tab.getItem(RETURNED), "alice", "noted, with the account, before the page is left");
+    assert.equal(asks.removed, true);
+    assert.deepEqual(p.went, [], "not left before the vault's frame has answered for the request");
+    assert.equal(left.said, undefined);
+    assert.equal(p.frames[1].src, `${VAULT}/enter.html`);
+    await requested(p, p.frames[1], "r");
+    assert.deepEqual(p.went, [["replace", `${SIGN_IN}?app=tokens&path=${encodeURIComponent("/send?x=1")}&quiet=1&enter=r`]], "in place of the page, said to be quiet, with the request");
+    assert.equal(left.said, true, "the tab is leaving");
+    assert.equal(p.account.returnedQuietlyAs(), "alice");
+
+    // The same tab, back on the page, the node naming the account still: the round is not made again.
+    const again = await page({ whoami: [{ account: "alice" }], session: tab });
+    assert.equal(await again.account.ready, "alice");
+    assert.equal(tab.getItem(RETURNED), "alice", "the node naming the account does not let the note go");
+    const second = returning(again);
+    await settle();
+    assert.equal(second.said, false, "no round");
+    assert.equal(again.frames.length, 0, "and nobody is asked for one");
+    assert.deepEqual(again.went, []);
+    assert.equal(again.account.returnedQuietlyAs(), "alice");
+
+    // Another tab has not tried.
+    const other = await page({ whoami: [{ account: "alice" }] });
+    returning(other);
+    await settle();
+    assert.equal(other.frames.length, 1);
+});
+
+quiet("the quiet return's note holds back only the account it names, and is let go when the page says it is settled", async () => {
+    const tab = store({ [RETURNED]: "bob" });
+    const p = await page({ whoami: [{ account: "alice" }], session: tab });
+    assert.equal(p.account.returnedQuietlyAs(), "bob");
+    const left = returning(p);
+    await settle();
+    assert.equal(p.frames.length, 1, "a note of another account does not hold this one's round back");
+    signedIn(p, p.frames[0], true);
+    await settle();
+    assert.equal(tab.getItem(RETURNED), "alice", "the note names the account the round is made for now");
+    await requested(p, p.frames[1], "r");
+    assert.equal(left.said, true);
+
+    const back = await page({ whoami: [{ account: "alice" }], session: tab });
+    const held = returning(back);
+    await settle();
+    assert.equal(held.said, false);
+    back.account.returnSettled();
+    assert.equal(tab.getItem(RETURNED), null, "settled: the note is gone");
+    assert.equal(back.account.returnedQuietlyAs(), null);
+    returning(back);
+    await settle();
+    assert.equal(back.frames.length, 1, "and a later return may be made");
+});
+
+quiet("the quiet return comes back to the place the page names, and where it names none to where the page is, without its fragment", async () => {
+    const named = await page({ whoami: [{ account: "alice" }], path: "/" });
+    returning(named, { path: "/@chat/room/7?m=3" });
+    await settle();
+    signedIn(named, named.frames[0], true);
+    await settle();
+    await requested(named, named.frames[1], "r");
+    assert.deepEqual(named.went, [["replace", `${SIGN_IN}?app=tokens&path=${encodeURIComponent("/@chat/room/7?m=3")}&quiet=1&enter=r`]]);
+
+    // No request (the vault's frame answers nothing in its time): the round is made all the same.
+    const bare = await page({ whoami: [{ account: "alice" }], path: "/a/b?c=d#e" });
+    const left = returning(bare);
+    await settle();
+    signedIn(bare, bare.frames[0], true);
+    await settle();
+    bare.frames[1].fire("load");
+    mock.timers.tick(2500);
+    await settle();
+    assert.deepEqual(bare.went, [["replace", `${SIGN_IN}?app=tokens&path=${encodeURIComponent("/a/b?c=d")}&quiet=1`]]);
+    assert.equal(left.said, true);
+});
+
+quiet("no quiet return where the node names nobody or did not say, where the supervisor's page says no or says nothing, or in a frame", async () => {
+    // The node names nobody (that is the quiet entry's), or could not be asked: nobody is asked anything.
+    for (const whoami of [{ account: null }, nodeSays({}, 500)]) {
+        const p = await page({ whoami: [whoami] });
+        const left = returning(p);
+        await settle();
+        assert.equal(left.said, false);
+        assert.equal(p.frames.length, 0);
+        assert.equal(p.session.getItem(RETURNED), null);
+    }
+
+    // This browser is not signed in, says the supervisor's page: no round, and nothing noted (a later one may be made).
+    const stranger = await page({ whoami: [{ account: "alice" }] });
+    const refused = returning(stranger);
+    await settle();
+    assert.equal(refused.said, undefined, "not concluded before the supervisor's page has answered");
+    signedIn(stranger, stranger.frames[0], false);
+    await settle();
+    assert.equal(refused.said, false);
+    assert.equal(stranger.frames.length, 1, "no request is asked for");
+    assert.deepEqual(stranger.went, []);
+    assert.equal(stranger.session.getItem(RETURNED), null);
+
+    // It says nothing in its time: the same.
+    const silent = await page({ whoami: [{ account: "alice" }] });
+    const waited = returning(silent);
+    await settle();
+    mock.timers.tick(9_999);
+    await settle();
+    assert.equal(waited.said, undefined, "it is given its ten seconds");
+    mock.timers.tick(1);
+    await settle();
+    assert.equal(waited.said, false);
+    assert.equal(silent.frames[0].removed, true);
+    assert.deepEqual(silent.went, []);
+    assert.equal(silent.session.getItem(RETURNED), null);
+    // (Its answer after that is not taken up.)
+    signedIn(silent, silent.frames[0], true);
+    await settle();
+    assert.deepEqual(silent.went, []);
+    assert.equal(silent.session.getItem(RETURNED), null);
+
+    // A page in a frame makes no round of its own (in the dock the account, and every round, is the dock's).
+    const docked = await page({ whoami: [{ account: "alice" }], framed: true, inDock: "https://home.psibase.example:8443" });
+    const inFrame = returning(docked);
+    await settle();
+    assert.equal(inFrame.said, false);
+    assert.equal(docked.frames.length, 0);
+    assert.deepEqual(docked.went, []);
+    assert.equal(docked.told.filter(([m]) => m?.type === "account").length, 0, "and the dock is not asked for one");
+});
+
+quiet("a tab that cannot keep the note makes no quiet return: one that could not be counted is not made", async () => {
+    const reads = { ...store(), getItem: () => { throw new Error("no storage"); } }; // prettier-ignore
+    const unread = await page({ whoami: [{ account: "alice" }], session: reads });
+    const first = returning(unread);
+    await settle();
+    assert.equal(first.said, false);
+    assert.equal(unread.frames.length, 0);
+
+    const writes = { ...store(), setItem: () => { throw new Error("no storage"); } }; // prettier-ignore
+    const unwritten = await page({ whoami: [{ account: "alice" }], session: writes });
+    const second = returning(unwritten);
+    await settle();
+    signedIn(unwritten, unwritten.frames[0], true);
+    await settle();
+    assert.equal(second.said, false);
+    assert.equal(unwritten.frames.length, 1, "no request is asked for");
+    assert.deepEqual(unwritten.went, []);
+});
+
+quiet("a press while a quiet return is on its way is the round that leaves", async () => {
+    const p = await page({ whoami: [{ account: "alice" }] });
+    const quietly = returning(p);
+    await settle();
+    signedIn(p, p.frames[0], true);
+    await settle();
+    const left = p.account.signIn({ path: "/" });
+    await settle();
+    await requested(p, p.frames[1], "first");
+    assert.deepEqual(p.went, [], "the quiet round gave way");
+    assert.equal(quietly.said, true, "the tab is leaving all the same, by the press");
+    p.frames[2].fire("load");
+    p.answer(p.frames[2], VAULT, { v: 1, id: p.frames[2].posted[0][0].id, type: "enter/begun", request: "second" });
+    await left;
+    assert.deepEqual(p.went, [["assign", `${SIGN_IN}?app=tokens&path=%2F&asked=1&enter=second`]]);
+});
+
+// ---------------------------------------------------------------------
 // One account from the screen to the transaction.
 
 /** The app's client plugin, as the supervisor's frame answers a call made as a named account. */
