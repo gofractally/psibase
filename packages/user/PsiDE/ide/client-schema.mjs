@@ -4,7 +4,7 @@ import { PsszSchema } from "./sdk/pql/pssz.js";
 const match = (ok, what) => { if (!ok) throw Error(what); };
 const compare = (a,b) => a < b ? -1 : a > b ? 1 : 0;
 // All imports fail closed except deterministic entropy for Rust's map seed.
-export async function pluginSchema(bytes) {
+export async function reflectPlugin(bytes) {
   const mod = await WebAssembly.compile(bytes),
     imports = Object.create(null);
   let plugin;
@@ -21,6 +21,10 @@ export async function pluginSchema(bytes) {
           };
   }
   plugin = (await WebAssembly.instantiate(mod, imports)).exports;
+  return plugin;
+}
+export async function pluginSchema(bytes) {
+  const plugin=await reflectPlugin(bytes);
   const n = plugin.schema(0);
   match(n > 0 && n <= 8 << 20, "Invalid client schema size");
   const ptr = plugin.alloc(n);

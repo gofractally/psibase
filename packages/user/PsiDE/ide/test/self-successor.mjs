@@ -16,6 +16,8 @@ const checked = new Set();
 for (const [file,data] of await readTree(release)) {
   if (!/^(?:site|cli|client)\//.test(file)) continue;
   const name = safePath(file.replace(/^site\//,"").replace(/\.br$/,""));
+  // UI-only artifacts are never inputs to the next build.
+  if (["pql-runtime.mjs","live-query.mjs"].includes(name)) continue;
   assert(!result.has(name),"Duplicate decoded output " + name);
   const bytes = file.endsWith(".br")
     ? brotliDecompressSync(data,{maxOutputLength:256*1024*1024}) : data;

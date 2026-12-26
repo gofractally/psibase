@@ -1,5 +1,6 @@
 //! GitHub is the sole owner of these Vault credentials. Installed apps
 //! receive access to Git operations on approved repositories, never a token.
+pub mod live;
 mod operation;
 use github_client_api::{api, api_dispatch, ApiHandler, SERVICE};
 use operation::{policy, scope, slot, ALL};
@@ -189,7 +190,9 @@ async fn edit(f: impl FnOnce(&mut Catalog) -> Result<()>) -> Result<()> {
     let prev = table.get(&0).await?;
     let mut next = prev.clone().unwrap_or_default();
     f(&mut next)?;
-    check(table.put_if(&next, prev.as_ref()).await?)
+    check(table.put_if(&next, prev.as_ref()).await?)?;
+    live::changed();
+    Ok(())
 }
 
 #[derive(Clone)]
@@ -668,6 +671,9 @@ impl ApiHandler for Github {
             .repository(q.to_string())
             .await
     }
+    async fn live(&self, query: Vec<u8>) -> Result<pcp::live::Live> {
+        live::serve(query).await
+    }
     async fn settings(&self) -> Result<String> {
         let who = owner()?;
         // Home can be closed between Vault committing the token and our
@@ -690,8 +696,8 @@ impl ApiHandler for Github {
                 }
             }
         }
-        let repos = read()
-            .await?
+        let catalog = read().await?;
+        let repos = catalog
             .connections
             .iter()
             .map(|c| {
@@ -706,7 +712,7 @@ impl ApiHandler for Github {
                 json!({"repo":c.repo,"write":c.write,"grants":grants})
             })
             .collect::<Vec<_>>();
-        Ok(json!({"user":who,"repos":repos}).to_string())
+        Ok(json!({"user":who,"repos":repos,"generation":live::generation(&catalog)}).to_string())
     }
     async fn request(&self, id: String) -> Result<String> {
         let who = owner()?;
@@ -892,9 +898,30 @@ impl ApiHandler for Github {
     }
 }
 pcp::export! {
+    contract: 2,
     interfaces:[api::Tag],
     tables:[Catalog],
     dispatch:|m:pcp::Incoming| async move { api_dispatch(&Github,&m.method,&m.body).await },
 }
 #[cfg(test)]
 mod tests;
+
+// Build tools read the schema from the compiled client, without invoking
+// dispatch or giving the module a connection to Home or to its tables.
+#[cfg(target_arch = "wasm32")]
+#[no_mangle]
+pub extern "C" fn pside_live_schema(index: u32) -> u64 {
+    let bytes = match index {
+        0 => {
+            psio::graphql::service::published_schema::<live::Query>()
+                .unwrap()
+                .0
+        }
+        1 => {
+            psio::graphql::to_sdl(&psio::graphql::schema_of::<live::Query>().unwrap()).into_bytes()
+        }
+        _ => return 0,
+    };
+    let bytes = Box::leak(bytes.into_boxed_slice());
+    ((bytes.len() as u64) << 32) | (bytes.as_ptr() as u64)
+}

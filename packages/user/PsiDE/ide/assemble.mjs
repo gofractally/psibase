@@ -70,6 +70,8 @@ for (const e of examples)
 await put("site/examples/index.json", examples);
 await copy("templates", "site/templates");
 await copy("client/client-plugin.wasm", "client/client-plugin.wasm");
+const {assembleLive}=await import("./assemble-live.mjs");
+await assembleLive(out,join(src,".."),"pside");
 await copy("mark.svg", "appstore/img/icon.svg");
 await copy("listing", "appstore");
 await put("profile.json", {

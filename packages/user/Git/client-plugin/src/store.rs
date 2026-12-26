@@ -17,16 +17,16 @@ table!(Catalog, persistent, u8, |_row| 0);
 
 // Separate from the original catalog so adding opt-in creation rights never
 // changes the stored format of existing repositories or grants.
-#[derive(Clone, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
-struct Request {
+#[derive(Clone, PsszPack, PsszUnpack, ToPsszSchema, JsonText, psio::GraphqlObject)]
+pub struct Request {
     app: String,
     access: String,
     name: String,
 }
 #[derive(Clone, Default, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Permissions {
-    creators: Vec<String>,
-    requests: Vec<Request>,
+    pub(crate) creators: Vec<String>,
+    pub(crate) requests: Vec<Request>,
 }
 table!(Permissions, persistent, u8, |_row| 0);
 const MAX_REQUESTS: usize = 128;
@@ -34,9 +34,9 @@ const MAX_REQUESTS: usize = 128;
 #[derive(Clone, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Repository {
     name: String,
-    refs: String,
-    grants: String,
-    size: u64,
+    pub(crate) refs: String,
+    pub(crate) grants: String,
+    pub(crate) size: u64,
     serial: u64,
 }
 table!(Repository, persistent, String, |row| row.name.clone());
@@ -211,6 +211,9 @@ async fn permissions(app: &str, op: &str, q: &Value) -> Result<Value> {
     if op != "permissions" && !table.put_if(&next, prior.as_ref()).await? {
         return Err(changed());
     }
+    if op != "permissions" {
+        super::live::changed();
+    }
     Ok(response)
 }
 
@@ -242,6 +245,7 @@ async fn create(app: &str, project: &str) -> Result<Value> {
     {
         return Err(changed());
     }
+    super::live::changed();
     refs(&row, app)
 }
 
@@ -460,6 +464,9 @@ async fn put(app: &str, old: &Repository, q: &Value) -> Result<Value> {
     if !batch.put_if(&next, Some(old)).commit().await? {
         return Err(changed());
     }
+    if next.size != old.size {
+        super::live::changed();
+    }
     Ok(json!({"oid":hash}))
 }
 pub async fn execute(app: &str, q: &Value) -> Result<Value> {
@@ -563,6 +570,7 @@ pub async fn execute(app: &str, q: &Value) -> Result<Value> {
     if !batch.put_if(&next, Some(&row)).commit().await? {
         return Err(changed());
     }
+    super::live::changed();
     refs(&next, app)
 }
 

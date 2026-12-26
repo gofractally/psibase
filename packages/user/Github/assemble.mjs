@@ -46,3 +46,6 @@ for (const path of [
   );
 await mkdir(join(target, "client"));
 await copyFile(plugin, join(target, "client/client-plugin.wasm"));
+
+const {assembleLive}=await import("../PsiDE/ide/assemble-live.mjs");
+await assembleLive(target,base,"github");

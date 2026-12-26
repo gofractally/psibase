@@ -12,7 +12,17 @@ const $ = (id) => document.getElementById(id),
   plugin = offline
     ? null
     : (await import("/common/common-lib.js")).clientPlugin();
-let local = offline;
+// Prepared once by the SDK from the plugin's published schema. Offline
+// copies have no Home stream and never request the account query.
+const query = plugin?.live ? (await import("./live-query.mjs")).query : null;
+const react = await Promise.all([
+  import("./react.mjs"),
+  import("./react-dom-client.mjs"),
+]).catch(() => null); // Older standalone assemblies use the device list.
+const h = react?.[0].createElement;
+const sidebar = react?.[1].createRoot(document.getElementById("repos"));
+let local = offline, projects = [], stream, deferred;
+
 let session,
   epoch = 0,
   name,
@@ -102,6 +112,8 @@ function review(message, enterName = false) {
   });
 }
 function reset() {
+  unwatch();
+  showRepositories([]);
   $("review").close();
   ++epoch;
   session = null;
@@ -114,7 +126,6 @@ function reset() {
   $("save").disabled = true;
   $("who").textContent = "";
   for (const id of [
-    "repos",
     "creators",
     "requests",
     "history",
@@ -132,13 +143,31 @@ function reset() {
   $("repo").hidden = true;
   $("empty").hidden = false;
 }
-function showRepositories(list) {
-  $("repos").replaceChildren();
-  for (const [title, keys] of [
+function groups(list) {
+  return [
     ["My projects", list.filter((key) => !key.includes("/"))],
     ["Created by apps", list.filter((key) => key.includes("/"))],
-  ]) {
-    if (!keys.length) continue;
+  ].filter(([, keys]) => keys.length);
+}
+function Repositories({ list, selected, active }) {
+  return groups(list).flatMap(([title, keys]) => [
+    h("small", { key: ":" + title }, title),
+    ...keys.sort().map((key) => h("button", {
+      key,
+      className: selected === key ? "selected" : "",
+      "aria-pressed": selected === key,
+      onClick: run(() => active === session && select(key)),
+    }, key)),
+  ]);
+}
+function showRepositories(list) {
+  projects = list;
+  if (sidebar) {
+    sidebar.render(h(Repositories, { list, selected: name, active: session }));
+    return;
+  }
+  $("repos").replaceChildren();
+  for (const [title, keys] of groups(list)) {
     $("repos").append(node("small", title));
     for (const key of keys.sort()) {
       const button = node("button", key);
@@ -148,7 +177,89 @@ function showRepositories(list) {
     }
   }
 }
+function unwatch() {
+  const old = stream;
+  stream = deferred = null;
+  old?.stop?.();
+}
+function follow(key = "", branch) {
+  unwatch();
+  const current = (stream = { key, branch });
+  const failed = (message) => {
+    if (current !== stream) return;
+    unwatch();
+    notice(message || "Git updates ended. Open My account to reconnect.", true);
+  };
+  const stop = plugin.live(
+    query.request({ name: key }),
+    (item) => {
+      if (stream !== current) return;
+      try {
+        const { data, errors } = query.read(item.answer);
+        if (!data || errors?.length) throw Error(errors?.[0]?.message || "Git data unavailable.");
+        reconcile(current, data);
+      } catch (error) {
+        failed(error.message);
+      }
+    },
+    failed,
+  );
+  if (stream === current) current.stop = stop;
+  else stop();
+}
+function reconcile(current, data) {
+  const list = data.repositories;
+  const policy = JSON.stringify([list, data.creators, data.requests]);
+  if (current.policy !== policy) {
+    current.policy = policy;
+    showRepositories(list);
+    creators(data);
+    renderRequests(list, data);
+  }
+  if (!current.key) {
+    if (!list.length) notice("No repositories yet.");
+    else if (!name) run(() => select(list[0]))();
+    return;
+  }
+  if (data.repository?.name !== name) throw Error("Repository unavailable.");
+  const selected = data.repository;
+  const next = {
+    name, bytes: Number(selected.bytes), write: true,
+    refs: Object.fromEntries(selected.refs.map((r) => [r.branch, r.oid])),
+    grants: Object.fromEntries(selected.grants.map((r) => [r.app, r.access])),
+  };
+  if (info && info.name === name) {
+    if (JSON.stringify(info.grants) !== JSON.stringify(next.grants)) {
+      info.grants = next.grants;
+      grants();
+    }
+    info.bytes = next.bytes;
+    showSize();
+    if (JSON.stringify(info.refs) === JSON.stringify(next.refs)) {
+      deferred = null;
+      return;
+    }
+    // Keep the actual parent of any draft or confirmation stable. Save
+    // checks the old head, so a competing commit cannot be overwritten.
+    if ($("drawer").open || $("review").open || saving) {
+      deferred = { current, data };
+      notice("Branches changed. Close this dialog to see the latest versions.");
+      return;
+    }
+  }
+  const branch = $("branch").value || current.branch;
+  run(() => display(next, branch, ++epoch))();
+}
+function resume() {
+  if (saving || $("drawer").open || $("review").open) return;
+  const held = deferred;
+  deferred = null;
+  if (held && held.current === stream) reconcile(stream, held.data);
+}
+$("drawer").addEventListener("close", resume);
+$("review").addEventListener("close", resume);
 async function refresh(wanted) {
+  if (!local && query) return wanted ? select(wanted) : follow();
   const version = ++epoch;
   const call = api();
   const list = await call({ op: "list" });
@@ -161,8 +272,9 @@ async function refresh(wanted) {
 }
 async function select(key, branch) {
   const version = ++epoch;
-  repo = null;
+  repo = info = null;
   name = key;
+  showRepositories(projects);
   $("history").replaceChildren();
   $("branch").replaceChildren();
   $("fork").disabled =
@@ -172,18 +284,26 @@ async function select(key, branch) {
     $("save").disabled =
       true;
   $("repo").hidden = true;
+  if (!local && query) return follow(key, branch);
   const current = await api()({ op: "refs", name });
   if (version !== epoch) return;
-  info = current;
-  for (const b of $("repos").children)
-    b.classList.toggle("selected", b.textContent === key);
-  $("empty").hidden = true;
-  $("repo").hidden = false;
-  $("title").textContent = key;
+  return display(current, branch, version);
+}
+function showSize() {
   $("size").textContent =
     (info.bytes / 1024).toLocaleString(undefined, {
       maximumFractionDigits: 1,
     }) + " KiB";
+}
+async function display(current, branch, version) {
+  repo = null;
+  info = current;
+  $("empty").hidden = true;
+  $("repo").hidden = false;
+  $("title").textContent = name;
+  showSize();
+  $("history").replaceChildren();
+  $("fork").disabled = $("export").disabled = $("pin").disabled = $("save").disabled = true;
   $("share").disabled = false;
   const branches = Object.keys(info.refs);
   $("branch").replaceChildren(...branches.map((b) => new Option(b, b)));
@@ -339,9 +459,11 @@ function grants() {
 async function update(app, access) {
   const updated = await api()({ op: "grant", name, app, access });
   if (name !== updated.name) return;
-  info = updated;
-  grants();
-  await permissions(await api()({ op: "list" }), epoch);
+  if (!query) {
+    info = updated;
+    grants();
+    await permissions(await api()({ op: "list" }), epoch);
+  }
   notice("App access updated.");
 }
 $("share").onclick = run(() => {
@@ -423,11 +545,13 @@ $("copy").onclick = run(async () => {
   notice("Public key copied.");
 });
 function view(device) {
+  unwatch();
   local = offline || device;
   ++epoch;
   repo = info = name = signature = null;
   $("drawer").close();
-  $("repos").replaceChildren();
+  $("refresh").hidden = !local && !!query;
+  showRepositories([]);
   $("requests").replaceChildren();
   $("requests").hidden = true;
   $("repo").hidden = true;
@@ -510,6 +634,7 @@ async function record(restore) {
     await select(key, next.branch);
   } finally {
     saving = false;
+    resume();
   }
 }
 $("save-form").onsubmit = run(() => record());
@@ -588,8 +713,10 @@ function creators(policy) {
 async function allow(app, enabled) {
   const call = accountCall();
   const policy = await call({ op: "allowCreate", app, allow: enabled });
-  creators(policy);
-  await permissions(await call({ op: "list" }), epoch);
+  if (!query) {
+    creators(policy);
+    await permissions(await call({ op: "list" }), epoch);
+  }
   notice(
     enabled
       ? "@" + app + " can create repositories under " + app + "/."
@@ -598,14 +725,19 @@ async function allow(app, enabled) {
 }
 $("apps").onclick = run(async () => {
   dialog("apps-panel", "App permissions");
-  creators(await accountCall()({ op: "permissions" }));
+  if (!query) creators(await accountCall()({ op: "permissions" }));
 });
 $("create-grant").onsubmit = run(() => allow($("creator").value.trim(), true));
 async function permissions(list, version) {
   const call = accountCall();
   const policy = await call({ op: "permissions" });
   if (local || version !== epoch) return;
+  renderRequests(list, policy);
+}
+function renderRequests(list, policy) {
+  const call = accountCall();
   const box = $("requests");
+  const selections = new Map(Array.from(box.querySelectorAll("select"), (s) => [s.dataset.request, s.value]));
   box.replaceChildren();
   box.hidden = !policy.requests.length;
   for (const { app, access, name: target } of policy.requests) {
@@ -647,19 +779,21 @@ async function permissions(list, version) {
       for (const key of list)
         if (!target || key === target) picker.add(new Option(key, key));
       if (target) entry.append(node("p", "Requested repository · " + target));
-      grant.disabled = true;
+      const key = (picker.dataset.request = JSON.stringify([app, access, target]));
+      if (selections.get(key)) picker.value = selections.get(key);
+      grant.disabled = !picker.value;
       picker.onchange = () => (grant.disabled = !picker.value);
       actions.append(picker);
       grant.onclick = run(async () => {
         const key = picker.value;
         if (!key) throw Error("Choose a repository.");
         await call({ op: "grant", app, name: key, access });
-        await refresh(key);
+        if (!query) await refresh(key);
       });
     }
     dismiss.onclick = run(async () => {
       await call({ op: "dismiss", app });
-      await permissions(list, epoch);
+      if (!query) await permissions(list, epoch);
     });
     actions.append(grant, dismiss);
     entry.append(actions);
@@ -686,7 +820,7 @@ if (offline) {
 } else {
   plugin.onSession(reset);
   plugin.onState((state) => {
-    if (state.status === "starting") return;
+    if (state.status === "starting") return reset();
     if (state.status !== "live" || !state.user) {
       reset();
       notice("Open Git in Home and sign in.");
@@ -706,34 +840,4 @@ if (offline) {
             : "Offline launch unavailable";
     });
   });
-  // An app may have cloned a repository while Git stayed open in Home.
-  // Only reconcile the sidebar. Keep the selected project, branch and edits.
-  let check = 0;
-  const checkAccount = async () => {
-    if (local || !session || document.hidden) return;
-    const request = ++check;
-    const current = epoch;
-    const list = await accountCall()({ op: "list" });
-    if (current !== epoch || request !== check) return;
-    const seen = new Set(
-      [...$("repos").querySelectorAll("button")].map((b) => b.textContent),
-    );
-    if (list.length !== seen.size || list.some((key) => !seen.has(key)))
-      showRepositories(list);
-    if ($("drawer").open || $("review").open || saving) return;
-    await permissions(list, current);
-    if (current === epoch && request === check && !name && list.length)
-      await select(list[0]);
-  };
-  const visible = () => checkAccount().catch(() => {});
-  for (const [host, event] of [
-    [window, "focus"],
-    [document, "visibilitychange"],
-  ])
-    host.addEventListener(event, visible);
-  // Switching between Home frames need not fire document.visibilitychange.
-  if (parent !== window && "IntersectionObserver" in window)
-    new IntersectionObserver(([entry]) => {
-      if (entry.isIntersecting) visible();
-    }).observe(document.documentElement);
 }

@@ -15,15 +15,32 @@ const state={user:"alice",session:1,service:"github",status:"live"};
 const id="a".repeat(32);
 let repos=location.search? [{repo:"studio/maps",write:false,grants:[{app:"git",write:false}]}]:[];
 window.seen=[];
-let listener;
+let listener, send, ended, generation=0;
+window.stream={opens:0,stops:0};
+const emit=(user=state.user)=>{
+  const data={user,connections:repos,generation:String(generation)};
+  send?.({answer:new TextEncoder().encode(JSON.stringify({kind:"data",data,errors:[]}))});
+};
+window.addGrant=()=>{repos[0].grants.push({app:"editor",repo:"*",write:false});emit()};
+window.removeGrant=()=>{repos[0].grants=repos[0].grants.filter(g=>g.app!=="editor");emit()};
+window.rotate=()=>{generation++;emit()};
+window.fail=()=>ended?.("stream closed");
+window.foreign=()=>emit("intruder");
+window.stale=()=>{const deliver=send;setTimeout(()=>deliver({answer:new Uint8Array()}),20)};
 window.switchAccount=()=>{repos=[];listener(Object.assign(state,{user:"bob",session:2}))};
 export const clientPlugin=()=>({
  state:()=>state,onState(fn){listener=fn;fn(state)},
+ live:window.noLive?undefined:(bytes,callback,end)=>{
+   if (!(bytes instanceof Uint8Array) || bytes[0]!==85)throw Error("Expected prepared query");
+   ++window.stream.opens;
+   send=callback; ended=end; emit();
+   return ()=>{++window.stream.stops;if(send===callback)send=undefined};
+ },
  async callAs(who,method,args){
   if(who!==state.user)throw Error("Wrong account");
   window.seen.push([method,args]);
   switch(method){
-   case "settings":return JSON.stringify({user:who,repos});
+   case "settings":return JSON.stringify({user:who,repos,generation:String(generation)});
    case "request":
     if(args.id==="b".repeat(32)) return JSON.stringify({user:who,app:"contacts",kind:"identity",identity:{login:"octocat",id:"72"},usable:true});
     if(args.id!==id||who!=="alice")throw Error();
@@ -33,11 +50,11 @@ export const clientPlugin=()=>({
     if(args.ticket!==id || !["studio/tickets","studio/hello","*"].includes(args.repo)) throw Error();
     repos.push({repo:args.repo,write:args.write,grants:args.repo==="*"?
       [{app:"pside",repo:"*",write:false},{app:"git",repo:"studio/tickets",write:false}]:[]});
-    return JSON.stringify({ready:true});
+    generation++;emit();return JSON.stringify({ready:true});
    case "decide":
     if(args.id==="b".repeat(32))return;
     if(args.id!==id||!args.allow)throw Error();
-    repos[1].grants.push({app:"pside",write:true});
+    repos[1].grants.push({app:"pside",write:true});emit();
     return;
    case "profile":return JSON.stringify(window.legacy?{state:"upgrade"}:{state:"ready",profile:{name:"Alex Morgan",login:"octocat",id:"72",followers:41,following:16,bio:"Developer tooling and open source.",location:"Austin, TX",company:"Studio"}});
    case "extend_profile":window.legacy=false;return JSON.stringify({ready:true});
@@ -69,8 +86,8 @@ export const clientPlugin=()=>({
      return JSON.stringify({status:200,body:JSON.stringify([{name:"main",commit:{sha:"abcde".repeat(8)},protected:true}])});
    case "revoke":
      for (const row of repos) row.grants=row.grants.filter(g=>g.app!==args.app||(g.repo||row.repo)!==args.repo);
-     return;
-   case "disconnect":repos=repos.filter(r=>r.repo!==args.repo);return;
+     emit();return;
+   case "disconnect":repos=repos.filter(r=>r.repo!==args.repo);generation++;emit();return;
    default:throw Error("Unknown action");
   }
  }
@@ -79,14 +96,15 @@ export const dock={open(app,path){window.opened=[app,path]}};
 `;
 for (const engine of ["chromium", "webkit"]) {
   const browser = await pw[engine].launch({
-    executablePath:
-      engine === "chromium" ? process.env.CHROME : process.env.WEBKIT,
+    executablePath: engine === "chromium" ? process.env.CHROME : process.env.WEBKIT,
   });
   try {
     const page = await browser.newPage({
       viewport: { width: 1060, height: 805 },
     });
     const errors = [];
+    const live = !process.argv.includes("--fixture-only");
+    await page.addInitScript((enabled) => (window.noLive = !enabled), live);
     page.on("pageerror", (e) => errors.push(e.message));
     page.on("dialog", (d) => {
       errors.push("Native dialogs are unavailable in Home");
@@ -104,20 +122,26 @@ for (const engine of ["chromium", "webkit"]) {
         "/app.css": "site/app.css",
         "/clone.js": "site/clone.js",
         ...Object.fromEntries(
-          [
-            "files",
-            "git",
-            "git-exchange",
-            "github",
-            "github-full",
-            "github-vault",
-          ].map((n) => ["/" + n + ".mjs", "../PsiDE/ide/" + n + ".mjs"]),
+          ["files", "git", "git-exchange", "github", "github-full", "github-vault"].map((n) => [
+            "/" + n + ".mjs",
+            "../PsiDE/ide/" + n + ".mjs",
+          ]),
         ),
         "/app.js": "site/app.js",
+        "/catalog.js": "site/catalog.js",
+        "/react.mjs": "../PsiDE/ide/sdk/deps/react.js",
+        "/react-dom-client.mjs": "../PsiDE/ide/sdk/deps/react-dom-client.js",
         "/icon.svg": "appstore/img/icon.svg",
       };
       if (pathname === "/common/common-lib.js")
         return r.fulfill({ contentType: "text/javascript", body: mock });
+      if (pathname === "/live-query.mjs")
+        return r.fulfill({
+          contentType: "text/javascript",
+          body: "export const query={request:()=>new Uint8Array([85]),read:bytes=>JSON.parse(new TextDecoder().decode(bytes))};",
+        });
+      if (/^\/chunk-[A-Z0-9]+\.js$/.test(pathname))
+        assets[pathname] = "../PsiDE/ide/sdk/deps" + pathname;
       if (!assets[pathname]) return r.fulfill({ status: 404 });
       return r.fulfill({
         path: fileURLToPath(new URL(assets[pathname], root)),
@@ -125,15 +149,10 @@ for (const engine of ["chromium", "webkit"]) {
     });
     const el = (id) => page.locator("#" + id);
     await page.goto(
-      "https://github.test/?request=" +
-        "a".repeat(32) +
-        "&app=impersonator&repo=other/org",
+      "https://github.test/?request=" + "a".repeat(32) + "&app=impersonator&repo=other/org",
     );
     await el("question").waitFor();
-    assert.match(
-      await el("question").textContent(),
-      /@pside .*studio\/tickets/,
-    );
+    assert.match(await el("question").textContent(), /@pside .*studio\/tickets/);
     assert.equal(await el("repo").inputValue(), "studio/tickets");
     assert(await el("allow").isDisabled());
     assert.equal(await page.locator('input[type="password"]').count(), 0);
@@ -178,10 +197,7 @@ for (const engine of ["chromium", "webkit"]) {
     assert(await page.evaluate(() => document.body.scrollWidth <= innerWidth));
     if (process.env.PSIDE_SCREENSHOTS)
       await page.screenshot({
-        path: resolve(
-          process.env.PSIDE_SCREENSHOTS,
-          engine + "-setup-mobile.png",
-        ),
+        path: resolve(process.env.PSIDE_SCREENSHOTS, engine + "-setup-mobile.png"),
         fullPage: true,
       });
     await page.setViewportSize({ width: 1160, height: 846 });
@@ -192,21 +208,13 @@ for (const engine of ["chromium", "webkit"]) {
     await el("connect").click();
     assert.match(await el("review-detail").innerText(), /private and future/);
     await el("cancel").click();
-    assert.equal(
-      await page.evaluate(
-        () => window.seen.filter(([k]) => k === "connect").length,
-      ),
-      0,
-    );
+    assert.equal(await page.evaluate(() => window.seen.filter(([k]) => k === "connect").length), 0);
     await el("connect").click();
     await el("proceed").click();
     const shot = async (name) => {
       if (process.env.PSIDE_SCREENSHOTS)
         await page.screenshot({
-          path: resolve(
-            process.env.PSIDE_SCREENSHOTS,
-            engine + "-" + name + ".png",
-          ),
+          path: resolve(process.env.PSIDE_SCREENSHOTS, engine + "-" + name + ".png"),
           fullPage: true,
         });
     };
@@ -223,26 +231,36 @@ for (const engine of ["chromium", "webkit"]) {
     await el("repo-search").fill("tickets");
     assert.equal(await page.locator(".repo-title").count(), 1);
     await page.locator(".repo-title").click();
-    await page
-      .locator(".markdown strong")
-      .filter({ hasText: "Offline" })
-      .waitFor();
+    await page.locator(".markdown strong").filter({ hasText: "Offline" }).waitFor();
     assert.equal(await page.locator(".markdown img").count(), 0);
     await shot("tree");
+    if (live) {
+      const activity = () =>
+        page.evaluate(() => ({
+          settings: window.seen.filter(([k]) => k === "settings").length,
+          profile: window.seen.filter(([k]) => k === "profile").length,
+          opens: window.stream.opens,
+        }));
+      const initial = await activity();
+      assert.deepEqual(initial, { settings: 1, profile: 1, opens: 1 });
+      const root = await page.locator(".workspace").elementHandle();
+      await page.evaluate(() => window.addGrant());
+      const grant = page.locator("article .grant").filter({ hasText: "@editor" });
+      await grant.waitFor({ state: "attached" });
+      await page.evaluate(() => window.removeGrant());
+      await grant.waitFor({ state: "detached" });
+      assert.deepEqual(await activity(), initial);
+      assert(await root.evaluate((el) => el.isConnected));
+      assert(await page.locator(".markdown strong").isVisible());
+    }
     await page.getByRole("button", { name: "Clone to Git" }).click();
-    assert.equal(
-      await page.locator(".clone input").inputValue(),
-      "studio-tickets",
-    );
+    assert.equal(await page.locator(".clone input").inputValue(), "studio-tickets");
     await page.locator(".clone button").filter({ hasText: "Cancel" }).click();
     await page.getByLabel("Branch", { exact: true }).selectOption("main");
     await page.getByText("Publish preview").waitFor();
     await page.locator(".entry").filter({ hasText: "src" }).click();
     await page.locator(".entry").filter({ hasText: "app.ts" }).click();
-    await page
-      .locator(".source code")
-      .filter({ hasText: "offline = true" })
-      .waitFor();
+    await page.locator(".source code").filter({ hasText: "offline = true" }).waitFor();
     await page.getByText("History", { exact: true }).click();
     await page.locator(".revision").first().click();
     await page.getByText("First commit").waitFor();
@@ -266,23 +284,12 @@ for (const engine of ["chromium", "webkit"]) {
     await el("explore").getByText("Connect profile", { exact: true }).click();
     await el("explore").getByText("@octocat").waitFor();
     await el("settings-toggle").click();
-    const all = page
-      .locator("article")
-      .filter({ hasText: "All accessible repositories" });
-    await all
-      .locator(".grant")
-      .filter({ hasText: "@git" })
-      .getByText("Revoke")
-      .click();
-    await all
-      .locator(".grant")
-      .filter({ hasText: "@git" })
-      .waitFor({ state: "detached" });
+    const all = page.locator("article").filter({ hasText: "All accessible repositories" });
+    await all.locator(".grant").filter({ hasText: "@git" }).getByText("Revoke").click();
+    await all.locator(".grant").filter({ hasText: "@git" }).waitFor({ state: "detached" });
     assert.equal(await all.locator(".grant").count(), 1);
     assert.deepEqual(
-      await page.evaluate(() =>
-        window.seen.filter(([k]) => k === "revoke").at(-1),
-      ),
+      await page.evaluate(() => window.seen.filter(([k]) => k === "revoke").at(-1)),
       ["revoke", { app: "git", repo: "studio/tickets" }],
     );
     await el("coverage").selectOption("one");
@@ -293,11 +300,27 @@ for (const engine of ["chromium", "webkit"]) {
     await el("explore").waitFor();
     await el("settings-toggle").click();
     await page.locator("article").filter({ hasText: "studio/hello" }).waitFor();
+    if (live) {
+      // Swapping a credential must clear private workbench data even
+      // when its repo list, grant set and write scope do not change.
+      const root = await page.locator(".workspace").elementHandle();
+      await page.evaluate(() => window.rotate());
+      await page.waitForFunction((el) => !el.isConnected, root);
+      await el("explore").getByText("@octocat").waitFor({ state: "attached" });
+      assert.equal(
+        await page.evaluate(() => window.seen.filter(([m]) => m === "settings").length),
+        1,
+      );
+    }
     await page.evaluate(() => {
       window.delay = true;
     });
     await el("settings-toggle").click();
-    await page.evaluate(() => window.switchAccount());
+    await page.getByText("Refresh", { exact: true }).click();
+    await page.evaluate(() => {
+      if (!window.noLive) window.stale();
+      window.switchAccount();
+    });
     await el("empty").waitFor();
     await page.waitForTimeout(300);
     assert.equal(await page.locator(".repo-title").count(), 0);
@@ -307,18 +330,44 @@ for (const engine of ["chromium", "webkit"]) {
         .innerText()
         .then((v) => v.includes("octocat"))),
     );
+    if (live) {
+      assert.deepEqual(await page.evaluate(() => window.stream), { opens: 2, stops: 1 });
+      await page.evaluate(() => window.foreign());
+      await page.getByText("Retry", { exact: true }).click();
+      await el("empty").waitFor();
+      await page.evaluate(() => window.fail());
+      await page.getByText("Retry", { exact: true }).click();
+      await el("empty").waitFor();
+      assert.deepEqual(await page.evaluate(() => window.stream), { opens: 4, stops: 3 });
+    }
     await page.goto("https://github.test/?request=" + "b".repeat(32));
     await el("question").filter({ hasText: "@contacts" }).waitFor();
     assert.match(await el("permission-source").textContent(), /octocat.*72/);
     assert(await el("manage").isHidden());
     await el("allow").click();
     await el("back").waitFor();
-    assert.deepEqual(
-      await page.evaluate(() => window.seen.find(([k]) => k === "decide")),
-      ["decide", { id: "b".repeat(32), allow: true }],
-    );
+    assert.deepEqual(await page.evaluate(() => window.seen.find(([k]) => k === "decide")), [
+      "decide",
+      { id: "b".repeat(32), allow: true },
+    ]);
+    if (live) {
+      await page.evaluate(() => window.fail());
+      await page.getByText("Retry", { exact: true }).click();
+      await el("settings-toggle").waitFor();
+      assert.equal(await el("question").count(), 0);
+      assert.equal(
+        await page.evaluate(() => window.seen.filter(([m]) => m === "request").length),
+        1,
+      );
+    }
     assert.deepEqual(errors, []);
-    console.log(engine, "GitHub owner and permission controls passed");
+    console.log(
+      engine,
+      "GitHub owner and permission controls passed",
+      live
+        ? "(live catalog, credential and session changes)"
+        : "(local preview without live transport)",
+    );
   } finally {
     await browser.close();
   }

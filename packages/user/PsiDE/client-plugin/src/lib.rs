@@ -9,6 +9,7 @@ use psibase_client_plugin::command::Progress;
 use psibase_client_plugin::{envelope, host, interface, kind, table, Error, Remote, Result, Table};
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 
+pub mod live;
 mod templates;
 mod testing;
 
@@ -31,6 +32,8 @@ mod commands {
             fn ai_cancel(id: String);
             fn git_key() -> String;
             fn git_sign(repository: String, expected: String, payload: Vec<u8>) -> String;
+            /// View-only PQL over the repositories Git shares with the active user.
+            fn live(query: Vec<u8>) -> psibase_client_plugin::live::Live;
             fn git_repo(request: String) -> String;
             /// Ask @github for scoped repository access. PsiDE has no credential.
             fn github_status(repo: String) -> String;
@@ -118,7 +121,8 @@ fn check_file(account: &str, path: &str, bytes: &[u8], total: u64) -> Result<()>
     }
     if path == "server" || path.starts_with("server/") {
         match path {
-            "server/service.wasm" | "server/query.wasm" if bytes.starts_with(b"\0asm\x01\0\0\0") => {},
+            "server/service.wasm" | "server/query.wasm"
+                if bytes.starts_with(b"\0asm\x01\0\0\0") => {}
             "server/service.schema.json" | "server/query.schema.json" => {
                 let schema: psibase::ServiceSchema = serde_json::from_slice(bytes)
                     .map_err(|_| Error::new("Invalid service schema."))?;
@@ -129,7 +133,11 @@ fn check_file(account: &str, path: &str, bytes: &[u8], total: u64) -> Result<()>
                     return Err(Error::new("Wrong account in service schema."));
                 }
             }
-            _ => return Err(Error::new("Use the service and query Wasm and schema files in server/.")),
+            _ => {
+                return Err(Error::new(
+                    "Use the service and query Wasm and schema files in server/.",
+                ))
+            }
         }
     }
     if path == ipfs_core::APP_MANIFEST {
@@ -141,9 +149,12 @@ fn check_file(account: &str, path: &str, bytes: &[u8], total: u64) -> Result<()>
         if let Some(code) = manifest.get("code") {
             if code != &serde_json::json!({})
                 && code != &serde_json::json!({"server/service.wasm": ""})
-                && code != &serde_json::json!({"server/service.wasm": "", "server/query.wasm": "+1"})
+                && code
+                    != &serde_json::json!({"server/service.wasm": "", "server/query.wasm": "+1"})
             {
-                return Err(Error::new("Only this account’s service and +1 query can be installed."));
+                return Err(Error::new(
+                    "Only this account’s service and +1 query can be installed.",
+                ));
             }
         }
     }
@@ -273,6 +284,9 @@ impl ApiHandler for PsiDE {
             .await
     }
 
+    async fn live(&self, query: Vec<u8>) -> Result<psibase_client_plugin::live::Live> {
+        live::serve(query).await
+    }
     async fn git_repo(&self, request: String) -> Result<String> {
         own_view()?;
         git_client_api::api::Proxy(Remote::new("git"))
@@ -426,30 +440,48 @@ impl ApiHandler for PsiDE {
 // Each read is bound to this device's reviewed build. A different folder
 // during staging, approval or after a retry cannot substitute its contents.
 async fn installation(build: &Build) -> Result<Option<appstore_client_api::Modules>> {
-    let n = build.files.iter().filter(|f| f.path.starts_with("server/")).count();
-    if n == 0 { return Ok(None) }
-    if n != 2 && n != 4 { return Err(Error::new("Incomplete service files.")); }
-    let file = |path: &str| build.files.iter().find(|f| f.path == path)
-        .ok_or_else(|| Error::new("Incomplete service deployment."));
+    let n = build
+        .files
+        .iter()
+        .filter(|f| f.path.starts_with("server/"))
+        .count();
+    if n == 0 {
+        return Ok(None);
+    }
+    if n != 2 && n != 4 {
+        return Err(Error::new("Incomplete service files."));
+    }
+    let file = |path: &str| {
+        build
+            .files
+            .iter()
+            .find(|f| f.path == path)
+            .ok_or_else(|| Error::new("Incomplete service deployment."))
+    };
     async fn read(build: &Build, f: &File) -> Result<String> {
-        let bytes = files().app_read(format!("{}/{}", build.name, f.path)).await?
+        let bytes = files()
+            .app_read(format!("{}/{}", build.name, f.path))
+            .await?
             .filter(|bytes| ipfs_core::sha256(bytes) == f.digest)
             .ok_or_else(|| Error::new("The staged release changed."))?;
         String::from_utf8(bytes).map_err(|_| Error::new("Expected UTF-8 deployment metadata."))
     }
-    let manifest: serde_json::Value = serde_json::from_str(&read(build, file("psibase.json")?).await?)
-        .map_err(|_| Error::new("Invalid psibase.json."))?;
+    let manifest: serde_json::Value =
+        serde_json::from_str(&read(build, file("psibase.json")?).await?)
+            .map_err(|_| Error::new("Invalid psibase.json."))?;
     if manifest["code"].as_object().map(|code| code.len()) != Some(n / 2) {
         return Err(Error::new("Service files differ from psibase.json."));
     }
     let mut modules = appstore_client_api::Modules::default();
     for role in ["service", "query"].into_iter().take(n / 2) {
         let path = format!("server/{role}.wasm");
-        if manifest["code"][&path].as_str() != Some(if role == "service" {""} else {"+1"}) {
+        if manifest["code"][&path].as_str() != Some(if role == "service" { "" } else { "+1" }) {
             return Err(Error::new("Invalid service mapping."));
         }
         modules.hashes.push(file(&path)?.digest);
-        modules.schemas.push(read(build, file(&format!("server/{role}.schema.json"))?).await?);
+        modules
+            .schemas
+            .push(read(build, file(&format!("server/{role}.schema.json"))?).await?);
     }
     Ok(Some(modules))
 }
@@ -502,15 +534,19 @@ async fn activate(account: String, name: String, listing: Option<Listing>) -> Re
     let tx = host::open_transaction().await?;
     let store = appstore_client_api::api::Proxy(Remote::new("appstore"));
     let decision = if let Some(modules) = modules {
-        store.request_install(tx.handle(), name, cid.clone(), listing, modules).await
-    } else { match listing {
-        Some(card) => {
-            store
-                .request_listing(tx.handle(), name, cid.clone(), card)
-                .await
+        store
+            .request_install(tx.handle(), name, cid.clone(), listing, modules)
+            .await
+    } else {
+        match listing {
+            Some(card) => {
+                store
+                    .request_listing(tx.handle(), name, cid.clone(), card)
+                    .await
+            }
+            None => store.request_release(tx.handle(), name, cid.clone()).await,
         }
-        None => store.request_release(tx.handle(), name, cid.clone()).await,
-    }};
+    };
     if let Err(error) = decision {
         let _ = tx.drop().await;
         return Err(error);
@@ -520,9 +556,30 @@ async fn activate(account: String, name: String, listing: Option<Listing>) -> Re
 }
 
 psibase_client_plugin::export! {
+    contract: 2,
     interfaces: [api::Tag],
     tables: [Build],
     dispatch: |m: psibase_client_plugin::Incoming| async move {
         api_dispatch(&PsiDE, &m.method, &m.body).await
     },
+}
+
+// Build tools read the schema from the compiled client, without invoking
+// dispatch or giving the module a connection to Home or to its tables.
+#[cfg(target_arch = "wasm32")]
+#[no_mangle]
+pub extern "C" fn pside_live_schema(index: u32) -> u64 {
+    let bytes = match index {
+        0 => {
+            psio::graphql::service::published_schema::<live::Query>()
+                .unwrap()
+                .0
+        }
+        1 => {
+            psio::graphql::to_sdl(&psio::graphql::schema_of::<live::Query>().unwrap()).into_bytes()
+        }
+        _ => return 0,
+    };
+    let bytes = Box::leak(bytes.into_boxed_slice());
+    ((bytes.len() as u64) << 32) | (bytes.as_ptr() as u64)
 }

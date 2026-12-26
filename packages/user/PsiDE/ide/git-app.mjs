@@ -31,10 +31,7 @@ function connection() {
 }
 function selected() {
   const name = $("git-shared").value;
-  if (!name)
-    throw Error(
-      "Open Git, share a repository with PsiDE and refresh the list.",
-    );
+  if (!name) throw Error("Open Git and share a repository with PsiDE.");
   return name;
 }
 export async function signingOptions() {
@@ -67,7 +64,10 @@ export async function attachGitApp({
     $("git-access-status").hidden = !message;
     $("git-access-status").textContent = message;
   };
-  let change = 0;
+  let change = 0,
+    picker;
+  // Keep selection and grants scoped to the active Home session.
+  // The old list call is used only by installations without a live carrier.
   const resetBranches = () => {
     $("git-shared-branch").replaceChildren();
     $("git-sign").checked = false;
@@ -75,7 +75,8 @@ export async function attachGitApp({
   };
   const clear = () => {
     ++change;
-    $("git-shared").replaceChildren(new Option("Select a repository", ""));
+    if (picker) picker.reset();
+    else $("git-shared").replaceChildren(new Option("Select a repository", ""));
     resetBranches();
     $("git-create-name").value = "";
     $("git-access").value = "create";
@@ -117,7 +118,137 @@ export async function attachGitApp({
         showBranches(result);
     };
     $("git-shared").onchange = () => branches().catch((e) => status(e.message));
+    if (client.live) {
+      const [
+        { query },
+        { createElement: h, useEffect, useState, useRef },
+        { createRoot },
+      ] = await Promise.all([
+        import("./live-query.mjs"),
+        import("./sdk/deps/react.js"),
+        import("./sdk/deps/react-dom-client.js"),
+      ]);
+      const holder = document.createElement("span");
+      $("git-shared").replaceWith(holder);
+      function SharedPicker() {
+        const [model, update] = useState({ names: [], selected: "" });
+        const [attempt, restart] = useState(0);
+        const wanted = useRef("");
+        const { names, selected } = model;
+        useEffect(() => {
+          let closed = false,
+            stop,
+            epoch = 0;
+          const reset = () => {
+            ++epoch;
+            stop?.();
+            stop = undefined;
+            wanted.current = "";
+            update({ names: [], selected: "" });
+            resetBranches();
+          };
+          const failed = () => {
+            reset();
+            $("git-available").hidden = false;
+            notice("Git is unavailable. Restore the connection and retry.");
+          };
+          const open = () => {
+            reset();
+            const session = client.state();
+            if (!session.user || session.status !== "live") return;
+            const id = epoch;
+            const valid = () =>
+              !closed &&
+              id === epoch &&
+              client.state().session === session.session &&
+              client.state().user === session.user;
+            try {
+              stop = client.live(
+                query.request(),
+                (item) => {
+                  if (!valid()) return;
+                  try {
+                    const value = query.read(item.answer);
+                    if (
+                      value.kind !== "data" ||
+                      value.data?.user !== session.user ||
+                      value.errors.length
+                    )
+                      return failed();
+                    const names = value.data.repositories;
+                    if (!Array.isArray(names)) return failed();
+                    $("git-available").hidden = true;
+                    const target = wanted.current;
+                    if (names.includes(target)) wanted.current = "";
+                    update((before) => ({
+                      names,
+                      selected: names.includes(target)
+                        ? target
+                        : names.includes(before.selected)
+                          ? before.selected
+                          : names.length === 1
+                            ? names[0]
+                            : "",
+                    }));
+                  } catch {
+                    failed();
+                  }
+                },
+                () => {
+                  if (valid()) failed();
+                },
+              );
+            } catch {
+              failed();
+            }
+          };
+          picker = {
+            reset,
+            choose(name) {
+              wanted.current = name;
+              update((prev) =>
+                prev.names.includes(name) ? { ...prev, selected: name } : prev,
+              );
+            },
+            retry: () => restart((a) => a + 1),
+          };
+          const off = client.onState(open);
+          return () => {
+            closed = true;
+            ++epoch;
+            stop?.();
+            off();
+          };
+        }, [attempt]);
+        useEffect(() => {
+          if (selected) notice("");
+          branches().catch((e) => notice(e.message));
+        }, [selected, names]);
+        return h(
+          "select",
+          {
+            id: "git-shared",
+            "aria-label": "Account repository",
+            value: selected,
+            onChange: (e) => {
+              wanted.current = "";
+              update({ names, selected: e.target.value });
+            },
+          },
+          h(
+            "option",
+            { value: "" },
+            names.length ? "Select a repository" : "No shared repositories",
+          ),
+          names.map((name) => h("option", { key: name, value: name }, name)),
+        );
+      }
+      $("git-available").textContent = "Retry";
+      $("git-available").hidden = true;
+      createRoot(holder).render(h(SharedPicker));
+    }
     action("git-available", async () => {
+      if (picker) return picker.retry();
       const revision = ++change;
       const names = await connection().call({ op: "list" });
       if (revision !== change) return;
@@ -150,7 +281,7 @@ export async function attachGitApp({
         notice(
           access === "create"
             ? "Approve in Git, then return here and name your new repository."
-            : "Choose a repository in Git, approve access, then return here and click Refresh.",
+            : "Choose a repository and approve it in Git. It will appear here automatically.",
         );
         dock.open("git", "/");
       },
@@ -181,9 +312,10 @@ export async function attachGitApp({
           throw Error("Refresh to check which repositories Git created.");
         ++change;
         const menu = $("git-shared");
-        if (!Array.from(menu.options).some((o) => o.value === result.name))
+        if (picker) picker.choose(result.name);
+        else if (!Array.from(menu.options).some((o) => o.value === result.name))
           menu.add(new Option(result.name, result.name));
-        menu.value = result.name;
+        if (!picker) menu.value = result.name;
         resetBranches();
         showBranches(result);
         input.value = "";

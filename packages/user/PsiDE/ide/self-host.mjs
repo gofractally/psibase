@@ -95,6 +95,14 @@ export async function buildHosted(source, manifest, log = () => {}) {
   const client = await pluginSchema(out.get("client/client-plugin.wasm"));
   add("schema/client.json", json(client));
   add("schema/client-api.json", json(pssz(client, comments(sources.map(read)))));
+  const queries = [...source.keys()].filter(p=>/^client-plugin\/queries\/[a-z-]+\.graphql$/.test(p));
+  if (queries.length) {
+    if (queries.length !== 1) throw Error("Use one named owner subscription.");
+    const { liveArtifacts } = await import("./app-live.mjs");
+    const live = await liveArtifacts(out.get("client/client-plugin.wasm"),get(queries[0]),app!=="pside");
+    for (const [name,data] of live) add(name,data);
+    log("PQL  Prepared " + queries[0] + " against the compiled client schema");
+  }
   if (app === "git") {
     for (const [role, suffix] of [["service",""],["query","+1"]]) {
       const path = "server/" + role;

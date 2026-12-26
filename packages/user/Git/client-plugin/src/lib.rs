@@ -1,6 +1,7 @@
 //! Local repositories in the broker's account/network-scoped client tables.
 //! Only authenticated calls directly from an app's own plugin can use grants.
 //! The user's Git page manages grants. Each signature still needs Vault approval.
+pub mod live;
 mod store;
 use git_client_api::{api, api_dispatch, ApiHandler, SERVICE};
 use psibase_client_plugin::{self as pcp, command::Progress, envelope, host, kind, Error, Result};
@@ -118,6 +119,17 @@ impl ApiHandler for Git {
         tx.submit().await?;
         Ok(())
     }
+    async fn shared_repositories(&self) -> Result<Vec<String>> {
+        let app = caller()?;
+        if app == SERVICE {
+            return Err(denied());
+        }
+        live::shared(&app).await
+    }
+    async fn live(&self, query: Vec<u8>) -> Result<pcp::live::Live> {
+        owner()?;
+        live::serve(query).await
+    }
     async fn repository(&self, request: String) -> Result<String> {
         if request.len() > 512 * 1024 {
             return Err(Error::new("Send the object in smaller parts."));
@@ -175,7 +187,28 @@ impl ApiHandler for Git {
 }
 
 pcp::export! {
+    contract: 2,
     interfaces:[api::Tag],
     tables:[Catalog,Repository,Object,Pending,Permissions],
     dispatch:|m:pcp::Incoming| async move { api_dispatch(&Git,&m.method,&m.body).await },
+}
+
+// Build tools read the schema from the compiled client, without invoking
+// dispatch or giving the module a connection to Home or to its tables.
+#[cfg(target_arch = "wasm32")]
+#[no_mangle]
+pub extern "C" fn pside_live_schema(index: u32) -> u64 {
+    let bytes = match index {
+        0 => {
+            psio::graphql::service::published_schema::<live::Query>()
+                .unwrap()
+                .0
+        }
+        1 => {
+            psio::graphql::to_sdl(&psio::graphql::schema_of::<live::Query>().unwrap()).into_bytes()
+        }
+        _ => return 0,
+    };
+    let bytes = Box::leak(bytes.into_boxed_slice());
+    ((bytes.len() as u64) << 32) | (bytes.as_ptr() as u64)
 }

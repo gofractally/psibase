@@ -1,4 +1,4 @@
-// Verify the Files role layout without requiring a Rust build or a node.
+// Always check rejected inputs. Set GIT_CLIENT_WASM to test a real release too.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
@@ -55,6 +55,16 @@ test("Git assembles a directly deployable Files tree", async (t) => {
   }
 
   await setSchemas(service, query);
+  const missing = run();
+  assert.notEqual(missing.status, 0);
+  assert.match(missing.stderr, /Missing live query schema export/);
+  if (!process.env.GIT_CLIENT_WASM) {
+    t.diagnostic("Set GIT_CLIENT_WASM to also test assembly with the compiled plugin.");
+    return;
+  }
+  await rm(output, { recursive: true, force: true });
+  const compiled = await readFile(process.env.GIT_CLIENT_WASM);
+  await writeFile(plugin, compiled);
   const { status, stderr } = run();
   assert.equal(status, 0, stderr);
   const read = (name) => readFile(join(output, name), "utf8");
@@ -87,7 +97,10 @@ test("Git assembles a directly deployable Files tree", async (t) => {
   assert.equal(await read("schema/schema.graphql"), graphql);
   assert.deepEqual(
     await readFile(join(output, "client/client-plugin.wasm")),
-    module("61"),
+    compiled,
   );
+  assert.match(await read("schema/live.graphql"), /type Query/);
+  assert.match(await read("site/live-query.mjs"), /pqlQuery/);
+  assert.match(await read("site/__offline__/sw.js"), /live-query.mjs/);
   assert.match(run().stderr, /empty output directory/);
 });

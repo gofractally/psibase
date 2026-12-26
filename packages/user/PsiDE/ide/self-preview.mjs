@@ -148,7 +148,7 @@ async function bundleUI(app,account,modules) {
       resolveDynamicImport(id){
         // SDK calls and optional third-party providers have no connection.
         if(id===common)return common;
-        if(id==="./git.mjs" || id==="./vim.mjs")return id.slice(2);
+        if(id==="./git.mjs" || id==="./vim.mjs" || (["./live-query.mjs","./react.mjs","./react-dom-client.mjs"].includes(id) && modules.has(id.slice(2))))return id.slice(2);
         return "unavailable";
       },
       resolveId(id){

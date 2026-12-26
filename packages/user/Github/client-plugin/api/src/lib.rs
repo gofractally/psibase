@@ -25,6 +25,8 @@ psibase_client_plugin::interface! {
         fn extend_profile(repo: String, ticket: String) -> String;
         /// GitHub view only. Create local Git clones with the user's permission.
         fn git_repo(request: String) -> String;
+        /// Owner-only live PQL over the local connection and grant catalog.
+        fn live(query: Vec<u8>) -> psibase_client_plugin::live::Live;
         fn settings() -> String;
         fn request(id: String) -> String;
         fn decide(id: String, allow: bool);

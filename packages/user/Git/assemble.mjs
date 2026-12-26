@@ -85,6 +85,9 @@ for (const module of ["files", "git", "git-diff", "git-exchange", "git-store"])
     join(out, "site", module + ".mjs"),
   );
 
+const {assembleLive}=await import("../PsiDE/ide/assemble-live.mjs");
+await assembleLive(out,base,"git");
+
 // Home opens a separate, static shell. Pin the actual release bytes, including
 // the modules copied from PsiDE above. No user data, SDK or plugin is included.
 const site = join(out, "site");

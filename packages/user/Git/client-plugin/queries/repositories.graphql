@@ -1,0 +1,11 @@
+query Repositories($name: String!) {
+  repositories
+  creators
+  requests { app access name }
+  repository(name: $name) {
+    name
+    bytes
+    refs { branch oid }
+    grants { app access }
+  }
+}

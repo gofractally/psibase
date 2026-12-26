@@ -7,6 +7,8 @@ psibase_client_plugin::interface! {
         fn public_key() -> String;
         fn sign_commit(repository: String, expected: String, payload: Vec<u8>) -> String;
         fn sign_tag(repository: String, expected: String, payload: Vec<u8>) -> String;
+        fn shared_repositories() -> Vec<String>;
+        fn live(query: Vec<u8>) -> psibase_client_plugin::live::Live;
         fn repository(request: String) -> String;
         fn registered_keys(account: String) -> String;
         fn publish_key(expected: String, revoke: bool);
