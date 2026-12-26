@@ -92,8 +92,9 @@ mod service {
     ///
     /// The sender is the account itself, or the account consented to
     /// exactly this write in this transaction (`authEntry`). A write that
-    /// leaves the row as it is writes nothing. Account 0 is no account:
-    /// refused before anything else is looked at, whoever sends it.
+    /// leaves the row as it is writes nothing. An account whose primary is
+    /// 0 (account 0, and the numbers 1 to 255) is no account: refused
+    /// before anything else is looked at, whoever sends it.
     #[action]
     fn setEntry(account: AccountNumber, kind: u8, hash: Checksum256) {
         unimplemented!()
@@ -107,7 +108,8 @@ mod service {
     /// A consent is used up only by a matching `setEntry` whose sender is
     /// NOT the account, whether or not that write changes the row. The
     /// account's own `setEntry` leaves a consent it gave earlier standing
-    /// until the transaction ends. No consent is taken for account 0.
+    /// until the transaction ends. No consent is taken for an account
+    /// whose primary is 0.
     #[action]
     fn authEntry(account: AccountNumber, kind: u8, hash: Checksum256) {
         unimplemented!()

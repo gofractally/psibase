@@ -7,6 +7,14 @@
 //! entries beside its code row, the folder of its pages first (`setEntry`,
 //! `authEntry`; gofractally/psibase#3374). Privileged: it writes the
 //! native code tables.
+//!
+//! THE BUILT MODULE HOLDS ONE LINE NUMBER OF THIS FILE: where `setEntry`
+//! inserts into the list of entries, an insert that can panic, and the
+//! compiler keeps where. A line added or taken away above that place
+//! changes one byte of the module, also where the change is a comment. So
+//! a change of this file that moves its lines rides a commit that builds
+//! the stored module again (`build.sh`; `tools/check-stored-modules.py`
+//! says whether the stored file is what the tree builds).
 
 #[psibase::service_tables]
 pub mod tables {
@@ -226,7 +234,8 @@ pub mod service {
     const NO_HOLD: &str = "the sender does not hold that code";
     // An account's further code entries (`setEntry`, `authEntry`)
     const ENTRY_KIND_ZERO: &str = "kind 0 is the account's own program, which is set with setCode";
-    const ENTRY_ACCOUNT_ZERO: &str = "account 0 is no account: it has no code entries";
+    const ENTRY_NO_ACCOUNT: &str =
+        "an account whose primary is 0 is no account: it has no code entries";
     const ENTRY_NOT_AUTHORISED: &str = "sender must match the account, or the account must have authorised this entry, with this kind and hash, (authEntry) in this transaction";
     const ENTRY_AUTH_BY: &str = "only the account itself, or the primary account of a sub-account, may authorise its code entries";
     const CODE_SET_DAYS: u16 = 30;
@@ -924,10 +933,13 @@ pub mod service {
 
     #[action]
     fn authEntry(account: AccountNumber, kind: u8, hash: Checksum256) {
-        // ACCOUNT 0 IS NO ACCOUNT, refused before anything else is looked
-        // at: it is the sender of what a node runs by itself, so "the
-        // sender is the account" must not be asked of it.
-        check(account.value != 0, ENTRY_ACCOUNT_ZERO);
+        // AN ACCOUNT WHOSE PRIMARY IS 0 IS NO ACCOUNT, refused before
+        // anything else is looked at: account 0, and the numbers 1 to 255,
+        // whose primary is 0 by arithmetic. Account 0 is the sender of
+        // what a node runs by itself, so neither "the sender is the
+        // account" nor "the sender is the account's primary" may be asked
+        // of one of them.
+        check(account.base().value != 0, ENTRY_NO_ACCOUNT);
         let sender = get_sender();
         check(
             sender == account || (account.is_subaccount() && sender == account.base()),
@@ -939,8 +951,9 @@ pub mod service {
 
     #[action]
     fn setEntry(account: AccountNumber, kind: u8, hash: Checksum256) {
-        // (account 0: as in authEntry, before anything else)
-        check(account.value != 0, ENTRY_ACCOUNT_ZERO);
+        // (an account whose primary is 0: as in authEntry, before
+        // anything else)
+        check(account.base().value != 0, ENTRY_NO_ACCOUNT);
         check(kind != 0, ENTRY_KIND_ZERO);
         // The account itself, or anyone the account gave its consent to
         // for exactly this account, kind and hash (authEntry): the consent

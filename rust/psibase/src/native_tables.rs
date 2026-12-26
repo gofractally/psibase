@@ -821,11 +821,11 @@ pub struct CodeEntriesRow {
 /// one: the format; the key; the account; that there is an entry; and
 /// then ENTRY BY ENTRY, in the row's order, of each entry its kind 0, its
 /// hash of zeros, and its kind against the entry's before it. So a row of
-/// account 0 is refused for the account whatever its entries, and under
-/// another key than account 0's for the key. And the first entry
-/// that breaks a rule gives the answer, by the first rule it breaks: the
-/// kinds 2, 1, 0 are "kinds do not strictly rise" (the second entry), not
-/// "kind 0" (the third).
+/// an account whose primary is 0 is refused for the account whatever its
+/// entries, and under another key than its own for the key. And the first
+/// entry that breaks a rule gives the answer, by the first rule it breaks:
+/// the kinds 2, 1, 0 are "kinds do not strictly rise" (the second entry),
+/// not "kind 0" (the third).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NotCodeEntries {
     /// The bytes are not exactly the packing of a row: they do not read
@@ -833,8 +833,9 @@ pub enum NotCodeEntries {
     Format,
     /// The key is not the key of the row's account.
     Key,
-    /// The row is of account 0, which is no account.
-    AccountZero,
+    /// The row is of an account whose primary is 0, which is no account:
+    /// account 0, or one of the numbers 1 to 255.
+    NoAccount,
     /// The row has no entry: an account with no entry has no row.
     NoEntry,
     /// An entry has kind 0.
@@ -850,7 +851,9 @@ impl std::fmt::Display for NotCodeEntries {
         f.write_str(match self {
             NotCodeEntries::Format => "CodeEntriesRow has invalid format",
             NotCodeEntries::Key => "CodeEntriesRow has incorrect key",
-            NotCodeEntries::AccountZero => "CodeEntriesRow is of account 0, which is no account",
+            NotCodeEntries::NoAccount => {
+                "CodeEntriesRow is of an account whose primary is 0, which is no account"
+            }
             NotCodeEntries::NoEntry => {
                 "CodeEntriesRow has no entry: an account with no entry has no row"
             }
@@ -898,8 +901,13 @@ impl CodeEntriesRow {
     /// 1. `value` is exactly the packing of a row ([`crate::exact_pssz`]):
     ///    nothing the type does not have, and no byte too many.
     /// 2. `key` is the key of the row's account ([`code_entries_key`]).
-    /// 3. The account is not 0. Account 0 is no account (it is the sender
-    ///    of what a node runs by itself), and it has no row.
+    /// 3. The account's primary is not 0 ([`AccountNumber::base`]: the
+    ///    number with its last byte made zero). An account whose primary
+    ///    is 0 is no account, and it has no row. That is account 0 (the
+    ///    sender of what a node runs by itself) and the numbers 1 to 255,
+    ///    which would be its numbered accounts: no name spells one, and
+    ///    for each of them "the sender is the account's primary" would
+    ///    be asked of account 0.
     /// 4. The row has at least one entry. An account with no entry has no
     ///    row: whoever removes the last entry removes the row.
     /// 5. No entry has kind 0, and none a hash of 32 zero bytes.
@@ -918,8 +926,8 @@ impl CodeEntriesRow {
         if key != psio::to_key(&code_entries_key(row.account)).as_slice() {
             return Err(NotCodeEntries::Key);
         }
-        if row.account.value == 0 {
-            return Err(NotCodeEntries::AccountZero);
+        if row.account.base().value == 0 {
+            return Err(NotCodeEntries::NoAccount);
         }
         if row.entries.is_empty() {
             return Err(NotCodeEntries::NoEntry);
@@ -2969,7 +2977,7 @@ mod code_entries_tests {
     const ALL_REFUSALS: [(&str, NotCodeEntries); 7] = [
         ("format", NotCodeEntries::Format),
         ("key", NotCodeEntries::Key),
-        ("noAccount", NotCodeEntries::AccountZero),
+        ("noAccount", NotCodeEntries::NoAccount),
         ("noEntry", NotCodeEntries::NoEntry),
         ("kindZero", NotCodeEntries::KindZero),
         ("zeroHash", NotCodeEntries::ZeroHash),
@@ -3070,7 +3078,7 @@ mod code_entries_tests {
             Ok(_) => 'a',
             Err(NotCodeEntries::Format) => 'f',
             Err(NotCodeEntries::Key) => 'k',
-            Err(NotCodeEntries::AccountZero) => 'o',
+            Err(NotCodeEntries::NoAccount) => 'o',
             Err(NotCodeEntries::NoEntry) => 'n',
             Err(NotCodeEntries::KindZero) => 'z',
             Err(NotCodeEntries::ZeroHash) => 'h',
@@ -3527,7 +3535,7 @@ mod code_entries_tests {
             (NotCodeEntries::Format, "CodeEntriesRow has invalid format"),
             (NotCodeEntries::Key, "CodeEntriesRow has incorrect key"),
             (
-                NotCodeEntries::AccountZero,
+                NotCodeEntries::NoAccount,
                 "CodeEntriesRow is of an account whose primary is 0, which is no account",
             ),
             (
