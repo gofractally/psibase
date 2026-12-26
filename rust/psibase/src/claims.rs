@@ -188,13 +188,20 @@ pub mod claim_gas {
         setup: DEFAULT_SETUP,
     };
 
-    /// GOING: ONE FIGURE FOR EVERY CHECK, which is what the signers state
-    /// that have not moved to the verifiers' own needs
-    /// ([`crate::check_need`]): the terminal's, the browser plugins' and
-    /// the node's admin page (doc/consensus/claims-build.md, 4.1, names
-    /// each and why it has not moved). No signer of this library uses it.
-    /// It covers a check by verify-k1 or verify-r1 several times over and
-    /// DOES NOT COVER one by verify-bls.
+    /// GOING: ONE FIGURE FOR EVERY CHECK, which is what a signer states
+    /// that counts its claims ([`crate::SigningHead::signature_budget`])
+    /// and has not moved to what the checks of its keys need
+    /// ([`crate::SigningHead::key_signature_budget`]). It covers the check
+    /// of a K1 signature (7,000,000) or of an R1 one (13,000,000) several
+    /// times over. IT DOES NOT COVER the check of a P-384 signature
+    /// (131,000,000) or of a BLS one (390,000,000): a transaction whose
+    /// one claim is such a check uses more than the budget it states, and
+    /// a node that holds transactions to their budgets refuses it; among
+    /// more claims it is taken only where the others leave it room. Who
+    /// still states it, and the types of key each of them can sign with:
+    /// doc/consensus/claims-build.md, 3.4, "Signers that state their
+    /// budget by a count of claims". The signers of this library
+    /// (`sign_transaction`, `sign_login`) do not use it.
     pub const SIGNATURE_CHECK: u64 = 50_000_000;
 
     /// The pattern a signer states for a transaction whose claims' runs
@@ -667,10 +674,35 @@ impl SigningHead {
 
     /// GOING, with [`claim_gas::SIGNATURE_CHECK`]: the pattern for a
     /// transaction with `signatures` claims, one figure for each whatever
-    /// checks it. A signer that knows the verifier of each of its claims
-    /// states [`crate::signature_budget`] under [`pair`](Self::pair).
+    /// checks it. THE FIGURE IS UNDER WHAT THE CHECK OF A P-384 OR OF A
+    /// BLS SIGNATURE NEEDS: a transaction whose one claim is such a check
+    /// and that states this is over its budget, and a node that holds
+    /// transactions to their budgets refuses it (`a run is over the
+    /// budget`); among more claims it is taken only where the others leave
+    /// it room. The figure holds a check of a K1 or an R1 signature. It
+    /// stays for the signers that still count their claims
+    /// (doc/consensus/claims-build.md, 3.4, "Signers that state their
+    /// budget by a count of claims"). A signer that holds its keys states
+    /// [`key_signature_budget`](Self::key_signature_budget); one that
+    /// knows the verifier of each of its claims,
+    /// [`crate::signature_budget`] under [`pair`](Self::pair).
     pub fn signature_budget(&self, signatures: usize) -> Option<u16> {
         claim_gas::budget(self.pair(), &vec![claim_gas::SIGNATURE_CHECK; signatures])
+    }
+
+    /// THE BUDGET BY THE TYPES OF THE KEYS, under this head's pair: the
+    /// pattern for a transaction whose claims are for `keys` (each the DER
+    /// SubjectPublicKeyInfo of a key, as its claim holds it), one for each
+    /// claim in the claims' order. It covers, for each key, one `setup`
+    /// and what the check of a key of its type needs
+    /// ([`crate::key_signature_budget`], which says what is refused: bytes
+    /// that are no key of a known type, a type whose check is not
+    /// measured, more than the chain's whole limit).
+    pub fn key_signature_budget<K: AsRef<[u8]>>(
+        &self,
+        keys: impl IntoIterator<Item = K>,
+    ) -> Result<u16, crate::NoSignatureBudget> {
+        crate::key_signature_budget(self.pair(), keys)
     }
 
     /// What a key signs for the transaction of `transaction_id` that names
@@ -708,11 +740,31 @@ impl SigningHead {
 
     /// GOING, with [`signature_budget`](Self::signature_budget):
     /// [`hash_tapos`](Self::hash_tapos) with the budget stated for
-    /// `claims` claims, each the check of one signature or of a proof that
-    /// needs no more. `None` where the chain's limit does not cover them.
+    /// `claims` claims, each given the one figure: the check of a K1 or
+    /// an R1 signature, or of a proof that needs no more. NOT the check of
+    /// a P-384 or of a BLS signature, which needs more than the figure. A
+    /// signer that holds its keys makes its header with
+    /// [`hash_tapos_for_keys`](Self::hash_tapos_for_keys). `None` where
+    /// the chain's limit does not cover the figure for each claim.
     pub fn hash_tapos_for(&self, claims: usize) -> Option<Tapos> {
         Some(Tapos {
             claimBudget: self.signature_budget(claims)?,
+            ..self.hash_tapos()
+        })
+    }
+
+    /// [`hash_tapos`](Self::hash_tapos) with the budget stated BY THE
+    /// TYPES OF THE KEYS the transaction's claims are for
+    /// ([`key_signature_budget`](Self::key_signature_budget)). Where a key
+    /// is refused or the chain's limit does not cover the checks there is
+    /// no header, so nothing is signed, and the refusal says why in words
+    /// for whoever holds the key.
+    pub fn hash_tapos_for_keys<K: AsRef<[u8]>>(
+        &self,
+        keys: impl IntoIterator<Item = K>,
+    ) -> Result<Tapos, crate::NoSignatureBudget> {
+        Ok(Tapos {
+            claimBudget: self.key_signature_budget(keys)?,
             ..self.hash_tapos()
         })
     }

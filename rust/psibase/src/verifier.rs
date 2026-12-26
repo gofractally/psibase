@@ -104,6 +104,36 @@ impl KeyType {
     pub const fn verifier(self) -> AccountNumber {
         self.allowed_verifiers()[0]
     }
+
+    /// What the type is called where a person is told of it: in a
+    /// refusal, in a list of what a signer can sign with.
+    pub const fn name(self) -> &'static str {
+        match self {
+            KeyType::Secp256k1 => "K1",
+            KeyType::Secp256r1 => "R1",
+            KeyType::Secp384r1 => "P-384",
+        }
+    }
+
+    /// What a signer states for ONE check of a signature of a key of this
+    /// type, beyond the chain's `setup`: the need of the type's default
+    /// verifier ([`check_need`]). A type whose default verifier has no
+    /// need is refused in words that name the TYPE
+    /// ([`NoCheckNeed::TypeNotMeasured`]): whoever signs holds a key and
+    /// knows its type, not the account of a verifier. All three types
+    /// have a need today.
+    pub fn check_need(self) -> Result<u64, NoCheckNeed> {
+        need_of_type(self, self.verifier())
+    }
+}
+
+/// The need of a key of `key_type` whose check is `verifier`'s
+/// ([`check_need`]), and where that has none the refusal said of the
+/// type. [`KeyType::check_need`] is its one use, with the type's default
+/// verifier; it takes the verifier so that the refusal can be shown with a
+/// verifier that is not measured while every default is.
+fn need_of_type(key_type: KeyType, verifier: AccountNumber) -> Result<u64, NoCheckNeed> {
+    check_need(verifier).map_err(|_| NoCheckNeed::TypeNotMeasured(key_type))
 }
 
 /// If `spki` is exactly the DER SubjectPublicKeyInfo of a key of the given
@@ -429,6 +459,9 @@ const NEED_NOT_MEASURED: [AccountNumber; 3] = [
 pub enum NoCheckNeed {
     /// A verifier whose check has not been measured.
     NotMeasured(AccountNumber),
+    /// A key of a type whose check has not been measured: the type's
+    /// default verifier has no need ([`KeyType::check_need`]).
+    TypeNotMeasured(KeyType),
     /// An account that is no verifier with a need here.
     NotAVerifier(AccountNumber),
     /// Bytes that are no public key of a type the table above names.
@@ -441,6 +474,11 @@ impl core::fmt::Display for NoCheckNeed {
             NoCheckNeed::NotMeasured(verifier) => {
                 write!(f, "what a check by {verifier} needs is not measured yet")
             }
+            NoCheckNeed::TypeNotMeasured(key_type) => write!(
+                f,
+                "what the check of a key of type {} needs is not measured yet",
+                key_type.name()
+            ),
             NoCheckNeed::NotAVerifier(account) => {
                 write!(f, "{account} is no verifier whose check has a need stated")
             }
@@ -507,7 +545,19 @@ pub fn check_needs(verifiers: &[AccountNumber]) -> Result<Vec<u64>, NoCheckNeed>
 /// alone does not tell from verify-r1's). A caller that knows better
 /// states the need itself.
 pub fn key_check_need(spki: &[u8]) -> Result<u64, NoCheckNeed> {
-    check_need(verifier_for(spki).ok_or(NoCheckNeed::NoKeyType)?)
+    key_type(spki).ok_or(NoCheckNeed::NoKeyType)?.check_need()
+}
+
+/// [`key_check_need`] of each of `keys`, in their order: the needs of a
+/// transaction whose claims are for those keys, one for each claim
+/// ([`crate::claim_gas::budget`]). One key without a need, and there are
+/// none.
+pub fn key_check_needs<K: AsRef<[u8]>>(
+    keys: impl IntoIterator<Item = K>,
+) -> Result<Vec<u64>, NoCheckNeed> {
+    keys.into_iter()
+        .map(|key| key_check_need(key.as_ref()))
+        .collect()
 }
 
 /// Why a signer states no budget for its claims.
@@ -544,6 +594,35 @@ pub fn signature_budget(
 ) -> Result<u16, NoSignatureBudget> {
     let needs = check_needs(verifiers).map_err(NoSignatureBudget::Need)?;
     crate::claim_gas::budget(pair, &needs).ok_or(NoSignatureBudget::OverTheLimit(verifiers.len()))
+}
+
+/// THE BUDGET BY THE TYPES OF THE KEYS: what a signer states under `pair`
+/// for a transaction whose claims are for `keys` (each the DER
+/// SubjectPublicKeyInfo of a key, as a claim holds it), one for each
+/// claim in the claims' order. It is the smallest pattern that covers,
+/// for each key, one `setup` and what the check of a key of its type
+/// needs ([`key_check_need`]): the sum of the needs and a `setup` a
+/// claim. No key: 0.
+///
+/// A key is refused, and nothing is stated for any of them, where its
+/// bytes are no key of a type the table names
+/// ([`NoCheckNeed::NoKeyType`]) or its type's check is not measured
+/// ([`NoCheckNeed::TypeNotMeasured`], which names the type). A claim that
+/// is for no such key has no need here: a BLS key (it is no
+/// SubjectPublicKeyInfo; its verifier has a need, [`check_need`] of
+/// [`VERIFY_BLS`]), an app's evidence, a carried proof. Whoever signs
+/// with one states the needs of its claims itself
+/// ([`crate::claim_gas::budget`]).
+///
+/// A signer that holds the node's answer asks its head
+/// ([`crate::SigningHead::key_signature_budget`],
+/// [`crate::SigningHead::hash_tapos_for_keys`]).
+pub fn key_signature_budget<K: AsRef<[u8]>>(
+    pair: crate::claim_gas::Pair,
+    keys: impl IntoIterator<Item = K>,
+) -> Result<u16, NoSignatureBudget> {
+    let needs = key_check_needs(keys).map_err(NoSignatureBudget::Need)?;
+    crate::claim_gas::budget(pair, &needs).ok_or(NoSignatureBudget::OverTheLimit(needs.len()))
 }
 
 #[cfg(test)]
