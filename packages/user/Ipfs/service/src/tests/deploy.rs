@@ -9,6 +9,12 @@
 //! needed for it, which is how these tests see that `setCode` was not
 //! called). Deploying an earlier folder again is the roll-back.
 //!
+//! WHAT IS SERVED IS WHAT THE ACCOUNT'S CODE ENTRY NAMES
+//! (gofractally/psibase#3374; `published.rs`): the store's `deploy` sets
+//! the code and the path and publishes nothing, so a deploy is sent here
+//! as a tool sends it, with the account's own `setcode.setEntry` and
+//! `followEntry` after it in the same transaction (`released`).
+//!
 //! EVERY CHANGE OF AN ACCOUNT'S CODE AND OF ITS SITE IS A MERKLE EVENT
 //! (`setcode`'s `CodeSet`, this service's `SiteSet`), keyed by the
 //! account, and a UI event; what did not change emits nothing.
@@ -191,6 +197,26 @@ fn auth(who: AccountNumber, account: AccountNumber, code: &[u8]) -> Action {
 
 fn deploy(who: AccountNumber, folder: &str, site: bool) -> Action {
     Wrapper::pack_from(who).deploy(folder.into(), code_files(), site)
+}
+
+/// What a tool sends after the store's `deploy(.., site = true)` of the
+/// folder at `folder`, in the same transaction, to PUBLISH that folder:
+/// the account's own code entry naming it, and `followEntry`.
+fn publish(chain: &Chain, who: AccountNumber, folder: &str) -> Vec<Action> {
+    let id = entry_at(chain, who, folder)
+        .expect("the folder is in the account's files")
+        .cid;
+    vec![
+        setcode::Wrapper::pack_from(who).setEntry(who, psibase::SITE_KIND, id.digest),
+        Wrapper::pack_from(who).followEntry(who),
+    ]
+}
+
+/// One transaction: `actions` (the consents and the store's `deploy`),
+/// and then the folder at `folder` published (`publish`).
+fn released(chain: &Chain, who: AccountNumber, folder: &str, mut actions: Vec<Action>) {
+    actions.extend(publish(chain, who, folder));
+    sent(chain, actions);
 }
 
 fn front_page(chain: &Chain, account: &str) -> String {
@@ -422,8 +448,10 @@ fn one_transaction_sets_the_code_of_an_account_and_of_its_query_service_from_a_f
     chain.take_events();
 
     // ONE TRANSACTION: her consent for each code file, and the deploy.
-    sent(
+    released(
         &chain,
+        alice,
+        "/v1",
         vec![
             auth(alice, alice, &service1),
             auth(alice, query, &query1),
@@ -507,8 +535,10 @@ fn a_consent_is_used_up_by_one_set_code_and_is_gone_with_its_transaction(
     assert_eq!(code_of(&chain, alice), None, "the transaction failed whole");
 
     // Given twice, it is there twice.
-    sent(
+    released(
         &chain,
+        alice,
+        "/v1",
         vec![
             auth(alice, alice, &service1),
             auth(alice, query, &query1),
@@ -628,8 +658,10 @@ fn code_that_did_not_change_is_skipped_a_release_of_pages_sets_no_code_and_an_ea
         build(&wasm, b"query 1", 0),
     );
     release(&chain, alice, "/v1", &service1, &query1, "<p>pages 1</p>");
-    sent(
+    released(
         &chain,
+        alice,
+        "/v1",
         vec![
             auth(alice, alice, &service1),
             auth(alice, query, &query1),
@@ -672,6 +704,13 @@ fn code_that_did_not_change_is_skipped_a_release_of_pages_sets_no_code_and_an_ea
         .unwrap();
     assert_eq!(set, Vec::<u8>::new());
     chain.finish_block();
+    assert_eq!(
+        front_page(&chain, APP),
+        "<p>pages 1</p>",
+        "the store's deploy sets the code and the path: what is published is what the account's entry names"
+    );
+    publish_site(&chain, alice);
+    chain.finish_block();
     assert_eq!(front_page(&chain, APP), "<p>pages 2</p>");
     assert_eq!(
         (code_of(&chain, alice), code_of(&chain, query)),
@@ -702,8 +741,10 @@ fn code_that_did_not_change_is_skipped_a_release_of_pages_sets_no_code_and_an_ea
     let trace =
         setcode::Wrapper::push_from(&chain, alice).authCode(alice, code_id(&service3), 0, 0);
     assert!(trace.trace.error_text().is_none());
-    sent(
+    released(
         &chain,
+        alice,
+        "/v3",
         vec![auth(alice, alice, &service3), deploy(alice, "/v3", true)],
     );
     assert_eq!(
@@ -742,8 +783,10 @@ fn code_that_did_not_change_is_skipped_a_release_of_pages_sets_no_code_and_an_ea
     );
 
     // THE ROLL-BACK: the first folder is still in her files under its name. Deploying it again puts back its code and its pages.
-    sent(
+    released(
         &chain,
+        alice,
+        "/v1",
         vec![auth(alice, alice, &service1), deploy(alice, "/v1", true)],
     );
     assert_eq!(
@@ -860,7 +903,7 @@ fn a_code_file_a_transaction_cannot_read_is_refused_in_words_and_what_deploy_is_
     assert_eq!(entry_at(&chain, alice, "/v1").unwrap().cid, before);
     let mut actions = consents();
     actions.push(deploy(alice, "/v1", true));
-    sent(&chain, actions);
+    released(&chain, alice, "/v1", actions);
     assert_eq!(
         (code_of(&chain, alice), code_of(&chain, query)),
         (Some(code_id(&service1)), Some(code_id(&query1)))
@@ -942,8 +985,10 @@ fn the_whole_app_folder_is_the_site_pages_are_under_site_and_no_page_answers_for
         ("site/appstore/listing.md", b"a page", core::REPLICATED),
     ];
     let id = upload(&chain, alice, "/v1", &files);
-    sent(
+    released(
         &chain,
+        alice,
+        "/v1",
         vec![
             auth(alice, alice, &service1),
             auth(alice, query, &query1),
@@ -1053,6 +1098,7 @@ fn the_whole_app_folder_is_the_site_pages_are_under_site_and_no_page_answers_for
             .unwrap(),
         Vec::<u8>::new()
     );
+    publish_site(&chain, bob);
     chain.finish_block();
     assert_eq!(entry_at(&chain, bob, "/site").unwrap().cid, pages);
     let bobs = |target: &str| {
@@ -1088,6 +1134,7 @@ fn the_whole_app_folder_is_the_site_pages_are_under_site_and_no_page_answers_for
     Wrapper::push_from(&chain, bob)
         .setPath("/site".into(), plain.to_string())
         .get()?;
+    publish_site(&chain, bob);
     chain.finish_block();
     assert_eq!(bobs("/"), (200, "<p>plain</p>".into()));
     assert_eq!(
@@ -1114,8 +1161,10 @@ fn a_code_file_of_more_than_one_chunk_is_read_whole_and_is_skipped_when_it_is_wh
         .cid
         .is_raw());
 
-    sent(
+    released(
         &chain,
+        alice,
+        "/v1",
         vec![
             auth(alice, alice, &large),
             auth(alice, query, &query1),
@@ -1672,14 +1721,14 @@ fn a_listed_app_stays_in_the_store_across_a_deploy_that_carries_its_listing(
 
     // The first release: deployed, then listed, as two transactions.
     listed_release(&chain, alice, "/rel-1", &code1, "<p>pages 1</p>");
-    sent(&chain, release_of("/rel-1", &code1));
+    released(&chain, alice, "/rel-1", release_of("/rel-1", &code1));
     assert_eq!(here(&chain), vec![], "a deploy lists nothing by itself");
     sent(&chain, vec![list(alice, "To do")]);
     assert_eq!(here(&chain), card("To do"));
 
     // A NEW RELEASE DEPLOYED BY ITSELF: the app is out of the store.
     listed_release(&chain, alice, "/rel-2", &code2, "<p>pages 2</p>");
-    sent(&chain, release_of("/rel-2", &code2));
+    released(&chain, alice, "/rel-2", release_of("/rel-2", &code2));
     assert_eq!(front_page(&chain, APP), "<p>pages 2</p>");
     assert_eq!(
         here(&chain),
@@ -1695,7 +1744,7 @@ fn a_listed_app_stays_in_the_store_across_a_deploy_that_carries_its_listing(
     let mut actions = release_of("/rel-3", &code1);
     actions.push(list(alice, "To do 3"));
     assert_eq!(here(&chain), card("To do"));
-    sent(&chain, actions);
+    released(&chain, alice, "/rel-3", actions);
     assert_eq!(front_page(&chain, APP), "<p>pages 3</p>");
     assert_eq!(here(&chain), card("To do 3"));
 
@@ -1703,7 +1752,7 @@ fn a_listed_app_stays_in_the_store_across_a_deploy_that_carries_its_listing(
     // with its listing in the same transaction.
     let mut back = release_of("/rel-2", &code2);
     back.push(list(alice, "To do"));
-    sent(&chain, back);
+    released(&chain, alice, "/rel-2", back);
     assert_eq!(front_page(&chain, APP), "<p>pages 2</p>");
     assert_eq!(here(&chain), card("To do"));
     Ok(())
