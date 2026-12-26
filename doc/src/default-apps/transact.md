@@ -137,6 +137,9 @@ the bearer was passed over.
 
 - never on a `304`;
 - never on an answer that carries `ETag`, `Last-Modified` or `Expires`;
+- never on an answer that carries `CDN-Cache-Control` or `Surrogate-Control`, whatever either
+  says: a store between the server and the client may keep an answer by those, whatever
+  `Cache-Control` tells the client;
 - never on an answer whose `Cache-Control` does not say `no-store`. Where an answer has several
   `Cache-Control` headers the last decides: a client is sent one value of a header's name, the
   last the answer has, so a `no-store` in an earlier one reaches no cache. `no-store` is said

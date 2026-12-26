@@ -198,10 +198,12 @@ namespace
    // NEVER WHERE A CACHE MAY KEEP THE ANSWER. The sign is this request's
    // alone. It is left off an answer that is not new (304), one that
    // carries what a kept copy is checked by (ETag, Last-Modified) or an
-   // expiry (Expires), and one whose Cache-Control does not say
-   // `no-store`. Where an answer has no Cache-Control at all the sign
-   // comes with `Cache-Control: no-store`. Where it has several, the rule
-   // goes by the last, which is the one that is sent (below).
+   // expiry (Expires), one that speaks to a store between in a header of
+   // that store's own (CDN-Cache-Control, Surrogate-Control), and one
+   // whose Cache-Control does not say `no-store`. Where an answer has no
+   // Cache-Control at all the sign comes with `Cache-Control: no-store`.
+   // Where it has several, the rule goes by the last, which is the one
+   // that is sent (below).
    //
    // ACROSS ORIGINS. A page of another origin reads only the headers an
    // answer names in Access-Control-Expose-Headers, so the header's name
@@ -379,6 +381,11 @@ namespace
    // Where the answer has several Cache-Control headers the LAST decides:
    // it is the one a client, and a cache on the way, is sent. A
    // `no-store` in an earlier one reaches nobody.
+   //
+   // A store between the server and the client may go by a header of its
+   // own (CDN-Cache-Control, Surrogate-Control) whatever Cache-Control
+   // tells the client. What such a header allows is not read: an answer
+   // that carries either gets no sign.
    bool notKept(const HttpReply& reply)
    {
       if (reply.status == HttpStatus::notModified)
@@ -387,6 +394,8 @@ namespace
       for (const HttpHeader& header : reply.headers)
       {
          if (header.matches("etag") || header.matches("last-modified") || header.matches("expires"))
+            return false;
+         if (header.matches("cdn-cache-control") || header.matches("surrogate-control"))
             return false;
          if (header.matches("cache-control"))
             cacheControl = &header;
