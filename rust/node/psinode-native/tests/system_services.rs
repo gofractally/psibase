@@ -1635,9 +1635,25 @@ fn setcode_its_rows_checks_and_texts() {
             &mut chain,
             "setcode",
             "setDefaultVmVersion",
-            psio::to_pssz(&(2u8,)),
+            psio::to_pssz(&(3u8,)),
         ),
         "unsupported type or version",
+    );
+    // version 2 (version 1 with tail calls, doc/consensus/tail-calls.md)
+    // may be made the default
+    assert_eq!(
+        sc(
+            &mut chain,
+            "setcode",
+            "setDefaultVmVersion",
+            psio::to_pssz(&(2u8,))
+        ),
+        nothing
+    );
+    assert_eq!(setcode_row(&chain, 3, &[]), Some(psio::to_pssz(&(2u8,))));
+    assert_eq!(
+        sc(&mut chain, "alice", "defaultVmVersion", Vec::new()),
+        Ok(psio::to_pssz(&2u8))
     );
     assert_eq!(
         sc(
@@ -1675,7 +1691,7 @@ fn setcode_its_rows_checks_and_texts() {
             &mut chain,
             "alice",
             "setCode",
-            set("alice", 0, 2, size1, &one),
+            set("alice", 0, 3, size1, &one),
         ),
         "unsupported type or version",
     );
@@ -2071,6 +2087,111 @@ fn setcode_its_rows_checks_and_texts() {
         nothing
     );
     assert!(code_of(&chain, "erin").is_none());
+
+    // version 2 (doc/consensus/tail-calls.md): code may name it, and the
+    // node admits a tail call under it and under no other version. Its code
+    // is stored as any code is: one stream and the size it inflates to.
+    let tail_module = wat::parse_str(
+        r#"(module (memory 1)
+             (func (export "psibase_alloc") (param i32) (result i32) (i32.const 4096))
+             (func $last (param i64 i64 i64 i32 i32))
+             (func (export "called") (param i64 i64 i64 i32 i32)
+               (return_call $last (local.get 0) (local.get 1) (local.get 2)
+                                  (local.get 3) (local.get 4))))"#,
+    )
+    .unwrap();
+    let size_tail = tail_module.len() as u32;
+    let tail = psibase::compress_code(&tail_module);
+    let ht = psibase::sha256(&tail);
+    let stored_under = |chain: &Chain, version: u8| {
+        chain
+            .block()
+            .db
+            .kv_get::<psibase::CodeByHashRow, _>(
+                DbId::Native,
+                &psibase::code_by_hash_key(&ht, 0, version),
+            )
+            .unwrap()
+    };
+    // setcode's count of the code under a version: (inflatedSize, numRefs)
+    let counted_under = |chain: &Chain, version: u8| {
+        setcode_row(chain, 0, &psio::to_key(&(ht, 0u8, version))).map(|row| {
+            let (_, _, _, size, n): (psibase::Checksum256, u8, u8, u32, u32) =
+                psio::from_pssz(&row).unwrap();
+            (size, n)
+        })
+    };
+    let not_enabled: Result<Vec<u8>, String> =
+        Err("tail calls not enabled: tail calls not enabled".into());
+    // named 1, and not named while the default is 1: the node refuses the code
+    assert_eq!(
+        sc(
+            &mut chain,
+            "bob",
+            "setCode",
+            set("bob", 0, 1, size_tail, &tail)
+        ),
+        not_enabled
+    );
+    assert_eq!(
+        sc(
+            &mut chain,
+            "bob",
+            "setCode",
+            set("bob", 0, 0, size_tail, &tail)
+        ),
+        not_enabled
+    );
+    // (and bob keeps the code it had; nothing of the two actions stays)
+    let row = code_of(&chain, "bob").unwrap();
+    assert_eq!((row.codeHash, row.vmType, row.vmVersion), (h1, 0, 1));
+    for version in [1, 2] {
+        assert!(stored_under(&chain, version).is_none(), "{version}");
+        assert!(counted_under(&chain, version).is_none(), "{version}");
+    }
+    // named 2: stored under 2, and it runs
+    assert_eq!(
+        sc(
+            &mut chain,
+            "bob",
+            "setCode",
+            set("bob", 0, 2, size_tail, &tail)
+        ),
+        nothing
+    );
+    let row = code_of(&chain, "bob").unwrap();
+    assert_eq!((row.codeHash, row.vmType, row.vmVersion), (ht, 0, 2));
+    let stored = stored_under(&chain, 2).unwrap();
+    assert_eq!(
+        (stored.vmVersion, stored.inflatedSize, stored.module()),
+        (2, size_tail, Ok(tail_module.clone()))
+    );
+    assert!(stored_under(&chain, 1).is_none());
+    assert_eq!(counted_under(&chain, 2), Some((size_tail, 1)));
+    assert!(counted_under(&chain, 1).is_none());
+    assert_eq!(chain.call("alice", "bob", "anything", Vec::new()), nothing);
+    // with 2 the default, code that names no version is stored under 2
+    assert_eq!(
+        sc(
+            &mut chain,
+            "setcode",
+            "setDefaultVmVersion",
+            psio::to_pssz(&(2u8,))
+        ),
+        nothing
+    );
+    assert_eq!(
+        sc(
+            &mut chain,
+            "erin",
+            "setCode",
+            set("erin", 0, 0, size_tail, &tail)
+        ),
+        nothing
+    );
+    assert_eq!(code_of(&chain, "erin").map(|row| row.vmVersion), Some(2));
+    assert_eq!(counted_under(&chain, 2), Some((size_tail, 2)));
+    assert_eq!(chain.call("alice", "erin", "anything", Vec::new()), nothing);
 }
 
 // ---------------------------------------------------------------------

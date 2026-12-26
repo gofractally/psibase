@@ -291,7 +291,7 @@ pub mod service {
                 .map_or(DEFAULT_VM_VERSION, |row| row.vmVersion);
         }
         check(
-            requested <= VM_VERSION_PERFORMANCE,
+            requested <= VM_VERSION_TAIL_CALLS,
             "unsupported type or version",
         );
         requested
@@ -309,7 +309,7 @@ pub mod service {
             "only setcode may set the default version",
         );
         check(
-            vmVersion <= VM_VERSION_PERFORMANCE,
+            vmVersion <= VM_VERSION_TAIL_CALLS,
             "unsupported type or version",
         );
         DefaultVmVersionTable::read_write()
