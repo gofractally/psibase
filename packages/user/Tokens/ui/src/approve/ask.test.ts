@@ -32,6 +32,8 @@ import {
     switchFirst,
     mayDraw,
     notOpenAs,
+    knownHere,
+    notOpenAsScreen,
 } from "./ask";
 
 const HOST = "tokens.psibase.localhost:8080";
@@ -692,5 +694,71 @@ describe("whose session the approval page is under", () => {
         expect(text(notOpenAs(null, "alice"))).toBe("The wallet is open as nobody here, not as @alice.");
         expect(text(notOpenAs(undefined, "alice"))).toBe("The wallet is open as nobody here, not as @alice.");
         expect(text(notOpenAs(null, undefined))).toBe("The wallet is open as nobody here.");
+    });
+});
+
+// gofractally/psibase#3337: the account in the address (`&user=`) is anybody's word. The page that may draw nothing
+// of a request repeated it in its line and on its button ("Open the wallet as @<the name>") for any well-formed
+// name. It is named only if this device knows it: the same test `switchFirst` asks (`knownHere`).
+describe("an account from the address is named only if this device knows it", () => {
+    /** That screen as a person reads it: the line, the button's label (null: nothing to press) and where the button leads. */
+    const screen = (...args: Parameters<typeof notOpenAsScreen>) => {
+        const { line, button } = notOpenAsScreen(...args);
+        return { line: plain(line), button: button?.label ?? null, ...(button ? { switchTo: button.switchTo } : {}) };
+    };
+    const CHOOSER = { button: "Choose the account", switchTo: undefined };
+
+    it("THE TEST: the account this page's plugin runs as, or one connected to the wallet on this device, and no other", () => {
+        expect(knownHere("bob", "alice", ["alice", "bob"])).toBe(true);
+        expect(knownHere("alice", "alice", [])).toBe(true);
+        expect(knownHere("mallory", "alice", ["alice", "bob"])).toBe(false);
+        // (Exact: a longer name that holds a known one is not it, nor a shorter one.)
+        expect(knownHere("bob2", "alice", ["bob"])).toBe(false);
+        expect(knownHere("bo", "alice", ["bob"])).toBe(false);
+    });
+
+    it("AN ACCOUNT THE DEVICE DOES NOT KNOW IS NOT REPEATED: the line says only who the wallet is open as, and the button opens the ordinary chooser", () => {
+        expect(screen("alice", "mallory", "alice", ["alice", "bob"], false)).toEqual({ line: "The wallet is open as @alice here.", ...CHOOSER });
+    });
+
+    it("an account connected to the wallet on this device is named and offered: as it was", () => {
+        expect(screen("alice", "bob", "alice", ["alice", "bob"], false)).toEqual({
+            line: "The wallet is open as @alice here, not as @bob.",
+            button: "Open the wallet as @bob",
+            switchTo: "bob",
+        });
+    });
+
+    it("the page's own account is known without any list: named and offered where the wallet's host is entered as another", () => {
+        expect(screen("bob", "alice", "alice", [], false)).toEqual({
+            line: "The wallet is open as @bob here, not as @alice.",
+            button: "Open the wallet as @alice",
+            switchTo: "alice",
+        });
+    });
+
+    it("no account at all (none in the address, and the page is nobody's): no account is put in its place, and the button opens the ordinary chooser, as it was", () => {
+        expect(screen("alice", undefined, null, ["bob"], false)).toEqual({ line: "The wallet is open as @alice here.", ...CHOOSER });
+    });
+
+    it("THE LIST NOT TO BE HAD IS NO ACCOUNT KNOWN BY IT: an account that may well be connected is not named", () => {
+        expect(screen("alice", "bob", "alice", [], false)).toEqual({ line: "The wallet is open as @alice here.", ...CHOOSER });
+    });
+
+    it("IN THE DOCK the line follows the same rule, and nothing is offered to press", () => {
+        expect(screen("alice", "mallory", "alice", ["alice", "bob"], true)).toEqual({ line: "The wallet is open as @alice here.", button: null });
+        expect(screen("alice", "bob", "alice", ["alice", "bob"], true)).toEqual({ line: "The wallet is open as @alice here, not as @bob.", button: null });
+    });
+
+    it("the screen that asks for a switch first names the same accounts and no other: one test for both screens", () => {
+        const cases = [
+            ["bob", ["alice", "bob"], "bob"],
+            ["mallory", ["alice", "bob"], null],
+            ["bob", [], null],
+        ] as const;
+        for (const [hinted, connected, named] of cases) {
+            expect(switchFirst(hinted, "alice", [...connected])).toEqual({ kind: "another-user", askedOf: named, openAs: "alice" });
+            expect(screen("carol", hinted, "alice", connected, false).switchTo).toBe(named ?? undefined);
+        }
     });
 });
