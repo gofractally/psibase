@@ -711,7 +711,8 @@ fn on_the_chain_the_answer_enters_with_no_leg(chain: Chain) -> Result<(), Error>
     Ok(())
 }
 
-/// The wasm installed on a service's account.
+/// The wasm installed on a service's account: the MODULE, which the row
+/// holds compressed (one stream, with the size it inflates to).
 fn code_of(chain: &Chain, service: AccountNumber) -> Vec<u8> {
     let row: CodeRow = chain
         .kv_get(
@@ -733,7 +734,8 @@ fn code_of(chain: &Chain, service: AccountNumber) -> Vec<u8> {
         )
         .unwrap()
         .expect("the code is stored");
-    code.code
+    code.module()
+        .expect("the stored code inflates to its module")
 }
 
 /// A market of the day's token with 4 places against one with 8, both
