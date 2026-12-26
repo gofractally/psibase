@@ -152,6 +152,22 @@ add_test(
 # Exit 3 is "not a git checkout": shown as skipped, never as passed.
 set_tests_properties(no-home-paths no-home-paths-unit PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 3)
 
+# A vector file that a program writes is what that program writes
+# (gofractally/psibase#3374): each maker in the script's table is run into
+# a folder of its own under the build tree, removed after the run, and what
+# it wrote is compared with the file in the source tree, byte for byte. A
+# hand edit of such a file fails here, whether or not the nodes agree with
+# it. It needs no build. -unit is the comparison's own cases.
+add_test(
+    NAME vector-files-are-their-makers
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/check-vector-makers.py ${CMAKE_SOURCE_DIR} ${CMAKE_BINARY_DIR}/vector-makers
+)
+add_test(
+    NAME vector-files-are-their-makers-unit
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/check-vector-makers.py --self-test
+)
+set_tests_properties(vector-files-are-their-makers vector-files-are-their-makers-unit PROPERTIES TIMEOUT 120)
+
 # The entering page's script (`/common/enter.js`, a string in
 # packages/user/CommonApi/src/CommonApi.cpp), run as it is served in a
 # stand-in for the browser: an app's own fragment survives the round by the

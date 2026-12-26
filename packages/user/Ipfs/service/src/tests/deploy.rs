@@ -1254,6 +1254,175 @@ fn a_direct_set_code_and_every_way_a_site_changes_are_proven_and_told_too(
     Ok(())
 }
 
+/// The merkle events `setcode` emitted of an account's code entry of a
+/// kind, oldest first, as the merkle service gives them to anyone: the
+/// block each is in, its value, and when its proof expires (seconds). They
+/// are asked for under the key of an entry: the account (8 bytes, least
+/// significant first) and then the kind, 9 bytes.
+fn entry_set_events(chain: &Chain, account: AccountNumber, kind: u8) -> Vec<(u32, Vec<u8>, i64)> {
+    let mut key = account.value.to_le_bytes().to_vec();
+    key.push(kind);
+    assert_eq!(key.len(), 9);
+    let key = core::hex(&key);
+    let names: serde_json::Value = chain
+        .graphql(
+            account!("merkle"),
+            &format!("query {{ events(emitter: \"setcode\", key: \"{key}\") {{ block event }} }}"),
+        )
+        .unwrap();
+    let mut out = Vec::new();
+    for name in names["data"]["events"].as_array().unwrap() {
+        let (block, event) = (
+            name["block"].as_u64().unwrap(),
+            name["event"].as_u64().unwrap(),
+        );
+        let all: serde_json::Value = chain
+            .graphql(
+                account!("merkle"),
+                &format!(
+                    "query {{ blockEvents(block: {block}) {{ event emitter key value expires }} }}"
+                ),
+            )
+            .unwrap();
+        let seen = all["data"]["blockEvents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|seen| seen["event"].as_u64() == Some(event))
+            .expect("the event is in its block");
+        assert_eq!(
+            (
+                seen["emitter"].as_str().unwrap(),
+                seen["key"].as_str().unwrap()
+            ),
+            ("setcode", key.as_str())
+        );
+        out.push((
+            block as u32,
+            unhex(seen["value"].as_str().unwrap()),
+            seen["expires"].as_i64().expect("when the proof expires"),
+        ));
+    }
+    out
+}
+
+/// A CHANGE OF AN ACCOUNT'S CODE ENTRY IS PROVEN (gofractally/psibase#3374;
+/// `setcode`'s merkle event `EntrySet`):
+///
+/// - under the key of the account and the kind, 9 bytes;
+/// - with the account, the kind and the hash as its value, 41 bytes (a
+///   removal: the hash of zeros);
+/// - kept 30 days from its block's time;
+/// - one for each write that changes the account's entries, whoever makes
+///   it (the account, or another with its consent);
+/// - none for a write that changes nothing;
+/// - and for every account, `merkle` and `events` too. (A change of THEIR
+///   code is not proven, since the emit runs through both. An entry is
+///   nobody's code.)
+#[psibase::test_case(packages("Ipfs", "SetCode"))]
+fn a_change_of_an_accounts_code_entry_is_proven_under_the_account_and_its_kind(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let (alice, bob) = people(&chain);
+    let (h1, h2, zero) = ([0x11u8; 32], [0x22u8; 32], [0u8; 32]);
+    let site = psibase::SITE_KIND;
+    let value = |account: AccountNumber, kind: u8, hash: [u8; 32]| {
+        let mut bytes = account.value.to_le_bytes().to_vec();
+        bytes.push(kind);
+        bytes.extend_from_slice(&hash);
+        assert_eq!(bytes.len(), 41);
+        bytes
+    };
+    let values = |account: AccountNumber, kind: u8| -> Vec<Vec<u8>> {
+        entry_set_events(&chain, account, kind)
+            .into_iter()
+            .map(|(_, value, _)| value)
+            .collect()
+    };
+    let none = Vec::<Vec<u8>>::new();
+    assert_eq!(values(alice, site), none);
+
+    // THE FIRST ENTRY: one event, under the account and the kind
+    setcode::Wrapper::push_from(&chain, alice)
+        .setEntry(alice, site, h1)
+        .get()?;
+    chain.finish_block();
+    assert_eq!(values(alice, site), vec![value(alice, site, h1)]);
+    // KEPT 30 DAYS from its block's time
+    let (block, _, expires) = entry_set_events(&chain, alice, site).remove(0);
+    let time = psibase::seconds_of(chain.block_header(block).unwrap().time).ticks();
+    assert_eq!(expires, time + 30 * 24 * 60 * 60);
+
+    // NONE FOR A WRITE THAT CHANGES NOTHING: the same hash again, and the
+    // removal of an entry the account does not have
+    setcode::Wrapper::push_from(&chain, alice)
+        .setEntry(alice, site, h1)
+        .get()?;
+    setcode::Wrapper::push_from(&chain, alice)
+        .setEntry(alice, 9, zero)
+        .get()?;
+    chain.finish_block();
+    assert_eq!(values(alice, site), vec![value(alice, site, h1)]);
+    assert_eq!(values(alice, 9), none);
+
+    // ONE FOR EACH CHANGE: the entry changed, an entry of another kind
+    // (under that kind's key), the entry removed
+    setcode::Wrapper::push_from(&chain, alice)
+        .setEntry(alice, site, h2)
+        .get()?;
+    setcode::Wrapper::push_from(&chain, alice)
+        .setEntry(alice, 7, h1)
+        .get()?;
+    chain.finish_block();
+    setcode::Wrapper::push_from(&chain, alice)
+        .setEntry(alice, site, zero)
+        .get()?;
+    chain.finish_block();
+    assert_eq!(
+        values(alice, site),
+        vec![
+            value(alice, site, h1),
+            value(alice, site, h2),
+            value(alice, site, zero)
+        ]
+    );
+    assert_eq!(values(alice, 7), vec![value(alice, 7, h1)]);
+    // (an event is under its own account's key)
+    assert_eq!(values(bob, site), none);
+    assert_eq!(values(bob, 7), none);
+
+    // A WRITE BY ANOTHER, WITH THE ACCOUNT'S CONSENT: the event is of the
+    // entry's account
+    sent(
+        &chain,
+        vec![
+            setcode::Wrapper::pack_from(bob).authEntry(bob, site, h1),
+            setcode::Wrapper::pack_from(alice).setEntry(bob, site, h1),
+        ],
+    );
+    assert_eq!(values(bob, site), vec![value(bob, site, h1)]);
+    assert_eq!(values(alice, site).len(), 3);
+
+    // NO KEY OF A CHANGE OF CODE IS ONE OF THESE: under the account alone
+    // (8 bytes, the key of a `CodeSet`) none of these writes left an event
+    assert_eq!(proven(&chain, "setcode", alice), none);
+    assert_eq!(proven(&chain, "setcode", bob), none);
+
+    // NO ACCOUNT IS LEFT OUT
+    for service in [account!("merkle"), account!("events")] {
+        setcode::Wrapper::push_from(&chain, service)
+            .setEntry(service, site, h2)
+            .get()?;
+        chain.finish_block();
+        assert_eq!(
+            values(service, site),
+            vec![value(service, site, h2)],
+            "{service}"
+        );
+    }
+    Ok(())
+}
+
 /// `who`'s consent to `code` for `account`, under that VM type and version.
 fn auth_as(
     who: AccountNumber,
