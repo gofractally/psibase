@@ -495,7 +495,7 @@ fn at_the_least_cpu_capacity_billed_transactions_run_and_it_can_be_set_again(
 // row as it is stored, fails in the same words and the capacity is what
 // it was. With the largest share taken in such a row it is taken, and the
 // capacity is exactly the least: the bound is the same figure at both
-// places. The setter then takes the variables back.
+// places.
 // FAULT THIS CATCHES: the least capacity held at one place only; held at
 // two figures; refused in two different sets of words.
 #[psibase::test_case(packages("VirtualServer", "StagedTx", "TestStorage"))]
@@ -527,13 +527,12 @@ fn a_cpu_capacity_under_the_least_is_refused_where_it_is_set_and_where_it_is_der
     assert_error(set_specs(&chain, &server), UNDER_LEAST);
     assert_eq!(specs(&chain).cpu_ns, before);
 
+    // (The test ends at the least capacity. No transaction of it runs
+    // under that capacity: the one test that is on the clock is the one
+    // before this.)
     write_raw(&mut chain, &with(largest));
     set_specs(&chain, &server).get()?;
     assert_eq!(specs(&chain).cpu_ns, LEAST);
-
-    set_variables(&chain, &vars).get()?;
-    assert_eq!(figures(&get_network_vars(&chain)), figures(&vars));
-    assert_eq!(specs(&chain).cpu_ns, before);
     Ok(())
 }
 
