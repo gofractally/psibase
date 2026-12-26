@@ -1123,3 +1123,152 @@ fn an_artifact_compiled_under_another_cost_table_is_not_reused() {
     ));
     assert_eq!(cache.stats().loaded, 0);
 }
+
+/// WHAT THE LARGEST INSTANCE THE LIMITS FOR PROOFS ALLOW TAKES TO MAKE, TO
+/// DIRTY AND TO END (doc/consensus/claims-build.md, 4.1, "The numbers":
+/// what `setup` stands for). On an engine that counts a claim's gas, with
+/// a pool as the node has it, under the default limits a claim's code is
+/// held to: 512 pages of memory, 8,192 table elements, a module and a data
+/// segment of 8 MiB.
+/// `cargo test -p psizam --features engine --test engine measure_the_largest_instance -- --ignored --nocapture`.
+/// The times are of this build and this machine, and nothing is pinned.
+/// What the engine does to make an instance is in no count (4.4); what a
+/// module runs is counted, and `gas` is what the run used here.
+#[test]
+#[ignore]
+fn measure_the_largest_instance_the_proof_limits_allow() {
+    const ROUNDS: usize = 201;
+    let limit = VmOptions::default();
+    let (pages, elements) = (limit.max_pages, limit.max_table_elements);
+    assert_eq!((pages, elements), (512, 8192));
+    // A data segment as large as the limit on a module leaves room for.
+    let data_bytes =
+        (limit.max_module_bytes as usize).min(limit.max_data_segment_bytes as usize) - 4096;
+    let touch = |stride: u32| {
+        format!(
+            r#"(func (export "touch")
+                 (local $at i32)
+                 (loop $next
+                   (i32.store8 (local.get $at) (i32.const 1))
+                   (local.set $at (i32.add (local.get $at) (i32.const {stride})))
+                   (br_if $next (i32.lt_u (local.get $at) (i32.const {})))))"#,
+            pages * 65536
+        )
+    };
+    let modules: Vec<(&str, String, bool)> = vec![
+        (
+            "one page, nothing in it",
+            r#"(module (memory (export "memory") 1))"#.to_string(),
+            false,
+        ),
+        (
+            "512 pages, never written",
+            format!(r#"(module (memory (export "memory") {pages}))"#),
+            false,
+        ),
+        (
+            "512 pages and a table of 8,192 filled by a segment",
+            format!(
+                r#"(module (memory (export "memory") {pages})
+                     (table {elements} funcref)
+                     (func $f)
+                     (elem (i32.const 0) {}))"#,
+                "$f ".repeat(elements as usize)
+            ),
+            false,
+        ),
+        (
+            "512 pages and a data segment of 8 MiB",
+            format!(
+                r#"(module (memory (export "memory") {pages})
+                     (data (i32.const 0) "{}"))"#,
+                "a".repeat(data_bytes)
+            ),
+            false,
+        ),
+        (
+            "512 pages, a byte written in every 16 KiB",
+            format!(
+                r#"(module (memory (export "memory") {pages}) {})"#,
+                touch(16384)
+            ),
+            true,
+        ),
+        (
+            "512 pages, a byte written in every 4 KiB",
+            format!(
+                r#"(module (memory (export "memory") {pages}) {})"#,
+                touch(4096)
+            ),
+            true,
+        ),
+        (
+            "1 page grown to 512, a byte written in every 4 KiB",
+            format!(
+                r#"(module (memory (export "memory") 1)
+                     (func $grow (drop (memory.grow (i32.const {}))))
+                     (start $grow)
+                     {})"#,
+                pages - 1,
+                touch(4096)
+            ),
+            true,
+        ),
+    ];
+    let runtime = Runtime::<()>::with_engine(
+        EngineHandle::new(
+            EngineOptions::pooled(FloatProfile::Strict, false, 64).metered_every_operator(),
+        )
+        .unwrap(),
+        &[],
+    )
+    .unwrap();
+    println!(
+        "{:<52} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9}   what the whole is worth at 0.045 and at 0.02 ns a unit",
+        "instance", "make us", "start us", "run us", "end us", "whole us", "gas"
+    );
+    for (name, text, touches) in &modules {
+        let wasm = wat::parse_str(text).unwrap();
+        let module = runtime
+            .engine()
+            .compile_metered(&wasm, &costs(&wasm), None)
+            .unwrap();
+        let mut times: Vec<[Duration; 4]> = Vec::new();
+        let mut gas = 0;
+        for _ in 0..ROUNDS {
+            let began = Instant::now();
+            let mut instance = runtime.instantiate(&module, (), limits()).unwrap();
+            let made = began.elapsed();
+            instance.set_fuel(1 << 40);
+            let began = Instant::now();
+            instance.init_without_start(1 << 20).unwrap();
+            let started = began.elapsed();
+            let began = Instant::now();
+            if *touches {
+                instance.call_void("touch").unwrap();
+            }
+            let ran = began.elapsed();
+            gas = (1 << 40) - instance.fuel().unwrap();
+            let began = Instant::now();
+            drop(instance);
+            times.push([made, started, ran, began.elapsed()]);
+        }
+        let median = |part: usize| {
+            let mut of: Vec<Duration> = times.iter().map(|time| time[part]).collect();
+            of.sort();
+            of[of.len() / 2].as_secs_f64() * 1e6
+        };
+        let mut whole: Vec<Duration> = times.iter().map(|time| time.iter().sum()).collect();
+        whole.sort();
+        let whole = whole[whole.len() / 2].as_secs_f64() * 1e6;
+        println!(
+            "{name:<52} {:>9.1} {:>9.1} {:>9.1} {:>9.1} {whole:>9.1} {gas:>9}   {:>11.0} {:>11.0}",
+            median(0),
+            median(1),
+            median(2),
+            median(3),
+            whole * 1e3 / 0.045,
+            whole * 1e3 / 0.02,
+        );
+    }
+}

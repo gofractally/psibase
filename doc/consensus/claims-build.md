@@ -2192,6 +2192,58 @@ before: 4.9). Each can change as is said with it.
    bound, not `setup`. It does not cover compiling a module the node has not run before
    (23 to 39 ms here, what a billion units take): that is once for each code a chain
    stores, and storing code is paid for by its size (`claims.md`, section 5).
+
+   **What the largest instance the limits for proofs allow takes. MEASURED; WHAT FOLLOWS
+   FROM IT IS PROPOSED AND NOT DECIDED.** The three instances `setup` was taken from are
+   small: their modules ask for 1 page of memory (K1, R1, BLS; 17 for P-384), 21 KB of
+   data and a table of about 130. The default limits a claim's code is held to allow 512
+   pages, a table of 8,192, and a module and a data segment of 8 MiB. On an engine that
+   counts a claim's gas, with a pool as the node has it (the engine crate's
+   `measure_the_largest_instance_the_proof_limits_allow`, a test that is not run with the
+   others and prints; the median of 201; one arm64 desktop machine with pages of 16 KiB
+   and other work going on; NOT PINNED, and no rule):
+
+   | Instance | Make | Run | End | The whole | Gas the run used | The whole in units, at 0.045 and at 0.02 ns a unit |
+   |---|---|---|---|---|---|---|
+   | 1 page, nothing in it | 2.0 µs | | 1.0 µs | 3.1 µs | 0 | 69,000 to 154,000 |
+   | 512 pages, never written | 21.7 µs | | 5.8 µs | 27.6 µs | 0 | 613,000 to 1,379,000 |
+   | 512 pages and a table of 8,192 filled by a segment | 23.1 µs | | 5.2 µs | 28.8 µs | 0 | 640,000 to 1,440,000 |
+   | 512 pages and a data segment of 8 MiB | 538.8 µs | | 75.6 µs | 621.5 µs | 0 | 13.8 to 31.1 million |
+   | 512 pages, a byte written in every 16 KiB | 43.6 µs | 1,623.7 µs | 339.3 µs | 2,040.6 µs | 22,530 | 45.3 to 102.0 million |
+   | 512 pages, a byte written in every 4 KiB | 54.5 µs | 1,923.8 µs | 489.6 µs | 2,479.0 µs | 90,114 | 55.1 to 123.9 million |
+   | 1 page grown to 512, a byte written in every 4 KiB | 38.7 µs | 2,346.9 µs (and 32.3 µs for the grow, in its start) | 590.7 µs | 3,061.9 µs | 90,118 | 68.0 to 153.1 million |
+
+   What it shows:
+   - The largest instance, made and never written, is what `setup` stands for: 28 µs,
+     0.6 to 1.4 million units' worth.
+   - A data segment as large as a module can hold takes 0.6 ms, 14 to 31 times `setup`.
+     (This host copies a segment into the memory; one that maps it pays when its pages
+     are written.)
+   - MEMORY THAT IS WRITTEN IS PAID BY NEITHER `setup` NOR THE COUNT. A byte written in
+     each page of 32 MiB is 22,530 to 90,118 units, which run in 1 to 4 µs at the rates
+     measured, and it takes 2 to 3 ms: the host gives a page when it is first written and
+     takes it back when the instance ends. That is 45 to 153 million units' worth for a
+     claim that states `setup` and a tenth of it. At the default pair one transaction can
+     hold some 3,900 such claims: about 10 seconds of one core, under a limit that is
+     worth a tenth to a fifth of a second in counted work.
+
+   PROPOSED, to be decided (nothing of it is built or written anywhere else):
+   1. `setup` stays what it is, the flat charge of an instance: it covers the largest one
+      that is not written.
+   2. MEMORY IS CHARGED BY THE PAGE, by the node, the same on every host: for each
+      instance of a check (the claim's own and each code it calls) a charge for each
+      64 KiB page its memory holds. The pages it is made with are drawn with `setup`,
+      before anything of it runs; the pages it grew by are drawn when an entry of it
+      ends (a memory does not shrink, so its size then is the most it had); a run that
+      cannot pay is over the budget. Both numbers are read from the instance, and hang on
+      no host. Measured here: 3 ms for 512 pages, 6 µs a page, 130,000 to 300,000 units.
+      At 250,000 a page (a quarter of `setup`, which needs no new number in table 32): a
+      check by K1, R1 or BLS states 250,000 more, one by P-384 4,250,000 more (3.4% of
+      its need), and an instance of 512 pages 128,000,000, so that the default limit
+      holds 33 of them and the worst transaction is back at a tenth of a second.
+   3. Or, with it or in its place: the default limits for proofs come down to what
+      checkers use (a memory of 32 pages, a module of 1 MiB), which bounds the same work
+      at a sixteenth without charging for it.
 3. **`limit`: 4,294,967,296 (2^32)** (`DEFAULT_LIMIT`, as it was). BLS FITS: with the
    numbers above one BLS claim is 390,500,000, 9.1% of the limit, and one transaction's
    limit holds 10 BLS claims, 33 P-384, 318 R1 or 536 K1. (It held 12 BLS claims while a
@@ -2477,8 +2529,9 @@ with nothing left.
 
 Steps 1 and 2 are the node's and the engine's own work. A module cannot make them long:
 they are bounded by the module's size and by the limits for proofs, and they are what
-`setup` stands for (4.1, "The numbers": what the largest instance the limits allow takes
-is not measured yet).
+`setup` stands for (4.1, "The numbers", 2: the largest instance the limits allow is
+measured there. Made and never written it is within `setup`; memory that a run WRITES is
+not, and what to do about it is proposed there and not decided).
 
 **An instance has no gas until step 3** (BUILT). On the engines that count a claim's gas
 the instance step 2 makes HAS NONE: what the engine was given to make it is taken away
