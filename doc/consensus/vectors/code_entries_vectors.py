@@ -187,6 +187,11 @@ def a_member_more_in_entries(account, entries, which):
     return u32(ROW_FIXED) + struct.pack("<Q", account) + u32(ROW_FIXED) + places + b"".join(bodies)
 
 
+# The row of two entries with one byte between the entries, by hand: 93 bytes. The second
+# entry's place is 43, not 42, so each place is where its entry is.
+GAP_BYTES = ("0c000000" "00000000008f1709" "0c000000" "08000000" "2b000000"
+             "21" "01" + "ab" * 32 + "00" + "21" "02" + "cd" * 32)
+
 # The row of two entries whose FIRST entry alone has a member more, by hand: 94 bytes.
 MIXED_BYTES = ("0c000000" "00000000008f1709" "0c000000" "08000000" "2c000000"
                "22" "01" + "ab" * 32 + "22" "07"
@@ -258,12 +263,27 @@ def cases():
     assert check(alice, long) == FORMAT
     packed("255 entries, as long as the longest row, the last kind twice: looked into", ALICE,
            alice, EVERY_KIND[1:] + [(255, h(1))], NOT_RISING)
+    # Two changes at once, which no one byte changed reaches (`sweep`): each is a row whose
+    # places agree with its bytes, and neither is what packing writes.
+    gap = (u32(ROW_FIXED) + struct.pack("<Q", ALICE) + u32(ROW_FIXED) + u32(8) + u32(43)
+           + bytes([ENTRY_FIXED, 1]) + h(0xAB) + b"\x00" + bytes([ENTRY_FIXED, 2]) + h(0xCD))
+    assert hx(gap) == GAP_BYTES and len(gap) == 93 and len(two) == 92
+    row("two entries with one byte between them, the second entry's place moved by one", alice,
+        gap, FORMAT)
+    nowhere = u32(ROW_FIXED) + struct.pack("<Q", ALICE) + u32(0)
+    assert hx(nowhere) == "0c000000" "00000000008f1709" "00000000"
+    assert nowhere[:12] == pack(ALICE, [])[:12] and len(nowhere) == 16
+    row("the row of no entry with the place of the entries 0, not 12", alice, nowhere, FORMAT)
 
     # -- the key
     one = pack(ALICE, ONE)
     row("another account's key", bob, one, KEY, ALICE, ONE)
     row("the account's key in the code table", key_of(ALICE, table=2), one, KEY, ALICE, ONE)
     row("a key that goes on after the account", alice + b"\x00", one, KEY, ALICE, ONE)
+    other_index = struct.pack(">HBQ", TABLE, 1, ALICE)
+    assert hx(other_index) == "0022" "01" "09178f0000000000"
+    row("the account's key with the index 1: the table has the one index, 0", other_index, one,
+        KEY, ALICE, ONE)
     row("no key", b"", one, KEY, ALICE, ONE)
 
     # -- the account: 0 is no account, and only 0
@@ -282,6 +302,9 @@ def cases():
     assert len(pack(ALICE, [])) == 16
     packed("kind 0", ALICE, alice, [(0, h(0xAB))], KIND_ZERO)
     packed("kind 0 before another kind", ALICE, alice, [(0, h(0xAB)), (1, h(0xAB))], KIND_ZERO)
+    packed("kind 0 in the second entry, after kind 1: of an entry its kind 0 is looked at "
+           "before its kind against the entry before", ALICE, alice,
+           [(1, h(0xAB)), (0, h(0xAB))], KIND_ZERO)
     packed("a hash of zeros", ALICE, alice, [(1, h(0))], ZERO_HASH)
     packed("a hash of zeros in the second entry", ALICE, alice, [(1, h(0xAB)), (2, h(0))],
            ZERO_HASH)
@@ -295,6 +318,8 @@ def cases():
     # -- two rules broken: the one looked at first answers
     row("two rules: bytes that are no row, under no key: the format", b"", b"\x01\x02\x03",
         FORMAT)
+    row("two rules: bytes that are no row, under a key of this table that goes on after the "
+        "account: the format", alice + b"\x00", b"junk", FORMAT)
     row("two rules: a row with no entry under another account's key: the key", bob,
         pack(ALICE, []), KEY, ALICE, [])
     row("two rules: a row of account 0 under another account's key: the key", alice,
@@ -445,7 +470,12 @@ def code_entries_file():
                     "node's cause for an argument (`causes` of host-api.json), and leaves "
                     "what was there; a row in a state delta that is refused is refused with "
                     "`deltaPrefix` before the same words, as a put record and as what a part "
-                    "record makes of the row there; the removal of a row is taken",
+                    "record makes of the row there; the removal of a row is taken. The "
+                    "table a key is of is its first two bytes, and a node sends every key "
+                    "that begins 0022 to this check, whatever follows: such a row is put as "
+                    "the note says. A row here under any other key (the code table's, no "
+                    "key) reaches another table's check at a node, or none, and is for this "
+                    "check alone, as a library gives it",
             "cause": 8,
             "deltaPrefix": "state delta: native table 34: ",
         },

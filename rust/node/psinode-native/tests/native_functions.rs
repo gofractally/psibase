@@ -3629,9 +3629,11 @@ fn a_code_entries_row_that_breaks_a_rule_is_refused_in_the_rules_own_words() {
 
     // THE VECTOR FILE, row by row, each as a put where its key has no
     // row: taken and stored as it is, or refused in the file's words with
-    // that cause, nothing stored. A key that is not of table 34 does not
-    // reach this check (the table is read from the key): such a put ends
-    // with another table's refusal, and the case is the library's alone.
+    // that cause, nothing stored. The table is the key's first two bytes,
+    // and every key of table 34 reaches this check whatever follows them
+    // (another index, a longer key). A key that is not of table 34 does
+    // not: such a put ends with another table's refusal, and the case is
+    // the library's alone.
     let mut chain = Chain::new("code-entries-vectors");
     chain.set_privileged(true);
     let (mut taken, mut refused, mut elsewhere) = (0, 0, 0);
@@ -3641,7 +3643,7 @@ fn a_code_entries_row_that_breaks_a_rule_is_refused_in_the_rules_own_words() {
         let at = unhex(case["key"].as_str().unwrap());
         let value = unhex(case["value"].as_str().unwrap());
         let error = chain.run(native_put(&at, &value)).error_text();
-        if !at.starts_with(&[0, 34, 0]) {
+        if !at.starts_with(&[0, 34]) {
             assert!(error.is_some(), "{name}");
             assert_ne!(error.as_deref(), case["why"].as_str(), "{name}");
             elsewhere += 1;
@@ -3665,7 +3667,7 @@ fn a_code_entries_row_that_breaks_a_rule_is_refused_in_the_rules_own_words() {
         assert_eq!(native_stored(&chain, &at), None, "{name}");
     }
     assert_eq!(texts.len(), 7, "a case for each rule: {texts:?}");
-    assert!(taken >= 9 && refused >= 30 && elsewhere >= 3);
+    assert!(taken >= 9 && refused >= 39 && elsewhere == 3);
 }
 
 /// `serviceWrites` of doc/consensus/vectors/delta-attest-rules.json: what

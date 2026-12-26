@@ -28,7 +28,7 @@
   "kindsNotRising": "CodeEntriesRow's kinds do not strictly rise"
  },
  "put": {
-  "note": "a service's put of a refused row ends with the refusal's words and the node's cause for an argument (`causes` of host-api.json), and leaves what was there; a row in a state delta that is refused is refused with `deltaPrefix` before the same words, as a put record and as what a part record makes of the row there; the removal of a row is taken",
+  "note": "a service's put of a refused row ends with the refusal's words and the node's cause for an argument (`causes` of host-api.json), and leaves what was there; a row in a state delta that is refused is refused with `deltaPrefix` before the same words, as a put record and as what a part record makes of the row there; the removal of a row is taken. The table a key is of is its first two bytes, and a node sends every key that begins 0022 to this check, whatever follows: such a row is put as the note says. A row here under any other key (the code table's, no key) reaches another table's check at a node, or none, and is for this check alone, as a library gives it",
   "cause": 8,
   "deltaPrefix": "state delta: native table 34: "
  },
@@ -3329,6 +3329,20 @@
    ]
   },
   {
+   "name": "two entries with one byte between them, the second entry's place moved by one",
+   "key": "00220009178f0000000000",
+   "value": "0c00000000000000008f17090c000000080000002b0000002101abababababababababababababababababababababababababababababababab002102cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+   "outcome": "refused",
+   "why": "CodeEntriesRow has invalid format"
+  },
+  {
+   "name": "the row of no entry with the place of the entries 0, not 12",
+   "key": "00220009178f0000000000",
+   "value": "0c00000000000000008f170900000000",
+   "outcome": "refused",
+   "why": "CodeEntriesRow has invalid format"
+  },
+  {
    "name": "another account's key",
    "key": "0022005c5dc00000000000",
    "value": "0c00000000000000008f17090c000000040000002101abababababababababababababababababababababababababababababababab",
@@ -3359,6 +3373,20 @@
   {
    "name": "a key that goes on after the account",
    "key": "00220009178f000000000000",
+   "value": "0c00000000000000008f17090c000000040000002101abababababababababababababababababababababababababababababababab",
+   "outcome": "refused",
+   "why": "CodeEntriesRow has incorrect key",
+   "account": "655149500968468480",
+   "entries": [
+    {
+     "kind": 1,
+     "hash": "abababababababababababababababababababababababababababababababab"
+    }
+   ]
+  },
+  {
+   "name": "the account's key with the index 1: the table has the one index, 0",
+   "key": "00220109178f0000000000",
    "value": "0c00000000000000008f17090c000000040000002101abababababababababababababababababababababababababababababababab",
    "outcome": "refused",
    "why": "CodeEntriesRow has incorrect key",
@@ -3484,6 +3512,24 @@
    ]
   },
   {
+   "name": "kind 0 in the second entry, after kind 1: of an entry its kind 0 is looked at before its kind against the entry before",
+   "key": "00220009178f0000000000",
+   "value": "0c00000000000000008f17090c000000080000002a0000002101abababababababababababababababababababababababababababababababab2100abababababababababababababababababababababababababababababababab",
+   "outcome": "refused",
+   "why": "CodeEntriesRow has an entry of kind 0: an account's own program is in its code row",
+   "account": "655149500968468480",
+   "entries": [
+    {
+     "kind": 1,
+     "hash": "abababababababababababababababababababababababababababababababab"
+    },
+    {
+     "kind": 0,
+     "hash": "abababababababababababababababababababababababababababababababab"
+    }
+   ]
+  },
+  {
    "name": "a hash of zeros",
    "key": "00220009178f0000000000",
    "value": "0c00000000000000008f17090c0000000400000021010000000000000000000000000000000000000000000000000000000000000000",
@@ -3595,6 +3641,13 @@
    "name": "two rules: bytes that are no row, under no key: the format",
    "key": "",
    "value": "010203",
+   "outcome": "refused",
+   "why": "CodeEntriesRow has invalid format"
+  },
+  {
+   "name": "two rules: bytes that are no row, under a key of this table that goes on after the account: the format",
+   "key": "00220009178f000000000000",
+   "value": "6a756e6b",
    "outcome": "refused",
    "why": "CodeEntriesRow has invalid format"
   },

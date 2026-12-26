@@ -2345,15 +2345,16 @@ fn a_code_entries_row_in_a_delta_is_held_to_its_canonical_form() {
     }
 
     // THE VECTOR FILE, row by row, each as a put record where its key has
-    // no row. (A key that is not of table 34 is another table's row, or
-    // none: not this check's.)
+    // no row. The table is the key's first two bytes: every key of table
+    // 34 is held to this check, whatever follows them. (A key that is not
+    // of table 34 is another table's row, or none: not this check's.)
     let (mut taken, mut not_taken) = (0, 0);
     let mut texts = std::collections::BTreeSet::new();
     for case in file["rows"].as_array().unwrap() {
         let name = case["name"].as_str().unwrap();
         let at = unhex(case["key"].as_str().unwrap());
         let value = unhex(case["value"].as_str().unwrap());
-        if !at.starts_with(&[0, 34, 0]) {
+        if !at.starts_with(&[0, 34]) {
             continue;
         }
         match case["outcome"].as_str().unwrap() {
@@ -2377,7 +2378,7 @@ fn a_code_entries_row_in_a_delta_is_held_to_its_canonical_form() {
         assert_eq!(stored(&at), None, "{name}");
     }
     assert_eq!(texts.len(), 7, "a case for each rule: {texts:?}");
-    assert!(taken >= 9 && not_taken >= 30, "{taken}, {not_taken}");
+    assert!(taken >= 9 && not_taken >= 39, "{taken}, {not_taken}");
 }
 
 /// A database that holds a join by deltas that did not finish is opened
