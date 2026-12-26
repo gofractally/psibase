@@ -91,10 +91,10 @@ pub struct Record {
     pub freeze_seconds: u32,
     pub pending: Option<PendingChange>,
     /// How many sets of new keys wait for the partner while the account is
-    /// frozen. NOT ASKED WITH ONE ACCOUNT'S RECORD ([`Asked::Account`]:
-    /// the query of that read does not select them), where it is 0; it is
-    /// for a partner's list of what waits on it.
-    pub recovery_requests: u32,
+    /// frozen. None: NOT READ. The read of one account's record
+    /// ([`Asked::Account`]) does not select them, and what was not read is
+    /// not 0; it is for a partner's list of what waits on it.
+    pub recovery_requests: Option<u32>,
 }
 
 /// Which records a read asks the key service for.
@@ -189,8 +189,8 @@ fn plain(record: auth_sig_record::Record) -> Record {
             freeze_seconds: pending.freeze_seconds,
             requested: pending.requested.text(),
         }),
-        // Not asked with one account's record: see `Record`.
-        recovery_requests: 0,
+        // Not asked with one account's record, so not read: see `Record`.
+        recovery_requests: None,
     }
 }
 

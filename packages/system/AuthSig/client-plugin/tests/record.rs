@@ -234,7 +234,8 @@ fn told(case: &Value) -> Status {
             freeze_seconds: seconds(pending, "freezeSeconds"),
             requested: text(pending, "requested").to_string(),
         }),
-        recovery_requests: 0,
+        // Not asked with one account's record: not read, which is not 0.
+        recovery_requests: None,
     }
 }
 
