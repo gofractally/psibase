@@ -6902,7 +6902,7 @@ pub(crate) mod tests {
                 crate::checker::tests::record_holding(&key, "verify-br1"),
                 crate::checker::tests::record_holding(&key, "verify-r1"),
                 crate::checker::tests::record(
-                    serde_json::json!({ "key": key }),
+                    crate::checker::tests::pair_id(&key, [0; 8]),
                     crate::checker::tests::pair(&another, "verify-r1"),
                     Vec::new(),
                 ),

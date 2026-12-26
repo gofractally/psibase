@@ -842,7 +842,7 @@ impl Node {
     pub async fn stored_keys(&self, account: AccountNumber) -> Result<crate::checker::StoredKeys> {
         use crate::checker::StoredKeys;
         let unread = |why: String| StoredKeys::unread(account, why);
-        let query = StoredKeys::query(account);
+        let query = StoredKeys::query(account)?;
         let (mut status, mut body) = self
             .record_asked(&query, self.token.as_deref())
             .await
@@ -891,12 +891,15 @@ impl Node {
                 .await?;
             let status = reply.status().as_u16();
             // (The content type AS IT CAME, whatever its bytes: one that
-            // is not ASCII text is still a content type, read with a mark
-            // where a byte is no text.)
-            let content_type = reply
-                .headers()
-                .get("Content-Type")
-                .map(|ty| String::from_utf8_lossy(ty.as_bytes()).into_owned());
+            // is not ASCII text is still a content type, read BYTE FOR
+            // BYTE, each byte one character, as a browser's fetch reads a
+            // header.)
+            let content_type = reply.headers().get("Content-Type").map(|ty| {
+                ty.as_bytes()
+                    .iter()
+                    .map(|&byte| char::from(byte))
+                    .collect::<String>()
+            });
             Ok::<_, anyhow::Error>((status, content_type, reply.bytes().await?))
         };
         match asked.await {
@@ -961,17 +964,20 @@ impl Node {
     }
 
     /// One asking of auth-sig for a record, as `token`'s or as nobody: the
-    /// status and the body of its answer.
+    /// prepared question ([`crate::checker::StoredKeys::query`]) posted to
+    /// the service's `/pql` as the bytes it is, and the status and the body
+    /// of its answer. Nothing is asked of how the service takes a question
+    /// (no `/pql-schema`): the question was prepared when clpsi was built.
     async fn record_asked(
         &self,
-        query: &str,
+        query: &[u8],
         token: Option<&str>,
     ) -> Result<(reqwest::StatusCode, Vec<u8>)> {
         let mut request = self
             .client
-            .post(self.url("auth-sig", "/graphql")?)
-            .header("Content-Type", psibase_client_plugin::host::GRAPHQL)
-            .body(query.to_string());
+            .post(self.url("auth-sig", "/pql")?)
+            .header("Content-Type", "application/octet-stream")
+            .body(query.to_vec());
         if let Some(token) = token {
             request = request.bearer_auth(token);
         }
@@ -2635,10 +2641,17 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
     /// request, as whoever this client is to the node: every key of the
     /// record with what stands beside it (the owner key's, the active
     /// key's and the prior owner keys': the key that signs may be any of
-    /// them).
+    /// them). The request is the question prepared when clpsi was built,
+    /// with the account's number after it, posted to the service's `/pql`
+    /// as the bytes it is: the service is not asked first how it takes a
+    /// question (one request, and it is the question). THE FAULT: the
+    /// question sent as text, or to `/graphql`; another account asked
+    /// about; the schema asked for before it.
     #[tokio::test]
     async fn the_stored_keys_are_asked_of_auth_sig_in_one_request_with_this_clients_token() {
-        use crate::checker::tests::{pem, r1, record_answer, record_holding, RECORD_LINE};
+        use crate::checker::tests::{
+            pem, r1, record_answer, record_holding, the_question_for, RECORD_LINE,
+        };
         let record = record_holding(&pem(&r1(0x11)), "verify-br1");
         let (mut node, seen, whole) = node_playing(move |_, _| record_answer(record.clone())).await;
         node.token = Some("alices-session".into());
@@ -2651,16 +2664,16 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
             (
                 seen.lock().unwrap().clone(),
                 head.contains("\r\nhost: auth-sig.psibase.localhost"),
-                head.contains("content-type: application/graphql\r\n"),
+                head.contains("content-type: application/octet-stream\r\n"),
                 head.contains("authorization: bearer alices-session\r\n"),
-                String::from_utf8_lossy(&body_of(&whole[0])).to_string(),
+                body_of(&whole[0]),
             ),
             (
                 vec![RECORD_LINE.to_string()],
                 true,
                 true,
                 true,
-                r#"{ account(name: "alice") { owner { key verifier } active { key verifier } priorOwners { key verifier } } }"#.to_string(),
+                the_question_for("alice"),
             )
         );
     }
@@ -2787,7 +2800,7 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
     /// what is read. THE FAULT: the rows' flags asked for with them.
     #[tokio::test]
     async fn the_code_of_the_evidences_accounts_is_asked_of_setcode_in_one_request() {
-        use crate::checker::tests::{code_answer, code_row, A_HASH, RECORD_LINE};
+        use crate::checker::tests::{code_answer, code_row, A_HASH, CODE_LINE};
         use crate::checker::EvidenceCode;
         let asked = EvidenceCode::accounts(["shop", "shop+255"].into_iter()).unwrap();
         let answer = code_answer(&[code_row(A_HASH, 0), serde_json::Value::Null]);
@@ -2815,7 +2828,7 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
             ),
             (
                 EvidenceCode::read(&asked, &answer),
-                vec![RECORD_LINE.to_string()],
+                vec![CODE_LINE.to_string()],
                 true,
                 true,
                 true,
@@ -2847,7 +2860,7 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
     /// nobody knows), or asked again.
     #[tokio::test]
     async fn where_setcode_does_not_answer_that_is_said_of_every_account_and_it_is_asked_once() {
-        use crate::checker::tests::RECORD_LINE;
+        use crate::checker::tests::CODE_LINE;
         use crate::checker::EvidenceCode;
         let (node, seen, _) =
             node_serving("500 Internal Server Error", "", "service unavailable").await;
@@ -2860,7 +2873,7 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
                     &asked,
                     "setcode: query refused (500 Internal Server Error): service unavailable"
                 ),
-                vec![RECORD_LINE.to_string()]
+                vec![CODE_LINE.to_string()]
             )
         );
     }
@@ -2988,13 +3001,16 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
         .unwrap()
     }
 
-    /// THE CONTENT TYPE IS READ AS IT CAME, whatever its bytes. A byte that
-    /// is not ASCII in a parameter leaves a list a list (its media type is
+    /// THE CONTENT TYPE IS READ AS IT CAME, whatever its bytes: BYTE FOR
+    /// BYTE, each byte one character, as a browser's fetch reads a header
+    /// (so the two hosts say the same of the same reply). A byte that is
+    /// not ASCII in a parameter leaves a list a list (its media type is
     /// bytes all the same), and a content type that is not bytes is quoted
-    /// with what can be read of it, a byte that is no text shown by the
-    /// mark for one. THE FAULT: a header that is not ASCII text read as no
-    /// header at all (`no content type`), so that this host says "no list"
-    /// where another host hands the list on.
+    /// with every byte as its character (0xff: U+00FF). THE FAULT: a header
+    /// that is not ASCII text read as no header at all (`no content type`),
+    /// so that this host says "no list" where another host hands the list
+    /// on; or its bytes read as UTF-8, a byte that is none shown by the
+    /// mark for one (another text than the browser's host quotes).
     #[tokio::test]
     async fn a_content_type_with_a_byte_that_is_not_ascii_is_read_as_it_came() {
         use crate::checkers::tests::the_standard_checkers;
@@ -3021,7 +3037,7 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
             ],
             [
                 Ok(list.clone()),
-                Err("the node did not say which code checks a key: its answer is not bytes (text/html; x=\u{fffd})".to_string()),
+                Err("the node did not say which code checks a key: its answer is not bytes (text/html; x=\u{ff})".to_string()),
             ]
         );
     }

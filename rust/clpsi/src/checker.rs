@@ -39,6 +39,17 @@
 //! THE FORM in which a record says the checker beside a key is known to ONE
 //! function, [`ClaimChecker::of_record`].
 //!
+//! THE RECORD IS ASKED FOR BY A QUESTION PREPARED WHEN CLPSI IS BUILT (the
+//! module `question`, made by `pql_query!` from auth-sig's schema file): the
+//! bytes of the question and the types of its answer are constants of this
+//! program, so a signing asks nobody how the service takes a question, and
+//! no type here mirrors the record by hand. It selects the keys and what
+//! stands beside each, AND NOTHING ELSE of the record: a service whose
+//! record changes in a member this terminal does not read answers it as
+//! before, and one that changes a member it does read says so
+//! ([`StoredKeys::read`]), and nothing is signed with a stored key until
+//! clpsi is built against its schema.
+//!
 //! WHERE a claim's checker was taken from is said in clpsi's own log, a line
 //! for each claim ([`TakenFrom`]): whose claim, and the place of the record
 //! or that no record holds the key. Never the key, never the checker.
@@ -54,6 +65,22 @@ use crate::checkers::Checkers;
 use anyhow::{anyhow, bail, Result};
 use psibase::AccountNumber;
 
+// THE QUESTION FOR AN ACCOUNT'S RECORD, prepared against the schema auth-sig's
+// query service publishes (`GET /pql-schema`), as its own build wrote it to
+// the file named here. The text is, character for character, the one the
+// library asks at run time (`QUERY` in rust/psibase/src/checkers.rs): the
+// two stand or fall together. The account is a parameter, given as its
+// number; `checker` is the 8 bytes stored with a key.
+psio_pql_macros::pql_query! {
+    mod question,
+    schema = "../../packages/system/AuthSig/schema.bin",
+    scalars(
+        AccountNumber = ::psibase::AccountNumber,
+        SubjectPublicKeyInfo = ::psibase::services::auth_sig::SubjectPublicKeyInfo,
+    ),
+    query = "query($name: AccountNumber!) { account(name: $name) { owner { key checker } active { key checker } priorOwners { key checker } } }",
+}
+
 /// The 8 bytes a claim names its checker by, as they stand in the packed
 /// transaction: bytes from where the claim is formed, never a number.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,17 +90,14 @@ impl ClaimChecker {
     /// WHAT AN ACCOUNT'S RECORD SAYS BESIDE A KEY, as the 8 bytes of that
     /// key's claim: THE ONE PLACE that knows the form the record says it in.
     ///
-    /// Today the record says the checker ACCOUNT's name, as text, and the 8
-    /// bytes are that account's number as a transaction packs it. Whatever
-    /// the record says later, only this function moves; nothing here reads
-    /// any other form.
-    pub fn of_record(said: &serde_json::Value) -> Result<ClaimChecker> {
-        match said.as_str().map(AccountNumber::from_exact) {
-            Some(Ok(account)) if account.value != 0 => {
-                Ok(ClaimChecker(account.value.to_le_bytes()))
-            }
-            _ => bail!("{said} is not a checker's name"),
-        }
+    /// Today the record says THE 8 BYTES THEMSELVES: the id of the code
+    /// that checks the key's signatures, in the order a claim carries them.
+    /// They are taken as they stand, never as text, a number or an
+    /// account. Eight zero bytes name no code: that is nothing beside the
+    /// key (none). Whatever the record says later, only this function
+    /// moves; nothing here reads any other form.
+    pub fn of_record(said: [u8; 8]) -> Option<ClaimChecker> {
+        (said != [0; 8]).then_some(ClaimChecker(said))
     }
 
     /// The claim that names this checker, of `key`: a key's DER, or, of a
@@ -167,12 +191,12 @@ impl std::fmt::Display for Place {
 }
 
 /// A key of a record (its DER) and what the record says beside it, as the
-/// record says it: nothing, where it says nothing.
+/// record says it: 8 bytes, read by [`ClaimChecker::of_record`] alone.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Pair {
     place: Place,
     key: Vec<u8>,
-    beside: Option<serde_json::Value>,
+    beside: [u8; 8],
 }
 
 /// The keys an account's auth-sig record holds, each with what the record
@@ -190,12 +214,14 @@ pub struct StoredKeys {
 }
 
 impl StoredKeys {
-    /// The query that asks auth-sig for `account`'s record: every key it
-    /// holds, with what stands beside each.
-    pub fn query(account: AccountNumber) -> String {
-        format!(
-            r#"{{ account(name: "{account}") {{ owner {{ key verifier }} active {{ key verifier }} priorOwners {{ key verifier }} }} }}"#
-        )
+    /// The question that asks auth-sig for `account`'s record, as the body
+    /// of a `POST /pql`: the prepared question (the module `question`),
+    /// then the account, as its number. Every key the record holds, with
+    /// what stands beside each.
+    pub fn query(account: AccountNumber) -> Result<Vec<u8>> {
+        question::Variables { name: account }
+            .request()
+            .map_err(|why| Self::unread(account, why))
     }
 
     /// How it is said that `account`'s record could not be read, with why.
@@ -204,72 +230,56 @@ impl StoredKeys {
     }
 
     /// The answer auth-sig gave to [`StoredKeys::query`]. An account with
-    /// no record (`account` is null) holds no key: that is an answer. An
+    /// no record (`account` is none) holds no key: that is an answer. An
     /// answer that is anything else than a record or none is an error, in
-    /// its own words; nothing is guessed from it.
+    /// its own words; nothing is guessed from it: bytes that are no answer
+    /// to this question, a member the service could not answer, a question
+    /// it refused, or a service whose record is of other definitions than
+    /// the question was prepared for.
     pub fn read(account: AccountNumber, answer: &[u8]) -> Result<StoredKeys> {
-        use serde_json::Value;
+        use psio::graphql::prepared::Answer;
         let unread = |why: &str| Self::unread(account, why);
-        let answer: Value =
-            serde_json::from_slice(answer).map_err(|_| unread("the answer is not JSON"))?;
-        if let Some(error) = answer
-            .get("errors")
-            .and_then(Value::as_array)
-            .and_then(|errors| errors.first())
-        {
-            let said = error
-                .get("message")
-                .and_then(Value::as_str)
-                .unwrap_or("an error with no words");
-            return Err(unread(&format!("the network said: {said}")));
-        }
-        let record = answer
-            .get("data")
-            .and_then(Value::as_object)
-            .and_then(|data| data.get("account"))
-            .ok_or_else(|| unread("the answer has no `account`"))?;
-        if record.is_null() {
+        let data = match question::read(answer).map_err(|why| unread(why))? {
+            Answer::Data { data, errors } => {
+                if let Some(error) = errors.first() {
+                    return Err(unread(&format!("the network said: {}", error.message)));
+                }
+                data.ok_or_else(|| unread("the answer has no `account`"))?
+            }
+            Answer::Refused(why) => {
+                return Err(unread(&format!("the network refused the question: {why}")));
+            }
+            Answer::OtherDefinitions => {
+                return Err(unread(
+                    "auth-sig answers an account's keys in another form than this clpsi was built for",
+                ));
+            }
+        };
+        let Some(record) = data.account else {
             return Ok(StoredKeys {
                 account,
                 pairs: Vec::new(),
             });
-        }
-        let pair = |place: Place, said: &Value| -> Result<Pair> {
-            let key = said
-                .get("key")
-                .and_then(Value::as_str)
-                .and_then(|text| {
-                    text.parse::<psibase::services::auth_sig::SubjectPublicKeyInfo>()
-                        .ok()
-                })
-                .ok_or_else(|| unread(&format!("its {place} key is not a public key's text")))?;
-            // What stands beside the key, as it is said: read by
-            // `ClaimChecker::of_record`, and only for the key that signs.
-            let beside = said
-                .get("verifier")
-                .filter(|beside| !beside.is_null() && beside.as_str() != Some(""))
-                .cloned();
-            Ok(Pair {
-                place,
-                key: key.0,
-                beside,
-            })
         };
-        let one = |place: Place, field: &str| -> Result<Pair> {
-            let said = record
-                .get(field)
-                .filter(|said| said.is_object())
-                .ok_or_else(|| unread(&format!("the record has no {place} key")))?;
-            pair(place, said)
-        };
-        let mut pairs = vec![one(Place::Owner, "owner")?, one(Place::Active, "active")?];
-        let priors = record
-            .get("priorOwners")
-            .and_then(Value::as_array)
-            .ok_or_else(|| unread("the record has no list of prior owner keys"))?;
-        for said in priors {
-            pairs.push(pair(Place::PriorOwner, said)?);
-        }
+        // What stands beside each key, as it is said: read by
+        // `ClaimChecker::of_record`, and only for the key that signs.
+        let mut pairs = vec![
+            Pair {
+                place: Place::Owner,
+                key: record.owner.key.0,
+                beside: record.owner.checker,
+            },
+            Pair {
+                place: Place::Active,
+                key: record.active.key.0,
+                beside: record.active.checker,
+            },
+        ];
+        pairs.extend(record.prior_owners.into_iter().map(|prior| Pair {
+            place: Place::PriorOwner,
+            key: prior.key.0,
+            beside: prior.checker,
+        }));
         Ok(StoredKeys { account, pairs })
     }
 
@@ -277,21 +287,18 @@ impl StoredKeys {
     /// for byte as the auth service compares it), and the place it stands
     /// at: of the first pair of that key, in the order of
     /// [`StoredKeys::pairs`]. None: no pair is of that key. A pair of that
-    /// key with nothing beside it, or with something that is not a checker,
-    /// is an error: no other pair and no other checker stands in for it.
+    /// key with nothing beside it is an error: no other pair and no other
+    /// checker stands in for it.
     fn beside(&self, key: &[u8]) -> Result<Option<(ClaimChecker, Place)>> {
         let Some(pair) = self.pairs.iter().find(|pair| pair.key == key) else {
             return Ok(None);
         };
         let (account, place) = (self.account, pair.place);
-        let Some(said) = &pair.beside else {
+        let Some(checker) = ClaimChecker::of_record(pair.beside) else {
             bail!(
                 "the network holds no checker beside {account}'s {place} key: nothing was signed"
             );
         };
-        let checker = ClaimChecker::of_record(said).map_err(|why| {
-            anyhow!("what the network holds beside {account}'s {place} key cannot be claimed ({why}): nothing was signed")
-        })?;
         Ok(Some((checker, place)))
     }
 }
@@ -370,11 +377,7 @@ impl ForClaim {
         }
         let sender = self.stored.account;
         for pair in &self.stored.pairs {
-            let beside = pair
-                .beside
-                .as_ref()
-                .and_then(|said| ClaimChecker::of_record(said).ok());
-            if beside == Some(ClaimChecker(id)) {
+            if ClaimChecker::of_record(pair.beside) == Some(ClaimChecker(id)) {
                 let place = pair.place;
                 bail!("{account} holds the code that checks {sender}'s {place} key: no evidence names it: nothing was signed");
             }
@@ -567,28 +570,88 @@ pub(crate) mod tests {
     use crate::checkers::tests::{
         holds, table, the_standard_checkers, K1_HOLDS, NO_SUCH_PATH, R1_HOLDS,
     };
+    use psibase::services::auth_sig::SubjectPublicKeyInfo;
     use psibase::{VERIFY_BR1, VERIFY_K1, VERIFY_R1};
     use serde_json::{json, Value};
 
     /// How the record is asked for, as a test's node sees it (at auth-sig's
     /// host).
-    pub(crate) const RECORD_LINE: &str = "POST /graphql HTTP/1.1";
+    pub(crate) const RECORD_LINE: &str = "POST /pql HTTP/1.1";
 
-    /// A public key's text, as a record gives it.
+    /// How the code that accounts hold is asked for, as a test's node sees
+    /// it (at setcode's host).
+    pub(crate) const CODE_LINE: &str = "POST /graphql HTTP/1.1";
+
+    /// A public key's text.
     pub(crate) fn pem(der: &[u8]) -> String {
-        psibase::services::auth_sig::SubjectPublicKeyInfo(der.to_vec()).to_string()
+        SubjectPublicKeyInfo(der.to_vec()).to_string()
     }
 
-    /// A pair of a record: a key (its text) and what stands beside it.
-    pub(crate) fn pair(key: &str, beside: &str) -> Value {
-        json!({ "key": key, "verifier": beside })
+    /// A pair of a record: a key, and the 8 bytes the record holds beside
+    /// it.
+    #[derive(Debug, Clone)]
+    pub(crate) struct Held {
+        key: SubjectPublicKeyInfo,
+        checker: [u8; 8],
+    }
+
+    /// A pair of a record: a key (its text) and the 8 bytes beside it.
+    pub(crate) fn pair_id(key: &str, checker: [u8; 8]) -> Held {
+        let key = key
+            .parse::<SubjectPublicKeyInfo>()
+            .ok()
+            .expect("a public key's text");
+        Held { key, checker }
+    }
+
+    /// A pair of a record: a key (its text) and, beside it, 8 bytes that
+    /// none of the tests' checkers holds code under: the number of the
+    /// account `beside` ([`number`]). To a record any 8 bytes are an id.
+    pub(crate) fn pair(key: &str, beside: &str) -> Held {
+        pair_id(key, number(AccountNumber::from_exact(beside).unwrap()))
+    }
+
+    /// The body of auth-sig's answer where the question ran and no member
+    /// failed: the mark for it, the length of the data, the data. The data
+    /// is packed by the types the prepared question gives; this frame is
+    /// the one thing written here (psio writes one only inside a running
+    /// service), and the reader under test refuses any other.
+    fn answered(data: &[u8], failed: &[u8]) -> Vec<u8> {
+        let mut answer = vec![0u8];
+        answer.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        answer.extend_from_slice(data);
+        answer.extend_from_slice(failed);
+        answer
     }
 
     /// auth-sig's answer for an account with this record.
-    pub(crate) fn record(owner: Value, active: Value, priors: Vec<Value>) -> Vec<u8> {
-        json!({ "data": { "account": { "owner": owner, "active": active, "priorOwners": priors } } })
-            .to_string()
-            .into_bytes()
+    pub(crate) fn record(owner: Held, active: Held, priors: Vec<Held>) -> Vec<u8> {
+        answered(&packed(owner, active, priors), &[])
+    }
+
+    /// The data of that answer: the packed value of what the question
+    /// selects, for an account with this record.
+    fn packed(owner: Held, active: Held, priors: Vec<Held>) -> Vec<u8> {
+        let account = question::DataAccount {
+            owner: question::DataAccountOwner {
+                key: owner.key,
+                checker: owner.checker,
+            },
+            active: question::DataAccountActive {
+                key: active.key,
+                checker: active.checker,
+            },
+            prior_owners: priors
+                .into_iter()
+                .map(|prior| question::DataAccountPriorOwners {
+                    key: prior.key,
+                    checker: prior.checker,
+                })
+                .collect(),
+        };
+        psio::to_pssz(&question::Data {
+            account: Some(account),
+        })
     }
 
     /// auth-sig's answer for an account whose owner and active key are both
@@ -597,8 +660,11 @@ pub(crate) mod tests {
         record(pair(key, beside), pair(key, beside), Vec::new())
     }
 
-    /// auth-sig's answer for an account that has no record.
-    pub(crate) const NO_RECORD: &[u8] = br#"{"data":{"account":null}}"#;
+    /// auth-sig's answer for an account that has no record: the bytes the
+    /// service's own test wrote for one (the first case of
+    /// packages/system/AuthSig/test/vectors/record-pql.json; an answer with
+    /// no record is the same bytes whatever the question selects).
+    pub(crate) const NO_RECORD: &[u8] = &[0, 4, 0, 0, 0, 0, 0, 0, 0];
 
     /// Whether a request a test's node got (its first line, and the whole
     /// of it) asks auth-sig for a record.
@@ -613,8 +679,23 @@ pub(crate) mod tests {
     pub(crate) fn record_answer(answer: Vec<u8>) -> (&'static str, String, Vec<u8>) {
         (
             "200 OK",
-            "Content-Type: application/json\r\n".to_string(),
+            "Content-Type: application/octet-stream\r\n".to_string(),
             answer,
+        )
+    }
+
+    /// The body of the request that asks for `account`'s record, made as
+    /// the library makes its own (rust/psibase/src/checkers.rs): the
+    /// prepared question, then the account's number as 8 bytes.
+    pub(crate) fn the_question_for(account: &str) -> Vec<u8> {
+        use psio::graphql::prepared;
+        let account = AccountNumber::from_exact(account).unwrap();
+        let mut values = prepared::Values::new(1);
+        values.fixed(&account.value.to_le_bytes());
+        prepared::request(
+            question::SIGNATURE,
+            question::PQL,
+            &values.finish().unwrap(),
         )
     }
 
@@ -635,8 +716,10 @@ pub(crate) mod tests {
         psio::to_pssz(&claim.service).try_into().unwrap()
     }
 
-    /// The 8 bytes a checker a RECORD names is claimed by, in the record's
-    /// form of today: the account's number as a transaction packs it.
+    /// The 8 bytes a test's record holds beside a key it names `account`
+    /// for ([`pair`]): the account's number as a transaction packs it.
+    /// They stand for an id that none of the tests' checkers holds code
+    /// under, and a claim carries them as the record gave them.
     pub(crate) fn number(account: AccountNumber) -> [u8; 8] {
         account.value.to_le_bytes()
     }
@@ -714,28 +797,35 @@ pub(crate) mod tests {
         );
     }
 
-    /// THE FAULT: a key the record holds with nothing beside it claimed
-    /// with the default checker of its type.
+    /// NOTHING BESIDE A KEY is, in the answer's form, 8 zero bytes: an id
+    /// that names no code. (Before, a record said nothing in three ways,
+    /// and could say something that was no checker's name; a record now
+    /// says 8 bytes at every key, and these 8 are the one thing it can say
+    /// that is no checker.) It is refused at the place the key stands at,
+    /// and no other pair of the key stands in. THE FAULT: the 8 zero bytes
+    /// claimed (the chain runs no code under them), or the key claimed with
+    /// the default checker of its type.
     #[test]
     fn a_key_the_record_holds_with_nothing_beside_it_is_refused() {
-        let key = pem(&r1(0x11));
-        let nothing = [
-            json!({ "key": key, "verifier": null }),
-            json!({ "key": key, "verifier": "" }),
-            json!({ "key": key }),
-        ];
-        let said: Vec<_> = nothing
-            .into_iter()
-            .map(|pair| names(&record(pair.clone(), pair, Vec::new()), &r1(0x11)))
-            .collect();
-        let refusal = Err(
-            "the network holds no checker beside alice's owner key: nothing was signed".to_string(),
+        let (key, other) = (r1(0x11), r1(0x22));
+        let nothing = pair_id(&pem(&key), [0; 8]);
+        let good = |key: &[u8]| pair(&pem(key), "verify-br1");
+        assert_eq!(
+            [
+                names(&record(nothing.clone(), nothing.clone(), Vec::new()), &key),
+                names(&record(good(&other), nothing.clone(), vec![good(&key)]), &key),
+                names(&record(good(&other), good(&other), vec![nothing]), &key),
+            ],
+            [
+                Err("the network holds no checker beside alice's owner key: nothing was signed".to_string()),
+                Err("the network holds no checker beside alice's active key: nothing was signed".to_string()),
+                Err("the network holds no checker beside alice's prior owner key: nothing was signed".to_string()),
+            ]
         );
-        assert_eq!(said, [refusal.clone(), refusal.clone(), refusal]);
     }
 
     /// THE FAULT: the checker of the ACTIVE pair taken whatever key signs
-    /// (the read `active { key verifier }` alone), for a key that is the
+    /// (the read `active { key checker }` alone), for a key that is the
     /// account's owner key.
     #[test]
     fn the_checker_is_the_one_beside_the_key_that_signs_not_the_active_keys() {
@@ -803,18 +893,23 @@ pub(crate) mod tests {
     #[test]
     fn a_key_no_record_holds_is_claimed_by_the_id_of_the_code_its_types_checker_holds_now() {
         let other = record_holding(&pem(&r1(0x55)), "verify-br1");
+        // (The last: the answer the running service gave for an account
+        // with no record, as its own vector has it.)
+        let nobody = unhex(the_vectors_cases()[0]["answer"].as_str().unwrap());
         assert_eq!(
             [
                 names(NO_RECORD, &r1(0x11)),
                 names(NO_RECORD, &k1(0x11)),
                 names(&other, &r1(0x11)),
                 names(&other, &k1(0x11)),
+                names(&nobody, &r1(0x11)),
             ],
             [
                 Ok(id(R1_HOLDS)),
                 Ok(id(K1_HOLDS)),
                 Ok(id(R1_HOLDS)),
-                Ok(id(K1_HOLDS))
+                Ok(id(K1_HOLDS)),
+                Ok(id(R1_HOLDS))
             ]
         );
     }
@@ -910,118 +1005,367 @@ pub(crate) mod tests {
         ))
     }
 
-    /// THE FAULT: an answer that is no JSON read as "no record".
+    /// THE FAULT: bytes that are no answer to the question read as "no
+    /// record": a page, the answer's JSON of before for no record, nothing.
     #[test]
-    fn an_answer_that_is_not_json_is_no_record_and_no_absence_of_one() {
+    fn an_answer_that_is_no_pql_answer_is_no_record_and_no_absence_of_one() {
+        let no_answer = || unread("the answer is not a pql response");
         assert_eq!(
-            read(b"<html>sign in</html>"),
-            unread("the answer is not JSON")
+            [
+                read(b"<html>sign in</html>"),
+                read(br#"{"data":{"account":null}}"#),
+                read(b""),
+            ],
+            [no_answer(), no_answer(), no_answer()]
         );
     }
 
-    /// THE FAULT: the node's error read as "no record" (its `data` is null
-    /// or absent then).
+    /// THE FAULT: a member the service could not answer read as "no record"
+    /// (the member is none in the data then, as it is where there is no
+    /// record).
     #[test]
     fn the_nodes_error_is_no_record_and_no_absence_of_one() {
+        let none = psio::to_pssz(&question::Data { account: None });
+        let failed = vec![psio::graphql::FieldError {
+            message: "service did not respond".to_string(),
+            path: vec![0],
+        }];
         assert_eq!(
-            read(br#"{"errors":[{"message":"service did not respond"}],"data":null}"#),
+            read(&answered(&none, &psio::to_pssz(&failed))),
             unread("the network said: service did not respond")
         );
     }
 
-    /// THE FAULT: an answer that says nothing of the account (no `data`, no
-    /// `account` in it) read as "no record".
+    /// THE FAULT: a question the service refused to run read as "no
+    /// record" (its answer is the refusal's words, and nothing of the
+    /// account).
+    #[test]
+    fn a_question_the_service_refused_is_no_record_and_no_absence_of_one() {
+        assert_eq!(
+            read(&[&[1u8][..], b"the query is too large"].concat()),
+            unread("the network refused the question: the query is too large")
+        );
+    }
+
+    /// A SERVICE WHOSE RECORD IS OF OTHER DEFINITIONS than the question was
+    /// prepared for (a member this terminal reads has changed) says so and
+    /// runs nothing: that is said, and nothing is signed with a stored key
+    /// until clpsi is built against its schema. THE FAULT: its word read as
+    /// "no record" (the key would be claimed as one no record holds).
+    #[test]
+    fn a_service_of_other_definitions_is_no_record_and_no_absence_of_one() {
+        assert_eq!(
+            read(&[psio::graphql::service::OTHER_SCHEMA]),
+            unread(
+                "auth-sig answers an account's keys in another form than this clpsi was built for"
+            )
+        );
+    }
+
+    /// THE FAULT: an answer that says nothing of the account (no data, and
+    /// no member said to have failed) read as "no record".
     #[test]
     fn an_answer_that_says_nothing_of_the_account_is_no_absence_of_a_record() {
         assert_eq!(
-            [read(br#"{"data":{}}"#), read(br#"{"account":null}"#)],
-            [
-                unread("the answer has no `account`"),
-                unread("the answer has no `account`")
-            ]
+            read(&answered(&[], &[])),
+            unread("the answer has no `account`")
         );
     }
 
     /// A RECORD OF ANOTHER SHAPE IS NOT READ AS FAR AS IT GOES: the key
     /// that signs would then be "not held" by a record that may hold it.
-    fn read_record(account: Value) -> Result<StoredKeys, String> {
-        read(
-            json!({ "data": { "account": account } })
-                .to_string()
-                .as_bytes(),
-        )
-    }
-    fn good() -> Value {
-        pair(&pem(&r1(0x11)), "verify-r1")
-    }
-
-    /// THE FAULT: a key whose text cannot be read skipped.
+    /// (Before, an answer was read from JSON member by member, and a record
+    /// could lack its owner key, its active key or its list of prior owner
+    /// keys, or give a key as something that was no key's text: a test for
+    /// each. An answer is now ONE packed value of the type the question
+    /// selects: it is that, whole, or it is not read.) THE FAULT: data that
+    /// is no such value read as "no record", or as the keys it could be
+    /// read up to.
     #[test]
-    fn a_record_with_a_key_that_is_not_a_public_keys_text_is_not_read() {
-        let hex = pair("3059301306072a8648ce3d0201", "verify-r1");
+    fn a_record_of_another_shape_is_not_read_as_far_as_it_goes() {
+        let good = || pair(&pem(&r1(0x11)), "verify-r1");
+        let whole = packed(good(), good(), Vec::new());
+        let not_the_record = || unread("the answer is not a value of the type the query selects");
         assert_eq!(
             [
-                read_record(json!({ "owner": hex, "active": good(), "priorOwners": [] })),
-                read_record(json!({ "owner": good(), "active": good(), "priorOwners": [hex] })),
+                read(&answered(&whole[..whole.len() / 2], &[])),
+                read(&answered(&[1, 2, 3], &[])),
+            ],
+            [not_the_record(), not_the_record()]
+        );
+    }
+
+    /// THE QUESTION ASKS ABOUT THE ACCOUNT THAT SIGNS, BY ITS NUMBER: the
+    /// request is the prepared question (its signature, then its bytes),
+    /// and after it the one parameter's value as a prepared request
+    /// carries it: `01 00` (one value), `04 00` (where it begins), and the
+    /// account's number, 8 bytes, the low one first. They are the
+    /// request's last 12 bytes. (The layout the service's vector states
+    /// for its `narrow` requests; this test is pointed at those bytes when
+    /// the vector has them.) THE FAULT: another account asked about (what
+    /// its record holds would be claimed for this one's key).
+    #[test]
+    fn the_question_asks_about_the_account_that_signs_by_its_number() {
+        let prepared = [&question::SIGNATURE.to_le_bytes()[..], question::PQL].concat();
+        let after =
+            |account: AccountNumber| [&[1, 0, 4, 0][..], &account.value.to_le_bytes()[..]].concat();
+        assert_eq!(
+            [
+                StoredKeys::query(alice()).unwrap(),
+                StoredKeys::query(shop()).unwrap(),
             ],
             [
-                unread("its owner key is not a public key's text"),
-                unread("its prior owner key is not a public key's text"),
+                [prepared.clone(), after(alice())].concat(),
+                [prepared.clone(), after(shop())].concat(),
             ]
         );
     }
 
-    /// THE FAULT: a record with no owner key, or no active key, read as
-    /// one that holds the other alone.
+    /// ... and they are the bytes the library's own way of asking gives for
+    /// the account (what a test's node is held to: [`the_question_for`]).
+    /// THE FAULT: the same.
     #[test]
-    fn a_record_without_its_owner_or_its_active_key_is_not_read() {
+    fn the_question_is_the_bytes_the_librarys_way_of_asking_gives() {
         assert_eq!(
             [
-                read_record(json!({ "active": good(), "priorOwners": [] })),
-                read_record(json!({ "owner": good(), "priorOwners": [] })),
+                StoredKeys::query(alice()).unwrap(),
+                StoredKeys::query(shop()).unwrap(),
             ],
-            [
-                unread("the record has no owner key"),
-                unread("the record has no active key"),
-            ]
+            [the_question_for("alice"), the_question_for("shop")]
         );
     }
 
-    /// THE FAULT: an answer without the list of prior owner keys read as a
-    /// record that has none.
-    #[test]
-    fn a_record_without_the_list_of_prior_owner_keys_is_not_read() {
-        assert_eq!(
-            read_record(json!({ "owner": good(), "active": good() })),
-            unread("the record has no list of prior owner keys")
-        );
+    // -----------------------------------------------------------------
+    // The question and auth-sig's schema file
+
+    /// The schema file the question is prepared against.
+    const SCHEMA: &[u8] = include_bytes!("../../../packages/system/AuthSig/schema.bin");
+
+    /// The signature of the question `text`, prepared now against the
+    /// schema file after `alter` changed it.
+    fn signature_after(text: &str, alter: impl Fn(&mut psio::graphql::GqlSchema)) -> u64 {
+        let mut schema = psio::graphql::GqlSchema::from_bytes(SCHEMA).unwrap();
+        alter(&mut schema);
+        psio::graphql::Query::prepare(&schema, text, None, &Default::default(), None)
+            .unwrap()
+            .signature
     }
 
-    /// THE FAULT: something beside the key that is not a checker's name
-    /// claimed anyway (as the default checker, or as whatever account its
-    /// text can be read as).
-    #[test]
-    fn what_stands_beside_the_key_and_is_no_checkers_name_is_refused() {
-        let key = r1(0x11);
-        let beside = |beside: Value| {
-            let pair = json!({ "key": pem(&key), "verifier": beside });
-            names(&record(pair.clone(), pair, Vec::new()), &key)
+    /// The member `member` of the schema's type `of` given another
+    /// definition, as a client sees one: another signature.
+    fn another(of: &'static str, member: &'static str) -> impl Fn(&mut psio::graphql::GqlSchema) {
+        move |schema: &mut psio::graphql::GqlSchema| {
+            let field = schema
+                .objects
+                .iter_mut()
+                .find(|object| object.name == of)
+                .and_then(|object| {
+                    object
+                        .slots
+                        .iter_mut()
+                        .flatten()
+                        .find(|field| field.name == member)
+                })
+                .unwrap();
+            field.signature ^= 1;
+        }
+    }
+
+    /// One more member on the record (`AccountStatus`).
+    fn one_more_member(schema: &mut psio::graphql::GqlSchema) {
+        let note = psio::graphql::Field {
+            name: "note".to_string(),
+            ty: psio::graphql::FieldType::Leaf {
+                name: "String".to_string(),
+                wire: schema.string.clone(),
+            },
+            args: Vec::new(),
+            signature: 0x6e6f_7465,
+            description: None,
+            deprecation: None,
         };
-        let refused = |said: &str| {
-            Err(format!("what the network holds beside alice's owner key cannot be claimed ({said} is not a checker's name): nothing was signed"))
-        };
+        let record = schema
+            .objects
+            .iter_mut()
+            .find(|object| object.name == "AccountStatus")
+            .unwrap();
+        record.slots.push(Some(note));
+    }
+
+    /// THE QUESTION IS THE SAME QUESTION WHATEVER BECOMES OF A MEMBER IT
+    /// DOES NOT READ: prepared against a schema whose record has one more
+    /// member, or another definition of a member the question does not
+    /// name, its signature is the one this clpsi was built with, so such a
+    /// service answers it as before. (The first: the schema file as it is,
+    /// prepared here as the build prepared it.) THE FAULT: a question that
+    /// names a member the terminal does not read: a change of that member
+    /// alone would leave this terminal unable to sign with a stored key.
+    #[test]
+    fn the_question_is_not_another_one_when_a_member_it_does_not_read_changes() {
+        let asked =
+            |alter: &dyn Fn(&mut psio::graphql::GqlSchema)| signature_after(question::TEXT, alter);
         assert_eq!(
             [
-                beside(json!("Verify R1!")),
-                beside(json!(7)),
-                beside(json!({ "id": "00" }))
+                asked(&|_| ()),
+                asked(&one_more_member),
+                asked(&another("AccountStatus", "freezeSeconds")),
+                asked(&another("PriorOwnerKey", "expires")),
             ],
-            [
-                refused(r#""Verify R1!""#),
-                refused("7"),
-                refused(r#"{"id":"00"}"#)
-            ]
+            [question::SIGNATURE; 4]
         );
+    }
+
+    /// ... AND IT IS ANOTHER QUESTION WHEN A MEMBER IT READS CHANGES: the
+    /// service then says so ([`question::Answer`]'s other definitions), and
+    /// nothing is read by the old types. THE FAULT: a change of what
+    /// stands beside a key not seen by the question (the answer would be
+    /// read as bytes of the old form).
+    #[test]
+    fn the_question_is_another_one_when_a_member_it_reads_changes() {
+        assert_ne!(
+            signature_after(question::TEXT, another("AuthKey", "checker")),
+            question::SIGNATURE
+        );
+    }
+
+    // THE VECTOR'S OWN QUESTION, for the tests alone: every member of the
+    // record, as packages/system/AuthSig/test/vectors/record-pql.json asks
+    // it, with the account as a parameter. The terminal does not ask it
+    // (see the test after it for why); it is prepared here so that the
+    // macro, the schema file and the types the macro gives are held to
+    // bytes that the running service wrote and nobody here. (The two
+    // enums of the record are named as the integer each is in an answer:
+    // the macro does not know an enum as this service's schema gives it.)
+    psio_pql_macros::pql_query! {
+        mod whole_record,
+        schema = "../../packages/system/AuthSig/schema.bin",
+        scalars(
+            AccountNumber = ::psibase::AccountNumber,
+            SubjectPublicKeyInfo = ::psibase::services::auth_sig::SubjectPublicKeyInfo,
+            DateTimeSeconds = ::psibase::TimePointSec,
+            AccountState = u8,
+            ChangeKind = u8,
+        ),
+        query = "query($name: AccountNumber!) { account(name: $name) { account owner { checker key seq } active { checker key seq } partner pauseSeconds freezeSeconds state stateSince stateUntil pending { kind owner { checker key seq } active { checker key seq } partner pauseSeconds freezeSeconds requested } priorOwners { checker key seq expires paused } nextRequestId } }",
+    }
+
+    /// WHY THE TERMINAL DOES NOT ASK THE WHOLE RECORD: the vector's
+    /// question, which names every member, is another question as soon as
+    /// one member changes that the terminal never reads. THE FAULT (of
+    /// this test's own change): one the question does not see.
+    #[test]
+    fn the_whole_records_question_is_another_one_when_any_member_it_names_changes() {
+        assert_ne!(
+            signature_after(
+                whole_record::TEXT,
+                another("AccountStatus", "freezeSeconds")
+            ),
+            whole_record::SIGNATURE
+        );
+    }
+
+    /// The cases of the service's own vector: written by the running
+    /// service's test (its `request` and `answer`), and by nothing else.
+    fn the_vectors_cases() -> Vec<Value> {
+        let vector: Value = serde_json::from_str(include_str!(
+            "../../../packages/system/AuthSig/test/vectors/record-pql.json"
+        ))
+        .unwrap();
+        vector["cases"].as_array().unwrap().clone()
+    }
+
+    fn unhex(text: &str) -> Vec<u8> {
+        (0..text.len() / 2)
+            .map(|at| u8::from_str_radix(&text[2 * at..2 * at + 2], 16).unwrap())
+            .collect()
+    }
+
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    /// THE QUESTION PREPARED HERE FROM THE VECTOR'S TEXT IS THE ONE THE
+    /// SERVICE WAS ASKED: every `request` of the vector begins with its
+    /// signature. THE FAULT: another selection prepared (a member left
+    /// out), or the schema file of another service.
+    #[test]
+    fn the_vectors_question_is_the_one_prepared_here() {
+        let asked: Vec<String> = the_vectors_cases()
+            .iter()
+            .map(|case| case["request"].as_str().unwrap()[..16].to_string())
+            .collect();
+        assert_eq!(asked, vec![hex(&whole_record::SIGNATURE.to_le_bytes()); 5]);
+    }
+
+    /// The keys of an account as a test compares them: its name, then the
+    /// checker and the key (hex) of its owner key, its active key and each
+    /// prior owner key. None: no record.
+    type Keys = Option<(
+        String,
+        (String, String),
+        (String, String),
+        Vec<(String, String)>,
+    )>;
+
+    /// THE ANSWERS THE RUNNING SERVICE GAVE ARE READ, BY THE TYPES THE
+    /// MACRO GIVES, AS THE RECORDS THEY WERE WRITTEN FROM: all five of the
+    /// vector, each key with the 8 bytes beside it in their order, the
+    /// account with no record as none. THE FAULT: the same as above (an
+    /// answer is then no value of the type prepared here).
+    #[test]
+    fn the_vectors_answers_are_read_as_the_records_they_were_written_from() {
+        use psio::graphql::prepared::Answer;
+        let cases = the_vectors_cases();
+        let read: Vec<Result<Keys, String>> = cases
+            .iter()
+            .map(|case| {
+                let answer = unhex(case["answer"].as_str().unwrap());
+                match whole_record::read(&answer) {
+                    Ok(Answer::Data {
+                        data: Some(data),
+                        errors,
+                    }) if errors.is_empty() => Ok(data.account.map(|record| {
+                        (
+                            record.account.to_string(),
+                            (hex(&record.owner.checker), hex(&record.owner.key.0)),
+                            (hex(&record.active.checker), hex(&record.active.key.0)),
+                            record
+                                .prior_owners
+                                .iter()
+                                .map(|prior| (hex(&prior.checker), hex(&prior.key.0)))
+                                .collect(),
+                        )
+                    })),
+                    other => Err(format!("{other:?}")),
+                }
+            })
+            .collect();
+        let said = |pair: &Value| {
+            (
+                pair["checker"].as_str().unwrap().to_string(),
+                pair["key"].as_str().unwrap().to_string(),
+            )
+        };
+        let written: Vec<Result<Keys, String>> = cases
+            .iter()
+            .map(|case| {
+                let record = &case["record"];
+                Ok((!record.is_null()).then(|| {
+                    (
+                        record["account"].as_str().unwrap().to_string(),
+                        said(&record["owner"]),
+                        said(&record["active"]),
+                        record["priorOwners"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .map(said)
+                            .collect(),
+                    )
+                }))
+            })
+            .collect();
+        assert_eq!((read.len(), read), (5, written));
     }
 
     // -----------------------------------------------------------------
@@ -1030,7 +1374,7 @@ pub(crate) mod tests {
     /// Whether a request a test's node got (its first line, and the whole
     /// of it) asks `setcode` for the code accounts hold.
     pub(crate) fn is_code_asked(line: &str, request: &[u8]) -> bool {
-        line == RECORD_LINE
+        line == CODE_LINE
             && String::from_utf8_lossy(request)
                 .to_ascii_lowercase()
                 .contains("\r\nhost: setcode.")
