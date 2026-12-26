@@ -3867,6 +3867,7 @@ version = "0.2.0"
 dependencies = [
  "aho-corasick",
  "async-graphql",
+ "base64 0.22.1",
  "bitflags 2.11.0",
  "bytes",
  "cc",

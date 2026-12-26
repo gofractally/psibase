@@ -325,6 +325,7 @@ name = "auth-multi-core"
 version = "0.29.0"
 dependencies = [
  "psibase",
+ "psibase-system-workspace-hack",
  "psio",
 ]
 

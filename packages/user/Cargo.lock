@@ -487,6 +487,7 @@ name = "auth-multi-core"
 version = "0.29.0"
 dependencies = [
  "psibase",
+ "psibase-system-workspace-hack",
  "psio",
 ]
 
@@ -4673,8 +4674,10 @@ dependencies = [
  "indexmap",
  "k256",
  "libc",
+ "libm",
  "libsecp256k1-core",
  "memchr",
+ "miniz_oxide",
  "num-traits",
  "once_cell",
  "p256",
@@ -4691,7 +4694,9 @@ dependencies = [
  "serde_json",
  "sha2",
  "signature",
+ "simd-adler32",
  "smallvec",
+ "spin",
  "spki",
  "subtle",
  "syn 1.0.109",

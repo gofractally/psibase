@@ -1040,7 +1040,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "626d4928326b646e70f65ed36fc7cf9f206bdb68a0019ee7c6b4709da4e084c4"
 dependencies = [
  "crc32fast",
- "miniz_oxide",
+ "miniz_oxide 0.9.1",
  "zlib-rs",
 ]
 
@@ -1855,6 +1855,16 @@ dependencies = [
 
 [[package]]
 name = "miniz_oxide"
+version = "0.8.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1fa76a2c86f704bdb222d66965fb3d63269ce38518b83cb0575fca855ebb6316"
+dependencies = [
+ "adler2",
+ "simd-adler32",
+]
+
+[[package]]
+name = "miniz_oxide"
 version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b63fbc4a50860e98e7b2aa7804ded1db5cbc3aff9193adaff57a6931bf7c4b4c"
@@ -2368,8 +2378,10 @@ dependencies = [
  "indexmap",
  "k256",
  "libc",
+ "libm",
  "libsecp256k1-core",
  "memchr",
+ "miniz_oxide 0.8.9",
  "num-traits",
  "once_cell",
  "p256",
@@ -2386,7 +2398,9 @@ dependencies = [
  "serde_json",
  "sha2",
  "signature",
+ "simd-adler32",
  "smallvec",
+ "spin",
  "spki",
  "subtle",
  "syn 1.0.109",

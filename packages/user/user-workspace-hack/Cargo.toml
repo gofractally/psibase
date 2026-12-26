@@ -41,8 +41,10 @@ group = { version = "0.13", default-features = false, features = ["alloc"] }
 hashbrown = { version = "0.14", default-features = false, features = ["ahash", "serde"] }
 indexmap = { version = "2", features = ["serde"] }
 k256 = { version = "0.13", default-features = false, features = ["alloc", "ecdsa"] }
+libm = { version = "0.2" }
 libsecp256k1-core = { version = "0.3" }
 memchr = { version = "2" }
+miniz_oxide = { version = "0.8", features = ["simd"] }
 num-traits = { version = "0.2", features = ["libm"] }
 once_cell = { version = "1", default-features = false, features = ["critical-section", "std"] }
 p256 = { version = "0.13", features = ["ecdh"] }
@@ -57,7 +59,9 @@ serde_core = { version = "1", default-features = false, features = ["alloc", "rc
 serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
 sha2 = { version = "0.10" }
 signature = { version = "2", default-features = false, features = ["digest", "rand_core", "std"] }
+simd-adler32 = { version = "0.3", default-features = false, features = ["std"] }
 smallvec = { version = "1", default-features = false, features = ["const_generics"] }
+spin = { version = "0.9", default-features = false, features = ["rwlock", "spin_mutex", "std"] }
 spki = { version = "0.7", default-features = false, features = ["pem", "std"] }
 subtle = { version = "2", default-features = false, features = ["i128", "std"] }
 typenum = { version = "1", default-features = false, features = ["const-generics"] }
@@ -89,8 +93,10 @@ group = { version = "0.13", default-features = false, features = ["alloc"] }
 hashbrown = { version = "0.14", default-features = false, features = ["ahash", "serde"] }
 indexmap = { version = "2", features = ["serde"] }
 k256 = { version = "0.13", default-features = false, features = ["alloc", "ecdsa"] }
+libm = { version = "0.2" }
 libsecp256k1-core = { version = "0.3" }
 memchr = { version = "2" }
+miniz_oxide = { version = "0.8", features = ["simd"] }
 num-traits = { version = "0.2", features = ["libm"] }
 once_cell = { version = "1", default-features = false, features = ["critical-section", "std"] }
 p256 = { version = "0.13", features = ["ecdh"] }
@@ -105,7 +111,9 @@ serde_core = { version = "1", default-features = false, features = ["alloc", "rc
 serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
 sha2 = { version = "0.10" }
 signature = { version = "2", default-features = false, features = ["digest", "rand_core", "std"] }
+simd-adler32 = { version = "0.3", default-features = false, features = ["std"] }
 smallvec = { version = "1", default-features = false, features = ["const_generics"] }
+spin = { version = "0.9", default-features = false, features = ["rwlock", "spin_mutex", "std"] }
 spki = { version = "0.7", default-features = false, features = ["pem", "std"] }
 subtle = { version = "2", default-features = false, features = ["i128", "std"] }
 syn-dff4ba8e3ae991db = { package = "syn", version = "1", features = ["extra-traits", "full", "visit", "visit-mut"] }
