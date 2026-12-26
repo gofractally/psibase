@@ -6253,7 +6253,6 @@ fn a_proof_is_checked_against_the_block_the_transaction_names() {
     );
 }
 
-
 // ---------------------------------------------------------------------
 // A SERVICE HAS A SIGNATURE CHECKED BY THE CODE AN ID NAMES
 // (doc/consensus/claims-build.md, 3.5): `call` with the flag value 3,

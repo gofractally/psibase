@@ -1182,9 +1182,13 @@ not the one of a run mode:
    at the call: code stored, code removed, and limits written earlier in the same run.
 4. `the_code_a_service_asks_is_held_to_what_verify_code_may_ask`: a caller with the
    privilege, in a transaction and in a node's own run: the callee is refused each call
-   of 3.2's table that the conformance module can make, is given no handle the caller
-   exported, and calls its own id with no flag. After the call the caller opens a
-   database and writes as before.
+   of 3.2's table that the conformance module can make, imports no handle where the
+   caller had exported one (the same callee called with no flag imports it), and calls
+   its own id with no flag. After the call the caller opens a database and writes as
+   before, reads the clock in a query, and calls an account it had not called though the
+   limits for proofs have room for one code. The same for a caller that a transaction
+   called in another run mode (point 8): after the call it is in that mode and among its
+   own instances.
 5. `each_call_in_the_run_mode_verify_has_new_instances`: two calls in one run to code that
    counts its entries in its memory and in a global: both see 1. Inside one call the same
    code entered twice sees 2 (one instance for the whole call), and the call after sees 2
@@ -1201,9 +1205,26 @@ not the one of a run mode:
    for the signature of the hash by the key; for another hash and for a changed signature
    the checker's abort (`signature invalid`).
 
+Faults put into the change after it was committed, one at a time, each caught by the test
+named and by no test of another thing but where said:
+
+| The fault | Caught by | With |
+|---|---|---|
+| the instances of one such call are kept for the next | 5 (and 4) | the counts 1, 2, 4, 6, 7 where 1, 1, 2, 2, 1 are right |
+| the caller's exported handle is left for the callee | 4 | the callee imported handle 0 |
+| the callee is told who asked | 2 | the caller's account where 0 is right |
+| V1 to V3 are not made for the code that is asked | 3 | `verify code calls code this chain does not hold` for the zero id |
+| verify code may ask | 6 | the call was made and answered `01` |
+| the answer is recorded in the block, as for the two other values | 7 | the block held `01` as subjective data |
+| the node refuses an answer that is not `01`, as V5 does | 1 (and 2, 4, 5, 7) | `the claim's code did not accept the proof` for the checker's `00` |
+| the caller's limits stand in place of those for proofs | 3 | a module of two pages ran where the limits for proofs admit one |
+| after the call the caller is among the transaction's own instances | 4 | `Invalid bucket`: its handle was closed in another instance |
+| after the call the caller is held to the count of the limits for proofs | 4 | `service limit exceeded: at most 1 services in one transaction` |
+
 Not tested: the call depth and the stack going on from the caller's (the same counters as
-for any call); the time being the caller's; a call from inside a call of the two other
-values (8, above); 192 instances at once.
+for any call); the time being the caller's, and a run that times out inside such a call;
+192 instances at once; a node that applies a block in which a service in callback mode
+asked (the producer's side of point 8 is in test 4).
 
 ## Steps 3 to 5, in outline (each is written out here before it is built)
 

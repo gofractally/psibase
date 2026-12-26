@@ -897,12 +897,17 @@ impl TransactionContext {
         let count = limits
             .numExecutionMemories
             .min(WasmConfigRow::MAX_EXECUTION_MEMORIES);
-        let interrupters = imp
-            .timeout
-            .interrupters
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .len();
+        // (with a thread budget the watchdog's list is empty and its
+        // mutex is not taken)
+        let interrupters = match &imp.budget {
+            Some(_) => 0,
+            None => imp
+                .timeout
+                .interrupters
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .len(),
+        };
         // What the caller exported for its next call is not for this one:
         // the callee imports no handle.
         self.exported_handles.borrow_mut().clear();
@@ -933,11 +938,13 @@ impl TransactionContext {
         drop(imp.alt_exec_contexts.replace(saved.alt_exec_contexts));
         // (and the watchdog forgets them: every instance made since the
         // call began was the call's)
-        imp.timeout
-            .interrupters
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .truncate(saved.interrupters);
+        if imp.budget.is_none() {
+            imp.timeout
+                .interrupters
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .truncate(saved.interrupters);
+        }
         imp.alt_mode.set(saved.alt_mode);
         *imp.called_services.borrow_mut() = saved.called_services;
         imp.service_limit.set(saved.service_limit);
