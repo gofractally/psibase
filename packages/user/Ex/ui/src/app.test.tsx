@@ -2593,8 +2593,39 @@ describe("a press that did not do its work is said in the page's own words, by w
         expect([out, stopRow(doc, id)[0], dismissable(doc, id)]).toEqual([[false, "Sent", "—", false, false, false], "Done", false]);
     });
 
-    it("a stop's row says of an order sent for it only what is known: submitted, or that the result could not be read, or that no answer came; a collection only where it asks and its button shows; nothing while the order is out, where nothing was sent or where its state says all", () => {
-        const sent = { state: "SENT", tx: "tx1", collected: null, unread: false, unknown: true } as const, asks = { ...sent, state: "ASK", tx: null, collected: 1, unknown: false } as const;
+    // ONLY THE STOP'S OWN DEVICE SENDS ITS ORDER AND SAYS WHAT BECAME OF IT (`Stop.here`). In the two tests below the page
+    // is the person's OTHER device: it is told the played device's stops with `here` false, each row otherwise as that
+    // device holds it (its result not known and all). The page's own rule goes by `here` alone.
+    const onAnotherDevice = (mock: Dummy) => {
+        const stops = mock.stops.bind(mock);
+        mock.stops = (market) => (handler) => stops(market)((rows, stamp) => handler(rows.map((s) => ({ ...s, here: false, watching: false })), stamp)); // prettier-ignore
+    };
+    /** A sell stop that asks, at a price the pool is already under, placed on the played device: its id, once its row is drawn. */
+    const askingStop = async (doc: Document, mock: Dummy) => {
+        const before = new Set([...doc.querySelectorAll("#acct [data-stop]")].map((row) => row.getAttribute("data-stop")));
+        const placed = () => [...doc.querySelectorAll("#acct [data-stop]")].map((row) => row.getAttribute("data-stop")!).find((id) => !before.has(id));
+        await act(async () => void (await mock.place_stop({ market: 1, side: "SELL", trigger: { quote: 10n ** 12n, base: 1n }, amount: 1_000_000n, worst_price: { quote: 1n, base: 10n ** 12n }, at_least: 0n, auto: false })));
+        await until(() => placed() !== undefined);
+        return placed()!;
+    };
+
+    it("on another device a reached stop that asks has no press that sends it: its row says it is on another device, and it can be cancelled", async () => {
+        const doc = await page("stage2=on", onAnotherDevice), mock = mockOf(); // prettier-ignore
+        const id = await askingStop(doc, mock), row = stopRow(doc, id);
+        expect([row[0], row[2], row[3]]).toEqual(["On another device", false, true]);
+    });
+
+    it("a stop sent from another device says so and no more: its row is Sent, On another device, and has no button, whatever that device knows of its result", async () => {
+        const doc = await page("stage2=on", onAnotherDevice), mock = mockOf(); // prettier-ignore
+        const id = await askingStop(doc, mock);
+        // (pressed on its own device, and no answer came there: on that device its result is not known, and it is put away there)
+        mock.fail("timed out");
+        await act(async () => void (await mock.send_stop(id)));
+        expect([...stopRow(doc, id), dismissable(doc, id)]).toEqual(["Sent", "On another device", false, false, false]);
+    });
+
+    it("a stop's row says of an order sent for it only what is known: submitted, or that the result could not be read, or that no answer came; a collection only where it asks and its button shows; nothing while the order is out, where nothing was sent or where its state says all; of one sent from another device, that alone", () => {
+        const sent = { state: "SENT", tx: "tx1", collected: null, unread: false, unknown: true, here: true } as const, asks = { ...sent, state: "ASK", tx: null, collected: 1, unknown: false } as const;
         expect([stopSentWords(sent, false), stopSentWords({ ...sent, unread: true }, false), stopSentWords({ ...sent, tx: null }, true), stopSentWords({ ...sent, tx: null, unknown: false }, true), stopSentWords(asks, true), stopSentWords(asks, false), stopSentWords({ ...sent, state: "DONE", unknown: false }, true)]).toEqual([
             "Order submitted",
             "Sent. The result could not be read: check your orders and balances.",
@@ -2604,6 +2635,7 @@ describe("a press that did not do its work is said in the page's own words, by w
             null,
             null,
         ]);
+        expect([stopSentWords({ ...sent, here: false }, false), stopSentWords({ ...sent, here: false, unread: true }, false)]).toEqual(["On another device", "On another device"]);
     });
 
     it("a receipt whose action's answer could not be read is said as neither placed nor collected; one that says done, or says nothing of it, has nothing against the caller's word", () => {

@@ -1747,6 +1747,61 @@ fn only_a_sent_stop_is_put_away() {
     );
 }
 
+// ONLY THE STOP'S OWN DEVICE SENDS ITS TAKE AND SAYS WHAT BECAME OF IT. A record read on another device of the
+// person's (as the shared bucket will give it) may be one whose take is out on the device that sent it: "not
+// out here" says nothing there. So the other device sends nothing for it at a press, does not say its result
+// is not known, and does not put it away: that would write over a record its own device is about to end.
+
+/// The person's other device, holding the same records: the device's own name is not the one they carry.
+fn on_another_device(host: &mut Host) {
+    host.store.tables.remove("Device");
+    host.sign_in("alice");
+}
+
+#[test]
+fn on_another_device_a_sent_stop_is_not_one_whose_result_is_not_known_and_is_not_put_away_there() {
+    let mut host = Host::with_market();
+    let id = a_stop_that_asks(&mut host);
+    // Pressed on its own device, the take left AND NO REPLY CAME: there, its result is not known.
+    host.no_reply = Some(true);
+    press(&mut host, &id);
+    host.no_reply = None;
+    on_another_device(&mut host);
+    let shown = host.now("{ stops { state here unknown } }")["stops"][0].clone();
+    assert_eq!(
+        (
+            shown["state"].clone(),
+            shown["here"].clone(),
+            shown["unknown"].clone()
+        ),
+        (json!("SENT"), json!(false), json!(false)),
+        "its take may be out on the device that sent it"
+    );
+    let receipt = dismiss(&mut host, &id);
+    assert_eq!(
+        (receipt.refused.as_deref(), stop_on_device(&host).state),
+        (Some("no stop"), stop::SENT.to_string()),
+        "the record of the device that sent it is not written over"
+    );
+}
+
+#[test]
+fn a_stop_that_asks_is_not_sent_by_a_press_on_another_device() {
+    let mut host = Host::with_market();
+    let id = a_stop_that_asks(&mut host);
+    on_another_device(&mut host);
+    let receipt = press(&mut host, &id);
+    assert_eq!(
+        (
+            receipt.refused.as_deref(),
+            takes(&host).len(),
+            stop_on_device(&host).state
+        ),
+        (Some("no stop"), 0, stop::ASK.to_string()),
+        "no take leaves the other device, and the record still asks on its own"
+    );
+}
+
 // ------------------------------------------------ an order's timed cancel
 
 /// Cyd, before the cancel of his ask that the play says is a collection only for ONE: with one hand-over

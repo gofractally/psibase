@@ -277,8 +277,9 @@ interface! {
         /// Arms a stop on this device. No transaction.
         fn place_stop(stop: StopInput) -> Receipt;
         fn cancel_stop(id: String) -> Receipt;
-        /// THE PERSON'S PRESS ON A STOP THAT ASKS (state ASK; any other is
-        /// REFUSED `no stop`): ONE transaction of exactly the take the
+        /// THE PERSON'S PRESS ON A STOP THAT ASKS (state ASK, on the stop's
+        /// own device, `Stop.here`; any other, and one of another device,
+        /// is REFUSED `no stop`): ONE transaction of exactly the take the
         /// stop's record says, and its receipt. The plugin keeps the stop's
         /// record by what the take's own answer says, as it does for a take
         /// it sends by itself; the view keeps no book of it. DONE: the

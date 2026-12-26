@@ -327,11 +327,14 @@ pub fn fire(stop: &mut StopRec, device: &str, live: bool, x: u64, y: u64) -> boo
     true
 }
 
-/// THE PERSON PRESSED ON A STOP THAT ASKS: true, and the stop is SENT (the
-/// caller writes it to the device BEFORE its take leaves: a take is not
-/// harmless twice). Only a stop that asks is sent by a press.
-pub fn press(stop: &mut StopRec) -> bool {
-    if stop.state != stop::ASK {
+/// THE PERSON PRESSED ON A STOP THAT ASKS, on `device`: true, and the stop
+/// is SENT (the caller writes it to the device BEFORE its take leaves: a
+/// take is not harmless twice). Only a stop that asks is sent by a press,
+/// AND ONLY ON ITS OWN DEVICE, as it fires by itself only there: so the
+/// record's device is always the one that sent its take, and the one that
+/// may say what became of it ([`unknown`]).
+pub fn press(stop: &mut StopRec, device: &str) -> bool {
+    if stop.state != stop::ASK || stop.device != device {
         return false;
     }
     stop.state = stop::SENT.into();
@@ -414,22 +417,28 @@ pub fn watching(stop: &StopRec, device: &str, live: bool) -> bool {
 }
 
 /// WHAT BECAME OF A SENT STOP'S TAKE IS NOT KNOWN, and nothing more will be
-/// heard of it by itself: the stop is SENT and its take is not out now
+/// heard of it by itself: the stop is SENT, it is THIS DEVICE'S (`device`:
+/// this device's name, against the record's), and its take is not out now
 /// (`out`: this module sent it and has no answer yet). Its take is in a
 /// block and no answer said what it did; or no reply came to the person's
 /// press; or the app closed while the take was out. Nothing sends such a
 /// stop again.
-pub fn unknown(stop: &StopRec, out: bool) -> bool {
-    stop.state == stop::SENT && !out
+///
+/// ONLY THE DEVICE WHOSE RECORD IT IS SAYS SO. On another device of the
+/// person's that holds the record, "not out now" says nothing: the take may
+/// be out on the device that sent it, whose answer is still to come there.
+pub fn unknown(stop: &StopRec, device: &str, out: bool) -> bool {
+    stop.state == stop::SENT && stop.device == device && !out
 }
 
 /// THE PERSON PUTS AWAY A STOP WHOSE RESULT IS NOT KNOWN ([`unknown`]):
 /// true, and it ends as what it is, DISMISSED: sent, result not known. Its
 /// transaction, where it has one, stays on the record, and the record
 /// leaves the device as every ended stop's does ([`past`]). No other stop
-/// is put away.
-pub fn dismiss(stop: &mut StopRec, out: bool, now: u32) -> bool {
-    if !unknown(stop, out) {
+/// is put away, and none on a device other than the record's: that would
+/// write over a record its own device is about to end.
+pub fn dismiss(stop: &mut StopRec, device: &str, out: bool, now: u32) -> bool {
+    if !unknown(stop, device, out) {
         return false;
     }
     stop.state = stop::DISMISSED.into();

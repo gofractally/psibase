@@ -3365,13 +3365,15 @@ impl ApiHandler for Ex {
         let w = world();
         // THE PERSON'S PRESS ON A STOP THAT ASKS: ONE send of exactly the take its record says. The stop is
         // SENT on the device BEFORE the take leaves (a take is not harmless twice), and becomes what the
-        // take's own answer says, by the one rule of what the plugin sends by itself (`auto::heard`).
+        // take's own answer says, by the one rule of what the plugin sends by itself (`auto::heard`). Only
+        // on the stop's own device (`auto::press`): another device's stop is refused as one there is not.
         let stop = {
             let mut w = w.borrow_mut();
+            let device = w.device.clone();
             let Some(stop) = w.stops.iter_mut().find(|s| s.id == id) else {
                 return Ok(Receipt::refused("no stop"));
             };
-            if !auto::press(stop) {
+            if !auto::press(stop, &device) {
                 return Ok(Receipt::refused("no stop"));
             }
             stop.clone()
@@ -3417,15 +3419,15 @@ impl ApiHandler for Ex {
         signed_in()?;
         restore().await?;
         let w = world();
-        // THE PERSON PUTS AWAY A STOP WHOSE RESULT IS NOT KNOWN: no transaction. Only a SENT stop whose
-        // take is not out now; it ends as what it is (`auto::dismiss`).
+        // THE PERSON PUTS AWAY A STOP WHOSE RESULT IS NOT KNOWN: no transaction. Only a SENT stop of this
+        // device whose take is not out now; it ends as what it is (`auto::dismiss`).
         let record = {
             let mut w = w.borrow_mut();
-            let out = take_out(&w, &id);
+            let (out, device) = (take_out(&w, &id), w.device.clone());
             let Some(stop) = w.stops.iter_mut().find(|s| s.id == id) else {
                 return Ok(Receipt::refused("no stop"));
             };
-            if !auto::dismiss(stop, out, now_s()) {
+            if !auto::dismiss(stop, &device, out, now_s()) {
                 return Ok(Receipt::refused("no stop"));
             }
             stop.clone()

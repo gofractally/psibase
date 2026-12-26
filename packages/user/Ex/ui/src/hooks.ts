@@ -199,7 +199,10 @@ export type Stop = {
     at_least: Quantity;
     state: StopState;
     made: Time;
-    /** The device that armed it and alone may fire it; `here`: this is that device. */
+    /**
+     * The device that armed it and alone may fire it, by itself or at the person's press (`send_stop`), and alone says what
+     * became of an order sent for it; `here`: this is that device.
+     */
     device: string;
     here: boolean;
     /** True while this device has a live picture of the market and would fire it. */
@@ -220,7 +223,8 @@ export type Stop = {
     /**
      * SENT, its order is not on its way now, and WHAT BECAME OF IT IS NOT KNOWN: it is in a block and nothing said what
      * it did (`tx`), or no answer came to it, or the app closed while it was out. Nothing sends it again; the person
-     * may put it away (`dismiss_stop`). False while its order is out, and of every stop that is not SENT.
+     * may put it away (`dismiss_stop`). False while its order is out, and of every stop that is not SENT. SAID ONLY ON
+     * THE STOP'S OWN DEVICE (`here`): on another device its order may be out on that one.
      */
     unknown: boolean;
     /** The account it trades on (absent: SPOT) and which way its trigger is read (absent: STOP). */
@@ -506,7 +510,8 @@ export interface PluginIntents {
     place_stop(stop: StopInput): Promise<Receipt>;
     cancel_stop(id: string): Promise<Receipt>;
     /**
-     * THE PRESS ON A STOP THAT ASKS: one transaction of exactly the order the stop holds, and its receipt. The plugin
+     * THE PRESS ON A STOP THAT ASKS, ON ITS OWN DEVICE (`Stop.here`; another device's is refused, as one there is not):
+     * one transaction of exactly the order the stop holds, and its receipt. The plugin
      * keeps the stop by what the exchange answered (done: DONE; a collection only: it still asks, with `collected`;
      * nothing known, or no answer came: SENT, `unknown`; refused: it still asks). The page keeps no book of it and
      * cancels nothing itself.

@@ -8,7 +8,7 @@ import { about, amount, dayText, pct, shortStamp, stamp, timeText, units } from 
 import { carried, interestADay, lentOut, lentPart, poolSize, sharesWorth } from "../lib/pool";
 import { baseFloor, stopReached } from "../lib/price";
 import { useLive, useSize } from "../lib/use";
-import { FORCED_COVER, NOT_AVAILABLE, type Pending, coverCharge, coverSold, expiryWords, loanLines, marginLine, namedIn, prices, repaidAlone, stopSentWords, stopWords, tokensAlike, usePage } from "../view";
+import { FORCED_COVER, NOT_AVAILABLE, ON_ANOTHER_DEVICE, type Pending, coverCharge, coverSold, expiryWords, loanLines, marginLine, namedIn, prices, repaidAlone, stopSentWords, stopWords, tokensAlike, usePage } from "../view";
 import { Mark } from "./answer";
 import { Of, Pair, Tok } from "./token";
 import { PoolChart } from "./charts";
@@ -174,8 +174,10 @@ function Orders(props: { market: Market; orders: Order[]; extras: OrderExtra[]; 
                         if (!m) return null;
                         const px = prices(m), sell = s.side === "SELL"; // prettier-ignore
                         const waits = s.state === "ARMED" || s.state === "ASK";
-                        const reached = s.state === "ASK" && stopReached(m.pool, s.side, s.trigger);
-                        const state = s.state === "DONE" ? "Done" : s.state === "FAILED" ? "Failed" : s.state === "SENT" ? "Sent" : !s.here ? "On another device" : s.watching ? "Armed" : "Not watching";
+                        // ONLY THE STOP'S OWN DEVICE SENDS ITS ORDER AND SAYS WHAT BECAME OF IT (`Stop.here`): on another device the row has
+                        // neither the press that sends it nor the one that puts it away, and a sent one says where it was sent from.
+                        const reached = s.state === "ASK" && s.here && stopReached(m.pool, s.side, s.trigger);
+                        const state = s.state === "DONE" ? "Done" : s.state === "FAILED" ? "Failed" : s.state === "SENT" ? "Sent" : !s.here ? ON_ANOTHER_DEVICE : s.watching ? "Armed" : "Not watching";
                         // (an order that was sent for it and is not known to be done is said on the row, in a receipt's words)
                         const sent = stopSentWords(s, reached);
                         const does = sent !== null ? { says: sent, whileOpen: null } : stopWords(sell, s.state, s.here, px.text(px.ratio(s.trigger)));
@@ -199,7 +201,7 @@ function Orders(props: { market: Market; orders: Order[]; extras: OrderExtra[]; 
                                     {reached && <button className="mini" data-fire={s.id} onClick={() => void fire()}>Stop reached: {sell ? "sell" : "buy"}?</button>}
                                     {waits && <button className="mini" data-cstop={s.id} onClick={() => void page.act(hooks.cancel_stop(s.id), "Stop cancelled")}>Cancel</button>}
                                     {/* SENT, and what became of its order is not known (the plugin says so, and never while the order is out): nothing sends it again, and the person puts the row away. */}
-                                    {s.unknown && <button className="mini" data-dstop={s.id} onClick={() => void page.act(hooks.dismiss_stop(s.id), "Dismissed")}>Dismiss</button>}
+                                    {s.unknown && s.here && <button className="mini" data-dstop={s.id} onClick={() => void page.act(hooks.dismiss_stop(s.id), "Dismissed")}>Dismiss</button>}
                                 </td>
                             </tr>
                         ); // prettier-ignore

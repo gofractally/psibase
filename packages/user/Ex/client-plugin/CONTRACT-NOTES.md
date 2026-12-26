@@ -347,6 +347,48 @@ confirmed by the owner 2026-12-18). What changed here on that day:
   unknown. On the page: the third sentence not said; said while the
   order is out; "Dismiss" on every sent row; only where there is no
   transaction; calling `cancel_stop`; a dismissed row still listed.
+- ONLY THE STOP'S OWN DEVICE SENDS ITS TAKE AND SAYS WHAT BECAME OF IT
+  (2026-12-26). A stop's record carries the device that placed it
+  (`device`; the view's `here`). Today no record is read on another
+  device: the shared bucket is not built, the table is this device's,
+  and the device's name is a row of the same store. These rules are
+  written ahead of the bucket, beside the plugin's own firing, which was
+  the placing device's alone already (`auto::fire`):
+  - THE PRESS (`send_stop`) is taken on the stop's own device only;
+    another device's stop is refused `no stop` (`auto::press`). BEFORE,
+    a stop placed on one device and pressed on another would have been
+    sent by a device its record does not name. Now the record's device
+    is always the one that sent its take.
+  - `Stop.unknown` is said, and `dismiss_stop` taken, on that device
+    only (`auto::unknown`, `auto::dismiss`). "Its take is not out now"
+    is this module's memory: on another device it says nothing, for the
+    take may be out on the device that sent it. BEFORE, the other device
+    would have said "Sent. No answer came" and offered "Dismiss" while
+    the take was on its way, and a Dismiss there would have written
+    `DISMISSED` over a record its own device was about to end `DONE`.
+  - THE PAGE: on another device a stop that asks has no "Stop reached:
+    ...?" button, and a sent stop's row says "Sent" and "On another
+    device" (the words a waiting stop of another device has as its
+    state) and has no button, whatever the record says of its result.
+  NOT BUILT, FOR WHOEVER BUILDS THE BUCKET: `cancel_stop` does not look
+  at the device. A Cancel pressed on another device writes `CANCELLED`
+  to the record while the placing device, which reads its stops once
+  when the app opens, still holds the stop `ARMED` in memory and would
+  fire it. Folding in a record that changed under an open app is the
+  bucket's own work.
+  TESTS (`tests/auto.rs`):
+  `on_another_device_a_sent_stop_is_not_one_whose_result_is_not_known_and_is_not_put_away_there`,
+  `a_stop_that_asks_is_not_sent_by_a_press_on_another_device`; another
+  device is played as in
+  `a_stop_fires_only_on_the_device_that_armed_it_and_is_watched_whatever_page_is_open`:
+  the same records under another device's name. The page
+  (`ui/src/app.test.tsx`): "on another device a reached stop that asks
+  ...", "a stop sent from another device ...", and the test of a row's
+  words. PLANTED, each run and put back, each red at an assertion of
+  its own. In the plugin: `unknown` said for another device's stop;
+  `dismiss_stop` taken there; the press taken there. On the page: the
+  button that sends drawn there; "Dismiss" drawn there; the result's
+  words said there.
 - RECORDS OF BEFORE STILL READ: `sends`, `collected` and `unread` are
   trailing optionals of `StopRec`, `sends` of `Expiry`.
 - TESTS of the three bullets above (`tests/auto.rs`): a stop sent by the

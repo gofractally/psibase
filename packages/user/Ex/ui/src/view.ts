@@ -222,6 +222,8 @@ const WORDS: Record<string, string> = {
 // What this app does later with no press, in the contract's words (plugin.schema, LIMIT (i)).
 export const WHILE_ANY_DEVICE = "while this app is open on one of your devices";
 export const WHILE_THIS_DEVICE = "while this app is open on this device";
+/** A stop of another device of the person's: the state of one that waits there, and all that is said of one sent from there. */
+export const ON_ANOTHER_DEVICE = "On another device";
 /** An order's time on its row: the app cancels it then (the person's permission, given with the time), or asks then. */
 export function expiryWords(auto: AutoState, at: string): { says: string; whileOpen: string | null } {
     if (auto === "NONE") return { says: "Until cancelled", whileOpen: null };
@@ -396,6 +398,8 @@ export const SUBMITTED: Record<Asked, string> = {
  *   Never a word of a thing sold or bought.
  * - It is SENT with no transaction and its result is not known (`unknown`: no answer came to it, or the app closed
  *   while it was out): it may have gone through, and the row says so. Nothing while its order is still out.
+ * - It is SENT FROM ANOTHER DEVICE (`here` false): that it was, and nothing of its result, which only the device that
+ *   sent it can say (its order may be out there).
  */
-export const stopSentWords = (s: Pick<Stop, "state" | "tx" | "collected" | "unread" | "unknown">, reached: boolean): string | null =>
-    s.state === "ASK" && s.collected !== null && reached ? collectedOnly(s.collected, NOT_PLACED) : s.state !== "SENT" ? null : s.tx !== null ? (s.unread ? RESULT_UNREAD : SUBMITTED.ORDER) : s.unknown ? RESULT_NOT_KNOWN : null;
+export const stopSentWords = (s: Pick<Stop, "state" | "tx" | "collected" | "unread" | "unknown" | "here">, reached: boolean): string | null =>
+    s.state === "ASK" && s.collected !== null && reached ? collectedOnly(s.collected, NOT_PLACED) : s.state !== "SENT" ? null : !s.here ? ON_ANOTHER_DEVICE : s.tx !== null ? (s.unread ? RESULT_UNREAD : SUBMITTED.ORDER) : s.unknown ? RESULT_NOT_KNOWN : null;

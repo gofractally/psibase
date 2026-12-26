@@ -228,9 +228,9 @@ shape! {
     /// A stop kept on this device. Nothing of it is on the chain until it
     /// fires. `state`: ARMED, ASK, SENT, DONE, FAILED, CANCELLED or
     /// DISMISSED (sent, its result never known, and put away by the
-    /// person). `here`: this device armed it and alone may fire it.
-    /// `watching`: this device has a live picture of the market and would
-    /// act on it.
+    /// person). `here`: this device armed it and alone may fire it, by
+    /// itself or at the person's press (`send_stop`). `watching`: this
+    /// device has a live picture of the market and would act on it.
     ///
     /// DONE is said only where the take's own answer said done. `tx`: of
     /// a DONE stop, the transaction that did it; of a SENT stop, a
@@ -247,7 +247,10 @@ shape! {
     /// what it did (`tx`), or no reply came to it, or the app closed while
     /// it was out. Nothing more will be heard of it and nothing sends it
     /// again: the person may put it away (`dismiss_stop`). False of a SENT
-    /// stop while its take is out, and of every other stop.
+    /// stop while its take is out, and of every other stop. SAID ONLY ON
+    /// THE STOP'S OWN DEVICE (`here`): on another device of the person's
+    /// its take may be out on that one, so nothing is said of its result
+    /// there and it is not put away there.
     pub struct Stop {
         pub id: String,
         pub market: u32,
