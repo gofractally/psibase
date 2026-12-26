@@ -4195,7 +4195,91 @@ node asks them is below ("What a check costs a node").
     state delta; the last in words of its own, `wasm configuration: max_stack_bytes is
     N, under its floor of F`, by the function B2d asks with:
     `transaction_context::check_stack_floor`). So B2a to B2d refuse only on a state that
-    came in without that check, as one loaded from a snapshot.
+    came in without that check. WHAT IS LEFT FOR THEM, in three sentences. (i) After
+    the checks at the write, at the state delta, at the header and at the snapshot
+    (below), no state a Rust node holds reaches B2a to B2d, bar a row put by hand while
+    a change of producers is pending (the announcement of the limits waits for the
+    change to end, and with it the node's check of its own state). (ii) They are kept
+    as a second guard, asked by every kind of node as before, and their tests ask them
+    through a door that says what it is: the row is put into the state by the node's
+    own hand before each block and taken out before the block ends, so the block
+    announces nothing (`Chain::hold_proofs_limits_by_hand` in
+    tests/native_functions.rs). (iii) A node that has every one of those entrance
+    checks needs none of the four, and whether they stay is OPEN (below).
+  - WHERE LIMITS ARE HELD: THREE PLACES, ONE FUNCTION (BUILT in the Rust node program;
+    of the three the native node program written in C++ has the first, and the other
+    two follow). The check is `native_functions::check_limits`: the count of execution
+    memories, every member's ceiling, the floor of the stack, in that order, in the
+    same words wherever it is asked. Limits come into a state a node runs code under
+    by three ways, and each asks it:
+    1. A SERVICE'S WRITE of the row, of either table, and a row of a state delta
+       (above).
+    2. A HEADER. A header that changes the side of the verify services states the
+       limits for proofs, and a node writes them from the header alone, where it makes
+       the state of the header as the block arrives and before it executes the block,
+       into the database that the signatures of later blocks are checked with
+       (`BlockHeaderState::next`, `header_validation::update_services`; the loader of a
+       snapshot file advances the same database by the same function, where a change
+       ends). THE RULE, the same for every node:
+       - a header that announces limits other than those in force is refused unless
+         they pass the check of a write of the row of limits for proofs;
+       - limits equal to those in force are not checked again;
+       - a chain starts with the all-zero limits, under which no code runs (so a chain
+         does not go back to them: that is a change, and it is refused).
+
+       The limits are asked before any code of the header is read, and a header that
+       fails on both is refused in the words of its limits. The refusal is the
+       header's own: the block is refused as it arrives, and no state is made of the
+       header. Two tests in tests/replaced_change.rs hold it:
+       `a_header_is_held_to_the_limits_for_proofs_a_block_could_have_written` and
+       `a_block_whose_header_announces_limits_no_block_could_have_written_is_refused_as_it_arrives`.
+       WHAT THIS CLOSES, AND NO MORE. It changes no verdict on a chain a node executes:
+       a node that executes a block refuses a header its own state does not make
+       (`blockId does not match`), and the state never holds a row the write refuses.
+       What it closes is the time before the execution, and above all the case where
+       the check of the block's signature is put off (the node could not run it as the
+       block arrived): there the limits of the header are the only bound on code that
+       nobody has signed for yet, as far as this node knows. No harm from that gap was
+       shown.
+    3. THE STATE OF A SNAPSHOT FILE, whose rows are stored as the file has them. The
+       two rows of limits, those for services and those for proofs, go each as the
+       file's bytes through the check of the write (the form, the key, the limits),
+       after the rows are read and before anything of the file is kept. A file that
+       fails is refused as `Snapshot holds limits no block could have written: ` and
+       the words of the check, and the database is as it was
+       (`a_file_whose_state_holds_limits_no_block_could_have_written_is_refused`).
+
+    A NODE READING ITS OWN STATE asks the same of the limits its state's consensus
+    announces, as a change from the all-zero limits a chain starts with
+    (`header_validation::copy_services`: where a node loads a state, and where the
+    database finishes a revision and writes the rows that signatures are checked
+    with). The rows of a state that blocks made were each held at the put, so this
+    guards rows that came in by a put of the node's own hand: a snapshot's, a test's.
+    There the failure is THE NODE'S OWN (`Error::Storage`, `the state holds limits
+    for proofs that no block could have written: ` and the words): it is no verdict
+    on a block, and a block being executed is not called invalid for it. So a node
+    does not finish a block on a state that would announce such limits. (Where the
+    database writes those rows, a store that is full under the copy is still told as
+    a refusal of what was asked: gofractally/psibase#3380.)
+    (`a_state_whose_consensus_announces_limits_no_block_could_have_written_gives_no_auth_state`,
+    `a_state_with_limits_no_block_could_have_written_is_not_made_final`).
+
+    A table with no row has the default, and THE DEFAULT PASSES ITS OWN CHECK, in
+    both tables and as a header announces it
+    (`the_default_limits_pass_their_own_check`): a later change of a default, of a
+    ceiling or of a floor is held to the others by it.
+
+    OPEN, two lines:
+    - no other row of a snapshot's `native` database is held to the check of its write
+      (gofractally/psibase#3379). What holds a snapshot's rows today is the producers'
+      signatures over the checksum of the state, and nothing of this node's own check;
+      the rows of a state delta do have the check. It is a check the node lacks, not a
+      way in.
+    - B2a to B2d themselves. A node that has every entrance check (the write, the
+      state delta, the header, the snapshot) needs none of the four: no state a block
+      made can reach them, so taking them out would change no block's verdict. It is
+      decided when the native node program written in C++ has the entrance checks;
+      until then they stay, code and rule.
   - THE FLOOR IS A FIGURE OF EACH TABLE, by the same function, and the write of either
     row is held to its own (`limits_are_not_written_with_less_stack_than_an_entry_costs`,
     and the rows of the wasm configuration in
@@ -4227,8 +4311,9 @@ node asks them is below ("What a check costs a node").
     a node that checks refused every transaction with a claim and a node that loads no
     code executed it (SEEN SO, by the rows `no stack: a claim within its budget` and `a
     stack one byte short of the entry: a claim within its budget`: applied, applied,
-    `stack overflow`). The floor at the write closes it for a state that blocks made,
-    and B2d for a state that came in unchecked.
+    `stack overflow`). The floor at the write closes it for a state that blocks made;
+    the same check at the state delta, the header and the snapshot closes every other
+    way in ("Where limits are held", above); B2d is the second guard behind them.
   - The loading path asks B2a to B2c still, by the same functions, of whatever limits a
     code is loaded under, and the compiled code checks the stack at every function. For
     the code a claim names they are the limits B2a to B2d read, so none of the four
@@ -5166,17 +5251,21 @@ pages of an instance not drawn, made with and grown by).
       claims within their budget: applied by all three. (The last is the block that
       showed the two readers of 4.3 apart, under a bound planted on `Transaction` for
       the showing: "One reader decides".)
-    - B2a, B2b AND B2c, TWELVE BLOCKS ON STATES THAT CAME IN UNCHECKED: the chains'
-      limits for proofs are written by the node's own hand (a block's write of them is
-      held to the ceilings and the floors) and hold a stack of 16 MiB and 16 bytes, or
-      0 running services, or 65,537 pages. Under each: a claim within its budget is
+    - B2a, B2b AND B2c, TWELVE BLOCKS UNDER LIMITS NO NODE COMES TO HOLD: the chains'
+      limits for proofs are held by the node's own hand around each block (the test's
+      door `Chain::hold_proofs_limits_by_hand`: put into the state a block starts from,
+      taken out before the block ends; a block's write of them, a row of a state delta,
+      a header and a snapshot are each held to the ceilings and the floors, and a node
+      does not finish a block on a state that announces them) and hold a stack of 16
+      MiB and 16 bytes, or 0 running services, or 65,537 pages. Under each: a claim
+      within its budget is
       refused by all three, in the rule's words; a claim that names no code in the same
       words, so the rule comes before V1. Under the first two also: a claim and the
       budget 0 in B2's words, so the rule comes after B2; no claim, applied by all
       three. Under limits that fail all three, B2a's words; under limits that fail B2b
       and B2c, B2b's: the order among them.
-    - B2d, EIGHT BLOCKS ON STATES THAT CAME IN UNCHECKED: the limits for proofs hold no
-      stack, or 47 bytes, one short of what `called` costs at the least. With no
+    - B2d, EIGHT BLOCKS UNDER SUCH LIMITS, HELD THE SAME WAY: the limits for proofs hold
+      no stack, or 47 bytes, one short of what `called` costs at the least. With no
       stack: a claim within its budget and a claim that names no code are refused by
       all three as `stack overflow` (before V1); a claim and the budget 0 in B2's words
       (after B2); no claim, applied by all three. With 47: the same two claims, and a

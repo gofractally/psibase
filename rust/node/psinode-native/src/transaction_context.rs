@@ -128,9 +128,11 @@ fn has_room(counted: usize, limit: u32) -> bool {
 /// names is the first it counts (`TransactionContext::count_call`): this
 /// is that count's question, of that first code, by the same two
 /// functions. Limits with room for no code refuse it, whatever the code
-/// is. A block's write of the limits is held to a floor of 1, so this
-/// refuses only limits that came into the state without that check, as
-/// with a state loaded from a snapshot.
+/// is. A block's write of the limits is held to a floor of 1, and so is
+/// every other way a row of limits comes into a state a node holds (a row
+/// of a state delta, the state of a snapshot file:
+/// doc/consensus/claims-build.md, 4.3, "Where limits are held"). So this
+/// refuses only a row put into a state by hand: a second guard.
 ///
 /// It reads the limits and a constant of the node, and no byte of any
 /// code. It is asked once for a transaction with claims before any code
@@ -231,9 +233,10 @@ pub fn check_stack_floor(
 /// code the engine compiles, with the cost admission's accounting gave
 /// the function: no function of the node asks it, so this asks the same
 /// accounting. A block's write of the limits is held to the same floor
-/// by the same function ([`check_stack_floor`]), so this refuses only
-/// limits that came into the state without that check, as with a state
-/// loaded from a snapshot.
+/// by the same function ([`check_stack_floor`]), and so is every other
+/// way a row of limits comes into a state a node holds (a row of a state
+/// delta, the state of a snapshot file: 4.3, "Where limits are held"). So
+/// this refuses only a row put into a state by hand: a second guard.
 ///
 /// It is asked once for a transaction with claims before any code of a
 /// claim is looked for (`BlockContext::before_runs`), by every kind of
@@ -744,11 +747,16 @@ impl TransactionContext {
         // that are the node's own (queries, callbacks to node-local
         // services, its run queue): the node's bound.
         //
-        // No limit is above what the row checks accept (`verify_config_row`,
-        // `verify_wasm_config_row`): the pool has
-        // `WasmConfigRow::EXECUTION_MEMORY_SLOTS` slots, which is room for
-        // the execution's own services and those of the other run modes
-        // whatever the rows say.
+        // No limit set here is above what the checks of the rows accept
+        // (`verify_config_row`; `native_functions::check_limits`): each
+        // is taken at its ceiling at the most, whatever a row says. A row
+        // of limits comes into a state a node runs under in three places,
+        // and each asks that one function: a service's write of the row,
+        // a header that changes the limits for proofs, when the node
+        // makes the state of the header, and the state a snapshot file
+        // gives. The pool has `WasmConfigRow::EXECUTION_MEMORY_SLOTS`
+        // slots, which is room for the execution's own services and those
+        // of the other run modes.
         let node_bound = code_limit_of(&self.imp.wasm_config.borrow());
         self.imp.alt_service_limit.set(node_bound);
         match kind {

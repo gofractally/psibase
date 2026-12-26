@@ -215,6 +215,9 @@ impl BlockAuthState {
     }
 
     /// Loads the current state: `revision` is what `prevAuthServices` holds.
+    /// The verify services and the limits for proofs are the current
+    /// consensus's, so that a header which announces them again is no
+    /// change of them (`get_updated_auth_services`).
     pub fn load_current(
         system_context: &SystemContext,
         db: &Database,
@@ -226,7 +229,9 @@ impl BlockAuthState {
             wasm_config: BlockHeaderWasmConfig::default(),
         };
         if let Some(status) = read_status(db)? {
-            result.services = status.consensus.current.services;
+            let current = status.consensus.current;
+            result.services = current.services;
+            result.wasm_config = current.wasmConfig;
         }
         Ok(result)
     }

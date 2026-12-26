@@ -20,7 +20,7 @@ use psibase::{
     SignedTransaction, Transaction, TransactionTrace,
 };
 use psinode_native::block_context::BlockContext;
-use psinode_native::db::{ConstRevisionPtr, SharedDatabase, WriterPtr};
+use psinode_native::db::{ConstRevisionPtr, Database, SharedDatabase, WriterPtr};
 use psinode_native::db_mode::DbMode;
 use psinode_native::prover::FixedProver;
 use psinode_native::system_context::SystemContext;
@@ -89,6 +89,9 @@ struct Chain {
     revision: ConstRevisionPtr,
     /// The last block this chain made or applied.
     last: Option<psibase::Block>,
+    /// Limits for proofs that no block could have written, held by hand
+    /// around each block ([`Chain::hold_proofs_limits_by_hand`]).
+    proofs_limits_by_hand: Option<psibase::WasmConfigRow>,
 }
 
 fn conf() -> AccountNumber {
@@ -184,6 +187,7 @@ impl Chain {
             last_cause: None,
             revision,
             last: None,
+            proofs_limits_by_hand: None,
         };
         chain.genesis(debug, transact, conformance)?;
         Ok(chain)
@@ -202,11 +206,67 @@ impl Chain {
     }
 
     fn finish(&mut self, bc: Rc<BlockContext>) {
+        // (limits held by hand are taken out before the block ends)
+        if self.proofs_limits_by_hand.is_some() {
+            bc.db
+                .kv_remove(
+                    psibase::WasmConfigRow::DB,
+                    &psibase::WasmConfigRow::key(psibase::PROOF_WASM_CONFIG_TABLE),
+                )
+                .unwrap();
+        }
         let (revision, _) = bc
             .write_revision(&FixedProver::new(Vec::new()), &Claim::default(), None)
             .unwrap();
         self.revision = revision;
         self.last = Some(bc.current.borrow().clone());
+        drop(bc);
+        self.put_limits_held_by_hand();
+    }
+
+    /// A STATE WHOSE LIMITS FOR PROOFS NO BLOCK COULD HAVE WRITTEN, for
+    /// the rules that are asked of such limits before a claim's code runs
+    /// (4.3, B2a to B2d).
+    ///
+    /// A NODE HOLDS NO SUCH STATE. A service's write of the row is
+    /// refused; so is a header that announces such limits, and a snapshot
+    /// file whose state has them; and a node does not finish a block on a
+    /// state that would announce them: that is its own failure
+    /// (`header_validation::copy_services`,
+    /// `a_state_with_limits_no_block_could_have_written_is_not_made_final`
+    /// in tests/replaced_change.rs). So the row is held here BY THE NODE'S
+    /// OWN HAND AROUND EACH BLOCK of this chain: it is put into the state
+    /// a block starts from, with no block (where the proofs of the block's
+    /// transactions are checked, and where they run), and taken out again
+    /// before the block ends, so that the block announces nothing. What is
+    /// asked of the limits while a block runs is what the tests that use
+    /// this are about; the state itself is one no node comes to hold.
+    fn hold_proofs_limits_by_hand(&mut self, limits: &psibase::WasmConfigRow) {
+        assert!(self.proofs_limits_by_hand.is_none());
+        self.proofs_limits_by_hand = Some(limits.clone());
+        self.put_limits_held_by_hand();
+    }
+
+    fn put_limits_held_by_hand(&mut self) {
+        let Some(limits) = &self.proofs_limits_by_hand else {
+            return;
+        };
+        let database = Database::new(
+            self.system_context.shared_database.clone(),
+            self.revision.clone(),
+        );
+        let _session = database.start_write(self.writer.clone()).unwrap();
+        let key = psibase::WasmConfigRow::key(psibase::PROOF_WASM_CONFIG_TABLE);
+        // (the state has no row of its own that would have to be given
+        // back: with none, a table has the default)
+        assert!(database
+            .kv_get::<psibase::WasmConfigRow, _>(psibase::WasmConfigRow::DB, &key)
+            .unwrap()
+            .is_none());
+        database
+            .kv_put(psibase::WasmConfigRow::DB, &key, limits)
+            .unwrap();
+        self.revision = database.get_modified_revision().unwrap();
     }
 
     fn genesis(
@@ -8668,8 +8728,9 @@ fn a_node_that_applies_a_block_holds_its_transactions_to_their_budgets() {
 ///   budget covers a setup for each claim; B2a to B2d: the chain's limits
 ///   for proofs hold a stack the engine allows, room for the code a claim
 ///   names, no more pages than a memory has, and the stack the entry of a
-///   claim's code costs at least (which only a state that came in
-///   unchecked fails: twenty of the last twenty-three blocks);
+///   claim's code costs at least (which only limits held by hand fail,
+///   `Chain::hold_proofs_limits_by_hand`: twenty of the last twenty-three
+///   blocks);
 /// * V1 to V3 of each claim, in the order of the claims (3.2): the claim
 ///   names code, and code this chain holds;
 /// * of G6 (4.2), the two parts that need no run: a transaction that
@@ -8744,7 +8805,16 @@ fn a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_r
     let twin_with = |name: &str, proofs_limits: Option<&psibase::WasmConfigRow>| -> Twin {
         let mut on = Changing::new(name);
         if let Some(limits) = proofs_limits {
-            put_limits(&mut on.chain, psibase::PROOF_WASM_CONFIG_TABLE, limits);
+            // Limits a block could have written are written, by the
+            // node's own hand, as a block's write leaves them. Others a
+            // node holds in no state: they are held by hand around each
+            // block (`Chain::hold_proofs_limits_by_hand`).
+            let table = psibase::PROOF_WASM_CONFIG_TABLE;
+            if psinode_native::native_functions::check_limits(table, limits).is_ok() {
+                put_limits(&mut on.chain, table, limits);
+            } else {
+                on.chain.hold_proofs_limits_by_hand(limits);
+            }
         }
         let endless = stored_checker(&mut on.chain, "", "(loop $again (br $again))");
         let refusing = stored(
@@ -9199,9 +9269,11 @@ fn a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_r
         ),
     ];
     // UNDER OTHER LIMITS FOR PROOFS. First ON A STATE THAT CAME IN
-    // UNCHECKED (as one loaded from a snapshot: the row is written by the
-    // node's own hand, where a block's write of it is held to the ceiling
-    // and the floor), whose limits for proofs hold a stack the engine's
+    // UNCHECKED (the row is held by the node's own hand around each
+    // block, `Chain::hold_proofs_limits_by_hand`, which says why no state
+    // a node holds has it: a block's write of it is held to the ceiling
+    // and the floor, and so is every other way in), whose limits for
+    // proofs hold a stack the engine's
     // native stack does not allow (B2a), or room for no running code at
     // all (B2b), or more pages than a memory of 32-bit addresses has
     // (B2c), or more than one of these, or less stack than the entry of

@@ -1380,8 +1380,16 @@ fn a_confirm_without_a_quorum_is_not_the_finality_of_a_change() {
 // (`block_context.rs`, `update_auth_services`). The two tests below show
 // what the node does with such a chain today. They fix nothing.
 
+/// `consensus` with other limits for proofs, which a block could have
+/// written: those of a table with no row, with this many execution
+/// memories. (A header that changes the limits is held to that:
+/// `header_validation::check_announced_limits`. The scripted chains
+/// themselves announce none, as the consensus a chain starts with.)
 fn with_wasm_config(mut consensus: Consensus, memories: u32) -> Consensus {
-    consensus.wasmConfig.numExecutionMemories = memories;
+    consensus.wasmConfig = psibase::BlockHeaderWasmConfig {
+        numExecutionMemories: memories,
+        vmOptions: psibase::WasmConfigRow::default().vmOptions,
+    };
     consensus
 }
 

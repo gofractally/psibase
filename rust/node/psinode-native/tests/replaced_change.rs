@@ -997,11 +997,16 @@ fn a_block_whose_header_announces_limits_no_block_could_have_written_is_refused_
     };
     // What a node makes of the block when it arrives: `None`, it is
     // taken (the state of its header is made); or what it is refused
-    // with.
+    // with. Each block arrives ONCE: a block whose header was refused is
+    // one the node knows from then on (it has the block's bytes and no
+    // state for it, as after every refusal of a header), and the same
+    // block arriving again is answered as known, which is no refusal.
     let arrives = |node: &mut Producing, block: &SignedBlock| -> Option<String> {
         let id = BlockInfo::new(block.block.header.clone()).blockId;
         match node.chain.insert_block(block.clone()) {
-            Ok(_) => {
+            Ok((state, new)) => {
+                assert!(new, "the block arrives for the first time");
+                assert_eq!(state, Some(id));
                 assert!(node.chain.get_state(&id).is_some());
                 None
             }
@@ -1035,9 +1040,14 @@ fn a_block_whose_header_announces_limits_no_block_could_have_written_is_refused_
             .into_iter()
             .find(|(what, ..)| *what == "a table over its ceiling")
             .unwrap();
+        // (a block of its own, by one more execution memory, which
+        // passes: the block with the table alone arrives below)
+        let mut block = announcing(change);
+        let consensus = block.block.header.newConsensus.as_mut().unwrap();
+        consensus.wasmConfig.numExecutionMemories += 1;
         let put_off = node.chain.signature_checks_put_off;
         store_fault::arm("signature-arrival!engine", 1);
-        let outcome = arrives(&mut node, &announcing(change));
+        let outcome = arrives(&mut node, &block);
         assert_eq!(
             node.chain.signature_checks_put_off,
             put_off + 1,

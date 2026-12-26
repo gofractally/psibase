@@ -176,9 +176,10 @@ fn get_code(tc: &TransactionContext, service: AccountNumber) -> Result<(CodeRow,
 /// budget within 160 MiB, under every code version
 /// (doc/consensus/tail-calls.md, section 5). That says `max_stack_bytes`
 /// is at most 16 MiB, which the ceiling of that limit says already
-/// wherever a chain's limits are written in a block. So this refuses only
-/// a setting that came into the state without that check, as with a state
-/// loaded from a snapshot.
+/// wherever a row of limits comes into a state a node holds: a block's
+/// write of it, a row of a state delta, the state of a snapshot file
+/// (doc/consensus/claims-build.md, 4.3, "Where limits are held"). So this
+/// refuses only a row put into a state by hand: a second guard.
 ///
 /// It reads the limits and constants of the engine, and no byte of any
 /// code. It is asked where a code is about to be loaded
@@ -203,9 +204,10 @@ pub fn check_stack_setting(options: &VMOptions) -> Result<()> {
 /// says that `max_pages` is at most the 65,536 pages a memory of 32-bit
 /// addresses has, and that `max_stack_bytes` fits a signed 32-bit number
 /// (which [`check_stack_setting`] says already, and more). A block's write
-/// of a chain's limits is held to both, so this refuses only limits that
-/// came into the state without that check, as with a state loaded from a
-/// snapshot.
+/// of a chain's limits is held to both, and so is every other way a row
+/// of limits comes into a state a node holds (a row of a state delta, the
+/// state of a snapshot file: 4.3, "Where limits are held"). So this
+/// refuses only a row put into a state by hand: a second guard.
 ///
 /// Admission asks it of whatever limits a code is admitted under, where
 /// the code is loaded, in these words. Of the limits for proofs it is

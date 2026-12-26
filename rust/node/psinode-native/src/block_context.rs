@@ -2038,8 +2038,10 @@ impl BlockContext {
     /// * B2a to B2d: the chain's limits for proofs hold a stack the engine
     ///   allows, room for the code a claim names, a configuration the
     ///   first stage of admission takes, and the stack the entry of a
-    ///   claim's code costs at the least (they fail only on a state that
-    ///   came in unchecked);
+    ///   claim's code costs at the least (a second guard: they fail only
+    ///   on a row of limits put into a state by hand, since every way a
+    ///   row comes into a state a node holds asks the same; 4.3, "Where
+    ///   limits are held");
     /// * B3 and B4: each claim's run uses at most what the budget leaves
     ///   after the setups, `R`, and the runs together use at most `R`.
     ///
