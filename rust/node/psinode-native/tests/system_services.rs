@@ -85,12 +85,21 @@ impl Chain {
         boot: impl FnOnce(&Rc<BlockContext>),
     ) -> Chain {
         let scratch = Scratch::new(name);
-        let shared = SharedDatabase::open(
-            &scratch.join("node"),
-            &DatabaseConfig::with_sizes(1 << 27),
-            OpenMode::CreateNew,
-        )
-        .unwrap();
+        // `max_bytes`: a store reserves address space for the largest size
+        // its file may reach, and with no limit given that is tens of TiB
+        // of the 128 TiB a process has. With this file's tests side by
+        // side, a chain each, the space was used up (127.1 TiB reserved
+        // when it was measured), and the next large allocation ended the
+        // process in a trap inside the system's allocator, in whichever
+        // test came then: two runs of eleven on eighteen threads. A chain
+        // here is a few MB. (As `open_node` of
+        // psinode/tests/consensus_sim/harness.rs does, for the same.)
+        let config = DatabaseConfig {
+            max_bytes: 1 << 30,
+            ..DatabaseConfig::with_sizes(1 << 27)
+        };
+        let shared =
+            SharedDatabase::open(&scratch.join("node"), &config, OpenMode::CreateNew).unwrap();
         let mut system_context =
             SystemContext::new(shared.clone(), WasmCache::new(16, None).unwrap());
         // (the events of a block stay in its context, for the tests that
