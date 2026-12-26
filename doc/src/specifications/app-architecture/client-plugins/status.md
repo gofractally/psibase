@@ -59,6 +59,9 @@ Keep each entry with its test coverage and outstanding gaps.
   every time, from neither of its two memories of a plugin's queries, and hands an empty list
   (a 2xx of bytes with no body) on as zero bytes
   (`plugin/checkers-request.test.ts`, `plugin/empty-bytes.test.ts`: the browser's request played).
+  A prepared query (pql) of such a plugin goes by the http plugin's `post-pql`: the bytes to
+  `/pql` of the plugin's own service as `application/x-pql`, the answer's bytes handed back
+  (`plugin/pql-request.test.ts`); asked by auth-sig's plugin for an account's record.
   With a played node or a played host only: NOT yet run through the built `supervisor.wasm`,
   against a node or in a browser. _Not built:_ `clpsi`'s answer to the call.
 
