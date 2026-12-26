@@ -1,8 +1,8 @@
 //! The deployment root at the end of a block (gofractally/psibase#3374,
 //! doc/consensus/deployment-directory.md), on real block contexts and real
 //! fork databases: what the node makes of the code row and the row of
-//! code entries of each account a block wrote, and what it does when a row
-//! of its own tree is damaged.
+//! code entries of each account a block wrote, what it does when a row of
+//! its own tree is damaged, and what the end of a block looks at and costs.
 //!
 //! The chain: a first block whose one service is a `transact` with the
 //! privilege that puts and removes the rows of the `native` database a
@@ -32,6 +32,7 @@ use psibase::{
     DbId, GenesisActionData, GenesisService, SignedBlock, SignedTransaction, Tapos, Transaction,
 };
 use psinode_native::db::{Database, SharedDatabase};
+use psinode_native::deployments::{work, Work};
 use psinode_native::fork_db::{ForkDb, ForkError};
 use psinode_native::system_context::SystemContext;
 use psinode_native::vm_engine::WasmCache;
@@ -579,6 +580,9 @@ const TRANSACT: &str = r#"
 enum Op {
     Put(Vec<u8>, Vec<u8>),
     Remove(Vec<u8>),
+    /// The transaction fails here: what it wrote is undone and it is not
+    /// in the block.
+    Fail,
 }
 
 fn signed(transaction: Transaction) -> SignedTransaction {
@@ -625,6 +629,7 @@ fn script(n: u32, ops: &[Op]) -> SignedTransaction {
                 data.extend_from_slice(&[2, key.len() as u8]);
                 data.extend_from_slice(key);
             }
+            Op::Fail => data.push(3),
         }
     }
     data.push(0);
@@ -1160,4 +1165,234 @@ fn a_damaged_row_of_the_tree_stops_the_node_and_judges_no_block() {
     check(&a, &fifth, "the producer's block, with the row mended");
     assert_eq!(b.receive(&fifth), Ok(Some(id_of(&fifth))));
     check(&b, &fifth, "the follower, at the producer's head");
+}
+
+// ── What the end of a block looks at, and what it costs ─────────────────────
+
+/// What the ends of blocks did on this thread since `before`.
+fn since(before: Work) -> Work {
+    let now = work();
+    Work {
+        candidates: now.candidates - before.candidates,
+        row_reads: now.row_reads - before.row_reads,
+        tree_reads: now.tree_reads - before.tree_reads,
+        tree_writes: now.tree_writes - before.tree_writes,
+    }
+}
+
+/// WHAT AN UNDONE TRANSACTION WROTE IS NOT LOOKED AT. A transaction that
+/// puts a code row and a row of code entries, removes another account's
+/// two rows and then fails is not in the block, and the end of the block
+/// does nothing for it: no account's rows are read and no row of the tree.
+/// Between two such transactions, one that is kept: its account is looked
+/// at and no other.
+#[test]
+fn an_undone_transaction_leaves_no_account_to_look_at() {
+    let mut node = Node::new("undone");
+    node.produce(Vec::new());
+    let [alice, bob, carol, dave] = ["alice", "bob", "carol", "dave"].map(named);
+    let third = node.produce(vec![script(
+        1,
+        &[
+            put_code(alice, [0x11; 32], 0, 1),
+            put_entries(alice, &[(1, [0x12; 32])]),
+        ],
+    )]);
+    assert_eq!(scripts(&third), 1);
+    let root = check(&node, &third, "one account");
+    let rows = table(&node.native());
+
+    let undone = |n: u32| {
+        script(
+            n,
+            &[
+                put_code(bob, [0x21; 32], 0, 1),
+                put_entries(carol, &[(1, [0x31; 32]), (7, [0x37; 32])]),
+                remove_code(alice),
+                put_entries(alice, &[]),
+                Op::Fail,
+            ],
+        )
+    };
+    let before = work();
+    let fourth = node.produce(vec![undone(2)]);
+    assert_eq!(scripts(&fourth), 0, "a transaction that fails is not kept");
+    assert_eq!(
+        since(before),
+        Work::default(),
+        "the end of the block looked at nothing"
+    );
+    assert_eq!(hex(&check(&node, &fourth, "one undone")), hex(&root));
+    assert_eq!(table(&node.native()), rows);
+
+    let before = work();
+    let fifth = node.produce(vec![
+        undone(3),
+        script(4, &[put_code(dave, [0x41; 32], 0, 1)]),
+        undone(5),
+    ]);
+    assert_eq!(scripts(&fifth), 1, "the one between is kept");
+    let did = since(before);
+    assert_eq!(
+        (did.candidates, did.row_reads),
+        (1, 2),
+        "the kept transaction's account and no other: {did:?}"
+    );
+    check(&node, &fifth, "one kept between two undone");
+    let native = node.native();
+    let has_leaf = |account: u64| native.contains_key(&node_key(64, account));
+    assert_eq!(
+        [alice, bob, carol, dave].map(has_leaf),
+        [true, false, false, true]
+    );
+}
+
+/// A ROW THAT IS AS IT WAS WRITES NOTHING. A block that puts again, byte
+/// for byte, the code rows and the rows of code entries it finds, and a
+/// block that removes rows in one transaction and puts them back in the
+/// next, look at those accounts (two reads each) and put or remove no row
+/// of the tree: not the root row, not a fork, not a leaf. The header has
+/// the root of the block before.
+#[test]
+fn a_row_put_back_as_it_was_writes_no_row_of_the_tree() {
+    let mut node = Node::new("as-it-was");
+    node.produce(Vec::new());
+    let [alice, bob, carol, dave] = ["alice", "bob", "carol", "dave"].map(named);
+    let rows = [
+        put_code(alice, [0x11; 32], 0, 1),
+        put_entries(alice, &[(1, [0x12; 32]), (2, [0x13; 32])]),
+        put_code(bob, [0x21; 32], 0, 1),
+        put_code(carol, [0x31; 32], 0, 1),
+        put_entries(dave, &[(7, [0x47; 32])]),
+    ];
+    let third = node.produce(vec![script(1, &rows)]);
+    assert_eq!(scripts(&third), 1);
+    let root = check(&node, &third, "four accounts");
+    let tree_rows = table(&node.native());
+    assert_eq!(
+        tree_rows.len(),
+        1 + 5 + 4,
+        "five leaves with the first block's"
+    );
+
+    let before = work();
+    let fourth = node.produce(vec![script(2, &rows)]);
+    assert_eq!(scripts(&fourth), 1, "the same rows were put again");
+    let did = since(before);
+    assert_eq!(
+        (did.candidates, did.row_reads, did.tree_writes),
+        (4, 8, 0),
+        "{did:?}"
+    );
+    assert_eq!(
+        fourth.block.header.deploymentRoot,
+        third.block.header.deploymentRoot
+    );
+    assert_eq!(hex(&check(&node, &fourth, "put again")), hex(&root));
+    assert_eq!(table(&node.native()), tree_rows);
+
+    let before = work();
+    let fifth = node.produce(vec![
+        script(
+            3,
+            &[
+                remove_code(bob),
+                put_entries(dave, &[]),
+                put_entries(alice, &[(1, [0x12; 32])]),
+            ],
+        ),
+        script(4, &[rows[2].clone(), rows[4].clone(), rows[1].clone()]),
+    ]);
+    assert_eq!(scripts(&fifth), 2, "removed, and put back");
+    let did = since(before);
+    assert_eq!(
+        (did.candidates, did.row_reads, did.tree_writes),
+        (3, 6, 0),
+        "{did:?}"
+    );
+    assert_eq!(hex(&check(&node, &fifth, "put back")), hex(&root));
+    assert_eq!(table(&node.native()), tree_rows);
+}
+
+/// THE END OF A BLOCK IS BOUNDED BY THE ACCOUNTS ITS KEPT TRANSACTIONS
+/// WROTE. For the block: one read of the root row and at most one write
+/// of it. For each account whose code row or row of code entries a kept
+/// transaction wrote: two row reads, at most 64 reads of forks, one write
+/// of the leaf's row and at most 64 of forks. A block that wrote no such
+/// row does nothing at all. The deepest tree there can be shows the bound
+/// is met and is not passed: the account of all ones beside the 64
+/// accounts that part from it at one bit each, a fork at every bit.
+#[test]
+fn the_end_of_a_block_is_bounded_by_the_accounts_it_wrote() {
+    let mut node = Node::new("bound");
+    node.produce(Vec::new());
+    let deep = u64::MAX;
+    let beside: Vec<u64> = (0..64).map(|bit| deep ^ (1 << bit)).collect();
+    let mut rows = vec![put_code(deep, [0xee; 32], 0, 1)];
+    rows.extend(
+        beside
+            .iter()
+            .map(|account| put_code(*account, [0xe0; 32], 0, 1)),
+    );
+    let third = node.produce(vec![script(1, &rows)]);
+    assert_eq!(scripts(&third), 1);
+    check(&node, &third, "the deepest tree");
+
+    // A block that writes none of the rows.
+    let before = work();
+    let fourth = node.produce(Vec::new());
+    assert_eq!(since(before), Work::default());
+    assert_eq!(
+        fourth.block.header.deploymentRoot,
+        third.block.header.deploymentRoot
+    );
+
+    // One account, under 64 forks, changed: the root row and the 64 forks
+    // read; the leaf, the 64 forks and the root row put.
+    let full = Work {
+        candidates: 1,
+        row_reads: 2,
+        tree_reads: 1 + 64,
+        tree_writes: 1 + 64 + 1,
+    };
+    let before = work();
+    let fifth = node.produce(vec![script(2, &[put_code(deep, [0xef; 32], 0, 1)])]);
+    assert_eq!(scripts(&fifth), 1);
+    assert_eq!(since(before), full, "a leaf under 64 forks changed");
+    check(&node, &fifth, "a leaf under 64 forks changed");
+
+    // The same account written by three kept transactions is one account.
+    let before = work();
+    let sixth = node.produce(vec![
+        script(3, &[put_code(deep, [0xe1; 32], 0, 1)]),
+        script(4, &[put_code(deep, [0xe2; 32], 0, 1)]),
+        script(5, &[put_code(deep, [0xe3; 32], 0, 1)]),
+    ]);
+    assert_eq!(scripts(&sixth), 3);
+    assert_eq!(since(before), full, "one account, written three times");
+    check(&node, &sixth, "one account, written three times");
+
+    // Its removal: the leaf's row and the fork above it removed, the 63
+    // forks above that and the root row put.
+    let before = work();
+    let seventh = node.produce(vec![script(6, &[remove_code(deep)])]);
+    assert_eq!(scripts(&seventh), 1);
+    assert_eq!(since(before), full, "a leaf under 64 forks removed");
+    check(&node, &seventh, "a leaf under 64 forks removed");
+
+    // Five accounts in one block: within five times the bound for one.
+    let before = work();
+    let five: Vec<Op> = [deep, beside[0], beside[21], beside[42], beside[63]]
+        .iter()
+        .map(|account| put_code(*account, [0xf5; 32], 0, 1))
+        .collect();
+    let eighth = node.produce(vec![script(7, &five)]);
+    assert_eq!(scripts(&eighth), 1);
+    let did = since(before);
+    assert_eq!((did.candidates, did.row_reads), (5, 10), "{did:?}");
+    assert!(
+        did.tree_reads <= 1 + 5 * 64 && did.tree_writes <= 1 + 5 * 65,
+        "{did:?}"
+    );
+    check(&node, &eighth, "five accounts in one block");
 }
