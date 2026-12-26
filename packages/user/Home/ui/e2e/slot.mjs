@@ -27,6 +27,9 @@
 //   a link to another page of the app    the frame does not load it by itself: the library asks the dock
 //                                        (`go`), the dock loads it in the frame, and the page arrives
 //   a `go` to somewhere else             another app's address, another host: refused, and the page says so
+//   "Erase what this browser kept"       is in Home's settings and nowhere else: the one frame of the supervisor's
+//                                        host that the dock holds erases, in its own storage, and "Erased" is said
+//                                        only once that frame's document keeps nothing (gofractally/psibase#3342)
 //
 // THE TEST APP is a document the node serves at every host (`/common/chainid`) at the host of an app the account
 // has in its dock (SLOT_APP, default `tokens`), with this script's harness run in it: it uses `dock` of the node's
@@ -108,8 +111,8 @@ await context.addInitScript(
     [HARNESS, APP, HOME],
 );
 
-// The slow picture is answered by this walk, two seconds after it is asked for (in its own step, the last: while a
-// walk answers requests itself the browser's own headers of the others are not all reported to it).
+// The slow picture is answered by this walk, two seconds after it is asked for (in its own step, after every step that
+// reads them: while a walk answers requests itself the browser's own headers of the others are not all reported to it).
 const SLOW_MS = 2000;
 // WHEN THE DOCK GAVE A FRAME ITS ADDRESS, AND WHEN IT UNCOVERED IT (the dock's own mark on the frame, `data-waiting`,
 // which keeps it out of sight: dock.css), by the dock page's own clock.
@@ -212,6 +215,34 @@ const dockAt = async (place) => {
 /** Every step after the first is run whatever the one before it showed: each holds something of its own. */
 const each = (label, fn) => step(p, label, fn, false);
 const ready = (mode) => (f) => f.evaluate((m) => window.slot?.mode === m && window.slot.ready === true, mode);
+/**
+ * A PRESS AS A PERSON MAKES IT: the control is drawn, it is in the window (scrolled to, as a person scrolls), it is
+ * the thing drawn at the point pressed, and the pointer goes down and up there.
+ */
+const pressSeen = async (selector, what) => {
+    const control = page.locator(selector).first();
+    await control.waitFor({ state: "visible", timeout: T });
+    await control.scrollIntoViewIfNeeded();
+    // (A panel slides in: the control is looked at where it comes to rest, as a person waits for it.)
+    let box = await control.boundingBox();
+    for (const end = Date.now() + 3000; Date.now() < end; ) {
+        await page.evaluate(() => new Promise((drawn) => requestAnimationFrame(() => requestAnimationFrame(drawn))));
+        const next = await control.boundingBox();
+        const still = !!box && !!next && box.x === next.x && box.y === next.y && box.width === next.width && box.height === next.height;
+        box = next;
+        if (still) break;
+    }
+    const view = page.viewportSize();
+    check(box && box.x >= 0 && box.y >= 0 && box.x + box.width <= view.width && box.y + box.height <= view.height, `${what} is not in the window: ${JSON.stringify(box)} of ${JSON.stringify(view)}`);
+    const x = box.x + box.width / 2;
+    const y = box.y + box.height / 2;
+    const there = await control.evaluate((e, [x, y]) => {
+        const at = document.elementFromPoint(x, y);
+        return !!at && (e === at || e.contains(at));
+    }, [x, y]);
+    check(there, `${what}: something else is drawn over it`);
+    await page.mouse.click(x, y);
+};
 
 await step(p, `${A} signs up; the test app's page (${APP}${at("plain")}) is opened in the dock and comes up in its slot, greeted: no note of the dock's over it`, async () => {
     await signUpAtWww(p, A);
@@ -540,6 +571,258 @@ await each(`A PAGE WITH A SLOW PICTURE (answered after ${SLOW_MS} ms) is uncover
     check(ms < SLOW_MS, `the slot was uncovered ${ms} ms after the dock gave the frame its address: it waited for the picture (${SLOW_MS} ms)`);
     console.log(`     measured: frame given its address -> uncovered: ${ms} ms (the picture arrived ${Math.round(shownBeforePicture)} ms into the frame's document)`);
     return `uncovered after ${ms} ms`;
+});
+
+// "ERASE WHAT THIS BROWSER KEPT" (gofractally/psibase#3342). What the person and their apps saved on this device is
+// kept by the supervisor in the storage of THE ONE FRAME OF ITS HOST THAT THE DOCK HOLDS, and that frame erases it, at
+// the dock's word, from the one press in Home's settings. The sign-in page offers no erasing any more: a page of its
+// own may be given storage of its own by the browser, and would erase a copy.
+//
+// HELD BY WHAT THAT FRAME'S DOCUMENT KEEPS, READ INSIDE IT, in both modes: by its own doors for a test (Supervisor
+// host-entry.ts `outsideHosts`, `backgroundSends`) and from its own storage for the plugins' tables. Where the browser
+// keeps a frame's storage apart (`APART`) that is the storage kept for the dock's page, and the same document reads
+// and erases it. (What the rig does not reach there: Vault e2e/partitioned.mjs keeps a document's storage apart and not
+// a worker's, so what the supervisor's worker stores itself is not what is read in that mode.)
+//
+// THE LAST STEP: after it nothing the walk's account saved on this device is left. It reads no request's headers, and
+// the step before it has taken its own answering of requests away.
+/** The tables' database of the supervisor's host (Supervisor host/storage-keys.ts `HOST_TABLES_DB`), and its one store. */
+const TABLES = "psibase-client-plugin-tables";
+/** A host of files that is nobody's: the line the walk puts in the supervisor's list for the test app. */
+const WALK_HOST = `x-files.slot-walk-${A}.example`;
+/** The one frame of the supervisor's host that the dock's page holds (Home carry.ts `startCarrier`), by the element's own id, once it has said hello. */
+const hostFrame = async () => {
+    const element = await page.waitForSelector('#iframe-client-host[data-ready="1"]', { state: "attached", timeout: T });
+    const f = await element.contentFrame();
+    check(f && f.url().startsWith(`${SUPERVISOR}/host.html`), `the dock's frame of the supervisor's host is at ${f?.url()}`);
+    return f;
+};
+/**
+ * WHAT THE FRAME'S DOCUMENT KEEPS, read inside it: the rows of the plugins' tables (of every account), and for the
+ * walk's account its list of outside hosts and its background switches. A database that is not there is not asked
+ * for by name; one that is, is opened as the host opens it.
+ */
+const keptIn = (f) =>
+    f.evaluate(
+        async ([who, tables]) => {
+            const rows = !(await indexedDB.databases()).some((d) => d.name === tables)
+                ? 0
+                : await new Promise((resolve, reject) => {
+                      const open = indexedDB.open(tables, 1);
+                      open.onupgradeneeded = () => open.result.createObjectStore("rows");
+                      open.onerror = () => reject(open.error);
+                      open.onsuccess = () => {
+                          const db = open.result;
+                          db.onversionchange = () => db.close();
+                          const count = db.transaction("rows", "readonly").objectStore("rows").count();
+                          count.onsuccess = () => (db.close(), resolve(count.result));
+                          count.onerror = () => (db.close(), reject(count.error));
+                      };
+                  });
+            return { rows, hosts: (await window.outsideHosts.list(who)).map((l) => `${l.app}: ${l.host}`), switches: (await window.backgroundSends.list(who)).map((s) => s.app) };
+        },
+        [A, TABLES],
+    );
+/** The walk's own three things, put in the frame's storage by the frame's document: a line, a switch, and a row as a plugin's table holds one ([chain id, user, app, table, key]). */
+const putIn = (f) =>
+    f.evaluate(
+        async ([who, app, host, tables]) => {
+            await window.outsideHosts.set(who, app, app, host, true);
+            await window.backgroundSends.set(who, app, true);
+            const chain = await fetch("/common/chainid", { credentials: "same-origin" }).then((r) => r.json());
+            await new Promise((resolve, reject) => {
+                const open = indexedDB.open(tables, 1);
+                // (Never made: made as the host makes it, Supervisor host/tables.ts.)
+                open.onupgradeneeded = () => open.result.createObjectStore("rows");
+                open.onerror = () => reject(open.error);
+                open.onsuccess = () => {
+                    const db = open.result;
+                    db.onversionchange = () => db.close();
+                    const tx = db.transaction("rows", "readwrite");
+                    tx.objectStore("rows").put("put there by the slot walk", [chain, who, app, "slot-walk", "00"]);
+                    tx.oncomplete = () => (db.close(), resolve());
+                    tx.onerror = tx.onabort = () => (db.close(), reject(tx.error));
+                };
+            });
+        },
+        [A, APP, WALK_HOST, TABLES],
+    );
+/**
+ * THE RIG THAT SHOWS "ERASED" COMES ONLY AFTER: the frame's tables are held in ONE TRANSACTION OF THE WALK'S, kept
+ * going by asking it how many rows there are, again and again, until it is let go. An erasing empties those rows
+ * first, in a transaction of its own, which the browser does not start while this one goes on: the frame cannot
+ * answer the dock until the walk lets go. `turns` counts the askings; `rows` is the last answer.
+ */
+const holdTables = (f) =>
+    f.evaluate(
+        (tables) =>
+            new Promise((resolve, reject) => {
+                const open = indexedDB.open(tables, 1);
+                open.onupgradeneeded = () => open.result.createObjectStore("rows");
+                open.onerror = () => reject(open.error);
+                open.onsuccess = () => {
+                    const db = open.result;
+                    db.onversionchange = () => db.close();
+                    const tx = db.transaction("rows", "readwrite");
+                    const store = tx.objectStore("rows");
+                    const held = (window.__slotHold = { on: true, turns: 0, rows: -1, over: false });
+                    const turn = () => {
+                        const count = store.count();
+                        count.onsuccess = () => {
+                            held.rows = count.result;
+                            held.turns++;
+                            if (held.on) turn();
+                        };
+                    };
+                    tx.oncomplete = tx.onabort = () => ((held.over = true), db.close());
+                    turn();
+                    resolve();
+                };
+            }),
+        TABLES,
+    );
+const heldNow = (f) => f.evaluate(() => ({ ...window.__slotHold }));
+
+await each(`"ERASE WHAT THIS BROWSER KEPT" IS IN HOME'S SETTINGS AND NOWHERE ELSE, AND THE FRAME OF THE SUPERVISOR'S HOST THAT THE DOCK HOLDS DOES IT: the sign-in page's accounts screen offers no erasing (at the top${APART ? "" : ", and in the dock's Keys slot"}); a table row, a host line and a background switch put in that frame's storage for ${A} are shown by Settings' "Apps"; the last card of "General" asks first, and a key pressed twice on it erases nothing; while the walk holds the frame's tables the press is busy, "Cancel" is not taken and nothing is said; "Erased" is said once the frame has answered, and nothing is left in the frame's document; "Apps" then shows neither the line nor the switch, with no load of the page`, async () => {
+    const OFFER = /Erase what this browser kept/i;
+    const manageDrawn = (x) => x.evaluate(() => !document.getElementById("view-manage")?.hidden && document.querySelectorAll("#mg-body button").length > 0).catch(() => false);
+
+    // THE SIGN-IN PAGE'S ACCOUNTS SCREEN, AT THE TOP: no erasing is offered there.
+    await page.goto(`${SUPERVISOR}/sign-in.html?${new URLSearchParams({ step: "manage", app: APP, path: "/" })}`);
+    await carryOn(p, A, async () => new URL(page.url()).origin === SUPERVISOR && (await manageDrawn(page.mainFrame())), T);
+    const top = await shown(page.mainFrame());
+    check(top.text.includes(A), `the sign-in page's accounts screen, at the top, does not name ${A}: "${top.text.slice(0, 200)}"`);
+    // FAULT CAUGHT: the sign-in page still offers the erasing (it would erase the storage of a page of its own).
+    check(!OFFER.test(top.text) && (await page.locator("#mg-kept, #btn-erase").count()) === 0, `the sign-in page's accounts screen, at the top, offers to erase what this browser kept: "${top.text.slice(0, 300)}"`);
+
+    await dockAt(`/@${APP}${at("plain")}`);
+    await slotAt(APP, ready("plain"));
+    // THE SAME SCREEN IN THE DOCK'S KEYS SLOT (where the frame is not kept apart; kept apart, nothing is drawn there: the step above).
+    if (!APART) {
+        await pressSeen("#me", "the bar's account button");
+        await page.waitForSelector("#panel-me.open", { timeout: T });
+        await pressSeen('#panel-me.open [data-do="manage"]:visible', `"Account & keys" in the account's panel`);
+        const keys = await slotAt("supervisor", async (x) => new URL(x.url()).pathname === "/sign-in.html" && (await manageDrawn(x)));
+        const framed = await shown(keys);
+        check(framed.text.includes(A), `the dock's Keys view does not name ${A}: "${framed.text.slice(0, 200)}"`);
+        // FAULT CAUGHT: the control is still offered where the page is framed by the dock.
+        check(!OFFER.test(framed.text) && (await keys.locator("#mg-kept, #btn-erase").count()) === 0, `the dock's Keys view offers to erase what this browser kept: "${framed.text.slice(0, 300)}"`);
+        await dockAt(`/@${APP}${at("plain")}`);
+        await slotAt(APP, ready("plain"));
+    }
+
+    // (No load of the dock's page from here to the end: this mark of the walk's on its window is still there then.)
+    await page.evaluate(() => void (window.__slotErase = "this load"));
+    const host = await hostFrame();
+    await putIn(host);
+    const LINE = `${APP}: ${WALK_HOST}`;
+    const has = (kept) => kept.rows >= 1 && kept.hosts.includes(LINE) && kept.switches.includes(APP);
+    const before = await keptIn(host);
+    check(has(before), `what the walk put in the frame's storage is not there: ${JSON.stringify(before)}`);
+
+    // HOME'S SETTINGS, by the account's panel. Wide: "General" stands open beside the list of sections.
+    const sectionShown = (id) =>
+        page.waitForFunction((id) => document.querySelector("#settings .st-pane")?.dataset.section === id, id, { timeout: T }).catch(async () => {
+            throw new Error(`Settings does not show "${id}": the dock's page is at ${page.url()} as ${JSON.stringify(await page.evaluate(() => ({ account: window.__home?.account ?? null, active: window.__home?.active ?? null })).catch(() => null))}`);
+        });
+    const toSection = async (id) => {
+        await pressSeen(`#settings .st-list [data-settings-go="${id}"]`, `the list's row for "${id}"`);
+        await sectionShown(id);
+    };
+    await pressSeen("#me", "the bar's account button");
+    await page.waitForSelector("#panel-me.open", { timeout: T });
+    await pressSeen('#panel-me.open [data-do="me-settings"]:visible', `"Settings" in the account's panel`);
+    await sectionShown("general");
+
+    // WHAT SETTINGS SHOWS OF THE SUPERVISOR'S RECORDS BEFORE: the line and the switch.
+    await toSection("apps");
+    const line = page.locator(`#settings [data-do="host-remove"][data-host="${WALK_HOST}"]`);
+    const turned = page.locator(`#settings [data-do="background"][data-app="${APP}"]`);
+    await line.waitFor({ state: "visible", timeout: T }).catch(() => undefined);
+    await turned.waitFor({ state: "visible", timeout: T }).catch(() => undefined);
+    check((await line.count()) === 1 && (await turned.count()) === 1, `Settings' "Apps" does not show what the frame keeps for ${A}: ${await line.count()} lines for ${WALK_HOST}, ${await turned.count()} switches for ${APP}; the frame keeps ${JSON.stringify(await keptIn(host))}`);
+    await toSection("general");
+
+    // THE CARD: the last of "General", and its press is taken (the frame said hello and named the word).
+    const first = page.locator("#settings #erase-kept");
+    await page.locator("#settings #erase-kept:not([disabled])").waitFor({ state: "visible", timeout: T }).catch(() => undefined);
+    const card = await page.evaluate(() => {
+        const press = document.querySelector("#settings #erase-kept");
+        const cards = [...document.querySelectorAll('#settings .st-pane[data-section="general"] .st-card')];
+        return { there: !!press, last: !!press && cards.at(-1)?.contains(press) === true, off: press?.hasAttribute("disabled") ?? null, said: (document.querySelector("#settings #erase-said")?.textContent ?? "").trim() };
+    });
+    // FAULT CAUGHT: the card is not drawn, or not where it is said to be; or the frame's hello does not name the word, and the press is disabled.
+    check(card.there && card.last && card.off === false, `"Erase what this browser kept" in Settings' "General": ${JSON.stringify(card)}`);
+
+    // THE KEYBOARD: the first press asks and the keyboard then stands on "Cancel". The same key again puts the question away. Nothing is erased.
+    await first.scrollIntoViewIfNeeded();
+    await first.focus();
+    await page.keyboard.press("Enter");
+    await page.locator("#settings #erase-confirm").waitFor({ state: "visible", timeout: T });
+    const asked = await page.evaluate(() => ({ says: (document.querySelector("#settings #erase-ask")?.textContent ?? "").trim(), on: document.activeElement?.id ?? "" }));
+    check(/every account/.test(asked.says), `the first press asks: "${asked.says}"`);
+    // FAULT CAUGHT: the first press erases.
+    check(has(await keptIn(host)), `THE FIRST PRESS ERASED: the frame keeps ${JSON.stringify(await keptIn(host))}`);
+    // FAULT CAUGHT: after the first press the keyboard is on nothing, or on "Erase".
+    check(asked.on === "erase-no", `after the first press the keyboard is on "${asked.on}", not on "Cancel"`);
+    await page.keyboard.press("Enter");
+    await first.waitFor({ state: "visible", timeout: T });
+    check((await page.locator("#settings #erase-confirm").count()) === 0 && (await page.locator("#settings #erase-said").count()) === 0, "the same key again did not put the question away and say nothing");
+    // FAULT CAUGHT: a key pressed twice on the first press erases.
+    check(has(await keptIn(host)), `A KEY PRESSED TWICE ERASED: the frame keeps ${JSON.stringify(await keptIn(host))}`);
+
+    // THE POINTER: the first press, then "Erase" on the question, WITH THE FRAME'S TABLES HELD BY THE WALK.
+    await pressSeen("#settings #erase-kept", `"Erase what this browser kept"`);
+    await page.locator("#settings #erase-yes").waitFor({ state: "visible", timeout: T });
+    await shot("erase-asked");
+    await holdTables(host);
+    await pressSeen("#settings #erase-yes", `"Erase", on the question`);
+    await page.locator('#settings #erase-yes[aria-busy="true"]').waitFor({ state: "visible", timeout: T }).catch(() => undefined);
+    // (Four looks, each after the walk's hold has asked a hundred more times: nothing is counted in time.)
+    const looks = [];
+    for (let look = 0; look < 4; look++) {
+        const from = (await heldNow(host)).turns;
+        for (const end = Date.now() + T; (await heldNow(host)).turns < from + 100; ) {
+            check(Date.now() < end, `the walk's hold on the frame's tables stopped: ${JSON.stringify(await heldNow(host))}`);
+            await page.waitForTimeout(50);
+        }
+        const drawn = await page.evaluate(() => {
+            const yes = document.querySelector("#settings #erase-yes");
+            const no = document.querySelector("#settings #erase-no");
+            return { busy: yes?.getAttribute("aria-busy") === "true" && yes.disabled === true, bar: !!yes?.querySelector("progress"), cancelOff: no?.disabled === true, said: (document.querySelector("#settings #erase-said")?.textContent ?? "").trim() };
+        });
+        looks.push({ ...drawn, rows: (await heldNow(host)).rows, hosts: (await host.evaluate((who) => window.outsideHosts.list(who), A)).length });
+    }
+    await shot("erase-running");
+    check(looks.every((l) => l.rows >= 1 && l.hosts >= 1), `the walk's hold did not keep the erasing from ending: ${JSON.stringify(looks)}`);
+    // FAULT CAUGHT: "Erased" (or anything) is said before the frame has answered: at the press, or on a clock.
+    check(looks.every((l) => l.said === ""), `while the frame had not answered, Home said: ${JSON.stringify(looks.map((l) => l.said))}`);
+    // FAULT CAUGHT: the press shows no progress on itself, or "Cancel" is still taken while the erasing runs.
+    check(looks.every((l) => l.busy && l.bar && l.cancelOff), `while the erasing ran the two presses were: ${JSON.stringify(looks)}`);
+    await host.evaluate(() => void (window.__slotHold.on = false));
+
+    const said = page.locator("#settings #erase-said");
+    await said.waitFor({ state: "visible", timeout: T });
+    const words = (await said.innerText()).trim();
+    const after = await keptIn(host);
+    const keyboard = await page.evaluate(() => document.activeElement?.id ?? "");
+    await shot("erased");
+    // FAULT CAUGHT: the frame's answer is not taken, or a failure is said as done.
+    check(words === "Erased. Nothing the apps saved is left in this browser.", `once the frame answered Home says: "${words}"`);
+    // FAULT CAUGHT: "Erased" is said of a storage that still keeps something (the erasing ran somewhere else than in this frame's storage, or not at all).
+    check(after.rows === 0 && after.hosts.length === 0 && after.switches.length === 0, `Home says "Erased" and the frame's document still keeps ${JSON.stringify(after)}`);
+    // FAULT CAUGHT: the keyboard is left on nothing when the question goes.
+    check(keyboard === "erase-kept", `after the answer the keyboard is on "${keyboard}", not on the first press`);
+
+    // WHAT SETTINGS SHOWS OF THE SUPERVISOR'S RECORDS AFTER, with no load of the page: neither the line nor the switch.
+    await toSection("apps");
+    await line.waitFor({ state: "detached", timeout: 10000 }).catch(() => undefined);
+    await turned.waitFor({ state: "detached", timeout: 10000 }).catch(() => undefined);
+    const still = { lines: await line.count(), switches: await turned.count(), load: await page.evaluate(() => window.__slotErase ?? null) };
+    check(still.load === "this load", "the dock's page was loaded anew on the way: what it shows now is no word on what it showed without a load");
+    // FAULT CAUGHT: Home goes on showing what it read of the supervisor's records before the erasing (the lines are not marked unread; the list is not told).
+    check(still.lines === 0 && still.switches === 0, `after "Erased", with no load of the page, Settings' "Apps" still shows ${still.lines} lines for ${WALK_HOST} and ${still.switches} switches for ${APP}`);
+    return `no erasing on the sign-in page's accounts screen; before: ${before.rows} rows, ${before.hosts.length} lines, ${before.switches.length} switches in the frame's document, shown by "Apps"; the first press asked ("${asked.says}") and a key pressed twice erased nothing; held: ${looks.length} looks busy, "Cancel" off, nothing said, ${looks.at(-1).rows} rows still there; then "${words}" and the frame's document keeps ${JSON.stringify(after)}; "Apps" shows neither`;
 });
 
 await done();
