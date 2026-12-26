@@ -3,7 +3,8 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { identicon } from "./identicon";
-import type { Person, Tie } from "./plugin";
+import type { Person } from "./plugin";
+import type { Tie } from "./record";
 import { figuresOf, pictureUrl } from "./words";
 
 /** When this page loaded: see the picture's address, below. */

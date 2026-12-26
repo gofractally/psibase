@@ -157,7 +157,14 @@ fn made() -> Value {
         json!({
             "failedEvents": b.failedEvents.as_ref().map(|r| hex(r)),
             "deltaCommits": b.deltaCommits.as_ref().map(|c| hex(&psio::to_pssz(c))),
-            "executionHash": hex(&psibase::execution_hash(&b).unwrap()),
+            "leaves": psibase::transaction_tree_leaves(&b)
+                .unwrap()
+                .iter()
+                .map(|leaf| hex(leaf))
+                .collect::<Vec<_>>(),
+            "executionRoot": psibase::execution_root(&b)
+                .unwrap()
+                .map_or(String::new(), |root| hex(root.as_bytes())),
             "trxHash": hex(&b.header.trxHash),
             "block": hex(&psio::to_pssz(&b)),
             "stored": hex(&psibase::to_stored_with(&b, None)),
@@ -310,6 +317,47 @@ fn attesting_a_delta_set_is_packed_as_the_vectors_say() {
     for case in file["blocks"].as_array().unwrap() {
         let block: Block = psio::from_pssz(&bytes(&case["block"])).unwrap();
         assert!(psibase::body_matches_header(&block));
+        // By the rule, written out (doc/consensus/block-sections.md,
+        // section 2): a leaf for the record of failed events, then one
+        // for the commits; one leaf is the root, two are under one node.
+        let mut leaves = Vec::new();
+        if !case["failedEvents"].is_null() {
+            let record = bytes(&case["failedEvents"]);
+            leaves.push(psibase::sha256(&[&[0x02][..], &record].concat()).to_vec());
+        }
+        if !case["deltaCommits"].is_null() {
+            let packed = bytes(&case["deltaCommits"]);
+            leaves.push(psibase::sha256(&[&[0x03][..], &packed].concat()).to_vec());
+        }
+        assert!(block.transactions.is_empty());
+        let listed: Vec<Vec<u8>> = case["leaves"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(&bytes)
+            .collect();
+        assert_eq!(listed, leaves);
+        let root = match &leaves[..] {
+            [one] => one.clone(),
+            [left, right] => psibase::sha256(
+                &[
+                    &[0x01][..],
+                    &block.header.previous,
+                    &[1, 0, 0, 0, 0, 0, 0, 0],
+                    left,
+                    right,
+                ]
+                .concat(),
+            )[..16]
+                .to_vec(),
+            _ => panic!("one section or two"),
+        };
+        assert_eq!(bytes(&case["executionRoot"]), root);
+        assert_eq!(
+            psibase::sha256(&[&root[..], &block.proofHash].concat()).to_vec(),
+            bytes(&case["trxHash"])
+        );
+        assert_eq!(block.header.trxHash.to_vec(), bytes(&case["trxHash"]));
         assert_eq!(
             psibase::from_stored(&bytes(&case["stored"])).unwrap(),
             block
@@ -322,7 +370,7 @@ fn attesting_a_delta_set_is_packed_as_the_vectors_say() {
         if without.deltaCommits.take().is_some() {
             assert!(!psibase::body_matches_header(&without));
         }
-        hashes.push(bytes(&case["executionHash"]));
+        hashes.push(bytes(&case["executionRoot"]));
     }
     assert_ne!(hashes[0], hashes[1]);
     let not_stored = file["notStored"].as_array().unwrap();

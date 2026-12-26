@@ -13,13 +13,14 @@
 // Favor's own address there is a small header with the way to sign in.
 import { type ReactNode, useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 
-import { EndForm, ExtendForm, RecordForm, RequestForm, ReturnForm, Share } from "./forms";
+import { EndForm, ExtendForm, RecordForm, RequestForm, ReturnForm, Share, type Shared } from "./forms";
 import { readRequestLink } from "./links";
 import { Model, type Remembered, type Snapshot } from "./model";
 import { MARK_WORDS, type PersonRow, historyWith, peopleOf } from "./people";
-import type { Entry, FavorPlugin, Request, Tie } from "./plugin";
+import type { FavorPlugin } from "./plugin";
+import type { Entry, Tie } from "./record";
 import { Face, Figures, ICONS, Sheet, Switch, Who } from "./ui";
-import { NOT_READY, REQUEST_STATE_WORDS, isZero, passingOf, requestLine, requestState, standingOf, tell, whenOf, why } from "./words";
+import { NOT_READY, REQUEST_STATE_WORDS, isZero, kindName, passingOf, requestLine, requestState, standingOf, tell, whenOf, why } from "./words";
 import { leaveField } from "./quiet";
 
 /** What the page needs of the dock (common-lib's `dock`); the tests give another. */
@@ -52,12 +53,12 @@ export const routeOf = (pathname: string): Route => {
 export const pathOf = (route: Route): string => (route.person ? `/person/${route.person}` : (PLACES.find(({ place }) => place === route.place)?.path ?? "/"));
 
 type Open =
-    | { form: "extend"; peer?: string; symbol?: string }
-    | { form: "record"; peer?: string; symbol?: string; amount?: string; secret?: string }
+    | { form: "extend"; peer?: string; unit?: number | null }
+    | { form: "record"; peer?: string; unit?: number; amount?: bigint; secret?: string }
     | { form: "return"; tie: Tie }
     | { form: "end"; tie: Tie }
     | { form: "request" }
-    | { form: "share"; request: Request };
+    | { form: "share"; request: Shared };
 
 type Screen = { model: Model; snapshot: Snapshot; open: (what: Open) => void; go: (route: Route) => void; dock: DockLike };
 
@@ -120,8 +121,8 @@ const PersonCard = ({ row, snapshot, go }: { row: PersonRow; snapshot: Snapshot;
             </span>
         </a>
         {row.ties.map((tie) => (
-            <div className="tie" key={tie.symbol} data-testid={`tie-${tie.peer}-${tie.symbol}`}>
-                {row.ties.length > 1 && <h3 className="symbol">{tie.symbol}</h3>}
+            <div className="tie" key={tie.unit} data-testid={`tie-${tie.peer}-${tie.letters}`}>
+                {row.ties.length > 1 && <h3 className="symbol">{tie.letters}</h3>}
                 <Figures tie={tie} />
             </div>
         ))}
@@ -187,7 +188,7 @@ const People = ({ model, snapshot, open, go, dock }: Screen) => {
 const EntryRow = ({ entry }: { entry: Entry }) => {
     const told = tell(entry);
     return (
-        <li className="entry" data-testid="history-entry" data-kind={entry.kind} data-id={entry.id}>
+        <li className="entry" data-testid="history-entry" data-kind={kindName(entry.kind)} data-id={String(entry.id)}>
             <div>
                 <span className="entry-title">
                     {told.title}
@@ -211,7 +212,7 @@ const HistoryList = ({ model, snapshot, entries, none }: Pick<Screen, "model" | 
         {entries.length === 0 && snapshot.ties !== null && <p className="dim">{none}</p>}
         <ul className="card entries">
             {entries.map((entry) => (
-                <EntryRow key={entry.id} entry={entry} />
+                <EntryRow key={String(entry.id)} entry={entry} />
             ))}
         </ul>
         {snapshot.history.failure && (
@@ -245,8 +246,8 @@ const TieCard = ({ tie, snapshot, open }: { tie: Tie; snapshot: Snapshot; open: 
     const ready = snapshot.settings?.routing_ready !== false;
     const extends_ = !isZero(tie.you_extend);
     return (
-        <div className="card tie-card" data-testid={`tie-${tie.peer}-${tie.symbol}`}>
-            <h2 className="symbol">{tie.symbol}</h2>
+        <div className="card tie-card" data-testid={`tie-${tie.peer}-${tie.letters}`}>
+            <h2 className="symbol">{tie.letters}</h2>
             <p className="standing" data-testid="standing">
                 {standingOf(tie)}
             </p>
@@ -257,10 +258,10 @@ const TieCard = ({ tie, snapshot, open }: { tie: Tie; snapshot: Snapshot; open: 
                 </p>
             ))}
             <div className="actions">
-                <button type="button" className="btn primary" onClick={() => open({ form: "extend", peer: tie.peer, symbol: tie.symbol })} data-testid="tie-extend">
+                <button type="button" className="btn primary" onClick={() => open({ form: "extend", peer: tie.peer, unit: tie.unit })} data-testid="tie-extend">
                     {extends_ ? "Change good will" : "Extend good will"}
                 </button>
-                <button type="button" className="btn" disabled={!ready} onClick={() => open({ form: "record", peer: tie.peer, symbol: tie.symbol })} data-testid="tie-record">
+                <button type="button" className="btn" disabled={!ready} onClick={() => open({ form: "record", peer: tie.peer, unit: tie.unit })} data-testid="tie-record">
                     Record a favor @{tie.peer} showed you
                 </button>
                 {!isZero(tie.shown_by_you) && (
@@ -325,9 +326,9 @@ const PersonPage = ({ account, model, snapshot, open, go }: Screen & { account: 
                     </div>
                 </div>
             )}
-            {row?.ties.map((tie) => <TieCard key={tie.symbol} tie={tie} snapshot={snapshot} open={open} />)}
+            {row?.ties.map((tie) => <TieCard key={tie.unit} tie={tie} snapshot={snapshot} open={open} />)}
             {row && (
-                <button type="button" className="btn plain" onClick={() => open({ form: "extend", peer: account, symbol: "" })} data-testid="person-extend-other">
+                <button type="button" className="btn plain" onClick={() => open({ form: "extend", peer: account, unit: null })} data-testid="person-extend-other">
                     Extend good will in another denomination
                 </button>
             )}
@@ -375,6 +376,7 @@ const Requests = ({ model, snapshot, open }: Screen) => {
             <ul className="card entries">
                 {snapshot.requests.rows.map((request) => {
                     const state = requestState(request, now);
+                    const secret = request.secret;
                     return (
                         <li className="entry request" key={request.hash} data-testid="request-row" data-state={state} data-hash={request.hash}>
                             <div>
@@ -385,20 +387,19 @@ const Requests = ({ model, snapshot, open }: Screen) => {
                                     </span>
                                 </span>
                                 <small>{state === "open" ? `Good until ${whenOf(request.expires_at)}` : `Was good until ${whenOf(request.expires_at)}`}</small>
-                                {state === "open" && !request.secret && <small>Its secret is kept on the device that made it.</small>}
+                                {state === "open" && !secret && <small>Its secret is kept on the device that made it.</small>}
                             </div>
-                            {state === "open" && (
-                                <span className="actions">
-                                    {request.secret && (
-                                        <button type="button" className="btn" onClick={() => open({ form: "share", request })} data-testid="request-share">
-                                            Share
-                                        </button>
-                                    )}
-                                    <button type="button" className="btn plain" disabled={revoking === request.hash} onClick={() => void revoke(request.hash)} data-testid="request-revoke">
-                                        {revoking === request.hash ? "Revoking…" : "Revoke"}
+                            <span className="actions">
+                                {state === "open" && secret && (
+                                    <button type="button" className="btn" onClick={() => open({ form: "share", request: { unit: request.unit, amount: request.amount, secret, expires_at: request.expires_at } })} data-testid="request-share">
+                                        Share
                                     </button>
-                                </span>
-                            )}
+                                )}
+                                {/* (One that ran out stays listed until it is withdrawn: the plugin's `revoke_request` takes it as it takes one that can still be used.) */}
+                                <button type="button" className="btn plain" disabled={revoking === request.hash} onClick={() => void revoke(request.hash)} data-testid="request-revoke">
+                                    {revoking === request.hash ? "Revoking…" : "Revoke"}
+                                </button>
+                            </span>
                         </li>
                     );
                 })}
@@ -461,7 +462,7 @@ const SettingsScreen = ({ model, snapshot, say }: Screen & { say: (text: string)
             )}
             <div className="card about">
                 <h2>What a favor is</h2>
-                <p>A favor is a non-binding accounting of good will or favors done. Two people keep a record of what they have done for each other, in a unit they name themselves. Nothing here is a claim on anybody, and no token moves.</p>
+                <p>A favor is a non-binding accounting of good will or favors done. Two people keep a record of what they have done for each other, in a unit they choose. Nothing here is a claim on anybody, and no token moves.</p>
                 <p>Favors should balance out. Good will is how much favor you are willing to show someone before any comes back; each person sets only their own.</p>
             </div>
         </section>
@@ -490,6 +491,14 @@ const Nav = ({ here, go, className, testid }: { here: Place; go: Screen["go"]; c
         ))}
     </nav>
 );
+
+/**
+ * THE SHEET THAT IS DRAWN: the one asked for, while somebody is signed in (as before) and once the plugin's units
+ * are read. A form needs the units (a unit is typed by its letters and looked up among them; an amount is read by
+ * the unit's places), and a request's link asks for one with the page, before anything is read: it is drawn when
+ * they are.
+ */
+export const sheetDrawn = <T,>(snapshot: Pick<Snapshot, "user" | "units">, sheet: T | null): T | null => (snapshot.user && snapshot.units.length ? sheet : null);
 
 export type AppProps = {
     plugin: FavorPlugin;
@@ -568,7 +577,7 @@ export const App = ({ plugin, dock, ownTab, signIn, model: given }: AppProps) =>
         const asked = readRequestLink(window.location.hash);
         if (!asked) return;
         window.history.replaceState(null, "", window.location.pathname);
-        setSheet({ form: "record", peer: asked.from, symbol: asked.symbol, amount: asked.amount, secret: asked.secret });
+        setSheet({ form: "record", peer: asked.from, unit: asked.unit, amount: asked.amount, secret: asked.secret });
     }, []);
 
     useEffect(() => {
@@ -590,6 +599,7 @@ export const App = ({ plugin, dock, ownTab, signIn, model: given }: AppProps) =>
 
     const screen: Screen = { model, snapshot, open: setSheet, go, dock };
     const form = { model, snapshot, onClose: close, onDone: done };
+    const sheetNow = sheetDrawn(snapshot, sheet);
     let body: ReactNode;
     if (snapshot.user === undefined) body = <p className="dim">Reading…</p>;
     else if (!snapshot.user)
@@ -639,14 +649,14 @@ export const App = ({ plugin, dock, ownTab, signIn, model: given }: AppProps) =>
                     {notice}
                 </p>
             )}
-            {snapshot.user && sheet?.form === "extend" && <ExtendForm {...form} peer={sheet.peer} symbol={sheet.symbol} />}
-            {snapshot.user && sheet?.form === "record" && <RecordForm {...form} peer={sheet.peer} symbol={sheet.symbol} amount={sheet.amount} secret={sheet.secret} />}
-            {snapshot.user && sheet?.form === "return" && <ReturnForm {...form} tie={sheet.tie} />}
-            {snapshot.user && sheet?.form === "end" && <EndForm {...form} tie={sheet.tie} />}
-            {snapshot.user && sheet?.form === "request" && <RequestForm model={model} snapshot={snapshot} onClose={close} />}
-            {snapshot.user && sheet?.form === "share" && (
+            {sheetNow?.form === "extend" && <ExtendForm {...form} peer={sheetNow.peer} unit={sheetNow.unit} />}
+            {sheetNow?.form === "record" && <RecordForm {...form} peer={sheetNow.peer} unit={sheetNow.unit} amount={sheetNow.amount} secret={sheetNow.secret} />}
+            {sheetNow?.form === "return" && <ReturnForm {...form} tie={sheetNow.tie} />}
+            {sheetNow?.form === "end" && <EndForm {...form} tie={sheetNow.tie} />}
+            {sheetNow?.form === "request" && <RequestForm model={model} snapshot={snapshot} onClose={close} />}
+            {sheetNow?.form === "share" && (
                 <Sheet title="Share this request" onClose={close} testid="sheet-share">
-                    <Share user={snapshot.user} request={sheet.request} />
+                    <Share user={snapshot.user ?? ""} request={sheetNow.request} />
                 </Sheet>
             )}
         </div>

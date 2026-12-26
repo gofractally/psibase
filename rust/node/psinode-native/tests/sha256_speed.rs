@@ -44,8 +44,9 @@ fn how_fast_this_build_hashes() {
 
     // trxHash: a thousand transactions of 302 bytes, no subjective data.
     let transactions: Vec<&[u8]> = bytes.chunks(302).collect();
+    let before = psibase::sha256(b"the block before");
     let us = best_of(200, || {
-        let mut hashes = psibase::BlockHashes::default();
+        let mut hashes = psibase::BlockHashes::new(before);
         for transaction in &transactions {
             hashes.push_transaction(transaction, &[]);
         }

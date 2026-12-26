@@ -277,11 +277,11 @@ def restart(node, password=PASSWORD, extra_args=[]):
 class TestAdminLogin(unittest.TestCase):
     @testutil.psinode_test
     def test_not_armed(self, cluster):
-        # No password in the environment: nobody can enrol
-        (a,) = cluster.complete('a', env={VARIABLE: None})
+        # Neither passkey enrolment nor development password login is enabled.
+        (a,) = cluster.complete('a', env={VARIABLE: None, 'PSIBASE_DEV_ADMIN_PASSWORD': None})
         admin = Admin(a)
         state = admin.state()
-        self.assertEqual(state, {'enrolled': False, 'armed': False, 'signedIn': False,
+        self.assertEqual(state, {'enrolled': False, 'armed': False, 'devPassword': False, 'signedIn': False,
                                  'authorized': True, 'rpId': 'x-admin.a', 'rootHost': 'a'})
         self.assertEqual(admin.get('/admin-login/state').headers['Cache-Control'], 'no-store')
         self.assertFalse(admin.state(REMOTE)['authorized'])
@@ -295,6 +295,48 @@ class TestAdminLogin(unittest.TestCase):
         log = log_of(a)
         self.assertIn('shorter than 16 characters', log)
         self.assertNotIn('tooshort-pw-1', log)
+
+    @testutil.psinode_test
+    def test_development_password(self, cluster):
+        variable = 'PSIBASE_DEV_ADMIN_PASSWORD'
+        path = '/admin-login/dev-password'
+        body = {'password': PASSWORD}
+        (a,) = cluster.complete('a', env={VARIABLE: None, variable: PASSWORD})
+        admin = Admin(a)
+        self.assertTrue(admin.state()['devPassword'])
+        self.assertFalse(admin.state(REMOTE)['authorized'])
+        self.assertEqual(admin.post(path, body, origin=False).status_code, 403)
+        self.assertEqual(admin.post(path, body, origin='https://other.a').status_code, 403)
+        self.assertEqual(admin.post(path, {'password': 'wrong'}).status_code, 403)
+        session = session_of(admin.post(path, body))
+        self.assertTrue(admin.state(dict(REMOTE, **session))['authorized'])
+        self.assertFalse(admin.state(session)['enrolled'])
+        admin.post('/admin-login/out', {}, session).raise_for_status()
+        self.assertFalse(admin.state(session)['signedIn'])
+        session = session_of(admin.post(path, body))
+        for _ in range(5):
+            self.assertEqual(admin.post(path, {'password': 'wrong'}).status_code, 403)
+        self.assertEqual(admin.post(path, body).status_code, 403)
+        restart(a, None)
+        self.assertFalse(admin.state(session)['signedIn'])
+        session_of(admin.post(path, body))
+        self.assertNotIn(PASSWORD, log_of(a))
+        restart(a, PASSWORD)
+        self.assertFalse(admin.state()['devPassword'])
+        self.assertEqual(admin.post(path, body).status_code, 403)
+        a.env[variable] = 'short'
+        restart(a, None)
+        self.assertFalse(admin.state()['devPassword'])
+        self.assertEqual(admin.post(path, {'password': 'short'}).status_code, 403)
+
+    @testutil.psinode_test
+    def test_dev_password_does_not_enable_production_startup(self, cluster):
+        a = cluster.make_node('a', start=False, env={VARIABLE: None, 'PSIBASE_DEV_ADMIN_PASSWORD': PASSWORD})
+        a.insecure_test_mode = False
+        with self.assertRaises(Exception):
+            a.start()
+        self.assertIn(VARIABLE + ' is not set', log_of(a))
+        self.assertNotIn(PASSWORD, log_of(a))
 
     @testutil.psinode_test
     def test_wrong_password_limit(self, cluster):
@@ -360,7 +402,7 @@ class TestAdminLogin(unittest.TestCase):
         self.assertEqual(reply.json(), {'signedIn': True})
         session = session_of(reply)
         state = admin.state(dict(REMOTE, **session))
-        self.assertEqual(state, {'enrolled': True, 'armed': False, 'signedIn': True,
+        self.assertEqual(state, {'enrolled': True, 'armed': False, 'devPassword': False, 'signedIn': True,
                                  'authorized': True, 'rpId': 'x-admin.a', 'rootHost': 'a'})
         self.assertEqual(admin.post('/admin-login/enroll/begin', {'password': PASSWORD}).status_code, 409)
 

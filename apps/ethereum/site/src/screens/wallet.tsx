@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useId, useState } from "react";
 
+import { publicQuery } from "@/generated/public.pql";
 import { serversQuery } from "@/generated/servers.pql";
 import { walletQuery } from "@/generated/wallet.pql";
 import { useLiveQuery } from "@/hooks/use-live-query";
+import { useOwnDeposits } from "@/hooks/use-own-deposits";
 import { useSession } from "@/hooks/use-session";
 import { addressText } from "@/lib/address";
 import { unitsOfBytes } from "@/lib/coin-amount";
@@ -10,6 +12,8 @@ import { refusalOf, walletOpen, walletRead, walletRemoveToken } from "@/lib/plug
 import { OWN_WALLET, VAULT_NOT_ASKED, VAULT_READY, momentText, networkText, sendState, walletText } from "@/lib/words";
 
 import { AddToken } from "@/components/add-token";
+import { Deposits } from "@/components/deposits";
+import { MoveInWallet } from "@/components/move-in-wallet";
 import { NotAllowed } from "@/components/not-allowed";
 import { Send } from "@/components/send";
 import { Address, CoinAmount, CoinName, Copy, Failed, Hex, Info, coinLabel } from "@/components/ui";
@@ -20,23 +24,30 @@ const NO_VARIABLES = {};
 /**
  * THE WALLET: the account's own Ethereum. Its address, what the address
  * holds of each coin as an Ethereum node last said, and what was sent
- * from here. Everything shown is the answer of two live queries of the
- * plugin (the wallet; the nodes, for the one thing this screen says of
- * them: that a host is not allowed).
+ * from here; and what is on its way into the bridge, which the person
+ * brings over themselves. Everything shown is the answer of live queries
+ * of the plugin (the wallet; the nodes, for the one thing this screen says
+ * of them: that a host is not allowed; the bridge's coins, which a move in
+ * is of; the deposits on their way).
  *
  * THE SCREEN READS NOTHING ITSELF, AND NOTHING HERE READS BECAUSE TIME
  * PASSED. It asks the plugin to ask the vault and to read Ethereum
- * (`wallet_open`, then `wallet_read`) on three events of the person's:
- * the screen is opened, the person comes back to it (`onFront`), and
- * "Read again" is pressed (the read alone). What is shown is as of the
- * time written beside "Coins" until one of those.
+ * (`wallet_open`, then `wallet_read`, and `deposit_read` where a deposit
+ * is on its way) on three events of the person's: the screen is opened,
+ * the person comes back to it (`onFront`), and "Read again" is pressed
+ * (that read alone). What is shown is as of the time written beside
+ * "Coins" until one of those.
  */
 export const WalletScreen = () => {
     const { plugin, account, signIn, onFront, times } = useSession();
     const shown = useLiveQuery(plugin, "wallet", walletQuery, account ? NO_VARIABLES : undefined, account ?? null);
     const nodes = useLiveQuery(plugin, "servers", serversQuery, account ? NO_VARIABLES : undefined, account ?? null);
+    // The bridge, for its coins: what a move in is of.
+    const bridge = useLiveQuery(plugin, "public", publicQuery, account ? NO_VARIABLES : undefined, null);
+    const deposits = useOwnDeposits();
+    const arriveDeposits = deposits.arrive;
     const pick = useId();
-    const [open, setOpen] = useState<"send" | "receive" | "token">();
+    const [open, setOpen] = useState<"send" | "receive" | "token" | "in">();
     // Which of the wallet's addresses is shown: its place among those the plugin lists.
     const [place, setPlace] = useState(0);
     // Why the plugin did not do what the screen asked, in its words.
@@ -54,7 +65,8 @@ export const WalletScreen = () => {
         walletOpen(plugin, account)
             .then(() => walletRead(plugin, account))
             .catch((error) => setRefusal(refusalOf(error)));
-    }, [plugin, account]);
+        arriveDeposits();
+    }, [plugin, account, arriveDeposits]);
     useEffect(() => {
         arrive();
         return onFront(arrive);
@@ -100,6 +112,9 @@ export const WalletScreen = () => {
 
     const address = wallet.addresses.length ? wallet.addresses[Math.min(place, wallet.addresses.length - 1)] : undefined;
     const ready = wallet.vault === VAULT_READY;
+    // (The bridge's coins are the plugin's answer NOW; a bridge that is stopped takes nothing in.)
+    const bridgeCoins = bridge.data?.coins ?? [];
+    const canMoveIn = ready && bridgeCoins.length > 0 && bridge.data?.bridge?.paused === false;
     const held = (contract: string): bigint | undefined => {
         const one = address?.held.find((has) => has.contract === contract);
         return one && unitsOfBytes(one.amount);
@@ -174,6 +189,10 @@ export const WalletScreen = () => {
                     <button type="button" className="b" disabled={!ready} aria-expanded={open === "send"} onClick={() => setOpen(open === "send" ? undefined : "send")} data-testid="open-send">
                         Send
                     </button>
+                    {/* (Into the bridge: signed by the vault too, and offered where the bridge takes deposits.) */}
+                    <button type="button" className="b q" disabled={!canMoveIn} aria-expanded={open === "in"} onClick={() => setOpen(open === "in" ? undefined : "in")} data-testid="open-move-in">
+                        Move in
+                    </button>
                 </div>
             )}
             {open === "receive" && address && (
@@ -192,6 +211,14 @@ export const WalletScreen = () => {
                 </div>
             )}
             {open === "send" && address && account && <Send account={account} from={address.address} coins={wallet.coins} held={held} onClose={() => setOpen(undefined)} />}
+            {open === "in" && address && account && canMoveIn && <MoveInWallet account={account} from={address.address} coins={bridgeCoins} onClose={() => setOpen(undefined)} />}
+            <Deposits
+                own={deposits}
+                coins={bridgeCoins}
+                // (An Ethereum node that is not allowed is said beside the coins, below: here, the beacon nodes.)
+                nodes={deposits.beacons}
+                onAllowed={deposits.read}
+            />
             <h2>
                 <span>Coins</span>
                 <span className="asof" data-testid="as-of" aria-busy={wallet.reading}>

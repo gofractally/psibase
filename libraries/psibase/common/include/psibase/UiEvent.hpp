@@ -396,7 +396,11 @@ namespace psibase
       std::uint32_t                          block = 0;
       std::uint32_t                          sub   = 0;
       std::vector<psio::nested<UiEventBody>> events;
-      PSIO_REFLECT(EventsOfBlock, block, sub, events)
+      /// The block's time, its header's: seconds since 1970. It is known
+      /// when the block starts, so the events of a transaction carry it
+      /// before the block is finished (gofractally/psibase#2659).
+      std::uint32_t time = 0;
+      PSIO_REFLECT(EventsOfBlock, block, sub, events, time)
    };
    /// Events were lost: the chain switched forks. What the client holds
    /// is to be read again; its subscriptions continue with the blocks

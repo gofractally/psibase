@@ -1,0 +1,36 @@
+# What mining runs by, and the newest round the chain has opened with the
+# round of the window before it (a round takes wins through the window
+# after its own), each with what the person holds in it. The page names
+# no window and reads no clock for this: the plugin says which rounds are
+# the newest, as the chain says them.
+{
+    state {
+        token
+        label
+        precision
+        pot
+        newest
+        windowSeconds
+        targetWins
+        maxBatch
+    }
+    latest {
+        window
+        seed
+        difficulty
+        program
+        token
+        pot
+        weight
+        wins
+        finder
+        opensAt
+        closesAt
+        mine {
+            weight
+            next
+            share
+            sending
+        }
+    }
+}

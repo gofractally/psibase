@@ -12,6 +12,8 @@
 # which is why the providers' daemons are given those seeds here). The
 # beacon chain is the relay's TEST one (one known key, 512 times) at this
 # run's clock. Every proof and signature is really checked on the chain.
+# (One part is not the evidence's: the deposits the person brings over
+# herself, which her client plugin proves from the development node below.)
 : "${BUILD:?}" "${CHAIN:?}" "${PSIBASE_HOST:?}" "${PORT:?}" "${PSIBASE_CA:?}" "${APP_DIR:?}" "${LOGS:?}" "${REPO:?}"
 PSIBASE=$BUILD/rust/release/psibase
 RELAY_DIR=$REPO/apps/eth-relay
@@ -111,7 +113,13 @@ relay_update() {
 # deployer (a TEST key its library makes: nothing of it is here).
 # walk.sh builds it; browser.mjs starts it and leaves the line it said in
 # devnode.json (its port among it); side.sh's give-eth and give-coins are
-# its faucet. NO PROOF THE BRIDGE CHECKS COMES FROM THIS NODE.
+# its faucet. It is started with `--beacon <network.json>` (the relay's own
+# network, as walk.sh wrote it): it then answers a light client's routes
+# too, as a TEST beacon chain of the same one known key, in which its own
+# blocks become final 24 to 36 seconds after their date. THE ONLY PROOFS
+# THE BRIDGE CHECKS FROM THIS NODE are of the deposits the person brings
+# over herself (browser.mjs, "her own deposits"): every other proof of the
+# walk is the evidence file's.
 DEVNODE=$APP_DIR/offchain/fixtures/target/release/eth-devnode
 devnode_port() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["port"])' "$W/devnode.json"; }
 

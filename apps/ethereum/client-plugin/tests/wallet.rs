@@ -2359,6 +2359,48 @@ fn a_read_says_it_is_reading_and_then_when_it_was_read() {
     assert_eq!(held(&wallet, 0, ""), Some(evm::word_of(ETH)));
 }
 
+/// ANOTHER ACCOUNT SIGNS IN BETWEEN TWO REQUESTS OF ONE READ: the read
+/// ends there, and its second request is not sent.
+///
+/// The fault this catches: the rest of one account's read (its addresses
+/// and coins) asked of a node in the session of whoever signed in
+/// meanwhile.
+#[test]
+fn a_read_in_two_requests_ends_where_another_account_signs_in() {
+    let (mut host, mut shown, _me) = ready();
+    host.open_wallet("", 19).unwrap();
+    assert_eq!(addresses(&wallet_of(&mut shown, &mut host)).len(), 20);
+    let contract = |i: usize| format!("{:040x}", 0xc0_0000 + i);
+    for i in 0..3 {
+        host.fake(NODE).coins.insert(
+            contract(i),
+            coin(18, &format!("C{i}"), &format!("Coin {i}")),
+        );
+        host.add(&contract(i));
+    }
+    only_the_six(&mut host);
+    // 1 (the network) + 20 x 2 (ETH and the count) + 3 x 20 (each coin of
+    // each address) = 101 calls: two requests, for her.
+    host.read().unwrap();
+    assert_eq!(whats(&only_the_six(&mut host)), ["outside", "outside"]);
+
+    host.hold = true;
+    let reading = host.begin("wallet_read", psio::to_pssz(&()));
+    assert_eq!(host.waiting(), 1);
+    login("bobjones");
+    host.step();
+    assert_eq!(
+        host.waiting(),
+        0,
+        "the second request was sent after another account signed in"
+    );
+    let said = host.end(reading).expect("answered").unwrap_err();
+    assert!(
+        said.contains("another account signed in meanwhile"),
+        "{said}"
+    );
+}
+
 /// The faults this catches: a read that is one request of any size (a
 /// public node refuses it, or the client does: it takes at most 1 MiB);
 /// more than 100 calls in a batch; a call left out or asked twice; a

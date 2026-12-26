@@ -90,7 +90,7 @@ fn one(node: &mut Node, request: &Value, now: u64) -> Value {
 }
 
 /// The methods. Every one a wallet's read, quote or send asks for.
-pub const METHODS: [&str; 14] = [
+pub const METHODS: [&str; 15] = [
     "eth_chainId",
     "eth_blockNumber",
     "eth_getBalance",
@@ -104,6 +104,7 @@ pub const METHODS: [&str; 14] = [
     "eth_getTransactionReceipt",
     "eth_getTransactionByHash",
     "eth_getBlockByNumber",
+    "eth_getBlockByHash",
     "eth_getLogs",
 ];
 
@@ -163,14 +164,23 @@ fn call(node: &mut Node, method: &str, params: &[Value], now: u64) -> Result<Val
             Some((block, place)) => transaction(block, place),
             None => Value::Null,
         },
-        "eth_getBlockByNumber" => {
+        "eth_getBlockByNumber" | "eth_getBlockByHash" => {
             let full = match params.get(1) {
                 None => false,
                 Some(Value::Bool(full)) => *full,
                 Some(_) => return Err(invalid("the second parameter is true or false")),
             };
-            match number(node, param(0)?)? {
-                Some(number) => block(&node.chain.blocks[number as usize], full),
+            let found = match method {
+                "eth_getBlockByNumber" => {
+                    number(node, param(0)?)?.map(|number| &node.chain.blocks[number as usize])
+                }
+                _ => {
+                    let hash = hash(param(0)?)?;
+                    node.chain.blocks.iter().find(|block| block.hash == hash)
+                }
+            };
+            match found {
+                Some(found) => block(found, full),
                 None => Value::Null,
             }
         }
@@ -381,9 +391,12 @@ fn transaction(block: &Block, place: usize) -> Value {
     })
 }
 
-/// A block, each field read back from its header's own bytes: what the
-/// block's hash commits to is what is answered.
-fn block(block: &Block, full: bool) -> Value {
+/// The 17 fields of a block's header, read back from its own bytes (the
+/// bytes its hash is of), in the header's order: parentHash, sha3Uncles,
+/// miner, stateRoot, transactionsRoot, receiptsRoot, logsBloom,
+/// difficulty, number, gasLimit, gasUsed, timestamp, extraData, mixHash,
+/// nonce, baseFeePerGas, withdrawalsRoot.
+pub fn header_fields(block: &Block) -> Vec<&[u8]> {
     use alloy_rlp::Header;
     let mut header = &block.header[..];
     let mut rest = Header::decode_bytes(&mut header, true).expect("a header is a list");
@@ -392,6 +405,13 @@ fn block(block: &Block, full: bool) -> Value {
         fields.push(Header::decode_bytes(&mut rest, false).expect("a header's field"));
     }
     assert_eq!(fields.len(), 17, "a Shanghai header");
+    fields
+}
+
+/// A block, each field read back from its header's own bytes: what the
+/// block's hash commits to is what is answered.
+fn block(block: &Block, full: bool) -> Value {
+    let fields = header_fields(block);
     let n = |field: usize| quantity(U256::from_be_slice(fields[field]));
     let transactions: Vec<Value> = (0..block.transactions.len())
         .map(|place| match full {

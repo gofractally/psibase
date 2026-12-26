@@ -54,6 +54,40 @@ export type Quote = {
 /** A send, as the two intents take it: addresses as 40 hex digits (`to` as the person typed it: the plugin reads it), the amount as 64 hex digits. */
 export type SendArgs = { from: string; coin: string; to: string; amount: string };
 
+/** A move in from the wallet, as the two intents take it: the address sending (40 hex digits), the coin's token here, and how much in the bridge's units. */
+export type MoveInArgs = { from: string; token: number; units: number | string };
+
+/** One Ethereum transaction of a move in, as the review lists it (`movein_quote`). */
+export type MoveInTx = {
+    /** What it does, in the plugin's words. */
+    text: string;
+    /** The contract called (40 hex digits). */
+    to: string;
+    nonce: number | string;
+    gas: number | string;
+    /** The most Ethereum's fee for it can be, in wei (hex, 32 bytes). */
+    fee_most: string;
+};
+
+/** The review of a move in (`movein_quote`): every Ethereum transaction the press sends, in order, their fees, and the bridge's fee. */
+export type MoveInReview = {
+    from: string;
+    token: number;
+    units: number | string;
+    /** The amount in the coin's smallest part (hex, 32 bytes). */
+    amount: string;
+    txs: MoveInTx[];
+    /** The most Ethereum's fees can be together, in wei (hex, 32 bytes). */
+    fee_most: string;
+    max_fee: number | string;
+    /** The bridge's fee, the part of it that goes to whoever brings the deposit over, and what is credited: in the bridge's units. */
+    bridge_fee: number | string;
+    publisher_part: number | string;
+    credited: number | string;
+    /** The Ethereum node that said it. */
+    server: string;
+};
+
 /** A ticket's kind (`wallet_ticket`). */
 export const SHOW_PHRASE = 1;
 export const BRING_IN_PHRASE = 2;
@@ -81,6 +115,16 @@ export type Methods = {
     servers_pick: { args: { address: string }; result: unknown };
     servers_own: { args: { address: string }; result: unknown };
     servers_next: { args: { on: boolean }; result: unknown };
+    // A deposit the person brings over themselves. `movein_quote` and the reads ask an Ethereum node (and a beacon node); `movein_send` asks the vault too; `deposit_bring` publishes on this network.
+    movein_quote: { args: MoveInArgs; result: MoveInReview };
+    movein_send: { args: MoveInArgs; result: string };
+    deposit_add: { args: { hash: string }; result: unknown };
+    deposit_read: { args: Nothing; result: unknown };
+    deposit_bring: { args: { hash: string }; result: string[] };
+    deposit_forget: { args: { hash: string }; result: unknown };
+    beacons_pick: { args: { address: string }; result: unknown };
+    beacons_own: { args: { address: string }; result: unknown };
+    beacons_next: { args: { on: boolean }; result: unknown };
 };
 
 /** One answer of a live query, as the page's host hands it on: the answer's bytes are read by the query's own reader. */
@@ -155,6 +199,35 @@ export const serversOwn = (plugin: EthPlugin, account: string, address: string) 
 
 /** Whether the next node is asked when one does not answer. */
 export const serversNext = (plugin: EthPlugin, account: string, on: boolean) => plugin.callAs(account, "servers_next", { on });
+
+// ---- a deposit the person brings over themselves ----
+
+/** What moving `units` of the coin `token` in from the wallet's address `from` would send, and cost, now. Nothing is signed. */
+export const moveInQuote = (plugin: EthPlugin, account: string, from: string, token: number, units: bigint) => plugin.callAs(account, "movein_quote", { from, token, units: u64Arg(units) });
+
+/** Sends exactly what was last reviewed for these three, once: the vault signs each transaction. Answers the deposit's transaction hash. */
+export const moveInSend = (plugin: EthPlugin, account: string, from: string, token: number, units: bigint) => plugin.callAs(account, "movein_send", { from, token, units: u64Arg(units) });
+
+/** Follows a deposit sent from any wallet, by its Ethereum transaction's hash as the person typed it, and reads it. */
+export const depositAdd = (plugin: EthPlugin, account: string, hash: string) => plugin.callAs(account, "deposit_add", { hash });
+
+/** READS THE DEPOSITS THE PERSON FOLLOWS, ONCE. Called when the person opens the screen, comes back to it, or asks: never because time passed. */
+export const depositRead = (plugin: EthPlugin, account: string) => plugin.callAs(account, "deposit_read", {});
+
+/** PUBLISHES THE PROOF THAT IS READY for the deposit `hash`: the press "Bring it over". Answers the ids of the transactions applied. */
+export const depositBring = (plugin: EthPlugin, account: string, hash: string) => plugin.callAs(account, "deposit_bring", { hash });
+
+/** Takes a deposit off the list. */
+export const depositForget = (plugin: EthPlugin, account: string, hash: string) => plugin.callAs(account, "deposit_forget", { hash });
+
+/** The beacon node asked first from now on. */
+export const beaconsPick = (plugin: EthPlugin, account: string, address: string) => plugin.callAs(account, "beacons_pick", { address });
+
+/** The person's own beacon node, as they typed it; empty: none. */
+export const beaconsOwn = (plugin: EthPlugin, account: string, address: string) => plugin.callAs(account, "beacons_own", { address });
+
+/** Whether the next beacon node is asked when one does not answer. */
+export const beaconsNext = (plugin: EthPlugin, account: string, on: boolean) => plugin.callAs(account, "beacons_next", { on });
 
 /** Why a call was not done, in the words it was refused with. */
 export const refusalOf = (error: unknown): string => (error as Error | null)?.message || String(error);

@@ -1,0 +1,162 @@
+{
+ "about": "The body of POST /tx_proof and its answer, packed (packages/system/Transact/PUSH-LEVELS.md, 'Asking for the proof'; gofractally/psibase#3278). Written by libraries/psibase/common/tests/tx_proof_vectors.cpp from the records the service answers with; the same test packs each by hand and says the layout in words. `packed` and the members are lower-case hex. The request, TxProofQuery { id: 32 bytes, block: u32?, have: 32 bytes? }: one byte, the length of the fixed part (32 and one for each optional member up to the last that is there); the id; for each of those members one byte, where its bytes start counted from the start of the fixed part; then block as le32 and have as 32 bytes. A member that is not there and is followed by one that is has no bytes; members that are not there at the end are not written. The answer, TxProofAnswer { outcome: text, block: { number: u32, id: 32 bytes }?, final: bool?, proof: InclusionProof? }: le32, the length of the fixed part (4 for each member up to the last that is there); for each of those members le32, where its bytes start counted from the start of the fixed part; then outcome as its characters, block as one byte 36 then le32 number then the id, final as one byte, proof as the record of doc/consensus/vectors/inclusion-proof.json (`proof` here is that record's `packed`; `proofOf` is its name there). `json` is the same answer as the node writes it where JSON is asked for: there hashes and bytes are UPPER-case hex. `requestsRefused` are bodies the service answers with status 400; `requestsTakenAs` are bodies that are not the packing above and are still read, as the request shown.",
+ "requests": [
+  {
+   "name": "the id alone",
+   "id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf",
+   "block": null,
+   "have": null,
+   "packed": "20a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf"
+  },
+  {
+   "name": "the id and the block to look in",
+   "id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf",
+   "block": 16909060,
+   "have": null,
+   "packed": "21a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf2104030201"
+  },
+  {
+   "name": "the id, the block and the id of the block the asker's proof is of",
+   "id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf",
+   "block": 16909060,
+   "have": "101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f",
+   "packed": "22a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf222604030201101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f"
+  },
+  {
+   "name": "the id and the id of the block the asker's proof is of",
+   "id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf",
+   "block": null,
+   "have": "101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f",
+   "packed": "22a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf2222101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f"
+  },
+  {
+   "name": "block 0",
+   "id": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "block": 0,
+   "have": null,
+   "packed": "21000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2100000000"
+  },
+  {
+   "name": "the highest block number",
+   "id": "e0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff",
+   "block": 4294967295,
+   "have": null,
+   "packed": "21e0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff21ffffffff"
+  }
+ ],
+ "requestsRefused": [
+  {"name": "no bytes at all", "bytes": ""},
+  {"name": "the first byte alone", "bytes": "20"},
+  {"name": "the id cut short by a byte", "bytes": "20a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbe"},
+  {"name": "the id and a byte after it", "bytes": "20a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf00"},
+  {"name": "a fixed part of 31 bytes", "bytes": "1fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbe"},
+  {"name": "a fixed part said to be 31 bytes, and 32 bytes", "bytes": "1fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf"},
+  {"name": "a fixed part of no bytes", "bytes": "00"},
+  {"name": "the length of the fixed part as four bytes", "bytes": "20000000a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf"},
+  {"name": "block written as not there (the last member written must be there)", "bytes": "21a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf21"},
+  {"name": "block of 3 bytes", "bytes": "21a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf21040302"},
+  {"name": "block of 5 bytes", "bytes": "21a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf210403020100"},
+  {"name": "block said to start inside the fixed part", "bytes": "21a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf2004030201"},
+  {"name": "block said to start a byte late", "bytes": "21a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf2204030201"},
+  {"name": "block said to start at the end", "bytes": "21a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf2504030201"},
+  {"name": "block said to start past the end", "bytes": "21a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfff04030201"},
+  {"name": "block and have both written as not there", "bytes": "22a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf2222"},
+  {"name": "block, and have written as not there", "bytes": "22a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf222604030201"},
+  {"name": "the starts of block and have out of order", "bytes": "22a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf262204030201101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f"},
+  {"name": "have of 31 bytes", "bytes": "22a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf222604030201101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e"},
+  {"name": "have of 33 bytes", "bytes": "22a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf222604030201101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f00"},
+  {"name": "have said to start past the end", "bytes": "22a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf2250101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f"},
+  {"name": "a byte between the fixed part and block", "bytes": "22a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf23270004030201101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f"}
+ ],
+ "requestsTakenAs": [
+  {"name": "a third optional member, of no bytes", "bytes": "23a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf23274704030201101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f", "id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf", "block": 16909060, "have": "101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f"},
+  {"name": "a third optional member, of two bytes", "bytes": "23a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf23274704030201101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f0102", "id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf", "block": 16909060, "have": "101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f"}
+ ],
+ "answers": [
+  {
+   "name": "proof, of a block that is not yet final",
+   "outcome": "proof",
+   "block": {"number": 16909062, "id": "01020306cf605547d2ffb6ba343e46b84d0c894fb53d12252b90d95e68266c09"},
+   "final": false,
+   "proof": "010000000200000034000000520000007e6d1501bb28d567cea6c73c0acfce9ae02721f2febe3d99544facff89a69d1b72000000080000001c0000000708090a0b0c0d0e0f101112131415161718191a78011ce0308ab883d83e8e19cc002a7fdbf9fe5df7caa249d1475c387c2234f00a6698000000df429ffbfaa2c4b264fa1256511ecbf3aa2877eb2794315120a6d7d6538f18280603020100b33f710000000000e0cd610700000004030201c983c585ac3c40d920834f96200066352ff58e323da4dadae1d948fb27e63f8219f9eb333d0ee5181fd177297926d02a0c056cc678a197d9d2b88967a3a04823862417b9e7c3720bcb3263cd873b09892d787823b6f9a0f453e42824c5a4d4b6",
+   "proofOf": "the second of two",
+   "transactionId": "1f0887801b76b9223b3c73a60205b647f2652bb64d2d37630c30b4f39f907bc7",
+   "packed": "1000000010000000150000003a0000003b00000070726f6f66240603020101020306cf605547d2ffb6ba343e46b84d0c894fb53d12252b90d95e68266c0900010000000200000034000000520000007e6d1501bb28d567cea6c73c0acfce9ae02721f2febe3d99544facff89a69d1b72000000080000001c0000000708090a0b0c0d0e0f101112131415161718191a78011ce0308ab883d83e8e19cc002a7fdbf9fe5df7caa249d1475c387c2234f00a6698000000df429ffbfaa2c4b264fa1256511ecbf3aa2877eb2794315120a6d7d6538f18280603020100b33f710000000000e0cd610700000004030201c983c585ac3c40d920834f96200066352ff58e323da4dadae1d948fb27e63f8219f9eb333d0ee5181fd177297926d02a0c056cc678a197d9d2b88967a3a04823862417b9e7c3720bcb3263cd873b09892d787823b6f9a0f453e42824c5a4d4b6",
+   "json": {"outcome":"proof","block":{"number":16909062,"id":"01020306CF605547D2FFB6BA343E46B84D0C894FB53D12252B90D95E68266C09"},"final":false,"proof":{"place":1,"leaves":2,"subjective":["0708090A0B0C0D0E0F101112131415161718191A","7801"],"siblings":"1CE0308AB883D83E8E19CC002A7FDBF9FE5DF7CAA249D1475C387C2234F00A66","proofHash":"7E6D1501BB28D567CEA6C73C0ACFCE9AE02721F2FEBE3D99544FACFF89A69D1B","header":"98000000DF429FFBFAA2C4B264FA1256511ECBF3AA2877EB2794315120A6D7D6538F18280603020100B33F710000000000E0CD610700000004030201C983C585AC3C40D920834F96200066352FF58E323DA4DADAE1D948FB27E63F8219F9EB333D0EE5181FD177297926D02A0C056CC678A197D9D2B88967A3A04823862417B9E7C3720BCB3263CD873B09892D787823B6F9A0F453E42824C5A4D4B6"}}
+  },
+  {
+   "name": "proof, of a final block",
+   "outcome": "proof",
+   "block": {"number": 16909062, "id": "01020306cf605547d2ffb6ba343e46b84d0c894fb53d12252b90d95e68266c09"},
+   "final": true,
+   "proof": "010000000200000034000000520000007e6d1501bb28d567cea6c73c0acfce9ae02721f2febe3d99544facff89a69d1b72000000080000001c0000000708090a0b0c0d0e0f101112131415161718191a78011ce0308ab883d83e8e19cc002a7fdbf9fe5df7caa249d1475c387c2234f00a6698000000df429ffbfaa2c4b264fa1256511ecbf3aa2877eb2794315120a6d7d6538f18280603020100b33f710000000000e0cd610700000004030201c983c585ac3c40d920834f96200066352ff58e323da4dadae1d948fb27e63f8219f9eb333d0ee5181fd177297926d02a0c056cc678a197d9d2b88967a3a04823862417b9e7c3720bcb3263cd873b09892d787823b6f9a0f453e42824c5a4d4b6",
+   "proofOf": "the second of two",
+   "transactionId": "1f0887801b76b9223b3c73a60205b647f2652bb64d2d37630c30b4f39f907bc7",
+   "packed": "1000000010000000150000003a0000003b00000070726f6f66240603020101020306cf605547d2ffb6ba343e46b84d0c894fb53d12252b90d95e68266c0901010000000200000034000000520000007e6d1501bb28d567cea6c73c0acfce9ae02721f2febe3d99544facff89a69d1b72000000080000001c0000000708090a0b0c0d0e0f101112131415161718191a78011ce0308ab883d83e8e19cc002a7fdbf9fe5df7caa249d1475c387c2234f00a6698000000df429ffbfaa2c4b264fa1256511ecbf3aa2877eb2794315120a6d7d6538f18280603020100b33f710000000000e0cd610700000004030201c983c585ac3c40d920834f96200066352ff58e323da4dadae1d948fb27e63f8219f9eb333d0ee5181fd177297926d02a0c056cc678a197d9d2b88967a3a04823862417b9e7c3720bcb3263cd873b09892d787823b6f9a0f453e42824c5a4d4b6",
+   "json": {"outcome":"proof","block":{"number":16909062,"id":"01020306CF605547D2FFB6BA343E46B84D0C894FB53D12252B90D95E68266C09"},"final":true,"proof":{"place":1,"leaves":2,"subjective":["0708090A0B0C0D0E0F101112131415161718191A","7801"],"siblings":"1CE0308AB883D83E8E19CC002A7FDBF9FE5DF7CAA249D1475C387C2234F00A66","proofHash":"7E6D1501BB28D567CEA6C73C0ACFCE9AE02721F2FEBE3D99544FACFF89A69D1B","header":"98000000DF429FFBFAA2C4B264FA1256511ECBF3AA2877EB2794315120A6D7D6538F18280603020100B33F710000000000E0CD610700000004030201C983C585AC3C40D920834F96200066352FF58E323DA4DADAE1D948FB27E63F8219F9EB333D0EE5181FD177297926D02A0C056CC678A197D9D2B88967A3A04823862417B9E7C3720BCB3263CD873B09892D787823B6F9A0F453E42824C5A4D4B6"}}
+  },
+  {
+   "name": "unchanged, the block not yet final",
+   "outcome": "unchanged",
+   "block": {"number": 16909062, "id": "01020306cf605547d2ffb6ba343e46b84d0c894fb53d12252b90d95e68266c09"},
+   "final": false,
+   "proof": null,
+   "packed": "0c0000000c000000150000003a000000756e6368616e676564240603020101020306cf605547d2ffb6ba343e46b84d0c894fb53d12252b90d95e68266c0900",
+   "json": {"outcome":"unchanged","block":{"number":16909062,"id":"01020306CF605547D2FFB6BA343E46B84D0C894FB53D12252B90D95E68266C09"},"final":false,"proof":null}
+  },
+  {
+   "name": "unchanged, the block final",
+   "outcome": "unchanged",
+   "block": {"number": 16909062, "id": "01020306cf605547d2ffb6ba343e46b84d0c894fb53d12252b90d95e68266c09"},
+   "final": true,
+   "proof": null,
+   "packed": "0c0000000c000000150000003a000000756e6368616e676564240603020101020306cf605547d2ffb6ba343e46b84d0c894fb53d12252b90d95e68266c0901",
+   "json": {"outcome":"unchanged","block":{"number":16909062,"id":"01020306CF605547D2FFB6BA343E46B84D0C894FB53D12252B90D95E68266C09"},"final":true,"proof":null}
+  },
+  {
+   "name": "no_proof, the asker named no block",
+   "outcome": "no_proof",
+   "block": null,
+   "final": null,
+   "proof": null,
+   "packed": "04000000040000006e6f5f70726f6f66",
+   "json": {"outcome":"no_proof","block":null,"final":null,"proof":null}
+  },
+  {
+   "name": "no_proof, in the block the asker named",
+   "outcome": "no_proof",
+   "block": {"number": 16909060, "id": "101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f"},
+   "final": null,
+   "proof": null,
+   "packed": "0800000008000000100000006e6f5f70726f6f662404030201101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f",
+   "json": {"outcome":"no_proof","block":{"number":16909060,"id":"101112131415161718191A1B1C1D1E1F202122232425262728292A2B2C2D2E2F"},"final":null,"proof":null}
+  },
+  {
+   "name": "over_limit, of the block named or recorded",
+   "outcome": "over_limit",
+   "block": {"number": 16909060, "id": "101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f"},
+   "final": null,
+   "proof": null,
+   "packed": "0800000008000000120000006f7665725f6c696d69742404030201101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f",
+   "json": {"outcome":"over_limit","block":{"number":16909060,"id":"101112131415161718191A1B1C1D1E1F202122232425262728292A2B2C2D2E2F"},"final":null,"proof":null}
+  },
+  {
+   "name": "unknown",
+   "outcome": "unknown",
+   "block": null,
+   "final": null,
+   "proof": null,
+   "packed": "0400000004000000756e6b6e6f776e",
+   "json": {"outcome":"unknown","block":null,"final":null,"proof":null}
+  },
+  {
+   "name": "not_held",
+   "outcome": "not_held",
+   "block": null,
+   "final": null,
+   "proof": null,
+   "packed": "04000000040000006e6f745f68656c64",
+   "json": {"outcome":"not_held","block":null,"final":null,"proof":null}
+  }
+ ]
+}

@@ -80,6 +80,38 @@ export const SEND_IN_BLOCK = 1;
 export const sendState = (send: { state: number; block: bigint }): string =>
     send.state === SEND_SENT ? "sent" : send.state === SEND_IN_BLOCK ? `in block ${send.block}` : `failed in block ${send.block}`;
 
+/** How far a deposit the person brings over themselves has come (`move_state`). */
+export const MOVE_SENT = 0;
+export const MOVE_IN_BLOCK = 1;
+export const MOVE_FINAL = 2;
+export const MOVE_READY = 3;
+export const MOVE_CREDITED = 4;
+export const MOVE_NOTHING = 5;
+
+/** Whether such a deposit is over: credited, or nothing to bring over. */
+export const moveOver = (state: number): boolean => state === MOVE_CREDITED || state === MOVE_NOTHING;
+
+/** Its state in a few words (what there is to do, and when to come back, is the plugin's sentence: `said`). */
+export const moveState = (move: { state: number; block: bigint; bringing: boolean }): string => {
+    if (move.bringing) return "bringing it over…";
+    switch (move.state) {
+        case MOVE_SENT:
+            return "sent";
+        case MOVE_IN_BLOCK:
+            return `in block ${move.block}`;
+        case MOVE_FINAL:
+            return "final on Ethereum";
+        case MOVE_READY:
+            return "proof ready";
+        case MOVE_CREDITED:
+            return "credited";
+        case MOVE_NOTHING:
+            return "nothing to bring over";
+        default:
+            return `state ${move.state}`;
+    }
+};
+
 /** An Ethereum network, by the name people know it by; one this page has no name for, by its number. */
 export const networkText = (chainId: bigint): string => (chainId === 1n ? "Ethereum Mainnet" : chainId === 11155111n ? "Sepolia" : `Ethereum chain ${chainId}`);
 

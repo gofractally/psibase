@@ -7,7 +7,8 @@
 //! - the size of the same block in the new layout, with and without its
 //!   proofs section;
 //! - the time to make the header's hash of the transactions: the Merkle
-//!   root as it was, and the two hashes and `trxHash` as they are.
+//!   root as it was, and the tree, the proof hash and `trxHash` as they
+//!   are.
 //!
 //! ```sh
 //! cargo run --offline --locked --release -p psinode-native --example block_sections_measure -- <a COPY of a node's database directory> [first block] [last block]
@@ -216,9 +217,9 @@ fn main() {
             before.header.blockNum
         );
         // Fed a transaction at a time, as a producer and a validator do.
-        let mut hashes = BlockHashes::default();
+        let mut hashes = BlockHashes::new(block.header.previous);
         t.hashes = fastest(&mut || {
-            hashes = BlockHashes::default();
+            hashes = BlockHashes::new(block.header.previous);
             for trx in std::hint::black_box(&before.transactions) {
                 hashes.push(trx);
             }
@@ -359,12 +360,12 @@ fn main() {
             micros(t.merkle, t.transactions)
         );
         println!(
-            "the two hashes, fed            {:>9.2} us per block  {:>7.3} us per transaction",
+            "the tree and the proofs, fed   {:>9.2} us per block  {:>7.3} us per transaction",
             micros(t.hashes, t.blocks),
             micros(t.hashes, t.transactions)
         );
         println!(
-            "trxHash of the two, at the end {:>9.2} us per block",
+            "the root and trxHash, at the end {:>7.2} us per block",
             micros(t.close, t.blocks)
         );
         println!(

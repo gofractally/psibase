@@ -187,7 +187,7 @@ namespace
          copy.block.deltaCommits    = std::move(commits);
          copy.block.header.deltaSet = reveal;
          copy.block.header.trxHash =
-             BlockHashes::trxHashOf(copy.block.executionHash(), copy.block.proofHash);
+             BlockHashes::trxHashOf(copy.block.executionRoot(), copy.block.proofHash);
          return TestBlock{BlockMessage{copy}, plain.state};
       }
       void send(const TestBlock& block)

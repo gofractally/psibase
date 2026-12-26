@@ -100,6 +100,7 @@ pub mod screen;
 #[allow(dead_code)]
 pub mod reflect;
 
+pub mod input;
 pub mod paint;
 pub mod shell;
 

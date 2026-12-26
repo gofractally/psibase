@@ -1348,7 +1348,7 @@ class Live(cc.Capture):
         self.workload(a, suffix='b')
         return key1, key2
 
-    def compare_pushes(self, rs_traces, cpp_traces, rs_keys, cpp_keys, out, sides=('the Rust producer', 'the C++ producer')):
+    def compare_pushes(self, rs_traces, cpp_traces, rs_keys, cpp_keys, out, sides=('the Rust producer', 'the C++ producer'), seq_count_is_pace=False):
         """Acceptance 2: the same steps pushed to the Rust producer and to
         a C++ producer (two chains booted the same way). For every step the
         last answer of each is compared: HTTP status, and the trace without
@@ -1366,6 +1366,9 @@ class Live(cc.Capture):
         # `Seq`, as it stood before the mask (8 of `mask`).
         seqs = []
         TOKENS_SEQ_ACTIONS = ('mint', 'burn', 'transfer', 'basetransfer', 'issuerevent')
+
+        def seq_masked(seq):
+            return ('<count in the second>' if seq_count_is_pace else seq[:8]) + '<block time>'
 
         def mask(node):
             """What in a trace is of the chain it ran on and not of the
@@ -1437,6 +1440,11 @@ class Live(cc.Capture):
                the list of what the transaction's actions returned, so
                the same eight bytes stand there and are masked there
                (`normal` below, after the walk).
+               With `seq_count_is_pace` the count is masked too: it is
+               how many entries the ledger's history got in that second
+               before this one, so pushes that land in one second count
+               0, 1, 2, ... and pushes a second apart each count 0
+               (run-pool: 48 at once against one at a time).
             """
             action = node.get('action')
             if not isinstance(action, dict):
@@ -1459,7 +1467,7 @@ class Live(cc.Capture):
                 masked['savemerkle'] = masked.get('savemerkle', 0) + 1
             if service == 'tokens' and method in TOKENS_SEQ_ACTIONS and isinstance(node.get('rawRetval'), str) and len(node['rawRetval']) == 16:
                 seqs.append(node['rawRetval'])
-                node['rawRetval'] = node['rawRetval'][:8] + '<block time>'
+                node['rawRetval'] = seq_masked(node['rawRetval'])
                 masked['tokens seq time'] = masked.get('tokens seq time', 0) + 1
             if method.startswith('usecpu') and isinstance(action.get('rawData'), str):
                 action['rawData'] = action['rawData'][:-16] + '<cpu time>'
@@ -1498,7 +1506,7 @@ class Live(cc.Capture):
                 for root in body.get('actionTraces') or []:
                     if isinstance(root, dict) and isinstance(root.get('rawRetval'), str):
                         for seq in seqs:
-                            root['rawRetval'] = root['rawRetval'].replace(seq, seq[:8] + '<block time>')
+                            root['rawRetval'] = root['rawRetval'].replace(seq, seq_masked(seq))
             text = json.dumps(body, sort_keys=True) if body is not None else 'TEXT ' + entry.get('text', '')
             # A refusal names its transaction. A transaction that holds a
             # producer's own key (a claim) is not the same transaction on
@@ -2776,7 +2784,8 @@ class Live(cc.Capture):
         in_blocks('1 worker', b, serial_all)
         shutil.copyfile(b.logpath, os.path.join(out, 'logs', 'node-1-worker.log'))
         self.compare_pushes(concurrent, serial, [], [], out,
-                            sides=('the node with 2 workers (%d pushes at once)' % count, 'the node with 1 worker (one push at a time)'))
+                            sides=('the node with 2 workers (%d pushes at once)' % count, 'the node with 1 worker (one push at a time)'),
+                            seq_count_is_pace=True)
         with open(os.path.join(out, 'report.json'), 'w') as f:
             json.dump({'checks': self.checks, 'report': self.report}, f, indent=1, sort_keys=True, default=str)
 

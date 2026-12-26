@@ -1,8 +1,8 @@
 // People, from ties. The plugin gives one row for each person AND
 // denomination; the page shows PEOPLE, each with every denomination they
 // share with you, and never hides one behind a choice of denomination.
-import type { Entry, Tie } from "./plugin";
-import { isZero } from "./words";
+import type { Entry, Tie } from "./record";
+import { KIND, isZero } from "./words";
 
 export type Mark = "invited-you" | "you-invited" | "";
 export const MARK_WORDS: Record<Mark, string> = { "invited-you": "Invited you", "you-invited": "You invited", "": "" };
@@ -18,8 +18,8 @@ export type PersonRow = {
 export const marksOf = (history: Entry[]): Map<string, Mark> => {
     const marks = new Map<string, Mark>();
     for (const entry of history) {
-        if (entry.kind === "INVITE_SHOWN_TO_YOU") marks.set(entry.peer, "invited-you");
-        else if (entry.kind === "INVITE_SHOWN_BY_YOU" && !marks.has(entry.peer)) marks.set(entry.peer, "you-invited");
+        if (entry.kind === KIND.INVITE_SHOWN_TO_YOU) marks.set(entry.peer, "invited-you");
+        else if (entry.kind === KIND.INVITE_SHOWN_BY_YOU && !marks.has(entry.peer)) marks.set(entry.peer, "you-invited");
     }
     return marks;
 };
@@ -38,7 +38,7 @@ export const peopleOf = (ties: Tie[], history: Entry[] = []): PersonRow[] => {
     }
     const rank = (row: PersonRow) => (row.mark === "invited-you" ? 0 : row.ties.some(live) ? 1 : 2);
     return [...rows.values()]
-        .map((row) => ({ ...row, ties: [...row.ties].sort((a, b) => a.symbol.localeCompare(b.symbol)) }))
+        .map((row) => ({ ...row, ties: [...row.ties].sort((a, b) => a.letters.localeCompare(b.letters)) }))
         .sort((a, b) => rank(a) - rank(b) || a.account.localeCompare(b.account));
 };
 

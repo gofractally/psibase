@@ -519,6 +519,8 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         if (page.closed) return hosts.leave(page);
         page.host = host;
         page.user = as;
+        // (Entered as an account: what this document asks a node for proofs of is that account's, from here.)
+        if (as) enteredFor(as);
         if (told) page.told = told;
         else delete page.told;
         host.attach(page.channel);
@@ -893,6 +895,27 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
             const rows = await import("./signed-rows");
             return rows.foldNoted({ chain: () => chainIdPromise, store: rows.browserSigned() });
         },
+    };
+    /**
+     * THIS DOCUMENT ASKS A NODE FOR THE PROOFS OF WHAT ITS ACCOUNT SENT (./signed-page.ts), ITSELF: as the account a
+     * page of this frame is entered as, with that account's token (`tokenOf`), at the `transact` host's `/tx_proof`.
+     * Made ONCE for the document, when a page is first entered as an account (before that nobody is signed in here
+     * and nothing could be asked; a guest's document loads none of it), and told of each such entering (`enter`).
+     * NO MESSAGE OF A PAGE REACHES IT: a reading of the log (`signed`) starts no pass and names nothing to ask about.
+     */
+    let proofs: Promise<(account: string) => void> | undefined;
+    const enteredFor = (account: string) => {
+        proofs ??= (async () => {
+            const [made, rows] = await Promise.all([import("./signed-page"), import("./signed-rows")]);
+            return made.documentProofs({
+                pages: () => pages.values(),
+                chain: signedDeps.chain,
+                store: rows.browserSigned(),
+                token: (origin, user) => tokenOf(origin, user)(),
+                url: siblingUrl(null, "transact", "/tx_proof"),
+            });
+        })();
+        void proofs.then((entered) => entered(account));
     };
     /** A page of an app that the dock carries to this frame (not one of the dock's own channels, `dock` and `dock/<app>`). */
     const carriedPage = (page: Page): boolean => {

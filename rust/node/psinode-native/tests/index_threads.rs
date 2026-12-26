@@ -3580,6 +3580,70 @@ fn recorded_lines(node: &Node, block: &Block, id: &Checksum256) -> Vec<String> {
     lines
 }
 
+/// `trxHash` of a block by the rule, written out
+/// (doc/consensus/block-sections.md, section 2): the SHA-256 of the root
+/// of the tree over the block's leaves and of `proofHash`. A leaf for
+/// each transaction, `SHA-256( 00 ‖ id ‖ SHA-256( list(S) ) )`; then one
+/// for the record of failed events, `SHA-256( 02 ‖ F )`; then one for the
+/// commits to delta sets, `SHA-256( 03 ‖ P )`. The tree over the leaves
+/// `[a, b)` is the leaf where it is one, else the first 16 bytes of
+/// `SHA-256( 01 ‖ previous ‖ le32(level) ‖ le32(index) ‖ left ‖ right )`
+/// with `k` the largest power of two smaller than `b - a`, the two sides
+/// the trees over `[a, a+k)` and `[a+k, b)`, `level = log2(k) + 1` and
+/// `index = a / 2^level`.
+fn trx_hash_by_the_rule(block: &Block) -> Checksum256 {
+    use psibase::sha256;
+    fn tree(previous: &Checksum256, leaves: &[Checksum256], a: usize, b: usize) -> Vec<u8> {
+        if b - a == 1 {
+            return leaves[a].to_vec();
+        }
+        let mut k = 1;
+        while 2 * k < b - a {
+            k *= 2;
+        }
+        let level = k.trailing_zeros() + 1;
+        let mut bytes = vec![0x01];
+        bytes.extend_from_slice(previous);
+        bytes.extend_from_slice(&level.to_le_bytes());
+        bytes.extend_from_slice(&((a >> level) as u32).to_le_bytes());
+        bytes.extend_from_slice(&tree(previous, leaves, a, a + k));
+        bytes.extend_from_slice(&tree(previous, leaves, a + k, b));
+        sha256(&bytes)[..16].to_vec()
+    }
+    let list = |items: &[Vec<u8>]| {
+        let mut out = (items.len() as u32).to_le_bytes().to_vec();
+        for item in items {
+            out.extend_from_slice(&(item.len() as u32).to_le_bytes());
+            out.extend_from_slice(item);
+        }
+        out
+    };
+    let mut leaves: Vec<Checksum256> = block
+        .transactions
+        .iter()
+        .zip(&block.subjectiveData)
+        .map(|(transaction, subjective)| {
+            let mut bytes = vec![0x00];
+            bytes.extend_from_slice(&sha256(transaction.bytes()));
+            bytes.extend_from_slice(&sha256(&list(subjective)));
+            sha256(&bytes)
+        })
+        .collect();
+    if let Some(record) = &block.failedEvents {
+        leaves.push(sha256(&[&[0x02][..], record].concat()));
+    }
+    if let Some(commits) = &block.deltaCommits {
+        leaves.push(sha256(&[&[0x03][..], &psio::to_pssz(commits)].concat()));
+    }
+    let mut hashed = if leaves.is_empty() {
+        Vec::new()
+    } else {
+        tree(&block.header.previous, &leaves, 0, leaves.len())
+    };
+    hashed.extend_from_slice(&block.proofHash);
+    sha256(&hashed)
+}
+
 /// A chain of five recorded blocks with index requests, for a second
 /// implementation: the bytes of each block, and what a node holds after
 /// it. The file is `tests/data/index-block-vectors.txt`; its head says
@@ -3630,12 +3694,43 @@ fn recorded_blocks_vectors() {
     ];
     let mut producer = Node::new("recorded", Mode::Threads);
     let mut lines = Vec::new();
+    // What a producer puts in the header is the hash of the tree over
+    // the body it made, by the rule: for a first block of one
+    // transaction, blocks of several with a record of failed events, and
+    // a block without a transaction.
+    let mut leaves_seen = Vec::new();
+    let mut held_to_the_rule = |block: &Block| {
+        assert_eq!(
+            block.header.trxHash,
+            trx_hash_by_the_rule(block),
+            "block {}: the header's trxHash is not that of the tree over its body",
+            block.header.blockNum
+        );
+        leaves_seen.push((
+            block.transactions.len(),
+            block.failedEvents.is_some(),
+            block.header.previous == Checksum256::default(),
+        ));
+    };
     let (genesis_block, id) = producer.produce_genesis(Load::Recorded);
+    held_to_the_rule(&genesis_block);
     lines.extend(recorded_lines(&producer, &genesis_block, &id));
     for (time, transactions) in plan {
         let (block, id) = producer.produce_at(time, transactions);
+        held_to_the_rule(&block);
         lines.extend(recorded_lines(&producer, &block, &id));
     }
+    assert_eq!(
+        leaves_seen,
+        [
+            (1, false, true),
+            (3, true, false),
+            (2, true, false),
+            (0, false, false),
+            (1, true, false)
+        ],
+        "(transactions, a record of failed events, the first block)"
+    );
     let text = format!("{HEAD}{}\n", lines.join("\n"));
     let path =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/index-block-vectors.txt");

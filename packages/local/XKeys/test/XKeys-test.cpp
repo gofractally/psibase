@@ -169,3 +169,14 @@ TEST_CASE("x-keys asks as an account only for a service that proves it holds the
    CHECK(ask(alice).status == HttpStatus::ok);
    CHECK(ask(bob).status != HttpStatus::ok);
 }
+
+// gofractally/psibase#2775. The tests run with -s, so a passing CHECK prints
+// what it compared, and Catch2 wraps the printed lines. Catch2 3.8.1 took a
+// byte 0xff in the text for its own mark and ended the tester with
+// std::length_error when one stood where a line wraps: about one run in 250
+// with a fresh key's bytes. This holds the pinned Catch2 to one that prints them.
+TEST_CASE("issue 2775: a passing check of bytes 0xff is printed with -s")
+{
+   std::vector<char> bytes(40, static_cast<char>(0xff));
+   CHECK(bytes == bytes);
+}
