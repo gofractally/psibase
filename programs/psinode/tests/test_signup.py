@@ -434,6 +434,83 @@ class TestSignup(unittest.TestCase):
             self.assertNotIn('Access-Control-Allow-Credentials', reply.headers)
             self.assertNotIn('Set-Cookie', reply.headers)
 
+    @testutil.psinode_test
+    def test_guest_cookie_from_another_hosts_page_is_no_guest(self, cluster):
+        # A SESSION COOKIE THAT COMES WITH A REQUEST NAMING ANOTHER ORIGIN IS
+        # NOBODY, A GUEST TOO (gofractally/psibase#3386). A browser adds a
+        # host's cookie to what a page of any host of the network asks of it,
+        # so such a cookie is not the guest speaking. The roads of this
+        # service that act for a guest answer it as they answer no session at
+        # all, with the body they take from the sign-in page
+        # (application/json): the six POST roads and the write of the account
+        # list tell it to sign in, and /status names no guest. That holds for
+        # every other origin, the supervisor's too (its page sends a token in
+        # a header), and for a page that has none ("null").
+        #
+        # The guest still counts where the guest speaks: a token in a header,
+        # whatever page sends it, and a cookie on a request of this host's
+        # own page or of a client that names no origin. Those come first, so
+        # that what is refused after them is not everything, and so that the
+        # cookie is known to be a session here.
+        #
+        # Fails if a road takes the guest of a cookie from another origin's
+        # request: every road that does is listed, with what it answered.
+        a = cluster.complete(*testutil.generate_names(1))[0]
+        a.boot(packages=['Minimal', 'Explorer', 'AuthSig'])
+        with a.put('/config', 'x-signup', json={'open': True, 'inviter': INVITER, 'dev_provider': True}) as reply:
+            reply.raise_for_status()
+        token, guest = guest_session(a)
+        own = {'Origin': 'https://x-signup.%s' % a.hostname}
+        supervisor = {'Origin': 'https://supervisor.%s' % a.hostname}
+        page = {'Origin': 'https://tokens.%s' % a.hostname}
+        cookie = {'Cookie': '__Host-SESSION=' + token}
+        speaking = {'Authorization': 'Bearer ' + token}
+        recover = {'provider': 'dev', 'browser': '', 'resume': '', 'purpose': 'recover', 'account': 'alice'}
+        roads = [('POST', '/oauth/start', recover),
+                 ('POST', '/oauth/finish', {'state': 'none', 'secret': 'none'}),
+                 ('POST', '/partner/confirm', {'account': 'alice'}),
+                 ('POST', '/partner/reject', {'account': 'alice'}),
+                 ('POST', '/partner/end-pause', {'account': 'alice'}),
+                 ('POST', '/partner/unfreeze', {'account': 'alice'}),
+                 ('PUT', '/list/' + 'ab' * 32, {'blob': '', 'key': '', 'version': 1, 'sig': ''})]
+        def answer(road, headers):
+            method, path, body = road
+            with a.request(method, path, 'x-signup', json=body, headers=headers) as reply:
+                return (reply.status_code, reply.text)
+        def status(headers):
+            '''The guest /status names, and whether it tells of a recovery grant'''
+            with a.get('/status', 'x-signup', headers=headers) as reply:
+                self.assertEqual(reply.status_code, 200, reply.text)
+                return (reply.json().get('guest', ''), reply.json().get('recovery') is not None)
+
+        # Where the guest speaks, the guest it is
+        for headers in [cookie, dict(own, **cookie), speaking, dict(page, **speaking), dict(supervisor, **speaking)]:
+            self.assertEqual(status(headers), (guest, False), headers)
+        not_invited = 'That account was not invited with this sign-in.'
+        for headers in [cookie, dict(own, **cookie), dict(page, **speaking)]:
+            with a.post('/oauth/start', 'x-signup', json=recover, headers=headers) as reply:
+                self.assertEqual((reply.status_code, reply.json()['error']), (403, not_invited), headers)
+
+        # What each road answers no session at all: sign in first
+        nobody = {}
+        for road in roads:
+            nobody[road[1]] = answer(road, page)
+            self.assertEqual(nobody[road[1]][0], 401, road[1])
+            self.assertEqual(json.loads(nobody[road[1]][1])['error'], 'Sign in with your passkey first.', road[1])
+        self.assertEqual(status(page), ('', False))
+
+        # The guest's cookie on a request that names another origin: the same
+        taken = []
+        for other in [page, supervisor, {'Origin': 'null'}]:
+            headers = dict(other, **cookie)
+            for road in roads:
+                got = answer(road, headers)
+                if got != nobody[road[1]]:
+                    taken.append((other['Origin'], road[0], road[1], got))
+            if status(headers) != ('', False):
+                taken.append((other['Origin'], 'GET', '/status', status(headers)))
+        self.assertEqual(taken, [])
+
 if __name__ == '__main__':
     testutil.main()
 # What an admin sets in the node's vault as the stand-in provider's client secret
