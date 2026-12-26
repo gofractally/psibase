@@ -78,15 +78,17 @@ fn name(account: &str) -> Result<psibase::AccountNumber, Error> {
 }
 
 /// THE ACCOUNT'S OWN KEYS AS THE HOST'S CLAIMS: what `wrap` answers where this device holds enough of them.
-///
-/// NOT BUILT, and until it is a send through the account goes by proposal. A member's key has its checker
-/// as the 8 bytes of an id (`keys`: the id, the key), and the host's `claim` record (host:types) still
-/// names a key's checker by an ACCOUNT'S NAME in text. An id is no name: none is written into that member
-/// here, and none is looked up for it (the account that holds the code now may hold other code than the
-/// key was stored with). This waits for the declaration of that record with the checker as its 8 bytes;
-/// then each of `keys` is one claim, its two members as they are.
-fn own_key_claims(_keys: &[(psibase::CodeId, Vec<u8>)]) -> Option<Vec<Claim>> {
-    None
+/// Each of `keys` is a key of the record with the id of its checker's code AS THE RECORD HOLDS IT (`logic::
+/// key_members`: the id stored with the key, which need not be the id of the code any checker account holds
+/// now). The 8 bytes go into the host's claim as they are, beside the key, and nothing else does: no id is
+/// worked out here from a key's type or from a name.
+fn own_key_claims(keys: Vec<(psibase::CodeId, Vec<u8>)>) -> Vec<Claim> {
+    keys.into_iter()
+        .map(|(checker, raw_data)| Claim {
+            checker: checker.to_vec(),
+            raw_data,
+        })
+        .collect()
 }
 
 impl HookAuth for AuthMulti {
@@ -136,13 +138,12 @@ impl HookAuth for AuthMulti {
             let keys = key_members(record);
             let needed = needed_for(record, &acts);
             if needed > 0 && keys.len() >= needed as usize {
-                if let Some(claims) = own_key_claims(&keys) {
-                    if RolesHost::vault_holds(&claims).unwrap_or(0) >= needed {
-                        return Ok(WrapAnswer::Keys(KeySet {
-                            keys: claims,
-                            needed,
-                        }));
-                    }
+                let claims = own_key_claims(keys);
+                if RolesHost::vault_holds(&claims).unwrap_or(0) >= needed {
+                    return Ok(WrapAnswer::Keys(KeySet {
+                        keys: claims,
+                        needed,
+                    }));
                 }
             }
         }
@@ -393,3 +394,33 @@ impl Api for AuthMulti {
 }
 
 bindings::export!(AuthMulti with_types_in bindings);
+
+#[cfg(test)]
+mod tests {
+    /// THE FAULT: a key of the account claimed under another id than the one the record holds with it
+    /// (the id of the code a checker account holds now, a constant, an account's number), or its bytes
+    /// changed. The ids here are of no checker account's code: they are the record's, and the claims
+    /// carry exactly them, each beside its own key.
+    #[test]
+    fn the_accounts_own_keys_are_claimed_under_the_ids_the_record_holds() {
+        let first = [0x8f, 0x11, 0xc0, 0x00, 0xff, 0x01, 0x7a, 0x3d];
+        let second = [0xe2, 0x9a, 0x04, 0x51, 0x00, 0xb7, 0x66, 0x1c];
+        let record = serde_json::json!({ "members": [
+            { "account": "alice", "level": "approve", "checker": null, "key": null },
+            { "level": "approve", "checker": first, "key": "0aff10" },
+            { "level": "approve", "checker": second, "key": "1b" },
+        ]});
+        let claims = super::own_key_claims(super::key_members(&record));
+        let said: Vec<(&[u8], &[u8])> = claims
+            .iter()
+            .map(|claim| (claim.checker.as_slice(), claim.raw_data.as_slice()))
+            .collect();
+        assert_eq!(
+            said,
+            [
+                (&first[..], &[0x0a, 0xff, 0x10][..]),
+                (&second[..], &[0x1b][..])
+            ]
+        );
+    }
+}

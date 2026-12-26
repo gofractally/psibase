@@ -287,9 +287,9 @@ fn a_key_is_taken_only_with_the_8_bytes_of_its_checker() {
         key(Some(Vec::new()), Some(vec![4, 5, 6])).unwrap_err(),
         "A key's checker is 8 bytes; this one is 0."
     );
-    // A name's letters are not an id: "verify-sig" is 10 bytes, and it is refused as any 10 are.
+    // A name's letters are not an id: "verify-384" is 10 bytes, and it is refused as any 10 are.
     assert_eq!(
-        key(Some(b"verify-sig".to_vec()), Some(vec![4, 5, 6])).unwrap_err(),
+        key(Some(b"verify-384".to_vec()), Some(vec![4, 5, 6])).unwrap_err(),
         "A key's checker is 8 bytes; this one is 10."
     );
     assert_eq!(
@@ -309,7 +309,7 @@ fn the_keys_of_a_record_are_its_approving_key_members() {
         { "level": "approve", "checker": CHECKER, "key": "" },
         // A checker is the 8 bytes of an id, and nothing else is read as one: not a name in text, not the
         // id in hex text, not 7 numbers, not a number that is no byte.
-        { "level": "approve", "checker": "verify-sig", "key": "0d" },
+        { "level": "approve", "checker": "verify-k1", "key": "0d" },
         { "level": "approve", "checker": "8f11c000ff017a3d", "key": "0e" },
         { "level": "approve", "checker": [1, 2, 3, 4, 5, 6, 7], "key": "0f" },
         { "level": "approve", "checker": [1, 2, 3, 4, 5, 6, 7, 256], "key": "1a" },
@@ -1246,7 +1246,7 @@ fn with_no_record_to_compare_with_the_record_is_described_whole_and_nothing_is_s
     // Not whole: a key that is not hex, a checker that is a name or hex in text, one of 7 bytes, a key
     // without its checker, a checker without a key.
     assert_eq!(key(json!(CHECKER), json!("zz")), None);
-    assert_eq!(key(json!("verify-sig"), json!("0a0b")), None);
+    assert_eq!(key(json!("verify-k1"), json!("0a0b")), None);
     assert_eq!(key(json!("8f11c000ff017a3d"), json!("0a0b")), None);
     assert_eq!(key(json!(CHECKER[..7]), json!("0a0b")), None);
     assert_eq!(key(json!(null), json!("0a0b")), None);
