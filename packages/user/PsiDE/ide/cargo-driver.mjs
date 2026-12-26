@@ -1,6 +1,7 @@
 // Locked, offline Cargo profile. The SDK's unit graph is resolved on the chain
 // maintainer's side. Only the checked-in local packages are compiled here.
 // rustc, its nested proc macros and the service linker all run as Wasm.
+import { rustReleaseFlags } from "./rust.mjs";
 import { buildThreads, schedule, isolatedRustc } from "./build-jobs.mjs";
 import { MemFS } from "./sdk/rust/fs.mjs";
 import { WASI, ExitError } from "./sdk/rust/wasi.mjs";
@@ -108,6 +109,17 @@ class CargoWasi extends bufferedWasi(WASI) {
     }
   }
 }
+// JS receives Wasm i32 values as signed numbers. In Preview 1 the i32
+// arguments are addresses, lengths, descriptors or flags. A compiler heap
+// above 2 GiB can otherwise pass a negative offset to a typed array. Leave
+// i64 arguments (including signed file offsets) as BigInts.
+export function unsignedWasiArgs(api) {
+  for (const [name, call] of Object.entries(api)) {
+    if (typeof call !== "function") continue;
+    api[name] = (...args) => call(...args.map((arg) =>
+      typeof arg === "number" ? arg >>> 0 : arg));
+  }
+}
 function execute(module, fs, args, env = [], isCompiler = false) {
   let messages = "";
   const onLine = (line) => {
@@ -144,6 +156,7 @@ function execute(module, fs, args, env = [], isCompiler = false) {
     }
     return 0;
   };
+  unsignedWasiArgs(api);
   const task = new WebAssembly.Instance(module, imports);
   wasi.bind(task);
   let error;
@@ -591,10 +604,13 @@ export async function lockedDriver({
       "--crate-type",
       type,
       "-Clink-arg=--import-undefined",
-      debug ? "-Copt-level=0" : "-Copt-level=s",
-      "-Ccodegen-units=1",
-      "-Cembed-bitcode=no",
-      ...(debug ? ["-Cdebuginfo=2", "-Cdwarf-version=4", "-Cstrip=none"] : ["-Cstrip=symbols"]),
+      // A debug session needs conventional object files throughout the local
+      // graph so that stepping into another crate keeps its original layout.
+      ...(debugCrates
+        ? ["-Ccodegen-units=1", "-Cembed-bitcode=no", ...(debug
+            ? ["-Copt-level=0", "-Cdebuginfo=2", "-Cdwarf-version=4", "-Cstrip=none"]
+            : ["-Copt-level=s", "-Cstrip=symbols"])]
+        : rustReleaseFlags(type)),
       "-Cpanic=abort",
       "--color=never",
       "-Ldependency=/deps",
@@ -619,7 +635,7 @@ export async function lockedDriver({
     const job = compilerVolume(fs, inputs);
     const env = Object.entries(kv).map((a) => a.join("="));
     const compile = async () => {
-      log("rustc  " + name + " · " + type);
+      log("rustc  " + name + " · " + type + (!debugCrates && type === "cdylib" ? " · linker LTO" : ""));
       const module = await (compiler ??= WebAssembly.compile(compilerBytes));
       let result;
       try {

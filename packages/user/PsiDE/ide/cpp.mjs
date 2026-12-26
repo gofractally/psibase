@@ -60,7 +60,7 @@ export async function compileCpp(source, project = new Map(), debugPath) {
     "-nostdinc",
     ...include,
     "-Werror=date-time",
-    ...(debugPath ? ["-O0", "-g", "-gdwarf-4"] : ["-O1"]),
+    ...(debugPath ? ["-O0", "-g", "-gdwarf-4"] : ["-Os", "-flto=full"]),
     "-c",
     entry,
     "-o",
@@ -68,9 +68,10 @@ export async function compileCpp(source, project = new Map(), debugPath) {
   ]);
   await execute(ld, fs, [
     "wasm-ld",
+    "--threads=1",
     "--no-entry",
     "--export-all",
-    ...(debugPath ? [] : ["--strip-all"]),
+    ...(debugPath ? [] : ["--strip-all", "--lto-O2"]),
     "/work/main.o",
     "-o",
     "/work/main.wasm",

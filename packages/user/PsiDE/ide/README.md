@@ -153,6 +153,20 @@ PsiDE and `clpsi` share a JavaScript build driver. The project’s `pside.json` 
 * **C++** uses Clang and the Wasm linker directly. The standalone template builds a freestanding module. For Tickets, Clang and wasm-ld build the service using the pinned PSIDK headers and libraries. There is no CMake configure step.
 * **Tickets** first builds the API with an empty schema. The generator reflects the service types and writes the real schemas. A second API pass consumes those bytes. The driver links the services, runs Binaryen, embeds and checks the schemas, prepares PQL queries and bundles the UI with SWC and Rollup.
 
+### Release optimization and reproducibility
+
+Clean builds, cached builds and Verify use the same release flags. Rust passes LLVM bitcode from project crates and the SDK’s rebuilt platform libraries to its in-process linker. C++ uses full LTO on the application and compatible PSIDK libraries. Both linkers run single-threaded. Independent compiler jobs can still run in parallel. The service pass through Binaryen follows linking, then PsiDE adds the generated schemas. Debug keeps project sources, line information and conventional object files for stepping. SDK libraries and platform-specific assembly can still contain previously compiled code.
+
+An upgraded toolchain has a different SDK digest. Keep the original kit when reproducing an older release. To move a working copy forward, select the matching SDK profile, update its lock deliberately and review a clean build and its tests before publishing.
+
+To compare both Tickets implementations run the following command from a prepared SDK with Node.js 22.13 or newer, Playwright Core, Chromium and clpsi. Set `PLAYWRIGHT_CORE`, `CHROME` and `CLPSI_BIN` to select external installations.
+
+```sh
+node test/tickets-lto-benchmark.mjs "$PWD" /path/to/new-results
+```
+
+The destination must be new. The runner records clean build times, worker counts, module sizes, hashes and complete releases. It compares every file from the editor and clpsi, then packs the CLI folder with the editor’s fixed ZIP settings and checks that archive against the browser download. Use each kit’s own matching lock when measuring changes to the compiler. Compare the application sources separately from the SDK pin.
+
 ## Compiler cache
 
 Builds and AI build/test tools reuse successful compiler outputs across sessions. The log shows hits and misses. Keys include the verified SDK, command, environment and relevant inputs. Rust tracks files actually read, including macro inputs, plus file sizes observed through metadata and the set of available project and generated paths. C++ keys include all mounted sources and headers. The optimizer uses the linked module bytes. The worker also keeps the last service build in memory for UI-only changes.

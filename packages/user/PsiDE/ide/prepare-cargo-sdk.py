@@ -17,9 +17,24 @@ ROOTS = {
     "tickets-client-api": "client-plugin/api", "tickets-client-plugin": "client-plugin",
     "tickets-cli-view": "cli-view", "tickets-core": "core",
 }
+# Dependencies precede dependents. These libraries are compiled with the same
+# rustc.wasm and in the same virtual paths on every maintainer machine. Keep
+# the exact external crate filenames and features in the published manifest.
+PLATFORM = {
+    "psibase_names": "rust/psibase_names",
+    "psio": "external/psio/rust/psio",
+    "psibase_code": "rust/psibase_code",
+    "psibase": "rust/psibase",
+    "psibase_service": "rust/psibase_service",
+    "psibase_client_plugin": "rust/psibase_client_plugin",
+    "client_picture": "packages/user/ClientPicture",
+    "nft_client_api": "packages/user/Nft/client-plugin/api",
+    "tokens_client_api": "packages/user/Tokens/client-plugin/api",
+}
 PROFILES = {
-    "psibase": {"rustcHost": "js", "optLevel": "1", "codegenUnits": 32},
-    "psibase_service": {"rustcHost": "js", "optLevel": "1", "codegenUnits": 32},
+    name: dict(rustcHost="js", optLevel="s", codegenUnits=1, linkerPluginLto=True,
+               entry=root + "/src/lib.rs")
+    for name, root in PLATFORM.items()
 }
 WORK = Path.cwd()
 
@@ -80,8 +95,7 @@ def options(argv, name):
             yield arg[len(name) + 1:]
 
 
-def sdk_recipe(checkout, compiler_sha, files, dependencies):
-    """Build a relocatable plan from Cargo's external library invocations."""
+def package_env(checkout):
     read = lambda p: tomllib.loads((checkout / "rust" / p).read_text())
     workspace = read("Cargo.toml")["workspace"]["package"]
     package = read("psibase/Cargo.toml")["package"]
@@ -101,11 +115,15 @@ def sdk_recipe(checkout, compiler_sha, files, dependencies):
         "CARGO_PKG_VERSION_PATCH": patch,
         "CARGO_PKG_VERSION_PRE": "",
     }
+    return env
+
+
+def sdk_recipe(checkout, compiler_sha, files, dependencies, destinations):
+    """Build a relocatable plan from Cargo's external library invocations."""
     crates = {}
     for name, profile in PROFILES.items():
         args = dependencies[name]
-        if list(options(args, "--cfg")):
-            raise ValueError(f"Unsupported additional feature in SDK crate {name}")
+        cfg = list(options(args, "--cfg"))
         externs = []
         for arg in options(args, "--extern"):
             alias, filename = arg.split("=", 1)
@@ -113,16 +131,16 @@ def sdk_recipe(checkout, compiler_sha, files, dependencies):
             if filename.endswith(".rmeta"):
                 filename = Path(filename).with_suffix(".rlib").name
             externs.append((alias, filename))
-        crates[name] = dict(**profile, externs=externs)
-    return dict(compilerSha256=compiler_sha, env=env, crates=crates,
+        crates[name] = dict(**profile, externs=externs, cfg=cfg, filename=destinations[name])
+    return dict(compilerSha256=compiler_sha, env=package_env(checkout), crates=crates,
                 files=sorted(files.values(), key=lambda f:f["path"]))
 
 
 def compile_sdk_libraries(checkout, store, config):
-    """Use the editor's compiler host for the two profiled SDK crates."""
+    """Build the platform libraries in topological order."""
     helper = Path(__file__).resolve().with_name("prepare-cargo-libraries.mjs")
     recipe = WORK / "platform-libraries.json"
-    recipe.write_text(json.dumps(config, indent=2, sort_keys=True) + "\n")
+    recipe.write_text(json.dumps(config, indent=2) + "\n")
     destination = WORK / "platform-libraries"
     destination.mkdir(exist_ok=True)
     subprocess.run(["node", "--stack-size=2500", helper, checkout, store, recipe, destination],
@@ -255,13 +273,13 @@ def build_pack(checkout, output):
         raise ValueError(f"SDK dependencies are missing: {sorted(missing)}")
     if set(profiles) != PROFILES.keys():
         raise ValueError("Incomplete platform library build")
-    config = sdk_recipe(checkout, compiler_sha, files, profiles)
+    config = sdk_recipe(checkout, compiler_sha, files, profiles, destinations)
     stage = compile_sdk_libraries(checkout, store, config)
     for name in PROFILES:
-        include("/deps/" + destinations[name], stage / ("lib" + name + ".rlib"))
+        include("/deps/" + destinations[name], stage / destinations[name])
     if set(path.name for path in store.iterdir()) != {f["sha256"] for f in files.values()}:
         raise ValueError("The dependency store contains stale entries. Use a fresh --output directory.")
-    manifest = dict(version=1, target=TARGET, crates=crates, compilerSha256=compiler_sha, libraryProfiles=PROFILES,
+    manifest = dict(version=1, target=TARGET, crates=crates, compilerSha256=compiler_sha, libraryProfiles=config["crates"],
                     packageManifestSha256=sha(user / "Tickets/Cargo.toml"),
                     files=sorted(files.values(), key=lambda f:f["path"]))
     data = json.dumps(manifest, indent=2, sort_keys=True) + "\n"
@@ -273,15 +291,63 @@ def build_pack(checkout, output):
     print("Manifest SHA-256", sha(output / "manifest.json"))
 
 
+def refresh_libraries(checkout, source, output):
+    """Rebuild the platform against an unchanged, reviewed dependency graph."""
+    if output.exists() and any(output.iterdir()):
+        raise ValueError("Use a new --output directory")
+    manifest = json.loads((source / "manifest.json").read_bytes())
+    compiler = Path(__file__).resolve().parent / "sdk/rust/rustc.wasm"
+    if manifest["compilerSha256"] != sha(compiler) or manifest["target"] != TARGET:
+        raise ValueError("Compiler or target changed. Prepare a full Cargo pack.")
+    previous = manifest["libraryProfiles"]
+    if set(previous) != PLATFORM.keys():
+        raise ValueError("New platform recipe required. Prepare a full Cargo pack.")
+    # Read only dependency coordinates, never compiler options or source paths
+    # from an older profile. A new SDK is allowed to tune its optimization.
+    recipes = {}
+    for name, profile in PROFILES.items():
+        spec = previous[name]
+        recipes[name] = dict(**profile, cfg=spec["cfg"], externs=spec["externs"],
+                             filename=spec["filename"])
+    paths = {"/deps/" + r["filename"] for r in recipes.values()}
+    pinned = {r["path"]: r for r in manifest["files"]}
+    if len(paths) != len(PLATFORM) or not paths <= pinned.keys():
+        raise ValueError("Missing or duplicate platform library")
+    files = {k: v for k, v in pinned.items() if k not in paths}
+    # Use the same workspace environment as a fresh build.
+    config = dict(compilerSha256=manifest["compilerSha256"], env=package_env(checkout),
+                  crates=recipes, files=sorted(files.values(), key=lambda f: f["path"]))
+    compiled = compile_sdk_libraries(checkout, source / "files", config)
+    store = output / "files"
+    store.mkdir(parents=True)
+    for entry in manifest["files"]:
+        file = (compiled / Path(entry["path"]).name if entry["path"] in paths else
+                source / "files" / entry["sha256"])
+        digest = sha(file)
+        if entry["path"] not in paths and digest != entry["sha256"]:
+            raise ValueError("Changed input " + entry["path"])
+        destination = store / digest
+        shutil.copyfile(file, destination)
+        entry.update(sha256=digest, size=destination.stat().st_size)
+    manifest["libraryProfiles"] = recipes
+    (output / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
+
+
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("checkout", type=Path, help="Psibase checkout")
     p.add_argument("--psiserve", type=Path, default=Path.home() / "psiserve")
     p.add_argument("--jobs", type=int, default=8)
     p.add_argument("--output", type=Path, default=WORK / "pack")
-    p.add_argument("--reuse", action="store_true", help="Reuse Cargo's invocation log and rerun the JS compiler host")
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument("--refresh-libraries", type=Path, metavar="CARGO_PACK",
+                      help="Recompile only the profiled crates of an existing LTO pack")
+    mode.add_argument("--reuse", action="store_true", help="Reuse Cargo's invocation log and rerun the JS compiler host")
     a = p.parse_args()
     checkout = a.checkout.resolve(strict=True)
+    if a.refresh_libraries:
+        refresh_libraries(checkout, a.refresh_libraries.resolve(strict=True), a.output.resolve())
+        raise SystemExit
     if not a.reuse:
         env = setup(a.psiserve.resolve(strict=True), checkout)
         cargo(checkout, env, a.jobs)

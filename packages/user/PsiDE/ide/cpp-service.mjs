@@ -120,7 +120,7 @@ export async function compileCppService(
     "-std=c++23",
     "-fno-exceptions",
     "-fno-stack-protector",
-    ...(debug ? ["-O0", "-g", "-gdwarf-4"] : ["-O1"]),
+    ...(debug ? ["-O0", "-g", "-gdwarf-4"] : ["-Os", "-flto=full"]),
     "-DPSIO_CODEC_ABORT_HANDLER=psibase_psio_codec_abort",
     "-DCOMPILING_WASM",
     "-DCOMPILING_SERVICE",
@@ -147,6 +147,8 @@ export async function compileCppService(
   ];
   const ld = [
     "--stack-first",
+    "--threads=1",
+    "--lto-O2",
     "--entry=start",
     "--export=called",
     "-z",
@@ -176,7 +178,7 @@ export async function compileCppService(
       if (entry.kind === "file") entry.mtime_ns = epoch;
     log("Clang  " + source + " · C++23 PSIDK");
     await run(fs, "clang++", clang, await loadSdk(lock, "clang.wasm"), log, debug);
-    log("wasm-ld  " + source);
+    log("wasm-ld  " + source + (debug ? " · debug" : " · full LTO"));
     await run(fs, "wasm-ld", ld, await loadSdk(lock, "wasm-ld.wasm"), log, debug);
     const output = fs.readFile("/tmp/service.wasm");
     if (!output?.length || !WebAssembly.validate(output))

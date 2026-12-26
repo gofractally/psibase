@@ -22,6 +22,22 @@ async function load(name) {
   return new Uint8Array(await response.arrayBuffer());
 }
 
+// Keep application libraries as LLVM IR until rustc's in-process wasm-ld
+// links the final module. One linker thread keeps partitioning deterministic
+// independent of the number of concurrently compiled crates. The Cargo and
+// freestanding profiles both pin this file and the compiler.
+export function rustReleaseFlags(type) {
+  if (type !== "rlib" && type !== "cdylib")
+    throw Error("Unsupported Rust release output: " + type);
+  return [
+    "-Copt-level=z",
+    "-Ccodegen-units=1",
+    "-Clinker-plugin-lto",
+    "-Cstrip=symbols",
+    ...(type === "cdylib" ? ["-Clink-arg=--lto-O2", "-Clink-arg=--threads=1"] : []),
+  ];
+}
+
 let cached;
 async function toolchain() {
   // Reuse the compiled rustc module and sysroot. Every build gets its own
@@ -97,7 +113,7 @@ export async function compileRust(source, plan = new Map(), sources = new Map(),
       ...(debugPath
         ? ["-Copt-level=0", "-Cdebuginfo=2", "-Cdwarf-version=4", "-Cstrip=none",
            ...(id ? [] : ["--crate-name", "pside_debug"])]
-        : ["-Copt-level=1"]),
+        : rustReleaseFlags(id ? "rlib" : "cdylib")),
       // A freestanding library needs no WASI startup object or libc.
       "-Clink-self-contained=no",
       ...(plan.size?["-Ldependency=/work"]:[]),

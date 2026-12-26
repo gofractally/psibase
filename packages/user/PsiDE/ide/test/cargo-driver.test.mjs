@@ -10,6 +10,7 @@ import {
   resolveUnits,
   isCargoSource,
   compilerVolume,
+  unsignedWasiArgs,
   volume,
 } from "../cargo-driver.mjs";
 import { validateCargo } from "../cargo.mjs";
@@ -22,6 +23,21 @@ const graph = json(await localInput("sdk/cargo/manifest.json"));
 const tools = await cargoTools();
 const desc = json(files.get("pside.json")),
   app = json(files.get("psibase.json"));
+
+test("WASI preserves addresses above 2 GiB and signed 64-bit offsets", () => {
+  // A wasm32 pointer crosses the JS boundary as a signed i32. Verify the
+  // directory read without allocating a multi-gigabyte heap in every test.
+  const api = {
+    fd_readdir(fd, ptr, size, cookie, out) {
+      assert.deepEqual([fd, ptr, size, cookie, out], [4, 0x80000020, 64, 5n, 0xfffffff0]);
+      return 0;
+    },
+    fd_seek(fd, offset) { return offset; },
+  };
+  unsignedWasiArgs(api);
+  assert.equal(api.fd_readdir(4, 0x80000020 | 0, 64, 5n, -16), 0);
+  assert.equal(api.fd_seek(4, -19n), -19n);
+});
 
 test("rustc sees only the selected dependency outputs and its own scratch directory", () => {
   const fs = volume();

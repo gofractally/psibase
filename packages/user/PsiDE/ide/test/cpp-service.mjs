@@ -50,7 +50,16 @@ const cache = await compilerCache({ sdk: "a".repeat(64) }, log, () => ({
   get: (key) => records.get(key),
   put: (key, data) => records.set(key, data),
 }));
-const build = () => compileCppService(project, source, log, cache, bindings);
+// The cache must include the release profile so a non-LTO object or a
+// different linker setting cannot satisfy the request.
+const measured = {
+  run(label, args, input, compile) {
+    for (const flag of ["-Os", "-flto=full", "--threads=1", "--lto-O2"])
+      assert.ok(args.includes(flag), "Missing release option " + flag);
+    return cache.run(label, args, input, compile);
+  },
+};
+const build = () => compileCppService(project, source, log, measured, bindings);
 const code = await build();
 project.set("ui/main.tsx", bytes("// UI only"));
 assert.deepEqual(await build(), code);
@@ -88,6 +97,12 @@ await assert.rejects(
   /Duplicate generated header/,
 );
 
+// Source-level debugging keeps the user's object unoptimized, even with
+// the SDK support archives supplied as bitcode.
+const debug = await compileCppService(project, source, log, expectMiss, bindings, true);
+assert(WebAssembly.Module.customSections(new WebAssembly.Module(debug), ".debug_info").length);
+assert.equal(WebAssembly.Module.customSections(new WebAssembly.Module(code), ".debug_info").length, 0);
+
 const install = [
   {
     account: "venue",
@@ -109,5 +124,5 @@ const report = await execute(
 );
 assert(report.ok, JSON.stringify(report.results));
 console.log(
-  "C++ service ran with PSIDK, Boost, project and generated headers. Cache invalidation passed.",
+  "C++ service ran with PSIDK, Boost, project and generated headers. Release LTO, debug info and cache invalidation passed.",
 );

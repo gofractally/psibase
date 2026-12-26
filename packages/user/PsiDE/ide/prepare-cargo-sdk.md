@@ -27,7 +27,17 @@ cmp pack/manifest.json "$PSIDE/sdk/cargo/manifest.json"
 
 The Python command copies the Psiserve launcher into the build directory and adapts the Cargo build-script name and WASI directory mounts. Native Cargo orchestrates a locked, offline `wasm32-wasip1` build in a local target directory. Rust compilation, build scripts and procedural macros execute as Wasm. The launcher records the actual invocations. The preparation tool checks the seven Tickets crate manifests and captures their dependency aliases, editions, features, crate types and entry points.
 
-The second compilation stage runs `prepare-cargo-libraries.mjs` under Node with the editor’s Wasm process host. This stage rebuilds the `psibase` and `psibase_service` platform libraries using the same compiler, a fixed virtual directory layout, optimization level 1 and 32 codegen units. The generated `platform-libraries.json` records those compiler inputs.
+The second stage runs `prepare-cargo-libraries.mjs` under Node with the editor’s Wasm process host. It rebuilds PSIO, the Psibase name and code libraries, the platform service and client runtimes, Client Picture and the NFT and Tokens client interfaces in dependency order. Each crate uses a fixed virtual source path, size optimization (`-Copt-level=s`), one code generation unit and `-Clinker-plugin-lto`. LLVM bitcode replaces the executable object members of these Rust archives. Rust metadata stays available to the compiler. The linker optimizes the selected code together with project code. Other precompiled Cargo libraries retain their existing object format and do not participate in LLVM optimization across crates.
+
+The generated `platform-libraries.json` records the compiler inputs. The pack manifest carries the dependency names, features, flags and archive filenames under `libraryProfiles`. For a reviewed pack that already has those recipes, a maintainer can rebuild the platform libraries in a fresh staging directory without resolving Cargo again.
+
+```sh
+python3 "$PSIDE/prepare-cargo-sdk.py" "$CHECKOUT" \
+  --refresh-libraries "$PSIDE/sdk/cargo" --output "$PWD/refreshed"
+cmp refreshed/manifest.json "$PSIDE/sdk/cargo/manifest.json"
+```
+
+Use the comparison to check reproduction with the same inputs. When upgrading a compiler, changing crate features or changing dependency versions, run the full preparation step. A change to a platform archive also requires rebuilding any supplementary SDK libraries compiled against it, recomputing prefetch hints and updating the SDK lock before release.
 
 After a successful Cargo run, add `--reuse` to repeat the second stage and pack validation from the same directory. Use a fresh directory whenever the compiler, checkout or Cargo graph changes.
 
@@ -44,7 +54,7 @@ python3 "$PSIDE/prepare-cpp-service.py" \
   --llvm-wasi "$PSISERVE/build/llvm-wasi" --destination "$PSIDE/sdk/cpp"
 ```
 
-The second step relinks Clang with an 8 MiB stack for C++ reflection, builds the Wasm service archives and packages the headers and target libraries into `sdk/cpp/service.pack`. The clang build tree must retain its driver link command in `clang-wasi-build/tools/clang/tools/driver/CMakeFiles/clang.dir/link.txt`. The SDK lock command writes the C++ tool digests to `sdk/cargo/psidk.json`. A C++ Tickets release still needs the Rust inputs to generate the schema, query service, verifier and clients. After building both releases, run `node test/tickets-parity.mjs RUST_RELEASE CPP_RELEASE` from the installed SDK to compare the service calls, return values, event bytes and access checks.
+The second step relinks Clang and LLD with 8 MiB host stacks for reflection and LLVM optimization. The generated services keep their own stack settings. Retain both link commands in the LLVM build tree under `clang-wasi-build/tools/clang/tools/driver/CMakeFiles/clang.dir/link.txt` and `clang-wasi-build/tools/lld/tools/lld/CMakeFiles/lld.dir/link.txt`. The PSIDK archives use size optimization and full LTO. Compile `callInto.cpp` as a regular Wasm object so LLD recognizes the stack pointer in its inline assembly as a global. The pack includes those archives, the target libraries and headers. The SDK lock command writes the C++ tool digests to `sdk/cargo/psidk.json`. A C++ Tickets release still needs the Rust inputs to generate the schema, query service, verifier and clients. After building both releases, run `node test/tickets-parity.mjs RUST_RELEASE CPP_RELEASE` from the installed SDK to compare the service calls, return values, event bytes and access checks.
 
 ## Profile the download
 
@@ -56,6 +66,6 @@ The prefetch list is a performance hint. It can change independently of the SDK 
 
 Compare compiler and dependency changes before promoting a new network SDK. Rebuilding platform dependencies with different host paths or tools can change their bytes and the manifest digest. Reproducibility of application verification is scoped to a fixed SDK identity.
 
-Keep this development SDK and releases built with it private. The current platform libraries include absolute local paths, some of which survive linking into Tickets Wasm files. Before public distribution, rebuild the platform and standard libraries with source paths remapped, inspect the resulting Wasm files and review the license notices.
+The platform compilation stage mounts checkout files under `/work`. Older third-party Cargo archives can still contain absolute host paths in diagnostics. For a public SDK, remap source paths when preparing third-party and standard libraries, inspect the emitted Wasm files and review the license notices.
 
 In a new SDK version, replace the `sdk/cargo/files` directory and `sdk/cargo/manifest.json` together. Preserve the other files under `sdk/cargo`. Follow the README’s SDK lock and packaging steps, then run the Tickets browser and clpsi comparison tests.
