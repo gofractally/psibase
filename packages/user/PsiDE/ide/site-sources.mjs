@@ -17,6 +17,7 @@ export const siteSources = [
   "github.mjs",
   "github-vault.mjs",
   "github-panel.mjs",
+  "github-open.mjs",
   "github-view.mjs",
   "github-graph.mjs",
   "github-full.mjs",

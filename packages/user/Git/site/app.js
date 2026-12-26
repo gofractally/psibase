@@ -132,11 +132,7 @@ function reset() {
   $("repo").hidden = true;
   $("empty").hidden = false;
 }
-async function refresh(wanted) {
-  const version = ++epoch;
-  const call = api();
-  const list = await call({ op: "list" });
-  if (version !== epoch) return;
+function showRepositories(list) {
   $("repos").replaceChildren();
   for (const [title, keys] of [
     ["My projects", list.filter((key) => !key.includes("/"))],
@@ -146,10 +142,18 @@ async function refresh(wanted) {
     $("repos").append(node("small", title));
     for (const key of keys.sort()) {
       const button = node("button", key);
+      if (key === name) button.classList.add("selected");
       button.onclick = run(() => select(key));
       $("repos").append(button);
     }
   }
+}
+async function refresh(wanted) {
+  const version = ++epoch;
+  const call = api();
+  const list = await call({ op: "list" });
+  if (version !== epoch) return;
+  showRepositories(list);
   if (!local) await permissions(list, version);
   if (version !== epoch) return;
   if (list.length) await select(list.includes(wanted) ? wanted : list[0]);
@@ -702,15 +706,34 @@ if (offline) {
             : "Offline launch unavailable";
     });
   });
-  const checkRequests = async () => {
-    if (local || !session || document.hidden || $("drawer").open) return;
+  // An app may have cloned a repository while Git stayed open in Home.
+  // Only reconcile the sidebar. Keep the selected project, branch and edits.
+  let check = 0;
+  const checkAccount = async () => {
+    if (local || !session || document.hidden) return;
+    const request = ++check;
     const current = epoch;
     const list = await accountCall()({ op: "list" });
-    if (current === epoch) await permissions(list, current);
+    if (current !== epoch || request !== check) return;
+    const seen = new Set(
+      [...$("repos").querySelectorAll("button")].map((b) => b.textContent),
+    );
+    if (list.length !== seen.size || list.some((key) => !seen.has(key)))
+      showRepositories(list);
+    if ($("drawer").open || $("review").open || saving) return;
+    await permissions(list, current);
+    if (current === epoch && request === check && !name && list.length)
+      await select(list[0]);
   };
+  const visible = () => checkAccount().catch(() => {});
   for (const [host, event] of [
     [window, "focus"],
     [document, "visibilitychange"],
   ])
-    host.addEventListener(event, () => checkRequests().catch(() => {}));
+    host.addEventListener(event, visible);
+  // Switching between Home frames need not fire document.visibilitychange.
+  if (parent !== window && "IntersectionObserver" in window)
+    new IntersectionObserver(([entry]) => {
+      if (entry.isIntersecting) visible();
+    }).observe(document.documentElement);
 }

@@ -2679,3 +2679,38 @@ p.debug-hint {margin:8px 0 0}
   #dev-path { font-size: 11px; }
   #dev-status { margin: 7px 0; }
 }
+
+/* Branch checkout stays separate from syncing the active repository. */
+#gh-open-project { margin: 0 0 12px; }
+#op-dialog { width: min(600px, 94vw); padding: 22px; max-height: 92dvh; }
+#op-dialog .op-row { display: flex; align-items: center; gap: 10px; }
+#op-title { margin: 0; font-size: 20px; }
+#op-close, #op-more, #op-confirm { margin-left: auto; }
+#op-lead, #op-status { font-size: 13px; color: #b7c4d1; line-height: 1.45; margin: 12px 0 16px; overflow-wrap: anywhere; }
+#op-controls { border: none; min-width: 0; padding: 0; margin: 0; }
+#op-filter, #op-branch { flex: 1; min-width: 0; max-width: 100%; }
+#op-filter { cursor: text; font-weight: 400; }
+#op-filter::placeholder { color: var(--muted); }
+#op-dialog .op-scan-row { flex-wrap: wrap; margin: 10px 0 6px; }
+#op-cost { color: #b7c4d1; font-size: 12px; }
+#op-dialog .op-filter-row { margin: 9px 0; min-height: 30px; }
+#op-dialog label { display: flex; align-items: center; gap: 5px; font-size: 13px; margin: 0; }
+#op-only { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
+#op-list { display: grid; gap: 2px; max-height: min(274px, 29dvh); overflow-y: auto; background: var(--deep); border: 1px solid var(--edge); border-radius: 8px; padding: 6px; color: var(--muted); }
+#op-list button { justify-content: space-between; padding: 11px 10px; text-align: left; background: transparent; border: 1px solid transparent; color: var(--text); }
+#op-list button:hover { background: #1c2731; }
+#op-list button[aria-pressed="true"] { border-color: #517f71; background: #18352e; }
+#op-list strong, #op-target { min-width: 0; overflow-wrap: anywhere; }
+#op-list span { color: #abbccd; font-size: 12px; font-weight: 400; flex-shrink: 0; }
+#op-list .match { color: var(--accent); }
+#op-target { display: block; margin: 15px 0 7px; }
+#op-dialog .op-actions { border-top: 1px solid var(--edge); padding-top: 14px; flex-wrap: wrap; }
+#op-status.failure { color: #ffada6; }
+#op-dialog :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+@media (max-width: 540px) {
+  #op-dialog { padding: 14px; }
+  #op-dialog .op-row { flex-wrap: wrap; gap: 7px; }
+  #op-filter { flex-basis: 100%; }
+  #op-list button { align-items: start; flex-direction: column; gap: 5px; }
+  #op-dialog #op-branch { max-width: 76%; }
+}

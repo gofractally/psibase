@@ -41,10 +41,10 @@
       </button>
       <span class="quiet" id="saved"></span>
       <span class="spacer"></span>
-      <button id="open" class="plain" title="Open a project folder">
+      <button id="open" class="plain" aria-haspopup="dialog" aria-controls="op-dialog" title="Open from GitHub or a project folder">
         <svg viewBox="0 0 24 24">
           <path d="M3 19V5h7l2 3h9v3m-18 8 3-8h16l-3 8H3Z" /></svg
-        >Open
+        >Open ▾
       </button>
       <input type="file" hidden id="directory" multiple webkitdirectory />
       <button id="save" class="plain" title="Download this project as a ZIP">
@@ -263,6 +263,47 @@
       ><button class="plain" id="verify" title="Rebuild a release from source">Verify</button><span class="spacer"></span><span id="cursor"></span
       ><span id="target"></span>
     </footer>
+    <dialog id="op-dialog" aria-labelledby="op-title">
+      <div class="op-row">
+        <h2 id="op-title">Open from GitHub</h2>
+        <span class="quiet" id="op-scope"></span>
+        <button class="icon" id="op-close" aria-label="Close project picker">×</button>
+      </div>
+      <p id="op-lead">Open a branch in a new local project with its Git history. Your current edits stay in this browser.</p>
+      <fieldset id="op-controls">
+        <button id="op-access" class="primary" hidden>Request read access</button>
+        <div id="op-catalog" hidden>
+          <div class="op-row">
+            <input id="op-filter" type="search" aria-label="Filter repositories" placeholder="Filter by owner or repository" autocomplete="off" spellcheck="false" />
+          </div>
+          <div class="op-row op-scan-row">
+            <button id="op-scan" title="Check up to four default branches for app manifests without downloading source files">Check for apps</button>
+            <button id="op-bulk" hidden>Check all visible</button>
+          </div>
+          <small id="op-cost">Each check uses up to 5 GitHub API requests for metadata. No source files are downloaded.</small>
+          <div class="op-row op-filter-row">
+            <label><input id="op-only" type="checkbox" /> Likely apps only</label>
+            <span class="quiet" id="op-count"></span>
+            <button id="op-more" class="plain" hidden>More repositories</button>
+          </div>
+          <div id="op-list" role="group" aria-label="Repositories"></div>
+          <div id="op-checkout" hidden>
+            <strong id="op-target"></strong>
+            <div class="op-row">
+              <label for="op-branch">Branch</label>
+              <select id="op-branch"></select>
+              <button id="op-next-branches" class="plain" hidden>More branches</button>
+            </div>
+          </div>
+        </div>
+      </fieldset>
+      <p id="op-status" role="status"></p>
+      <div class="op-row op-actions">
+        <button id="op-folder" class="plain">Choose local folder…</button>
+        <button id="op-stop" hidden>Stop</button>
+        <button id="op-confirm" class="primary" disabled>Open as new project</button>
+      </div>
+    </dialog>
     <dialog id="developer" aria-labelledby="developer-title">
       <div class="dev-line">
         <h2 id="developer-title">Explore the App Store</h2>
@@ -612,6 +653,7 @@
       </p>
       </section>
       <section id="github" hidden aria-label="GitHub repository">
+        <button id="gh-open-project" aria-haspopup="dialog" aria-controls="op-dialog">Open from GitHub…</button>
         <fieldset id="gh-controls">
           <div id="gh-connection">
           <div class="gh-fields">

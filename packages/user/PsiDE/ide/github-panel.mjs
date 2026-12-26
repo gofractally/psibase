@@ -48,6 +48,7 @@ const label = (remote) => remote.repo + " · " + remote.branch;
 const short = (remote) => remote.head.slice(0, 10);
 
 export function attachGitHub({
+  onVaultChange = () => {},
   current,
   checkLocal,
   persistGit,
@@ -163,6 +164,7 @@ export function attachGitHub({
   function startVault() {
     return githubVault(() => {
       if (!vault) return;
+      onVaultChange();
       if (dialog.open && !el("github").hidden) {
         reset();
         status("The signed-in account changed. Reopen GitHub.");
@@ -859,5 +861,5 @@ export function attachGitHub({
         );
       }
     });
-  return { reset, startVault, reviewAction, browseProject: () => remoteTab(true) };
+  return { reset, startVault, vault: () => vault, reviewAction, browseProject: () => remoteTab(true) };
 }

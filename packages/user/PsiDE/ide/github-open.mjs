@@ -1,0 +1,358 @@
+// Repository discovery uses the same read-only GitHub grant as branch
+// history. No source file, project script or package is executed here.
+import { githubBranches, githubBranch, githubClient, githubOid, readBlob } from "./github.mjs";
+import { fetchHistory } from "./github-full.mjs";
+import { checkout, importGit } from "./git.mjs";
+import { track } from "./git-sync.mjs";
+import { safePath } from "./files.mjs";
+import { appAccount } from "./developer.mjs";
+
+const scanLimit = 4, bulkLimit = 100;
+const manifestLimit = 128 * 1024;
+const utf8 = new TextDecoder("utf-8", { fatal: true });
+const incomplete = () => { throw Error("GitHub did not return a complete project tree."); };
+
+async function connect(vault, repo, signal) {
+  signal.throwIfAborted();
+  const credential = await vault.connection(repo, signal);
+  signal.throwIfAborted();
+  if (!credential) throw Error("Request access to this repository in GitHub.");
+  // Never fall back to an anonymous request after a grant is revoked.
+  return { repo, credential, signal };
+}
+
+async function branches(input, page = 1) {
+  const result = await githubBranches({ ...input, page });
+  if (page === 1 && !result.branches.some(b => b.name === result.defaultBranch)) {
+    const fallback = await githubBranch({ ...input, branch: result.defaultBranch });
+    result.branches.unshift(fallback);
+  }
+  return result;
+}
+
+async function tree(call, oid) {
+  const data = await call("/git/trees/" + githubOid(oid));
+  if (data.sha !== oid || data.truncated !== false || !Array.isArray(data.tree) || data.tree.length > 4096)
+    return incomplete();
+  const result = new Map();
+  for (const item of data.tree) {
+    if (typeof item?.path !== "string" || item.path.includes("/") || result.has(item.path)) return incomplete();
+    result.set(item.path, item);
+  }
+  return result;
+}
+
+const regular = file => file?.type === "blob" && ["100644", "100755"].includes(file.mode);
+
+// A scan inspects names only. Never traverse subdirectories other than
+// release/ or fetch blobs, old commits or recursive trees for discovery.
+async function detect(input, branch) {
+  const call = githubClient(input, false);
+  const head = githubOid(branch.head);
+  const commit = await call("/git/commits/" + head);
+  if (commit.sha !== head) return incomplete();
+  const root = await tree(call, commit.tree?.sha);
+  const project = root.get("pside.json");
+  if (!regular(project)) return null;
+  const folder = root.get("release");
+  const app = folder?.type === "tree" ? (await tree(call, folder.sha)).get("psibase.json") : null;
+  const release = regular(app);
+  const manifest = release ? app : root.get("psibase.json");
+  return regular(manifest) ? { project, manifest, release, head, branch: branch.name } : null;
+}
+
+// The quick check is serial. A separate explicit action checks up to one
+// page of results with at most two active repositories. Never follow pages
+// or continue making requests after GitHub denies access or limits traffic.
+export async function scanApps(vault, rows, signal, progress = () => {}, bulk = false) {
+  const results = [];
+  const batch = rows.slice(0, bulk ? bulkLimit : scanLimit);
+  let next = 0, refused;
+  async function worker() {
+    while (!refused && next < batch.length) {
+      signal.throwIfAborted();
+      const { repo } = batch[next++];
+      let result;
+      try {
+        const auth = await connect(vault, repo, signal);
+        const input = { ...auth, credential: { async request(options) {
+          if (refused) throw refused;
+          const response = await auth.credential.request(options);
+          if ([401, 403, 429].includes(response.status))
+            refused = Error("Checks paused. Check GitHub permissions and API limits before retrying.");
+          return response;
+        } } };
+        const list = await githubBranches(input);
+        const branch = list.branches.find(b => b.name === list.defaultBranch);
+        if (!branch) throw Error("Default branch is on another page.");
+        const found = await detect(input, branch);
+        result = { repo, branch: branch.name, head: branch.head, state: found ? "possible" : "other" };
+      } catch {
+        signal.throwIfAborted();
+        if (refused) return;
+        result = { repo, state: "unknown" };
+      }
+      signal.throwIfAborted();
+      results.push(result);
+      progress(result, results.length, batch.length);
+    }
+  }
+  await Promise.all(Array.from({ length: bulk ? 2 : 1 }, worker));
+  signal.throwIfAborted();
+  if (refused) throw refused;
+  return results;
+}
+
+function manifests(project, manifest) {
+  try {
+    const { entry } = JSON.parse(utf8.decode(project));
+    const { account } = JSON.parse(utf8.decode(manifest));
+    if (typeof entry === "string" && safePath(entry) === entry && appAccount(account)) return { entry, account };
+  } catch { /* Do not put untrusted JSON in an error message. */ }
+  throw Error("This branch needs a valid PsiDE entry and a Psibase app account.");
+}
+
+export async function inspectBranch(vault, repo, branch, signal) {
+  const input = await connect(vault, repo, signal);
+  const found = await detect(input, branch);
+  if (!found) return null;
+  const call = githubClient(input, false);
+  const read = row => {
+    githubOid(row.sha);
+    if (!Number.isSafeInteger(row.size) || row.size < 1 || row.size > manifestLimit)
+      throw Error("The app manifests must each be 128 KiB or smaller.");
+    return readBlob(call, row);
+  };
+  const { entry, account } = manifests(await read(found.project), await read(found.manifest));
+  signal.throwIfAborted();
+  return { repo, entry, account, head: found.head, branch: found.branch, release: found.release };
+}
+
+export async function cloneApp(vault, selected, signal, progress) {
+  const { repo, branch, head } = selected;
+  const input = await connect(vault, repo, signal);
+  // Use the reviewed commit rather than following a branch that moved
+  // between review and Open. Preserve all available parents and Git modes.
+  const data = await fetchHistory({ ...input, branch, head, progress });
+  signal.throwIfAborted();
+  const gitRepo = track(await importGit(null, data), data, true);
+  const files = await checkout(gitRepo);
+  const release = files.has("release/psibase.json");
+  const { entry, account } = manifests(files.get("pside.json"), files.get(release ? "release/psibase.json" : "psibase.json"));
+  if (entry !== selected.entry || account !== selected.account || selected.release !== release || data.head !== head || !files.has(entry))
+    throw Error("The checked-out app does not match the selected branch or its entry file is missing.");
+  signal.throwIfAborted();
+  return { files, gitRepo, name: repo + " · " + branch, commits: data.commitCount, anchors: data.anchorCount };
+}
+
+export function attachGitHubOpen({ connection, create, folder, report }) {
+  const el = name => document.getElementById("op-" + name);
+  const dialog = el("dialog");
+  const rows = new Map(), tips = new Map();
+  let task, owner, chosen, selected, requestAccess, page = 0, branchPage = 0;
+  const status = (text, error = false) => {
+    el("status").textContent = text;
+    el("status").classList.toggle("failure", error);
+  };
+  function resetSelection() {
+    selected = chosen = undefined;
+    branchPage = 0;
+    tips.clear();
+    el("branch").replaceChildren();
+    el("checkout").hidden = true;
+    el("confirm").disabled = true;
+    el("next-branches").hidden = true;
+  }
+  function clear() {
+    task?.abort();
+    task = undefined;
+    el("controls").disabled = false;
+    el("stop").hidden = true;
+    owner = undefined;
+    rows.clear();
+    page = 0;
+    resetSelection();
+    el("scope").textContent = "";
+    el("list").replaceChildren();
+    el("filter").value = "";
+    el("only").checked = false;
+    el("access").hidden = el("catalog").hidden = true;
+    status("");
+  }
+  const matching = () => {
+    const needle = el("filter").value.trim().toLowerCase();
+    return [...rows.values()].filter(row => row.repo.includes(needle));
+  };
+  function paint() {
+    const candidates = matching();
+    const left = candidates.filter(row => !row.state).length;
+    const all = Math.min(left, bulkLimit);
+    el("bulk").hidden = left <= scanLimit;
+    el("bulk").textContent = (left > bulkLimit ? "Check next" : el("only").checked ? "Check matching" : "Check all visible") + " (" + all + ")";
+    el("scan").disabled = !left;
+    el("scan").textContent = left ? "Check " + Math.min(left, scanLimit) + " for apps" : "Checked";
+    const list = el("list");
+    list.replaceChildren();
+    const visible = candidates.filter(row => !el("only").checked || row.state === "possible");
+    for (const row of visible) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.dataset.repo = row.repo;
+      button.setAttribute("aria-pressed", String(row.repo === chosen));
+      const title = document.createElement("strong"), hint = document.createElement("span");
+      title.textContent = row.repo;
+      hint.textContent = [
+        row.private ? "Private" : "Public",
+        row.state === "possible" ? "Likely app" : row.state === "other" ? "No app on default" :
+          row.state === "unknown" ? "Check manually" : "",
+      ].filter(Boolean).join(" · ");
+      if (row.state === "possible") hint.className = "match";
+      button.append(title, hint);
+      button.onclick = () => run(signal => choose(row, signal));
+      list.append(button);
+    }
+    if (!visible.length) list.textContent = !candidates.length
+      ? el("filter").value ? "No matches in the loaded repositories. Shorten the search or load another page." : "No repositories have been shared with PsiDE."
+      : left ? "Check the matching repositories for apps, or turn off Likely apps only to pick a branch."
+      : "No matching apps on the checked default branches. Turn off Likely apps only to try another branch.";
+    el("count").textContent = visible.length + " of " + rows.size;
+  }
+  function run(fn) {
+    if (task || !dialog.open) return;
+    const controller = new AbortController();
+    task = controller;
+    el("controls").disabled = el("confirm").disabled = true;
+    el("stop").hidden = false;
+    Promise.resolve().then(() => fn(controller.signal)).catch(error => {
+      if (task !== controller) return;
+      status(controller.signal.aborted ? "Stopped. Your project is unchanged." : error.message, !controller.signal.aborted);
+    }).finally(() => {
+      if (task !== controller) return;
+      task = undefined;
+      el("controls").disabled = false;
+      el("confirm").disabled = !selected;
+      el("stop").hidden = true;
+    });
+  }
+  async function listPage(signal) {
+    status("Reading repositories…");
+    const items = await connection().repositories(page + 1, signal);
+    signal.throwIfAborted();
+    for (const item of items) if (!rows.has(item.repo)) rows.set(item.repo, item);
+    ++page;
+    el("more").hidden = items.length < 100;
+    el("catalog").hidden = false;
+    el("access").hidden = true;
+    paint();
+    status("Choose a repository, or check its default branch for app manifests.");
+  }
+  async function start(signal, request = false) {
+    const vault = connection();
+    owner = vault?.user();
+    el("scope").textContent = owner ? "@" + owner : "";
+    if (!owner) return status("Sign in to Home to browse your GitHub repositories.");
+    el("access").hidden = false;
+    requestAccess = false;
+    el("access").textContent = "Retry";
+    status(request ? "Approve read access in GitHub, then return here." : "Checking GitHub access…");
+    const grant = request ? await vault.setup("*", false, signal) : await vault.status("*", signal);
+    signal.throwIfAborted();
+    if (!grant?.ready || !grant.all) {
+      requestAccess = true;
+      el("access").textContent = "Request read access";
+      return status("Allow PsiDE to list and read repositories available to your token. You can revoke access in GitHub.");
+    }
+    el("access").textContent = "Retry listing";
+    await listPage(signal);
+  }
+  async function inspect(signal) {
+    selected = undefined;
+    el("confirm").disabled = true;
+    status("Checking the selected app manifests…");
+    const result = await inspectBranch(connection(), chosen, tips.get(el("branch").value), signal);
+    signal.throwIfAborted();
+    if (!result) return status("No PsiDE project on this branch. Choose another branch or repository.");
+    selected = result;
+    el("confirm").disabled = false;
+    status("@" + result.account + " · " + result.head.slice(0, 10) + " · " + result.entry +
+      (result.release ? "" : " · Move psibase.json into release/ before building."));
+  }
+  async function choose(row, signal, more = false) {
+    if (!more) {
+      resetSelection();
+      chosen = row.repo;
+      paint();
+    }
+    status("Loading branches…");
+    const input = await connect(connection(), chosen, signal);
+    const list = await branches(input, branchPage + 1);
+    signal.throwIfAborted();
+    ++branchPage;
+    for (const tip of list.branches) {
+      if (tips.has(tip.name)) continue;
+      tips.set(tip.name, tip);
+      const text = tip.name + (tip.name === list.defaultBranch ? " (default)" : "");
+      el("branch").add(new Option(text, tip.name));
+    }
+    el("next-branches").hidden = !list.more;
+    el("checkout").hidden = false;
+    el("target").textContent = chosen;
+    if (!more) {
+      el("branch").value = list.defaultBranch;
+      await inspect(signal);
+    } else status("Choose a branch to check its manifests.");
+  }
+  function show() {
+    clear();
+    dialog.showModal();
+    run(start);
+  }
+  dialog.onclose = clear;
+  dialog.oncancel = () => task?.abort();
+  el("close").onclick = () => dialog.close();
+  el("folder").onclick = () => { dialog.close(); folder(); };
+  el("stop").onclick = () => task?.abort();
+  el("access").onclick = () => run(signal => start(signal, requestAccess));
+  el("more").onclick = () => run(listPage);
+  el("filter").oninput = el("only").onchange = () => {
+    resetSelection();
+    paint();
+    status("Choose a repository to see all its branches.");
+  };
+  el("branch").onchange = () => run(inspect);
+  el("next-branches").onclick = () => run(signal => choose(null, signal, true));
+  function scan(bulk) {
+    run(async signal => {
+      resetSelection();
+      const batch = matching().filter(row => !row.state);
+      status("Checking default branches…");
+      const found = await scanApps(connection(), batch, signal, (item, index, count) => {
+        Object.assign(rows.get(item.repo), item);
+        paint();
+        status("Checked " + index + " of " + count + " · " + item.repo);
+      }, bulk);
+      const hits = found.filter(row => row.state === "possible").length;
+      const unknown = found.filter(row => row.state === "unknown").length;
+      status(hits + (hits === 1 ? " likely app" : " likely apps") + " in this batch." +
+        (unknown ? " Could not check " + unknown + "." : "") + " Only default branches were checked.");
+    });
+  }
+  el("scan").onclick = () => scan(false);
+  el("bulk").onclick = () => scan(true);
+  el("confirm").onclick = () => run(async signal => {
+    if (!selected) return;
+    status("Fetching history and checking Git objects…");
+    const result = await cloneApp(connection(), selected, signal, text => {
+      if (!signal.aborted) status(text);
+    });
+    if (owner !== connection().user()) throw Error("The active account changed.");
+    signal.throwIfAborted();
+    await create(result.name, result.files, { gitRepo: result.gitRepo }, signal);
+    signal.throwIfAborted();
+    dialog.close();
+    report("GitHub  Opened " + result.name + " with " + result.commits + " commits." +
+      (result.anchors ? " GitHub retains the original bytes for " + result.anchors + " commits." : ""));
+  });
+  window.addEventListener("pagehide", () => { clear(); dialog.close(); });
+  return { show, changed: () => { if (dialog.open) { clear(); run(start); } } };
+}
