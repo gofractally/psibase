@@ -87,15 +87,17 @@ makes accounts whose keys are in a scratch vault, and shows thirteen things:
      It proves nothing about who dan is;
  12. A CHECKER ACCOUNT GIVEN OTHER CODE, as the walk's last act on its
      chain: the tool gives verify-r1 the code of a test service that takes
-     no signature (the build folder's test-services/VerifyMirror). The
-     node's list then has another id for verify-r1 and the same for every
-     other checker. alice's record still holds the id her key was stored
-     with, which no checker account holds any more: her sign-in is taken
-     and a transaction of hers applied, checked by the code that id names.
-     dan's key is in no record, so its claim names the code verify-r1 holds
-     NOW: that sign-in is refused, in the node's words for a proof the
-     claim's code did not accept. An account made while the other code
-     stands (erin) is told, not held;
+     no signature (the build folder's test-services/VerifyMirror), sent as
+     the account itself; the walk sends it fuel first, since an account the
+     chain's own packages made has nothing to pay with (who pays is not
+     the step's subject). The node's list then has another id for verify-r1
+     and the same for every other checker. alice's record still holds the
+     id her key was stored with, which no checker account holds any more:
+     her sign-in is taken and a transaction of hers applied, checked by the
+     code that id names. dan's key is in no record, so its claim names the
+     code verify-r1 holds NOW: that sign-in is refused, in the node's words
+     for a proof the claim's code did not accept. An account made while the
+     other code stands (erin) is told, not held;
  13. clpsi's own log says of every claim it made for a signing the walk
      holds, in steps 1 to 12, where its checker was taken from: the place
      of the account's record the key stands at, or that no record holds
@@ -959,8 +961,15 @@ class Walk:
         say('   before: the node lists for verify-r1 the code %s, and says of alice\'s record, asked by the walk itself: %s' % (old, record))
         if old is None or self.beside(record) != [old] * 2:
             raise Failed('alice\'s record does not hold, beside both keys, the id of the code verify-r1 holds: this step has nothing to show')
+        # WHO PAYS is not this step's subject. An account the chain's own packages made has nothing to pay with for a
+        # transaction of its own (the node refuses it: "verify-r1 has insufficient resource balance"), so the walk sends
+        # it fuel from the treasury first, as it does for every account it makes.
+        self.fuel('verify-r1')
+        say('   (THE WALK PAID for what follows: verify-r1 was sent fuel from the treasury, as every account the walk makes is. An')
+        say('   account the chain\'s own packages made has nothing to pay with for a transaction of its own, and the node refuses')
+        say('   it then; who pays is not this step\'s subject.)')
         # The tool, as the account itself and with no key: the chain was booted with none, so anybody acts for the accounts
-        # its own packages made. verify-r1 pays for its own transaction: the walk sends it nothing beforehand.
+        # its own packages made.
         self.must(self.tool('deploy', 'verify-r1', MIRROR + '.wasm', MIRROR + '-schema.json'),
                   'verify-r1 is given the code of the test service VerifyMirror (setcode setCode, sent as verify-r1 itself, no key)', '   the tool: ')
         after = self.until('the node\'s list of checkers changed', lambda: [now for now in [self.listed()] if now != before], 30)[0]
