@@ -127,6 +127,7 @@ const render = async () => {
     const said = await wordsHere();
     const words = state === "locked" ? { ...WORDS.locked, ...said.locked } : WORDS[state];
     $("backup-note").textContent = said.backupNote;
+    $("restore-note").textContent = said.restoreNote;
     $("opened-with").textContent = said.openedWith;
     $("state").hidden = false;
     $("state").dataset.state = state;

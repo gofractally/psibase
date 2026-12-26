@@ -3,7 +3,7 @@
 // read before, word for word.
 import { describe, expect, it } from "vitest";
 
-import { unlockWords, vaultPageWords } from "./opened-with-words";
+import { notMadeWords, unlockWords, vaultPageWords } from "./opened-with-words";
 
 const page = vaultPageWords;
 const unlock = unlockWords;
@@ -43,6 +43,12 @@ const SAID: [string, (byKey: boolean) => string, string, string][] = [
         "At least 12 characters. The file opens with this password alone, without your secret key: choose one nobody could guess, and keep the file where others cannot get it.",
         "At least 12 characters. The file opens with this password alone, without your passkey: choose one nobody could guess, and keep the file where others cannot get it.",
     ],
+    [
+        "what is said under the form a vault is brought back with",
+        (k) => page(k).restoreNote,
+        "You will then be asked for your account's secret key, which unlocks the restored vault from now on.",
+        "You will then be asked for your account's passkey, which unlocks the restored vault from now on.",
+    ],
     ["what the page's list says unlocks the keys", (k) => page(k).openedWith, "secret key", "passkey"],
     ["the unlock's first moment, under \"Opening your vault\"", (k) => unlock(k).opening("kay"), "Confirm with the secret key for kay.", "Confirm with the passkey for kay."],
     ["the unlock's button to ask again", (k) => unlock(k).again, "Use your secret key", "Use your passkey"],
@@ -69,5 +75,18 @@ describe("what the vault's pages say of what opens a vault", () => {
     });
     it.each(SAID)("%s, for a vault opened with a passkey: as before, word for word", (_what, say, _key, passkey) => {
         expect(say(false)).toBe(passkey);
+    });
+});
+
+describe("why no vault was made here from what was just used (no vault of the account in this browser)", () => {
+    const NOT_ITS_KEY = { title: "Not this account's secret key", detail: "That secret key is not kay's." };
+    it("A TYPED KEY, AND THE ACCOUNT'S KEYS COULD NOT BE READ: it could not be checked, and it is not said to be another account's", () => {
+        expect(notMadeWords(true, false, "kay")).toEqual({ title: "This secret key could not be checked", detail: "kay's keys could not be read from the network just now, so the vault was not opened." });
+    });
+    it("a typed key, and the keys were read: it is not the account's, and that is said", () => {
+        expect(notMadeWords(true, true, "kay")).toEqual(NOT_ITS_KEY);
+    });
+    it.each([true, false])("a passkey says whose it is: its words are the same whether the keys were read (%s) or not", (read) => {
+        expect(notMadeWords(false, read, "kay")).toEqual({ title: "Not this account's passkey", detail: "That passkey is not kay's." });
     });
 });

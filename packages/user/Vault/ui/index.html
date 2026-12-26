@@ -65,7 +65,8 @@
                 <input id="restore-file" type="file" accept=".json,application/json" required />
                 <label for="restore-pass">Its password</label>
                 <input id="restore-pass" type="password" autocomplete="current-password" required />
-                <p class="small">You will then be asked for your account's passkey, which unlocks the restored vault from now on.</p>
+                <!-- (Says "secret key" where the record of this account's vault says that is what opens it: src/opened-with-words.ts `restoreNote`.) -->
+                <p class="small" id="restore-note">You will then be asked for your account's passkey, which unlocks the restored vault from now on.</p>
                 <button class="primary" type="submit">Restore the vault</button>
                 <button type="button" id="restore-cancel">Cancel</button>
             </form>

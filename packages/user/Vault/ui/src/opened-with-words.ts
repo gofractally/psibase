@@ -24,6 +24,8 @@ export const vaultPageWords = (byKey: boolean) => {
             `${service} asks to show you the recovery phrase of its keys "${seed}". It is shown on this page only; ${service} does not receive it. You will be asked for your ${it}.`,
         destroyAgain: `Your ${it} was used. Press the button again to destroy these keys: that is never done without your press on this page.`,
         backupNote: `At least 12 characters. The file opens with this password alone, without your ${it}: choose one nobody could guess, and keep the file where others cannot get it.`,
+        /** Under the form a vault is brought back with, from its backup file. */
+        restoreNote: `You will then be asked for your account's ${it}, which unlocks the restored vault from now on.`,
     };
 };
 
@@ -46,3 +48,18 @@ export const unlockWords = (byKey: boolean) => {
         notSent: (host: string) => `What you were doing on ${host} was not sent, because the vault was locked. Go back and do it again: your ${it} will not be asked for.`,
     };
 };
+
+/**
+ * WHY NO VAULT WAS MADE HERE FOR THE ACCOUNT from what was just used (passkey/page.ts `openVault`, where this browser
+ * keeps no vault of the account and what was used was not taken for the account's: passkey/whose.ts). `byKey`: a
+ * secret key was typed. `recordRead`: the account's keys were read from the network.
+ *
+ * A TYPED KEY SAYS NOTHING OF WHOSE IT IS: the one test of it is the key the network has for the account. Where that
+ * could not be read, nothing is known of the key, and the page does not say it is another account's: it says that it
+ * could not be checked. Where it was read, the key is not the account's, and that is said. A passkey says whose it
+ * is either way, and its words are the same either way.
+ */
+export const notMadeWords = (byKey: boolean, recordRead: boolean, account: string): { title: string; detail: string } =>
+    byKey && !recordRead
+        ? { title: "This secret key could not be checked", detail: `${account}'s keys could not be read from the network just now, so the vault was not opened.` }
+        : { title: unlockWords(byKey).notTheAccounts, detail: unlockWords(byKey).notTheAccountsDetail(account) };

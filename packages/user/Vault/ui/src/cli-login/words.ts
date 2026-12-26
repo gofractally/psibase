@@ -2,12 +2,13 @@
 // secret key typed in a passkey's place (gofractally/psibase#3314). Where the key is asked for, nothing here says
 // "passkey": such an account has none. The passkey's sentences are the ones the page always had.
 //
-// What the terminal is handed is the same either way (handed.ts); only the name of what it comes from differs.
+// What the terminal is handed is the same either way (handed.ts). An approval with a passkey calls it what the page
+// always called it; an approval with the key calls it by what it is, the account's vault secret.
 
 export const terminalWords = (byKey: boolean) => {
     const opener = byKey ? "secret key" : "passkey";
     /** What the terminal is handed besides the signing key, as its holder knows it. */
-    const secretFor = (who: string) => (byKey ? `the secret your secret key makes for ${who}` : `your passkey's secret for ${who}`);
+    const secretFor = (who: string) => (byKey ? `${who}'s vault secret` : `your passkey's secret for ${who}`);
     return {
         /** WHAT THE TERMINAL IS GIVEN, in the same words wherever the page says it. */
         whatItGets: (who: string) =>

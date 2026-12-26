@@ -252,12 +252,13 @@ const sealFor = async (link: TerminalLink, name: string, code: string, way: Way)
     working("Checking this vault");
     const chain = bytesToHex(await fetchChainId());
     // What this browser knows without asking anyone: whether it has a vault
-    // of this account. An account that was signed in here with its passkey
-    // has one; an account signed in from a key file has not.
+    // of this account. An account that was signed in here with its passkey,
+    // or with its secret key typed in a passkey's place, has one; an account
+    // signed in from a key file (a signing key's PEM file) has not.
     const vault = await store.load(await idOf(name));
     if (!vault) {
         throw new Refused(
-            `This vault keeps nothing for an account named ${name} on ${rootName}. Sign in to it in this browser with its passkey first, then come back to this page. (An account that is signed in here from a key file is not handed on: give the terminal the key file itself.)`,
+            `This vault keeps nothing for an account named ${name} on ${rootName}. Sign in to it in this browser first, then come back to this page. (An account that is signed in here from a key file is not handed on: give the terminal the key file itself.)`,
             true,
         );
     }

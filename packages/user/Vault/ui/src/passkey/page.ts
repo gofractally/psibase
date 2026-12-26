@@ -95,8 +95,8 @@ import {
     readPasskey,
     unlockWith,
 } from "./passkey";
-import { WORDS as KEY_WORDS, passkeyOrKey, secretKeyForm } from "./secret-key";
-import { unlockWords } from "../opened-with-words";
+import { WORDS as KEY_WORDS, keyScreenWords, passkeyOrKey, secretKeyForm } from "./secret-key";
+import { notMadeWords, unlockWords } from "../opened-with-words";
 import { type Asked, wayAsked } from "./way-asked";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -405,7 +405,9 @@ const offerOther = (onPress: () => void) => {
 /** The screen that asks for the key. The 64 bytes, or nothing where the visitor goes back to the passkey. */
 const askSecretKey = () =>
     new Promise<Uint8Array | undefined>((resolve, reject) => {
-        screen(KEY_WORDS.title, KEY_WORDS.lede(location.hostname));
+        // (Its title and its way back: "instead" only where a passkey was what this visit asked for first.)
+        const words = keyScreenWords(asked === "key");
+        screen(words.title, KEY_WORDS.lede(location.hostname));
         // (What the page's list says of a passkey is not said while the key is asked for, nor once it was used.)
         $("about-passkey").hidden = true;
         const form = secretKeyForm(
@@ -419,6 +421,7 @@ const askSecretKey = () =>
                 $("about-passkey").hidden = false;
                 resolve(undefined);
             },
+            words.back,
         );
         if (!form) return reject(new Error("A secret key is asked for on the vault's own page only."));
         $("sk").append(form);
@@ -920,8 +923,17 @@ const openVault = async () => {
                 // passkey opens it.
                 // WHOSE IT IS (whose.ts `mayMakeVault`): the passkey makes the account's key on the chain, where its
                 // record can be read, or it says the account. Refused only where neither holds.
-                if (!mayMakeVault(unlocked, account, await readRecord(account).catch(() => undefined)))
-                    return await stop(unlockWords(keyUsed).notTheAccounts, unlockWords(keyUsed).notTheAccountsDetail(account), true);
+                let read = true;
+                const chain = await readRecord(account).catch(() => {
+                    read = false;
+                    return undefined;
+                });
+                if (!mayMakeVault(unlocked, account, chain)) {
+                    // (A typed key whose account's keys could not be read is not said to be another account's: that
+                    // is not known. opened-with-words.ts `notMadeWords`.)
+                    const why = notMadeWords(keyUsed, read, account);
+                    return await stop(why.title, why.detail, true);
+                }
             }
             try {
                 await openVaultWith(unlocked, account, fresh);
