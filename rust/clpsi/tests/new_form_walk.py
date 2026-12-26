@@ -44,15 +44,17 @@ makes accounts whose keys are in a scratch vault, and shows twelve things:
      more is run for it; the walk tells what the tokens service answers
      GET /pql-schema, whose queries are pql only, so every read of steps 3
      to 5 went that road. A SUBSCRIPTION: bob is first sent one unit of the
-     token from the chain's treasury (the wallet's first screen does not
-     count a token one holds nothing of); then the wallet's own view is
-     opened with nobody at it (`clpsi open tokens --headless`) until it
-     says it is live and counts one token. The wallet makes that count, and
-     the head block it names, only of what its subscription brings, and
-     clpsi hands a subscription only what came over the event socket: the
-     count and the token's name on the screen are held. No log line of
-     clpsi's says that a subscription was made; the step tells whether the
-     node's log has one;
+     token from the chain's treasury, which waits for his decision (the
+     wallet's first screen does not count a token one holds nothing of, and
+     he accepts nothing here); then the wallet's own view is opened with
+     nobody at it (`clpsi open tokens --headless`) until it says it is live
+     and that one transfer waits. The wallet makes that count, and the head
+     block it names, only of what its subscription brings, and clpsi
+     answers a subscription only with what came over the event socket: the
+     count is held, and the token's name on the screen as a name only (a
+     token's details may also come by a plain read). No log line of clpsi's
+     says that a subscription was made; the step tells whether the node's
+     log has one;
   7. THE SIGN-IN SCREEN of the full-screen terminal: on the landing page
      `s`, and another account's row pressed. Its trial sign-in
      (driver.rs, `try_sign_in`) and the sign-in the terminal then makes
@@ -718,19 +720,19 @@ class Walk:
         say('   Nothing more is run for that road: those steps are it.')
         if not name:
             raise Failed('clpsi\'s sentence for bob\'s transaction does not name the token he accepted: step 6 has no name to look for')
-        # The wallet's first screen counts the tokens one holds SOMETHING of: a balance of nothing is not listed (bob's,
-        # since step 5). So bob is sent the least there is of token 1, from the chain's own treasury, before the view opens.
-        token = self.session_token('bob')
-        before = self.balance(token, 'bob')
+        # The wallet's first screen counts the tokens one holds SOMETHING of (a balance of nothing is not listed: bob's,
+        # since step 5) and the transfers that wait for one's decision. So bob is sent the least there is of token 1
+        # from the chain's own treasury before the view opens. He set nothing about what arrives, so that transfer
+        # WAITS for him (the tokens service keeps it at an address of its own; his balance does not move): the count
+        # of waiting transfers is what the view must come to show. bob does not accept it.
         one = [{'sender': 'prod', 'service': 'tokens', 'method': 'transfer',
                 'data': {'token_id': 1, 'from': {'trustee': 'prod', 'beneficiary': 'prod', 'kind': 0, 'tag': '0'},
                          'to': {'trustee': 'bob', 'beneficiary': 'bob', 'kind': 0, 'tag': '0'},
                          'amount': {'value': 1}, 'memo': 'one unit', 'data': '', 'flags': 0, 'terms': 0}}]
-        self.must(self.tool('push', '-', stdin=json.dumps(one)), 'bob is sent 1 unit of token 1 from the treasury, to his own address', '   the tool: ')
-        self.balance_made(token, 'bob', before)
-        say('   road 3, a subscription: clpsi open tokens --headless, as bob, until the wallet\'s view says `%s` and counts 1 token' % LIVE)
+        self.must(self.tool('push', '-', stdin=json.dumps(one)), 'bob is sent 1 unit of token 1 from the treasury: it waits for his decision', '   the tool: ')
+        say('   road 3, a subscription: clpsi open tokens --headless, as bob, until the wallet\'s view says `%s` and that 1 transfer waits' % LIVE)
         logged, node_at = len(self.log_lines()), os.path.getsize(self.run + '/node.log')
-        opened, lines = self.opened('130x30', 'until:%s until:1_token dump' % LIVE.replace(' ', '_'), 'tokens')
+        opened, lines = self.opened('130x30', 'until:%s until:1_transfer_waiting_for_you dump' % LIVE.replace(' ', '_'), 'tokens')
         self.claimed.append(('the check of bob\'s key that a session makes when it opens (step 6)', FROM_RECORD % ('bob', 'owner'), lines, None, False))
         say('   exit %d' % opened.returncode)
         screen = opened.stdout.split('----\n')[0]
@@ -747,15 +749,20 @@ class Walk:
             say('      the node\'s log: ' + line)
         say('   lines of a log that speak of the event socket or of a subscription while the view was open: clpsi\'s %d, the node\'s %d' % (len(own), len(node)))
         if opened.returncode != 0 or LIVE not in screen:
-            raise Failed('the wallet\'s view did not come to say that it is live and to count a token: its subscription was not answered, or is not open')
-        counted = re.search(r'·\s+(\d+) tokens?\b', screen)
-        self.hold('the count of tokens in the title of the wallet\'s view', counted.group(1) if counted else None, '1', '0')
-        self.hold('the token the wallet\'s view lists for bob', screen, name, name + 'x', lists)
-        say('   HELD, by the screen: the wallet\'s view says `%s` and counts 1 token. The wallet makes that count, and the head' % LIVE)
-        say('   block beside `Live`, only of what its subscription brings (its plugin\'s `state::follow` and `state::heard`), and')
-        say('   clpsi hands a subscription only what came over the event socket (driver.rs, `Driver::socket_event`): the query')
-        say('   was made by the events service as a request to the tokens service\'s /pql, said to be application/x-pql, and')
-        say('   answered. The name on the row (%s) is held too; a token\'s details may also come by a plain read.' % name)
+            raise Failed('the wallet\'s view did not come to say that it is live and that a transfer waits: its subscription was not answered, or is not open')
+        # ("Nothing is waiting for you" where none waits: the count is then 0.)
+        waiting = re.search(r'(\d+) transfers? waiting for you', screen)
+        self.hold('the count of waiting transfers in the title of the wallet\'s view', waiting.group(1) if waiting else '0', '1', '0')
+        self.hold('the token the wallet\'s view names for bob', screen, name, name + 'x', lists)
+        tokens, head = re.search(r'·\s+(\d+) tokens?\b', screen), re.search(re.escape(LIVE) + r' (\d+)', screen)
+        say('   TOLD: the title counts %s tokens for bob (he holds a balance of nothing), and the head block it names is %s.'
+            % (tokens.group(1) if tokens else '?', head.group(1) if head else '?'))
+        say('   HELD, by the screen: `%s`, and 1 transfer waits. THE COUNT SHOWS THE ROAD: the wallet\'s plugin makes its view, and' % LIVE)
+        say('   so both counts of its title, `Live` and the head block, only of what its one subscription brings (the Tokens')
+        say('   client plugin, state.rs: `follow`, `publish`, `heard`), and clpsi answers a subscription only with what came over')
+        say('   the event socket (driver.rs: `subscription`, `Driver::socket_event`); so the query was made by the events service')
+        say('   as a request to the tokens service\'s /pql, said to be application/x-pql, and answered. The token\'s name (%s) is' % name)
+        say('   held as a name only: a token\'s details may also come by a plain read (state.rs, `supply_missing`).')
         if not node:
             say('   No line of a log says that a subscription was made: clpsi writes none, and the node\'s log has none.')
 
