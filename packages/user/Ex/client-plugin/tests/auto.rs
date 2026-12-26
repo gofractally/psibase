@@ -2733,11 +2733,22 @@ fn the_one_question_is_asked_for_by_the_exchanges_own_view_alone() {
     );
 }
 
-/// (The played host keeps ONE switch and the played device ONE set of records, whoever is signed in: the
-/// switch is set to the next person's own, and they find the stop here as they would find one of theirs.)
+/// BOB HAS A STOP OF HIS OWN ON THIS DEVICE, placed while he was signed in here before alice (a device keeps
+/// each person's records apart: hers are not his, nor his hers). Then the app opens for alice, where her
+/// switch at the host is `switch`. (The played host keeps ONE switch, whoever is signed in: a test sets it
+/// to the next person's own.)
+fn opens_where_bob_has_a_stop_of_his_own(switch: Option<bool>) -> Host {
+    let mut host = Host::with_market();
+    host.sign_in("bob");
+    host.intent("place_stop", stop_input(true));
+    host.background = switch;
+    host.sign_in("alice");
+    host
+}
+
 #[test]
 fn an_answer_to_the_one_question_that_comes_after_another_person_signed_in_is_not_said_of_them() {
-    let mut host = opens_with(None);
+    let mut host = opens_where_bob_has_a_stop_of_his_own(None);
     host.intent("place_stop", stop_input(true));
     host.act("bob", take(1, 1, 400_000, 1, 1_000)).unwrap();
     host.block();
@@ -2764,7 +2775,7 @@ fn an_answer_to_the_one_question_that_comes_after_another_person_signed_in_is_no
 
 #[test]
 fn the_hosts_word_on_the_switch_that_comes_after_another_person_signed_in_is_not_said_of_them() {
-    let mut host = Host::with_market();
+    let mut host = opens_where_bob_has_a_stop_of_his_own(Some(true));
     host.intent("place_stop", stop_input(true));
     // ALICE'S STOP IS REACHED: the plugin asks the host for her switch at that moment. It is on, and the
     // host's word is on its way.
@@ -3017,20 +3028,23 @@ fn while_the_switch_is_off_a_stop_placed_past_its_price_asks_at_once_and_nothing
     );
 }
 
-/// (The played host keeps ONE switch and the played device ONE set of records, whoever is signed in: the
-/// switch is set to the next person's own, and they find the stop here as they would find one of theirs.)
+/// (The played host keeps ONE switch, whoever is signed in: it is set to hers as it is when she signs in
+/// again. The played device keeps each person's records apart: bob has none here, and hers are not his.)
 #[test]
-fn a_stop_past_its_price_is_sent_where_another_persons_records_are_read_while_its_market_is_live() {
-    // The stop is armed and past its price; the switch of who is signed in is off, so nothing was sent.
+fn a_stop_past_its_price_is_sent_where_the_persons_own_records_are_read_again_while_its_market_is_live(
+) {
+    // Alice's stop is armed and past its price; her switch is off, so nothing was sent.
     let mut host = opens_with(Some(false));
     let stops = a_live_market_past_the_stops_price(&mut host);
     host.intent("place_stop", stop_input(true));
     host.block();
-    // BOB SIGNS IN on the app as it runs; his own switch is on. The view still shows the market: its
-    // picture is held and live, and no new answer comes for it. His records are read: this device begins
-    // to watch his stop, and its ONE take leaves, with no change of the pool and no block.
-    host.background = Some(true);
+    // BOB SIGNS IN on the app as it runs, AND THEN SHE AGAIN, her switch turned on meanwhile. The view
+    // still shows the market: its picture is held and live, and no new answer comes for it. Her records are
+    // read: this device begins to watch her stop again, and its ONE take leaves, with no change of the pool
+    // and no block.
     host.becomes("bob");
+    host.background = Some(true);
+    host.becomes("alice");
     assert_eq!(
         (
             takes(&host),
@@ -3173,8 +3187,7 @@ enum Word {
     /// Another app's `login` request that names NOBODY, while the person is signed in.
     OthersNobody,
     /// THE HOST'S OWN WORD: another person signs in on the app as it runs, and then the first one again. (The
-    /// played device keeps one set of records whoever is signed in. Here each person has their own, as on a
-    /// host that keeps them apart: the other person's are empty.)
+    /// played device keeps each person's records apart: the other person has none here.)
     HostsAndBack,
 }
 
@@ -3199,10 +3212,7 @@ fn arrives(host: &mut Host, word: Word) {
             login_from_another_app(host, "");
         }
         Word::HostsAndBack => {
-            let hers = host.store.clone();
-            host.store.tables.clear();
             host.becomes("bob");
-            host.store = hers;
             host.becomes("alice");
         }
     }

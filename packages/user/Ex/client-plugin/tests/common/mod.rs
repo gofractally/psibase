@@ -544,7 +544,13 @@ pub enum Hands {
 }
 
 pub struct Host {
+    /// THE DEVICE'S TABLES OF WHO IS SIGNED IN NOW. A device keeps an app's tables per person: who signs in
+    /// finds their own and nobody else's ([`Host::others`]).
     pub store: Store,
+    /// The device's tables of everybody else who was signed in on it, each by their account's NUMBER (the
+    /// same person under the other text of their number is the same person; nobody: 0), kept for when they
+    /// sign in again.
+    pub others: BTreeMap<u64, Store>,
     pub chain: MockEx,
     pub user: String,
     pub wallet: Wallet,
@@ -948,6 +954,7 @@ impl Host {
         chain.next_block(time);
         let mut host = Host {
             store: Store::default(),
+            others: BTreeMap::new(),
             chain,
             user: String::new(),
             wallet: Wallet {
@@ -1071,6 +1078,18 @@ impl Host {
         host
     }
 
+    /// THE DEVICE'S TABLES ARE THE NEXT PERSON'S: those of who was signed in are put by, and `user`'s own are
+    /// taken up (none yet: empty). The same person again: the same tables.
+    fn tables_of(&mut self, user: &str) {
+        let (next, before) = (number(user), number(&self.user));
+        if next == before {
+            return;
+        }
+        let put_by = std::mem::take(&mut self.store);
+        self.others.insert(before, put_by);
+        self.store = self.others.remove(&next).unwrap_or_default();
+    }
+
     /// The module as new, for `user`, over the same device and chain.
     pub fn sign_in(&mut self, user: &str) {
         broker::reset();
@@ -1081,6 +1100,7 @@ impl Host {
         self.sleepers.clear();
         self.wallet.lives.clear();
         self.wallet.own_lives.clear();
+        self.tables_of(user);
         self.user = user.to_string();
         broker::login(plugin, user, "ex", "c0ffee");
         self.serve(None);
@@ -1099,6 +1119,7 @@ impl Host {
             .map(|(id, (query, _))| (*id, self.own_answer(query)))
             .filter(|(id, answer)| *answer != self.wallet.own_lives[id].1)
             .collect();
+        self.tables_of(user);
         self.user = user.to_string();
         broker::login(plugin, user, "ex", "c0ffee");
         for (id, answer) in late {
