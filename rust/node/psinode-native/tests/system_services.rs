@@ -3941,6 +3941,196 @@ fn signing_head_answered(
     (answered, expected)
 }
 
+/// [`signing_head_answered`] on a chain that keeps a claim gas record:
+/// `put` is a record the test puts under the row's key (native table 32)
+/// in the block it asks in, before it asks, as a put the node accepted
+/// leaves it; `pair` is the pair the test says the answer carries.
+fn signing_head_under(
+    chain: &mut Chain,
+    final_num: u32,
+    put: Option<&psibase::claim_gas::Record>,
+    pair: psibase::claim_gas::Pair,
+) -> (psibase::SigningHead, psibase::SigningHead) {
+    let head = status(chain).head.unwrap();
+    let record = recent_blocks(chain);
+    let bc = chain.block_final(final_num);
+    bc.call_start_block().unwrap();
+    if let Some(put) = put {
+        let session = bc.db.start_write(chain.writer.clone()).unwrap();
+        bc.db
+            .kv_put_raw(
+                DbId::Native,
+                &psio::to_key(&psibase::claim_gas_key()),
+                &psio::to_pssz(&psibase::ClaimGasRow::of_record(put)),
+            )
+            .unwrap();
+        session.commit().unwrap();
+    }
+    let answered: psibase::SigningHead = psio::from_pssz(
+        &push(
+            &bc,
+            tapos_of(chain, 4),
+            vec![action("alice", "transact", "signingHead", Vec::new())],
+        )
+        .unwrap()[0],
+    )
+    .unwrap();
+    chain.finish(bc);
+    let expected = psibase::SigningHead::of_chain(
+        head.header.blockNum,
+        &head.blockId,
+        psibase::seconds_of(head.header.time),
+        head.header.commitNum,
+        pair,
+        |slot| record.get(&slot).copied(),
+    );
+    (answered, expected)
+}
+
+// A SIGNER IS ANSWERED THE PAIR ITS TRANSACTION IS HELD TO
+// (doc/consensus/claims-build.md, 4.2, "The head a signer reads"). The
+// node holds a transaction to the pair in force at the block it NAMES: a
+// named block before the record's `changeBlock` to the pair before the
+// change, any other to the pair in force (`BlockContext::verify_proofs`).
+// `signingHead` names a block, and the pair it answers is that block's.
+// That is not always the pair of the head: on a chain with more than one
+// producer the block named is the newest final one, and it is behind the
+// block that changed the pair for as long as that block is not final.
+// FAULT: the service answered the library's default pair on every chain,
+// so a signer on a chain that had changed its pair stated its budget under
+// a pair no node held it to.
+#[test]
+fn transact_answers_a_signer_the_pair_in_force_for_the_block_it_names() {
+    use psibase::claim_gas::{Pair, Record, DEFAULT_PAIR};
+    // (neither number is the default pair's)
+    const CHANGED: Pair = Pair {
+        limit: 6_000_000_000,
+        setup: 2_500_000,
+    };
+    assert!(CHANGED.limit != DEFAULT_PAIR.limit && CHANGED.setup != DEFAULT_PAIR.setup);
+    let booted = |name: &str| {
+        Chain::with_transact(name, TRANSACT_WASM.to_vec(), true, |bc| {
+            let boot = Tapos {
+                expiration: TimePointSec::from_ticks(3),
+                ..Default::default()
+            };
+            push(
+                bc,
+                boot,
+                vec![
+                    action("accounts", "accounts", "init", Vec::new()),
+                    action(
+                        "accounts",
+                        "accounts",
+                        "newAccount",
+                        psio::to_pssz(&(
+                            account("alice"),
+                            account("auth-any"),
+                            NewAccountMode::RequireNew,
+                        )),
+                    ),
+                    action("transact", "transact", "finishBoot", Vec::new()),
+                ],
+            )
+            .unwrap();
+        })
+    };
+    // The record a chain holds whose pair changed in block `block`, as
+    // the node holds a put to it (4.2, G5): the pair before is the
+    // previous one, and `changeBlock` is the block of the put.
+    let changed_in = |block: u32| Record {
+        current: CHANGED,
+        previous: DEFAULT_PAIR,
+        change_block: block,
+    };
+    let head_num = |chain: &Chain| status(chain).head.unwrap().header.blockNum;
+
+    // ONE PRODUCER: the head is named. No row: the default pair.
+    let mut chain = booted("signing-pair-one");
+    let (answered, expected) = signing_head_under(&mut chain, 0, None, DEFAULT_PAIR);
+    assert_eq!(answered, expected);
+    assert_eq!(answered.pair(), DEFAULT_PAIR);
+    assert_eq!(answered.refBlockNum, answered.headNum);
+    // In the block that changes the pair, after the change: the head is
+    // the block before, and a transaction that names it is held to the
+    // pair before.
+    let change = head_num(&chain) + 1;
+    let (answered, expected) =
+        signing_head_under(&mut chain, 0, Some(&changed_in(change)), DEFAULT_PAIR);
+    assert_eq!(answered, expected);
+    assert_eq!(
+        (answered.headNum, answered.refBlockNum, answered.pair()),
+        (change - 1, change - 1, DEFAULT_PAIR)
+    );
+    // One block later the head is the block that changed it.
+    let (answered, expected) = signing_head_under(&mut chain, 0, None, CHANGED);
+    assert_eq!(answered, expected);
+    assert_eq!(
+        (answered.headNum, answered.refBlockNum, answered.pair()),
+        (change, change, CHANGED)
+    );
+
+    // MORE THAN ONE PRODUCER: the newest final block is named.
+    let mut chain = booted("signing-pair-two");
+    assert_eq!(
+        chain.call_started(
+            "producers",
+            "producers",
+            "setProducers",
+            psio::to_pssz(&(vec![producer("alice"), producer("bob")],))
+        ),
+        Ok(Vec::new())
+    );
+    let final_num = head_num(&chain);
+    for _ in 0..2 {
+        let bc = chain.block_final(final_num);
+        bc.call_start_block().unwrap();
+        chain.finish(bc);
+    }
+    let change = head_num(&chain) + 1;
+    assert!(final_num < change - 1);
+    let (answered, expected) = signing_head_under(
+        &mut chain,
+        final_num,
+        Some(&changed_in(change)),
+        DEFAULT_PAIR,
+    );
+    assert_eq!(answered, expected);
+    assert_eq!(
+        (answered.headNum, answered.refBlockNum, answered.pair()),
+        (change - 1, final_num, DEFAULT_PAIR)
+    );
+    // The head is the block that changed the pair and then a later one;
+    // the block named is still before the change, and so is its pair.
+    for head in [change, change + 1] {
+        let (answered, expected) = signing_head_under(&mut chain, final_num, None, DEFAULT_PAIR);
+        assert_eq!(answered, expected);
+        assert_eq!(
+            (answered.headNum, answered.refBlockNum, answered.pair()),
+            (head, final_num, DEFAULT_PAIR)
+        );
+    }
+    // The last block before the change is final: the pair before, still.
+    // (A header says which block is final; the answer follows the head's.)
+    let (answered, expected) = signing_head_under(&mut chain, change - 1, None, DEFAULT_PAIR);
+    assert_eq!(answered, expected);
+    assert_eq!(answered.refBlockNum, final_num);
+    let (answered, expected) = signing_head_under(&mut chain, change, None, DEFAULT_PAIR);
+    assert_eq!(answered, expected);
+    assert_eq!(
+        (answered.refBlockNum, answered.isFinal, answered.pair()),
+        (change - 1, true, DEFAULT_PAIR)
+    );
+    // The block that changed the pair is final: the pair it wrote.
+    let (answered, expected) = signing_head_under(&mut chain, change, None, CHANGED);
+    assert_eq!(answered, expected);
+    assert_eq!(
+        (answered.refBlockNum, answered.isFinal, answered.pair()),
+        (change, true, CHANGED)
+    );
+    assert!(answered.headNum > change);
+}
+
 // EVERY ACCOUNT A TRANSACTION IS APPLIED AS IS TOLD
 // (gofractally/psibase#2720; the C++ service's cases are "Transact applied:
 // ..." in packages/system/Transact/test/Transact-test.cpp). `applied` names
