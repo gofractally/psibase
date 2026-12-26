@@ -220,7 +220,8 @@ build's identity) and must see that no token made before the change is taken.
     the run.
   - (b) is shown with bytes stored under version 2 alone, for each of the three ways in, and
     with code that accepts only where a multiply-add is computed in two steps: it accepts by
-    its id, and returns nothing as the service of version 2 it also is.
+    its id, and returns nothing as the service of version 2 it also is. Such code stored
+    under version 1 alone accepts when a claim names it too.
   - (c) is shown in one process, in both orders, each with bytes of its own, with the count
     of what the node compiled: a service of version 2 first and then a claim, and a claim
     first and then the service.
@@ -228,10 +229,9 @@ build's identity) and must see that no token made before the change is taken.
   not have (that its key carries the version is read from the code); a thread that does not
   load modules (a thread of the node's HTTP server, `rust/node/psinode-http/src/threads.rs`),
   which by the code never answers for code the process does not hold compiled and hands the
-  run to a thread that loads; code stored under version 1 alone and named by its id (what
-  the tests name by id is stored under version 2 or under 0); and what is said of the token,
-  which is read from the code too (`run_action` of `run_queue.rs` makes it, `verify_proof_of`
-  of `block_context.rs` takes it).
+  run to a thread that loads; and what is said of the token, which is read from the code too
+  (`run_action` of `run_queue.rs` makes it, `verify_proof_of` of `block_context.rs` takes
+  it).
 
 ## 2. Admission
 

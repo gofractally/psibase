@@ -863,7 +863,8 @@ const BY_ID_TAIL_CALL: &str = "code named by its id has a tail call: \
 /// (b) Bytes with no tail call that are stored under version 2 alone are
 ///     run, and by the rules of version 0: code that accepts only where a
 ///     relaxed multiply-add is computed in two steps accepts by its id,
-///     and returns nothing as the service of version 2 it also is.
+///     and returns nothing as the service of version 2 it also is. Such
+///     code stored under version 1 alone accepts by its id too.
 ///
 /// The rows of stored code are put by a service in a transaction, and the
 /// node binds each code's id where it takes the row.
@@ -968,6 +969,9 @@ fn verify_mode_makes_no_tail_call_by_account_or_by_id() {
         chain.act("twosteps", 0, Vec::new(), transaction),
         Ok(Vec::new())
     );
+    // The same of a row of version 1 alone:
+    let one_alone = chain.store(&accepting_in_two_steps(5), 1).unwrap();
+    assert_eq!(chain.claim(&one_alone), Ok(()));
 }
 
 /// (c) A NODE THAT HOLDS THE BYTES COMPILED UNDER VERSION 2 AND ONE THAT
