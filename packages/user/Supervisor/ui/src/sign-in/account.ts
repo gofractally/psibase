@@ -16,6 +16,7 @@ import { noteRelogin, noteTakeover } from "./switch-sent";
 import { chooserOther, chooserRow } from "./chooser-row";
 import { enterParams } from "./enter";
 import { IMPORT_WORDS, quietField } from "./name-fields";
+import { inUseWords } from "./not-its-key";
 import { takeSent } from "./switch-sent";
 import { handoverKeys, lastHandle, tellVaultChosen, unlockedByHandle } from "./passkey";
 import { clearGuestSession, rootHost } from "../guest-session";
@@ -540,13 +541,14 @@ export const runAccountStep = async (ctx: PageContext) => {
 
     // An account this passkey does not control: how its owner lets this
     // passkey sign for it. Only a public key is shown; the owner's key never
-    // comes near this page.
-    const showKeyOffer = (name: string, offer?: { key: string; seq: string }) => {
+    // comes near this page. (`byKey`: what was used was the secret key typed in a passkey's place; where nothing is
+    // offered, the line names it: not-its-key.ts.)
+    const showKeyOffer = (name: string, offer: { key: string; seq: string } | undefined, byKey: boolean) => {
         frame(
             `${name} is controlled by another key`,
             offer
                 ? `If you hold the owner key of ${name}, you can let this passkey sign for it. The owner key stays where it is and keeps control of the account.`
-                : `${name} is in use and this passkey does not control it.`,
+                : inUseWords(name, byKey),
         );
         if (offer) {
             const actions = JSON.stringify(
@@ -972,7 +974,7 @@ export const runAccountStep = async (ctx: PageContext) => {
                 // this passkey the account's signing key, and keep the owner
                 // key to themselves.
                 const offer = await signingKeyOffer(net, unlocked, name);
-                showKeyOffer(name, offer);
+                showKeyOffer(name, offer, unlocked.byKey);
                 return;
             }
 

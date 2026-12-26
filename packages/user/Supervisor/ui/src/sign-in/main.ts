@@ -94,6 +94,7 @@ import {
     withWayFor,
 } from "./device";
 import { noPasskeyNotice, sendingWords } from "./no-passkey";
+import { notItsKeyNotice } from "./not-its-key";
 import { HAS_PASSKEY_KEY, notePasskeyUsed } from "./passkey-hint";
 import {
     Cancelled,
@@ -1590,12 +1591,9 @@ const signIn = async (back?: Returned & { resume: { kind: "signin" } }) => {
         }
         // The device offered every passkey it has for this site and
         // another account's was picked: say whose, so the right one
-        // can be picked.
-        setNotice(
-            labelled && labelled.here && labelled.account !== name
-                ? `That is the passkey for ${labelled.account}. Choose the one named ${name}.`
-                : `${name} is taken, and this passkey does not control it.`,
-        );
+        // can be picked. (Where the account's secret key was typed in a passkey's place, the sentence names the
+        // key, and nothing is said of a passkey: not-its-key.ts.)
+        setNotice(notItsKeyNotice(name, used.byKey, labelled));
         offerOwnAccount(name);
     } catch (e) {
         unlocked?.wipe();

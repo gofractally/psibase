@@ -1,10 +1,12 @@
 // AN ACCOUNT THAT SIGNS IN HERE WITH ITS SECRET KEY, in words (gofractally/psibase#3310): what its row of the chooser
-// says and does (chooser-row.ts), what the first screen says when no passkey was used (no-passkey.ts), and what is
-// never noted as "the passkey this browser uses" (passkey-hint.ts).
+// says and does (chooser-row.ts), what the first screen says when no passkey was used (no-passkey.ts), what the pages
+// say when the key that was typed does not control the account that was named (not-its-key.ts), and what is never
+// noted as "the passkey this browser uses" (passkey-hint.ts).
 import { describe, expect, it } from "vitest";
 
 import { chooserOther, chooserRow } from "./chooser-row";
 import { noPasskeyNotice, sendingWords } from "./no-passkey";
+import { inUseWords, notItsKeyNotice } from "./not-its-key";
 import { HAS_PASSKEY_KEY, notePasskeyUsed } from "./passkey-hint";
 
 /** Signed out of the dock: each is listed, and its row logs in. */
@@ -68,6 +70,36 @@ describe("what the first screen says when no passkey was used for a name that is
     });
     it("THE ACCOUNT SIGNS IN HERE WITH ITS KEY (the person asked for the passkey all the same): it says so, and claims no passkey", () => {
         expect(noPasskeyNotice("kay", "key")).toBe("No passkey was used. kay signs in here with its secret key.");
+    });
+});
+
+describe("what the first screen says when what was used does not control the account that was named (`notItsKeyNotice`)", () => {
+    it("A SECRET KEY WAS TYPED: the sentence names the key, and says nothing of a passkey or of a name that is taken", () => {
+        expect(notItsKeyNotice("pat", true, undefined)).toBe("That secret key does not open pat.");
+    });
+    it("a secret key was typed, whatever a label would say: a typed key says nothing of whose it is", () => {
+        expect(notItsKeyNotice("pat", true, { account: "kay", here: true })).toBe("That secret key does not open pat.");
+    });
+    it("A PASSKEY THAT SAYS NOTHING OF AN ACCOUNT: word for word as before", () => {
+        expect(notItsKeyNotice("pat", false, undefined)).toBe("pat is taken, and this passkey does not control it.");
+    });
+    it("a passkey that says it was made for this very account: the same sentence, as before", () => {
+        expect(notItsKeyNotice("pat", false, { account: "pat", here: true })).toBe("pat is taken, and this passkey does not control it.");
+    });
+    it("a passkey made for another account of this network: whose it is, and which one to pick, as before", () => {
+        expect(notItsKeyNotice("pat", false, { account: "kay", here: true })).toBe("That is the passkey for kay. Choose the one named pat.");
+    });
+    it("a passkey made for an account of another network: nothing is said of whose it is, as before", () => {
+        expect(notItsKeyNotice("pat", false, { account: "kay", here: false })).toBe("pat is taken, and this passkey does not control it.");
+    });
+});
+
+describe("the account step's line where an account is in use and nothing is offered (`inUseWords`)", () => {
+    it("a passkey was used: word for word as before", () => {
+        expect(inUseWords("pat", false)).toBe("pat is in use and this passkey does not control it.");
+    });
+    it("A SECRET KEY WAS TYPED: the line names the key", () => {
+        expect(inUseWords("pat", true)).toBe("pat is in use and this secret key does not control it.");
     });
 });
 
