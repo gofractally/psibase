@@ -135,10 +135,11 @@ add_test(
 set_tests_properties(no-home-paths no-home-paths-unit PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 3)
 
 # No service takes a request's session as it comes: every read of one
-# (RTransact getSession, getUser) in a service's source is passed through
-# sessionUser or asks sessionSpeaks, is of a token alone, or is a place the
-# script names with its reason (gofractally/psibase#3386). Reads the tracked
-# files, so it needs no build. -unit is the rules' own cases.
+# (RTransact getSession, getUser, lookupSession) in a service's source is
+# passed through sessionUser or asks sessionSpeaks, is of a token alone, or
+# is a place the script names with its reason (gofractally/psibase#3386).
+# Reads the tracked files, so it needs no build. -unit is the rules' own
+# cases.
 add_test(
     NAME session-readers
     COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/check-session-readers.py ${CMAKE_SOURCE_DIR}

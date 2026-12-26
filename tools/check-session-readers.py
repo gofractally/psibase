@@ -2,17 +2,18 @@
 """No service takes a request's session as it comes.
 
 Who a request is from is read from its session by the transaction service
-(`RTransact::getSession`, and `getUser`, which is its account). The session
-may have come as a token in the Authorization header, which the sender put
-there and means, or as a cookie, which a browser adds to whatever any page of
-the network asks of the host. A session cookie that comes with a request
-naming another origin is therefore nobody, account or guest, at every
-service, and one function says so for everybody: `sessionSpeaks`
-(packages/system/HttpServer/include/services/system/HttpServerRequest.hpp),
-with `sessionUser` beside it, which is that rule for the account of a
-session. A reader that asks neither serves another app's page as the person
-whose browser it runs in (gofractally/psibase#3386: x-events, x-peers and
-x-usage did not, and x-signup took a guest so).
+(`RTransact::getSession`; `getUser`, which is its account; `lookupSession`,
+which is the session and whether a token the request carried was passed
+over). The session may have come as a token in the Authorization header,
+which the sender put there and means, or as a cookie, which a browser adds
+to whatever any page of the network asks of the host. A session cookie that
+comes with a request naming another origin is therefore nobody, account or
+guest, at every service, and one function says so for everybody:
+`sessionSpeaks` (packages/system/HttpServer/include/services/system/
+HttpServerRequest.hpp), with `sessionUser` beside it, which is that rule for
+the account of a session. A reader that asks neither serves another app's
+page as the person whose browser it runs in (gofractally/psibase#3386:
+x-events, x-peers and x-usage did not, and x-signup took a guest so).
 
 Every read of a session in a service's source has to be one of these:
 
@@ -51,7 +52,10 @@ import re
 import subprocess
 import sys
 
-NAMES = 'getSession|getUser'
+# Every action of the transaction service that answers with a session. A
+# read by a name that is not here is not seen at all: an action that is
+# added there is added here.
+NAMES = 'getSession|getUser|lookupSession'
 # A call, or the method's name in quotes. Not getUserConf, not a name that
 # only ends in one of these, and not the name given to a macro
 # (`method(getUser, request)`).
@@ -67,9 +71,9 @@ AFTER_LINES = 12
 # The transaction service itself: every read in these files.
 OWN = {
     'packages/system/Transact/include/services/system/RTransact.hpp':
-        'the declarations of the two reads',
+        'the declarations of the reads',
     'packages/system/Transact/src/RTransact.cpp':
-        'the definitions of the two reads',
+        'the definitions of the reads',
 }
 
 # (file, where the words stand, the words, why the read is right as it is).
@@ -165,6 +169,10 @@ def self_test():
          '\n'
          'if (target == "/status")\n'
          '   return serveStatus(request, session);', [None]),
+        ('the account of a looked-up session, as it comes', anywhere,
+         'auto found = to<RTransact>().lookupSession(std::move(credentials));\n'
+         'user       = found.session.user;\n'
+         'tokenPassedOver = found.bearerPassedOver || found.cookiePassedOver;', [None]),
         ('held, but too far below to be about this read', anywhere,
          'auto session = to<RTransact>().getSession(request);\n' + '\n' * HELD_LINES +
          'auto user = http_detail::sessionUser(session.user, session.bearer, request);', [None]),
@@ -193,6 +201,10 @@ def self_test():
          '// why\n'
          '// and more\n'
          'user = http_detail::sessionUser(session.user, session.bearer, req);', ['held']),
+        ("a looked-up session, held two lines below (the node's HTTP service's read)", anywhere,
+         'auto  found   = to<RTransact>().lookupSession(std::move(credentials));\n'
+         'auto& session = found.session;\n'
+         'user = SystemService::http_detail::sessionUser(session.user, session.bearer, req);', ['held']),
         ('held for everything the session holds', anywhere,
          'auto session = to<RTransact>().getSession(req);\n'
          'if (!http_detail::sessionSpeaks(session.bearer, req))\n'
@@ -219,6 +231,7 @@ def self_test():
         ('other names', anywhere,
          'bool getUserConf(psibase::AccountNumber account, uint8_t index);\n'
          'method(getUser, request),\n'
+         'method(lookupSession, request),\n'
          'auto row = forgetSession(socket);', []),
     ]
     # The transaction service's own, and each named place by its own words
