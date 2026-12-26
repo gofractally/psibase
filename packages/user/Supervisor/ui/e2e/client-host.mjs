@@ -32,7 +32,7 @@
 // up to the initial amount; on a network that does not bill they print one
 // SKIP line and assert nothing.
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, X509Certificate } from "node:crypto";
 import fs from "node:fs";
 import { createRequire, stripTypeScriptTypes } from "node:module";
 import os from "node:os";
@@ -63,13 +63,19 @@ const exe =
         "Library/Caches/ms-playwright/chromium-1255/chrome-mac-arm64",
         "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
     );
+// PSIBASE_CA: the folder of a CA made for the run (`ca.pem`; `ca.key` for the outside host below). Chromium is told
+// that CA's KEY and nothing else: it takes a server that presents a certificate with that key, which the node does by
+// sending the CA's certificate after its own (as signin-lib.mjs and production-walk.mjs `trustOnly` have it). Without
+// PSIBASE_CA nothing is told, and the browser trusts what the system does.
+const runCa = process.env.PSIBASE_CA;
+const trusted = runCa ? [`--ignore-certificate-errors-spki-list=${createHash("sha256").update(new X509Certificate(fs.readFileSync(path.join(runCa, "ca.pem"))).publicKey.export({ type: "spki", format: "der" })).digest("base64")}`] : [];
 // (Kept from when a harness document did not come from the node: Chrome
 // will not let such a page embed a frame from a loopback address unless its
 // local-network check is off. A page the node serves needs no such flag.)
 const browser = await chromium.launch({
     executablePath: exe,
     headless: true,
-    args: ["--disable-features=LocalNetworkAccessChecks"],
+    args: ["--disable-features=LocalNetworkAccessChecks", ...trusted],
 });
 const context = await browser.newContext({ viewport: { width: 1100, height: 800 } });
 // (`page` is the visitor's window. A sign-up ends in another: the vault's, where the passkey is made and which goes
