@@ -1098,6 +1098,14 @@
       "retval": ""
     },
     {
+      "name": "native: code entries row format",
+      "privileged": true,
+      "data": "505349434F4E46020B00000002000000000000000300000010000000000000000B0000000022004BC1C5CA5D63A000010000000100000000",
+      "cause": 8,
+      "error": "CodeEntriesRow has invalid format",
+      "retval": ""
+    },
+    {
       "name": "native: removed table",
       "privileged": true,
       "data": "505349434F4E46020B000000020000000000000003000000100000000000000003000000000400010000007800000000",
