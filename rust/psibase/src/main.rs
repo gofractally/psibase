@@ -117,10 +117,20 @@ struct SigArgs {
     /// file holding one (see `psibase key generate`), a path to a
     /// PEM/DER-encoded private key file, or a PKCS #11 URI.
     /// Prefer a file: a key typed on the command line stays in the shell's history.
-    /// For an account that chose a verify service other than the default
-    /// for its key, write VERIFIER=KEY (e.g. verify-br1=alice.pem).
+    /// Which code checks a key's signature is read from the chain: from
+    /// the record of an account that sends (or of one named with
+    /// --key-of) where that account holds the key, otherwise from the
+    /// node's list of the chain's key checkers.
     #[clap(short = 's', long, value_name = "KEY")]
     sign: Vec<AnyPrivateKey>,
+
+    /// An account whose key a --sign key is, where it is not a sender: the
+    /// account that owns the sender (e.g. the producer's account, whose
+    /// key authorizes `root`). Its record is read for the checker stored
+    /// with the key, as the senders' records are (repeatable).
+    #[clap(long, value_name = "ACCOUNT")]
+    #[arg(value_parser = AccountNumber::from_exact)]
+    key_of: Vec<AccountNumber>,
 
     /// Stages transactions instead of executing them immediately
     #[clap(long, value_name = "ACCOUNT")]
@@ -154,7 +164,8 @@ struct AccountArgs {
     /// one that does changes its keys with auth-sig's setActive and
     /// requestOwnerChange actions. VERIFIER=KEY chooses a verify service
     /// other than the default for the key (e.g. verify-br1=alice.pub);
-    /// the account then signs with -s VERIFIER=KEY.
+    /// the account signs with -s KEY all the same: the checker stored
+    /// with its key is read from its record.
     /// KEY may be a PEM/DER-encoded public key file, a PKCS #11 URI, or a
     /// secp256k1 private key in WIF or a file holding one, which stands for
     /// its public key.
@@ -655,6 +666,13 @@ struct LoginArgs {
     #[clap(short = 's', long, value_name = "KEY")]
     sign: Vec<AnyPrivateKey>,
 
+    /// An account whose key a --sign key is, where it is not the account
+    /// logging in but one that owns it (repeatable): see the same option
+    /// of the commands that push transactions
+    #[clap(long, value_name = "ACCOUNT")]
+    #[arg(value_parser = AccountNumber::from_exact)]
+    key_of: Vec<AccountNumber>,
+
     /// The account logging in
     #[arg(value_parser = AccountNumber::from_exact)]
     user: AccountNumber,
@@ -799,12 +817,34 @@ fn sequenced_turn() -> &'static futures::lock::Mutex<()> {
     TURN.get_or_init(Default::default)
 }
 
+/// The accounts whose stored keys are read for a transaction of `actions`
+/// (`psibase::get_checked_keys`): its senders, in their order, then the
+/// accounts named with --key-of; each once.
+fn accounts_that_sign(actions: &[Action], key_of: &[AccountNumber]) -> Vec<AccountNumber> {
+    let mut accounts = Vec::new();
+    for account in actions
+        .iter()
+        .map(|action| action.sender)
+        .chain(key_of.iter().copied())
+    {
+        if !accounts.contains(&account) {
+            accounts.push(account);
+        }
+    }
+    accounts
+}
+
 /// Signs `actions` as one transaction against the node's head, read at
 /// this moment, and pushes it to the same node (gofractally/psibase#2512).
 /// Hash mode unless `--sequenced` was given or a key is a device's
 /// (`ReplayMode::for_keys`). In hash mode the expiration is the head
 /// block's time + 8 seconds, and a refusal of it is answered by reading
 /// the head and signing again, once.
+///
+/// Each key's claim names the id of the code that checks it, read from
+/// the same node at the same moment (doc/consensus/claims-build.md, 3.4):
+/// the id stored with the key for a sender or a --key-of account, else
+/// the id of the code the key type's checker account holds now.
 async fn sign_and_push<'a, F: SchemaFetcher + 'a>(
     base_url: &Url,
     client: &reqwest::Client,
@@ -820,14 +860,17 @@ async fn sign_and_push<'a, F: SchemaFetcher + 'a>(
         ReplayMode::Sequenced => Some(sequenced_turn().lock().await),
         ReplayMode::Hash => None,
     };
+    let accounts = accounts_that_sign(&actions, &sig_args.key_of);
     push_at_head(
         base_url,
         client,
-        |head| {
+        &sig_args.sign,
+        &accounts,
+        |head, keys| {
             Ok(sign_transaction(
                 head.transaction(mode, actions.clone()),
                 head,
-                &sig_args.sign,
+                keys,
             )?)
         },
         false,
@@ -3800,6 +3843,12 @@ async fn handle_login(args: &LoginArgs) -> Result<(), anyhow::Error> {
         root_host,
         made_at,
     )];
+    // A login is signed with the keys the account would sign a
+    // transaction with: each claim names the id read for its key, from
+    // the account's record first.
+    let accounts = accounts_that_sign(&actions, &args.key_of);
+    let keys =
+        psibase::get_checked_keys(&args.node_args.api, &client, &args.sign, &accounts).await?;
     // A login names no block. The chain's current pair, which its budget
     // is counted in, is read from the node it is sent to.
     let pair = psibase::get_signing_head(&args.node_args.api, client.clone())
@@ -3822,7 +3871,7 @@ async fn handle_login(args: &LoginArgs) -> Result<(), anyhow::Error> {
             .post(transact::SERVICE.url(&args.node_args.api)?.join("/login")?)
             .header("Content-Type", "application/octet-stream")
             .header("Accept", "application/json")
-            .body(psio::to_pssz(&psibase::sign_login(trx, pair, &args.sign)?)),
+            .body(psio::to_pssz(&psibase::sign_login(trx, pair, &keys)?)),
     )
     .await?;
     println!("{} {}", reply.token_type, reply.access_token);
@@ -4015,6 +4064,73 @@ async fn build_client(node_args: &NodeArgs) -> Result<reqwest::Client, anyhow::E
         .gzip(true)
         .dns_resolver(Arc::new(LocalhostResolver::new()))
         .build()?)
+}
+
+#[cfg(test)]
+mod signing_tests {
+    use super::{accounts_that_sign, BasicArgs};
+    use clap::Parser;
+    use psibase::{login_action, AccountNumber};
+
+    fn account(name: &str) -> AccountNumber {
+        AccountNumber::from_exact(name).unwrap()
+    }
+
+    /// Whose records a tool reads for the ids its claims name: every
+    /// sender of the transaction, and the accounts the person named.
+    #[test]
+    fn the_records_read_are_the_senders_and_the_accounts_named_each_once() {
+        let from = |sender: &str| login_action(account(sender), account("tokens"), "x", 0);
+        let actions = [from("root"), from("alice"), from("root"), from("bob")];
+        assert_eq!(
+            accounts_that_sign(&actions, &[]),
+            [account("root"), account("alice"), account("bob")]
+        );
+        assert_eq!(
+            accounts_that_sign(&actions, &[account("prod"), account("alice")]),
+            [
+                account("root"),
+                account("alice"),
+                account("bob"),
+                account("prod")
+            ]
+        );
+        assert_eq!(
+            accounts_that_sign(&[], &[account("prod")]),
+            [account("prod")]
+        );
+        assert!(accounts_that_sign(&[], &[]).is_empty());
+    }
+
+    /// `--key-of` is taken by a command that pushes and by `login`, as
+    /// often as it is given; `VERIFIER=KEY` is no key to sign with.
+    #[test]
+    fn the_signing_options_name_accounts_and_keys_alone() {
+        let parsed = BasicArgs::try_parse_from([
+            "psibase", "login", "alice", "--key-of", "prod", "--key-of", "bob",
+        ])
+        .map(|_| ())
+        .map_err(|e| e.to_string());
+        assert_eq!(parsed, Ok(()));
+        let parsed =
+            BasicArgs::try_parse_from(["psibase", "login", "alice", "--key-of", "Not A Name"]);
+        assert!(parsed.is_err());
+
+        let key = psibase::generate_k1_private_key();
+        let wif = psibase::wif_encode(&key.secret, key.compressed, key.network).unwrap();
+        assert!(BasicArgs::try_parse_from(["psibase", "login", "alice", "-s", &wif]).is_ok());
+        let refused = BasicArgs::try_parse_from([
+            "psibase",
+            "login",
+            "alice",
+            "-s",
+            &format!("verify-k1={wif}"),
+        ])
+        .map(|_| ())
+        .unwrap_err()
+        .to_string();
+        assert!(refused.contains("give the key alone"), "{refused}");
+    }
 }
 
 #[cfg(test)]

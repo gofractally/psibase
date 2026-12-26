@@ -81,23 +81,28 @@ fn a_head() -> SigningHead {
     )
 }
 
+/// The id these tests give a key's claim: what the chain's list says
+/// verify-384 holds (tests/claim_ids.rs has the reading).
+const CHECKER: CodeId = [0x19, 0x1c, 0x49, 0xb6, 0x48, 0x64, 0xb6, 0xba];
+
 /// The claim, the 32 bytes the service is given, and the proof.
 fn signed(key: &AnyPrivateKey) -> (Claim, [u8; 32], Vec<u8>) {
     let head = a_head();
+    let claim = key_claim(CHECKER, &key.public_key());
     let signed =
-        sign_transaction(Transaction::default(), &head, std::slice::from_ref(key)).unwrap();
+        sign_transaction(Transaction::default(), &head, &[key.checked_by(CHECKER)]).unwrap();
     let transaction = psio::to_pssz(&Transaction {
         tapos: Tapos {
             refBlockIndex: head.refBlockIndex,
             claimBudget: head.signature_budget(1).unwrap(),
             ..Tapos::default()
         },
-        claims: vec![key.claim()],
+        claims: vec![claim.clone()],
         ..Transaction::default()
     });
     assert_eq!(signed.transaction.bytes(), &transaction[..]);
     let id: [u8; 32] = Sha256::digest(&transaction).into();
-    (key.claim(), head.signed_hash(&id), signed.proofs[0].clone().into())
+    (claim, head.signed_hash(&id), signed.proofs[0].clone().into())
 }
 
 /// `psibase key generate --type p384`: a PKCS #8 PEM file that signs for
@@ -113,8 +118,10 @@ fn a_generated_key_signs_what_verify_384_takes() {
     let key = AnyPrivateKey::from_str(path.to_str().unwrap()).unwrap();
 
     let (claim, id, proof) = signed(&key);
-    assert_eq!(claim.service, VERIFY_384);
-    assert_eq!(claim.service.to_string(), "verify-384");
+    // The claim names the code it was given, and the key is one of the
+    // type verify-384 takes.
+    assert_eq!(claimed_code_id(&claim), CHECKER);
+    assert_eq!(verifier_for(&claim.rawData), Some(VERIFY_384));
     assert_eq!(claim.rawData.len(), 72);
     assert_eq!(point_of(&claim.rawData).len(), 49);
     assert_eq!(proof.len(), 96);
@@ -131,8 +138,9 @@ fn a_generated_key_signs_what_verify_384_takes() {
     // the same key signs the same bytes again (RFC 6979)
     assert_eq!(signed(&key).2, proof);
 
-    // As a public key (-k) the file's key is the same claim: the default
-    // verifier of its type, and no other verifier is allowed for it.
+    // As a public key (-k) the file's key is the same key, with the
+    // default verifier of its type, and no other verifier is allowed for
+    // it.
     let public = dir.path().join("key.pub");
     std::fs::write(&public, public_key_pem(&claim.rawData)).unwrap();
     let public = public.to_str().unwrap();
@@ -184,10 +192,10 @@ fn a_fixed_key_in_both_forms_of_its_point() {
             ..Transaction::default()
         };
         let head = a_head();
-        let signed = sign_transaction(trx, &head, std::slice::from_ref(&key)).unwrap();
+        let signed = sign_transaction(trx, &head, &[key.checked_by(CHECKER)]).unwrap();
         let id: [u8; 32] = Sha256::digest(signed.transaction.bytes()).into();
         let proof: Vec<u8> = signed.proofs[0].clone().into();
-        assert!(verifies(&key.claim().rawData, &head.signed_hash(&id), &proof), "message {i}");
+        assert!(verifies(&key.public_key(), &head.signed_hash(&id), &proof), "message {i}");
     }
 
     // 0 and a too-short secret are not keys

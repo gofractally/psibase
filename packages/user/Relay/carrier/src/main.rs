@@ -224,19 +224,27 @@ impl Carrier<'_> {
         proofs: Vec<(RelayClaim, RelayProof)>,
         actions: Vec<Action>,
     ) -> anyhow::Result<Value> {
-        let mut claims: Vec<psibase::Claim> =
+        let relayed: Vec<psibase::Claim> =
             proofs.iter().map(|(claim, _)| claim.to_claim()).collect();
         let carried: Vec<Vec<u8>> = proofs
             .iter()
             .map(|(claim, proof)| ClaimProof::pack(claim, proof))
             .collect();
-        if let Some(key) = &self.key {
-            claims.push(key.get_claim());
-        }
+        let own_key: Vec<Vec<u8>> = self.key.iter().map(|key| key.public_key()).collect();
         // Signed against the receiving chain's head and sent at once;
         // signed again, once, if that chain says the expiration is outside
         // its window (its head moved on between the reading and the push).
         psibase::with_one_resign(|| async {
+            // The own key's claim names the id of the code that checks it
+            // on the receiving chain: the one stored with the key in the
+            // account's record there, else the one the key type's checker
+            // account holds now. Read each time the transaction is formed
+            // (doc/consensus/claims-build.md, 3.4).
+            let mut claims = relayed.clone();
+            claims.extend(
+                psibase::get_key_claims(&self.to.root, &self.to.client, &own_key, &[self.account])
+                    .await?,
+            );
             let head = self.to.head().await?;
             // One budget for all its claims: the carried proofs' and the
             // carrier's own signature.
@@ -249,7 +257,7 @@ impl Carrier<'_> {
             let trx = Transaction {
                 tapos,
                 actions: actions.clone(),
-                claims: claims.clone(),
+                claims,
             };
             let packed = psio::to_pssz(&trx);
             let mut proofs = carried.clone();
