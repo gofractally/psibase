@@ -8,7 +8,7 @@ import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { recordRequest } from "../auth-record";
-import { type KeysNow, fetchRecord, keptKeyReplaced, keysReplaced, loadDevice, recheckDevice } from "./device";
+import { type DeviceEntry, type KeysNow, fetchRecord, keptKeyReplaced, keysReplaced, loadDevice, recheckDevice } from "./device";
 import { keyKeptNow, onceMore, refusedWords, sentBack } from "./once-more";
 
 /** The account's key record as the network names it now. */
@@ -30,9 +30,10 @@ describe("the two numbers a key was made with, against the two the account's key
 });
 
 describe("whether the key the vault keeps for an account is one the account no longer has", () => {
-    const accounts = [
+    const accounts: Pick<DeviceEntry, "name" | "ownerSeq" | "activeSeq" | "source">[] = [
         { name: "alice1", ownerSeq: "0", activeSeq: "0" },
         { name: "bobby2", ownerSeq: "0", activeSeq: "4" },
+        { name: "frank6", ownerSeq: "0", activeSeq: "0", source: "imported" },
     ];
     it("the vault keeps a key, this browser's record has the account, and the numbers are others: replaced", () => {
         expect(keptKeyReplaced(true, accounts, "alice1", now(0n, 1n))).toBe(true);
@@ -54,6 +55,9 @@ describe("whether the key the vault keeps for an account is one the account no l
     });
     it("THE ACCOUNT'S OWN ENTRY IS THE ONE READ: another account's numbers say nothing of it", () => {
         expect(keptKeyReplaced(true, accounts, "bobby2", now(0n, 4n))).toBe(false);
+    });
+    it('THE KEPT KEY WAS BROUGHT IN, not made from the two numbers (the owner key was changed since; the pasted key still signs): the page cannot say, and does not say "replaced"', () => {
+        expect(keptKeyReplaced(true, accounts, "frank6", now(1n, 0n))).toBe(false);
     });
 });
 
@@ -84,6 +88,8 @@ describe("from the record to what the page does: a kept key that was replaced, a
 // ONE PREDICATE. Each row is an account this browser's record has and what its key record names now. The accounts'
 // check marks an account whose keys were replaced as not held, and the first screen then says so; the page an app
 // sent the visitor back to shows that same screen. Both for the same rows.
+// (AND OF A KEY THAT WAS BROUGHT IN, pasted and not made from the numbers, which are only the record's as they were
+// at the import: neither place says "replaced", whatever the record names since. The second pair of tests below.)
 //
 // THE NODE IS STOOD IN FOR AS device-record.test.ts STANDS IN FOR IT: an account's key record is the auth service's
 // own packed answer for it (the bytes of packages/system/AuthSig/test/vectors/record-pql.json, read, not copied:
@@ -105,27 +111,33 @@ const DEVICE_KEY = "psibase.accounts.v1";
 const AUTH = "https://auth-sig.net.test";
 const net = { siblingOrigin: (service: string) => `https://${service}.net.test`, token: "t" };
 
-describe('ONE PREDICATE: the accounts\' check and the page an app sent the visitor back to say "replaced" for the same accounts', () => {
-    beforeEach(() => {
-        window.localStorage.clear();
-        const accounts = ROWS.map((row) => {
-            const names = file.cases.find((each) => each.account === row.name)!.record!;
-            const [ownerSeq, activeSeq] = row.made(names.owner.seq, names.active.seq);
-            return { name: row.name, ownerSeq: String(ownerSeq), activeSeq: String(activeSeq), held: true };
-        });
-        window.localStorage.setItem(DEVICE_KEY, JSON.stringify({ accounts }));
-        vi.stubGlobal(
-            "fetch",
-            vi.fn(async (url: string, init: { body: Uint8Array | string }) => {
-                if (url === `${AUTH}/pql`) {
-                    const asked = typeof init.body === "string" ? "" : hex(init.body);
-                    const found = file.cases.find((each) => hex(recordRequest(each.account)) === asked);
-                    return { ok: !!found, status: found ? 200 : 404, arrayBuffer: async () => bytesOf(found?.answer ?? "").slice().buffer };
-                }
-                return { ok: true, status: 200, json: async () => ({ data: { account: { recoveryRequests: [] } } }) };
-            }),
-        );
+/**
+ * This browser's record of the rows' accounts, each with the row's numbers (`source`: and each with a key that was
+ * brought in), and the node stood in for.
+ */
+const standIn = (source?: "imported") => {
+    window.localStorage.clear();
+    const accounts = ROWS.map((row) => {
+        const names = file.cases.find((each) => each.account === row.name)!.record!;
+        const [ownerSeq, activeSeq] = row.made(names.owner.seq, names.active.seq);
+        return { name: row.name, ownerSeq: String(ownerSeq), activeSeq: String(activeSeq), held: true, ...(source ? { source } : {}) };
     });
+    window.localStorage.setItem(DEVICE_KEY, JSON.stringify({ accounts }));
+    vi.stubGlobal(
+        "fetch",
+        vi.fn(async (url: string, init: { body: Uint8Array | string }) => {
+            if (url === `${AUTH}/pql`) {
+                const asked = typeof init.body === "string" ? "" : hex(init.body);
+                const found = file.cases.find((each) => hex(recordRequest(each.account)) === asked);
+                return { ok: !!found, status: found ? 200 : 404, arrayBuffer: async () => bytesOf(found?.answer ?? "").slice().buffer };
+            }
+            return { ok: true, status: 200, json: async () => ({ data: { account: { recoveryRequests: [] } } }) };
+        }),
+    );
+};
+
+describe('ONE PREDICATE: the accounts\' check and the page an app sent the visitor back to say "replaced" for the same accounts', () => {
+    beforeEach(() => standIn());
     afterEach(() => vi.unstubAllGlobals());
 
     it("THE ACCOUNTS' CHECK (`recheckDevice`): an account is marked as not held exactly where its keys were replaced", async () => {
@@ -139,6 +151,27 @@ describe('ONE PREDICATE: the accounts\' check and the page an app sent the visit
         for (const row of ROWS) {
             const record = await fetchRecord(AUTH, row.name, "t");
             expect(sentBack(false, true, keptKeyReplaced(true, accounts, row.name, record)), row.what).toBe(row.replaced ? "replaced" : "anew");
+        }
+    });
+});
+
+// (The file has four accounts with a record, and all four are rows above: the brought-in key is held over the same
+// four, with the same numbers, each entry marked as one whose key was brought in.)
+describe('ONE PREDICATE, of a key that was brought in: neither place says "replaced", whatever the record names since', () => {
+    beforeEach(() => standIn("imported"));
+    afterEach(() => vi.unstubAllGlobals());
+
+    it("THE ACCOUNTS' CHECK (`recheckDevice`) leaves every one of them held", async () => {
+        await recheckDevice(net);
+        const after = loadDevice().accounts;
+        for (const row of ROWS) expect(after.find((a) => a.name === row.name)?.held, row.what).toBe(true);
+    });
+
+    it('THE PAGE AN APP SENT THE VISITOR BACK TO (`keptKeyReplaced`, `sentBack`) answers "anew" for every one of them: by the vault\'s answer alone', async () => {
+        const accounts = loadDevice().accounts;
+        for (const row of ROWS) {
+            const record = await fetchRecord(AUTH, row.name, "t");
+            expect(sentBack(false, true, keptKeyReplaced(true, accounts, row.name, record)), row.what).toBe("anew");
         }
     });
 });

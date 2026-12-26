@@ -461,28 +461,44 @@ export interface KeysNow {
  *
  * Every place that decides it asks this function: the accounts' check before they are offered (`recheckDevice`), the
  * passkey's list (`syncAccounts`), and the page an app sent the visitor straight back to (`keptKeyReplaced`).
+ *
+ * It answers for a key that was MADE from the two numbers. Whether an entry's key is such a one is `numbersSpeakFor`,
+ * which the accounts' check and the page an app sent the visitor back to ask first.
  */
 export const keysReplaced = (made: Pick<ListedAccount, "ownerSeq" | "activeSeq">, now: KeysNow): boolean =>
     String(now.owner.seq) !== String(made.ownerSeq) || String(now.active.seq) !== String(made.activeSeq);
+
+/**
+ * WHETHER THIS BROWSER'S TWO NUMBERS SPEAK FOR THE KEY IT KEEPS FOR `entry`. They do where the key was MADE from them:
+ * the passkey derives an account's key from both. They do not for a key that was BROUGHT IN (`source: "imported"`, a
+ * key pasted from a key file): the entry's numbers are the key record's as they were at the import, and the key is
+ * the pasted one whatever the record names since. After a change of the account's owner key it still signs, under
+ * numbers that are no longer the record's.
+ *
+ * THE ONE PLACE THAT SAYS SO, asked before `keysReplaced` by the accounts' check (`recheckDevice`) and by the page an
+ * app sent the visitor straight back to (`keptKeyReplaced`). Where the numbers do not speak, these pages cannot say
+ * "replaced", and do not.
+ */
+export const numbersSpeakFor = (entry: Pick<DeviceEntry, "source">): boolean => entry.source !== "imported";
 
 /**
  * WHETHER THE KEY THE VAULT KEEPS FOR `account` IS ONE THE ACCOUNT NO LONGER HAS (once-more.ts). The vault's frame
  * says only THAT it keeps a key of the account (`vault`), never which; what this browser's own record (`accounts`)
  * has for the account are the numbers that key was made with, and `now` is the account's key record as read now.
  *
- * True only where all three speak: the vault keeps a key, this browser's record has the account, the key record was
- * read, and `keysReplaced`. Anything else is not "replaced": the vault keeps nothing or could not be asked, the
- * record has no such account, or the network could not say (`now` undefined: the read failed, or there is no key
- * record).
+ * True only where all of them speak: the vault keeps a key, this browser's record has the account with a key made
+ * from its numbers (`numbersSpeakFor`), the key record was read, and `keysReplaced`. Anything else is not "replaced":
+ * the vault keeps nothing or could not be asked, the record has no such account or has it with a key that was
+ * brought in, or the network could not say (`now` undefined: the read failed, or there is no key record).
  */
 export const keptKeyReplaced = (
     vault: boolean | undefined,
-    accounts: readonly Pick<DeviceEntry, "name" | "ownerSeq" | "activeSeq">[],
+    accounts: readonly Pick<DeviceEntry, "name" | "ownerSeq" | "activeSeq" | "source">[],
     account: string,
     now: KeysNow | undefined,
 ): boolean => {
     const made = accounts.find((a) => a.name === account);
-    return vault === true && !!made && !!now && keysReplaced(made, now);
+    return vault === true && !!made && numbersSpeakFor(made) && !!now && keysReplaced(made, now);
 };
 
 /**
@@ -500,7 +516,8 @@ export const recheckDevice = async (net: Network) => {
             dropFromDevice(entry.name);
             continue;
         }
-        if (entry.source === "imported" || entry.held === false) continue;
+        // (A key that was brought in is not made from the entry's numbers: nothing is said of it here. `numbersSpeakFor`.)
+        if (!numbersSpeakFor(entry) || entry.held === false) continue;
         if (keysReplaced(entry, record)) {
             rememberOnDevice(
                 { name: entry.name, ownerSeq: entry.ownerSeq, activeSeq: entry.activeSeq },
