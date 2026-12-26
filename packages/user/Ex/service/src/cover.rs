@@ -515,16 +515,32 @@ impl<'a, W: World> Act<'a, W> {
 
     /// The model's `buy_exact`: `want` atoms of the token owed from the
     /// pool and the resting orders, the better price first, the pool down
-    /// to where the next order is the better. No limit of levels, no speed
-    /// limit, no surcharge. The pool's and the orders' books only: the
-    /// transfers are [`Act::pay_fills`].
+    /// to where the next order is the better. No speed limit, no surcharge.
+    ///
+    /// THE LEVEL LIMIT (settled 25 Dec): one purchase buys from at most
+    /// `max_levels` levels of resting orders (the configuration's figure,
+    /// the most an ordinary order's take may fill; a leg from the pool is
+    /// none). What is then still to buy comes from the pool alone, at the
+    /// pool's price: the orders further on are not read and stay resting.
+    /// COST: at most `max_levels` fills a purchase, and two reads of the
+    /// best level for each (one for the pool's leg up to it, one for the
+    /// fill), whatever the book holds; before, as many as there were levels
+    /// on the purchase's way.
+    ///
+    /// The pool's and the orders' books only: the transfers are
+    /// [`Act::pay_fills`].
     fn buy_exact(&mut self, d: usize, want: u64) -> R<Bought> {
         let side = if d == 0 { ASK } else { BID };
         let mut b = Bought::default();
         let mut dead = false;
+        let most = self.max_levels as usize;
         while b.got < want {
             let left = want - b.got;
-            let best = self.best(side)?;
+            let best = if b.fills.len() < most {
+                self.best(side)?
+            } else {
+                None
+            };
             let k = self.p.k;
             let (u, v) = if d == 0 {
                 (self.p.y, self.p.x)

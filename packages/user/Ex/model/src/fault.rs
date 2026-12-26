@@ -176,6 +176,8 @@ faults! {
     CvFillsUnpaid = "cover-stream", "the orders a cover bought from are not paid: the pool's row keeps it";
     CvChargeNotBooked = "cover-stream", "a cover's charge is taken from the covered and counted in no pot";
     CvDustNotBooked = "cover-stream", "what a cover's rounding leaves is taken and booked nowhere";
+    CvNoLevelLimit = "cover-limit", "a cover's purchase has no level limit: it buys from every order on its way";
+    CvLimitStopsShort = "cover-limit", "at the level limit a cover's purchase ends: what is still to buy is not bought from the pool";
     ChaseNotWritten = "chase", "a cover that bought from the pool writes no chase row";
     ChaseTopForgotten = "chase", "a cover inside a standing window takes the pool's price before it for the top, though the standing price is further";
     ChaseFallNotStraight = "chase", "the standing price stays at the top until the window ends, not falling in a straight line";

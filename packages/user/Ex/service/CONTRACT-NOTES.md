@@ -1650,6 +1650,42 @@ PLACE in the service, `cover::at_the_limit`, for every action that names a marke
     where the service said done).
 - A CHAIN IS MADE ANEW for this series: the actions' answers changed shape.
 
+## A forced cover and the level limit: as many levels as a take, the rest from the pool (2026-12-25)
+
+Settled on 25 Dec, as in the model (its notes, the section of that day). ONE PLACE in the
+service, `cover::buy_exact`, the purchase of every forced cover.
+
+- THE RULE. One purchase buys from at most `max_levels` levels of resting orders: the
+  configuration's figure (`setMaxLevels`, 32 on a fresh service), the most an ordinary order's
+  take may fill. A leg from the pool is not counted. What is then still to buy comes from the
+  pool alone, at the pool's price, as far as the pool goes: the orders further on are not
+  read, and stay resting.
+- BEFORE, a purchase read and filled every level on its way, however many: the one loop of
+  an action whose length the book set, and anybody can fill a book with small orders.
+- COST. At most `max_levels` fills a purchase, and two reads of the best level for each (one
+  for the pool's leg up to it, one for the fill), each a seek in the book's own index:
+  nothing linear in the orders of a book. A purchase is one call: a cover in part makes one
+  for all its steps of a token, a whole cover one for each token; an action that covers in
+  several rounds makes several, each with the limit of its own.
+- WHAT FOLLOWS (said, not built around). The covered pay the pool's price where a deeper
+  book would have been cheaper, and never more than the pool alone would have cost them. The
+  orders passed stay resting on the near side of the pool's price; the next taker of that
+  side meets them first. Where the pool alone cannot supply the rest the purchase is short as
+  it is with an empty book: a cover in part is made whole instead, a whole cover that is
+  short is `fault: cover unsupplied`, both as before. No loss is booked by it.
+- THE TESTED DESIGN HAS NO LIMIT: the model's judge pins where the two part
+  (`a_covers_level_limit_is_this_models_alone`).
+- HELD BY the model's vector `cover-limit-rest-from-pool`, new
+  (`stage2_cover_limit_rest_from_pool`; the configuration at ONE level): a whole cover of
+  1,001,036 base buys the 80,732 left of an ask at 152 and the other 920,304 from the pool,
+  past a second ask at 152.25, whose maker's claim is then refused `nothing done`. No other
+  vector moved, and every other chain test that makes a cover is as it was: none has a cover
+  past its limit.
+- PLANTED, run alone and put back, red: the purchase has no limit, as before (that play, step
+  46, the `setParams` that raises the line: `4 transfers, expected 3`; the cover bought the
+  second ask's 50,000 too, and the pool's row paid the orders' row 19,883,764 where the file
+  has 12,271,264).
+
 ## Building and testing
 
 - The tests are compiled into the service crate (`#[path]` module in `service/src/lib.rs`): the

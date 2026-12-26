@@ -1310,6 +1310,157 @@ fn a_tiny_pool_beside_a_large_book_pays_the_orders_as_the_covered_hand_over() {
     }
 }
 
+// ----- a forced cover and the level limit ---------------------------------------------------
+
+/// How many resting orders an action's covers bought from: each fill is one transfer from
+/// its level's row to the pool's row.
+fn orders_a_cover_filled(out: &Outcome) -> usize {
+    out.transfers
+        .iter()
+        .filter(|t| t.from.kind == ex_model::ledger::kind::LEVEL && t.to == Address::pool(MK))
+        .count()
+}
+
+/// The covers an action made, every figure of each but its number on the tape: the token
+/// owed, what was bought and sold, the fee, the charge, what the pool supplied, the part,
+/// the accounts.
+fn cover_figures(out: &Outcome) -> Vec<(u32, u64, u64, u64, u64, u64, u32, u32)> {
+    let made = |e: &Event2| match e {
+        Event2::Cover(CoverEvent::CoverMade {
+            token,
+            bought,
+            sold,
+            fee,
+            charge,
+            from_pool,
+            part_ppm,
+            accounts,
+            ..
+        }) => Some((
+            *token, *bought, *sold, *fee, *charge, *from_pool, *part_ppm, *accounts,
+        )),
+        _ => None,
+    };
+    out.more.events.iter().filter_map(made).collect()
+}
+
+/// What each of cyd's small asks holds, base atoms.
+const ASK: u64 = 2_000;
+
+/// THE CASE: `a_tiny_pool`'s pool (a quarter of its price is some 835 base atoms), a large
+/// bid a quarter under its price, which takes the borrower's sale, and `asks` small asks
+/// over it, a quarter apart from 601. One borrows half the pool's base and sells it (what
+/// `a_tiny_pool`'s four borrow and put in between them), and the least cover is above all
+/// he owes: a cover of his is of the whole position, ONE purchase. `levels`: the level
+/// limit set then (none: the 32 a chain begins with). Ten minutes later the line is raised
+/// and he is covered: the cover's action (a refusal of it is `label`'s), and the world
+/// after it.
+fn covered_past_asks(
+    f: Faults,
+    levels: Option<u32>,
+    asks: u64,
+    label: &str,
+) -> Result<(World, Outcome), String> {
+    let people = names(&["b1"]);
+    let mut w = World::new(f, (1_000_000, 150_000_000), &people, |p| {
+        p.pos.open_margin_ppm = 1_000_000;
+        p.pos.debt_limit_ppm = 0;
+        p.pos.step_cap_ppm = 0;
+        p.cover.cover_min = 1_000_000;
+    });
+    w.ok("the book", "cyd", resting(BUY, 50_000_000, 599))?;
+    for i in 0..asks {
+        w.ok("the book", "cyd", resting(SELL, ASK, 601 + i))?;
+    }
+    w.ok("a loan of base", "b1", to_margin(QUOTE, 264_000_000))?;
+    w.ok("a loan of base", "b1", take(1, SELL, 500_000))?;
+    if let Some(n) = levels {
+        w.ok("the limit", "ex", Action::SetMaxLevels { n })?;
+    }
+    w.now += 600;
+    let out = w.line(label, 400_000)?;
+    Ok((w, out))
+}
+
+/// A FORCED COVER AND THE LEVEL LIMIT (settled 25 Dec). A cover's purchase buys from AT MOST
+/// `max_levels` RESTING ORDERS' LEVELS, the top of an ordinary order's take; WHAT IS THEN
+/// STILL TO BUY COMES FROM THE POOL ALONE, AT THE POOL'S PRICE, whatever rests further on.
+/// So the work of one cover's purchase is bounded as a take's is.
+///
+/// 1. The play: at the 32 levels a chain begins with, the cover is ONE purchase and buys
+///    from all four asks.
+/// 2. With two levels it buys from the first two and no more.
+/// 3. The rest is the pool's, at the pool's price: every figure of the cover (what it
+///    bought, what it cost the covered, its fee and charge, what the pool supplied) and
+///    the pool's book after it are those of the same cover, at the 32 levels, with ONLY
+///    THE FIRST TWO ASKS in the book. The orders past the limit are as if they were not
+///    there, and the cover buys all it was to buy.
+fn a_cover_at_the_level_limit(f: Faults) -> Play {
+    let (_, all) = covered_past_asks(f, None, 4, "the play")?;
+    check(
+        "the play",
+        orders_a_cover_filled(&all) == 4 && cover_figures(&all).len() == 1,
+        || {
+            format!(
+                "at 32 levels the raised line bought from {} of the four asks: {:?}",
+                orders_a_cover_filled(&all),
+                cover_figures(&all)
+            )
+        },
+    )?;
+    let rest = "the rest is the pool's, at the pool's price";
+    // (A purchase that ended at the limit is not supplied: the model's alarm refuses the
+    // action that made the cover.)
+    let (w, out) = covered_past_asks(f, Some(2), 4, rest)?;
+    let label = "a cover buys from as many orders as an ordinary order may, and no more";
+    check(label, orders_a_cover_filled(&out) == 2, || {
+        format!(
+            "with two levels the cover bought from {}: {:?}",
+            orders_a_cover_filled(&out),
+            cover_figures(&out)
+        )
+    })?;
+    // (The reference sets no limit: a fault at the limit does not reach it.)
+    let (alone, two) = covered_past_asks(f, None, 2, "the play")?;
+    let book = |w: &World| {
+        let m = &w.m.markets[&MK];
+        (m.x, m.y, m.k)
+    };
+    check(
+        rest,
+        cover_figures(&out).len() == 1
+            && cover_figures(&out) == cover_figures(&two)
+            && book(&w) == book(&alone),
+        || {
+            format!(
+                "with four asks {:?}, the pool {:?}; with the first two alone {:?}, the pool {:?}",
+                cover_figures(&out),
+                book(&w),
+                cover_figures(&two),
+                book(&alone)
+            )
+        },
+    )
+}
+
+#[test]
+fn a_forced_cover_buys_from_as_many_orders_as_a_take_and_the_rest_from_the_pool() {
+    red(
+        "a cover at the level limit",
+        a_cover_at_the_level_limit,
+        &[
+            (
+                Fault::CvNoLevelLimit,
+                "a cover buys from as many orders as an ordinary order may, and no more",
+            ),
+            (
+                Fault::CvLimitStopsShort,
+                "the rest is the pool's, at the pool's price",
+            ),
+        ],
+    );
+}
+
 // ----- the open point: how long an order waits ---------------------------------------------
 
 /// How many covered borrowers of the market have yet to hand over (the groups covered in

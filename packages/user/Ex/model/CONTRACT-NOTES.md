@@ -9239,7 +9239,9 @@ HOW MUCH (T `r4_cover_part`, `r4_least`, `least_fraction`): `n / 2^20` of every 
 the due groups, `n` the least that leaves them inside the line after what follows, found by
 halving; never less than `coverMin` atoms of debt, or all. The debt covered is rounded up to
 whole atoms; it is bought from the pool and the resting orders, the better price first, with
-no limit of levels, no speed limit and no surcharge (T `buy_exact`); the market's fee comes
+no speed limit and no surcharge (T `buy_exact`, which has no limit of levels either; SINCE
+25 DEC a purchase here buys from at most `max_levels` levels of orders and the rest from the
+pool alone: the section of that day, "A FORCED COVER AND THE LEVEL LIMIT"); the market's fee comes
 on top (T `fee_on`: `ceil(paid * fee / 10^6)`); each group pays its part of that cost
 (`ceil(its debt * cost / all debt)`) and on it the charge `ceil(cost * penaltyPpm / 10^6)`.
 What is left of the group's counted collateral is written as its exact collateral a unit,
@@ -12776,3 +12778,60 @@ many and keeps none), `CaCollectedNoClock` (the hand-overs without the clock ste
 A changed answer is a changed shape: every action of `ex` that names a market, but
 `claim` and the two moves, now answers "done, with its answer" or "collected, for n". A chain that ran an
 `ex` before this is made anew.
+
+## 25 Dec: A FORCED COVER AND THE LEVEL LIMIT: A PURCHASE BUYS FROM AS MANY LEVELS AS A TAKE MAY, THE REST FROM THE POOL (a finding of the judge: the tested design has no limit)
+
+SETTLED on 25 Dec. Until now a cover's purchase (`Run::buy_exact`, the tested `buy_exact`)
+bought from every resting order on its way, however many there were: the one loop of an
+action whose length the book set, and anybody can fill a book with small orders.
+
+THE RULE.
+
+- ONE PURCHASE BUYS FROM AT MOST `max_levels` LEVELS OF RESTING ORDERS: the configuration's
+  figure (32 as a chain begins, `setMaxLevels`), the most an ordinary order's take may fill.
+  Counted as a take counts them: one for each level's open generation it buys from; a leg
+  from the pool is none.
+- WHAT IS THEN STILL TO BUY COMES FROM THE POOL ALONE, AT THE POOL'S PRICE, as far as the
+  pool goes (all but its last atom, as before). The orders that rest further on are passed
+  as if they were not there.
+- A PURCHASE is one call of `buy_exact`: a cover in part makes one for all its steps of a
+  token, a whole cover one for each token. An action that covers in several rounds makes
+  several, and the limit is each purchase's own.
+
+WHAT FOLLOWS FROM IT (said here, nothing is built around it):
+
+- THE COVERED PAY THE POOL'S PRICE WHERE A DEEPER BOOK WOULD HAVE BEEN CHEAPER, and never
+  more than the pool alone would have cost them (an order is bought from only where its
+  price is the better; rounding of a fill aside). A loan is tested against the pool alone
+  when it opens, whatever the orders hold: no cover was ever promised the orders. No loss is
+  booked by it.
+- THE ORDERS PASSED STAY RESTING, now on the near side of the pool's price: asks under it
+  after a cover that bought base, bids over it after one that bought quote. No invariant
+  forbids that (the book's own is bid under ask). The next taker of that side meets them
+  first, at their own prices, as he meets any better order; a trade back into the pool pays
+  the no chase bands while the cover's row stands.
+- WHERE THE POOL ALONE CANNOT SUPPLY THE REST the purchase is short, as it is where no order
+  rests at all: a cover in part is then made whole instead, and a whole cover that is short
+  is the alarm `fault: cover unsupplied`, both as before.
+
+THE TESTED DESIGN HAS NO LIMIT: a finding of the judge, as the level limit of a take is
+(`a_covers_level_limit_is_this_models_alone`). The stream made for it
+(`scenarios2::cover_limit_stream`) has one whole cover of 1,001,036 base whose purchase
+passes two asks. At 32 levels the two models agree at every step: 80,732 and 50,000 from the
+asks, 870,304 from the pool, for 152,438,254 quote. At ONE level this model buys the 80,732
+and 920,304 from the pool, for 152,439,474: 1,220 atoms more (2 of them fee) and 1 more of
+charge, and the second ask rests whole. With the limit planted away the two agree again. No
+other stream or play of the judge moved, and `ex-vec gen` wrote no other file again: none
+had a cover past its limit.
+
+COST: at most `max_levels` fills a purchase, whatever the book holds.
+
+HELD BY `tests/cover_accounting.rs`
+(`a_forced_cover_buys_from_as_many_orders_as_a_take_and_the_rest_from_the_pool`: four small
+asks on the cover's way; at 32 levels it buys from all four; at two levels from the first two
+and no more; and every figure of that cover, and the pool after it, are those of the same
+cover with only the first two asks in the book) and by the vector
+`stage2/cover-limit-rest-from-pool`, NEW (the stream, with the configuration at one level).
+PLANTED (`fault.rs`, the family `cover-limit`): `CvNoLevelLimit` (a purchase buys from every
+order on its way, as before) and `CvLimitStopsShort` (at the limit the purchase ends, and
+the cover is not supplied).

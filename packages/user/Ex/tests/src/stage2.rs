@@ -715,7 +715,7 @@ fn file(name: &str) -> Value {
 
 /// THE VECTORS THIS BUILD PLAYS, by name: a file that is missing fails,
 /// and a file nobody listed must be one [`not_played`] refuses.
-const PLAYED: [&str; 75] = [
+const PLAYED: [&str; 76] = [
     "margin-buy-borrows",
     "margin-lent-out",
     "margin-order-fetches",
@@ -769,6 +769,7 @@ const PLAYED: [&str; 75] = [
     "cover-collect-for-payment",
     "cover-deposit-after-covers",
     "cover-filing-written-ratio",
+    "cover-limit-rest-from-pool",
     "cover-payment-after-covers",
     "cover-stream-bid",
     "cover-withdrawal-after-covers",

@@ -6,6 +6,16 @@ driver reads the same files and reports the first difference. Rules are those of
 ("rule 9", "E5", "N5" below); the Tokens side is `../tokens-contract.md`.
 
 **Changes**
+- 2026-12-25 (second): A FORCED COVER AND THE LEVEL LIMIT (`../model/CONTRACT-NOTES.md`, the
+  section of 25 Dec). One purchase of a cover buys from at most `max_levels` levels of resting
+  orders, a take's top; what is then still to buy comes from the pool alone, at the pool's
+  price, and the orders further on stay resting. ONE FILE IS NEW, `stage2/cover-limit-rest-from-pool`
+  (49 steps; rules CV2, CV4; `config.max_levels` 1): a whole cover of 1,001,036 base buys the
+  80,732 left of an ask at 152 and the other 920,304 from the pool, past a second ask of 50,000
+  at 152.25, which is not bought from (its maker's claim: `nothing done`). NO OTHER FILE MOVED:
+  no vector had a cover past its limit. Planted, of the family `cover-limit`: `CvNoLevelLimit`
+  (the purchase buys from every order on its way, as before) and `CvLimitStopsShort` (at the
+  limit the purchase ends: the cover is not supplied).
 - 2026-12-25: MARGIN TO THE WALLET IS TWO STEPS (`../model/CONTRACT-NOTES.md`, the section of
   25 Dec). The single action `withdrawMargin` is gone from the model and the service: a step
   that names it is `unknown action`. The way is `toSpot` and then the person's own

@@ -783,16 +783,42 @@ impl Run {
 
     /// T `buy_exact`: `want` atoms of the token owed from the pool and the
     /// resting orders, the better price first, the pool down to where the
-    /// next order is the better. No limit of levels, no speed limit, no
-    /// surcharge. The pool's and the orders' books only: the transfers are
-    /// `pay_fills`.
+    /// next order is the better. No speed limit, no surcharge.
+    ///
+    /// THE LEVEL LIMIT (settled 25 Dec; this model's alone, T has none): one
+    /// purchase buys from AT MOST `max_levels` LEVELS OF RESTING ORDERS, the
+    /// most an ordinary order's take may fill (a level's open generation is
+    /// one, as a take counts it; a leg from the pool is none). WHAT IS THEN
+    /// STILL TO BUY COMES FROM THE POOL ALONE, AT THE POOL'S PRICE: the
+    /// orders that rest further on are passed as if they were not there, and
+    /// stay resting. So the work of one purchase is bounded as a take's is,
+    /// whatever the book holds. Where the pool alone cannot supply the rest
+    /// the purchase is short, as it is where no order rests at all: a cover
+    /// in part is then made whole instead, a whole cover is the alarm.
+    ///
+    /// The pool's and the orders' books only: the transfers are `pay_fills`.
     fn buy_exact(&mut self, mk: u32, d: usize, want: u64) -> R<Bought> {
         let side = if d == 0 { ASK } else { BID };
         let mut b = Bought::default();
         let mut dead = false;
+        // PLANTED (CvNoLevelLimit): every order on its way, as before 25 Dec.
+        let most = if self.f().has(Fault::CvNoLevelLimit) {
+            usize::MAX
+        } else {
+            self.m.max_levels as usize
+        };
         while b.got < want {
             let left = want - b.got;
-            let best = self.m.best(mk, side);
+            let at_the_limit = b.fills.len() >= most;
+            // PLANTED (CvLimitStopsShort): at the limit the purchase ends.
+            if at_the_limit && self.f().has(Fault::CvLimitStopsShort) {
+                break;
+            }
+            let best = if at_the_limit {
+                None
+            } else {
+                self.m.best(mk, side)
+            };
             let m = &self.m.markets[&mk];
             let k = m.k;
             let (u, v) = if d == 0 { (m.y, m.x) } else { (m.x, m.y) };

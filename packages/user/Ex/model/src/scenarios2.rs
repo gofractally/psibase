@@ -126,6 +126,7 @@ pub fn all() -> Vec<(String, Value)> {
     out.extend(rates());
     out.extend(covers());
     out.extend(collecting());
+    out.extend(cover_limit());
     out.extend(plays());
     out.extend(surcharge());
     out.extend(grid());
@@ -347,6 +348,49 @@ pub fn cover_streams() -> Vec<(&'static str, &'static str, Vec<StreamOp>)> {
     ]
 }
 
+/// THE STREAM OF A FORCED COVER AND THE LEVEL LIMIT (settled 25 Dec), in the cover streams'
+/// world. Base is owed, 1,000,000 atoms. An ask of 480,000 rests at 152; the price rises
+/// into it, a fifth of a percent a block, and the take that reaches it leaves 80,732 of it.
+/// A second ask, of 50,000, is placed a quarter further, at 152.25. Then the least cover is
+/// set above the debt and the line is raised: the position is covered WHOLE, by one
+/// purchase that passes both asks.
+///
+/// TWO READERS: the judge runs it through this model and the tested model (at the 32
+/// levels a market is made with the two agree at every step; with ONE level a purchase
+/// this model parts from the tested one at the cover: its finding
+/// `a_covers_level_limit_is_this_models_alone`); `ex-vec gen` writes it as
+/// `cover-limit-rest-from-pool`, with the configuration at one level.
+pub fn cover_limit_stream() -> Vec<StreamOp> {
+    use StreamOp::*;
+    let mut stream = vec![
+        Put(TAKER, 1, 14_000_000),
+        Ask(LENDER, 608, 480_000),
+        Sell(TAKER, 1_000_000),
+    ];
+    drift(&mut stream, true, 8);
+    // (The tested model's least cover is its least order too: the asks are placed first.)
+    stream.extend([
+        Ask(LENDER, 609, 50_000),
+        LeastCover(4_000_000_000),
+        Line(100_000),
+    ]);
+    stream
+}
+
+/// A FORCED COVER AND THE LEVEL LIMIT (settled 25 Dec). One file,
+/// `cover-limit-rest-from-pool`: the stream above with the configuration at ONE level
+/// (`max_levels` 1), which is a take's top and a cover's purchase's alike.
+fn cover_limit() -> Vec<(String, Value)> {
+    let note = "A FORCED COVER AND THE LEVEL LIMIT (settled 25 Dec). A cover's purchase buys from at most `max_levels` levels of resting orders, the top of an ordinary order's take; what is then still to buy comes from the pool alone, at the pool's price, and the orders further on stay resting. THE CONFIGURATION IS AT ONE LEVEL. Taker owes 1,000,000 base. Lender's ask of 480,000 rests at 152; the price rises into it a fifth of a percent a block, and the take that reaches it leaves 80,732 of it. Lender places a second ask, 50,000 at 152.25. The least cover is set above the debt and the maintenance margin is raised: taker is covered WHOLE. The purchase buys the 80,732 of the first ask, its one level, and ALL THE REST FROM THE POOL (`fromPool` of event 13), past 152.25: the second ask is not bought from and rests whole (lender's claim of it: `nothing done`). (Planted: the purchase buys from the second ask too, as it did with no limit; the purchase ends at the limit, and the cover is not supplied.) The opening margin is set to the line's own figure so that a loan can stand near its line.";
+    let (v, fields) = stream_head(
+        &COVER_WORLD,
+        "cover-limit-rest-from-pool",
+        &["CV2", "CV4"],
+        note,
+    );
+    vec![stream_steps(v.max_levels(1), fields, &cover_limit_stream())]
+}
+
 /// THE NO CHASE STREAMS: name, what it shows, the steps. `ex-vec gen` writes each as
 /// `chase-<name>`; the judge runs them through both models with the one window (600 s).
 /// The rule names: NC1, the row a cover writes (the pool's price before it, or the price
@@ -516,7 +560,16 @@ fn stream_file_in(
     note: &str,
     stream: &[StreamOp],
 ) -> (String, Value) {
-    let (mut v, mut fields) = stream_head(world, file, rules, note);
+    let (v, fields) = stream_head(world, file, rules, note);
+    stream_steps(v, fields, stream)
+}
+
+/// A stream's steps after its file's head, and the file done.
+fn stream_steps(
+    mut v: V,
+    mut fields: Vec<(&'static str, u64)>,
+    stream: &[StreamOp],
+) -> (String, Value) {
     // The orders resting: their makers claim after every action, as the judge does.
     let mut orders: Vec<(usize, u64)> = vec![];
     for op in stream {
