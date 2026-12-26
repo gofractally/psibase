@@ -214,6 +214,20 @@ namespace
       std::optional<std::string> answer;
    };
    PSIO_REFLECT(FileNarrow, query, request, answer)
+   // The third pair of a case: the selection of the case's own `query`,
+   // member for member and in its order, as a reader prepares it once and
+   // asks it for any account. `query` is written by hand and names no
+   // account: the account is its variable `$name`, which the request gives
+   // as the account's number.
+   struct FilePrepared
+   {
+      std::string query;
+      // As `request` and `answer` of the case: hex, written by a run with
+      // PSIO_WRITE_FIXTURES=1, never by hand.
+      std::optional<std::string> request;
+      std::optional<std::string> answer;
+   };
+   PSIO_REFLECT(FilePrepared, query, request, answer)
    struct FileCase
    {
       std::string name;
@@ -228,8 +242,10 @@ namespace
       std::optional<std::string> answer;
       // Nothing: the case has no second pair yet, and the test fails for it
       std::optional<FileNarrow> narrow;
+      // Nothing: the case has no third pair yet, and the test fails for it
+      std::optional<FilePrepared> prepared;
    };
-   PSIO_REFLECT(FileCase, name, account, query, record, request, answer, narrow)
+   PSIO_REFLECT(FileCase, name, account, query, record, request, answer, narrow, prepared)
 
    // ---- the recovery partner's part of the file (`recovery`) -------------
 
@@ -1388,6 +1404,18 @@ TEST_CASE("auth-sig's schema file is the schema the query service publishes")
 // and also when its text has the account written into it, when the request
 // does not end with the 8 bytes of the account's number, or when a case has
 // no `narrow`.
+//
+// EACH CASE HAS A THIRD PAIR, `prepared`: what the case's own query selects,
+// member for member and in its order, in a text that names no account. It
+// is the form a reader prepares once, when it is built, and asks for any
+// account (the case's own text has the account written into it, so the
+// compiled query of each case is another). It is asked of the same stored
+// record, after the other two. The third pair fails for what the first
+// fails for, and also when its text has the account written into it, when
+// the request does not end with the 8 bytes of the account's number, when
+// it is compiled for other definitions than the case's own query (the
+// selection differs), when its answer is not the first pair's answer byte
+// for byte, or when a case has no `prepared`.
 TEST_CASE("auth-sig answers the cases of record-pql.json byte for byte")
 {
    auto bytes = readFile(vectorPath);
@@ -1512,12 +1540,47 @@ TEST_CASE("auth-sig answers the cases of record-pql.json byte for byte")
             sameNarrowKey((*priors)[i], r.priorOwners[i]);
       }
 
+      // THE THIRD PAIR, asked of the same record.
+      {
+         INFO("the case has no `prepared`: its `query` is written by hand (what the case's own "
+              "query selects, the account its variable `$name`), and its bytes are made by a "
+              "run of this test with PSIO_WRITE_FIXTURES=1");
+         REQUIRE(c.prepared.has_value());
+      }
+      auto&               whole = *c.prepared;
+      pql::compiled_query wholeCompiled;
+      auto                wholeRequest = f.preparedRequest(
+          schema, whole.query, "{\"name\":\"" + c.account.str() + "\"}", wholeCompiled);
+      // The account is the query's one parameter, and it is given as its
+      // number: the request ends with the number's 8 bytes.
+      REQUIRE(wholeCompiled.parameters.size() == 1);
+      const auto wholeNumber = numberOf(c.account);
+      REQUIRE(wholeRequest.size() >= wholeNumber.size());
+      CHECK(hex(std::span<const char>(wholeRequest).last(wholeNumber.size())) == hex(wholeNumber));
+      // A request begins with the 8 bytes that say which definitions the
+      // query was compiled for. They are those of the case's own query: the
+      // two texts select the same members of the same types.
+      REQUIRE(request.size() >= 8);
+      REQUIRE(wholeRequest.size() >= 8);
+      CHECK(hex(std::span<const char>(wholeRequest).first(8)) ==
+            hex(std::span<const char>(request).first(8)));
+
+      auto wholeReply = f.t.post(AuthService::service, "/pql", OctetBody{wholeRequest});
+      REQUIRE(wholeReply.status == HttpStatus::ok);
+      const auto& wholeAnswer = wholeReply.body;
+      REQUIRE(!wholeAnswer.empty());
+      REQUIRE(wholeAnswer[0] == 0);
+      // The same selection of the same record: the same answer, to the byte.
+      CHECK(hex(wholeAnswer) == hex(answer));
+
       if (writing())
       {
          c.request      = hex(request);
          c.answer       = hex(answer);
          narrow.request = hex(narrowRequest);
          narrow.answer  = hex(narrowAnswer);
+         whole.request  = hex(wholeRequest);
+         whole.answer   = hex(wholeAnswer);
       }
       else
       {
@@ -1531,6 +1594,10 @@ TEST_CASE("auth-sig answers the cases of record-pql.json byte for byte")
          REQUIRE(narrow.answer.has_value());
          CHECK(hex(narrowRequest) == *narrow.request);
          CHECK(hex(narrowAnswer) == *narrow.answer);
+         REQUIRE(whole.request.has_value());
+         REQUIRE(whole.answer.has_value());
+         CHECK(hex(wholeRequest) == *whole.request);
+         CHECK(hex(wholeAnswer) == *whole.answer);
       }
    }
 

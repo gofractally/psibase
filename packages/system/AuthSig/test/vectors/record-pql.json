@@ -3,6 +3,7 @@
  "rule": [
   "`query` is the GraphQL text; `request` is what it compiles to against the schema the service publishes at GET /pql-schema (packages/system/AuthSig/schema.bin), as it is POSTed; `answer` is the whole body of the reply",
   "`narrow` is a second pair for the same account: the selection a reader of an account's keys asks, with its own `query`, `request` and `answer`, and what the other rules say of those three they say of both pairs. Its `query` is the text of `QUERY` in rust/psibase/src/checkers.rs and names no account: the account is the variable `$name`, a parameter of the compiled query, whose value follows the query in `request` as the account's number, 8 bytes little-endian (the last 8 bytes of `request`)",
+  "`prepared` is a third pair for the same account: the selection of the case's own `query`, member for member and in its order, in a text that names no account. The account is the variable `$name`, as in `narrow`, so its `request` is one compiled query for every account, followed by the account's number, and its `answer` is the case's `answer`, byte for byte. It is the form a reader prepares once, when it is built, and asks for any account (the page host's text is packages/user/Supervisor/ui/src/queries/record.graphql)",
   "`record` is what is stored for `account` when the query is asked, in plain members; null: the account has no record. `checker` is the 8 bytes stored with the key (16 hex digits), `key` the DER SubjectPublicKeyInfo (the points are made up and are on no curve), a time is RFC 3339",
   "in an answer `checker` is those 8 bytes in order and `key` the DER bytes: neither is text",
   "the ids are those of doc/consensus/vectors/code-id.json, and 1234567890123456, whose hex is decimal digits only (as text it would read as an account's name)",
@@ -20,6 +21,9 @@
     "query": "query($name: AccountNumber!) { account(name: $name) { owner { key checker } active { key checker } priorOwners { key checker } } }",
     "request": "34a747328a0bb147700100010f00000001300c000083011002000100000002100200010000000a10020001000000010000000100040000000000851c6d19",
     "answer": "000400000000000000"
+   },
+   "prepared": {
+    "query": "query ($name: AccountNumber!) { account(name: $name) { account owner { checker key seq } active { checker key seq } partner pauseSeconds freezeSeconds state stateSince stateUntil pending { kind owner { checker key seq } active { checker key seq } partner pauseSeconds freezeSeconds requested } priorOwners { checker key seq expires paused } nextRequestId } }"
    }
   },
   {
@@ -54,6 +58,9 @@
     "query": "query($name: AccountNumber!) { account(name: $name) { owner { key checker } active { key checker } priorOwners { key checker } } }",
     "request": "34a747328a0bb147700100010f00000001300c000083011002000100000002100200010000000a10020001000000010000000100040000000000008f1709",
     "answer": "00ee00000004000000040000000c0000000c00000077000000e20000000c0000000c00000098a79e4eef215b723059301306072a8648ce3d020106082a8648ce3d03010703420004111111111111111111111111111111111111111111111111111111111111111112121212121212121212121212121212121212121212121212121212121212120c0000000c00000098a79e4eef215b723059301306072a8648ce3d020106082a8648ce3d0301070342000421212121212121212121212121212121212121212121212121212121212121212222222222222222222222222222222222222222222222222222222222222222"
+   },
+   "prepared": {
+    "query": "query ($name: AccountNumber!) { account(name: $name) { account owner { checker key seq } active { checker key seq } partner pauseSeconds freezeSeconds state stateSince stateUntil pending { kind owner { checker key seq } active { checker key seq } partner pauseSeconds freezeSeconds requested } priorOwners { checker key seq expires paused } nextRequestId } }"
    }
   },
   {
@@ -103,6 +110,9 @@
     "query": "query($name: AccountNumber!) { account(name: $name) { owner { key checker } active { key checker } priorOwners { key checker } } }",
     "request": "34a747328a0bb147700100010f00000001300c000083011002000100000002100200010000000a1002000100000001000000010004000000000000ecf84a",
     "answer": "00c901000004000000040000000c0000000c00000077000000e20000000c0000000c00000098a79e4eef215b723059301306072a8648ce3d020106082a8648ce3d03010703420004313131313131313131313131313131313131313131313131313131313131313132323232323232323232323232323232323232323232323232323232323232320c0000000c00000098a79e4eef215b723059301306072a8648ce3d020106082a8648ce3d030107034200044141414141414141414141414141414141414141414141414141414141414141424242424242424242424242424242424242424242424242424242424242424208000000700000000c0000000c00000093a44bbb96c751213056301006072a8648ce3d020106052b8104000a03420004515151515151515151515151515151515151515151515151515151515151515152525252525252525252525252525252525252525252525252525252525252520c0000000c00000098a79e4eef215b723059301306072a8648ce3d020106082a8648ce3d0301070342000461616161616161616161616161616161616161616161616161616161616161616262626262626262626262626262626262626262626262626262626262626262"
+   },
+   "prepared": {
+    "query": "query ($name: AccountNumber!) { account(name: $name) { account owner { checker key seq } active { checker key seq } partner pauseSeconds freezeSeconds state stateSince stateUntil pending { kind owner { checker key seq } active { checker key seq } partner pauseSeconds freezeSeconds requested } priorOwners { checker key seq expires paused } nextRequestId } }"
    }
   },
   {
@@ -153,6 +163,9 @@
     "query": "query($name: AccountNumber!) { account(name: $name) { owner { key checker } active { key checker } priorOwners { key checker } } }",
     "request": "34a747328a0bb147700100010f00000001300c000083011002000100000002100200010000000a1002000100000001000000010004000000000000580a36",
     "answer": "00ee00000004000000040000000c0000000c00000077000000e20000000c0000000c00000098a79e4eef215b723059301306072a8648ce3d020106082a8648ce3d03010703420004717171717171717171717171717171717171717171717171717171717171717172727272727272727272727272727272727272727272727272727272727272720c0000000c00000098a79e4eef215b723059301306072a8648ce3d020106082a8648ce3d0301070342000481818181818181818181818181818181818181818181818181818181818181818282828282828282828282828282828282828282828282828282828282828282"
+   },
+   "prepared": {
+    "query": "query ($name: AccountNumber!) { account(name: $name) { account owner { checker key seq } active { checker key seq } partner pauseSeconds freezeSeconds state stateSince stateUntil pending { kind owner { checker key seq } active { checker key seq } partner pauseSeconds freezeSeconds requested } priorOwners { checker key seq expires paused } nextRequestId } }"
    }
   },
   {
@@ -187,6 +200,9 @@
     "query": "query($name: AccountNumber!) { account(name: $name) { owner { key checker } active { key checker } priorOwners { key checker } } }",
     "request": "34a747328a0bb147700100010f00000001300c000083011002000100000002100200010000000a100200010000000100000001000400000000000000b500",
     "answer": "00ee00000004000000040000000c0000000c00000077000000e20000000c0000000c00000012345678901234563059301306072a8648ce3d020106082a8648ce3d03010703420004b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b20c0000000c00000098a79e4eef215b723059301306072a8648ce3d020106082a8648ce3d03010703420004c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2"
+   },
+   "prepared": {
+    "query": "query ($name: AccountNumber!) { account(name: $name) { account owner { checker key seq } active { checker key seq } partner pauseSeconds freezeSeconds state stateSince stateUntil pending { kind owner { checker key seq } active { checker key seq } partner pauseSeconds freezeSeconds requested } priorOwners { checker key seq expires paused } nextRequestId } }"
    }
   }
  ],

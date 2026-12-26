@@ -36,6 +36,15 @@
 //! here once, with the number 0 in that place, and [`request`] writes the
 //! account's number there: the bytes are the ones the file has. What makes
 //! that sound is checked when this crate is built (see `PLACE`).
+//!
+//! THAT FORM DOES NOT STAY. What replaces it is the pair `prepared` of the
+//! same cases of the same file: the same selection in a text that names no
+//! account, the account its variable `$name`, a parameter of the compiled
+//! query whose value follows the query in the request. Its text is in the
+//! file; its `request` and `answer` are not yet (the service's own test
+//! writes them). When they are, [`request`] is made from the parameter and
+//! held to that pair, and the written-over form, with `PLACE`, is deleted:
+//! nothing here will ask both ways.
 
 use core::fmt::Display;
 
