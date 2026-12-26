@@ -15,7 +15,7 @@ use der::{
 use spki::SubjectPublicKeyInfo;
 
 #[cfg(not(target_family = "wasm"))]
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha256, Sha384};
 
 #[cfg(not(target_family = "wasm"))]
 use subprocess::{Exec, Redirection};
@@ -152,28 +152,43 @@ fn group_order(spki: &[u8]) -> Option<[u8; 32]> {
     }
 }
 
-/// Rewrites a 64-byte r || s ECDSA signature into the low-S form, s <= n/2.
-/// The verifiers accept no other form. (r, n - s) is the same signature with
-/// the other of its two encodings.
+/// The group order n of P-384, big-endian
+#[cfg(not(target_family = "wasm"))]
+const P384_ORDER: [u8; 48] = [
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xc7, 0x63, 0x4d, 0x81, 0xf4, 0x37, 0x2d, 0xdf,
+    0x58, 0x1a, 0x0d, 0xb2, 0x48, 0xb0, 0xa7, 0x7a, 0xec, 0xec, 0x19, 0x6a, 0xcc, 0xc5, 0x29, 0x73,
+];
+
+/// Rewrites an r || s ECDSA signature (64 bytes; 96 for a P-384 key) into
+/// the low-S form, s <= n/2. The verifiers accept no other form. (r, n - s)
+/// is the same signature with the other of its two encodings.
 #[cfg(not(target_family = "wasm"))]
 fn normalize_signature(mut signature: Vec<u8>, pubkey: &[u8]) -> Vec<u8> {
-    let Some(order) = group_order(pubkey) else {
+    let order_256;
+    let order: &[u8] = if crate::key_type(pubkey) == Some(crate::KeyType::Secp384r1) {
+        &P384_ORDER
+    } else if let Some(order) = group_order(pubkey) {
+        order_256 = order;
+        &order_256
+    } else {
         return signature;
     };
-    if signature.len() != 64 {
+    let size = order.len();
+    if signature.len() != 2 * size {
         return signature;
     }
     // other = n - s
-    let mut other = [0u8; 32];
+    let mut other = vec![0u8; size];
     let mut borrow = 0i16;
-    for i in (0..32).rev() {
-        let d = order[i] as i16 - signature[32 + i] as i16 - borrow;
+    for i in (0..size).rev() {
+        let d = order[i] as i16 - signature[size + i] as i16 - borrow;
         borrow = (d < 0) as i16;
         other[i] = (d + 256 * borrow) as u8;
     }
     // s > n/2 exactly when n - s < s, because n is odd.
-    if other[..] < signature[32..] {
-        signature[32..].copy_from_slice(&other);
+    if other[..] < signature[size..] {
+        signature[size..].copy_from_slice(&other);
     }
     signature
 }
@@ -399,7 +414,15 @@ impl Signer for PKCS11PrivateKey {
         }
     }
     fn sign(&self, data: &[u8]) -> Vec<u8> {
-        let digest = Sha256::digest(data);
+        // The token signs the digest it is handed. For the 256-bit curves
+        // that is the transaction id, SHA-256 of the data. verify-384 holds
+        // a proof against SHA-384 of that id (what `P384PrivateKey` signs),
+        // so a P-384 key is handed that.
+        let id = Sha256::digest(data);
+        let digest = match crate::key_type(&self.pubkey) {
+            Some(crate::KeyType::Secp384r1) => Sha384::digest(id).to_vec(),
+            _ => id.to_vec(),
+        };
         let session = self.session.lock().unwrap();
         // The token returns whichever s it computed.
         let signature = session.sign(&Mechanism::Ecdsa, self.key, &digest).unwrap();
