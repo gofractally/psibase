@@ -818,8 +818,9 @@ impl TransactionContext {
 
     fn load_wasm_config(&self, table: nt::NativeTable) -> Result<()> {
         let db = &self.block_context.db;
-        let wasm_config = db
-            .kv_get_or_default::<WasmConfigRow, _>(WasmConfigRow::DB, &WasmConfigRow::key(table))?;
+        // (no row: the default of the table, which is not the same for
+        // the two tables)
+        let wasm_config = crate::native_functions::wasm_config_of(db, table)?;
         *self.imp.wasm_config.borrow_mut() = wasm_config;
         Ok(())
     }
@@ -1237,10 +1238,7 @@ impl TransactionContext {
         // V1 to V3, with 3.2's texts; then the limits for proofs and the
         // claim gas pair, read from the state at this call
         let limits = crate::execution_context::check_claimed_code(db, service).and_then(|()| {
-            let limits = db.kv_get_or_default::<WasmConfigRow, _>(
-                WasmConfigRow::DB,
-                &WasmConfigRow::key(nt::PROOF_WASM_CONFIG_TABLE),
-            )?;
+            let limits = crate::native_functions::wasm_config_of(db, nt::PROOF_WASM_CONFIG_TABLE)?;
             // THE BUDGET OF THE CALL (claims-build.md, 4.3, "A service's
             // question"). The code is counted as a transaction's claim
             // is, by the same table and the same draws, under the pair in

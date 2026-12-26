@@ -667,11 +667,29 @@ pub fn vm_options(options: &psibase::VMOptions) -> psizam::admission::VmOptions 
     result
 }
 
+/// THE MOST PAGES OF MEMORY A CHAIN'S LIMITS FOR PROOFS MAY ALLOW
+/// (doc/consensus/claims-build.md, 4.1, "Memory"): 32 MiB for the
+/// instance of a claim's code. Limits for proofs with more are refused
+/// wherever a node takes limits from ([`check_limits`]). The limits for
+/// transactions keep the ceiling of the engine, 65,536.
+pub const PROOF_PAGES_CEILING: u32 = 512;
+
+/// THE LIMITS OF `table` ON THIS STATE: its row, and where the chain
+/// holds none `WasmConfigRow::default_for(table)`. The one reader of a
+/// missing row: what code is admitted and run under, and what a block's
+/// header says of the limits for proofs.
+pub fn wasm_config_of(db: &Database, table: nt::NativeTable) -> Result<WasmConfigRow> {
+    Ok(db
+        .kv_get::<WasmConfigRow, _>(WasmConfigRow::DB, &WasmConfigRow::key(table))?
+        .unwrap_or_else(|| WasmConfigRow::default_for(table)))
+}
+
 /// WHAT LIMITS A TABLE MAY HOLD, WHOEVER WOULD PUT THEM THERE
 /// (doc/consensus/claims-build.md, 4.3): at least one execution memory
 /// and no more than every node has room for, no member above its
-/// ceiling, the stack that an entry of a run under the table costs at
-/// the least, and no more than the engine's own types hold.
+/// ceiling, for proofs no more pages than their own ceiling, the stack
+/// that an entry of a run under the table costs at the least, and no
+/// more than the engine's own types hold.
 ///
 /// ONE FUNCTION FOR THE THREE PLACES A NODE TAKES LIMITS FROM: a
 /// service's write of a row ([`verify_wasm_config_row`]); a header that
@@ -696,6 +714,14 @@ pub fn check_limits(
     vm_options(&row.vmOptions)
         .check_ceilings()
         .map_err(|e| e.to_string())?;
+    // The limits for proofs have a ceiling of their own for the pages,
+    // asked after the ceilings every table has.
+    if table == nt::PROOF_WASM_CONFIG_TABLE && row.vmOptions.max_pages > PROOF_PAGES_CEILING {
+        return Err(format!(
+            "wasm configuration for proofs: max_pages is {}, above its ceiling of {}",
+            row.vmOptions.max_pages, PROOF_PAGES_CEILING
+        ));
+    }
     // The floor of the stack: what an entry of a run under this table
     // costs at the least. Under limits with less no such run is entered,
     // whatever the code is: no claim is accepted under such limits for

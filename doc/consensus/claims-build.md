@@ -3309,6 +3309,81 @@ a `PAGE` of 0: on such a chain memory costs nothing, which is that chain's choic
   the claim is held to its budget by them where its transaction is checked (4.5). Its
   gate is set like any other, with a price of 0 for a page: every grow the limits for
   proofs allow is granted, as before.
+- **The limits for proofs: 8 pages where a chain wrote none, 512 at the most. DECIDED 26
+  December by the conductor, an engineering settlement** (BUILT in the Rust node
+  program: `WasmConfigRow::default_for` of the library; `wasm_config_of`, `check_limits`
+  and `PROOF_PAGES_CEILING` of `native_functions`). THE MEMORY OF AN INSTANCE OF VERIFY
+  CODE IS BOUNDED BY THE CHAIN'S LIMITS FOR PROOFS, `max_pages` of the row of native
+  table 6: a module whose memory declares more as its least size is not admitted
+  (`native WASM exceeds max_pages: 9 is more than 8`), and a grow beyond them is
+  answered -1 and maps nothing.
+  - THE DEFAULT IS 8 PAGES (512 KiB), where it was 512 (32 MiB): what the limits for
+    proofs are on a chain that holds no row of them, and what `Transact` writes into
+    the row where a chain's boot ends. Every other member is the default of the type,
+    as it was. THE LIMITS FOR TRANSACTIONS ARE NOT CHANGED, 512 pages by default
+    (`the_limits_for_proofs_allow_8_pages_where_a_chain_wrote_none`: a claim's code made
+    with 8 pages runs and one made with 9 is not admitted; a grow to 8 is granted and a
+    grow to 9 answered -1; the bytes of 9 pages run as a service of a transaction).
+  - THE CEILING IS 512 PAGES (32 MiB), where it was the 65,536 a memory has room for.
+    Limits for proofs that allow more are refused wherever a node takes limits from
+    (4.3, "Where limits are held": a service's write and a row of a state delta, a
+    header, the state of a snapshot file), in words of their own: `wasm configuration
+    for proofs: max_pages is 513, above its ceiling of 512`. It is asked after the
+    ceilings every table has and before the floor of the stack. The limits for
+    transactions keep the ceiling of 65,536
+    (`a_chain_holds_its_limits_for_proofs_to_512_pages`; the row of a state delta, the
+    header and the file each in the test of its own door).
+  - A MISSING ROW HAS ONE MEANING WHEREVER THE NODE READS IT: the default of ITS TABLE
+    (`WasmConfigRow::default_for(table)`, read by `native_functions::wasm_config_of` and
+    by nothing else). For the limits for proofs that is what a claim's code is admitted
+    and run under, what B2a to B2d ask (4.3), what the code a service asks about is held
+    to (the flag value 3), and WHAT A BLOCK'S HEADER SAYS OF THE LIMITS where a block
+    ends. The last makes the default A RULE BETWEEN NODES: a chain starts with a
+    consensus that announces no limits, and its first block ends by announcing the
+    limits its state holds for proofs, which are the default where no row is written
+    by then. That is every chain booted from the packages (the boot writes the rows
+    in `finishBoot`, the last of its transactions, in a later block) and every chain
+    that never writes the row. So the 8 pages are in the consensus that block 1 of
+    such a chain writes, and in the id of every block after it. Two recorded files
+    hold such blocks and so the 8 pages
+    (`rust/node/psinode-native/tests/data/index-block-vectors.txt`,
+    `vectors/state-delta-reference.json`). Each reader is held by a test: the
+    admission, the grow, the service's question and what the headers say by
+    `the_limits_for_proofs_allow_8_pages_where_a_chain_wrote_none`, the last also by
+    the two files. (B2a to B2d read the same limits by the same function; none of the
+    four reads the pages, so no test tells 8 from 512 there.)
+  - THE DEFAULT IS OF THE TABLE AND NOT OF THE TYPE. The row is one type for both tables
+    and for what a header says of the limits, and its packed form holds every member
+    whatever its value: a new default of the type would be the transactions' default
+    as well, and would change what the type's reader makes of bytes that say nothing
+    of proofs. So the defaults of the type stand, and the default of the proofs' table
+    is a function beside the type.
+  - WHAT FITS UNDER THE DEFAULT. The six checkers that have a Rust build are linked
+    with the stack their manifest names (`stack-size`): `verify-k1`, `verify-r1`,
+    `verify-bls`, `verify-384` and `verify-fn5` declare ONE page each and `verify-mld`
+    five. `verify-br1`, which has a C++ build only, declares one page as the packages
+    of a Linux build hold it. A Rust service linked with the linker's own stack of 1
+    MiB declares 17 pages and is no longer admitted as a claim's code under the
+    default. (The conformance module of the node's tests declares 22: the four tests
+    that run it as verify code give their chains limits for proofs that admit it.)
+  - THE STATE OF THE TWO BUILDS. `Transact` writes the limits of both tables where a
+    chain's boot ends (`finishBoot`). Its Rust build writes each table's own default
+    (`a_booted_chain_holds_the_default_limits_of_each_table`, which is RED with the
+    stored module of that build until the stored modules are rebuilt, and passes with
+    a module built from this tree and named by `PROOF_LIMITS_TRANSACT_WASM`). Its C++
+    build, which is the one the packages hold, writes the defaults of the type into
+    both tables: until it writes the proofs' own, is compiled and is packaged, a chain
+    booted from the packages announces 8 pages in its first block and KEEPS 512 PAGES
+    for proofs from `finishBoot` on. The native node program written in C++ has
+    neither the default of the proofs' table for a missing row nor the ceiling of 512
+    yet: that is its catching up, and its tests of the two recorded files fail until
+    then.
+  - WHAT A UNIT IS WORTH ON A CHAIN THAT RAISES ITS ROW. A load weighs 4 by the rows of
+    8 pages ("The weights", above). What a chain of loads takes for each counted unit
+    rises with the size of the memory it walks, so on a chain that allows more than 8
+    pages a counted unit of such code buys more of a node's time than the weight was
+    set for. OWED: the table of that figure at each size up to 512 pages on both
+    hosts, written with the numbers as they are measured again.
 - **Tables.** A verify module's tables are bounded by the limits for proofs
   (`max_table_elements`, 8,192 by default, for each table at its making and through every
   `table.grow`). NO CHARGE IS MADE FOR A TABLE'S ELEMENTS: the largest table the limits
@@ -3751,9 +3826,12 @@ before: 4.9). Each can change as is said with it.
       3 of "The numbers", `limit`, further down; not the item 3 just below this one).
       That is of the check a block's or a producer's queue's transaction gets; a node's
       own pre-check on a request thread is not held to it (4.5).
-   3. NOT TAKEN in this step: bringing the default limits for proofs down to what
-      checkers use (a memory of 32 pages, a module of 1 MiB). A chain's default limits
-      are not this step's.
+   3. TAKEN SINCE, for the memory: the default limits for proofs allow 8 pages and a
+      chain's limits for proofs at most 512 (4.1, "Memory", "The limits for proofs").
+      The instances of 512 pages measured here are therefore the largest a chain's own
+      limits may allow, and no longer what the default allows: under the default an
+      instance holds 8 pages at the most and draws 2,000,000 for them. NOT TAKEN: the
+      size of a module (8 MiB by default).
 
    WHAT THE CHARGE IS HELD TO. DECIDED 26 December by the conductor. THE BUDGET BOUNDS
    THE NODE'S TIME BY THE COSTLIEST TIME A CHARGED UNIT CAN BUY, NOT BY THE CHEAPEST. A
@@ -4223,9 +4301,10 @@ node asks them is below ("What a check costs a node").
   - WHERE LIMITS ARE HELD: THREE PLACES, ONE FUNCTION (BUILT in the Rust node program;
     of the three the native node program written in C++ has the first, and the other
     two follow). The check is `native_functions::check_limits`: the count of execution
-    memories, every member's ceiling, the floor of the stack, in that order, in the
-    same words wherever it is asked. Limits come into a state a node runs code under
-    by three ways, and each asks it:
+    memories, every member's ceiling, for the limits for proofs the ceiling of their
+    pages (512: 4.1, "Memory", "The limits for proofs"), the floor of the stack, in
+    that order, in the same words wherever it is asked. Limits come into a state a
+    node runs code under by three ways, and each asks it:
     1. A SERVICE'S WRITE of the row, of either table, and a row of a state delta
        (above).
     2. A HEADER. A header that changes the side of the verify services states the
@@ -4278,8 +4357,9 @@ node asks them is below ("What a check costs a node").
     (`a_state_whose_consensus_announces_limits_no_block_could_have_written_gives_no_auth_state`,
     `a_state_with_limits_no_block_could_have_written_is_not_made_final`).
 
-    A table with no row has the default, and THE DEFAULT PASSES ITS OWN CHECK, in
-    both tables and as a header announces it
+    A table with no row has the default of that table (4.1, "Memory", "The limits for
+    proofs"), and THE DEFAULT PASSES ITS OWN CHECK, in both tables and as a header
+    announces it
     (`the_default_limits_pass_their_own_check`): a later change of a default, of a
     ceiling or of a floor is held to the others by it.
 

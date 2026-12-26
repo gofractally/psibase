@@ -1934,10 +1934,8 @@ impl BlockContext {
         // first (`ExecutionContext::new`). One row and constants of the
         // engine: asked here, so that a node that loads no code of a
         // claim asks it too.
-        let limits = self.db.kv_get_or_default::<WasmConfigRow, _>(
-            WasmConfigRow::DB,
-            &WasmConfigRow::key(nt::PROOF_WASM_CONFIG_TABLE),
-        )?;
+        let limits =
+            crate::native_functions::wasm_config_of(&self.db, nt::PROOF_WASM_CONFIG_TABLE)?;
         crate::execution_context::check_stack_setting(&limits.vmOptions)?;
         // B2b: room for the code a claim names under those limits, which
         // is what the run of a claim asks where it counts that code,
@@ -3032,12 +3030,10 @@ fn update_auth_services(
         Some(next) => next.consensus.wasmConfig.clone(),
         None => status.consensus.current.wasmConfig.clone(),
     };
-    let proof_wasm_config = db
-        .kv_get::<WasmConfigRow, _>(
-            WasmConfigRow::DB,
-            &WasmConfigRow::key(nt::PROOF_WASM_CONFIG_TABLE),
-        )?
-        .unwrap_or_default();
+    // (a chain that holds no row is held to the default of the proofs'
+    // table, and its headers say that)
+    let proof_wasm_config =
+        crate::native_functions::wasm_config_of(db, nt::PROOF_WASM_CONFIG_TABLE)?;
     let new_wasm_config = BlockHeaderWasmConfig {
         numExecutionMemories: proof_wasm_config.numExecutionMemories,
         vmOptions: proof_wasm_config.vmOptions,

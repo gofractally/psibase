@@ -372,19 +372,20 @@ mod tests {
     }
 
     /// THE DEFAULT PASSES ITS OWN CHECK. A table with no row of limits
-    /// has the default, and a chain whose state has no row for proofs
-    /// announces the default in its headers. So what no row means must
-    /// itself be limits a block could have written, in both tables: else
-    /// a chain that never wrote limits would be one whose headers no node
-    /// takes. This holds a later change of a default, of a ceiling or of
-    /// a floor to each other.
+    /// has the default of that table (`WasmConfigRow::default_for`), and
+    /// a chain whose state has no row for proofs announces the proofs'
+    /// default in its headers. So what no row means must itself be limits
+    /// a block could have written, in both tables: else a chain that
+    /// never wrote limits would be one whose headers no node takes. This
+    /// holds a later change of a default, of a ceiling or of a floor to
+    /// each other.
     #[test]
     fn the_default_limits_pass_their_own_check() {
-        let default = WasmConfigRow::default();
         for table in [
             nt::TRANSACTION_WASM_CONFIG_TABLE,
             nt::PROOF_WASM_CONFIG_TABLE,
         ] {
+            let default = WasmConfigRow::default_for(table);
             assert_eq!(
                 crate::native_functions::check_limits(table, &default),
                 Ok(()),
@@ -402,6 +403,7 @@ mod tests {
         }
         // As a header announces it, a change from the consensus a chain
         // starts with (which is not the default: every member is zero).
+        let default = WasmConfigRow::default_for(nt::PROOF_WASM_CONFIG_TABLE);
         let announced = BlockHeaderWasmConfig {
             numExecutionMemories: default.numExecutionMemories,
             vmOptions: default.vmOptions.clone(),

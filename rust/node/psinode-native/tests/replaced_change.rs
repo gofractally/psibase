@@ -822,6 +822,18 @@ fn announced_limits() -> Vec<(
             },
             None,
         ),
+        // (the pages of memory: the limits for proofs have a ceiling of
+        // their own, 512, where a memory has room for 65,536)
+        (
+            "as many pages as the limits for proofs may allow",
+            |c| c.vmOptions.max_pages = 512,
+            None,
+        ),
+        (
+            "one page more than the limits for proofs may allow",
+            |c| c.vmOptions.max_pages = 513,
+            Some("wasm configuration for proofs: max_pages is 513, above its ceiling of 512"),
+        ),
         (
             "no stack",
             |c| c.vmOptions.max_stack_bytes = 0,
@@ -913,9 +925,12 @@ fn a_header_is_held_to_the_limits_for_proofs_a_block_could_have_written() {
         .expect("block 4 ends the change")
         .consensus
         .clone();
-    // (what the chain has: no row of limits for proofs was written)
+    // (what the chain has: no row of limits for proofs was written, so
+    // its headers say the default of the proofs' table)
+    let default = psibase::WasmConfigRow::default_for(psibase::PROOF_WASM_CONFIG_TABLE);
     assert_eq!(current.wasmConfig.numExecutionMemories, 32);
-    assert_eq!(current.wasmConfig.vmOptions, psibase::VMOptions::default());
+    assert_eq!(current.wasmConfig.vmOptions, default.vmOptions);
+    assert_eq!(current.wasmConfig.vmOptions.max_pages, 8);
     for (what, change, refused) in announced_limits() {
         let mut header = header5.clone();
         let mut consensus = current.clone();
@@ -1082,7 +1097,7 @@ fn a_block_whose_header_announces_limits_no_block_could_have_written_is_refused_
             taken.push(BlockInfo::new(block.block.header).blockId);
         }
     }
-    assert_eq!(taken.len(), 2);
+    assert_eq!(taken.len(), 3);
     // Executed, each of those is refused by its id (the state of this
     // chain announces nothing in block 5), and the node stays on the
     // block it made.

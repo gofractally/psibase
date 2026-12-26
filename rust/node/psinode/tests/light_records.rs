@@ -2878,13 +2878,30 @@ fn a_file_whose_state_holds_limits_no_block_could_have_written_is_refused() {
             "Snapshot holds limits no block could have written: {words}"
         ))
     };
-    // Rows a block could have written: both tables at their defaults, and
-    // each stack at its floor.
+    // Rows a block could have written: both tables with the defaults of
+    // the type (for proofs that is 512 pages, the most their limits may
+    // allow), the proofs' table at its own default, and each stack at its
+    // floor.
     assert_eq!(
         load(&[
             (key(TRANSACTION_WASM_CONFIG_TABLE), row(&|_| ())),
             (key(PROOF_WASM_CONFIG_TABLE), row(&|_| ())),
         ]),
+        Ok(6)
+    );
+    assert_eq!(
+        load(&[(
+            key(PROOF_WASM_CONFIG_TABLE),
+            psio::to_pssz(&WasmConfigRow::default_for(PROOF_WASM_CONFIG_TABLE))
+        )]),
+        Ok(6)
+    );
+    // (513 pages: the limits for services may allow them)
+    assert_eq!(
+        load(&[(
+            key(TRANSACTION_WASM_CONFIG_TABLE),
+            row(&|r| r.vmOptions.max_pages = 513)
+        )]),
         Ok(6)
     );
     assert_eq!(
@@ -2916,6 +2933,14 @@ fn a_file_whose_state_holds_limits_no_block_could_have_written_is_refused() {
         )]),
         refused("wasm configuration: max_table_elements is 1048577, above its ceiling of 1048576"),
         "a table over its ceiling, for proofs"
+    );
+    assert_eq!(
+        load(&[(
+            key(PROOF_WASM_CONFIG_TABLE),
+            row(&|r| r.vmOptions.max_pages = 513)
+        )]),
+        refused("wasm configuration for proofs: max_pages is 513, above its ceiling of 512"),
+        "a page more than the limits for proofs may allow"
     );
     assert_eq!(
         load(&[(

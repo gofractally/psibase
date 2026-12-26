@@ -1999,6 +1999,7 @@ fn a_transactions_claim_is_checked_by_the_code_its_id_names() {
 #[test]
 fn modes_and_local_checks() {
     let mut chain = Chain::new("modes");
+    admit_the_conformance_module_as_verify_code(&mut chain);
     chain.set_privileged(true);
     let script = |ops: &[(u32, Vec<Arg>)]| {
         let mut data = MAGIC.to_vec();
@@ -4101,6 +4102,7 @@ fn a_service_has_a_claim_checked_by_the_code_an_id_names() {
 #[test]
 fn the_code_a_service_asks_sees_no_sender_and_its_own_id() {
     let mut chain = Chain::new("verify-call-entry");
+    admit_the_conformance_module_as_verify_code(&mut chain);
     // The conformance module asks its own code, by the id of that code:
     // another instance, with no account.
     let id = conf_id(&chain).value;
@@ -4397,6 +4399,7 @@ fn the_code_a_service_asks_is_held_to_what_verify_code_may_ask() {
     const NO_HANDLE: &str = "Invalid bucket";
     const RUN_MODE: &str = "Can only change run mode in a transaction";
     let mut chain = Chain::new("verify-call-table");
+    admit_the_conformance_module_as_verify_code(&mut chain);
     chain.set_privileged(true);
     // The callee is the conformance module, named by the id of its code
     let id = conf_id(&chain).value;
@@ -4781,6 +4784,7 @@ fn each_call_in_the_run_mode_verify_has_new_instances() {
 fn verify_code_and_an_index_service_cannot_ask() {
     const RUN_MODE: &str = "Can only change run mode in a transaction";
     let mut chain = Chain::new("verify-call-where");
+    admit_the_conformance_module_as_verify_code(&mut chain);
     // (with the flag of a verify service, for the listed mode)
     chain.set_privileged(true);
     let by_id = conf_id(&chain);
@@ -5113,6 +5117,19 @@ fn give_code(chain: &mut Chain, accounts: &[AccountNumber], code: &psibase::Code
         bc.db.kv_put(CodeRow::DB, &row.key(), &row).unwrap();
     }
     chain.finish(bc);
+}
+
+/// THE CONFORMANCE MODULE IS BUILT WITH 22 PAGES OF MEMORY, and the
+/// limits for proofs allow 8 where a chain wrote none
+/// (doc/consensus/claims-build.md, 4.1, "Memory": "The limits for
+/// proofs"). The tests that run that module as verify code are not about
+/// memory: their chains are given limits for proofs that admit it, the
+/// 512 pages they ran under before the default came down, by the node's
+/// own hand.
+fn admit_the_conformance_module_as_verify_code(chain: &mut Chain) {
+    let mut proofs = psibase::WasmConfigRow::default_for(psibase::PROOF_WASM_CONFIG_TABLE);
+    proofs.vmOptions.max_pages = 512;
+    put_limits(chain, psibase::PROOF_WASM_CONFIG_TABLE, &proofs);
 }
 
 /// Writes a row of limits by the node's own hand (not `kvPut`: the row is
@@ -10451,9 +10468,10 @@ fn a_code_is_entered_by_an_entry_point_and_by_no_other_name() {
 /// where a chain has written none are the type's defaults, 512 pages.
 ///
 /// A missing row has that one meaning for every reader of the node: where
-/// a claim's code is admitted, where it grows, and in what the chain's
-/// headers say of the limits for proofs (the consensus a block writes
-/// when the row and the header differ).
+/// a claim's code is admitted, where it grows, where a service asks
+/// about code, and in what the chain's headers say of the limits for
+/// proofs (the consensus a block writes when the row and the header
+/// differ).
 #[test]
 fn the_limits_for_proofs_allow_8_pages_where_a_chain_wrote_none() {
     use psibase::claim_gas::DEFAULT_PAIR;
@@ -10535,6 +10553,23 @@ fn the_limits_for_proofs_allow_8_pages_where_a_chain_wrote_none() {
     let to_nine = stored(&mut chain, &grows_by(8, -1));
     assert_eq!(held(&chain, to_eight), (Ok(()), 8));
     assert_eq!(held(&chain, to_nine), (Ok(()), 1));
+
+    // THE CODE A SERVICE ASKS ABOUT (the flag value 3) is held to the
+    // same limits, read where the service asks: the code of 8 pages is
+    // run for it, and the code of 9 is not admitted.
+    let verify_sys = MethodNumber::from("verifySys").value;
+    let asks = |chain: &mut Chain, id: u64| {
+        let script = Ops::new()
+            .call(conf().value, id, verify_sys, &[], RUN_MODE_VERIFY, 8)
+            .returns(&[1])
+            .done();
+        chain.run(script).error_text()
+    };
+    assert_eq!(asks(&mut chain, id_number(&eight)), None);
+    assert_eq!(
+        asks(&mut chain, id_number(&nine)).as_deref(),
+        Some("native WASM exceeds max_pages: 9 is more than 8")
+    );
 
     // THE SAME BYTES AS A SERVICE OF A TRANSACTION are held to the limits
     // for transactions, which are not changed: the nine pages run.
