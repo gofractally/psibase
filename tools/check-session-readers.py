@@ -39,11 +39,22 @@ Every read of a session in a service's source has to be one of these:
 Anything else fails, as file:line: text. An entry of OWN or NAMED that no
 read matches fails too: a list that has outlived its code says nothing.
 
+ONLY CODE COUNTS. Comments are taken out of a file before anything is looked
+for (`//` to the end of its line, `/*` to `*/`; what stands in a string
+stays): a read in a comment is no read, and a comment holds nothing and
+names no place. A line that begins with `*` outside a comment is code.
+
 Looked at: the files git tracks under packages/ that end in .cpp, .hpp or
 .rs, as they are in the working tree; folders named test or tests and files
 named tests.rs are left out. A read is the name followed by '(', or the name
-in quotes (how a Rust service names the method it calls). Lines that are
-only a comment are not reads.
+in quotes (how a Rust service names the method it calls).
+
+Known, and outside this check's view: the node programs' own two readers of
+the session cookie's value, libraries/psibase_http/query_parking.cpp
+(`sessionOf`) and rust/node/psinode-http/src/parking.rs (`session_of`). Each
+hashes the credential a request presents into a key under which the requests
+the node has parked are counted. Neither checks it or takes it for anybody's
+identity.
 
 What this is not: a proof. It reads text. It does not see a session read
 through a helper of another name, it does not follow a session into the
@@ -54,11 +65,13 @@ it does not tell which of the two rules a reader ought to ask: that a
 service of the node's own that answers its own host asks the rule for such
 a host is read by a person.
 
-usage: check-session-readers.py SOURCE_DIR   every read not held, as file:line: text; exit 1 if any
-       check-session-readers.py --self-test  the rules, on lines made here
+usage: check-session-readers.py SOURCE_DIR   every read not held, as file:line: text
+       check-session-readers.py --self-test  the rules, on lines and on a small tree made here
 
-Exit 3: SOURCE_DIR is not a git checkout, or git is not installed (nothing
-was checked: ctest shows the entry as skipped, never as passed).
+Exit 0: no read is taken as it comes. Exit 1: one is, or an entry of the
+lists matches no read; or the self-test failed. Exit 2: nothing could be
+checked, which is a failure and says why: SOURCE_DIR is not a git checkout,
+git is not installed or failed, or the arguments are not the ones above.
 """
 import contextlib
 import io
@@ -91,7 +104,8 @@ OWN = {
 
 # (file, where the words stand, the words, why the read is right as it is).
 # 'line': in the read's own line; 'after': in one of the AFTER_LINES lines
-# after it; 'before': in one of the BEFORE_LINES lines before it.
+# after it; 'before': in one of the BEFORE_LINES lines before it. The words
+# are looked for in code, as everything is.
 NAMED = [
     ('packages/local/XAdmin/src/XAdmin.cpp', 'after', 'cookieMayAct(',
      "the admin host's own rule for a cookie, which is narrower: a token in a header, "
@@ -100,23 +114,104 @@ NAMED = [
      'a token in a header and nothing else: without `bearer` nobody is named'),
     ('packages/local/XNotify/service/src/lib.rs', 'after', 'session.bearer.then_some(',
      'a token in a header and nothing else: without `bearer` nobody is named'),
+    # The read is in a function that hands the session on as it came
+    # (`sessionOf`), which this check does not follow. Its callers were read
+    # by a person, and what was found is the reason below: when a third
+    # caller is written, or either of the two changes what it does with the
+    # session, this entry is to be read again.
     ('packages/system/HttpServer/src/HttpServer.cpp', 'before', 'SessionInfo sessionOf(',
-     "the chain's HTTP service's one read; `serve`, its caller, passes the result "
-     'through sessionUser'),
+     "the chain's HTTP service's one read. It has two callers, `serve` and `query`, and "
+     'each passes the account through sessionUser in its next statement: that is who the '
+     'request is served as. Each also uses the session as it came, in places that serve '
+     'nobody as anyone. In both: the gate of a node that answers only the identified '
+     '(`!session.user`, the guest, `billable`), which decides whether a request is '
+     'answered at all and never as whom. In `serve` alone: a token that is being given '
+     'up (`bearer`, POST /logout: a token, which no browser adds); whether the answer '
+     "gives the browser a visitor's cookie (`identified`, `anon`); and the cookie's "
+     'account, told to the entering post (POST /common/enter), a route that takes the '
+     'post from the sign-in page alone, which is another origin by design, and uses of '
+     'what it is told only that there is an account'),
 ]
 
 # From the repository's top. '*' crosses folders in a git pathspec.
 LOOKED_AT = ['packages/*.cpp', 'packages/*.hpp', 'packages/*.rs']
 LEFT_OUT = ['packages/*/test/*', 'packages/*/tests/*', 'packages/*/tests.rs']
 
-def only_a_comment(line):
-    return line.lstrip().startswith(('//', '/*', '*'))
+# A character literal, so that the quote in '"' opens no string. (A Rust
+# lifetime, 'a, is not one: nothing closes it two characters on.)
+CHARACTER = re.compile(r"'(?:\\[^\n][^'\n]{0,10}|[^\\'\n])'")
+WORD = re.compile(r'[A-Za-z0-9_]')
+
+
+def without_comments(text, rust=False):
+    """The text with its comments blanked: the same lines, a space for every
+    character of a comment. `//` to the end of its line and `/*` to `*/`
+    (which nests in Rust and not in C++). A string or a character literal
+    is kept whole, a raw string too (C++ R"x(...)x", Rust r#"..."#), so
+    that a `//` or a `/*` inside one begins nothing."""
+    out = []
+    at, end = 0, len(text)
+
+    def keep(to):
+        nonlocal at
+        out.append(text[at:to])
+        at = to
+
+    def blank(to):
+        nonlocal at
+        out.append(''.join(c if c == '\n' else ' ' for c in text[at:to]))
+        at = to
+
+    while at < end:
+        two = text[at:at + 2]
+        if two == '//':
+            stop = text.find('\n', at)
+            blank(end if stop < 0 else stop)
+        elif two == '/*':
+            depth, look = 1, at + 2
+            while depth and look < end:
+                if text.startswith('*/', look):
+                    depth, look = depth - 1, look + 2
+                elif rust and text.startswith('/*', look):
+                    depth, look = depth + 1, look + 2
+                else:
+                    look += 1
+            blank(look)
+        elif text[at] == '"':
+            closing = None
+            if rust:
+                hashes = 0
+                while at - hashes - 1 >= 0 and text[at - hashes - 1] == '#':
+                    hashes += 1
+                before = at - hashes - 1
+                if before >= 0 and text[before] == 'r' and (
+                        before == 0 or text[before - 1] == 'b' or not WORD.match(text[before - 1])):
+                    closing = '"' + '#' * hashes
+            elif at >= 1 and text[at - 1] == 'R' and (at == 1 or not WORD.match(text[at - 2])
+                                                      or text[at - 2] in 'uUL8'):
+                opened = text.find('(', at + 1)
+                if 0 <= opened - at - 1 <= 16 and '\n' not in text[at + 1:opened]:
+                    closing = ')' + text[at + 1:opened] + '"'
+            if closing is not None:
+                stop = text.find(closing, at + 1)
+                keep(end if stop < 0 else stop + len(closing))
+            else:
+                look = at + 1
+                while look < end and text[look] != '"':
+                    look += 2 if text[look] == '\\' else 1
+                keep(min(look + 1, end))
+        elif text[at] == "'":
+            literal = CHARACTER.match(text, at)
+            keep(literal.end() if literal else at + 1)
+        else:
+            keep(at + 1)
+    return ''.join(out)
 
 
 def passes(path, lines, at):
     """Why the read in lines[at] of the file at path is not one taken as it
     comes: ('held',), ('token',), ('own', path), ('named', its index in
-    NAMED); or None."""
+    NAMED); or None. `lines` are the file's lines without their comments."""
     if path in OWN:
         return ('own', path)
     if any(call in line for line in lines[at:at + 1 + HELD_LINES] for call in HELD):
@@ -141,11 +236,12 @@ def passes(path, lines, at):
 
 
 def reads(path, text):
-    """Every read of a session in one file's text: (line number, text, why it passes or None)."""
-    lines = text.split('\n')
-    return [(at + 1, line.strip(), passes(path, lines, at))
-            for at, line in enumerate(lines)
-            if READ.search(line) and not only_a_comment(line)]
+    """Every read of a session in one file's text: (line number, the line as
+    it is written, why it passes or None)."""
+    written = text.split('\n')
+    code = without_comments(text, rust=path.endswith('.rs')).split('\n')
+    return [(at + 1, written[at].strip(), passes(path, code, at))
+            for at, line in enumerate(code) if READ.search(line)]
 
 
 def unmatched(found):
@@ -163,11 +259,13 @@ def check(source):
         top = subprocess.run(['git', '-C', source, 'rev-parse', '--show-toplevel'],
                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     except OSError:
-        print('check-session-readers: git is not installed; nothing was checked')
-        return 3
+        print('check-session-readers: FAILED: git is not installed, so no file could be listed and '
+              'nothing was checked')
+        return 2
     if top.returncode != 0:
-        print('check-session-readers: %s is not a git checkout; nothing was checked' % source)
-        return 3
+        print('check-session-readers: FAILED: %s is not a git checkout, so no file could be listed '
+              'and nothing was checked' % source)
+        return 2
     top = top.stdout.decode('utf-8', 'replace').rstrip('\n')
     # -l: the files only (each is then read whole). -I: a file git judges
     # binary is not searched. -z: names are divided by NUL.
@@ -177,7 +275,8 @@ def check(source):
     listed = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     if listed.returncode not in (0, 1):  # 1: no file matched
         sys.stderr.write(listed.stderr.decode('utf-8', 'replace'))
-        print('check-session-readers: git grep failed (%d); nothing was checked' % listed.returncode)
+        print('check-session-readers: FAILED: git grep failed (%d), so nothing was checked'
+              % listed.returncode)
         return 2
     found = []
     for name in sorted(n for n in listed.stdout.decode('utf-8', 'replace').split('\0') if n):
@@ -198,8 +297,9 @@ def check(source):
             print('guest: pass the account that is read through sessionUser, or ask sessionSpeaks before')
             print('anything else of the session is taken (services/system/HttpServerRequest.hpp; for a')
             print('service of the node\'s own that answers its own host: nodeSessionUser, nodeSessionSpeaks),')
-            print('on the line of the read or one of the %d after it; or read a token alone; or, where the' % HELD_LINES)
-            print('read is right as it is, name the place in this script with the reason.')
+            print('on the line of the read or one of the %d after it, in code and not in a comment; or read' % HELD_LINES)
+            print('a token alone; or, where the read is right as it is, name the place in this script with')
+            print('the reason.')
         if stale:
             print('check-session-readers: %d entr%s of this script\'s lists match no read. Remove an entry'
                   % (len(stale), 'y' if len(stale) == 1 else 'ies'))

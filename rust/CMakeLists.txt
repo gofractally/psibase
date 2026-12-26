@@ -136,9 +136,13 @@ set_tests_properties(no-home-paths no-home-paths-unit PROPERTIES TIMEOUT 120 SKI
 
 # No service takes a request's session as it comes: every read of one
 # (RTransact getSession, getUser) in a service's source is passed through
-# sessionUser or asks sessionSpeaks, is of a token alone, or is a place the
-# script names with its reason (gofractally/psibase#3386). Reads the tracked
-# files, so it needs no build. -unit is the rules' own cases.
+# sessionUser or asks sessionSpeaks (or their two twins for a host of the
+# node's own services), is of a token alone, or is a place the script names
+# with its reason (gofractally/psibase#3386). Reads the tracked files, so it
+# needs no build, and it needs git: where the sources are no git checkout it
+# FAILS and says so (nothing is checked there, and a check that was skipped
+# reads as one that passed). -unit is the rules' own cases, and the check run
+# on small checkouts it makes in a temporary folder and removes again.
 add_test(
     NAME session-readers
     COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/check-session-readers.py ${CMAKE_SOURCE_DIR}
@@ -147,8 +151,7 @@ add_test(
     NAME session-readers-unit
     COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/check-session-readers.py --self-test
 )
-# Exit 3 is "not a git checkout": shown as skipped, never as passed.
-set_tests_properties(session-readers session-readers-unit PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 3)
+set_tests_properties(session-readers session-readers-unit PROPERTIES TIMEOUT 120)
 
 # The entering page's script (`/common/enter.js`, a string in
 # packages/user/CommonApi/src/CommonApi.cpp), run as it is served in a
