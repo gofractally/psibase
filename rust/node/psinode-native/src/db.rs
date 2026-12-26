@@ -2107,6 +2107,10 @@ struct Frame {
     walked: [u64; NUM_TREES],
     /// Where the write log was ([`WriteLog`])
     log_mark: usize,
+    /// How many accounts were noted for the deployment tree
+    /// (`DatabaseImpl::deployment_candidates`): those noted since go with
+    /// the nested session's changes if it is abandoned.
+    candidates: usize,
 }
 
 /// The write log of a block (`state_deltas.rs`, design:
@@ -2223,6 +2227,16 @@ struct DatabaseImpl {
     // The block's write log, if its state delta is made
     // (`Database::set_write_log`). It goes when the session ends.
     write_log: Option<WriteLog>,
+    // The accounts whose code row or row of code entries this write
+    // session put or removed (`deployments::candidate`), in the order of
+    // the writes; an account is here once for each. They are what the end
+    // of a block makes leaves of the deployment tree for
+    // (`Database::take_deployment_candidates`), so they follow the changes
+    // themselves: a nested session that is abandoned (a transaction that
+    // fails) takes away what was noted since it began (`abort`), one that
+    // is committed leaves its own to the session around it, and the end of
+    // the write session clears them (`end_write`).
+    deployment_candidates: Vec<u64>,
 
     temporary_db: DbPtr,
     // The most bytes of changes one chain database may hold in this
@@ -2603,6 +2617,7 @@ impl DatabaseImpl {
         self.writing = false;
         self.deferred = Default::default();
         self.frames.clear();
+        self.deployment_candidates.clear();
         for changes in &mut self.pending {
             changes.clear();
         }
@@ -2673,6 +2688,7 @@ impl DatabaseImpl {
                 frame.walked[i] = self.walked[i].get_mut().now();
             }
             frame.log_mark = self.write_log.as_ref().map_or(0, |log| log.segment.len());
+            frame.candidates = self.deployment_candidates.len();
             self.frames.push(frame);
         }
         Ok(())
@@ -2886,6 +2902,9 @@ impl DatabaseImpl {
             if let Some(log) = &mut self.write_log {
                 log.segment.truncate(frame.log_mark);
             }
+            // And the accounts it gave the end of the block to look at
+            // are not looked at: their rows are as they were.
+            self.deployment_candidates.truncate(frame.candidates);
             for (i, (root, mark)) in frame.roots.into_iter().zip(frame.marks).enumerate() {
                 self.work.trees[i] = root;
                 self.pending[i].restore(&mark);
@@ -3271,7 +3290,6 @@ pub struct KvResult {
 /// on it, sections on the node-local databases, and the `temporary`
 /// database.
 pub struct Database {
-    pub(crate) deployments: RefCell<crate::deployments::Changes>,
     imp: RefCell<DatabaseImpl>,
     /// For a test: the next put fails as the store would on an I/O error.
     #[doc(hidden)]
@@ -3384,6 +3402,7 @@ impl Database {
                 fold_bytes: FOLD_BYTES,
                 frames: Vec::new(),
                 write_log: None,
+                deployment_candidates: Vec::new(),
                 temporary_db: SharedRoot::null(),
                 subjective_locked: false,
                 subjective_counted: false,
@@ -3401,7 +3420,6 @@ impl Database {
                 deferred: Default::default(),
                 owned: Default::default(),
             }),
-            deployments: Default::default(),
             fail_next_put: std::cell::Cell::new(false),
         }
     }
@@ -3673,9 +3691,6 @@ impl Database {
     }
 
     pub fn kv_put_raw(&self, db: DbId, key: &[u8], value: &[u8]) -> Result<()> {
-        if db == DbId::Native && key.len() == 11 {
-            self.deployments.borrow_mut().record(db, key);
-        }
         if is_node_record(db) {
             return fail(NODE_RECORD_WRITE);
         }
@@ -3718,6 +3733,11 @@ impl Database {
             let changes = &mut imp.pending[place.tree];
             with_placed(place.prefix, key, |key| changes.put(key, value))?;
             let bytes = changes.bytes();
+            // The change is made: if it is of a code row or of a row of
+            // code entries, the end of the block looks at its account.
+            if let Some(account) = crate::deployments::candidate(db, key) {
+                imp.deployment_candidates.push(account);
+            }
             // Logged before the limit is judged: the change is made by now,
             // and the log holds every change made. (A session that is
             // abandoned for the limit cuts its records with its changes.)
@@ -3747,9 +3767,6 @@ impl Database {
     }
 
     pub fn kv_remove_raw(&self, db: DbId, key: &[u8]) -> Result<()> {
-        if db == DbId::Native && key.len() == 11 {
-            self.deployments.borrow_mut().record(db, key);
-        }
         if is_node_record(db) {
             return fail(NODE_RECORD_WRITE);
         }
@@ -3772,6 +3789,9 @@ impl Database {
             let place = chain_place(imp.work.native_prefix, db);
             let changes = &mut imp.pending[place.tree];
             with_placed(place.prefix, key, |key| changes.erase(key));
+            if let Some(account) = crate::deployments::candidate(db, key) {
+                imp.deployment_candidates.push(account);
+            }
             if crate::state_delta::is_covered(db) {
                 if let Some(log) = &mut imp.write_log {
                     log.append(db, key, None);
@@ -3785,6 +3805,19 @@ impl Database {
             with_placed(prefix, key, |key| session.remove(root, key))?;
         }
         Ok(())
+    }
+
+    /// The accounts whose code row or row of code entries the open write
+    /// session put or removed, each once, and none of a nested session
+    /// that was abandoned: what the end of a block makes leaves of the
+    /// deployment tree for (`deployments::finish`). They are taken: asked
+    /// again, the answer is what was written since.
+    pub(crate) fn take_deployment_candidates(&self) -> std::collections::BTreeSet<u64> {
+        let mut imp = self.imp.borrow_mut();
+        debug_assert!(imp.frames.is_empty(), "a transaction is still open");
+        std::mem::take(&mut imp.deployment_candidates)
+            .into_iter()
+            .collect()
     }
 
     pub fn kv_get_raw(&self, db: DbId, key: &[u8]) -> Result<Option<Vec<u8>>> {

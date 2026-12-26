@@ -36,22 +36,6 @@ pub(crate) fn candidate(db: DbId, key: &[u8]) -> Option<u64> {
     .then(|| u64::from_be_bytes(key[3..].try_into().unwrap()))
 }
 
-#[derive(Default)]
-pub(crate) struct Changes {
-    pub previous: Option<Hash>,
-    pub accounts: BTreeSet<u64>,
-}
-impl Changes {
-    pub fn record(&mut self, db: DbId, key: &[u8]) {
-        if self.previous.is_none() {
-            return;
-        }
-        if let Some(account) = candidate(db, key) {
-            self.accounts.insert(account);
-        }
-    }
-}
-
 /// What the ends of blocks have done on this thread since it started:
 /// running totals, each thread its own.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -525,21 +509,32 @@ fn own(error: Error) -> Error {
     }
 }
 
-/// The end of a block: the leaf of each account whose code row or row of
-/// code entries the block wrote is made again from those two rows, the
-/// tree's rows are put, and the root is the one the block's header
-/// carries. A block that wrote no such row reads nothing and has the root
-/// of the block before.
-pub(crate) fn finish(db: &Database, changes: Changes) -> Result<Option<Hash>> {
-    let Some(previous) = changes.previous else {
+/// The end of a block. `accounts` are those whose code row or row of code
+/// entries a transaction the block kept put or removed
+/// (`Database::take_deployment_candidates`): the leaf of each is made
+/// again from those two rows, the tree's rows that change are put or
+/// removed, and the root is the one the block's header carries. `previous`
+/// is the root in the header of the block before.
+///
+/// WHAT IT COSTS IS BOUNDED BY THOSE ACCOUNTS. A block with none reads
+/// nothing, writes nothing and has the root of the block before.
+/// Otherwise: one read of the root row and at most one write of it; and
+/// for each account two row reads (its code row, its row of code
+/// entries), at most 64 reads of forks, one write of its leaf's row and
+/// at most 64 writes of forks. An account whose leaf is as it was writes
+/// nothing. [`work`] counts all of it.
+pub(crate) fn finish(
+    db: &Database,
+    previous: Option<Hash>,
+    accounts: &BTreeSet<u64>,
+) -> Result<Option<Hash>> {
+    let Some(previous) = previous else {
         return Ok(None);
     };
-    if changes.accounts.is_empty() {
+    if accounts.is_empty() {
         return Ok(Some(previous));
     }
-    apply(db, previous, &changes.accounts)
-        .map(Some)
-        .map_err(own)
+    apply(db, previous, accounts).map(Some).map_err(own)
 }
 
 #[cfg(test)]
@@ -723,13 +718,6 @@ mod tests {
         ] {
             assert_eq!(candidate(db, &key), None, "{db:?} {key:02x?}");
         }
-        let mut changes = Changes::default();
-        changes.record(DbId::Native, &code);
-        assert!(changes.accounts.is_empty());
-        changes.previous = Some(empty());
-        changes.record(DbId::Native, &code);
-        changes.record(DbId::Native, &entries);
-        assert_eq!(changes.accounts, BTreeSet::from([a.value]));
     }
 
     fn unhex(text: &str) -> Vec<u8> {
