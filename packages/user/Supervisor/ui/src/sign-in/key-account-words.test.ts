@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 
 import { chooserOther, chooserRow } from "./chooser-row";
 import { noPasskeyNotice, sendingWords } from "./no-passkey";
-import { inUseWords, notItsKeyNotice } from "./not-its-key";
+import { inUseWords, keyOfferWords, notItsKeyNotice } from "./not-its-key";
 import { HAS_PASSKEY_KEY, notePasskeyUsed } from "./passkey-hint";
 
 /** Signed out of the dock: each is listed, and its row logs in. */
@@ -91,6 +91,21 @@ describe("what the first screen says when what was used does not control the acc
     });
     it("a passkey made for an account of another network: nothing is said of whose it is, as before", () => {
         expect(notItsKeyNotice("pat", false, { account: "kay", here: false })).toBe("pat is taken, and this passkey does not control it.");
+    });
+});
+
+describe("the account step's offer to whoever holds the owner key of an account that what was used does not control (`keyOfferWords`)", () => {
+    it("a passkey was used: the line under the title is word for word as before", () => {
+        expect(keyOfferWords("pat", false).lede).toBe("If you hold the owner key of pat, you can let this passkey sign for it. The owner key stays where it is and keeps control of the account.");
+    });
+    it("a passkey was used: the first step is word for word as before", () => {
+        expect(keyOfferWords("pat", false).step1).toBe("1. Save this file. It holds only this passkey's public signing key for the account.");
+    });
+    it("A SECRET KEY WAS TYPED: the line under the title names the key that would sign", () => {
+        expect(keyOfferWords("pat", true).lede).toBe("If you hold the owner key of pat, you can let this secret key sign for it. The owner key stays where it is and keeps control of the account.");
+    });
+    it("A SECRET KEY WAS TYPED: the first step says whose signing key the file holds", () => {
+        expect(keyOfferWords("pat", true).step1).toBe("1. Save this file. It holds only the public signing key this secret key makes for the account.");
     });
 });
 
