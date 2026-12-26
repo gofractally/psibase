@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { isRoute } from "./desk";
-import { WORD_BYTES, askPage, canonicalOf, goRuling, mayBeFolder, servedAs, withSlash, keysOpens, leftWords, pathAsRead, pathSaid, posts, slotAsked, slotHello, slotKeysReady, slotLoaded, slotMade, slotWaited, wordOf, type Slot } from "./slot";
+import { WORD_BYTES, askPage, canonicalOf, goRuling, mayBeFolder, servedAs, withSlash, keysOpens, leftWords, pathAsRead, pathSaid, posts, slotAsked, slotHello, slotKeysNotHere, slotKeysReady, slotLoaded, slotMade, slotWaited, wordOf, type Slot } from "./slot";
 
 const OWN = "https://notes.net.example";
 const OTHER = "https://supervisor.net.example";
@@ -183,6 +183,45 @@ describe("what a slot may show", () => {
             expect(slotWaited(step(opened, "ready:k")).cover).toBe("silent");
             expect(slotWaited(step(step(opened, "hello:w"), "ready:k")).cover).toBeUndefined();
             expect(step(step(slotWaited(opened), "hello:w"), "ready:k").cover).toBeUndefined();
+        });
+
+        // THE PAGE SAYS ITS KEYS ARE NOT IN THE FRAME (`keys-not-here`, gofractally/psibase#3338): whether the dock
+        // takes that word. What it then does is desk.ts `keysElsewhere`.
+        describe("keys-not-here", () => {
+            /** The keys slot with its hello taken: the dock has posted keys-open with "k". */
+            const told = step(opened, "hello:w");
+
+            it("is taken from the keys slot, at the app's origin, with the word of the dock's keys-open", () => {
+                // FAULT: the page's word is never taken, and the stage waits over a frame that draws nothing.
+                expect(slotKeysNotHere(told, OWN, OWN, "k")).toBe(true);
+            });
+
+            it("and after keys-ready with that word too: the page found later that it has nothing of the keys to draw", () => {
+                // FAULT: the cover stays lifted over a document that hid itself again, and nothing takes the tab.
+                expect(slotKeysNotHere(step(told, "ready:k"), OWN, OWN, "k")).toBe(true);
+            });
+
+            it("is nothing from another origin", () => {
+                // FAULT: a document of another origin in that frame sends the tab to the sign-in page.
+                expect(slotKeysNotHere(told, OTHER, OWN, "k")).toBe(false);
+            });
+
+            it("is nothing with the load's word, or any word that is not the keys-open's", () => {
+                // FAULT: whoever is in the keys slot sends the tab away without the dock's word.
+                expect(["w", "x"].map((word) => slotKeysNotHere(told, OWN, OWN, word))).toEqual([false, false]);
+            });
+
+            it("is nothing in a slot that was sent no keys-open (every app's), with no word or with its own", () => {
+                // FAULT: an app's page sends the tab to the sign-in page by saying keys-not-here.
+                expect([undefined, "w"].map((word) => slotKeysNotHere(run("load", "hello:w"), OWN, OWN, word))).toEqual([false, false]);
+            });
+
+            it("is nothing once that frame has loaded again: the word is dead, answered or not", () => {
+                // FAULT: a document that replaced the keys page in its frame still speaks with the word it answered.
+                expect(slotKeysNotHere(slotLoaded(step(told, "ready:k")), OWN, OWN, "k")).toBe(false);
+                // FAULT: or with the word that was never answered.
+                expect(slotKeysNotHere(slotLoaded(told), OWN, OWN, "k")).toBe(false);
+            });
         });
     });
 

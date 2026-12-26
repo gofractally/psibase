@@ -84,20 +84,19 @@ interface invitee {
 
     /// Returns whether or not an invite is available for the active application
     ///
-    /// Where the invite has to be read from the node and that read FAILS, this call STOPS
-    ///   (the plugin traps and the caller is not answered) with the plugin's words for the
-    ///   failure: it has no `result` to say a failure with, and `false` would say that
-    ///   there is no invite when none was read.
-    is-active-invite: func() -> bool;
+    /// Where the invite has to be read from the node and that read FAILS, the answer is the
+    ///   error, in the plugin's words for the failure. It is never `false`: that would say
+    ///   that there is no invite when none was read.
+    is-active-invite: func() -> result<bool, error>;
 
     /// If there is an invite available for the active application, reject it.
-    /// This will make it unavailable on this device unless and until it 
+    /// This will make it unavailable on this device unless and until it
     ///   is re-imported.
     ///
-    /// Where the invite has to be read from the node and that read FAILS, this call STOPS
-    ///   (the plugin traps and the caller is not answered) with the plugin's words for the
-    ///   failure: it has no `result` to say a failure with, and nothing is rejected.
-    reject-active-invite: func();
+    /// Where the invite has to be read from the node and that read FAILS, the answer is the
+    ///   error, in the plugin's words for the failure, and nothing is rejected. A caller
+    ///   that is not allowed to reject is answered an error too.
+    reject-active-invite: func() -> result<_, error>;
 }
 
 /// Interface that makes authorized queries to this app's http server.

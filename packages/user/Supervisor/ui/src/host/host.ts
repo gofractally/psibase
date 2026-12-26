@@ -44,7 +44,7 @@ import { readVerifiers } from "./verifiers";
 import { PQL, door } from "./door";
 import type { Compiled, Pql } from "./pql";
 import { type EventSocket, type EventSocketDeps, PREPARED_MS, type SocketState, createEventSocket, failure } from "./events";
-import { MAY_ONLY_READ } from "./failure";
+import { type KeyNeeded, MAY_ONLY_READ, keyNeededOf, wasSent } from "./failure";
 import { refusedQuery } from "./refused-query";
 import { FLOOR_STATED_MS } from "./floor-record";
 import { DOCK_APP } from "./origin";
@@ -62,13 +62,28 @@ import { isVaultKeyMethod, vaultKeyAnswer, vaultKeyRequest } from "./vault-keys"
 import { AskBounds, KEY_DIRECTORY, KEY_HELD, firstContactOf, keyAskAnswer, keyAskNames, keyAskRequest } from "./key-ask";
 import { type PublishKind, Publications, balanceQuery, billingOf, billingQuery, fuelOf } from "./publications";
 import type { SubscribedStore } from "./subscribed";
+import { startWithRoom } from "./room";
 import { SITE_FILTERS, pluginMayHaveChanged } from "./site-changed";
 import { compilePlugin, startPlugin } from "./wasm-module";
 
 // What a page is told. (The same shapes as common-lib's client-plugin.ts.)
 export type HostStatus = "starting" | "live" | "stale" | "not live";
 export type HostState = { status: HostStatus; reason: string; user: string; service: string; session: number };
-export type HostErrorCode = "bad-arguments" | "no-method" | "timeout" | "session-ended" | "another-account" | "unavailable";
+export type HostErrorCode =
+    | "bad-arguments"
+    | "no-method"
+    | "timeout"
+    | "session-ended"
+    | "another-account"
+    | "unavailable"
+    /** The call had to be signed and this device could not sign as the account (its vault is locked, or keeps no key the network takes): nothing was sent. `keyNeededWords`. */
+    | "key-needed";
+/**
+ * WHAT A PAGE IS ANSWERED where its call had to be signed and the vault would not sign for the account on this device
+ * (gofractally/psibase#2905): the host's own sentence, with the code `key-needed`, whatever the plugin made of the
+ * refusal. It says that nothing was sent and that it can be done again. No `needs-user:` is in it.
+ */
+export const keyNeededWords = (account: string) => `Not sent. Use your passkey for ${account} on this device, then do it again.`;
 export type Payload =
     | { kind: "state"; state: HostState }
     /** `beside`: the result's byte values, as BYTES, for a call that was made with its own beside it. */
@@ -127,6 +142,19 @@ export type Payload =
     | { kind: "dock-unpublished"; session: number; why: string }
     /** TO THE DOCK ONLY: that request is decided (the plugin said so); the page shown for it is taken away. */
     | { kind: "dock-dismiss"; session: number; app: string; request: string }
+    /**
+     * TO THE DOCK ONLY, on the channel of the page whose call it was (gofractally/psibase#2905): THIS DEVICE COULD NOT
+     * SIGN FOR THE ACCOUNT. `why` "locked": its vault is locked here; "no-key": the vault keeps no key the network
+     * takes for it. Said AFTER that page's call was answered (`key-needed`, `keyNeededWords`), once for each such
+     * call, and never for a transaction sent in the background. `enter`: the request of the vault's frame for its own
+     * page, where the browser keeps the vault apart under these pages, as it came and in the form of one. No account
+     * is named: it is the dock's own. The dock leads the person to their passkey (Home `key-round.ts`).
+     * `why` "": A TRANSACTION OF THE ACCOUNT WAS SIGNED on this device for a page the dock carries. Said for EVERY
+     * transaction the person made in such a page that this device signed (applied, or sent and then refused by the
+     * network), on that page's channel. This host keeps no count of it: a host is shared by tabs, and "once" is the
+     * dock's to hold, in each tab.
+     */
+    | { kind: "dock-key-needed"; session: number; why: "locked" | "no-key" | ""; enter?: string }
     /**
      * TO THE DOCK ONLY, on the channel of the page whose call asks (../../../BACKGROUND-SEND.md): `app`'s plugin
      * asks whether it may send its own transactions in the background, the person was never asked, and the call
@@ -337,6 +365,11 @@ export type HostDeps = {
     broker(): Promise<WebAssembly.Module>;
     /** The app's `/client/client-plugin.wasm`; nothing if it has none. */
     loadPlugin(app: string): Promise<WebAssembly.Module | Response | undefined>;
+    /**
+     * Has the pages of this host make room for a Wasm memory (./room.ts): resolves when each has, or is gone. Asked
+     * when a start was refused for want of one. Absent: the host runs in the page itself, and nobody is asked.
+     */
+    makeRoom?(): Promise<void>;
     /**
      * THE SAME FILE ASKED FOR AGAIN, by a host that knows what the node gave last (`ClientHost.fresh`). `tag`: the
      * content id that came with the file its plugin runs from (its `ETag`), sent as `If-None-Match`: the node then
@@ -665,6 +698,14 @@ export class ClientHost {
      * plugin's id for its own record, noted when the broker told of the `present` that was not shown.
      */
     private refused = new Map<number, { app: string; request: string }>();
+    /**
+     * THIS DEVICE COULD NOT SIGN FOR THE ACCOUNT (gofractally/psibase#2905): the page's call at the root of a chain →
+     * what the vault's refusal said (./failure.ts `KeyNeeded`). Noted when the signing step refused the call's
+     * transaction (`submit`), taken when that call is answered (`carryOut`): the page is answered `key-needed` in the
+     * host's own sentence, and AFTER that the dock is told on that page's channel (`sayKeyNeeded`). Let go with the
+     * call wherever a call is let go. Nothing of the transaction is in it, and nothing is sent again from it.
+     */
+    private keyRefused = new Map<number, KeyNeeded>();
     /** A hop offered to a page: its token → the page, where it leads, and until when. */
     private hops = new Map<string, { channel: Channel; app: string; request: string; until: number }>();
     private subs = new Map<number, Sub>();
@@ -677,6 +718,8 @@ export class ClientHost {
      */
     private socketSpoke = false;
     private head = 0;
+    /** The time of `head`, seconds since 1970; none while there is no head. */
+    private headTime: number | null = null;
     /** The event socket's connection was lost since it last spoke (see `events`, the state handler). */
     private wasLost = false;
     private timer: unknown;
@@ -900,6 +943,7 @@ export class ClientHost {
             if (open.channel === channel) {
                 this.open.delete(request);
                 this.refused.delete(request);
+                this.keyRefused.delete(request);
             }
         for (const [token, hop] of this.hops) if (hop.channel === channel) this.hops.delete(token);
         // What the dock was showing for this page's requests is nobody's to decide any more.
@@ -1150,10 +1194,21 @@ export class ClientHost {
 
     // --------------------------------------------------------- plugins
 
+    /**
+     * The host's own start: the broker, once. A START THAT FAILED IS NOT KEPT (gofractally/psibase#3153): whoever
+     * was waiting for it gets that one failure, and the next ask starts anew. Kept, it answered every later ask of
+     * the host's life with the words of the first failure, whatever had changed since: a person's "Try again" could
+     * start nothing, and only loading the tab again helped. Nothing starts it by the clock: an ask does.
+     */
     private start(): Promise<void> {
-        return (this.starting ??= this.deps
+        if (this.starting) return this.starting;
+        const starting = this.deps
             .broker()
-            .then((module) => Broker.start(module, this.deps.told ?? this.deps.user, this.deps.chain, (line) => this.deps.log(`[broker] ${line}`)))
+            .then((module) =>
+                this.withRoom("the host's own start", () =>
+                    Broker.start(module, this.deps.told ?? this.deps.user, this.deps.chain, (line) => this.deps.log(`[broker] ${line}`)),
+                ),
+            )
             .then((broker) => {
                 this.broker = broker;
                 // A signed-in user's fuel is kept up by the resource app's plugin, asked by the broker itself.
@@ -1165,7 +1220,28 @@ export class ClientHost {
                 // addresses it (`load_plugin` below): one app's plugin calls another's whether or
                 // not the user has that app's page open.
                 broker.loadsPlugins();
-            }));
+            });
+        this.starting = starting;
+        starting.catch(() => {
+            if (this.starting === starting) this.starting = undefined;
+        });
+        return starting;
+    }
+
+    /**
+     * One start of a Wasm module (the broker's, a plugin's), with room made for it where the engine refused it for
+     * want of a memory (./room.ts): the pages are asked, and the start is tried again, a bounded number of times.
+     */
+    private withRoom<T>(what: string, start: () => Promise<T>): Promise<T> {
+        const makeRoom = this.deps.makeRoom;
+        return startWithRoom(
+            start,
+            makeRoom &&
+                (() => {
+                    this.deps.log(`${what} was refused for want of a Wasm memory: the pages are asked to make room`);
+                    return makeRoom();
+                }),
+        );
     }
 
     /** Starts `app`'s client plugin once. False: the app has none. */
@@ -1222,12 +1298,13 @@ export class ClientHost {
      * that one as it adds this (what it was to answer fails as `instance-ended`, what it had asked is forgotten)
      * and tells this host nothing of what the ended instance had asked of it: that is dropped here (`instanceOver`).
      * THROWS, WITH NOTHING CHANGED, where the file is no client plugin, is of a contract this host does not run, or
-     * has a schema the broker cannot read: what ran still runs.
+     * has a schema the broker cannot read: what ran still runs. A start the engine refused for want of a Wasm memory
+     * is tried again once the pages have made room (`withRoom`), for a first start and for a replacement alike.
      */
     private async run(app: string, source: WebAssembly.Module | Response, asOf: number) {
         const tag = source instanceof WebAssembly.Module ? undefined : source.headers.get("ETag") || undefined;
         const module = source instanceof WebAssembly.Module ? source : await compilePlugin(app, source);
-        const running = await startPlugin(app, module, (line) => this.deps.log(`[${app}] ${line}`), this.deps.now);
+        const running = await this.withRoom(`the start of ${app}'s plugin`, () => startPlugin(app, module, (line) => this.deps.log(`[${app}] ${line}`), this.deps.now));
         const schema = running.schema();
         const outcome = this.broker!.addPlugin(app, running, this.deps.now());
         if (outcome.error != null) throw new Error(outcome.error);
@@ -1402,6 +1479,7 @@ export class ClientHost {
             if (open.channel.app !== app) continue;
             this.open.delete(request);
             this.refused.delete(request);
+            this.keyRefused.delete(request);
             if (open.live) {
                 this.lives.get(open.channel)?.delete(open.id);
                 open.channel.send({ kind: "live-end", id: open.id, message: words });
@@ -1587,15 +1665,32 @@ export class ClientHost {
                     continue;
                 }
                 this.open.delete(message.inReplyTo);
+                // THIS DEVICE COULD NOT SIGN FOR THE ACCOUNT in this call (`keyRefused`, noted where the signing step
+                // refused its transaction; gofractally/psibase#2905). THE DOCK IS TOLD AFTER THE PAGE IS ANSWERED,
+                // whatever the answer is (`told`): nobody is moved from under a call that still waits.
+                const key = this.keyRefused.get(message.inReplyTo);
+                this.keyRefused.delete(message.inReplyTo);
+                const told = () => {
+                    if (key) this.sayKeyNeeded(asked.channel, key);
+                };
                 if (message.method === "next") {
                     // A CALL IS ANSWERED ONCE. What answers more than once is opened as a live query; the plugin
                     // that began to answer this one so is told that nobody waits.
                     this.refused.delete(message.inReplyTo);
                     asked.channel.send({ kind: "reply", id: asked.id, ok: false, source: "host", message: `${app}'s plugin answers this more than once: a page opens it as a live query` });
+                    told();
                     if (this.broker && !this.ended) this.process(this.broker.cancel(app, message.inReplyTo, this.deps.now()));
                     continue;
                 }
-                if (message.method === "error") {
+                if (message.method === "error" && key) {
+                    // THE HOST'S OWN ANSWER, whatever the plugin made of the refusal: one sentence that says nothing
+                    // was sent and that it can be done again, with the code `key-needed`. The supervisor's text for
+                    // its plugins (`needs-user: ...`) does not reach the person, and no hop is offered: there is no
+                    // approval page to go to.
+                    this.refused.delete(message.inReplyTo);
+                    asked.channel.send({ kind: "reply", id: asked.id, ok: false, source: "host", code: "key-needed", message: keyNeededWords(this.deps.user) });
+                    told();
+                } else if (message.method === "error") {
                     let text: string;
                     try {
                         text = String(JSON.parse(message.json));
@@ -1624,14 +1719,21 @@ export class ClientHost {
                     const body = this.deps.pql?.displayAccounts(app, message.json, this.floorOf([asked.channel])) ?? message.json;
                     // (The result's byte values, where the call was made with its own beside it, go with the JSON.)
                     const beside = message.beside ? { beside: message.beside } : {};
-                    const send = (json: string) => asked.channel.send({ kind: "reply", id: asked.id, ok: true, json, ...beside });
+                    // (A plugin that answers its page as done after the signing step refused is not overruled; the dock is told all the same, after the answer.)
+                    const send = (json: string) => {
+                        asked.channel.send({ kind: "reply", id: asked.id, ok: true, json, ...beside });
+                        told();
+                    };
                     if (typeof body === "string") send(body);
                     else {
                         const epoch = this.epoch;
-                        const unavailable = () => asked.channel.send({
-                            kind: "reply", id: asked.id, ok: false, source: "host", code: "unavailable",
-                            message: "Could not verify the account names in this result. Check your activity before retrying.",
-                        });
+                        const unavailable = () => {
+                            asked.channel.send({
+                                kind: "reply", id: asked.id, ok: false, source: "host", code: "unavailable",
+                                message: "Could not verify the account names in this result. Check your activity before retrying.",
+                            });
+                            told();
+                        };
                         void body.then((json) => {
                             if (this.channels.has(asked.channel)) {
                                 if (epoch === this.epoch) send(json);
@@ -1727,6 +1829,31 @@ export class ClientHost {
             return;
         }
         if (typeof request === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(request)) this.refused.set(call.root, { app: call.app, request });
+    }
+
+    /**
+     * THE DOCK IS TOLD THAT THIS DEVICE COULD NOT SIGN FOR THE ACCOUNT (gofractally/psibase#2905), on the channel of
+     * the page whose call it was and on no other; `carryOut` calls this AFTER that page was answered. Only a page the
+     * dock carries has a dock to tell (`isDocked`: a page at its own address is led by nobody, and the terminal
+     * page's channel is not one the dock leads for), and only while that page is still there. No account is named:
+     * it can only be the dock's own. The dock leads the person to their passkey; this host does nothing more, and
+     * sends nothing again.
+     */
+    private sayKeyNeeded(page: Channel, key: KeyNeeded) {
+        if (!isDocked(page) || !this.channels.has(page)) return;
+        page.send({ kind: "dock-key-needed", session: this.deps.session, why: key.why, ...(key.enter === undefined ? {} : { enter: key.enter }) });
+    }
+
+    /**
+     * THE DOCK IS TOLD THAT THIS DEVICE SIGNED A TRANSACTION OF THE ACCOUNT (`why` ""), on the channel of the page
+     * the person made it in: FOR EVERY SUCH TRANSACTION. NOTHING IS KEPT OF HAVING SAID IT: this host is shared by
+     * tabs, and a count spent by one tab's transaction would leave another tab's dock unheard for good. The dock lets
+     * its "once" go by it and by nothing else, and is the same however often it hears it. Never for a transaction
+     * sent in the background (the caller's to hold), nor for a page the dock does not lead for.
+     */
+    private saySigned(page: Channel) {
+        if (!isDocked(page) || !this.channels.has(page)) return;
+        page.send({ kind: "dock-key-needed", session: this.deps.session, why: "" });
     }
 
     private hostCall(call: HostCall) {
@@ -1881,9 +2008,23 @@ export class ClientHost {
                             (applied) => {
                                 // (Nothing is read for it: the read before the next append finds what the rows hold.)
                                 publications.applied(added);
+                                // (The person's own transaction was signed here: the dock is told, each time. `saySigned`.)
+                                if (!background) this.saySigned(channel);
                                 return applied;
                             },
                             async (e) => {
+                                // THE VAULT WOULD NOT SIGN FOR THE ACCOUNT ON THIS DEVICE (the failure's MARK, never
+                                // its text: ./failure.ts `keyNeededOf`): noted for the page's call at the root, which
+                                // is answered `key-needed` when its plugin ends it, and then the dock is told
+                                // (`carryOut`). Nothing of the transaction is kept: it was handed on once, and is
+                                // sent by nobody again. A TRANSACTION SENT IN THE BACKGROUND has no page's call at
+                                // its root (`call.root` is 0, and no call is open under that number): nothing is
+                                // noted, and nobody is told or led for what nobody pressed for.
+                                const key = keyNeededOf(e);
+                                const root = key ? this.open.get(call.root) : undefined;
+                                if (key && root && !root.live) this.keyRefused.set(call.root, key);
+                                // (Signed and sent, and then refused by the network: it WAS signed here.)
+                                else if (!background && wasSent(e)) this.saySigned(channel);
                                 // IT DID NOT APPLY: what it carried stays pending, and nothing is sent a second time.
                                 // Where THE CHAIN refused it, it is not added again for a day (the user's retry goes
                                 // without it); a refusal before anything was pushed (the check's, the vault's) marks
@@ -2982,10 +3123,11 @@ export class ClientHost {
     // On a cache miss the first answer waits for Accounts. Events and later
     // answers on this subscription stay ordered. Never stall another app or
     // deliver to a replacement subscription if this one has ended.
-    private next(number: number, sub: Sub, block: number, answer: Uint8Array | Promise<Uint8Array> | null, events: string[]) {
+    // `time`: the block's, seconds since 1970; none where the host does not know it.
+    private next(number: number, sub: Sub, block: number, time: number | null, answer: Uint8Array | Promise<Uint8Array> | null, events: string[]) {
         const send = (bytes: Uint8Array | null) => {
             if (this.subs.get(number) === sub)
-                this.reply(sub.call, "next", { block, answer: bytes && toHex(bytes), events });
+                this.reply(sub.call, "next", { block, answer: bytes && toHex(bytes), events, time });
         };
         if (!sub.pending && !(answer instanceof Promise)) return send(answer);
         const failed = () => {
@@ -3055,7 +3197,10 @@ export class ClientHost {
                     }
                     this.socketState = state;
                     if (state.status !== "connecting") this.socketSpoke = true;
-                    if (state.status !== "live") this.head = 0;
+                    if (state.status !== "live") {
+                        this.head = 0;
+                        this.headTime = null;
+                    }
                     // THE PAGES ARE TOLD WHAT CHANGED FOR THEM, and nothing twice: not the first connection being made,
                     // and not "live" when it is subscribed (`socketWord`). (Told both, a page saw "starting, live" a
                     // second time at every load, and whoever asks once at each "live" asked twice.)
@@ -3065,14 +3210,15 @@ export class ClientHost {
                         if (this.plugins.has(channel.app) && !this.apart.has(channel))
                             channel.send({ kind: "state", state: this.stateTo(channel) });
                 },
-                head: (block) => {
+                head: (block, time) => {
                     this.head = block;
+                    this.headTime = time;
                     this.saw(block);
                     // The block moved on for everybody, also for those it held nothing for.
                     for (const [number, sub] of [...this.subs]) {
                         if (keptLong(sub, this.deps.now())) this.failedSubs.delete(sub.app);
                         if (sub.answered !== undefined && block > sub.answered && tellsOf(sub, block, 0))
-                            this.next(number, sub, block, null, []);
+                            this.next(number, sub, block, time, null, []);
                     }
                 },
                 answer: (number, block, status, body) => {
@@ -3111,9 +3257,10 @@ export class ClientHost {
                     this.raise(this.pagesFor(sub.app, 0), block);
                     // (That it was answered does not yet say it was of use to the plugin: `letGo`.)
                     sub.at = this.deps.now();
-                    this.next(number, sub, block, answer, []);
+                    // An answer says its block and not when that was: the time is known only if it is the head's block.
+                    this.next(number, sub, block, block === this.head ? this.headTime : null, answer, []);
                 },
-                events: (number, block, bodies) => {
+                events: (number, block, time, bodies) => {
                     const sub = this.subs.get(number);
                     if (sub?.answered === undefined) return;
                     // AN EVENT OF BLOCK `block` IS DELIVERED: the floor of every page view open now rises to
@@ -3125,7 +3272,7 @@ export class ClientHost {
                     if (bodies.length > 0) this.raise(this.channels, block);
                     // (A notice with nothing in it, of a block the subscriber was told of already, is not said again.)
                     if (!tellsOf(sub, block, bodies.length)) return;
-                    this.next(number, sub, block, null, bodies.map(toHex));
+                    this.next(number, sub, block, time, null, bodies.map(toHex));
                 },
                 // The chain switched forks: what was held of the other branch is no floor (the socket ends the subscriptions itself),
                 // and what each app's file was known to be of, and what was told of its site, were of that branch.
@@ -3268,7 +3415,7 @@ export class ClientHost {
             // nothing is asked of the node for it.
             this.events().start();
             this.subs.set(sub, { call: call.id, app: call.app, answered: this.head, head: true, told: this.head, request: "" });
-            return this.reply(call.id, "next", { block: this.head, answer: "", events: [] });
+            return this.reply(call.id, "next", { block: this.head, answer: "", events: [], time: this.headTime });
         }
         const asks = sameAs(request);
         if (!this.deps.user) {
@@ -3287,7 +3434,7 @@ export class ClientHost {
         if (request.content_type !== GRAPHQL && to?.method !== "POST")
             return this.fail(call.id, failure("host", `the event socket does not carry ${request.content_type}`));
         let query: string | Uint8Array = to ? fromHex(request.body) : new TextDecoder().decode(fromHex(request.body));
-        let queryDoor = to ? { target: to.path, contentType: to.contentType ?? "application/octet-stream" } : undefined;
+        let queryDoor = to ? { target: to.path, contentType: to.contentType ?? PQL } : undefined;
         // GraphQL text for a service that takes pql is compiled here, as for a read (pql.ts): the
         // compiled query goes to `/pql`, and its answer is read back into a GraphQL answer when it comes.
         let compiled: Compiled | undefined;
@@ -3307,7 +3454,7 @@ export class ClientHost {
                         compiled = made;
                         query = made.body;
                         const pql = door(PQL)!;
-                        queryDoor = { target: pql.path, contentType: pql.contentType ?? "application/octet-stream" };
+                        queryDoor = { target: pql.path, contentType: pql.contentType ?? PQL };
                     }
                     start();
                 },

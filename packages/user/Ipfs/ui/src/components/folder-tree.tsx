@@ -77,11 +77,9 @@ export const FolderTree = ({ account, mine, tree, path, onGo, onMoveRow, onDropF
                         <ChevronRight className="text-muted-foreground size-3.5 shrink-0" aria-hidden />
                     )}
                     <span className="truncate">{label}</span>
+                    {/* Where the website's files are kept. Not whether the site is shown: the page does not read what is published. */}
                     {folder === "/site" && (
-                        <span className="ml-1 flex shrink-0 items-center gap-1 text-xs font-normal text-emerald-600 dark:text-emerald-400">
-                            <span aria-hidden className="size-1.5 rounded-full bg-current" />
-                            live
-                        </span>
+                        <span className="text-muted-foreground ml-1 shrink-0 text-xs font-normal">website</span>
                     )}
                 </button>
                 {open && inner.length > 0 && (

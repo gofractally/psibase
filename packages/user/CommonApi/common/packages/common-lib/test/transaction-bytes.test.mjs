@@ -30,6 +30,7 @@ const {
     packTransaction,
     pairInForce,
     pairMayChange,
+    readSignedTransaction,
     readSigningHead,
     readTapos,
     readTransaction,
@@ -217,6 +218,92 @@ test("the outer record is a packed transaction and its proofs, as bytes written 
 test("the outer record packs to the file's bytes: every case of its list (no proof, one, two, an empty one, an empty one before another)", () => {
     for (const c of signed.signedTransaction) assert.equal(hex(packSignedTransaction(bytes(c.transaction), c.proofs.map(bytes))), c.packed, c.name);
 });
+
+// ---- the outer record, read back: the twin of `packSignedTransaction`, held to the same list of the file ----
+
+test("the outer record is read from the file's bytes: the packed transaction and the proofs of every case of its list, as bytes", () => {
+    for (const c of signed.signedTransaction) {
+        const read = readSignedTransaction(bytes(c.packed));
+        assert.ok(read.transaction instanceof Uint8Array && read.proofs.every((proof) => proof instanceof Uint8Array), c.name);
+        assert.deepEqual({ transaction: hex(read.transaction), proofs: read.proofs.map(hex) }, { transaction: c.transaction, proofs: c.proofs }, c.name);
+    }
+});
+
+test("what is packed is read back and packs again to the same bytes; the record does not look inside the transaction it carries", () => {
+    // Made up: bytes that are no transaction (the record does not look inside), no proof and several, empty ones first, between and last.
+    const made = [
+        { transaction: "", proofs: [] },
+        { transaction: "ff", proofs: [""] },
+        { transaction: "0102030405", proofs: ["", "", "aa"] },
+        { transaction: "5a".repeat(300), proofs: ["11".repeat(64), "", "22".repeat(300), ""] },
+        ...signed.signedTransaction.map((c) => ({ transaction: c.transaction, proofs: c.proofs })),
+    ];
+    for (const c of made) {
+        const packed = packSignedTransaction(bytes(c.transaction), c.proofs.map(bytes));
+        const read = readSignedTransaction(packed);
+        assert.deepEqual({ transaction: hex(read.transaction), proofs: read.proofs.map(hex) }, c);
+        assert.equal(hex(packSignedTransaction(read.transaction, read.proofs)), hex(packed));
+    }
+});
+
+test("the outer record is read where it lies in a larger buffer, and what is read is its own bytes, not a view of what was given", () => {
+    const c = signed.signedTransaction.find((one) => one.proofs.length === 2);
+    const packed = bytes(c.packed);
+    // The record between other bytes of one buffer.
+    const within = Uint8Array.from([0xee, 0xee, 0xee, ...packed, 0xee, 0xee]).subarray(3, 3 + packed.length);
+    const read = readSignedTransaction(within);
+    within.fill(0);
+    assert.deepEqual({ transaction: hex(read.transaction), proofs: read.proofs.map(hex) }, { transaction: c.transaction, proofs: c.proofs });
+});
+
+// What `packSignedTransaction` could not have written is no signed transaction. A record has no lengths: each member ends
+// where the next begins, and the last where the bytes end. So a byte after the last proof is a byte of that proof, and
+// the bytes that are too many are those that are no member's: after a record with no proof, before the transaction,
+// in a list's table. One test for each, so that a reader that lets one through shows which.
+const place = (n) => Uint8Array.of(n & 0xff, (n >> 8) & 0xff, (n >> 16) & 0xff, n >>> 24);
+const notSigned = () => {
+    const [none, one, two] = [0, 1, 2].map((proofs) => signed.signedTransaction.find((c) => c.proofs.length === proofs && c.proofs.every((proof) => proof !== "")));
+    const record = (c) => bytes(c.packed);
+    const transaction = (c) => bytes(c.transaction);
+    /** The proofs of a case as they are packed: what follows the fixed part (12 bytes with its heading) and the transaction. */
+    const list = (c) => record(c).subarray(12 + transaction(c).length);
+    /** The record of a case with other places in its fixed part: the transaction's and the proofs', counted from the fixed part's start. */
+    const placed = (c, transactionAt, proofsAt, between = []) => Uint8Array.from([...place(8), ...place(transactionAt), ...place(proofsAt), ...between, ...transaction(c), ...list(c)]);
+    /**
+     * A case with the record's third member, `subjectiveData`, as the format writes it (external/psio/docs/pssz-spec.md,
+     * 5.1.1 and 5.5.2): a fixed part of 12, three places, and after the proofs one byte (1: present, 0: absent) and the member.
+     */
+    const withSubjective = (c, member) => {
+        const proofsAt = 12 + transaction(c).length;
+        return Uint8Array.from([...place(12), ...place(12), ...place(proofsAt), ...place(proofsAt + list(c).length), ...transaction(c), ...list(c), ...member]);
+    };
+    const proofsAt = (c) => 8 + transaction(c).length;
+    return {
+        nothing: new Uint8Array(0),
+        "cut inside its fixed part": record(one).subarray(0, 11),
+        "a heading that says another size of the fixed part than its two places": Uint8Array.from([...place(12), ...record(one).subarray(4)]),
+        // `Some([[9; 8]])`: a list of one item of 8 bytes. A pushed transaction has the member absent.
+        "it carries subjectiveData": withSubjective(one, [1, ...place(4), 9, 9, 9, 9, 9, 9, 9, 9]),
+        "subjectiveData written out as absent (absent is not written)": withSubjective(one, [0]),
+        "a spare byte before the transaction": placed(one, 9, proofsAt(one) + 1, [0xee]),
+        "the proofs' place before the transaction's": placed(one, 8, 4),
+        "the proofs' place beyond the end of the bytes": placed(none, 8, proofsAt(none) + 1),
+        "one byte after a record with no proof": Uint8Array.from([...record(none), 0]),
+        // A list of no proof is no bytes: four zero bytes are not "no place".
+        "four zero bytes after a record with no proof": Uint8Array.from([...record(none), 0, 0, 0, 0]),
+        // A table of 6 bytes: one place and a half.
+        "a list whose table is not a whole number of places": Uint8Array.from([...record(none), ...place(6), ...place(8)]),
+        "a list whose second place is before its first": Uint8Array.from([...record(two).subarray(0, 12 + transaction(two).length), ...place(8), ...place(4), ...list(two).subarray(8)]),
+        "a list whose second place is beyond the end of the bytes": Uint8Array.from([
+            ...record(two).subarray(0, 12 + transaction(two).length),
+            ...place(8),
+            ...place(list(two).length + 1),
+            ...list(two).subarray(8),
+        ]),
+    };
+};
+for (const [what, packed] of Object.entries(notSigned()))
+    test(`no signed transaction: ${what}`, () => assert.throws(() => readSignedTransaction(packed), /^Error: not a packed signed transaction$/));
 
 // ---- signed-transaction.json: the head a signer reads (claims.md, section 8) ----
 

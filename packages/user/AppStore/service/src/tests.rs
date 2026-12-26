@@ -2,6 +2,14 @@
 //! store's index and when a row stops being shown, adding and removing,
 //! the pre-added apps, and what the queries and the picture door give
 //! out (and to whom).
+//!
+//! AN APP'S SITE IS PUBLISHED HERE AS A TOOL PUBLISHES IT
+//! (gofractally/psibase#3374): whatever makes `/site` of an account's
+//! files name a folder (`upload` to that path, the file store's `deploy`)
+//! is followed by `publish`, the account's own code entry and the file
+//! store's follow in one transaction. The file store serves as an
+//! account's `site` the folder its entry names and no path, and the bytes
+//! of a listing's files are asked of it under that name.
 
 #![allow(non_snake_case)]
 
@@ -96,7 +104,41 @@ fn upload(chain: &Chain, who: AccountNumber, path: &str, files: &[(&str, &[u8])]
         .setPath(path.into(), id.clone())
         .get()
         .unwrap();
+    if path == "/site" {
+        publish(chain, who, &id);
+    }
     id
+}
+
+/// PUBLISHES the folder `id` as `who`'s pages, with the actions a tool
+/// sends once it has made `/site` name that folder
+/// (`psibase::publish_actions`, in one transaction): the account's own
+/// code entry names the folder, then the file store follows the entry.
+fn publish(chain: &Chain, who: AccountNumber, id: &str) {
+    let id = psibase::files_format::Cid::parse(id).expect("the id of a folder");
+    let mut trx = Transaction {
+        tapos: Default::default(),
+        actions: publish_actions(who, &id).to_vec(),
+        claims: vec![],
+    };
+    chain.fill_tapos(&mut trx, 2);
+    let trace = chain.push(&SignedTransaction {
+        transaction: psio::pssz::Nested::new(&trx).unwrap(),
+        proofs: Default::default(),
+        subjectiveData: None,
+    });
+    assert_eq!(trace.error_text(), None, "publishing the site of {who}");
+}
+
+/// The file store's `deploy` of the app folder at `path` (its site only),
+/// and then that folder published (`publish`), as the deploy tool sends
+/// the two.
+fn deploy_site(chain: &Chain, app: AccountNumber, path: &str, id: &str) {
+    ipfs::Wrapper::push_from(chain, app)
+        .deploy(path.into(), Vec::new(), true)
+        .get()
+        .unwrap();
+    publish(chain, app, id);
 }
 
 /// A release of an app: its folder at `path`, deployed (its site only).
@@ -117,10 +159,7 @@ fn deploy(chain: &Chain, app: AccountNumber, path: &str, page: &str, listing: bo
         files.push(("psibase.json", br#"{"account":"bare"}"#));
     }
     let id = upload(chain, app, path, &files);
-    ipfs::Wrapper::push_from(chain, app)
-        .deploy(path.into(), Vec::new(), true)
-        .get()
-        .unwrap();
+    deploy_site(chain, app, path, &id);
     id
 }
 
@@ -656,7 +695,7 @@ fn the_queries_give_cards_a_page_and_pictures_and_say_how_each_account_is_contro
         (200, "image/jpeg", PNG)
     );
     // An icon that is not drawing only is not shown at all: the card has its letter.
-    upload(
+    let rel_2 = upload(
         &chain,
         tally,
         "/rel-2",
@@ -666,9 +705,7 @@ fn the_queries_give_cards_a_page_and_pictures_and_say_how_each_account_is_contro
             ("appstore/img/banner.svg", ICON),
         ],
     );
-    ipfs::Wrapper::push_from(&chain, tally)
-        .deploy("/rel-2".into(), Vec::new(), true)
-        .get()?;
+    deploy_site(&chain, tally, "/rel-2", &rel_2);
     assert_eq!(list(&chain, tally, "/site", "Tally", "money"), "");
     chain.finish_block();
     let cards = ask(
@@ -751,11 +788,8 @@ fn a_key_types_signer_is_served_from_the_folder_it_listed_and_from_no_other_and_
             ("profile.json", PROFILE.as_bytes()),
         ];
         all.extend_from_slice(files);
-        upload(&chain, app, path, &all);
-        ipfs::Wrapper::push_from(&chain, app)
-            .deploy(path.into(), Vec::new(), true)
-            .get()
-            .unwrap();
+        let id = upload(&chain, app, path, &all);
+        deploy_site(&chain, app, path, &id);
     };
     // keya: the module as it is, a vectors file beside it (which the store
     // does not serve), and files of the same names deeper in the folder,
@@ -953,7 +987,7 @@ fn a_signer_module_is_served_up_to_one_mebibyte_and_not_a_byte_over(
         (who[3], "signer.wasm.br", &packed_over, None),
     ];
     for (app, name, stored, _) in cases {
-        upload(
+        let id = upload(
             &chain,
             app,
             "/rel-1",
@@ -964,10 +998,7 @@ fn a_signer_module_is_served_up_to_one_mebibyte_and_not_a_byte_over(
                 (name, stored),
             ],
         );
-        ipfs::Wrapper::push_from(&chain, app)
-            .deploy("/rel-1".into(), Vec::new(), true)
-            .get()
-            .unwrap();
+        deploy_site(&chain, app, "/rel-1", &id);
         assert_eq!(list(&chain, app, "/site", "A key type", "network"), "");
     }
     chain.finish_block();

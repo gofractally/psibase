@@ -99,7 +99,7 @@ namespace
 
    // The header as a later program might have it: one more member after
    // the last this program knows. What this packs is the header's bytes
-   // with a fifth place.
+   // with a sixth place.
    template <typename More>
    struct HeaderAnd
    {
@@ -116,6 +116,7 @@ namespace
       std::optional<std::vector<BlockHeaderCode>> authCode;
       std::optional<StateDeltaRef>                previousDelta;
       std::optional<DeltaSetRef>                  deltaSet;
+      std::optional<Checksum256>                  deploymentRoot;
       std::optional<More>                         more;
       PSIO_REFLECT(HeaderAnd,
                    previous,
@@ -131,6 +132,7 @@ namespace
                    authCode,
                    previousDelta,
                    deltaSet,
+                   deploymentRoot,
                    more)
    };
    template <typename More>
@@ -150,6 +152,7 @@ namespace
       out.authCode        = h.authCode;
       out.previousDelta   = h.previousDelta;
       out.deltaSet        = h.deltaSet;
+      out.deploymentRoot  = h.deploymentRoot;
       return out;
    }
 
@@ -167,25 +170,25 @@ namespace
       const char* name;
       std::vector<char> (*header)(const BlockHeader&);
    };
-   // A fifth place, which this program has no member for, after four that
+   // A sixth place, which this program has no member for, after five that
    // are packed as a later program packs them: the three tails of the
    // test on head
    const Variant variants[] = {
-       {"the fifth holds a number",
+       {"the sixth holds a number",
         [](const BlockHeader& h)
         {
            auto more = withMore<std::uint32_t>(h);
            more.more = 7;
            return psio::to_pssz(more);
         }},
-       {"the fifth holds four bytes",
+       {"the sixth holds four bytes",
         [](const BlockHeader& h)
         {
            auto more = withMore<std::vector<char>>(h);
            more.more = std::vector<char>{1, 2, 3, 4};
            return psio::to_pssz(more);
         }},
-       {"the fifth holds nothing",
+       {"the sixth holds nothing",
         [](const BlockHeader& h)
         {
            auto more = withMore<std::uint32_t>(h);
@@ -335,7 +338,7 @@ TEST_CASE("exact bytes: a block whose header has a place this program has no mem
    const auto altered = withHeader(f.plain, header);
    const auto frame   = frameOf(altered);
    REQUIRE(altered != f.plain);
-   REQUIRE(placesOf(header) == 5);
+   REQUIRE(placesOf(header) == 6);
    const std::string refusal = "block: " + std::string(notExactPssz);
 
    // A reader that skips places it does not know reads this program's

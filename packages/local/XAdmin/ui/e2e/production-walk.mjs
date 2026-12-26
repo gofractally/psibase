@@ -261,7 +261,11 @@ export const makeCertificate = (dir, host, ca) => {
     const csr = path.join(dir, "tls.csr");
     execFileSync("openssl", ["req", "-new", "-key", key, "-config", cnf, "-out", csr], { stdio: "ignore" });
     const leaf = path.join(dir, "tls.leaf.pem");
-    execFileSync("openssl", ["x509", "-req", "-in", csr, "-CA", path.join(ca, "ca.pem"), "-CAkey", path.join(ca, "ca.key"), "-CAserial", path.join(dir, "tls.srl"), "-CAcreateserial", "-days", "30", "-extfile", cnf, "-extensions", "v3_leaf", "-out", leaf], { stdio: "ignore" });
+    // SIGNED WITH SHA-256, BY NAME. Which `openssl` this is depends on the PATH of whoever runs the walk, and with
+    // no digest named the answer differs: LibreSSL 3.3 signs with an EC key as ecdsa-with-SHA1, and a client of
+    // today refuses such a leaf ("CA signature digest algorithm too weak"), which looks like a node that never
+    // answered.
+    execFileSync("openssl", ["x509", "-req", "-sha256", "-in", csr, "-CA", path.join(ca, "ca.pem"), "-CAkey", path.join(ca, "ca.key"), "-CAserial", path.join(dir, "tls.srl"), "-CAcreateserial", "-days", "30", "-extfile", cnf, "-extensions", "v3_leaf", "-out", leaf], { stdio: "ignore" });
     // What the node presents is its certificate AND the CA's after it: the
     // walk's browser trusts the CA by its key, which it finds in what the
     // node sends (`trustOnly`); every other client is given the CA's
@@ -313,16 +317,19 @@ const startNode = async () => {
         await pause(500);
     }
     expect(fs.existsSync(W.socket), `the node made no socket in 60 s: see ${W.chainDir}/node.log`);
-    // (The https listener is up with the socket; one answer shows it.)
+    // (The https listener is up with the socket; one answer shows it. WHAT THE LAST TRY FAILED WITH IS SAID: a
+    // certificate this client refuses is not a node that is silent, and the two read the same without it.)
+    let last;
     for (let i = 0; i < 40; i += 1) {
         try {
             await ask(`x-admin.${W.host}`, "/admin-login/state");
             return;
-        } catch {
+        } catch (e) {
+            last = e;
             await pause(500);
         }
     }
-    throw new Error("the node's https port did not answer");
+    throw new Error(`the node's https port did not answer (${String(last?.message ?? last).split("\n")[0].slice(0, 200)})`);
 };
 
 const stopNode = async () => {
@@ -853,13 +860,13 @@ export const partOne = async (options = {}) => {
 
     const exe = process.env.CHROME ?? path.join(os.homedir(), "Library/Caches/ms-playwright/chromium-1255/chrome-mac-arm64", "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing");
     // WALK_BROWSER=webkit: the same walk in WebKit, with a software passkey in place of a virtual device (which
-    // WebKit has none of: Vault/e2e/soft-passkey.mjs, beside this file as soft-passkey.mjs). WebKit cannot be told
+    // WebKit has none of: packages/user/Vault/e2e/soft-passkey.mjs, where every walk takes it from). WebKit cannot be told
     // one CA's key: there the node's certificate is not checked by the browser (the walk's own requests still are).
     if (process.env.WALK_BROWSER === "webkit") {
         const { webkit } = await import(process.env.PLAYWRIGHT_CORE ?? "playwright-core");
         W.browser = await webkit.launch({ headless: true });
         W.context = await W.browser.newContext({ ignoreHTTPSErrors: true });
-        W.soft = await (await import("./soft-passkey.mjs")).softPasskeys(W.context, { prf: true });
+        W.soft = await (await import("../../../../user/Vault/e2e/soft-passkey.mjs")).softPasskeys(W.context, { prf: true });
         // (Playwright's WebKit only, and not the product: see `firstContact`.)
         await firstContact(W.context);
         // (What the pages asked of the passkey is the software device's own record there.)

@@ -145,6 +145,13 @@ pub struct Wallet {
     /// of the block before; only then does the wallet hear the block. (The two plugins are two modules on one
     /// socket: which of them is handed a block first is the host's. Met on a node, 2026-12-18.)
     pub late: bool,
+    /// THE WALLET'S ANSWERS OF `heldBy` ARE ON THEIR WAY: what it would say at a block is made then (the rows as
+    /// it read them, the block its tables were at) and reaches the exchange's plugin only with
+    /// [`Host::held_arrives`], the oldest first. (The real one reads the node for each answer, one token after
+    /// another: a block or more can go by before its answer is there.)
+    pub on_its_way: bool,
+    /// Those answers: the request, the block, the answer.
+    out: Vec<(u64, u32, Vec<u8>)>,
     /// The person's balances as the wallet's tables have them, while it is `behind`.
     seen: Option<Ledger>,
     ids: u64,
@@ -486,13 +493,54 @@ pub const LONGEST_SLEEP_MS: u32 = 60_000;
 /// What a real host does with a transaction that no view's call accounts for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Gate {
-    /// clpsi (`rust/clpsi/src/driver.rs`): `submit` would have to ask and nobody is there
-    /// (`needs-user`); `submit_under` is signed on the plugin's word.
+    /// A HOST THAT SENDS IN THE BACKGROUND (`Supervisor/BACKGROUND-SEND.md`, in clpsi's words:
+    /// `rust/clpsi/src/background.rs`): `submit_under` is signed ONLY WHILE THE PERSON'S SWITCH IS ON
+    /// ([`Host::background`]), else refused ([`switched_off`], kind `host`); `submit` would have to ask
+    /// and nobody is there (`needs-user`).
     #[default]
     Terminal,
-    /// The supervisor (`Supervisor/ui/src/host/host.ts`, `pageThatAsked`): refused, whichever it is
-    /// ("no page asked for this transaction", kind `host`).
+    /// A HOST THAT SENDS NOTHING IN THE BACKGROUND, WHATEVER THE SWITCH (the browser with the app open at
+    /// its own address only, where nobody could be told of it): refused, whichever it is ("no page asked
+    /// for this transaction", kind `host`).
     Browser,
+}
+
+/// What a host says of a transaction sent in the background while the person's switch is off (clpsi's
+/// words, `rust/clpsi/src/background.rs`; kind `host`).
+pub fn switched_off(user: &str) -> String {
+    format!(
+        "no view asked for this transaction: \"Background transactions\" is not switched on for ex as {user} on this device"
+    )
+}
+
+/// What a host says of `background_ask` outside a request the app's own view made (clpsi's words; kind
+/// `host`).
+pub const ASKED_BY_NOBODY: &str =
+    "background_ask: ex asks this from its own open view, inside a request that view made: nobody is asked otherwise";
+
+/// What the person does with the host's question (`background_ask` of an app that was never asked).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Person {
+    /// "Allow": kept as on.
+    #[default]
+    Allows,
+    /// "Not now": kept as off, and nobody is asked again.
+    NotNow,
+    /// Closes it with nothing pressed: nothing is kept, and the next ask is put again.
+    Closes,
+}
+
+/// What a host hands of the answers of the plugin's own actions (`Applied.answers`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hands {
+    /// Every one, as its service packed it.
+    Answers,
+    /// NONE (`Applied.answers` is none: a node whose reply does not carry them, a host that does not hand
+    /// them on).
+    Nothing,
+    /// Entries that are NOT WHAT THE ACTIONS ANSWER (a service of another version than the plugin): one for
+    /// each action, and none can be read.
+    Unreadable,
 }
 
 pub struct Host {
@@ -537,14 +585,48 @@ pub struct Host {
     slow: Vec<(u64, u32, String)>,
     /// This many more reads are answered; then the connection is gone (`fail_reads`).
     pub fail_after: Option<usize>,
+    /// THE NODE ANSWERS A READ IN ANOTHER FORM THAN IT IS ASKED IN (a node whose services are of another
+    /// version than the plugin): the body of a read the node answers is passed through this before it is
+    /// sent (the query's text, the body). A subscription's answer is not.
+    pub reform: Option<fn(&str, String) -> String>,
     /// The device takes no write (its store is full, or gone): a table's write fails.
     pub fail_writes: bool,
+    /// The device's tables cannot be read: a table's read fails.
+    pub fail_tables: bool,
+    /// The host's answer to an applied transaction names no block (`Applied.block` is a trailing optional: a
+    /// node that does not say it).
+    pub names_no_block: bool,
+    /// WHAT THE HOST HANDS OF THE ACTIONS' ANSWERS with an applied transaction (`Applied.answers`), as the
+    /// host library has it: one entry for each action THE PLUGIN ITSELF added, in the order it added them:
+    /// the bytes that action answered, as the service packs them ([`packed_answer`]). Never an entry for an
+    /// action the wallet's plugin added.
+    pub hands: Hands,
+    /// NO REPLY COMES TO A TRANSACTION (the host's `unknown-outcome` kind: a timeout, a connection lost while
+    /// it was on its way). `Some(true)`: the chain applied it all the same; `Some(false)`: it never reached
+    /// the chain. None: every transaction is answered.
+    pub no_reply: Option<bool>,
+    /// THE HOST FAILS EVERY TRANSACTION WITH THIS MESSAGE, as a failure travels: `kind: text` (the host
+    /// library's kinds), or a text that names no kind. Nothing reaches the chain. None: the chain answers.
+    pub fail_submit: Option<String>,
     /// Every transaction that was applied, and every one the chain refused.
     pub applied: Vec<Vec<Step>>,
     pub refused: Vec<String>,
     /// THE HOST'S OWN GATE on a transaction no view's call accounts for (one the plugin starts of its
     /// own accord: from a wake-up, from an event). As the two real hosts have it on this tree.
     pub gate: Gate,
+    /// THE PERSON'S SWITCH "Background transactions" for the exchange, AS THE HOST KEEPS IT (its own
+    /// record: `host::background()` answers it, and no plugin writes it). None: the app never asked.
+    /// `Some(true)`: on. `Some(false)`: off (the person said "Not now", or switched it off in the host's
+    /// settings). ON WHERE A TEST SAYS NOTHING: most tests here are of what the plugin sends by itself;
+    /// the tests of the switch set it.
+    pub background: Option<bool>,
+    /// What the person does when the host puts its question.
+    pub person: Person,
+    /// Every `background_ask` the host took: (the app's reason, whether the host PUT ITS QUESTION to the
+    /// person: only for an app that was never asked).
+    pub asked: Vec<(String, bool)>,
+    /// How many times the plugin asked the host for the switch (`host::background()`).
+    pub switch_asked: usize,
     /// The words of every transaction sent under a permission given before (`submit_under`).
     pub under: Vec<String>,
     /// What the gate did not send, in the host's words.
@@ -850,6 +932,11 @@ impl Host {
 
     /// The same over tokens and balances of a test's own (tokens of other places than `ledger`'s).
     pub fn on(ledger: Ledger) -> Host {
+        Host::on_at(ledger, T0)
+    }
+
+    /// The same, its first block at `time`.
+    pub fn on_at(ledger: Ledger, time: u32) -> Host {
         let mut chain = MockEx::new(ledger);
         // (The least take at one atom: these tests trade small amounts, as the small-amount vectors do.
         // The rule itself, at the service's default and as `ex` sets it: intents.rs.)
@@ -858,7 +945,7 @@ impl Host {
         // give. NOT THE EXCHANGE OF TODAY, whose rows are not linked and whose pair reads empty on a chain:
         // `MockTokens::links`.)
         chain.tokens.links.insert("ex".into());
-        chain.next_block(T0);
+        chain.next_block(time);
         let mut host = Host {
             store: Store::default(),
             chain,
@@ -877,10 +964,20 @@ impl Host {
             reads: Vec::new(),
             fail_reads: false,
             fail_after: None,
+            reform: None,
             fail_writes: false,
+            fail_tables: false,
+            names_no_block: false,
+            hands: Hands::Answers,
+            no_reply: None,
+            fail_submit: None,
             applied: Vec::new(),
             refused: Vec::new(),
             gate: Gate::default(),
+            background: Some(true),
+            person: Person::default(),
+            asked: Vec::new(),
+            switch_asked: 0,
             under: Vec::new(),
             unsent: Vec::new(),
             hold: Vec::new(),
@@ -920,10 +1017,57 @@ impl Host {
                     base_amount: 10_000_000,
                     quote_amount: 20_000_000,
                     fee_ppm: 3000,
+                    base_name: String::new(),
+                    quote_name: String::new(),
                 },
             )
             .unwrap();
         host.block();
+        host
+    }
+
+    /// A PLAY OF THE MODEL'S OWN ON THE PLAYED EXCHANGE: the steps of the vector file `name` (stage 2), each
+    /// sent by its sender at its time (the steps of one time are of one block), AS FAR AS the first step
+    /// `stop` names, which is not sent; then `user` signs in. The chain is the vector's own: its tokens and
+    /// funds, its level limit, its least take, the parts it has open. What a step is refused with is the
+    /// vector's own affair.
+    pub fn played(name: &str, stop: impl Fn(&serde_json::Value) -> bool, user: &str) -> Host {
+        Host::played_from("vectors/stage2", name, stop, user)
+    }
+
+    /// [`Host::played`] of a vector file of another folder of the package (`tests/vectors-2`: the plays the
+    /// service's own tests add to the model's).
+    pub fn played_from(
+        folder: &str,
+        name: &str,
+        stop: impl Fn(&serde_json::Value) -> bool,
+        user: &str,
+    ) -> Host {
+        let path = format!("{}/../{folder}/{name}.vec.json", env!("CARGO_MANIFEST_DIR"));
+        let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+        let v: serde_json::Value = serde_json::from_str(&text).expect("a vector");
+        let setup = ex_model::vector::setup(&v).expect("the vector's setup");
+        let steps = v["steps"].as_array().expect("the vector's steps");
+        let time_of = |step: &serde_json::Value| step["time"].as_u64().expect("a time") as u32;
+        let mut host = Host::on_at(setup.ledger.clone(), time_of(&steps[0]));
+        let block = host.chain.block;
+        host.chain.model = setup;
+        host.chain.model.at_block(block);
+        for step in steps {
+            if stop(step) {
+                break;
+            }
+            if time_of(step) != host.chain.time {
+                host.chain.next_block(time_of(step));
+            }
+            let action = step["action"].as_str().expect("an action's name");
+            let action = ex_model::vector::action(action, &step["args"]).expect("an action");
+            let _ = host
+                .chain
+                .act(step["sender"].as_str().expect("a sender"), &action);
+        }
+        host.block();
+        host.sign_in(user);
         host
     }
 
@@ -1005,6 +1149,10 @@ impl Host {
         let (status, body) = self
             .chain
             .answered(self.reader().map(str::to_string).as_deref(), text);
+        let body = match self.reform {
+            Some(reform) if status == 200 => reform(text, body),
+            _ => body,
+        };
         let mut block = self.stamp();
         if at_least >= self.chain.block || of_the_index_alone(text) {
             let finished = self.chain.block - 1;
@@ -1047,6 +1195,7 @@ impl Host {
                 block,
                 answer: Some(answer),
                 events: Vec::new(),
+                time: None,
             }),
         );
         if self.follows {
@@ -1062,10 +1211,11 @@ impl Host {
         }
     }
 
-    /// One transaction, whole or not at all.
-    fn run(&mut self, steps: &[Step]) -> Result<(), String> {
+    /// One transaction, whole or not at all: what each action of the plugin's own answered, in its order.
+    fn run(&mut self, steps: &[Step]) -> Result<Vec<Vec<u8>>, String> {
         let before = self.chain.clone();
         let user = self.user.clone();
+        let mut answers = Vec::new();
         for step in steps {
             let done = match step {
                 Step::Pay {
@@ -1075,25 +1225,47 @@ impl Host {
                     amount,
                     memo,
                 } => self.chain.transfer(&user, *token, from, to, *amount, memo),
-                Step::Ex(method, data) => model_action(method, data)
-                    .and_then(|action| self.chain.act(&user, &action).map(|_| ())),
+                Step::Ex(method, data) => model_action(method, data).and_then(|action| {
+                    let out = self.chain.act(&user, &action)?;
+                    answers.push(packed_answer(&action, &out));
+                    Ok(())
+                }),
             };
             if let Err(why) = done {
                 self.chain = before;
                 return Err(why);
             }
         }
-        Ok(())
+        Ok(answers)
     }
 
     fn submit(&mut self, id: u64, steps: Vec<Step>) {
+        // (`fail_submit`: the host fails the transaction itself, in its own message; the chain never has it.)
+        if let Some(message) = &self.fail_submit {
+            broker::reply(plugin, id, ERROR, psio::to_pssz(message));
+            return;
+        }
+        // (`no_reply`: the transaction left this device, and the host's word of it is that no reply came,
+        // whatever the chain did with it.)
+        if let Some(reached) = self.no_reply {
+            if reached && self.run(&steps).is_ok() {
+                self.applied.push(steps);
+            }
+            let lost = failure("unknown-outcome", "the connection ended");
+            broker::reply(plugin, id, ERROR, lost);
+            return;
+        }
         let (method, body) = match self.run(&steps) {
-            Ok(()) => {
+            Ok(answers) => {
                 self.applied.push(steps);
                 let done = Applied {
                     id: format!("{:04x}", self.applied.len()),
-                    block: Some(self.stamp()),
-                    answers: None,
+                    block: (!self.names_no_block).then(|| self.stamp()),
+                    answers: match self.hands {
+                        Hands::Answers => Some(answers),
+                        Hands::Nothing => None,
+                        Hands::Unreadable => Some(answers.iter().map(|_| vec![0xff; 3]).collect()),
+                    },
                 };
                 (OK, psio::to_pssz(&done))
             }
@@ -1203,21 +1375,49 @@ impl Host {
         for id in ids {
             let answer = self.held_answer(&self.wallet.lives[&id].0);
             if answer != self.wallet.lives[&id].1 {
-                broker::reply(
-                    plugin,
-                    id,
-                    NEXT,
-                    psio::to_pssz(&Live {
-                        block,
-                        pending: false,
-                        followed: self.follows,
-                        answer: answer.clone(),
-                    }),
-                );
+                if self.wallet.on_its_way {
+                    self.wallet.out.push((id, block, answer.clone()));
+                } else {
+                    broker::reply(
+                        plugin,
+                        id,
+                        NEXT,
+                        psio::to_pssz(&Live {
+                            block,
+                            pending: false,
+                            followed: self.follows,
+                            answer: answer.clone(),
+                        }),
+                    );
+                }
                 self.wallet.lives.get_mut(&id).unwrap().1 = answer;
             }
         }
         self.own_lives_again();
+    }
+
+    /// THE OLDEST ANSWER OF `heldBy` THAT WAS ON ITS WAY REACHES THE PLUGIN: the rows as the wallet read them
+    /// when it made the answer, stamped with the block its tables were at then; or, `stamp`, with a later block.
+    /// THE REAL WALLET'S STAMP IS THE BLOCK ITS TABLES ARE AT WHEN IT HAS DONE READING
+    /// (`Tokens/client-plugin/src/live.rs`, `evaluate`: `block: state::block()` at its end, each read made for
+    /// the block the tables were at when that read began): a wallet that hears the next block while it reads
+    /// says the rows of the block before under the next block's number, and then answers again.
+    pub fn held_arrives(&mut self, stamp: Option<u32>) {
+        let (id, block, answer) = self.wallet.out.remove(0);
+        if self.wallet.lives.contains_key(&id) {
+            broker::reply(
+                plugin,
+                id,
+                NEXT,
+                psio::to_pssz(&Live {
+                    block: stamp.unwrap_or(block),
+                    pending: false,
+                    followed: self.follows,
+                    answer,
+                }),
+            );
+        }
+        self.serve(None);
     }
 
     fn own_lives_again(&mut self) {
@@ -1320,6 +1520,9 @@ impl Host {
                     continue;
                 }
                 let (method, body) = match envelope.method.as_str() {
+                    "table_get" | "table_range" if self.fail_tables => {
+                        (ERROR, failure("host", "the device could not be read"))
+                    }
                     "table_get" => {
                         let a: args::table_get = psio::from_pssz(&envelope.body).unwrap();
                         (OK, psio::to_pssz(&self.store.get(&a.table, &a.key)))
@@ -1416,19 +1619,22 @@ impl Host {
                             self.under.push(a.permission);
                             a.actions
                         };
-                        // The host's gate: is a view's call at the root of this one?
+                        // The host's gate: is a view's call at the root of this one? If none is, it is sent
+                        // IN THE BACKGROUND, which a host does only while the person's switch is on.
                         let refusal = match (envelope.on_behalf_of.is_some(), self.gate, envelope.method.as_str()) {
-                            (true, _, _) | (false, Gate::Terminal, "submit_under") => None,
-                            (false, Gate::Terminal, _) => Some(("needs-user", "no-terminal: a transaction that crosses apps needs your approval, and nobody is here to be asked")),
-                            (false, Gate::Browser, _) => Some(("host", "no page asked for this transaction")),
+                            (true, _, _) => None,
+                            (false, Gate::Terminal, "submit_under") if self.background == Some(true) => None,
+                            (false, Gate::Terminal, "submit_under") => Some(("host", switched_off(&self.user))),
+                            (false, Gate::Terminal, _) => Some(("needs-user", "no-terminal: a transaction that crosses apps needs your approval, and nobody is here to be asked".to_string())),
+                            (false, Gate::Browser, _) => Some(("host", "no page asked for this transaction".to_string())),
                         };
                         if let Some((kind, text)) = refusal {
-                            self.unsent.push(text.to_string());
+                            self.unsent.push(text.clone());
                             // (`hold`: the host's answer is on its way; the plugin's attempt is out.)
                             if self.hold.contains(&envelope.method.as_str()) {
-                                self.held.push((id, ERROR, failure(kind, text)));
+                                self.held.push((id, ERROR, failure(kind, &text)));
                             } else {
-                                broker::reply(plugin, id, ERROR, failure(kind, text));
+                                broker::reply(plugin, id, ERROR, failure(kind, &text));
                             }
                             continue;
                         }
@@ -1483,6 +1689,35 @@ impl Host {
                             id,
                         ));
                         continue;
+                    }
+                    // THE PERSON'S SWITCH (`Supervisor/BACKGROUND-SEND.md`): the host's own record, for who is
+                    // signed in. Nobody is asked.
+                    "background" => {
+                        self.switch_asked += 1;
+                        (
+                            OK,
+                            psio::to_pssz(
+                                &(self.background == Some(true) && !self.user.is_empty()),
+                            ),
+                        )
+                    }
+                    // THE ONE QUESTION: taken only inside a request the app's own view made. A row answers it,
+                    // on or off, with no question; an app that was never asked has the host put its question,
+                    // and "Allow" and "Not now" are kept.
+                    "background_ask" if envelope.on_behalf_of.is_none() => {
+                        (ERROR, failure("host", ASKED_BY_NOBODY))
+                    }
+                    "background_ask" => {
+                        let a: args::background_ask = psio::from_pssz(&envelope.body).unwrap();
+                        self.asked.push((a.reason, self.background.is_none()));
+                        if self.background.is_none() {
+                            self.background = match self.person {
+                                Person::Allows => Some(true),
+                                Person::NotNow => Some(false),
+                                Person::Closes => None,
+                            };
+                        }
+                        (OK, psio::to_pssz(&(self.background == Some(true))))
                     }
                     other => {
                         self.other.push(other.to_string());
@@ -1562,6 +1797,7 @@ impl Host {
                     block,
                     answer: None,
                     events,
+                    time: None,
                 }),
             );
         }
@@ -1883,6 +2119,11 @@ impl Host {
     pub fn open_transactions(&self) -> usize {
         self.txs.len()
     }
+
+    /// Every transaction the plugin ever opened with the host: sent, dropped, or still open.
+    pub fn transactions_opened(&self) -> u64 {
+        self.next_tx - 1
+    }
 }
 
 /// The model's action for one of the service's, by its method and packed arguments.
@@ -1899,14 +2140,20 @@ pub fn model_action(method: &str, data: &[u8]) -> Result<Action, String> {
             token: args::<(u32,)>(data)?.0,
         },
         "createMarket" => {
-            let (base, quote, base_amount, quote_amount, fee_ppm) =
-                args::<(u32, u32, u64, u64, u32)>(data)?;
+            // (The two short names are the action's last two fields, each optional and bounded to 8 bytes, as
+            // the service declares them: absent is none, and the five older arguments alone are read so.)
+            type Name = Option<psio::pssz::BoundedString<8>>;
+            let (base, quote, base_amount, quote_amount, fee_ppm, base_name, quote_name) =
+                args::<(u32, u32, u64, u64, u32, Name, Name)>(data)?;
+            let text = |name: Name| name.map(|n| n.into_inner()).unwrap_or_default();
             Action::CreateMarket {
                 base,
                 quote,
                 base_amount,
                 quote_amount,
                 fee_ppm,
+                base_name: text(base_name),
+                quote_name: text(quote_name),
             }
         }
         "enterPool" => {
@@ -1967,8 +2214,112 @@ pub fn model_action(method: &str, data: &[u8]) -> Result<Action, String> {
                 at_least,
             }
         }
+        "toMargin" | "toSpot" => {
+            let (market, token, amount) = args::<(u32, u32, u64)>(data)?;
+            match method {
+                "toMargin" => Action::ToMargin {
+                    market,
+                    token,
+                    amount,
+                },
+                _ => Action::ToSpot {
+                    market,
+                    token,
+                    amount,
+                },
+            }
+        }
         other => return Err(format!("ex has no action {other}")),
     })
+}
+
+/// WHAT AN ACTION OF THE EXCHANGE ANSWERED, AS THE SERVICE PACKS IT, from what the model answered of it:
+/// every action that names a market but a claim and a move into or out of a margin account answers
+/// `Outcome<T>` (done with its own answer, or a collection only with its count); `claim`, the moves,
+/// `open` and the rest answer nothing of what became of them (no bytes; `createMarket`'s number is not
+/// read by the plugin and is left out here).
+pub fn packed_answer(action: &Action, out: &ex_model::Outcome) -> Vec<u8> {
+    use ex_client_plugin::wire::{
+        CancelledAll, Entered, Outcome as Said, Packed, Pair as WPair, Placed, PriceW, Taken,
+    };
+    use ex_model::Answer;
+    fn said<T: Packed>(out: &ex_model::Outcome, done: Option<T>) -> Vec<u8> {
+        match (&out.result, done) {
+            (Answer::Collected(count), _) => psio::to_pssz(&Said::<T>::Collected(*count)),
+            (_, Some(done)) => psio::to_pssz(&Said::Done(done)),
+            (other, None) => panic!("an answer of another action: {other:?}"),
+        }
+    }
+    let pair = |p: &Pair| WPair {
+        base: p.base,
+        quote: p.quote,
+    };
+    let lent = out.more.lent.unwrap_or_default();
+    let covers = out.more.covers.map_or(0, |c| c.covers);
+    match action {
+        Action::Take { .. } => {
+            let done = match &out.result {
+                Answer::Take(t) => Some(Taken {
+                    base: t.base,
+                    quote: t.quote,
+                    fee: t.fee,
+                    levels: t.levels,
+                    stopped: out.more.take.map_or(0, |m| m.stopped),
+                    surcharge: out.more.take.map_or(0, |m| m.surcharge),
+                    borrowed: lent.borrowed,
+                    repaid: lent.repaid,
+                    covers,
+                }),
+                _ => None,
+            };
+            said(out, done)
+        }
+        Action::PlaceLimit(_) => {
+            let done = match &out.result {
+                Answer::Place(p) => Some(Placed {
+                    order: p.order,
+                    base: p.base,
+                    quote: p.quote,
+                    fee: p.fee,
+                    rests_at: p.rests_at.map(|at| PriceW { m: at.m, x: at.x }),
+                    rested: p.rested,
+                    returned: p.returned,
+                    borrowed: lent.borrowed,
+                    repaid: lent.repaid,
+                    covers,
+                }),
+                _ => None,
+            };
+            said(out, done)
+        }
+        Action::CancelAll { .. } => {
+            let done = match &out.result {
+                Answer::CancelAll(c) => Some(CancelledAll {
+                    cancelled: c.cancelled,
+                    more: c.more,
+                }),
+                _ => None,
+            };
+            said(out, done)
+        }
+        Action::EnterPool { .. } => {
+            let done = match &out.result {
+                Answer::Enter(e) => Some(Entered {
+                    shares: e.shares,
+                    sold: pair(&e.sold),
+                    bought: pair(&e.bought),
+                    fee: e.fee,
+                    paid_in: pair(&e.paid_in),
+                    returned: pair(&e.returned),
+                    levels: e.levels,
+                }),
+                _ => None,
+            };
+            said(out, done)
+        }
+        Action::Cancel { .. } | Action::ExitPool { .. } => said(out, Some(())),
+        _ => Vec::new(),
+    }
 }
 
 /// A limit order of the model.
@@ -2114,6 +2465,13 @@ pub fn agrees(held: &Picture, fresh: &Picture) -> Result<(), String> {
             return Err(format!("the best price of side {side}"));
         }
     }
+    // Stage 2: the parts open, the clock, the parameters, the surcharge pots, the debts.
+    if ho.two != fo.two {
+        return Err(format!(
+            "the open market's stage 2 rows: {:?} != {:?}",
+            ho.two, fo.two
+        ));
+    }
     // The tape: the plugin holds the newest 500, the fresh read the newest 100.
     let newest: Vec<_> = ho.tape.values().rev().take(fo.tape.len()).rev().collect();
     if newest != fo.tape.values().collect::<Vec<_>>() {
@@ -2139,6 +2497,33 @@ pub fn agrees(held: &Picture, fresh: &Picture) -> Result<(), String> {
         let gone = hm.orders.keys().find(|id| !fm.orders.contains_key(id));
         return Err(format!(
             "the person's orders: {odd:?}; held and not there: {gone:?}"
+        ));
+    }
+    if hm.by_market != fm.by_market {
+        return Err("the index of the person's orders by market".into());
+    }
+    if hm.owes != fm.owes {
+        return Err(format!(
+            "what the person owes: {:?} != {:?}",
+            hm.owes, fm.owes
+        ));
+    }
+    if hm.ratio != fm.ratio {
+        return Err(format!(
+            "what a cover wrote on the person's group: {:?} != {:?}",
+            hm.ratio, fm.ratio
+        ));
+    }
+    if hm.behind != fm.behind {
+        return Err(format!(
+            "the covers the margin account has not handed over for: {:?} != {:?}",
+            hm.behind, fm.behind
+        ));
+    }
+    if !hm.stale.is_empty() {
+        return Err(format!(
+            "a loan was to be read again and was not: {:?}",
+            hm.stale
         ));
     }
     // (The person's balances are no part of the picture: the wallet says them. A test holds them to the rows.)

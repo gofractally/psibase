@@ -1135,6 +1135,14 @@ tables are the device's, and it links the library. The app's published row where
 extended, sealed to a child), else the first-contact child. The keys it used are remembered (the account's;
 the app's row) with the block each was first read at; another is answered `changed` with NO key.
 
+WHO IS ANSWERED (2026-12-26): an app's plugin or view ABOUT ITS OWN APP (`app` is the app that calls, as for
+`key_reply`), and the directory's own view about any. Another app's plugin is refused before the node or a table
+is read: it learns nothing of what this device holds for the app, and makes it remember nothing there
+(`asked_about`; `client-plugin/tests/host.rs`). The same holds for `review_key`. And since the account's key is
+remembered once for every app, an app's plugin or view is answered `block` 0 and no `was` (it is told `changed`,
+and which key changed): the block a key was first read at and the key used before are answered to the directory's
+own view alone.
+
 WHO SHOWS A CHANGED KEY, AND WHAT THE PERSON SEES:
 
 - IN THE BROWSER: the app that asked is told `changed` and can only say so ("their key has changed: open your
@@ -1145,7 +1153,9 @@ WHO SHOWS A CHANGED KEY, AND WHAT THE PERSON SEES:
   app's plugin can list or adopt. `adopt_key` names the fingerprint the person was shown, and adopts only if
   the chain still holds that key.
 - IN THE TERMINAL: `review_key(account, app)` asks the client's own question (the first choice changes
-  nothing, so `--yes` adopts nothing).
+  nothing, so `--yes` adopts nothing). It is asked by the app's own plugin or view (`app` is the app that
+  calls) and by the directory's own view, which a person's own call in a terminal is sent as; nobody else has
+  the person asked, so no question is put in another app's name.
 - THE BROWSER HOST STILL DECLINES EVERY `ask` (`host.ts`): `review_key` called there fails with the host's
   refusal and adopts nothing. The panel is the browser's surface.
 - NOT WALKED: no test drives the dock's list against a real changed key (it needs a second passkey on one
@@ -1487,8 +1497,9 @@ own: so neither account ever has a row of the app's). 14 steps and no page error
 
 NOT WALKED, tested in units: Remove's hold refusing an answer; the bounds; the kind that is never guessed; an
 answer outside a page's call (`host/key-ask.test.ts`); adopting a differing answer by the press, the count of
-1024 on asks and answers, an answer nobody asked for, `key_reply` from another app (`client-plugin/tests/
-host.rs`: the plugin itself against a played host); an app's row published after an answer (`tests/ask.rs`).
+1024 on asks and answers, an answer nobody asked for, `key_reply`, `key_of` and `review_key` from another app
+(`client-plugin/tests/host.rs`: the plugin itself against a played host); an app's row published after an answer
+(`tests/ask.rs`).
 
 NOT BUILT:
 - THE TERMINAL makes and answers no ask (its vault holds the master since, section 3, but clpsi has none of

@@ -3,10 +3,14 @@ use psibase_plugin_workspace_hack as _;
 #[allow(warnings)]
 mod bindings;
 
+mod adopt;
 mod errors;
 mod helpers;
 mod import;
+mod kept_token;
+mod node_own;
 mod session;
+mod sign_out;
 
 use errors::ErrorType::NotConnected;
 use helpers::*;
@@ -42,14 +46,13 @@ impl Api for HostLogin {
 
     fn logout() -> Result<(), Error> {
         let app = get_assert_top_level_app("logout", &["supervisor"])?;
-        session::logout(&app);
-        Ok(())
+        session::logout(&app)
     }
 
     fn disconnect(account: String) -> Result<(), Error> {
         let app = get_assert_top_level_app("disconnect", &[Client::get_receiver().as_str()])?;
         if HostAccounts::get_connected_accounts(&app).contains(&account) {
-            session::disconnect(&account, &app);
+            session::disconnect(&account, &app)?;
         }
         Ok(())
     }
@@ -92,14 +95,14 @@ impl Admin for HostLogin {
         import::login_for(&app, &account)
     }
 
-    fn logout_for(app: String) {
+    fn logout_for(app: String) -> Result<(), Error> {
         check_caller(&["supervisor"], "logout-for@host:login/admin");
-        session::logout(&app);
+        session::logout(&app)
     }
 
-    fn forget_account(account: String) {
+    fn forget_account(account: String) -> Result<(), Error> {
         check_caller(&["supervisor"], "forget-account@host:login/admin");
-        import::forget_account(&account);
+        session::forget_account(&account)
     }
 
     fn login_to_app(user: String, app: String) -> Result<(), Error> {
@@ -107,9 +110,9 @@ impl Admin for HostLogin {
         session::login(&user, &app)
     }
 
-    fn logout(app: String) {
+    fn logout(app: String) -> Result<(), Error> {
         check_caller(&[HOST_APP], "logout@host:login/admin");
-        session::logout(&app);
+        session::logout(&app)
     }
 
     fn connect(account: String, app: String) {
@@ -117,9 +120,9 @@ impl Admin for HostLogin {
         HostAccounts::connect(&account, &app);
     }
 
-    fn disconnect(account: String, app: String) {
+    fn disconnect(account: String, app: String) -> Result<(), Error> {
         check_caller(&["accounts", HOST_APP], "disconnect@host:login/admin");
-        session::disconnect(&account, &app);
+        session::disconnect(&account, &app)
     }
 
     fn get_connected_accounts(app: String) -> Vec<String> {

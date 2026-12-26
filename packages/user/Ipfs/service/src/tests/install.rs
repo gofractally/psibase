@@ -7,7 +7,9 @@
 //! answers with. The pair is always the old code with the old pages or the
 //! new code with the new pages. Then the same upgrade is sent with the
 //! switch split from the code, to show that this test sees the mix it
-//! says does not happen.
+//! says does not happen, and with THE SWITCH ITSELF cut in three (its
+//! path, the app's code entry, the file store's follow:
+//! gofractally/psibase#3374), to show that none of them publishes alone.
 
 use super::*;
 use psibase::services::{packages, producers, setcode};
@@ -332,6 +334,35 @@ fn has(actions: &[Action], service: AccountNumber, method: &str) -> bool {
         .any(|action| action.service == service && action.method == MethodNumber::from(method))
 }
 
+/// THE SWITCH is in `main`, whole and in its order: the path
+/// (`ipfs.setPath`), then the app's OWN code entry (`setcode.setEntry`
+/// sent by the app's account), then the file store's follow
+/// (`ipfs.followEntry`).
+fn has_the_switch(main: &[Action]) -> bool {
+    let at = |service: AccountNumber, method: &str| {
+        main.iter().position(|action| {
+            action.sender == account!("site-app")
+                && action.service == service
+                && action.method == MethodNumber::from(method)
+        })
+    };
+    match (
+        at(IPFS, "setPath"),
+        at(setcode::SERVICE, "setEntry"),
+        at(IPFS, "followEntry"),
+    ) {
+        (Some(path), Some(entry), Some(follow)) => path < entry && entry < follow,
+        _ => false,
+    }
+}
+
+/// Is this action one of the switch? (Its path, the uploader's hold let
+/// go, the code entry, the store's follow.)
+fn of_the_switch(action: &Action) -> bool {
+    action.service == IPFS
+        || (action.service == setcode::SERVICE && action.method == MethodNumber::from("setEntry"))
+}
+
 /// THE HASH THE CHAIN'S CODE ROW HAS FOR THE APP once this install is
 /// applied: of the code the install STAGES for the app's account. That is
 /// the module as the package's compressor made it (`psibase::package_actions`
@@ -434,7 +465,7 @@ fn the_pages_and_the_code_of_an_app_change_in_one_transaction_a_reader_never_see
     let main = &install.main[0];
     assert!(
         has(main, setcode::SERVICE, "setCodeStaged")
-            && has(main, IPFS, "setPath")
+            && has_the_switch(main)
             && has(main, packages::SERVICE, "postinstall"),
         "that transaction sets the code, switches the site and records the install"
     );
@@ -463,6 +494,15 @@ fn the_pages_and_the_code_of_an_app_change_in_one_transaction_a_reader_never_see
             script_version: id1.clone()
         }
     );
+    // WHAT THE INSTALL PUBLISHED IS WHAT THE STORE SERVES: the app's
+    // code entry names the folder by the digest of its id, so the entry's
+    // hash read as a content id is, in text, the very id the store gave
+    // the folder, holds as published and answers under.
+    let entry = site_entry(&chain, account!("site-app")).expect("the install set the entry");
+    assert_eq!(entry.to_string(), id1);
+    assert_eq!(entry, site_folder(&chain));
+    assert_eq!(published(&chain, account!("site-app")), Some(entry));
+    assert_eq!(one.version, entry.to_string());
     let manifest1 = install.manifest;
     assert_eq!(manifest1.site_accounts(), vec![account!("site-app")]);
     assert!(manifest1.data.is_empty(), "nothing of it is in `sites`");
@@ -549,8 +589,8 @@ fn the_pages_and_the_code_of_an_app_change_in_one_transaction_a_reader_never_see
         assert_eq!(look(&chain), two);
     }
     let main = split.main.into_iter().next().unwrap();
-    let (switch, rest): (Vec<Action>, Vec<Action>) =
-        main.into_iter().partition(|action| action.service == IPFS);
+    assert!(has_the_switch(&main));
+    let (switch, rest): (Vec<Action>, Vec<Action>) = main.into_iter().partition(of_the_switch);
     send(&chain, rest);
     let mixed = look(&chain);
     assert_eq!(
@@ -558,7 +598,56 @@ fn the_pages_and_the_code_of_an_app_change_in_one_transaction_a_reader_never_see
         (Some(code3), Some("<p>pages 2</p>"), id2.as_str()),
         "cut in two, a reader sees the new code with the old pages: the mix"
     );
-    send(&chain, switch);
+
+    // ---- And what it would see if THE SWITCH ITSELF were cut. ----
+    // Its three publish nothing apart. The path first (with the
+    // uploader's hold let go): the account's files have the new folder at
+    // `/site`, and the reader still has the old pages, whole. The path is
+    // where a folder is kept, not what is served.
+    let (path, publish): (Vec<Action>, Vec<Action>) = switch.into_iter().partition(|action| {
+        action.service == IPFS && action.method != MethodNumber::from("followEntry")
+    });
+    send(&chain, path);
+    assert_eq!(site_folder(&chain).to_string(), id3);
+    let kept = look(&chain);
+    assert_eq!(
+        (kept.page.as_deref(), kept.version.as_str()),
+        (Some("<p>pages 2</p>"), id2.as_str()),
+        "the path alone publishes nothing"
+    );
+    // Then the entry, without the store's follow: the entry names the new
+    // folder and the store still holds the old one as published, so there
+    // are NO pages, and the answer says so: not the old folder, which the
+    // entry no longer names, and not the new one by way of the path.
+    let (entry, follow): (Vec<Action>, Vec<Action>) = publish
+        .into_iter()
+        .partition(|action| action.service == setcode::SERVICE);
+    assert_eq!((entry.len(), follow.len()), (1, 1));
+    send(&chain, entry);
+    assert_eq!(
+        site_entry(&chain, account!("site-app")).map(|id| id.to_string()),
+        Some(id3.clone())
+    );
+    assert_eq!(
+        published(&chain, account!("site-app")).map(|id| id.to_string()),
+        Some(id2.clone())
+    );
+    let nothing_published = chain.get(account!("site-app"), "/")?;
+    assert_eq!(
+        (
+            nothing_published.status,
+            body(&nothing_published),
+            header(&nothing_published, VERSION)
+        ),
+        (
+            404,
+            format!("{}: {}", crate::NOT_PUBLISHED, crate::ENTRY_FOLDER_NOT_HELD),
+            String::new()
+        ),
+        "the entry without the follow: nothing is published"
+    );
+    // The follow: the new pages.
+    send(&chain, follow);
     assert_eq!(
         look(&chain),
         Seen {
@@ -831,8 +920,9 @@ fn site_folder(chain: &Chain) -> Cid {
 /// with a site kept in Files is installed, then upgraded, with the
 /// actions `psibase install` builds: the uploads (chunks, staged code,
 /// file trees: inert, nothing names them), then ONE transaction that sets
-/// the account's code (`setcode.setCodeStaged`), names the new site in the
-/// file store (`ipfs.setPath`) and records the install
+/// the account's code (`setcode.setCodeStaged`), switches the site (its
+/// path in the file store, the app's own code entry, the store's follow)
+/// and records the install
 /// (`packages.postinstall`). That one transaction is refused with the
 /// bootstrap key and with no key, and taken with the producer's own; a
 /// reader sees the old code with the old pages before it and the new code
@@ -914,9 +1004,9 @@ fn after_the_hand_over_the_producers_own_key_alone_upgrades_a_package_in_one_tra
     let main = upgrade.main.into_iter().next().unwrap();
     assert!(
         has(&main, setcode::SERVICE, "setCodeStaged")
-            && has(&main, IPFS, "setPath")
+            && has_the_switch(&main)
             && has(&main, packages::SERVICE, "postinstall"),
-        "that transaction sets the code, names the new site and records the install"
+        "that transaction sets the code, switches the site and records the install"
     );
     // Not the bootstrap key, and not nobody.
     for keys in [&[held][..], &[][..]] {

@@ -38,6 +38,12 @@ export interface Described {
     guestPublicKey: string;
     /** Base64url id of the passkey. */
     credentialId: string;
+    /**
+     * WHICH KIND OF ID THAT IS. True: no passkey was used; the account's secret key was typed in a passkey's place,
+     * and the id is what stands in for a passkey's (secret-key.ts `standInId`). The sign-in page notes the kind with
+     * the id, and asks no device for a passkey of that id (gofractally/psibase#3310). False: a passkey's own.
+     */
+    byKey: boolean;
     /** Base64url user id of the passkey, when the browser reported it. */
     userId?: string;
     notes?: PasskeyNotes;

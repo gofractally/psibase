@@ -91,6 +91,26 @@ export type Asking = {
 /** An app that is always trusted for an account (the plugin's `TrustedApp`). */
 export type TrustedApp = { account: string; app: string; since: number };
 
+/** Another app asks to publish an account's pages, or to take them down (the plugin's `AskingPages`). */
+export type AskingPages = {
+    id: string;
+    app: string;
+    account: string;
+    /** "Allow <app> to publish the pages of <account>?" or "Allow <app> to take down the pages of <account>?": the plugin's words, shown as they are. */
+    question: string;
+    /** What allowing it does, in one line under the question: the plugin's words. */
+    note: string;
+    /** "Always trust <app> to publish the pages of <account>": the plugin's words. "": no such choice is offered (taking pages down is asked every time). */
+    always: string;
+    /** The id of the folder that holds the pages, as the Files app shows a folder's id: the plugin's text, shown as it is. "": none (the pages are taken down). */
+    folderId: string;
+    /** Seconds. */
+    askedAt: number;
+};
+
+/** An app that is always trusted to publish an account's pages (the plugin's `TrustedPages`). `kind` is the plugin's: what taking the trust back names. */
+export type TrustedPages = { account: string; app: string; kind: number; since: number };
+
 // ------------------------------------------------- the account itself
 //
 // WHAT CANNOT BE SAID IS LEFT OUT. Every part below that a set of hooks
@@ -205,14 +225,21 @@ export interface AccountsHooks {
     watchRequests(onItem: (item: Live<Asking[]>) => void): Stop;
     /** The apps the signed-in person always trusts. */
     watchTrusted(onItem: (item: Live<TrustedApp[]>) => void): Stop;
+    /** The requests of other apps about an account's pages (to publish them, to take them down) that wait for the signed-in person's decision, oldest first. */
+    watchPageRequests(onItem: (item: Live<AskingPages[]>) => void): Stop;
+    /** The apps the signed-in person always trusts to publish an account's pages: a trust of its own, not the one of `watchTrusted`. */
+    watchTrustedPages(onItem: (item: Live<TrustedPages[]>) => void): Stop;
 
     // ---- what the person does: intents ----
 
     saveAbout(account: string, about: { displayName: string; bio: string }): Promise<void>;
     /** `to` becomes the owner or the manager of `account`. */
     changeSlot(account: string, slot: Slot, to: Choice): Promise<Outcome>;
+    /** The decision about a request, whichever it is about. */
     answerRequest(id: string, allow: boolean, always: boolean): Promise<void>;
     distrust(account: string, app: string): Promise<void>;
+    /** Takes a trust to publish back: `kind` is what its row says (`TrustedPages.kind`). */
+    distrustEntry(account: string, app: string, kind: number): Promise<void>;
 
     /** Another app's request is to be shown now (its id). Returns the stop. */
     onPresent(handler: (request: string) => void): () => void;

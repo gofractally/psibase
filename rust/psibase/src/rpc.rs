@@ -105,9 +105,10 @@ async fn unauthorized(response: reqwest::Response) -> anyhow::Error {
     answered(message, speaks_of_what_was_sent(status))
 }
 
-/// What to say of a request the node did not do (a 4xx; for
-/// [`as_bytes`], any status that is not a success): the address, the
-/// status, and the node's own reason when it gave one.
+/// What to say of a request the node did not do (a 4xx): the address, the
+/// status, and the node's own reason when it gave one. The reading of the
+/// stored keys says the same of any status that is neither a success nor
+/// 401 ([`stored_keys_reply`]).
 async fn refused(response: reqwest::Response) -> anyhow::Error {
     let (url, status) = (response.url().clone(), response.status());
     let body = response.text().await.unwrap_or_default();
@@ -450,23 +451,196 @@ pub async fn get_checkers(
     checkers_of_reply(status, content_type.as_deref(), &body).context(FAILED)
 }
 
-/// The body of a reply that is bytes; a refusal is the error, in the
-/// node's words.
-async fn as_bytes(builder: reqwest::RequestBuilder) -> Result<Vec<u8>, anyhow::Error> {
-    let response = builder.send().await?;
-    if response.status() == reqwest::StatusCode::UNAUTHORIZED {
-        return Err(unauthorized(response).await);
+/// What a reply says of ONE request of the reading of the stored keys
+/// ([`get_stored_keys`]: the GET of the schema, a POST of the question).
+#[derive(Debug)]
+enum KeysReply {
+    /// The node answered the request: the body of its answer.
+    Answered(Vec<u8>),
+    /// 401: the node answers only someone it knows, and whoever asked is
+    /// nobody to it. The request is asked once more, as a guest. With it,
+    /// what the node said: the failure, where it was a guest who asked.
+    AskAsGuest(anyhow::Error),
+}
+
+/// [`KeysReply`] of a reply's status and body, or the failure of the
+/// reading, in the node's words (the address, the status, its reason).
+/// Only a 401 asks for a guest. Any other status that is no success says
+/// something else than "who are you" (who may ask, the address, a service
+/// that failed), and a guest's token would not change it.
+fn stored_keys_reply(
+    url: &str,
+    status: reqwest::StatusCode,
+    body: &[u8],
+) -> Result<KeysReply, anyhow::Error> {
+    if status.is_success() {
+        return Ok(KeysReply::Answered(body.to_vec()));
     }
-    if !response.status().is_success() {
-        return Err(refused(response).await);
+    let words = String::from_utf8_lossy(body);
+    let of_what_was_sent = speaks_of_what_was_sent(status);
+    if status == reqwest::StatusCode::UNAUTHORIZED {
+        let said = answered(unauthorized_words(url, &words), of_what_was_sent);
+        return Ok(KeysReply::AskAsGuest(said));
     }
-    Ok(response.bytes().await?.to_vec())
+    let words = refused_words(url, &status.to_string(), &words);
+    Err(answered(words, of_what_was_sent))
+}
+
+/// How long a guest's proof is good for after it is made, in seconds. The
+/// node takes one that expires at most 120 seconds ahead of its own clock
+/// (`maxGuestLoginWindow` of RTransact).
+const GUEST_LOGIN_SECONDS: i64 = 60;
+
+/// The message a guest signs to be given a token, as the node forms it
+/// for the host it was asked at and the expiry the guest states
+/// (`guestLoginMessage` of RTransact): three lines, the last not ended.
+/// `root_host`: the network's own name, without a service's and without a
+/// port. `exp`: seconds since the epoch.
+fn guest_login_message(root_host: &str, exp: i64) -> String {
+    format!("psibase guest login\n{root_host}\n{exp}")
+}
+
+/// `key`'s signature of `message`, as the node takes a guest's: ECDSA
+/// over P-256 with SHA-256, the 64 bytes r || s, `s` in the lower half of
+/// the order. The other form of the same signature is refused.
+fn guest_signature(key: &p256::ecdsa::SigningKey, message: &[u8]) -> [u8; 64] {
+    use p256::ecdsa::signature::Signer;
+    let signature: p256::ecdsa::Signature = key.sign(message);
+    let signature = signature.normalize_s().unwrap_or(signature);
+    let mut proof = [0; 64];
+    proof.copy_from_slice(&signature.to_bytes());
+    proof
+}
+
+/// The body of a guest login (`POST /guest-login`, `GuestLoginRequest` of
+/// RTransact): the key as the hex of its SubjectPublicKeyInfo, the expiry,
+/// and the proof as the hex of [`guest_signature`] of
+/// [`guest_login_message`]. No checker is named: the node takes the
+/// default of the key's type.
+fn guest_login_body(
+    key: &p256::ecdsa::SigningKey,
+    root_host: &str,
+    exp: i64,
+) -> Result<String, anyhow::Error> {
+    use p256::pkcs8::EncodePublicKey;
+    let public = key.verifying_key().to_public_key_der()?;
+    let proof = guest_signature(key, guest_login_message(root_host, exp).as_bytes());
+    Ok(format!(
+        r#"{{"key":"{}","exp":{exp},"sig":"{}"}}"#,
+        psio::to_hex_lower(public.as_bytes()),
+        psio::to_hex_lower(proof)
+    ))
+}
+
+/// Logs in as a guest at the node of `base_url` and gives the token: for
+/// nobody in particular, on a node that answers only whom it can tell
+/// apart. The node gives one to whoever proves a key. The key is made
+/// here for this one login and dropped: it is nobody's, and no key a
+/// person signs with has a part in it.
+///
+/// For the reading of the stored keys alone ([`KeysReading`]). Not public:
+/// a guest's token is no sign-in, and no caller is handed one.
+async fn guest_login(base_url: &Url, client: &reqwest::Client) -> Result<String, anyhow::Error> {
+    #[derive(Deserialize)]
+    struct Given {
+        access_token: String,
+    }
+    // The name the node forms the message for: the host of the address a
+    // tool is given for the node, which a login names too
+    let Some(root_host) = base_url.domain() else {
+        Err(Error::NoDomain)?
+    };
+    let key = p256::ecdsa::SigningKey::random(&mut rand_core::OsRng);
+    let exp = chrono::Utc::now().timestamp() + GUEST_LOGIN_SECONDS;
+    let given: Given = as_json(
+        client
+            .post(transact::SERVICE.url(base_url)?.join("/guest-login")?)
+            .header("Content-Type", "application/json")
+            .header("Accept", "application/json")
+            .body(guest_login_body(&key, root_host, exp)?),
+    )
+    .await?;
+    Ok(given.access_token)
+}
+
+/// One reading of the stored keys, and as whom it asks: as whoever the
+/// client is to the node (nobody, or the one whose token the client
+/// sends), until the node answers a request 401; from then on as a guest.
+struct KeysReading<'a> {
+    base_url: &'a Url,
+    client: &'a reqwest::Client,
+    /// A guest's token, once the node has wanted to know who asks. It is
+    /// this reading's: sent with its requests alone, and dropped with it.
+    guest: Option<String>,
+}
+
+impl KeysReading<'_> {
+    /// The body of the node's answer to the request `request` builds.
+    ///
+    /// Where the node answers it 401 and this reading has not asked as a
+    /// guest yet, ONE guest login is made ([`guest_login`]) and the same
+    /// request is asked again with the guest's token, as every later
+    /// request of the reading is. A node that makes its visitors sign in
+    /// answers a guest this reading (gofractally/psibase#3391).
+    ///
+    /// The failure of the reading: a guest that is answered 401 too (no
+    /// second guest login is made, and nothing is asked a third time), a
+    /// guest login the node refuses, and any other refusal or failure at
+    /// either asking ([`stored_keys_reply`]).
+    async fn answer<B>(&mut self, request: B) -> Result<Vec<u8>, anyhow::Error>
+    where
+        B: Fn() -> reqwest::RequestBuilder,
+    {
+        const A_GUEST_TOO: &str =
+            "The node wants a sign-in for that reading, and answered a guest the same";
+        const NO_GUEST: &str =
+            "The node wants a sign-in for that reading, and gave no guest login to read as";
+        let said = match self.reply(request()).await? {
+            KeysReply::Answered(body) => return Ok(body),
+            KeysReply::AskAsGuest(said) => said,
+        };
+        if self.guest.is_some() {
+            return Err(said.context(A_GUEST_TOO));
+        }
+        let token = guest_login(self.base_url, self.client)
+            .await
+            .context(NO_GUEST)?;
+        self.guest = Some(token);
+        match self.reply(request()).await? {
+            KeysReply::Answered(body) => Ok(body),
+            KeysReply::AskAsGuest(said) => Err(said.context(A_GUEST_TOO)),
+        }
+    }
+
+    /// `request`, sent as this reading asks now, and what its reply says.
+    async fn reply(&self, request: reqwest::RequestBuilder) -> Result<KeysReply, anyhow::Error> {
+        let request = match &self.guest {
+            Some(token) => request.bearer_auth(token),
+            None => request,
+        };
+        let response = request.send().await?;
+        let (url, status) = (response.url().clone(), response.status());
+        let body = if status.is_success() {
+            response.bytes().await?.to_vec()
+        } else {
+            response.text().await.unwrap_or_default().into_bytes()
+        };
+        stored_keys_reply(url.as_str(), status, &body)
+    }
 }
 
 /// Reads the keys `auth-sig` holds for each of `accounts`, each key with
 /// the id of its checker, from the service's query service by pql
 /// ([`StoredKeysQuery`]). An account `auth-sig` has no record of gives
 /// nothing. No account: nothing is asked.
+///
+/// Asked as whoever `client` is to the node. A node that makes its
+/// visitors sign in answers nobody 401 there, and a key holder who is
+/// about to sign in is nobody: the reading is then asked as a guest
+/// ([`KeysReading`]: one guest login for the whole reading, at most). The
+/// record is read either way, and decides the same. A reading the node
+/// refuses a guest too, or fails in any other way, is the error: no id is
+/// taken from anywhere else for a key whose record could not be read.
 pub async fn get_stored_keys(
     base_url: &Url,
     client: &reqwest::Client,
@@ -477,20 +651,29 @@ pub async fn get_stored_keys(
         return Ok(vec![]);
     }
     let service = auth_sig::SERVICE.url(base_url)?;
-    let schema = as_bytes(client.get(service.join("pql-schema")?))
+    let (schema, pql) = (service.join("pql-schema")?, service.join("pql")?);
+    let mut reading = KeysReading {
+        base_url,
+        client,
+        guest: None,
+    };
+    let published = reading
+        .answer(|| client.get(schema.clone()))
         .await
         .context(FAILED)?;
-    let query = StoredKeysQuery::of_schema(&schema).context(FAILED)?;
+    let query = StoredKeysQuery::of_schema(&published).context(FAILED)?;
     let mut stored = Vec::new();
     for account in accounts {
-        let answer = as_bytes(
-            client
-                .post(service.join("pql")?)
-                .header("Content-Type", "application/octet-stream")
-                .body(query.request(*account).context(FAILED)?),
-        )
-        .await
-        .context(FAILED)?;
+        let question = query.request(*account).context(FAILED)?;
+        let answer = reading
+            .answer(|| {
+                client
+                    .post(pql.clone())
+                    .header("Content-Type", "application/octet-stream")
+                    .body(question.clone())
+            })
+            .await
+            .context(FAILED)?;
         stored.extend(query.read(*account, &answer).context(FAILED)?);
     }
     Ok(stored)
@@ -1651,7 +1834,7 @@ mod claim_id_tests {
         claimed_code_id, key_ending, sign_transaction, CodeId, StoredKey, StoredKeys, VERIFY_K1,
     };
     use std::str::FromStr;
-    use std::sync::Mutex;
+    use std::sync::{Arc, Mutex};
 
     const OLD: CodeId = [0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef];
     const NEW: CodeId = [0xfe, 0xdc, 0xba, 0x98, 0x76, 0x54, 0x32, 0x10];
@@ -1902,15 +2085,47 @@ mod claim_id_tests {
     /// Every request gets the same (a push that is signed again asks
     /// twice). Gives the address it listens on, on the loopback.
     async fn a_node_that_answers(answer: Answer) -> std::net::SocketAddr {
+        let the_same = move |_: &Received| {
+            let (status, content_type, body) = answer.clone()?;
+            Some((status, content_type, body.into_bytes()))
+        };
+        a_node_played_by(the_same).await.0
+    }
+
+    /// A request a played node received: its first line, its head in lower
+    /// case, and its body.
+    #[derive(Debug, Clone)]
+    struct Received {
+        line: String,
+        head: String,
+        body: Vec<u8>,
+    }
+
+    /// What a played node answers one request with: a status, a content
+    /// type and a body, which may be bytes; or nothing, and the connection
+    /// is closed.
+    type Reply = Option<(u16, &'static str, Vec<u8>)>;
+
+    /// A node's HTTP side, played by `respond`: it reads each request
+    /// whole, answers it with what `respond` gives for it (given nothing,
+    /// it closes the connection without a word), and keeps it. Gives the
+    /// address it listens on, on the loopback, and the requests it has
+    /// received so far, in their order.
+    async fn a_node_played_by<P>(respond: P) -> (std::net::SocketAddr, Arc<Mutex<Vec<Received>>>)
+    where
+        P: Fn(&Received) -> Reply + Send + 'static,
+    {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
+        let received = Arc::new(Mutex::new(Vec::new()));
+        let kept = received.clone();
         tokio::spawn(async move {
             loop {
                 let (mut stream, _) = listener.accept().await.unwrap();
                 let (mut request, mut piece) = (Vec::new(), [0u8; 4096]);
                 // The head, then as many bytes of body as the head states
-                loop {
+                let body_at = loop {
                     let read = stream.read(&mut piece).await.unwrap_or(0);
                     request.extend_from_slice(&piece[..read]);
                     let head_end = request.windows(4).position(|four| four == b"\r\n\r\n");
@@ -1923,21 +2138,30 @@ mod claim_id_tests {
                         request.len() >= end + 4 + stated
                     });
                     if whole || read == 0 {
-                        break;
+                        break head_end.map_or(request.len(), |end| end + 4);
                     }
-                }
-                if let Some((status, content_type, body)) = &answer {
-                    let reply = format!(
+                };
+                let head = String::from_utf8_lossy(&request[..body_at]).to_string();
+                let got = Received {
+                    line: head.lines().next().unwrap_or_default().to_string(),
+                    head: head.to_ascii_lowercase(),
+                    body: request[body_at..].to_vec(),
+                };
+                let answer = respond(&got);
+                kept.lock().unwrap().push(got);
+                if let Some((status, content_type, body)) = answer {
+                    let head = format!(
                         "HTTP/1.1 {status} Played\r\nContent-Type: {content_type}\r\n\
-                         Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                         Content-Length: {}\r\nConnection: close\r\n\r\n",
                         body.len()
                     );
-                    let _ = stream.write_all(reply.as_bytes()).await;
+                    let _ = stream.write_all(head.as_bytes()).await;
+                    let _ = stream.write_all(&body).await;
                     let _ = stream.shutdown().await;
                 }
             }
         });
-        address
+        (address, received)
     }
 
     /// The same node as a chain's: the address a tool is given for it
@@ -2770,5 +2994,683 @@ mod claim_id_tests {
         read.push(("no answer", words));
         // Of them all, only the refusal of what was sent has the line
         assert_eq!(with_the_line(&read), ["500, the refusal"], "{read:#?}");
+    }
+
+    // ---------------------------------------------- the reading, as a guest
+    //
+    // A node that makes its visitors sign in answers nobody 401 at
+    // `auth-sig`, and whoever is about to sign in with a key is nobody to
+    // it (gofractally/psibase#3391). The reading is then asked once more
+    // with a guest's token, which such a node answers, and the record
+    // decides as it does anywhere. First the pieces, with no node; then
+    // the whole of it at a played one.
+
+    /// Half the order of P-256, big-endian: the largest `s` the code that
+    /// checks a guest's proof takes.
+    const HALF_ORDER: [u8; 32] = [
+        0x7f, 0xff, 0xff, 0xff, 0x80, 0x00, 0x00, 0x00, 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xff, 0xde, 0x73, 0x7d, 0x56, 0xd3, 0x8b, 0xcf, 0x42, 0x79, 0xdc, 0xe5, 0x61, 0x7e, 0x31,
+        0x92, 0xa8,
+    ];
+
+    /// What the node forms for the host `node.test` and that expiry
+    /// (`guestLoginMessage` of RTransact): three lines, the last not ended.
+    const A_GUESTS_MESSAGE: &[u8] = b"psibase guest login\nnode.test\n1800000070";
+
+    fn a_guests_key() -> p256::ecdsa::SigningKey {
+        p256::ecdsa::SigningKey::random(&mut rand_core::OsRng)
+    }
+
+    #[test]
+    fn a_guest_signs_the_message_the_node_forms_for_its_host_and_the_expiry() {
+        assert_eq!(
+            guest_login_message("node.test", 1_800_000_070).as_bytes(),
+            A_GUESTS_MESSAGE
+        );
+    }
+
+    #[test]
+    fn a_guests_signature_is_its_keys_with_s_in_the_lower_half_of_the_order() {
+        use p256::ecdsa::signature::Verifier;
+        // As a signature is made, its `s` is in the upper half for one key
+        // in two: of 64 keys' signatures not one may be left there.
+        for _ in 0..64 {
+            let key = a_guests_key();
+            let proof = guest_signature(&key, A_GUESTS_MESSAGE);
+            let signature = p256::ecdsa::Signature::from_slice(&proof)
+                .unwrap_or_else(|_| panic!("no r || s: {}", psio::to_hex_lower(proof)));
+            assert!(
+                key.verifying_key()
+                    .verify(A_GUESTS_MESSAGE, &signature)
+                    .is_ok(),
+                "not the key's signature of the message"
+            );
+            assert!(
+                proof[32..] <= HALF_ORDER[..],
+                "an s in the upper half of the order: {}",
+                psio::to_hex_lower(&proof[32..])
+            );
+        }
+    }
+
+    #[test]
+    fn a_guest_login_posts_the_key_the_expiry_and_the_proof_and_no_more() {
+        use p256::ecdsa::signature::Verifier;
+        use p256::pkcs8::EncodePublicKey;
+        let key = a_guests_key();
+        let body = guest_login_body(&key, "node.test", 1_800_000_070).unwrap();
+        let sent: serde_json::Value =
+            serde_json::from_str(&body).unwrap_or_else(|e| panic!("no JSON ({e}): `{body}`"));
+        // The key: its SubjectPublicKeyInfo in hex, the point whole (91
+        // bytes), as the node's other clients send it
+        let spki = key.verifying_key().to_public_key_der().unwrap();
+        assert_eq!(spki.as_bytes().len(), 91);
+        assert_eq!(sent["key"], psio::to_hex_lower(spki.as_bytes()));
+        assert_eq!(sent["exp"], 1_800_000_070i64);
+        // The proof: r || s in hex, the key's signature of the node's
+        // message for that host and that expiry, `s` in the lower half
+        let proof = psio::from_hex(sent["sig"].as_str().unwrap_or_default()).unwrap();
+        assert_eq!(sent["sig"], psio::to_hex_lower(&proof));
+        let signature = p256::ecdsa::Signature::from_slice(&proof).unwrap();
+        assert!(key
+            .verifying_key()
+            .verify(A_GUESTS_MESSAGE, &signature)
+            .is_ok());
+        assert!(proof[32..] <= HALF_ORDER[..]);
+        // Those three, in the order the node declares them, and nothing
+        // else: no checker is named (the node takes the default of the
+        // key's type)
+        let (key, proof) = (&sent["key"], &sent["sig"]);
+        assert_eq!(
+            body,
+            format!(r#"{{"key":{key},"exp":1800000070,"sig":{proof}}}"#)
+        );
+    }
+
+    #[test]
+    fn only_a_401_asks_the_reading_again_as_a_guest_and_any_other_refusal_fails_it() {
+        use reqwest::StatusCode;
+        let gates = br#"{"error":"sign-in required"}"#;
+        // The same of both requests of the reading: the GET of the schema
+        // and the POST of the question
+        for url in [
+            "http://auth-sig.node.test/pql-schema",
+            "http://auth-sig.node.test/pql",
+        ] {
+            // A success is the answer, byte for byte
+            match stored_keys_reply(url, StatusCode::OK, &[0, 1, 0xff]) {
+                Ok(KeysReply::Answered(body)) => assert_eq!(body, [0, 1, 0xff]),
+                other => panic!("{url}: an answer is taken for {other:?}"),
+            }
+            // 401: asked again as a guest, and what the node said is kept
+            // for a guest who is answered the same
+            match stored_keys_reply(url, StatusCode::UNAUTHORIZED, gates) {
+                Ok(KeysReply::AskAsGuest(said)) => {
+                    let said = said.to_string();
+                    assert!(said.starts_with(&format!("{url}: 401 Unauthorized")));
+                    assert!(said.contains("sign-in required"), "{said}");
+                }
+                other => panic!("{url}: a 401 does not ask for a guest: {other:?}"),
+            }
+            // Every other refusal is the failure of the reading, in the
+            // node's words: a guest's token would not change it
+            for (status, body, said) in [
+                (400, "No such question", "400 Bad Request: No such question"),
+                (403, "Not for you", "403 Forbidden: Not for you"),
+                (404, "", "404 Not Found"),
+                (500, "the service failed", "the service failed"),
+                (503, "the node is stopping", "the node is stopping"),
+            ] {
+                let status = StatusCode::from_u16(status).unwrap();
+                match stored_keys_reply(url, status, body.as_bytes()) {
+                    Err(failed) => {
+                        let words = failed.to_string();
+                        assert!(words.starts_with(&format!("{url}: ")), "{words}");
+                        assert!(words.contains(said), "{status}: {words}");
+                    }
+                    Ok(reply) => panic!("{url}: {status} is taken for {reply:?}"),
+                }
+            }
+        }
+    }
+
+    /// `auth-sig`'s query service as far as a signer asks it (`account`,
+    /// with the record's keys, each with the id of its checker), played by
+    /// psio's own engine: the schema it publishes and what it answers are
+    /// one service's, as a node's are.
+    mod played_auth_sig {
+        use crate::{AccountNumber, StoredKey, StoredKeys};
+
+        /// Bytes as a C++ query service answers them (psio's `hex`).
+        #[derive(Clone, Debug, PartialEq, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema)]
+        #[psio(transparent)]
+        pub struct Bytes(pub Vec<u8>);
+        psio::graphql_scalar!(Bytes as "Bytes");
+
+        /// The 8 bytes of a code id.
+        #[derive(Clone, Debug, PartialEq, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema)]
+        #[psio(transparent)]
+        pub struct Id(pub [u8; 8]);
+        psio::graphql_scalar!(Id as "CodeId");
+
+        #[derive(Clone, psio::GraphqlObject)]
+        pub struct AuthKey {
+            pub key: Bytes,
+            pub checker: Id,
+        }
+
+        #[derive(Clone, psio::GraphqlObject)]
+        pub struct AccountStatus {
+            pub owner: AuthKey,
+            pub active: AuthKey,
+            pub prior_owners: Vec<AuthKey>,
+        }
+
+        pub struct Query(Vec<(AccountNumber, AccountStatus)>);
+
+        #[psio::graphql_object]
+        impl Query {
+            fn account(&self, name: AccountNumber) -> Option<AccountStatus> {
+                self.0
+                    .iter()
+                    .find(|(account, _)| *account == name)
+                    .map(|(_, status)| status.clone())
+            }
+        }
+
+        impl Query {
+            /// The service of a chain on which `auth-sig` holds `records`.
+            pub fn holding(records: &[StoredKeys]) -> Self {
+                let key = |stored: &StoredKey| AuthKey {
+                    key: Bytes(stored.key.clone()),
+                    checker: Id(stored.checker),
+                };
+                let status = |record: &StoredKeys| AccountStatus {
+                    owner: key(&record.owner),
+                    active: key(&record.active),
+                    prior_owners: record.prior_owners.iter().map(key).collect(),
+                };
+                Self(
+                    records
+                        .iter()
+                        .map(|record| (record.account, status(record)))
+                        .collect(),
+                )
+            }
+
+            /// What it publishes at `GET /pql-schema`.
+            pub fn schema() -> Vec<u8> {
+                psio::graphql::service::published_schema::<Self>()
+                    .unwrap()
+                    .0
+            }
+
+            /// What it answers a `POST /pql`.
+            pub fn answer(&self, body: &[u8]) -> Vec<u8> {
+                psio::graphql::service::answer(self, body, &psio::graphql::Limits::default())
+            }
+        }
+    }
+
+    /// The first lines of the requests a signer makes of a node.
+    const THE_SCHEMA: &str = "GET /pql-schema HTTP/1.1";
+    const THE_QUESTION: &str = "POST /pql HTTP/1.1";
+    const A_GUEST_LOGIN: &str = "POST /guest-login HTTP/1.1";
+    const THE_HEAD: &str = "GET /common/tapos/head HTTP/1.1";
+    const THE_LOGIN: &str = "POST /login HTTP/1.1";
+
+    /// Today's sentence of a reading of the stored keys that failed.
+    const KEYS_NOT_READ: &str =
+        "Failed to read the keys `auth-sig` holds for the accounts that sign";
+
+    /// What a request says under `name`, a header's name in lower case.
+    fn header<'a>(request: &'a Received, name: &str) -> Option<&'a str> {
+        request
+            .head
+            .lines()
+            .find_map(|line| line.strip_prefix(name)?.strip_prefix(": "))
+    }
+
+    /// The name of the host a request was made at, without its port.
+    fn host(request: &Received) -> &str {
+        let host = header(request, "host").unwrap_or_default();
+        host.split(':').next().unwrap_or_default()
+    }
+
+    /// Whether a request carries the token the played node gives a guest.
+    fn as_a_guest(request: &Received) -> bool {
+        header(request, "authorization") == Some("bearer a-guests-token")
+    }
+
+    /// Whether a request is one of the two of the reading of the stored
+    /// keys.
+    fn of_the_reading(request: &Received) -> bool {
+        [THE_SCHEMA, THE_QUESTION].contains(&request.line.as_str())
+    }
+
+    /// What the gate answers whom it does not know (HttpServer's words).
+    fn sign_in_required() -> Reply {
+        Some((401, JSON, br#"{"error":"sign-in required"}"#.to_vec()))
+    }
+
+    /// What a played node was asked, in order: at which host, what, and as
+    /// whom (nobody: the request says nothing of who asks).
+    fn what_was_asked(received: &[Received]) -> Vec<String> {
+        received
+            .iter()
+            .map(|request| {
+                let what = request.line.trim_end_matches(" HTTP/1.1");
+                let who = match header(request, "authorization") {
+                    None => "nobody",
+                    Some("bearer a-guests-token") => "a guest",
+                    Some(another) => another,
+                };
+                format!("{}: {what}, as {who}", host(request))
+            })
+            .collect()
+    }
+
+    /// Whether the node takes a request as a guest login: what RTransact
+    /// checks of one (`POST /guest-login`). An expiry from now to 120
+    /// seconds ahead; a key of no more than 128 bytes and a proof of 64;
+    /// the proof the key's signature (P-256, SHA-256, `s` in the lower
+    /// half) of the message for the root host, which is the host the
+    /// request came to without its first name.
+    fn a_guest_login_the_node_takes(request: &Received) -> bool {
+        use p256::ecdsa::signature::Verifier;
+        use p256::pkcs8::DecodePublicKey;
+        let taken = || -> Option<bool> {
+            let sent: serde_json::Value = serde_json::from_slice(&request.body).ok()?;
+            let key = psio::from_hex(sent["key"].as_str()?).ok()?;
+            let proof = psio::from_hex(sent["sig"].as_str()?).ok()?;
+            let exp = sent["exp"].as_i64()?;
+            let now = chrono::Utc::now().timestamp();
+            let (_, root_host) = host(request).split_once('.')?;
+            let message = format!("psibase guest login\n{root_host}\n{exp}");
+            let signature = p256::ecdsa::Signature::from_slice(&proof).ok()?;
+            let low = proof[32..] <= HALF_ORDER[..];
+            let sized = key.len() <= 128 && proof.len() == 64;
+            let key = p256::ecdsa::VerifyingKey::from_public_key_der(&key).ok()?;
+            let signed = key.verify(message.as_bytes(), &signature).is_ok();
+            Some((now..=now + 120).contains(&exp) && sized && low && signed)
+        };
+        taken() == Some(true)
+    }
+
+    /// A node that lets visitors in, on a chain where `auth-sig` holds
+    /// `records`: what it answers each request a signer makes, at the host
+    /// of the service that answers it, whoever asks. It gives a guest who
+    /// proves a key a token, and `alice` one for her login. Anything else
+    /// is not found.
+    fn a_node_holding(records: &[StoredKeys]) -> impl Fn(&Received) -> Reply + Send + 'static {
+        let auth_sig = played_auth_sig::Query::holding(records);
+        move |request| {
+            let packed = |body: Vec<u8>| Some((200, "application/octet-stream", body));
+            let json = |body: &str| Some((200, JSON, body.as_bytes().to_vec()));
+            match (host(request), request.line.as_str()) {
+                ("auth-sig.node.test", THE_SCHEMA) => packed(played_auth_sig::Query::schema()),
+                ("auth-sig.node.test", THE_QUESTION) => packed(auth_sig.answer(&request.body)),
+                ("transact.node.test", A_GUEST_LOGIN) if a_guest_login_the_node_takes(request) => {
+                    json(
+                        r#"{"access_token":"a-guests-token","token_type":"bearer",
+                            "guest":"0123456789abcdef","exp":1802592000}"#,
+                    )
+                }
+                ("transact.node.test", A_GUEST_LOGIN) => {
+                    Some((400, "text/html", b"Malformed guest login".to_vec()))
+                }
+                ("node.test", THE_HEAD) => packed(psio::to_pssz(&played_head())),
+                ("transact.node.test", THE_LOGIN) => {
+                    json(r#"{"access_token":"alices-token","token_type":"bearer"}"#)
+                }
+                _ => Some((404, TEXT, b"Not Found".to_vec())),
+            }
+        }
+    }
+
+    /// A chain played by `respond`, as a tool is given it: its address
+    /// (`http://node.test:PORT/`) and a client that finds the node, and
+    /// the hosts of the services a signer asks, on the loopback and asks
+    /// nobody where they are. And what the node has received so far.
+    async fn a_chain_played_by<P>(respond: P) -> (Url, reqwest::Client, Arc<Mutex<Vec<Received>>>)
+    where
+        P: Fn(&Received) -> Reply + Send + 'static,
+    {
+        let (address, received) = a_node_played_by(respond).await;
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .resolve("node.test", address)
+            .resolve("auth-sig.node.test", address)
+            .resolve("transact.node.test", address)
+            .build()
+            .unwrap();
+        let url = format!("http://node.test:{}/", address.port());
+        (Url::parse(&url).unwrap(), client, received)
+    }
+
+    /// `alice` signs in with `key` at the chain `respond` plays, as
+    /// `psibase login` does ([`login_at_head`], and its post of the login
+    /// with the same client): what came of it, and what the node received.
+    async fn signs_in_at<P>(
+        key: &AnyPrivateKey,
+        respond: P,
+    ) -> (Result<serde_json::Value, anyhow::Error>, Vec<Received>)
+    where
+        P: Fn(&Received) -> Reply + Send + 'static,
+    {
+        let (url, client, received) = a_chain_played_by(respond).await;
+        let login = transact::SERVICE.url(&url).unwrap().join("/login").unwrap();
+        let answer = login_at_head(
+            &url,
+            &client,
+            std::slice::from_ref(key),
+            &alice_logs_in(),
+            a_login(),
+            |signed| {
+                as_json::<serde_json::Value>(
+                    client
+                        .post(login)
+                        .header("Content-Type", "application/octet-stream")
+                        .header("Accept", "application/json")
+                        .body(signed),
+                )
+            },
+        )
+        .await;
+        let received = received.lock().unwrap().clone();
+        (answer, received)
+    }
+
+    #[tokio::test]
+    async fn a_node_that_wants_a_sign_in_is_read_again_as_a_guest_and_the_record_decides() {
+        let alices = a_key();
+        let node = a_node_holding(&[holds("alice", &alices, OLD)]);
+        let before = chrono::Utc::now().timestamp();
+        // The gate: at `auth-sig` nobody is answered, and a guest is
+        let (answer, received) = signs_in_at(&alices, move |request| {
+            if of_the_reading(request) && !as_a_guest(request) {
+                sign_in_required()
+            } else {
+                node(request)
+            }
+        })
+        .await;
+        let after = chrono::Utc::now().timestamp();
+        let answer = answer.unwrap_or_else(|stopped| panic!("no login was posted: {stopped:?}"));
+        assert_eq!(answer["access_token"], "alices-token");
+        // One guest login, after the 401. Then the request that was
+        // refused and the rest of the reading, as the guest. Nothing else
+        // is asked as the guest: not the head, and not the login.
+        assert_eq!(
+            what_was_asked(&received),
+            [
+                "auth-sig.node.test: GET /pql-schema, as nobody",
+                "transact.node.test: POST /guest-login, as nobody",
+                "auth-sig.node.test: GET /pql-schema, as a guest",
+                "auth-sig.node.test: POST /pql, as a guest",
+                "node.test: GET /common/tapos/head, as nobody",
+                "transact.node.test: POST /login, as nobody",
+            ]
+        );
+        // The login's claim names the id stored with the key: the record
+        // was read, and the list of checkers was not asked for
+        let login = received.last().unwrap().body.clone();
+        assert_eq!(pushed_ids(&Mutex::new(vec![login])), [[OLD]]);
+        // The guest's proof is good for a minute from when it was made
+        let guest: serde_json::Value = serde_json::from_slice(&received[1].body).unwrap();
+        let exp = guest["exp"].as_i64().unwrap();
+        assert!((before + 60..=after + 60).contains(&exp), "{exp}");
+    }
+
+    #[tokio::test]
+    async fn a_node_that_lets_visitors_in_is_asked_for_no_guest_login() {
+        let alices = a_key();
+        let node = a_node_holding(&[holds("alice", &alices, OLD)]);
+        let (answer, received) = signs_in_at(&alices, node).await;
+        assert_eq!(answer.unwrap()["access_token"], "alices-token");
+        assert_eq!(
+            what_was_asked(&received),
+            [
+                "auth-sig.node.test: GET /pql-schema, as nobody",
+                "auth-sig.node.test: POST /pql, as nobody",
+                "node.test: GET /common/tapos/head, as nobody",
+                "transact.node.test: POST /login, as nobody",
+            ]
+        );
+        let login = received.last().unwrap().body.clone();
+        assert_eq!(pushed_ids(&Mutex::new(vec![login])), [[OLD]]);
+    }
+
+    /// What a person reads where `alice`'s signing in stopped, and what
+    /// the node had been asked by then.
+    fn stopped(
+        outcome: (Result<serde_json::Value, anyhow::Error>, Vec<Received>),
+    ) -> (String, Vec<String>) {
+        let (answer, received) = outcome;
+        let asked = what_was_asked(&received);
+        match answer {
+            Ok(answer) => panic!("signed in ({answer}) after {asked:#?}"),
+            Err(stopped) => (format!("{stopped:?}"), asked),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_guest_the_node_refuses_too_stops_the_signing_and_no_second_guest_login_is_made() {
+        let alices = a_key();
+        let records = [holds("alice", &alices, OLD)];
+        let text = |status: u16, words: &str| Some((status, TEXT, words.as_bytes().to_vec()));
+
+        // The guest is answered 401 as nobody was, or refused another way:
+        // the node's words under today's sentence, and no third asking
+        for (refusal, said) in [
+            (sign_in_required(), "401 Unauthorized: sign-in required"),
+            (
+                text(403, "Not for a guest"),
+                "403 Forbidden: Not for a guest",
+            ),
+            (text(500, "the service failed"), "the service failed"),
+        ] {
+            let node = a_node_holding(&records);
+            let outcome = signs_in_at(&alices, move |request| {
+                if !of_the_reading(request) {
+                    node(request)
+                } else if as_a_guest(request) {
+                    refusal.clone()
+                } else {
+                    sign_in_required()
+                }
+            });
+            let (words, asked) = stopped(outcome.await);
+            assert!(words.contains(KEYS_NOT_READ), "{words}");
+            assert!(words.contains(said), "{words}");
+            assert_eq!(
+                asked,
+                [
+                    "auth-sig.node.test: GET /pql-schema, as nobody",
+                    "transact.node.test: POST /guest-login, as nobody",
+                    "auth-sig.node.test: GET /pql-schema, as a guest",
+                ]
+            );
+        }
+
+        // The guest is answered the schema and refused the question: one
+        // guest login is all a reading makes
+        let node = a_node_holding(&records);
+        let outcome = signs_in_at(&alices, move |request| {
+            let open = request.line == THE_SCHEMA && as_a_guest(request);
+            if of_the_reading(request) && !open {
+                sign_in_required()
+            } else {
+                node(request)
+            }
+        });
+        let (words, asked) = stopped(outcome.await);
+        assert!(words.contains(KEYS_NOT_READ), "{words}");
+        assert!(
+            words.contains("401 Unauthorized: sign-in required"),
+            "{words}"
+        );
+        assert_eq!(
+            asked,
+            [
+                "auth-sig.node.test: GET /pql-schema, as nobody",
+                "transact.node.test: POST /guest-login, as nobody",
+                "auth-sig.node.test: GET /pql-schema, as a guest",
+                "auth-sig.node.test: POST /pql, as a guest",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_guest_login_the_node_refuses_stops_the_signing() {
+        let alices = a_key();
+        let node = a_node_holding(&[holds("alice", &alices, OLD)]);
+        let outcome = signs_in_at(&alices, move |request| {
+            if of_the_reading(request) {
+                sign_in_required()
+            } else if request.line == A_GUEST_LOGIN {
+                Some((400, "text/html", b"Malformed guest login".to_vec()))
+            } else {
+                node(request)
+            }
+        });
+        // The node's words under today's sentence. The reading is not
+        // asked again, and nothing is signed.
+        let (words, asked) = stopped(outcome.await);
+        assert!(words.contains(KEYS_NOT_READ), "{words}");
+        assert!(
+            words.contains("400 Bad Request: Malformed guest login"),
+            "{words}"
+        );
+        assert_eq!(
+            asked,
+            [
+                "auth-sig.node.test: GET /pql-schema, as nobody",
+                "transact.node.test: POST /guest-login, as nobody",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_reading_refused_otherwise_than_by_401_stops_the_signing_with_no_guest_login() {
+        let alices = a_key();
+        let records = [holds("alice", &alices, OLD)];
+        let schema_alone = ["auth-sig.node.test: GET /pql-schema, as nobody"];
+        let schema_and_question = [
+            "auth-sig.node.test: GET /pql-schema, as nobody",
+            "auth-sig.node.test: POST /pql, as nobody",
+        ];
+        // What the request is answered with, and what a person then reads
+        // where it is the schema and where it is the question: a refusal
+        // that is no 401, in the node's words; an answer that is not what
+        // was asked for
+        let cases = [
+            (500, "the service failed", ["the service failed"; 2]),
+            (403, "Not for you", ["403 Forbidden: Not for you"; 2]),
+            (404, "Not Found", ["404 Not Found"; 2]),
+            (
+                200,
+                "<html>a proxy's page</html>",
+                ["publishes no pql schema", "is not a pql answer"],
+            ),
+        ];
+        for (at, line, asked_by_then) in [
+            (0, THE_SCHEMA, &schema_alone[..]),
+            (1, THE_QUESTION, &schema_and_question[..]),
+        ] {
+            for (status, body, said) in cases {
+                let node = a_node_holding(&records);
+                let outcome = signs_in_at(&alices, move |request| {
+                    if request.line == line {
+                        Some((status, TEXT, body.as_bytes().to_vec()))
+                    } else {
+                        node(request)
+                    }
+                });
+                let (words, asked) = stopped(outcome.await);
+                assert!(words.contains(KEYS_NOT_READ), "{line}, {status}: {words}");
+                assert!(words.contains(said[at]), "{line}, {status}: {words}");
+                assert_eq!(asked, asked_by_then, "{line}, {status}");
+            }
+        }
+        // No answer at all: the connection is closed on the request
+        let outcome = signs_in_at(&alices, |_| None);
+        let (words, asked) = stopped(outcome.await);
+        assert!(words.contains(KEYS_NOT_READ), "{words}");
+        assert_eq!(asked, schema_alone);
+    }
+
+    #[tokio::test]
+    async fn one_guest_login_serves_one_reading_of_a_pushed_transaction_and_is_not_kept() {
+        let (alices, prods) = (a_key(), a_key());
+        let node = a_node_holding(&[holds("alice", &alices, OLD), holds("prod", &prods, NEW)]);
+        // This node gives the schema to anybody and wants a sign-in for
+        // the question
+        let (url, client, received) = a_chain_played_by(move |request| {
+            if request.line == THE_QUESTION && !as_a_guest(request) {
+                sign_in_required()
+            } else {
+                node(request)
+            }
+        })
+        .await;
+        // `alice` sends, and the producer is named as a holder: two
+        // accounts are asked about. The push is signed twice: the node
+        // refuses the first expiration.
+        let actions = vec![sent_by("alice")];
+        let signs_for = SignsFor::of_actions(&actions, &[account("prod")]);
+        let pushed = Mutex::new(Vec::new());
+        let signed = sign_and_send(
+            &Node {
+                base_url: &url,
+                client: &client,
+            },
+            &[alices, prods],
+            &signs_for,
+            |head, keys| {
+                Ok(sign_transaction(
+                    head.transaction(ReplayMode::Hash, actions.clone()),
+                    head,
+                    keys,
+                )?)
+            },
+            |packed| {
+                let mut pushed = pushed.lock().unwrap();
+                pushed.push(packed);
+                let first = pushed.len() == 1;
+                async move {
+                    if first {
+                        anyhow::bail!("transaction has expired")
+                    }
+                    Ok(())
+                }
+            },
+        )
+        .await;
+        signed.unwrap_or_else(|stopped| panic!("nothing was pushed: {stopped:?}"));
+        // One guest login for a reading, not one for an account; what was
+        // answered to nobody is not asked again; and the next reading
+        // begins as nobody: the guest's token was the first reading's.
+        let one_reading = [
+            "auth-sig.node.test: GET /pql-schema, as nobody",
+            "auth-sig.node.test: POST /pql, as nobody",
+            "transact.node.test: POST /guest-login, as nobody",
+            "auth-sig.node.test: POST /pql, as a guest",
+            "auth-sig.node.test: POST /pql, as a guest",
+            "node.test: GET /common/tapos/head, as nobody",
+        ];
+        let received = received.lock().unwrap().clone();
+        assert_eq!(
+            what_was_asked(&received),
+            [one_reading, one_reading].concat()
+        );
+        // Each claim names the id stored with its key
+        assert_eq!(pushed_ids(&pushed), [[OLD, NEW], [OLD, NEW]]);
+        // A guest's key is made for one guest login: the two differ
+        let key_of = |guest_login: &Received| {
+            let sent: serde_json::Value = serde_json::from_slice(&guest_login.body).unwrap();
+            sent["key"].as_str().unwrap().to_string()
+        };
+        assert_ne!(key_of(&received[2]), key_of(&received[8]));
     }
 }

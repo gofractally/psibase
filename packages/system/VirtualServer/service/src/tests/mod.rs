@@ -15,6 +15,7 @@ mod measure;
 mod network_settings;
 mod price_sums;
 mod proof_gas;
+mod published;
 mod query;
 mod redeem_held;
 mod resource_providers;

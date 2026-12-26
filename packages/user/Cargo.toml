@@ -130,6 +130,8 @@ members = [
     "../system/AuthSig/client-plugin",
     "../system/AuthSig/client-plugin/api",
     "../system/AuthSig/cli-view",
+    # The request for an account's record and the reader of its answer, for both of auth-sig's plugins.
+    "../system/AuthSig/record",
     "../system/MultiAuth/client-plugin",
     "../system/MultiAuth/client-plugin/api",
     "../system/MultiAuth/cli-view",

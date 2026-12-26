@@ -226,6 +226,29 @@ mod tx_cache;
 ///   the same root action removed of its own (`Disk::settle_root_action`),
 ///   and it gets nothing back for the code: what a payer gets back is what
 ///   the node counted as removed.
+/// - `DEPLOYMENT_TABLE` (33): the deployment tree, whose rows the node puts
+///   and removes at the end of a block
+///   (rust/node/psinode-native/src/deployments.rs `finish`; the node program
+///   written in C++ does not have it yet). No service can put or remove
+///   there. A LEAF EXISTS ONLY WHILE A ROW OF ITS ACCOUNT DOES: an account
+///   has a leaf exactly while it has a code row with a hash (table 2) or a
+///   row of code entries (table 34). (A number whose primary is 0 is no
+///   account and has no leaf whatever rows it has; the node refuses both
+///   rows of one where a block or a state delta writes them, and a
+///   snapshot's rows are held only by the signed hash of the whole state.)
+///   A service's action writes both rows through the counted write; the
+///   code rows of the first block's own services are written by the node
+///   and are in the prealloc, as every row of genesis is. For each account
+///   that has a leaf the tree holds at most two rows, each of a fixed largest
+///   size: the leaf's row (a key of 12 bytes; a value of 66 bytes and 33
+///   more for each entry of a kind above 1, so at most 66 + 254 * 33 =
+///   8,448) and a fork (a key of 12 bytes, a value of 82): N leaves have
+///   N - 1 forks. And the chain has one root row (a key of 3 bytes, a value
+///   of 41). So what the tree holds is bounded by the rows that give it its
+///   leaves, which are counted rows and the first block's, and a leaf goes
+///   at the end of the block in which the last of its account's two rows
+///   goes. The code rows and the rows of code entries themselves stay in
+///   "consumed".
 ///
 /// Every other table of the native database stays in: the code rows (2, 3),
 /// the configuration rows (5, 6, 7), the notify rows (8), the scheduled
@@ -243,12 +266,13 @@ mod tx_cache;
 /// the producers' service writes the status row too, with the pending
 /// producers, through the counted write, so what the row grows by in that
 /// write is in "consumed" though the row is one of these.
-pub const NODE_OWN_NATIVE_TABLES: [psibase::NativeTable; 5] = [
+pub const NODE_OWN_NATIVE_TABLES: [psibase::NativeTable; 6] = [
     psibase::STATUS_TABLE,
     psibase::DELTA_COMMIT_TABLE,
     psibase::DELTA_ATTEST_TABLE,
     psibase::RECENT_BLOCK_TABLE,
     psibase::CODE_ID_TABLE,
+    psibase::DEPLOYMENT_TABLE,
 ];
 
 /// The native table of a key of the native database (its first two bytes,
@@ -1460,8 +1484,7 @@ mod service {
             "permission denied: serveSys only callable by http-server service",
         );
 
-        None.or_else(|| serve_graphql(&request, crate::rpc::Query { user }))
-            .or_else(|| serve_graphiql(&request))
+        None.or_else(|| serve_pql(&request, &crate::rpc::Query { user }))
             // The service's page, kept in Files (`site-store = "files"`):
             // asked of `r-ipfs` where that is installed.
             .or_else(|| {

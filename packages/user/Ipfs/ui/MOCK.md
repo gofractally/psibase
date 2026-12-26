@@ -19,10 +19,13 @@ only when asked for.)
 +------------------------------------------------------------------------------------------+
 |  Your files  /  site                                    [ New folder ]  [ Upload files ] |
 +----------------------+-------------------------------------------------------------------+
-|  FOLDERS             |  ● This folder is your website.   Open alice.<network>  ↗         |
-|                      |    What you put here is live as soon as it is uploaded.           |
+|  FOLDERS             |  ● This folder keeps the files of your website.                   |
+|                      |    Open alice.<network>  ↗                                        |
+|                      |    It is shown at alice.<network> once it is published. To        |
+|                      |    publish it, run psibase files upload --to site or psibase      |
+|                      |    files deploy. The address opens the folder's index.html.       |
 |  ▾ Your files        +-------------------------------------------------------------------+
-|    ▾ site  ● live    |  Name                         Size      Type              |       |
+|    ▾ site  website   |  Name                         Size      Type              |       |
 |        css           |  ---------------------------------------------------------------- |
 |        img           |  ▸ css                        folder                      |  ···  |
 |    ▸ site-next       |  ▸ img                        folder                      |  ···  |
@@ -48,7 +51,7 @@ Copy link · Copy link by content · Unpin**.
 | the page opening at `/@alice/site/` | `open_folder("alice", "/site")` → `Opened { found, mine, site, id }` |
 | the file list | `entries(page)`; listed again on the event `folder_changed` |
 | the folder tree, a folder opened in it | `open_folder(account, path)`; its children are that folder's `entries` of kind `folder` |
-| "● This folder is your website" and the `● live` mark | `Opened.site` (the folder is `site` or inside it); the link is `<account>.<network>` |
+| "● This folder keeps the files of your website" and the mark `website` | `Opened.site` (the folder is `site` or inside it); the link is `<account>.<network>` |
 | New folder | `make_folder(path)` |
 | a name edited in place (Rename) | `move_to(from, to)` with `to` in the same folder |
 | a row dragged onto a folder, or Move to… | `move_to(from, to)` with `to` in the other folder |
@@ -129,9 +132,10 @@ already has) and before anything is sent.
 +------------------------------------------------------------------------------------------+
 |  bob's files  /  site                                                                    |
 +----------------------+-------------------------------------------------------------------+
-|  ▾ bob's files       |  ● This folder is bob's website.   Open bob.<network>  ↗          |
-|    ▾ site  ● live    +-------------------------------------------------------------------+
-|        img           |  Name                         Size      Type              |       |
+|  ▾ bob's files       |  ● This folder keeps the files of bob's website.                  |
+|    ▾ site  website   |    Open bob.<network>  ↗                                          |
+|        img           +-------------------------------------------------------------------+
+|                      |  Name                         Size      Type              |       |
 |                      |  ▸ img                        folder                      |       |
 |                      |    index.html                 2.0 KB    web page          |  ···  |
 +----------------------+-------------------------------------------------------------------+

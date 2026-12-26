@@ -289,6 +289,74 @@ describe('"Account & keys" in the dock\'s frame (`keysPage`, `keysMayGo`)', asyn
     });
 });
 
+// "ACCOUNT & KEYS" SAID ITS KEYS ARE NOT IN THE DOCK'S FRAME (gofractally/psibase#3338): in a browser that keeps a
+// framed origin's storage apart the sign-in page, framed, found no session and drew its first form there. It now
+// draws nothing and says `keys-not-here`; this is what the dock does with that word.
+describe('"Account & keys" whose keys are not in the dock\'s frame (`keysElsewhere`, `keysBack`, `keysLine`)', async () => {
+    const { keysBack, keysElsewhere, keysLine } = await import("./desk");
+    const FROM = "/@forum/c/general?sort=new#invite";
+
+    it("from the keys frame, in front: the tab goes to that page's own keys, and the way back is the place the person was at before", () => {
+        // FAULT: the way back is the view's own address; back there its frame says the same and the tab leaves again.
+        expect(keysElsewhere({ taken: true, inFront: true, from: FROM })).toEqual({ does: "round", back: FROM });
+    });
+
+    it("from another frame or origin, or with another word (not taken): nothing", () => {
+        // FAULT: any page in any slot of the dock can send the tab to the sign-in page.
+        expect(keysElsewhere({ taken: false, inFront: true, from: FROM })).toEqual({ does: "nothing" });
+    });
+
+    it("the person has gone elsewhere meanwhile: the frame is taken away, and nobody is taken from what they are looking at", () => {
+        // FAULT: the tab leaves the app the person went on to.
+        expect(keysElsewhere({ taken: true, inFront: false, from: FROM })).toEqual({ does: "drop" });
+    });
+
+    it("the address itself named the view (typed, loaded again): there is no place before, and the way back is the dock's first page", () => {
+        // FAULT: the way back is nothing, or the view's own address.
+        expect(keysBack(undefined)).toBe("/");
+    });
+
+    it("the place before is never the view's own address, nor anything that is not a place of the dock", () => {
+        // FAULT: an address of the view (another path under it) is the way back, and Back from the sign-in page is the view again.
+        expect(keysBack("/@supervisor/anything?x=1")).toBe("/");
+        // FAULT: what is not a path of the dock's own is put in the tab's history and handed to the sign-in page.
+        expect(keysBack("//elsewhere.example/@forum/")).toBe("/");
+    });
+
+    it("the dock's own places are the way back as they are: an app's, Settings, the first page", () => {
+        // FAULT: only an app's place counts, and the person comes back to the first page from anywhere else.
+        expect(["/#settings", "/", "/@tokens/"].map(keysBack)).toEqual(["/#settings", "/", "/@tokens/"]);
+    });
+
+    const view = { inFront: true, going: false, cover: "wait" as const, framed: true };
+
+    it("the line says the view is opening, with nothing to press, from the making of its frame until the page answers", () => {
+        // FAULT: the stage is plain ground while the view loads (a wait with no progress).
+        expect(keysLine(view)).toEqual({ is: "opening", said: "Opening Account & keys" });
+    });
+
+    it("and while the tab is on its way to the keys' own page, whatever is in front by then", () => {
+        // FAULT: the line goes with the frame, and the stage says nothing until the tab has left.
+        expect(keysLine({ inFront: false, going: true, cover: undefined, framed: false })).toEqual({ is: "opening", said: "Opening Account & keys" });
+    });
+
+    it("the frame's page never answered: said in words, with the way to the same keys on the sign-in page and the press that tries again", () => {
+        // FAULT: the bar moves for good over a page that did not load.
+        expect(keysLine({ ...view, cover: "silent" })).toEqual({ is: "failed", said: "Account & keys could not be opened here.", press: "Open it on the sign-in page", again: "Try again" });
+    });
+
+    it("no line once the view is shown, nor over another app, nor where its page left (the dock's cover says that)", () => {
+        // FAULT: the line stays over the keys the person is reading.
+        expect(keysLine({ ...view, cover: undefined })).toBeUndefined();
+        // FAULT: the line is drawn over whatever app is in front while the view loads behind it.
+        expect(keysLine({ ...view, inFront: false })).toBeUndefined();
+        // FAULT: two things are said of a page that left: the dock's cover with its press, and this line.
+        expect(keysLine({ ...view, cover: "left" })).toBeUndefined();
+        // FAULT: the line is drawn for a view that has no frame (the device's supervisor is not the dock's account).
+        expect(keysLine({ ...view, framed: false })).toBeUndefined();
+    });
+});
+
 describe("the app in front asks for the tab (`appMayLeave`)", async () => {
     const { appMayLeave } = await import("./desk");
     const where = { protocol: "https:", host: "home.example.net:8443" };

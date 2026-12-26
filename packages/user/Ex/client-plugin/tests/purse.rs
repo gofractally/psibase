@@ -65,6 +65,7 @@ impl Shown {
 }
 
 fn market(base_amount: u64, quote_amount: u64, fee_ppm: u32) -> Vec<u8> {
+    // (The five older arguments alone: no short names.)
     psio::to_pssz(&(BASE, QUOTE, base_amount, quote_amount, fee_ppm))
 }
 

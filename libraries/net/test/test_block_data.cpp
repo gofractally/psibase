@@ -543,7 +543,7 @@ TEST_CASE("verified data replaces the row and reports only a row that does not v
    auto block6 = makeBlock(block5, "b", 5);
    f.node.send(block5);
    f.node.send(block6);
-   auto five = makeSibling(block5);
+   auto five = makeOtherBlock(block5);
    f.node.send(five);
    REQUIRE(chain.get_head_state()->blockId() == block6.id());
    REQUIRE(chain.get_block_id(5) == block5.id());
@@ -1042,7 +1042,7 @@ TEST_CASE("the row of a block on a fork that dies goes with the block", "[block-
 
       // The other block 6 is the one that becomes irreversible: the
       // node's own blocks 6 and 7 are a fork that died.
-      auto six = makeSibling(block6);
+      auto six = makeOtherBlock(block6);
       REQUIRE(six.id() != id6);
       const BlockConfirm of6{6, by({"b", "c", "d"}), by({"b", "c", "e"})};
       auto               end = makeBlock(six, "b", 5, of6);
@@ -1084,7 +1084,7 @@ TEST_CASE("the row of a block on a fork that dies goes with the block", "[block-
       node.send(block5);
       node.send(block6);
       REQUIRE(chain.get_head_state()->blockId() == block6.id());
-      auto five = makeSibling(block5);
+      auto five = makeOtherBlock(block5);
       node.send(five);
       REQUIRE(chain.get_head_state()->blockId() == block6.id());
       REQUIRE(chain.get_block_id(5) == block5.id());
@@ -1292,7 +1292,7 @@ TEST_CASE("the id of an ancestor is taken from the block's own chain", "[block-d
    node.send(block7);
    REQUIRE(chain.get_head_state()->blockId() == block7.id());
    // The fork, one block shorter: another block 5, and a block 6 on it
-   auto five = makeSibling(block5);
+   auto five = makeOtherBlock(block5);
    auto six  = makeBlock(five, "b", 5);
    node.send(five);
    node.send(six);
@@ -1570,7 +1570,7 @@ TEST_CASE("the data of an end block on a fork names a block of its fork", "[bloc
    REQUIRE(chain.get_head_state()->blockId() == block7.id());
    // The fork: another block 6, and block 7 on it, which says that its
    // block 6 is irreversible and comes with the confirm of it
-   auto six = makeSibling(block6);
+   auto six = makeOtherBlock(block6);
    REQUIRE(six.id() != block6.id());
    const BlockConfirm of6{6, by({"b", "c", "d"}), by({"b", "c", "e"})};
    const auto         data = psio::to_pssz(of6);
@@ -1813,7 +1813,7 @@ TEST_CASE("the consensus data a block arrives with is held to its signatures",
    REQUIRE(chain.get_head_state()->blockId() == block7.id());
    // The fork: another block 6, and block 7 on it, which says that its
    // block 6 is irreversible
-   auto six = keyed.sign(makeSibling(block6));
+   auto six = keyed.sign(makeOtherBlock(block6));
    REQUIRE(six.id() != block6.id());
    REQUIRE(send(six) == "taken");
    REQUIRE(chain.get_head_state()->blockId() == block7.id());

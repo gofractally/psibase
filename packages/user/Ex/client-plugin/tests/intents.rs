@@ -24,6 +24,8 @@ fn two_markets() -> Host {
             base_amount: 10_000_000,
             quote_amount: 5_000_000,
             fee_ppm: 1000,
+            base_name: String::new(),
+            quote_name: String::new(),
         },
     )
     .unwrap();
@@ -450,6 +452,8 @@ fn newcomer() -> Host {
 
 const WALLET_TOKENS: &str = "{ walletTokens { token { id name precision listable } wallet spot } }";
 
+/// A market's making with no short names: THE FIVE OLDER ARGUMENTS ALONE, as a caller of before the names packs
+/// them. The intent reads them so (no names), and the plugin's own action, its two names absent, is these bytes.
 fn make_market(base: u32, quote: u32, base_amount: u64, quote_amount: u64) -> Vec<u8> {
     psio::to_pssz(&(base, quote, base_amount, quote_amount, 3000u32))
 }
@@ -672,6 +676,79 @@ fn a_market_is_paid_from_the_exchange_balance_and_only_what_that_lacks_is_asked_
     );
 }
 
+/// AN EXCHANGE BALANCE THE WALLET COULD NOT SAY IS NOT "NOTHING THERE" (issue 3015): the market is not made on
+/// it. The press is refused in the wallet's own words, before a transaction is opened and before the wallet
+/// is asked how a token writes an amount or for a payment. When the wallet can say the rows (its own next
+/// answer; no reload) the same press makes the market: what the exchange balance holds is used first, and a
+/// balance that was read and is nought is paid in whole from the wallet.
+fn a_market_is_not_made_on_a_balance_the_wallet_could_not_say(who: &str) {
+    const WORDS: &str = "the node could not be asked for what ex holds";
+    // 400.0000 of the base at the exchange and none of the quote; 50,000 of each in the wallet.
+    let mut ledger = ledger();
+    for token in [BASE, QUOTE] {
+        ledger
+            .issue(&Address::wallet(who), token, 500_000_000, terms::OWN)
+            .unwrap();
+    }
+    ledger
+        .issue(&Address::spot(who), BASE, 4_000_000, terms::SPOT)
+        .unwrap();
+    let mut host = Host::on(ledger);
+    host.sign_in(who);
+    host.wallet.fail_held = Some(WORDS.into());
+    let asked = host.wallet.calls.len();
+    let receipt = host.intent(
+        "create_market",
+        make_market(BASE, QUOTE, 10_000_000, 2_000_000),
+    );
+    assert_eq!(receipt, api::Receipt::refused(WORDS), "{who}");
+    // (All the wallet was asked is the rows: its live query. No token's places, no payment.)
+    let of_wallet: Vec<&String> = host.wallet.calls[asked..]
+        .iter()
+        .filter(|call| *call != "live")
+        .collect();
+    assert_eq!(
+        (host.transactions_opened(), of_wallet),
+        (0, vec![]),
+        "{who}: nothing is built or asked of the wallet"
+    );
+
+    // THE WALLET SAYS THE ROWS: the same press, and only what the exchange balance lacks is paid in.
+    host.wallet.fail_held = None;
+    host.block();
+    let receipt = host.intent(
+        "create_market",
+        make_market(BASE, QUOTE, 10_000_000, 2_000_000),
+    );
+    assert_eq!(receipt.state, state::APPLIED, "{who}: {receipt:?}");
+    let [open_base, pay_base] = pay_in(who, BASE, 6_000_000);
+    let [open_quote, pay_quote] = pay_in(who, QUOTE, 2_000_000);
+    assert_eq!(
+        host.applied,
+        vec![vec![
+            open_base,
+            pay_base,
+            open_quote,
+            pay_quote,
+            Step::Ex(
+                "createMarket".into(),
+                make_market(BASE, QUOTE, 10_000_000, 2_000_000)
+            )
+        ]],
+        "{who}"
+    );
+}
+
+#[test]
+fn a_market_is_not_made_on_a_balance_the_wallet_could_not_say_under_a_name_that_is_spelled() {
+    a_market_is_not_made_on_a_balance_the_wallet_could_not_say("dave");
+}
+
+#[test]
+fn a_market_is_not_made_on_a_balance_the_wallet_could_not_say_under_a_name_that_is_hashed() {
+    a_market_is_not_made_on_a_balance_the_wallet_could_not_say(HASHED);
+}
+
 /// A payment the person does not allow ends it: nothing is sent, also not the payment they did allow, and the
 /// transaction is dropped. Where the wallet may not be read, the list says so and is not empty.
 #[test]
@@ -783,6 +860,8 @@ fn the_wallets_list_is_read_once_for_each_view_that_opens_it_and_never_at_a_bloc
             base_amount: 10_000_000,
             quote_amount: 20_000_000,
             fee_ppm: 3000,
+            base_name: String::new(),
+            quote_name: String::new(),
         },
     )
     .unwrap();
@@ -839,11 +918,14 @@ fn cancel_all(host: &mut Host, market: u32) -> api::Receipt {
 
 /// `cancelAll` cancels at most 32 orders a call (rule 7b). The receipt of an
 /// applied one says whether orders of the person's are still open in THAT
-/// market: one read, made because of the person's own applied action, of
-/// one row.
+/// market. WHERE THE HOST HANDED NO ANSWER of the action (here): one read,
+/// made because of the person's own applied action, of one row. (Where the
+/// answer was handed it says so itself, and nothing is read: the tests of
+/// the answers, below.)
 #[test]
 fn a_cancel_all_says_whether_orders_of_the_persons_are_still_open_in_that_market() {
     let mut host = two_markets();
+    host.hands = Hands::Nothing;
     // 33 of alice's in market 1, one of hers in market 2, one of bob's in market 1.
     for _ in 0..33 {
         host.act("alice", limit(1, 0, 1_000, 150, 100)).unwrap();
@@ -949,11 +1031,13 @@ fn no_other_intents_receipt_says_whether_orders_are_left() {
     assert!(host.reads_taken().is_empty());
 }
 
-/// The orders ARE cancelled whatever becomes of the read after: a read that
-/// fails leaves the receipt applied, with nothing said of "more".
+/// The orders ARE cancelled whatever becomes of the read after (no answer
+/// of the action was handed): a read that fails leaves the receipt applied,
+/// with nothing said of "more".
 #[test]
 fn a_cancel_all_whose_read_after_it_fails_is_still_applied_and_says_nothing_of_more() {
     let mut host = Host::with_market();
+    host.hands = Hands::Nothing;
     for _ in 0..33 {
         host.act("alice", limit(1, 0, 1_000, 150, 100)).unwrap();
     }
@@ -1112,7 +1196,10 @@ fn the_interface_has_no_method_that_reads() {
         "set_expiry",
         "place_stop",
         "cancel_stop",
+        "send_stop",
+        "dismiss_stop",
         "tick",
+        "allow_auto",
         "enter_pool",
         "exit_pool",
         "forget_history",
@@ -1271,4 +1358,499 @@ fn a_take_under_the_chains_least_is_refused_as_it_is_typed_and_the_figure_follow
         (receipt.state.as_str(), receipt.refused.as_deref()),
         (state::REFUSED, Some("order too small"))
     );
+}
+
+const MARKET_NAMES: &str = "{ markets { id baseName quoteName } }";
+
+/// A market's making with short names, the last two fields, each optional
+/// and bounded to `N` bytes: 32 as a caller gives them to the intent
+/// (`api::NameText`), 8 as the plugin sends them on in the action
+/// (`api::ShortName`, the service's declared type).
+fn make_named<const N: usize>(base: u32, quote: u32, names: [Option<&str>; 2]) -> Vec<u8> {
+    let name = |text: Option<&str>| {
+        text.map(|t| psio::pssz::BoundedString::<N>::try_from_string(t.to_string()).unwrap())
+    };
+    psio::to_pssz(&(
+        base,
+        quote,
+        10_000_000u64,
+        5_000_000u64,
+        3000u32,
+        name(names[0]),
+        name(names[1]),
+    ))
+}
+
+/// THE MARKET'S CREATOR GIVES ITS TWO TOKENS SHORT NAMES. The intent sends
+/// them on as the action's last two fields, packed bounded to 8 bytes; the
+/// market then says them, in the list by its event 0 and in what a reload
+/// reads; a market made with the five older arguments alone says "" for
+/// both, and one name alone is kept alone. A text that is no name is
+/// refused `bad name` with its kind and no market is made: a small letter
+/// by the service; a ninth character by the plugin, which cannot pack it,
+/// before anybody is asked to pay.
+#[test]
+fn a_markets_short_names_are_sent_kept_and_said_and_one_that_is_no_name_is_refused_by_kind() {
+    let mut host = Host::start();
+    let markets = host.open(MARKET_NAMES);
+    // EIGHT characters are a name.
+    let names = [Some("BTC"), Some("USDOLLR8")];
+    let receipt = host.intent("create_market", make_named::<32>(BASE, QUOTE, names));
+    assert_eq!(receipt.state, state::APPLIED, "{receipt:?}");
+    // SENT: the names are in the one action, as given, packed with the service's bound.
+    assert_eq!(
+        host.applied,
+        vec![vec![Step::Ex(
+            "createMarket".into(),
+            make_named::<8>(BASE, QUOTE, names)
+        )]]
+    );
+    host.block();
+    // SAID, by event 0.
+    assert_eq!(
+        host.latest(&markets)["markets"],
+        json!([{ "id": 1, "baseName": "BTC", "quoteName": "USDOLLR8" }])
+    );
+    // THE FIVE OLDER ARGUMENTS ALONE are read as no names, and sent on as they are: "" for both. One name
+    // alone: kept alone, on its own side.
+    let five = make_market(BASE, OTHER, 10_000_000, 5_000_000);
+    let receipt = host.intent("create_market", five.clone());
+    assert_eq!(receipt.state, state::APPLIED, "{receipt:?}");
+    assert_eq!(
+        host.applied.last().unwrap(),
+        &vec![Step::Ex("createMarket".into(), five)]
+    );
+    let receipt = host.intent(
+        "create_market",
+        make_named::<32>(QUOTE, OTHER, [None, Some("X9")]),
+    );
+    assert_eq!(receipt.state, state::APPLIED, "{receipt:?}");
+    host.block();
+    let said = json!([
+        { "id": 1, "baseName": "BTC", "quoteName": "USDOLLR8" },
+        { "id": 2, "baseName": "", "quoteName": "" },
+        { "id": 3, "baseName": "", "quoteName": "X9" },
+    ]);
+    assert_eq!(host.latest(&markets)["markets"], said);
+    // A RELOAD READS THE SAME: the list's read and an open market's, by the plugin's own queries.
+    let block = host.chain.head();
+    let list = host
+        .chain
+        .answer(None, &ex_client_plugin::wire::base_query());
+    let base = ex_client_plugin::wire::base(list.as_bytes(), block).unwrap();
+    let names = |m: &ex_client_plugin::picture::MarketP| json!({ "id": m.id, "baseName": m.base_name, "quoteName": m.quote_name });
+    assert_eq!(
+        json!(base.markets.values().map(names).collect::<Vec<_>>()),
+        said
+    );
+    let open = ex_client_plugin::wire::open(
+        host.chain
+            .answer(None, &ex_client_plugin::wire::open_query(3, 100))
+            .as_bytes(),
+        block,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(names(&open.market), said[2]);
+    // (A row's name is held to the bound it is packed with: an answer with a longer one is no answer.)
+    assert!(list.contains("\"USDOLLR8\""), "{list}");
+    let longer = list.replace("\"USDOLLR8\"", "\"USDOLLR89\"");
+    assert!(ex_client_plugin::wire::base(longer.as_bytes(), block).is_err());
+    // (And a name answered as null is none.)
+    assert!(list.contains("\"quoteName\":\"X9\""), "{list}");
+    let null = list.replace("\"quoteName\":\"X9\"", "\"quoteName\":null");
+    let read = ex_client_plugin::wire::base(null.as_bytes(), block).unwrap();
+    assert_eq!(read.markets[&3].quote_name, "");
+    // NO NAME, by the service: a small letter. Its words, their kind, and no market is made.
+    let refused = |receipt: &api::Receipt| {
+        (
+            receipt.state.clone(),
+            receipt.refused.as_deref().map(|r| r.ends_with("bad name")),
+            receipt.kind.clone(),
+        )
+    };
+    let bad_name = (
+        state::REFUSED.to_string(),
+        Some(true),
+        Some(ex_client_plugin::api::refusal::BAD_NAME.to_string()),
+    );
+    let receipt = host.intent(
+        "create_market",
+        make_named::<32>(OTHER, BASE, [Some("btc"), None]),
+    );
+    assert_eq!(refused(&receipt), bad_name, "{receipt:?}");
+    // NO NAME, by the plugin: a NINTH character cannot be packed into the action. The same words and kind;
+    // nothing is sent, and nobody is asked to pay (more is asked for here than the exchange balance holds).
+    let (sent, asked) = (host.applied.len(), host.wallet.payments.len());
+    let nine = psio::to_pssz(&(
+        OTHER,
+        BASE,
+        2_000_000_000u64,
+        2_000_000_000u64,
+        3000u32,
+        None::<api::NameText>,
+        Some(api::NameText::try_from_string("ABCDEFGHI".to_string()).unwrap()),
+    ));
+    let receipt = host.intent("create_market", nine);
+    assert_eq!(refused(&receipt), bad_name, "{receipt:?}");
+    assert_eq!(
+        (host.applied.len(), host.wallet.payments.len()),
+        (sent, asked)
+    );
+    assert_eq!(host.chain.model.markets.len(), 3);
+}
+
+/// A name the coding of an account does not hold (its number's text is `#`
+/// and 13 characters): names.rs.
+const HASHED: &str = "tkbznonku";
+
+/// EVENT 0 SAYS A NAME A MARKET WAS NOT GIVEN AS NONE, as the service says
+/// it: the service keeps none for no name and for the empty text alike, and
+/// its event carries what it keeps. Never an empty text: the two are
+/// different bytes (the packing leaves out a last field that is none, so
+/// the event of a market without names ends where the event of before the
+/// names ended), and the exchange's events are held byte for byte to the
+/// service's.
+///
+/// Carol makes four markets, one a block: with no names, with both, with
+/// the base's alone, with the quote's alone. The record of each event 0
+/// the chain sends is, BYTE FOR BYTE, what the library packs of the
+/// declared record (`wire::MarketCreated`: the service's declaration of
+/// event 0, field for field, its two last fields each an optional text
+/// bounded to 8 bytes) with each name as it was given and NONE where none
+/// was. And the plugin reads it: the list a view watches says each market
+/// by that event, "" where it has no name. The same for a person signed in
+/// under a name the coding holds and under one it does not (the event is
+/// everybody's).
+#[test]
+fn a_name_a_market_was_not_given_is_none_in_its_event_and_the_list_says_the_market() {
+    use ex_client_plugin::wire;
+    use ex_model::Event;
+    for user in ["alice", HASHED] {
+        let mut host = Host::start();
+        host.sign_in(user);
+        let markets = host.open(MARKET_NAMES);
+        let mut said = Vec::new();
+        for (id, (pair, fee_ppm, names)) in [
+            ((BASE, QUOTE), 3000, ("", "")),
+            ((BASE, OTHER), 3000, ("AURUM", "ARGENT")),
+            ((QUOTE, OTHER), 3000, ("AURUM", "")),
+            ((BASE, QUOTE), 1000, ("", "ARGENT")),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let out = host
+                .act(
+                    "carol",
+                    Action::CreateMarket {
+                        base: pair.0,
+                        quote: pair.1,
+                        base_amount: 10_000_000,
+                        quote_amount: 5_000_000,
+                        fee_ppm,
+                        base_name: names.0.into(),
+                        quote_name: names.1.into(),
+                    },
+                )
+                .unwrap();
+            let event = out
+                .events
+                .iter()
+                .find(|e| matches!(e, Event::MarketCreated { .. }))
+                .expect("the market's event 0");
+            let body = ex_mock_backends::ex::body(event, None).expect("an event of everybody's");
+            let (_, number, data) = event_wire::unpack_body(&body).expect("an event's body");
+            assert_eq!(number, wire::index::MARKET_CREATED);
+            let Event::MarketCreated {
+                market,
+                base,
+                quote,
+                fee_ppm,
+                share_token,
+                base_precision,
+                side_pool_of,
+                quote_precision,
+                ..
+            } = event.clone()
+            else {
+                unreachable!()
+            };
+            let given = |name: &str| {
+                (!name.is_empty())
+                    .then(|| api::ShortName::try_from_string(name.to_string()).unwrap())
+            };
+            let declared = wire::MarketCreated {
+                market,
+                base,
+                quote,
+                fee_ppm,
+                share_token,
+                base_precision,
+                side_pool_of,
+                quote_precision,
+                base_name: given(names.0),
+                quote_name: given(names.1),
+            };
+            assert_eq!(
+                data,
+                psio::to_pssz(&declared),
+                "{user}: the record of event 0 of a market made with {names:?}"
+            );
+            host.block();
+            said.push(json!({ "id": id + 1, "baseName": names.0, "quoteName": names.1 }));
+            assert_eq!(
+                host.latest(&markets)["markets"],
+                json!(said),
+                "{user}: the list after a market made with {names:?}"
+            );
+        }
+    }
+}
+
+/// APPLIED IS NOT DONE. What became of an applied action is said by the
+/// action's own answer, as the host hands it to the plugin, through ONE
+/// function (`wire::receipt`), and by nothing else: done; no answer handed
+/// (the receipt says applied and no more); or an answer that cannot be
+/// read (nothing is said of the outcome). The answers are the host's own
+/// (`Applied.answers`, read with the host library's `Applied::answer`).
+#[test]
+fn a_receipt_says_what_became_of_its_action_only_from_the_actions_own_answer() {
+    use ex_client_plugin::api::outcome;
+    let said = |receipt: &api::Receipt| {
+        (
+            receipt.state.clone(),
+            receipt.outcome.clone(),
+            receipt.collected,
+        )
+    };
+    let mut host = Host::with_market();
+    // THE HOST HANDS THE ACTION'S OWN ANSWER, and it says done: the receipt says so.
+    let placed = host.intent("place_limit", ask(1, 40_000, 230, 100));
+    assert_eq!(
+        said(&placed),
+        (state::APPLIED.into(), Some(outcome::DONE.into()), None),
+        "an answer that says done: the receipt is applied, and done"
+    );
+    // THE PLUGIN IS HANDED NO ANSWER (a node whose reply carries none): applied, no more.
+    host.hands = Hands::Nothing;
+    let bare = host.intent("place_limit", ask(1, 40_000, 231, 100));
+    assert_eq!(
+        said(&bare),
+        (state::APPLIED.into(), None, None),
+        "handed no answer, the receipt says applied and nothing of done"
+    );
+    // AN ANSWER THAT CANNOT BE READ: nothing is said of the outcome, neither done nor collected.
+    host.hands = Hands::Unreadable;
+    let unread = host.intent("place_limit", ask(1, 40_000, 232, 100));
+    assert_eq!(
+        said(&unread),
+        (state::APPLIED.into(), Some(outcome::UNREAD.into()), None),
+        "bytes that are not what the action answers"
+    );
+}
+
+/// Alice with 33 orders open in market 1: one more than a `cancelAll`
+/// cancels.
+fn thirty_three_orders() -> Host {
+    let mut host = Host::with_market();
+    for _ in 0..33 {
+        host.act("alice", limit(1, 0, 1_000, 150, 100)).unwrap();
+    }
+    host.block();
+    host
+}
+
+/// AFTER A `cancel_all`, WHETHER ORDERS ARE LEFT OPEN IS THE ACTION'S OWN
+/// WORD (`more` of its answer) wherever the host handed the answer. Here
+/// the plugin's own read of what is left cannot be had at all (the node
+/// answers no read), and `more` is said all the same, both ways.
+#[test]
+fn after_a_cancel_all_what_is_left_open_is_said_by_the_actions_own_answer_where_one_was_handed() {
+    let mut host = thirty_three_orders();
+    host.fail_reads = true;
+    let first = host.intent("cancel_all", psio::to_pssz(&(1u32,)));
+    host.block();
+    let second = host.intent("cancel_all", psio::to_pssz(&(1u32,)));
+    assert_eq!(
+        (first.state.as_str(), first.more, second.more),
+        (state::APPLIED, Some(true), Some(false)),
+        "{first:?} {second:?}"
+    );
+}
+
+/// AN ANSWER OF A `cancel_all` THAT CANNOT BE READ says nothing of what is
+/// left, and nothing is read in its place: the receipt says the result
+/// could not be read, and no `more`.
+#[test]
+fn a_cancel_all_whose_answer_cannot_be_read_says_nothing_of_what_is_left() {
+    let mut host = thirty_three_orders();
+    host.hands = Hands::Unreadable;
+    host.reads_taken();
+    let unread = host.intent("cancel_all", psio::to_pssz(&(1u32,)));
+    assert_eq!(
+        (
+            unread.outcome.as_deref(),
+            unread.more,
+            host.reads_taken().len()
+        ),
+        (Some(api::outcome::UNREAD), None, 0),
+        "{unread:?}"
+    );
+}
+
+/// AN ACTION OF ONE SHAPE IS DONE ONCE ITS TRANSACTION IS IN A BLOCK, and
+/// its receipt says so with no answer read: a claim, which the service
+/// pays as far as its row reaches and never accepts as a collection only.
+/// (An action of two shapes handed no answer says applied and no more: the
+/// test above.) So a view words it as done, never as "submitted".
+#[test]
+fn a_claim_in_a_block_is_done_with_no_answer_read() {
+    let mut host = two_markets();
+    let orders = host.open(ORDERS);
+    host.act("carol", limit(2, 1, 300_000, 51, 100)).unwrap();
+    host.intent("place_limit", ask(2, 500_000, 51, 100));
+    host.block();
+    let id = host.latest(&orders)["orders"][0]["id"].as_u64().unwrap();
+    host.act("bob", take(2, 0, 300_000, 1_000, 1)).unwrap();
+    host.block();
+    let receipt = host.intent("claim", psio::to_pssz(&(id,)));
+    assert_eq!(
+        (receipt.state.as_str(), receipt.outcome.as_deref()),
+        (state::APPLIED, Some(api::outcome::DONE)),
+        "{receipt:?}"
+    );
+}
+
+/// WHAT THE PLUGIN DOES ITSELF, with nothing sent to the chain, IS DONE
+/// WHEN IT SAYS APPLIED: the leave to read the wallet, asked of the
+/// wallet's plugin and given.
+#[test]
+fn the_leave_to_read_the_wallet_is_done_with_no_answer_read() {
+    let mut host = newcomer();
+    host.wallet.read = Some(true);
+    let receipt = host.intent("request_read", psio::to_pssz(&()));
+    assert_eq!(
+        (receipt.state.as_str(), receipt.outcome.as_deref()),
+        (state::APPLIED, Some(api::outcome::DONE)),
+        "{receipt:?}"
+    );
+}
+
+/// COLLECTED, NOT DONE (settled 25 Dec): at the most one action
+/// may collect from covered borrowers, its payment still short, an action
+/// is accepted as a collection only. The model's own play of it
+/// (`cover-collect-for-payment`) on the played exchange, as far as the sale
+/// its vector says is a collection only; dave sends that sale through the
+/// plugin. The transaction IS applied; the action's own answer says it was
+/// not done, and the receipt made of that answer has A STATE OF ITS OWN
+/// with the count. (The same sale sent again and done: the terminal view's
+/// own test of this play, cli-view/tests/screen.rs.)
+#[test]
+fn a_collection_only_is_a_receipt_of_its_own() {
+    let collected = |step: &serde_json::Value| step["expect"]["result"]["collected"].is_number();
+    let mut host = Host::played("cover-collect-for-payment", collected, "dave");
+    let sale = psio::to_pssz(&(
+        1u32,
+        "SELL".to_string(),
+        10_000u64,
+        RatioInput {
+            quote: 1,
+            base: u64::MAX,
+        },
+        0u64,
+    ));
+    // Handed the action's own answer (a collection only, for one), the plugin's receipt of it.
+    let first = host.intent("take", sale);
+    assert_eq!(
+        (
+            first.state.as_str(),
+            first.outcome.as_deref(),
+            first.collected,
+            first.id.is_some()
+        ),
+        (state::COLLECTED, None, Some(1), true),
+        "a collection only: a state of its own with the count, and nothing said of done"
+    );
+}
+
+// ------------------------------------------------ a failure of the sending keeps its kind
+//
+// WHAT THE HOST FAILED A TRANSACTION WITH IS THE RECEIPT'S `refused` AS IT CAME, `kind: text` (the host
+// library's kinds). A view has its own words for each kind: the page a few fixed words, with the text behind
+// "Details" alone; the terminal the sentence. TWO KINDS ARE SENTENCES WRITTEN FOR A PERSON and are the
+// sentence alone, with no kind before it: what the chain refused, in the service's words, and what a plugin
+// said in its own (a text that names no kind).
+
+/// The account that pays has no fuel left, as the host says it.
+const NO_FUEL: &str = "out-of-fuel: alice has no fuel";
+
+/// Every kind the host library names but the chain's refusal, each on one press; and the two bare words it
+/// says where no reply came in time.
+#[test]
+fn a_transaction_the_host_failed_is_refused_with_the_kind_and_the_text_as_they_came() {
+    use psibase_client_plugin::kind;
+    let mut host = Host::with_market();
+    for kind in kind::ALL.iter().filter(|k| **k != kind::CHAIN) {
+        let came = format!("{kind}: request 41 of alice at node-7");
+        host.fail_submit = Some(came.clone());
+        let receipt = host.intent("place_limit", ask(1, 40_000, 230, 100));
+        assert_eq!(receipt, api::Receipt::refused(came), "{kind}");
+    }
+    host.fail_submit = Some("timed out".into());
+    let receipt = host.intent("place_limit", ask(1, 40_000, 230, 100));
+    assert_eq!(receipt, api::Receipt::refused("timed out"));
+}
+
+/// One such failure on every way a press sends a transaction: an action of two shapes (an order, a take, a
+/// cancel, the pool's two), one of one shape (a claim), `cancel_all`, and a transaction the wallet's transfer
+/// is in (a deposit, a withdrawal). (A reached stop's press: tests/auto.rs.)
+#[test]
+fn every_way_a_press_sends_a_transaction_hands_the_hosts_failure_on_with_its_kind() {
+    let mut host = two_markets();
+    host.fail_submit = Some(NO_FUEL.into());
+    let sale = psio::to_pssz(&(
+        1u32,
+        "SELL".to_string(),
+        10_000u64,
+        RatioInput {
+            quote: 1,
+            base: u64::MAX,
+        },
+        0u64,
+    ));
+    let into_spot = psio::to_pssz(&(BASE, 12_345u64, "SPOT".to_string(), None::<u32>, false));
+    let into_pool = psio::to_pssz(&(1u32, 10_000u64, 2_000u64, 0u64));
+    let presses: Vec<(&str, Vec<u8>)> = vec![
+        ("place_limit", ask(1, 40_000, 230, 100)),
+        ("take", sale),
+        ("cancel", psio::to_pssz(&(999u64,))),
+        ("enter_pool", into_pool),
+        ("exit_pool", psio::to_pssz(&(1u32, 1u64, 0u64, 0u64))),
+        ("claim", psio::to_pssz(&(999u64,))),
+        ("cancel_all", psio::to_pssz(&(1u32,))),
+        ("deposit", into_spot),
+        ("withdraw", psio::to_pssz(&(BASE, 345u64))),
+    ];
+    for (method, body) in presses {
+        let receipt = host.intent(method, body);
+        assert_eq!(receipt, api::Receipt::refused(NO_FUEL), "{method}");
+    }
+}
+
+/// THE CHAIN'S REFUSAL IS THE SERVICE'S SENTENCE ALONE, as before, and so is a failure that names no kind (a
+/// plugin's own words): no kind is written before either.
+#[test]
+fn what_the_chain_refused_and_what_names_no_kind_are_the_sentence_alone() {
+    let mut host = two_markets();
+    let receipt = host.intent("cancel", psio::to_pssz(&(999u64,)));
+    assert_eq!(
+        (receipt.refused.as_deref(), host.refused.len()),
+        (Some("no order"), 1),
+        "the chain refused it, in the service's words"
+    );
+    const NO_KIND: &str = "the wallet is not installed";
+    host.fail_submit = Some(NO_KIND.into());
+    let receipt = host.intent("cancel", psio::to_pssz(&(999u64,)));
+    assert_eq!(receipt, api::Receipt::refused(NO_KIND));
 }

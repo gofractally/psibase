@@ -151,30 +151,19 @@ namespace
                       std::span<const char>{reinterpret_cast<const char*>(key.data()), key.size()});
    }
 
-   // An id as the text door writes it in JSON: its 8 bytes as 16 hex digits
-   // in one string. The bytes are what is compared.
-   CodeId idOfText(std::string_view text)
+   // An id as the text door writes it in JSON: an array of 8 numbers, one
+   // for each of its bytes in their order (`[105,160,157,60,185,17,191,26]`),
+   // not a string. The bytes are what is compared.
+   CodeId idOfNumbers(const std::vector<std::uint32_t>& numbers)
    {
-      INFO("checker as text: " << text);
-      REQUIRE(text.size() == 16);
-      auto digit = [](char c) -> int
-      {
-         if (c >= '0' && c <= '9')
-            return c - '0';
-         if (c >= 'a' && c <= 'f')
-            return c - 'a' + 10;
-         if (c >= 'A' && c <= 'F')
-            return c - 'A' + 10;
-         return -1;
-      };
+      INFO("checker has " << numbers.size() << " numbers");
+      REQUIRE(numbers.size() == CodeId{}.size());
       CodeId id{};
       for (std::size_t i = 0; i < id.size(); ++i)
       {
-         int high = digit(text[2 * i]);
-         int low  = digit(text[2 * i + 1]);
-         REQUIRE(high >= 0);
-         REQUIRE(low >= 0);
-         id[i] = static_cast<std::uint8_t>(high * 16 + low);
+         INFO("number " << i << " is " << numbers[i]);
+         REQUIRE(numbers[i] <= 255);
+         id[i] = static_cast<std::uint8_t>(numbers[i]);
       }
       return id;
    }
@@ -184,12 +173,12 @@ namespace
    // hands out no account for it)
    struct StoredAuthKey
    {
-      std::string          checker;
-      SubjectPublicKeyInfo key;
-      std::uint64_t        seq = 0;
+      std::vector<std::uint32_t> checker;
+      SubjectPublicKeyInfo       key;
+      std::uint64_t              seq = 0;
       PSIO_REFLECT(StoredAuthKey, checker, key, seq)
 
-      CodeId id() const { return idOfText(checker); }
+      CodeId id() const { return idOfNumbers(checker); }
    };
    struct StoredKeys
    {

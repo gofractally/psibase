@@ -109,6 +109,12 @@
  * @property {number} lifetime  Seconds.
  */
 /**
+ * @typedef {object} Proposed  The proposal a propose made, as what waits first shows it.
+ * @property {number} id          Its number.
+ * @property {boolean} sendable   The person's own send is all it still takes: it has the approvals it takes as it is
+ *                                (theirs was enough), and they may send it. The page then opens it, where "Send now" is.
+ */
+/**
  * @typedef {{ kind: "proposed" | "approved" | "sent" | "rejected" | "withdrawn" | "expired", id: number, account: Account, actor: Account, closed?: boolean }
  *   | { kind: "membersChanged", account: Account, added: Account[], removed: Account[], changed: Account[] }} RecordEvent
  */
@@ -148,8 +154,8 @@
  * @property {(account: Account) => Promise<ProposalView[]>} readyOf   approved by enough, not sent yet
  * @property {(person: Account, role: Account) => Promise<number>} waitingCount
  * @property {(account: Account, person: Account) => Promise<{ outcome: "refused" | "propose" | "propose-and-approve" | "approve-and-send", approvalsNeededAfter: number, canApprove: Account[] }>} sendOutcome
- * @property {(account: Account, record: NewRecord, reason: string) => Promise<number>} proposeSetRecord  The action `propose(account, [setRecord(account, …record)], reason, none)`: saving the People tab. The proposal's number.
- * @property {(account: Account, invites: { account: Account, level: Level }[], reason: string) => Promise<number>} proposeInviteMembers  The action `propose(account, [inviteMembers(account, invites)], reason, none)`: people added on the People tab. Each is a member once they accept. The proposal's number.
+ * @property {(account: Account, record: NewRecord, reason: string) => Promise<Proposed>} proposeSetRecord  The action `propose(account, [setRecord(account, …record)], reason, none)`: saving the People tab. The proposal it made.
+ * @property {(account: Account, invites: { account: Account, level: Level }[], reason: string) => Promise<Proposed>} proposeInviteMembers  The action `propose(account, [inviteMembers(account, invites)], reason, none)`: people added on the People tab. Each is a member once they accept. The proposal it made.
  * @property {(id: number) => Promise<boolean>} approve                   The person's own send. True: complete.
  * @property {(id: number) => Promise<{ sent: true } | { sent: false, outOfFuel: Account }>} sendPreApproved
  *   THE ACCOUNT'S OWN SEND of a proposal that has its approvals: a second send, unsigned, charged to the account.
@@ -159,7 +165,12 @@
  * @property {(id: number, reason: string) => Promise<void>} reject
  * @property {(id: number) => Promise<void>} withdraw
  * @property {(fn: (event: RecordEvent) => void) => () => void} onEvent   The service's events 0 to 6. Returns the function that stops it.
- * @property {(action: ActionView) => Promise<Told>} describe             What one action would do, in full: see `Told`.
+ * @property {(account: Account, fn: (state: { followed: boolean }) => void) => () => void} onWaitingChanged
+ *   WHAT WAITS IN `account`, WATCHED: `fn` is told at the watch's first word and whenever what waits there changed
+ *   after that, whoever changed it. `followed` false: changes do not arrive by themselves (the node's events are not
+ *   reaching this browser, or the account is not one of the person's own), and what was read is as of then. Returns
+ *   the function that closes the watch: nothing is left asking after it.
+ * @property {(action: ActionView) => Promise<Told>} describe            What one action would do, in full: see `Told`.
  * @property {(account: Account) => string} nameOf                        NOT THE ACCOUNT SERVICE'S: an account's display name is its profile's.
  */
 
@@ -243,14 +254,16 @@ export const hooks = {
     readyOf: (account) => ok(open(cast).filter((p) => p.account === account && p.complete && !p.expired)),
     waitingCount: (person, role) => ok(role === "acme-treasury" ? open(person).filter((p) => p.canStillApprove.includes(person)).length : 0),
     sendOutcome: (account, person) => ok({ outcome: "propose-and-approve", approvalsNeededAfter: 1, canApprove: ["bob", "carol"] }),
-    proposeSetRecord: (account, record, reason) => ok(54),
-    proposeInviteMembers: (account, invites, reason) => ok(55),
+    proposeSetRecord: (account, record, reason) => ok({ id: 54, sendable: false }),
+    proposeInviteMembers: (account, invites, reason) => ok({ id: 55, sendable: false }),
     approve: (id) => ok(true),
     sendPreApproved: (id) => ok((closedHere.add(id), { sent: true })),
     payAndSend: (id) => ok(void closedHere.add(id)),
     reject: (id, reason) => ok(void closedHere.add(id)),
     withdraw: (id) => ok(void closedHere.add(id)),
     onEvent: (fn) => () => {},
+    // (The sample does not change: nothing is told.)
+    onWaitingChanged: (account, fn) => () => {},
     describe: (action) => ok(structuredClone(SAID.get(`${action.rawData?.[0]}/0`) ?? [...SAID.values()].find((s) => s.service === action.service && s.method === action.method && (s.method !== "credit" || s.says.includes(action.sender === "payroll" ? "Pay" : "Send"))) ?? foreign(action.service, action.method))),
     nameOf: (account) => NAMES[account] ?? account,
 };
