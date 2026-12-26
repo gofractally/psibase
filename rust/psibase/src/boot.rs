@@ -1533,4 +1533,148 @@ mod tests {
             assert_eq!(after.iter().find(|s| s.0 == stored.0), Some(stored));
         }
     }
+
+    thread_local! {
+        /// How often `counted` ran on this test's thread.
+        static COMPRESSED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    /// A compressor of the tests' own. It counts its calls, and what it
+    /// makes is code that neither compressor of the library makes: code
+    /// that a step made for itself, and not from the package's one copy,
+    /// is seen as other bytes.
+    fn counted(module: &[u8]) -> Vec<u8> {
+        COMPRESSED.with(|count| count.set(count.get() + 1));
+        crate::code_not_compressed(module)
+    }
+
+    /// A PACKAGE COMPRESSES EACH OF ITS MODULES ONCE, however many steps
+    /// store the module's code and however many of its accounts are given
+    /// the module: the first block, the boot's step for later packages and
+    /// an install, staged or not, are handed the one copy made the first
+    /// time. (Compressing at the published setting is what a boot costs,
+    /// most of all in a browser, where this library runs as wasm.)
+    /// (The fault: a step that compresses the module it was handed again.)
+    #[test]
+    fn a_package_compresses_each_of_its_modules_once() {
+        use crate::services::setcode;
+        let compressed = || COMPRESSED.with(|count| count.get());
+        let a: Vec<u8> = (0..5_000usize).map(|i| (i * 7 + i / 300) as u8).collect();
+        let b: Vec<u8> = (0..4_000usize).map(|i| (i * 11 + i / 90) as u8).collect();
+        // Three accounts, two modules: `setcode` is given the module of
+        // `transact`.
+        let services = [
+            ("transact", &a[..]),
+            ("producers", &b[..]),
+            ("setcode", &a[..]),
+        ];
+        let made = |name: &str| {
+            let module = services.iter().find(|(n, _)| *n == name).unwrap().1;
+            (name.parse::<AccountNumber>().unwrap(), counted(module))
+        };
+        let expected: Vec<(AccountNumber, Vec<u8>)> =
+            services.iter().map(|(name, _)| made(name)).collect();
+        let before = compressed();
+        // The code each kind of action carries, by the account it is for.
+        let carried = |actions: &[Action],
+                       method: crate::MethodNumber|
+         -> Vec<(AccountNumber, Vec<u8>)> {
+            actions
+                .iter()
+                .filter(|action| action.service == setcode::SERVICE && action.method == method)
+                .map(|action| {
+                    if method == method!("stageCode") {
+                        let args =
+                            psio::from_pssz::<setcode::action_structs::stageCode>(&action.rawData)
+                                .unwrap();
+                        (args.service, args.code[..].to_vec())
+                    } else {
+                        let args =
+                            psio::from_pssz::<setcode::action_structs::setCode>(&action.rawData)
+                                .unwrap();
+                        (args.service, args.code[..].to_vec())
+                    }
+                })
+                .collect()
+        };
+
+        // The four steps on one package, one after another.
+        let mut package = package_of_services("Core", &services);
+        package.compress_with(counted);
+        let mut first = vec![];
+        package.get_genesis(&mut first).unwrap();
+        assert_eq!(
+            first
+                .iter()
+                .map(|service| (service.service, service.code[..].to_vec()))
+                .collect::<Vec<_>>(),
+            expected
+        );
+        assert_eq!(compressed() - before, 2, "three accounts hold two modules");
+
+        let mut actions = vec![];
+        package.install_code(&mut actions).unwrap();
+        assert_eq!(carried(&actions, method!("setCode")), expected);
+
+        let mut upload = crate::StagedUpload::new(7, producers::ROOT);
+        let mut groups = vec![];
+        package
+            .install_accounts(&mut groups, Some(&mut upload), producers::ROOT)
+            .unwrap();
+        assert_eq!(carried(&upload.actions, method!("stageCode")), expected);
+
+        let mut groups = vec![];
+        package
+            .install_accounts(&mut groups, None, producers::ROOT)
+            .unwrap();
+        assert_eq!(carried(&groups.concat(), method!("setCode")), expected);
+        assert_eq!(
+            compressed() - before,
+            2,
+            "a later step compressed a module that was compressed already"
+        );
+
+        // A boot whose first package is in both of its steps (an empty
+        // essential set: the first block is the first package alone, and
+        // the step after it sets every package's code).
+        let before = compressed();
+        let mut packages = [package_of_services("Core", &services)];
+        packages[0].compress_with(counted);
+        let producer: AccountNumber = "prod".parse().unwrap();
+        let (boot, groups) = create_boot_transactions(
+            &None,
+            &None,
+            producer,
+            false,
+            TimePointSec::default(),
+            &mut packages,
+            &EssentialServices::empty(),
+            0,
+        )
+        .unwrap();
+        let genesis = psio::from_pssz::<Transaction>(boot[0].transaction.bytes()).unwrap();
+        let data = psio::from_pssz::<GenesisActionData>(&genesis.actions[0].rawData).unwrap();
+        assert_eq!(
+            data.services
+                .iter()
+                .map(|service| (service.service, service.code[..].to_vec()))
+                .collect::<Vec<_>>(),
+            expected
+        );
+        let later: Vec<Action> = groups
+            .iter()
+            .flat_map(|(_, transactions, _)| transactions)
+            .flat_map(|trx| {
+                psio::from_pssz::<Transaction>(trx.transaction.bytes())
+                    .unwrap()
+                    .actions
+            })
+            .collect();
+        assert_eq!(carried(&later, method!("setCode")), expected);
+        assert_eq!(
+            compressed() - before,
+            2,
+            "the boot compressed a module twice"
+        );
+    }
 }
