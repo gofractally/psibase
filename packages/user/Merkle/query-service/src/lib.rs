@@ -369,11 +369,11 @@ pub fn identity() -> Result<Identity, String> {
 /// asked fails: such a node cannot prove a checkpoint or a registration.
 fn records(db: DbId) -> KvHandle {
     use psibase::ServiceWrapper;
-    unsafe {
-        KvHandle::from_raw(KvHandle::import_raw(
-            psibase::services::db::Wrapper::call().open(db, Vec::new(), KvMode::Read as u8),
-        ))
-    }
+    KvHandle::import(psibase::services::db::Wrapper::call().open(
+        db,
+        Vec::new(),
+        KvMode::Read as u8,
+    ))
 }
 
 /// The first row of a record database at or after `block`.
