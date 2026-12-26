@@ -476,9 +476,13 @@ fn apply(db: &Database, previous: Hash, accounts: &BTreeSet<u64>) -> Result<Hash
         "the root row is not the root of the header before",
     )?;
     let mut candidates = 0;
-    // (Account 0 has no leaf: no name is the number 0, and the proof and
-    // the transition formats give that number no place.)
-    for account in accounts.iter().copied().filter(|account| *account != 0) {
+    // An account whose primary is 0 is no account (the numbers 0 to 255:
+    // no name maps to one) and has no leaf. Such a number is not looked
+    // at: its rows are not read. The write checks refuse a code row and a
+    // row of code entries of one, so what notes one here is the removal
+    // of a row that is not there.
+    let is_account = |account: &u64| AccountNumber::new(*account).base().value != 0;
+    for account in accounts.iter().copied().filter(is_account) {
         candidates += 1;
         tree.update(account, leaf_of_rows(db, account)?.as_ref())?;
     }
@@ -524,6 +528,10 @@ pub(crate) fn own(error: Error) -> Error {
 /// is the root in the header of the block before; for a chain's first
 /// block, the root of the tree with no leaf.
 ///
+/// A number whose primary is 0 is no account: it is among `accounts`
+/// where a transaction removed a row it does not have, and it is not
+/// looked at.
+///
 /// WHAT IT COSTS IS BOUNDED BY THOSE ACCOUNTS. A block with none reads
 /// nothing, writes nothing and has the root of the block before.
 /// Otherwise: one read of the root row and at most one write of it; and
@@ -558,6 +566,13 @@ mod tests {
             }
             Ok(())
         }
+    }
+    /// The account whose primary is `n`: the numbers these tests write
+    /// leaves for are accounts (a number whose primary is 0 is none, and
+    /// bytes under its leaf's key are no leaf's row). Two of them part at
+    /// the bit 8 above the bit their primaries part at.
+    const fn a(n: u64) -> u64 {
+        n << 8
     }
     fn site(account: u64) -> Deployment {
         Deployment {
@@ -917,15 +932,15 @@ mod tests {
     #[test]
     fn a_leaf_with_a_further_kind_has_no_proof_and_no_transition() {
         let old = Memory::default();
-        let was = install(&old, [1, 3, 8].into_iter());
+        let was = install(&old, [a(1), a(3), a(8)].into_iter());
         let further = Leaf {
             further: vec![(2, [5; 32])],
-            ..Leaf::from(site(3))
+            ..Leaf::from(site(a(3)))
         };
         let put = |db: &Memory, leaf: Option<&Leaf>| {
             let mut tree = Tree::open(db).unwrap();
             let root = tree.digest();
-            tree.update(3, leaf).unwrap();
+            tree.update(a(3), leaf).unwrap();
             tree.finish(root).unwrap();
             tree.digest()
         };
@@ -933,9 +948,9 @@ mod tests {
         let now = put(&new, Some(&further));
         assert_ne!(was, now, "the further entry is in the root");
         let mut tree = Tree::open(&new).unwrap();
-        assert_eq!(tree.proof(3).unwrap(), Proved::FurtherKinds);
-        assert!(proved(&mut tree, 1).unwrap().verify(1, &now));
-        assert_eq!(tree.proof(2).unwrap(), Proved::Absent);
+        assert_eq!(tree.proof(a(3)).unwrap(), Proved::FurtherKinds);
+        assert!(proved(&mut tree, a(1)).unwrap().verify(a(1), &now));
+        assert_eq!(tree.proof(a(2)).unwrap(), Proved::Absent);
         let transition = |a: &Memory, b: &Memory| {
             transition_proof(&mut Tree::open(a).unwrap(), &mut Tree::open(b).unwrap())
         };
@@ -961,36 +976,42 @@ mod tests {
         assert_eq!(transition(&new, &other), refusal);
         // A change of another leaf of the tree that holds it
         let beside = new.clone();
-        let after = edit(&beside, [clear(8)]);
+        let after = edit(&beside, [clear(a(8))]);
         assert_eq!(
             verify_transition(&now, &after, &witnessed(&new, &beside)),
-            Some(vec![(8, None)])
+            Some(vec![(a(8), None)])
         );
     }
 
     #[test]
     fn transition_includes_all_changes_and_cannot_hide_one() {
         let old = Memory::default();
-        let was = install(&old, [1, 3, 4, 8, 9, 10, 35, u64::MAX].into_iter());
+        let was = install(
+            &old,
+            [a(1), a(3), a(4), a(8), a(9), a(10), a(35), u64::MAX].into_iter(),
+        );
         let new = old.clone();
         let moved = Deployment {
             code: [7; 32],
             vm: [1, 2],
-            ..site(9)
+            ..site(a(9))
         };
         let code_only = Deployment {
             code: [8; 32],
             ..clear(1 << 63)
         };
-        let now = edit(&new, [clear(1), site(6), moved, clear(35), code_only]);
+        let now = edit(
+            &new,
+            [clear(a(1)), site(a(6)), moved, clear(a(35)), code_only],
+        );
         let proof = witnessed(&old, &new);
         assert_eq!(
             verify_transition(&was, &now, &proof),
             Some(vec![
-                (1, None),
-                (6, Some(site(6))),
-                (9, Some(moved)),
-                (35, None),
+                (a(1), None),
+                (a(6), Some(site(a(6)))),
+                (a(9), Some(moved)),
+                (a(35), None),
                 (1 << 63, Some(code_only)),
             ])
         );
@@ -998,16 +1019,16 @@ mod tests {
         assert_eq!(
             verify_transition(&now, &was, &reverse),
             Some(vec![
-                (1, Some(site(1))),
-                (6, None),
-                (9, Some(site(9))),
-                (35, Some(site(35))),
+                (a(1), Some(site(a(1)))),
+                (a(6), None),
+                (a(9), Some(site(a(9)))),
+                (a(35), Some(site(a(35)))),
                 (1 << 63, None),
             ])
         );
         // Omit the server-code update but present an otherwise authentic proof.
         let partial = new.clone();
-        let without_code = edit(&partial, [site(9)]);
+        let without_code = edit(&partial, [site(a(9))]);
         let omission = witnessed(&old, &partial);
         assert!(verify_transition(&was, &without_code, &omission).is_some());
         assert!(verify_transition(&was, &now, &omission).is_none());
@@ -1031,46 +1052,47 @@ mod tests {
     fn transition_empty_disjoint_vacant_and_impossible_forks() {
         let old = Memory::default();
         let new = Memory::default();
-        let first = install(&old, [1].into_iter());
+        let first = install(&old, [a(1)].into_iter());
         assert_eq!(witnessed(&old, &old), Vec::<u8>::new());
         assert_eq!(verify_transition(&first, &first, &[]), Some(Vec::new()));
         assert_eq!(
             verify_transition(&first, &empty(), &witnessed(&old, &new)),
-            Some(vec![(1, None)])
+            Some(vec![(a(1), None)])
         );
         assert_eq!(
             verify_transition(&empty(), &first, &witnessed(&new, &old)),
-            Some(vec![(1, Some(site(1)))])
+            Some(vec![(a(1), Some(site(a(1))))])
         );
-        let last = install(&new, [7].into_iter());
+        let last = install(&new, [a(7)].into_iter());
         let mut proof = witnessed(&old, &new);
         assert_eq!(
             verify_transition(&first, &last, &proof),
-            Some(vec![(1, None), (7, Some(site(7)))])
+            Some(vec![(a(1), None), (a(7), Some(site(a(7))))])
         );
         // The two revisions have no fork themselves. The union must still
-        // split at bit 2 (highest differing bit), not at another differing bit.
-        assert_eq!(proof[0], 2);
-        proof[0] = 1;
+        // split at bit 10 (the highest differing bit: bit 2 of the
+        // primaries), not at another differing bit.
+        assert_eq!(proof[0], 10);
+        proof[0] = 9;
         assert!(verify_transition(&first, &last, &proof).is_none());
         assert!(verify_transition(&first, &last, &[63; 65]).is_none());
         assert!(verify_transition(&first, &last, &vec![0; MAX_TRANSITION_BYTES + 1]).is_none());
 
         let old = Memory::default();
-        let a = install(&old, [1, 3].into_iter());
+        let was = install(&old, [a(1), a(3)].into_iter());
         let new = old.clone();
-        let b = edit(&new, [site(2)]);
+        let now = edit(&new, [site(a(2))]);
         // Both children cannot be opaque if the root changed.
         let mut forged = TransitionWriter::default();
-        forged.fork(1).unwrap();
-        forged.shared(&site(1).leaf()).unwrap();
-        forged.shared(&site(3).leaf()).unwrap();
-        assert!(verify_transition(&a, &b, &forged.into_bytes()).is_none());
+        forged.fork(9).unwrap();
+        forged.shared(&site(a(1)).leaf()).unwrap();
+        forged.shared(&site(a(3)).leaf()).unwrap();
+        assert!(verify_transition(&was, &now, &forged.into_bytes()).is_none());
         let mut duplicate = TransitionWriter::default();
-        duplicate.fork(1).unwrap();
-        duplicate.change(None, Some(site(2))).unwrap();
-        duplicate.change(None, Some(site(2))).unwrap();
-        assert!(verify_transition(&a, &b, &duplicate.into_bytes()).is_none());
+        duplicate.fork(9).unwrap();
+        duplicate.change(None, Some(site(a(2)))).unwrap();
+        duplicate.change(None, Some(site(a(2)))).unwrap();
+        assert!(verify_transition(&was, &now, &duplicate.into_bytes()).is_none());
     }
 
     #[test]
@@ -1088,7 +1110,7 @@ mod tests {
             Some(vec![(u64::MAX, None)])
         );
         let huge = Memory::default();
-        install(&huge, 1..=13_000);
+        install(&huge, (1..=13_000).map(a));
         let vacant = Memory::default();
         assert!(transition_proof(
             &mut Tree::open(&vacant).unwrap(),
@@ -1100,7 +1122,7 @@ mod tests {
     #[test]
     fn transition_checks_all_six_key_insert_and_removal_combinations() {
         // Include low, high and adjacent bits to exercise asymmetric path compression.
-        let ids = [1, 2, 3, 21, 1 << 63, u64::MAX];
+        let ids = [a(1), a(2), a(3), a(21), 1 << 63, u64::MAX];
         let trees = (0..64)
             .map(|mask| {
                 let db = Memory::default();

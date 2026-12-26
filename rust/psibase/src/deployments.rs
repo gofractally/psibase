@@ -38,6 +38,14 @@ impl Deployment {
 /// It is made of two rows of the `native` database and nothing else: the
 /// account's code row and its row of code entries (table 34). An account
 /// with no code hash and no row of code entries has no leaf.
+///
+/// AN ACCOUNT WHOSE PRIMARY IS 0 IS NO ACCOUNT, and has no leaf: the
+/// numbers 0 to 255 ([`AccountNumber::base`] is the primary: the number
+/// without its lowest 8 bits). No name maps to one of them. A node
+/// refuses a code row and a row of code entries of such a number where
+/// either is written, so no state holds one; [`Leaf::of_rows`] gives such
+/// a number no leaf whatever rows it is handed, and bytes under the
+/// leaf's key of one are no leaf's row ([`Leaf::of_row`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Leaf {
     pub account: u64,
@@ -56,13 +64,17 @@ pub struct Leaf {
 impl Leaf {
     /// The leaf of the account with this code row and this row of code
     /// entries (each `None` where the account has none), or `None` where
-    /// the account has no leaf. The row of code entries is one the check
-    /// of its form admits ([`CodeEntriesRow::canonical`]).
+    /// the account has no leaf: it has no code hash and no entry, or its
+    /// primary is 0 and it is no account. The row of code entries is one
+    /// the check of its form admits ([`CodeEntriesRow::canonical`]).
     pub fn of_rows(
         account: AccountNumber,
         code: Option<&CodeRow>,
         entries: Option<&CodeEntriesRow>,
     ) -> Option<Leaf> {
+        if account.base().value == 0 {
+            return None;
+        }
         let mut leaf = Leaf {
             account: account.value,
             site: [0; 32],
@@ -117,10 +129,14 @@ impl Leaf {
     }
 
     /// The leaf that `row` is under the key of `account`, or why the bytes
-    /// are not the row of a leaf: the one form [`Leaf::row`] writes.
+    /// are not the row of a leaf: the one form [`Leaf::row`] writes, under
+    /// the key of a number that is an account.
     pub fn of_row(account: u64, row: &[u8]) -> Result<Leaf, &'static str> {
         if row.len() < 66 || (row.len() - 66) % 33 != 0 {
             return Err("invalid deployment leaf length");
+        }
+        if AccountNumber::new(account).base().value == 0 {
+            return Err("deployment leaf of no account");
         }
         let leaf = Leaf {
             account,
@@ -132,7 +148,7 @@ impl Leaf {
                 .map(|entry| (entry[0], entry[1..].try_into().unwrap()))
                 .collect(),
         };
-        if account == 0 || leaf.absent() {
+        if leaf.absent() {
             return Err("empty deployment leaf");
         }
         if leaf.code == [0; 32] && leaf.vm != [0; 2] {
@@ -196,6 +212,14 @@ pub struct Proof {
     pub siblings: Vec<Hash>,
 }
 impl Proof {
+    /// Whether this is the proof of `account`'s leaf under `root`.
+    ///
+    /// The number 0 is refused: it is the floor of this form and of the
+    /// transition's, in which accounts rise strictly from it. The form
+    /// has a place for every other number, the numbers 1 to 255 among
+    /// them, which are no account. What keeps those out is the tree: no
+    /// tree a node makes has a leaf for one ([`Leaf::of_rows`]), so no
+    /// proof of one checks against the root of a block header.
     pub fn verify(&self, account: u64, root: &Hash) -> bool {
         if account == 0
             || account != self.deployment.account
