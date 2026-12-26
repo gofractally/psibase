@@ -14,6 +14,12 @@
 //! first pair (`request`, `answer`) is the same selection with the account
 //! written in the text, which this crate does not ask.
 //!
+//! TWO MORE PAIRS ARE HELD HERE, both of `recovery`, a chain of its own
+//! in the file: which sets of new keys wait for an account's partner, by
+//! their ids (`requests`), and the whole record with those ids, asked in
+//! one request (`recordWithRequests`). What the second says of a record is
+//! held to what `recovery.records` has for the account.
+//!
 //! An account's number is taken from its name by the client plugins' own
 //! codec, which has no part in the bytes of the file. How the file's plain
 //! members are read is `common/mod.rs`, for this and for `lists.rs`.
@@ -21,7 +27,8 @@
 mod common;
 
 use auth_sig_record::{
-    ids_request, read, read_ids, request, ChangeKind, Key, NotRecord, State, Time,
+    ids_request, read, read_ids, read_with_ids, request, with_ids_request, ChangeKind, Key,
+    NotRecord, State, Time, WithIds,
 };
 use common::{file, hex, member, name, number, record_of, text, u32_of, unhex};
 use serde_json::Value;
@@ -185,6 +192,169 @@ fn what_tells_no_set_of_new_keys_is_refused_and_never_read_as_none_waiting() {
             Err(NotRecord::NotAnAnswer(_)) => {}
             other => panic!("{} read as {other:?}", hex(&bytes)),
         }
+    }
+}
+
+/// The cases of the file for the record asked with the ids of its sets.
+fn with_ids_cases() -> Vec<Value> {
+    let part = member(member(&file(), "recovery"), "recordWithRequests").clone();
+    member(&part, "cases").as_array().expect("`cases`").clone()
+}
+
+/// The whole body of the answer of that pair's case for `account`.
+fn with_ids_answer(account: &str) -> Vec<u8> {
+    let case = with_ids_cases()
+        .into_iter()
+        .find(|case| case["account"] == account)
+        .unwrap_or_else(|| panic!("no case for `{account}`"));
+    unhex(text(&case, "answer"))
+}
+
+/// The record `recovery.records` has for `account`, from its plain
+/// members; None: that chain stores no such account.
+fn stored_record(account: &str) -> Option<auth_sig_record::Record> {
+    let recovery = member(&file(), "recovery").clone();
+    member(&recovery, "records")
+        .as_array()
+        .expect("`records`")
+        .iter()
+        .find(|held| held["record"]["account"] == account)
+        .map(|held| record_of(held).expect("an account of `records` has a record"))
+}
+
+/// THE FAULTS THIS CATCHES: a request for an account's record with the ids
+/// of its sets of new keys that is not, byte for byte, the one the
+/// service's own test sent (another selection or order of it; the sets
+/// asked whole, or not asked); a reader that reads the record otherwise
+/// than the file's plain members have it for the account, counts another
+/// number of sets than the service stores or tells them in another order;
+/// and "no record" told where there is one, or a record where there is
+/// none.
+#[test]
+fn an_accounts_record_is_asked_and_read_with_the_ids_of_its_sets_as_the_vector_has_them() {
+    let cases = with_ids_cases();
+    assert_eq!(cases.len(), 3, "the cases of the file");
+    let mut read = Vec::new();
+    for case in &cases {
+        let said = text(case, "name");
+        let account = text(case, "account");
+        assert_eq!(
+            hex(&with_ids_request(number(account))),
+            text(case, "request"),
+            "the request of: {said}"
+        );
+        let ids: Option<Vec<u32>> = member(case, "ids")
+            .as_array()
+            .map(|ids| ids.iter().map(u32_of).collect());
+        // The file says "no record" in both places or in neither.
+        let record = stored_record(account);
+        assert_eq!(record.is_some(), ids.is_some(), "{said}");
+        let expected = record.zip(ids).map(|(record, ids)| WithIds { record, ids });
+        let answered = read_with_ids(number(account), &unhex(text(case, "answer")));
+        assert_eq!(answered, Ok(expected), "the answer of: {said}");
+        read.push(answered.unwrap());
+    }
+    // What the cases are there for: no record; a record in use, and no
+    // set; a frozen account with an owner key that was replaced and two
+    // sets whose ids are not in a row.
+    let told: Vec<Option<(State, usize, &[u32])>> = read
+        .iter()
+        .map(|read| {
+            read.as_ref().map(|read| {
+                (
+                    read.record.state,
+                    read.record.prior_owners.len(),
+                    &read.ids[..],
+                )
+            })
+        })
+        .collect();
+    assert_eq!(
+        told,
+        [
+            None,
+            Some((State::Normal, 0, &[][..])),
+            Some((State::Frozen, 1, &[1, 3][..]))
+        ]
+    );
+}
+
+/// THE FAULTS THIS CATCHES: an answer that is no record with its ids read
+/// as "no record", or as a record of which no set waits (a refused
+/// request, a field that failed, other definitions, bytes cut short or
+/// with more after them); the answer of one of the crate's other two
+/// queries taken for this one's (a record read WITHOUT its sets told as a
+/// record of which none waits; the ids alone told as a record); the record
+/// of one account handed on as the record of another; and a key with an id
+/// of 8 zero bytes handed on, where the record is read with its ids.
+#[test]
+fn what_is_no_record_with_its_ids_is_refused_and_never_read_as_a_record_or_as_none() {
+    let frank = number("frank");
+    let answer = with_ids_answer("frank");
+
+    let why = read_with_ids(frank, b"\x01permission denied: only bob is told").unwrap_err();
+    assert_eq!(
+        why,
+        NotRecord::Refused("permission denied: only bob is told".to_string())
+    );
+    assert!(why.permission_denied());
+    assert_eq!(
+        read_with_ids(frank, &failed("the table could not be read")),
+        Err(NotRecord::Failed {
+            at: "account".to_string(),
+            why: "the table could not be read".to_string()
+        })
+    );
+    assert_eq!(read_with_ids(frank, &[2]), Err(NotRecord::OtherDefinitions));
+
+    let ids_alone = {
+        let part = member(member(&file(), "recovery"), "requests").clone();
+        let case = member(&part, "cases")
+            .as_array()
+            .expect("`cases`")
+            .iter()
+            .find(|case| case["account"] == "frank")
+            .expect("the case")
+            .clone();
+        unhex(text(&case, "answer"))
+    };
+    for bytes in [
+        Vec::new(),
+        vec![3],
+        vec![0, 0, 0, 0, 0],
+        answer[..answer.len() - 1].to_vec(),
+        [answer.as_slice(), &[0]].concat(),
+        // A record that was read without its sets is not a record of
+        // which no set waits; and the ids alone are no record.
+        self::answer("alice"),
+        ids_alone,
+    ] {
+        for asked in [frank, number("alice")] {
+            match read_with_ids(asked, &bytes) {
+                Err(NotRecord::NotAnAnswer(_)) => {}
+                other => panic!("{} read as {other:?}", hex(&bytes)),
+            }
+        }
+    }
+
+    // The record of frank, where heidi's was asked.
+    let heidi = number("heidi");
+    assert_eq!(
+        read_with_ids(heidi, &answer),
+        Err(NotRecord::AnotherAccount {
+            asked: heidi,
+            answered: frank
+        })
+    );
+
+    // frank's three keys have one id: the owner key, the active key and
+    // the owner key that was replaced, in the answer's order.
+    for (nth, key) in ["owner", "active", "priorOwners"].into_iter().enumerate() {
+        assert_eq!(
+            read_with_ids(frank, &without_id(&answer, "98a79e4eef215b72", nth)),
+            Err(NotRecord::NoCode { key }),
+            "the key numbered {nth}"
+        );
     }
 }
 
