@@ -66,6 +66,7 @@ import { wifEncode } from "./common-lib";
 import { readRecord } from "../cli-login/chain-record";
 import { grantFor } from "../enter/make-grant";
 import { noteChosen } from "../enter/chosen";
+import { epochs } from "../enter/epoch";
 import { decodeRequest, sealFor } from "../enter/transport";
 import { NOTED, takeIntent } from "./intent";
 import { wayOn } from "./way-on";
@@ -466,7 +467,7 @@ const obtain = async (label: string, draw: () => void, request: (signal: AbortSi
 const heldHere = async (): Promise<boolean> => {
     const record = await store.load(await idOf(account)).catch(() => undefined);
     if (record && !record.provisional) return true;
-    return !record && (await keepsAccountKey(account).catch(() => false));
+    return !record && (await keepsAccountKey(account, epochs()).catch(() => false));
 };
 
 const create = async () => {
@@ -515,7 +516,7 @@ const create = async () => {
  * any vault is.
  */
 const mayStartAgain = async (): Promise<boolean> => {
-    if (!(await keepsAccountKey(account))) return true;
+    if (!(await keepsAccountKey(account, epochs()))) return true;
     const record = await store.load(await idOf(account));
     if (!record?.provisional) return true;
     const noSuchAccount = await readRecord(account).then(
@@ -551,7 +552,7 @@ const grantForNew = async (unlocked: Unlocked): Promise<string | undefined> => {
     const app = appOnTheWay(query.get("app"));
     const request = decodeRequest(query.get("enter"));
     if (!request || request.shared || !app) return undefined;
-    if (await keepsAccountKey(account)) return undefined;
+    if (await keepsAccountKey(account, epochs())) return undefined;
     let v: Uint8Array | undefined;
     try {
         v = await store.recall(await idOf(account));

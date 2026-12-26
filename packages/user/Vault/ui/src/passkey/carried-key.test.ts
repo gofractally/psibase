@@ -168,9 +168,9 @@ describe("the frame's request for an account's signing key (`pk/key-begin`)", ()
         expect(frame.rows.has("signer-key")).toBe(true);
     });
 
-    it("NONE where the frame keeps a key for the account already: that key signs, and nothing is to be carried", async () => {
+    it("NONE where the frame keeps a key for the account already, one that stands by the account's epoch as the frame reads it: that key signs, and nothing is to be carried", async () => {
         const frame = await open(false);
-        await at(frame).keystore.keepAccountKey("alice", signing(), 1);
+        await at(frame).keystore.keepAccountKey("alice", signing(), frame.epoch.presentEpoch("alice"));
         expect(await begin(frame, "alice")).toBeUndefined();
         expect(frame.rows.has("signer-key")).toBe(false);
         // (For another account, which it has no key for, it does.)
@@ -325,6 +325,37 @@ describe("A SIGN-OUT THAT LANDS WHILE THE VAULT'S OWN PAGE WAITS ON ITS QUESTION
         expect(frame.rows.has("signer-key")).toBe(true);
         expect(await finish(frame, "bob", await seal(own, request, "bob"))).toBe(true);
         expect(kept(frame)).toEqual([{ account: "bob", key: idOfPrivate(key), epoch: 1 }]);
+    });
+});
+
+describe("THE ACCOUNT WAS SIGNED OUT OF THIS BROWSER SINCE THE FRAME KEPT ITS KEY, told to a frame of the vault's under another site's page (the dock's), which cannot reach this frame's storage: the account's epoch is raised, and the key's record is still here", () => {
+    /** Whether the frame says it keeps a signing key of `account`'s, as the sign-in page asks it (`pk/keeps-account-key`). */
+    const keeps = async (frame: Place, account: string): Promise<boolean> => ((await at(frame).ops.passkeyOp({ op: "pk/keeps-account-key", account })) as { kept: boolean }).kept;
+    /** The vault's own page with `account` signed in; a frame that keeps the account's key, carried to it, and what it said of that; then the sign-out, told elsewhere. */
+    const leftElsewhere = async (account: string) => {
+        const own = await open(true);
+        await signedIn(own, account, 0x2a);
+        const frame = await open(false);
+        const request = await begin(frame, account);
+        await finish(frame, account, await seal(own, request, account));
+        const saidBefore = await keeps(frame, account);
+        await at(await open(false)).ops.passkeyOp({ op: "pk/forget-account", account });
+        return { own, frame, saidBefore };
+    };
+
+    it("THE FRAME SAYS IT KEEPS NO KEY OF THE ACCOUNT'S (`pk/keeps-account-key`): the one it has signs nothing any more. Before the sign-out it said it kept one", async () => {
+        const { frame, saidBefore } = await leftElsewhere("alice");
+        expect(saidBefore).toBe(true);
+        expect(await keeps(frame, "alice")).toBe(false);
+    });
+
+    it("AND IT GIVES A REQUEST FOR THE ACCOUNT'S KEY (`pk/key-begin`), as a frame that keeps none does: what the vault's own page seals to it, once the account's passkey has put its key there again, is kept IN THE OLD ONE'S PLACE, at the epoch it was handed on at", async () => {
+        const { own, frame } = await leftElsewhere("alice");
+        const request = await begin(frame, "alice");
+        expect(request).toMatch(frame.transport.REQUEST);
+        const key = await signedIn(own, "alice", 0x2a);
+        await finish(frame, "alice", await seal(own, request, "alice"));
+        expect(kept(frame)).toEqual([{ account: "alice", key: idOfPrivate(key), epoch: 2 }]);
     });
 });
 

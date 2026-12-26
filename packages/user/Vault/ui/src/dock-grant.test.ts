@@ -440,9 +440,9 @@ describe("WHEN IT GOES: the dock's grant, and P with it", () => {
             await keystore.keepAccountKey("carol", carol, 3);
             expect(await sign(bob, { bob: 3, carol: 3 })).toHaveProperty("signature");
             expect(await asked({ op: "ks/left", app: "home", account: "bob" })).toEqual({ dropped: 0, forgot: "bob" });
-            expect(await keystore.keepsAccountKey("bob")).toBe(false);
+            expect(await keystore.keepsAccountKey("bob", { bob: 3 })).toBe(false);
             await expect(sign(bob, { bob: 4, carol: 3 })).rejects.toMatchObject({ code: "no-key" });
-            expect(await keystore.keepsAccountKey("carol")).toBe(true);
+            expect(await keystore.keepsAccountKey("carol", { carol: 3 })).toBe(true);
             expect(await sign(carol, { bob: 4, carol: 3 })).toHaveProperty("signature");
         });
         it("ANOTHER APP'S Log out forgets nothing, whoever it names; nor does the dock's that names nobody", async () => {
@@ -452,9 +452,9 @@ describe("WHEN IT GOES: the dock's grant, and P with it", () => {
             await keystore.keepAccountKey("bob", signing(), 3);
             expect(await asked({ op: "ks/left", app: "notes", account: "bob" })).toEqual({ dropped: 0 });
             expect(await asked({ op: "ks/left", app: "home" })).toEqual({ dropped: 0 });
-            expect(await keystore.keepsAccountKey("bob")).toBe(true);
+            expect(await keystore.keepsAccountKey("bob", { bob: 3 })).toBe(true);
             await expect(asked({ op: "ks/left", app: "home", account: "Not A Name" })).rejects.toMatchObject({ code: "invalid-input" });
-            expect(await keystore.keepsAccountKey("bob")).toBe(true);
+            expect(await keystore.keepsAccountKey("bob", { bob: 3 })).toBe(true);
         });
         it("under the dock's pages, in storage kept apart: the account's grant goes whether or not it carries P; another account's stays", async () => {
             const k = passkey(0x2a, "bob");
@@ -480,7 +480,7 @@ describe("WHEN IT GOES: the dock's grant, and P with it", () => {
             await keystore.keepAccountKey("dave", old, undefined, true);
             expect(await sign(bob, { bob: 3, carol: 3 })).toHaveProperty("signature");
             await expect(sign(bob, { bob: 4, carol: 3 })).rejects.toMatchObject({ code: "no-key" });
-            expect(await keystore.keepsAccountKey("bob")).toBe(false);
+            expect(await keystore.keepsAccountKey("bob", { bob: 3 })).toBe(false);
             // (Deleted, not skipped: the old number does not bring it back.)
             await expect(sign(bob, { bob: 3, carol: 3 })).rejects.toMatchObject({ code: "no-key" });
             expect(await sign(carol, { bob: 4, carol: 3 })).toHaveProperty("signature");
@@ -515,9 +515,9 @@ describe("WHEN IT GOES: the dock's grant, and P with it", () => {
                 const request = { op: "ks/left", app: "home", account: name };
                 expect((await import("./enter/dock")).leftDockAs(request)).toBe(true);
                 expect(await asked(request, { [name]: 4, carol: 3 })).toEqual({ dropped: 0, forgot: name });
-                expect(await keystore.keepsAccountKey(name)).toBe(false);
+                expect(await keystore.keepsAccountKey(name, { [name]: 3 })).toBe(false);
                 await expect(sign(theirs, { [name]: 4, carol: 3 })).rejects.toMatchObject({ code: "no-key" });
-                expect(await keystore.keepsAccountKey("carol")).toBe(true);
+                expect(await keystore.keepsAccountKey("carol", { carol: 3 })).toBe(true);
                 expect(await sign(carol, { [name]: 4, carol: 3 })).toHaveProperty("signature");
             });
             it(`${kind}, under the dock's pages in storage kept apart: that account's grant goes; another account's stays`, async () => {
@@ -541,7 +541,7 @@ describe("WHEN IT GOES: the dock's grant, and P with it", () => {
                 expect(leftDockAs({ op: "ks/left", app: "home", account: bad }), bad).toBe(false);
                 await expect(asked({ op: "ks/left", app: "home", account: bad }), bad).rejects.toMatchObject({ code: "invalid-input" });
             }
-            expect(await keystore.keepsAccountKey("bob")).toBe(true);
+            expect(await keystore.keepsAccountKey("bob", { bob: 3 })).toBe(true);
         });
         it("AN ACCOUNT NAMED AS THE SUPERVISOR'S OR THE VAULT'S OWN HOST IS AN ACCOUNT LIKE ANY OTHER HERE: those two names are refused for an APP's slot (transit.ts `isAppName`), which the account that leaves the dock is not", async () => {
             browser().use();
@@ -552,7 +552,7 @@ describe("WHEN IT GOES: the dock's grant, and P with it", () => {
                 await keystore.keepAccountKey(name, signing(), 3);
                 expect(leftDockAs({ op: "ks/left", app: "home", account: name }), name).toBe(true);
                 expect(await asked({ op: "ks/left", app: "home", account: name }, { [name]: 4 }), name).toEqual({ dropped: 0, forgot: name });
-                expect(await keystore.keepsAccountKey(name), name).toBe(false);
+                expect(await keystore.keepsAccountKey(name, { [name]: 3 }), name).toBe(false);
             }
             // (As an APP they are refused as before: nobody logs out of the supervisor's or the vault's own slot.)
             for (const app of ["supervisor", "vault"]) await expect(asked({ op: "ks/left", app }), app).rejects.toMatchObject({ code: "invalid-input" });

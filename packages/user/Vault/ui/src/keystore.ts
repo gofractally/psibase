@@ -179,14 +179,30 @@ export const forgetStaleKeys = async (epochs: Epochs): Promise<string[]> => {
 };
 
 /**
- * Whether a signing key is kept here for `account` on this chain. Nothing is
- * opened to say so, and which key it is is not said.
+ * Whether a signing key is kept here for `account` on this chain THAT STILL
+ * STANDS (`keptStands`, by `epochs`: the accounts' present epochs as the one
+ * who asks reads them for this call). Nothing is opened to say so, and which
+ * key it is is not said.
+ *
+ * NOT FOR A RECORD THAT IS HERE AND SIGNS NOTHING ANY MORE. A frame of the
+ * vault that is kept apart is not reached by a sign-out another frame is
+ * told of: the account's epoch is raised, and the key's record stays in its
+ * storage until something asks it to sign (`signWithKept` deletes it then).
+ * Asked meanwhile, this said "kept": the sign-in page ended an app's session
+ * for a login that could not be signed, and said that the passkey is not
+ * needed again where the passkey was the only way. A key that is behind is
+ * not kept; nor is one that was kept with no epoch, nor any while the
+ * account's epoch cannot be read, as everywhere `keptStands` is asked.
+ * (Nothing is forgotten here: `forgetStaleKeys` and the signer do that. And
+ * a frame that is kept apart still signs with a key it kept with no epoch,
+ * `signWithKept`: said here as not kept, which costs a request for the key
+ * to be carried, or one use of the passkey, and gives nothing away.)
  */
-export const keepsAccountKey = async (account: string): Promise<boolean> => {
+export const keepsAccountKey = async (account: string, epochs: Epochs): Promise<boolean> => {
     const chain = bytesToHex(await chainId());
     for (const id of await store.idsWith("key:")) {
         const kept = await store.getRecord<Kept>(id);
-        if (kept?.account === account && kept.chain === chain) return true;
+        if (kept?.account === account && kept.chain === chain && keptStands(kept.epoch, epochs[account])) return true;
     }
     return false;
 };

@@ -117,7 +117,7 @@ describe("what a page of the vault forgets as it starts (`forgetStaleKeys`)", ()
         await signedIn("bob", 0x2a, 3);
         expect(await keystore.forgetStaleKeys({ bob: 3 })).toEqual([]);
         expect(keysKept()).toEqual(["bob"]);
-        expect(await keystore.keepsAccountKey("bob")).toBe(true);
+        expect(await keystore.keepsAccountKey("bob", { bob: 3 })).toBe(true);
         expect(await session.stateOf("bob")).toBe("unlocked");
     });
 
@@ -126,13 +126,14 @@ describe("what a page of the vault forgets as it starts (`forgetStaleKeys`)", ()
         await signedIn("carol", 0x2b, 5);
         expect(await keystore.forgetStaleKeys({ bob: 4, carol: 5 })).toEqual(["bob"]);
         expect(keysKept()).toEqual(["carol"]);
-        expect(await keystore.keepsAccountKey("bob")).toBe(false);
+        // (Asked with the epoch the key was kept at, where one that is still here stands: it is the record that is gone.)
+        expect(await keystore.keepsAccountKey("bob", { bob: 3, carol: 5 })).toBe(false);
         expect(await session.stateOf("bob")).toBe("locked");
         // (What the vault keeps is still there, sealed: only the passkey opens it. And it was not its holder's lock.)
         const bob = await store.load(await session.idOf("bob"));
         expect(bob).toBeDefined();
         expect(bob?.lockedAt).toBeUndefined();
-        expect(await keystore.keepsAccountKey("carol")).toBe(true);
+        expect(await keystore.keepsAccountKey("carol", { bob: 4, carol: 5 })).toBe(true);
         expect(await session.stateOf("carol")).toBe("unlocked");
     });
 
@@ -169,5 +170,30 @@ describe("what a page of the vault forgets as it starts (`forgetStaleKeys`)", ()
         expect(await keystore.forgetStaleKeys({ bob: 4 })).toEqual([]);
         expect(chainAsked).toBe(0);
         expect(rows.size).toBe(0);
+    });
+});
+
+// WHAT THE VAULT SAYS IT KEEPS IS WHAT STANDS. A frame of the vault that is kept apart is not reached by the sign-out
+// another frame is told of: the account's epoch is raised, and the key's record stays in its storage until something
+// asks it to sign. Asked meanwhile whether a key of the account is kept, it said yes, for a key that signs nothing: the
+// sign-in page then ended an app's session for a login that could not be signed, and said that the passkey is not
+// needed again where the passkey was the only way.
+describe("whether a signing key is kept for an account (`keepsAccountKey`): ONLY ONE THAT STANDS, by the account's present epoch as the one who asks reads it", () => {
+    it("THE ACCOUNT LEFT SINCE ITS KEY WAS KEPT (its epoch moved): NOT kept, though the key's record is still here; another account's, kept at its present epoch, is. Asking forgets nothing: that is `forgetStaleKeys`", async () => {
+        await signedIn("bob", 0x2a, 3);
+        await signedIn("carol", 0x2b, 5);
+        const now = { bob: 4, carol: 5 };
+        expect([await keystore.keepsAccountKey("bob", now), await keystore.keepsAccountKey("carol", now)]).toEqual([false, true]);
+        expect(keysKept()).toEqual(["bob", "carol"]);
+    });
+
+    it("THE ACCOUNT'S PRESENT EPOCH CANNOT BE READ (no cookie for it): behind, not kept", async () => {
+        await signedIn("bob", 0x2a, 3);
+        expect(await keystore.keepsAccountKey("bob", {})).toBe(false);
+    });
+
+    it("A KEY KEPT WITH NO EPOCH is behind, whatever the account's epoch is now: not kept", async () => {
+        await signedIn("bob", 0x2a);
+        expect(await keystore.keepsAccountKey("bob", { bob: 1 })).toBe(false);
     });
 });

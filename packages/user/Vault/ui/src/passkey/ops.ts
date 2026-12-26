@@ -407,7 +407,8 @@ export const passkeyOp = async (request: PasskeyOp): Promise<unknown> => {
             await discardPasskey(request.credentialId);
             return {};
         case "pk/keeps-account-key":
-            return { kept: await keepsAccountKey(String(request.account)) };
+            // (By the account's epoch as it reads NOW: a key from before the account last left this browser is not kept.)
+            return { kept: await keepsAccountKey(String(request.account), epochs()) };
         case "pk/forget-account":
             await forgetAccountKey(String(request.account));
             await dropGrant(String(request.account));
@@ -504,9 +505,11 @@ export const passkeyOp = async (request: PasskeyOp): Promise<unknown> => {
         case "pk/key-begin": {
             const account = String(request.account);
             if (!ACCOUNT.test(account)) throw new PasskeyError("invalid-input", "not an account");
-            // ONLY WHERE THIS FRAME KEEPS ITS STORAGE APART AND HAS NO KEY OF THE ACCOUNT'S. Where it sees the
-            // vault's own storage the key store is that one; where it keeps a key, that key signs.
-            if ((await seesOwnPage()) || (await keepsAccountKey(account))) return {};
+            // ONLY WHERE THIS FRAME KEEPS ITS STORAGE APART AND HAS NO KEY OF THE ACCOUNT'S THAT STANDS. Where it sees
+            // the vault's own storage the key store is that one; where it keeps a key that stands, that key signs.
+            // (One from before the account last left this browser signs nothing: it does not hold the request back,
+            // and what is carried here takes its place, `keepAccountKey`.)
+            if ((await seesOwnPage()) || (await keepsAccountKey(account, epochs()))) return {};
             const made = await newRequestKey();
             await putRecord({ id: KEY_REQUEST, account, ...made, at: Date.now() } satisfies KeyRequest);
             return { request: encodeRequest({ ...made, shared: false }) };
