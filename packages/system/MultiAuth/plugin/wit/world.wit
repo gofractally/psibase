@@ -19,6 +19,11 @@ interface api {
     /// id of the code that the checker account of the key's type holds now, from the
     /// node's list, and refuses in words where that list has no checker for the type.
     ///
+    /// WHICH OF THE TWO A KEY IS, THE CALLER SAYS, by handing the checker in or not. This
+    /// plugin does not look at the record: a key the record holds, handed in with no
+    /// checker, is taken for a new key (it is not always shown the record, so it could
+    /// not check this for every caller).
+    ///
     /// An id is never handed in as an account's name. Refused: a checker of another
     /// length, a checker of 8 zero bytes (they name no code), a checker without a key.
     record member {
@@ -95,8 +100,9 @@ interface api {
         sections: list<section>,
         /// What an approver must be told before approving; empty for most. For a `setRecord` that leaves the
         /// account public: what public opens. For an action that changes a record whose present state COULD
-        /// NOT BE READ (the read failed; not: it is not shown): that nothing was compared, and the words the
-        /// read failed with.
+        /// NOT BE READ: that nothing was compared, and why. Either the read failed (the words it failed
+        /// with), or the record was answered and cannot be read (what of it: which member, which number).
+        /// Not for a record that is not shown to whoever is signed in: that is no failure.
         cautions: list<string>,
         /// Words somebody wrote that the action carries (a reason). THEIRS: never the title, never a line.
         quoted: option<string>,
@@ -104,8 +110,8 @@ interface api {
         /// says one. THAT SERVICE'S words, never this page's description.
         says: option<string>,
         /// False: the action changes a record and that record as it is now was not there to compare with, so
-        /// no line says what differs: it is not shown to whoever is signed in, or it could not be read (then a
-        /// caution says so, and why).
+        /// no line says what differs: it is not shown to whoever is signed in (the service refused it in its
+        /// words for that, or hides its people), or it could not be read (then a caution says so, and why).
         compared: bool,
     }
 
@@ -116,7 +122,10 @@ interface api {
     describe: func(action: action) -> result<described, error>;
 
     /// The rule of `account` as the ask page states it; none where the account is not
-    /// shown to whoever is signed in.
+    /// shown to whoever is signed in (the service's own refusal for that, or no record).
+    /// A rule that COULD NOT BE READ is an error, in words: the read failed, or the record
+    /// was answered without its numbers. It is never answered as none: the page is not
+    /// to state a rule, or the lack of one, that nobody read.
     account-rule: func(account: string) -> result<option<rule>, error>;
 
     record rule {

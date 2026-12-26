@@ -1055,7 +1055,9 @@ fn as_now(account: &str, held: &Held) -> RecordNow {
         "controlNeeded": control,
         "lifetime": lifetime,
     });
-    record_now(account, &answer).expect("the record is whole")
+    record_now(account, &answer)
+        .expect("the record can be read")
+        .expect("the record is shown")
 }
 
 /// A line as a test names it: (section, name, value, what it is now, how it stands, label, the label now).
@@ -1593,52 +1595,225 @@ fn with_no_record_to_compare_with_the_record_is_described_whole_and_nothing_is_s
         Some("larimerllc")
     );
 
-    // A record that is not whole is no record: the people hidden from whoever asks, no answer, a member or a
-    // number that cannot be read.
-    let answer = |members: serde_json::Value, hidden: bool| json!({ "members": members, "membersHidden": hidden, "definedBy": null, "approvalsNeeded": 1, "approvers": 1, "public": true, "controlNeeded": 1, "lifetime": WEEK });
+    // (What is no record to compare with, and what is a broken one: the test below.)
+}
+
+/// What a query service answers for a record of one member, `alice`, with the people shown or hidden.
+fn answered(members: serde_json::Value, hidden: bool) -> serde_json::Value {
+    json!({ "members": members, "membersHidden": hidden, "definedBy": null, "approvalsNeeded": 1, "approvers": 1, "public": true, "controlNeeded": 1, "lifetime": WEEK })
+}
+
+/// THE FAULT: a record that was answered and CANNOT BE READ taken for one that is NOT SHOWN (both were
+/// "not whole", and read the same: nothing compared, nothing said). Whoever approves a change of control
+/// was then told nothing of a record the plugin could not make sense of. Not shown (no record answered,
+/// or its people hidden) is none, and nothing is wrong; a broken record is said, with what of it is
+/// broken: which member, counted from 1, or which number. And the caution for it is not the caution for
+/// a read that failed.
+#[test]
+fn a_record_that_cannot_be_read_is_told_from_one_that_is_not_shown() {
     let alice = json!([{ "account": "alice", "checker": null, "key": null, "level": "approve", "label": "" }]);
-    assert!(record_now("larimerllc", &answer(alice.clone(), false)).is_some());
-    assert_eq!(record_now("larimerllc", &answer(json!([]), true)), None);
-    assert_eq!(record_now("larimerllc", &json!(null)), None);
+    // Read.
+    assert!(record_now("acme", &answered(alice.clone(), false))
+        .unwrap()
+        .is_some());
+    // NOT SHOWN: nothing to compare with, and nothing wrong.
+    assert_eq!(record_now("acme", &answered(json!([]), true)), Ok(None));
+    assert_eq!(record_now("acme", &json!(null)), Ok(None));
+
+    // BROKEN, each in its words.
+    let broken = |record: &serde_json::Value| record_now("acme", record).unwrap_err();
+    let member = |member: serde_json::Value| {
+        let bob =
+            json!({ "account": "bob", "checker": null, "key": null, "level": "view", "label": "" });
+        broken(&answered(json!([bob, member]), false))
+    };
     assert_eq!(
-        record_now(
-            "larimerllc",
-            &answer(
-                json!([{ "account": "alice", "checker": null, "key": null, "level": "owner", "label": "" }]),
-                false
-            )
+        member(
+            json!({ "account": "alice", "checker": null, "key": null, "level": "owner", "label": "" })
         ),
-        None
+        "member 2: its level cannot be read"
     );
-    // A key member: its checker is the 8 bytes of an id beside the key, and is kept as those 8 bytes.
+    assert_eq!(
+        member(json!({ "account": "alice", "checker": null, "key": null, "level": "approve" })),
+        "member 2: its label cannot be read"
+    );
+    assert_eq!(
+        member(
+            json!({ "account": null, "checker": null, "key": null, "level": "approve", "label": "" })
+        ),
+        "member 2: it is neither an account nor a key"
+    );
+    assert_eq!(
+        member(
+            json!({ "account": "alice", "checker": CHECKER, "key": "0a0b", "level": "approve", "label": "" })
+        ),
+        "member 2: it is both an account and a key"
+    );
     let key = |checker: serde_json::Value, key: serde_json::Value| {
         record_now(
-            "larimerllc",
-            &answer(
+            "acme",
+            &answered(
                 json!([{ "account": null, "checker": checker, "key": key, "level": "approve", "label": "" }]),
                 false,
             ),
         )
     };
+    // A key member: its checker is the 8 bytes of an id beside the key, and is kept as those 8 bytes.
     assert_eq!(
-        key(json!(CHECKER), json!("0a0b")).unwrap().members[0].who,
+        key(json!(CHECKER), json!("0a0b")).unwrap().unwrap().members[0].who,
         Who {
             account: None,
             key: Some((CHECKER, vec![0x0a, 0x0b]))
         }
     );
-    // Not whole: a key that is not hex, a checker that is a name or hex in text, one of 7 bytes, a key
-    // without its checker, a checker without a key.
-    assert_eq!(key(json!(CHECKER), json!("zz")), None);
-    assert_eq!(key(json!("verify-k1"), json!("0a0b")), None);
-    assert_eq!(key(json!("8f11c000ff017a3d"), json!("0a0b")), None);
-    assert_eq!(key(json!(CHECKER[..7]), json!("0a0b")), None);
-    assert_eq!(key(json!(null), json!("0a0b")), None);
-    assert_eq!(key(json!(CHECKER), json!(null)), None);
-    assert_eq!(key(json!(CHECKER), json!("")), None);
-    let mut short = answer(alice, false);
-    short.as_object_mut().unwrap().remove("lifetime");
-    assert_eq!(record_now("larimerllc", &short), None);
+    // Not one: a key that is not hex, a checker that is a name or hex in text, one of 7 bytes, one of 8
+    // zero bytes, a key without its checker, a checker without a key.
+    let not_bytes = Err("member 1: its key is not bytes".to_string());
+    let not_8 = Err("member 1: its checker is not 8 bytes".to_string());
+    let no_key = Err("member 1: it has a checker and no key".to_string());
+    assert_eq!(key(json!(CHECKER), json!("zz")), not_bytes);
+    assert_eq!(key(json!("verify-k1"), json!("0a0b")), not_8);
+    assert_eq!(key(json!("8f11c000ff017a3d"), json!("0a0b")), not_8);
+    assert_eq!(key(json!(CHECKER[..7]), json!("0a0b")), not_8);
+    assert_eq!(
+        key(json!([0, 0, 0, 0, 0, 0, 0, 0]), json!("0a0b")),
+        Err("member 1: its checker is 8 zero bytes, which name no code".to_string())
+    );
+    assert_eq!(
+        key(json!(null), json!("0a0b")),
+        Err("member 1: it is a key without its checker".to_string())
+    );
+    assert_eq!(key(json!(CHECKER), json!(null)), no_key);
+    assert_eq!(key(json!(CHECKER), json!("")), no_key);
+    // The record's own members and numbers.
+    let without = |field: &str| {
+        let mut record = answered(alice.clone(), false);
+        record.as_object_mut().unwrap().remove(field);
+        broken(&record)
+    };
+    assert_eq!(without("lifetime"), "it gives no number for `lifetime`");
+    assert_eq!(
+        without("approvalsNeeded"),
+        "it gives no number for `approvalsNeeded`"
+    );
+    assert_eq!(without("approvers"), "it gives no number for `approvers`");
+    assert_eq!(
+        without("controlNeeded"),
+        "it gives no number for `controlNeeded`"
+    );
+    assert_eq!(without("public"), "it does not say whether it is public");
+    assert_eq!(without("members"), "it has no list of members");
+    assert_eq!(
+        without("membersHidden"),
+        "it does not say whether its people are hidden"
+    );
+
+    // What whoever approves is told: a broken record in a caution of its own, a hidden one in none.
+    let mut half = answered(alice.clone(), false);
+    half["members"][0]["level"] = json!("owner");
+    assert_eq!(
+        record_to_compare("acme", Ok(&half)),
+        (
+            None,
+            Some(
+                "acme's record as it is now was answered and cannot be read (member 1: its level \
+                 cannot be read): what this would change is not compared with it."
+                    .to_string()
+            )
+        )
+    );
+    assert_eq!(
+        record_to_compare("acme", Ok(&answered(json!([]), true))),
+        (None, None)
+    );
+    assert_eq!(record_to_compare("acme", Ok(&json!(null))), (None, None));
+}
+
+/// The host's sentence for a query the service refused because whoever asks is no member of the account
+/// (packages/user/Host/plugin/http, `post-graphql-get-json`: the answer's `errors`, as JSON text).
+const NOT_A_MEMBER: &str = r#"Graphql query error: [{"message":"not authorized: only a member of the account","path":["record"]}]"#;
+
+/// THE FAULT: the service's refusal "you are not shown this record" said as a read that FAILED. The
+/// service answers a person who is no member of the account (somebody who acts through a role is not one)
+/// with a refusal, in one sentence of its own; that is an answer, and nothing failed. Said as a failure,
+/// every send of such a person would carry "its record could not be read", and every description a
+/// caution, about a record that was simply not theirs to see. It is none, with nothing said, in the three
+/// reads; any other words are a failed read and are said.
+#[test]
+fn a_read_refused_as_not_shown_is_not_a_read_that_failed() {
+    assert!(is_not_shown(NOT_A_MEMBER));
+    assert!(is_not_shown("not authorized: only a member of the account"));
+    for failed in [
+        "Http request error: the node did not answer",
+        "Graphql query error: [{\"message\":\"not authorized: sign in to be answered about yourself\"}]",
+        "the node answered 503 and said nothing",
+        "",
+    ] {
+        assert!(!is_not_shown(failed), "{failed:?}");
+    }
+
+    let acts = [act("acme", "tokens", "credit", &[1, 2, 3])];
+    let never = |_: &[(psibase::CodeId, Vec<u8>)]| -> Result<u8, String> {
+        panic!("the vault is not asked about a record that is not shown")
+    };
+    assert_eq!(
+        own_keys("acme", Err(NOT_A_MEMBER), &acts, never),
+        OwnKeys::Propose { unread: None }
+    );
+    assert_eq!(record_to_compare("acme", Err(NOT_A_MEMBER)), (None, None));
+    assert_eq!(rule_of("acme", Err(NOT_A_MEMBER)), Ok(None));
+}
+
+/// THE FAULT: a rule that COULD NOT BE READ answered as "no rule is shown to you" (`account-rule` gave
+/// none for a failed read, and for a record without its numbers): the ask page then tells the person
+/// "its approvers decide" about a rule nobody read. A failed read is a failure in the words it failed
+/// with; a record answered without a number is a failure that names the number; none is kept for a rule
+/// that is not shown.
+#[test]
+fn a_rule_that_could_not_be_read_is_a_failure_in_words_and_never_no_rule() {
+    let whole = json!({ "approvalsNeeded": 2, "approvers": 3, "lifetime": WEEK });
+    assert_eq!(
+        rule_of("acme", Ok(&whole)),
+        Ok(Some(RuleNow {
+            needed: 2,
+            approvers: 3,
+            lifetime: WEEK
+        }))
+    );
+    // Not shown: no record was answered.
+    assert_eq!(rule_of("acme", Ok(&json!(null))), Ok(None));
+    // THE READ FAILED.
+    assert_eq!(
+        rule_of("acme", Err("Http request error: the node did not answer")),
+        Err(
+            "acme's rule could not be read: Http request error: the node did not answer"
+                .to_string()
+        )
+    );
+    // THE RECORD CAME WITHOUT A NUMBER, or with one that is none of its kind.
+    for field in ["approvalsNeeded", "approvers", "lifetime"] {
+        let mut record = whole.clone();
+        record.as_object_mut().unwrap().remove(field);
+        assert_eq!(
+            rule_of("acme", Ok(&record)),
+            Err(format!(
+                "acme's rule was answered and cannot be read: it gives no number for `{field}`"
+            ))
+        );
+    }
+    let mut many = whole.clone();
+    many["approvers"] = json!(300);
+    assert_eq!(
+        rule_of("acme", Ok(&many)),
+        Err("acme's rule was answered and cannot be read: `approvers` is 300".to_string())
+    );
+    let mut long = whole.clone();
+    long["lifetime"] = json!(5_000_000_000u64);
+    assert_eq!(
+        rule_of("acme", Ok(&long)),
+        Err("acme's rule was answered and cannot be read: `lifetime` is 5000000000".to_string())
+    );
+    assert_eq!(RULE_FIELDS, "approvalsNeeded approvers lifetime");
 }
 
 #[test]

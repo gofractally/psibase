@@ -542,6 +542,19 @@ pub fn key_members(record: &Value) -> Result<Vec<(CodeId, Vec<u8>)>, String> {
     Ok(keys)
 }
 
+/// THE SERVICE'S WORDS FOR "NOT SHOWN TO YOU" AND "NO SUCH THING": one sentence for both, by its design
+/// (`NOT_MEMBER` of the query service: "not authorized: only a member of the account"; the client plugin
+/// goes by the same words). The host hands a refusal on inside its own sentence, so the words are looked
+/// for in it.
+pub const NOT_SHOWN: &str = "only a member of the account";
+
+/// Whether a read that came back with the words `why` was REFUSED AS NOT SHOWN. That is no failed read:
+/// the service answered, and its answer is that whoever asks is not shown the record (or that there is
+/// none). Nothing is said of it as a failure. Every other `why` is a read that failed, and is said.
+pub fn is_not_shown(why: &str) -> bool {
+    why.contains(NOT_SHOWN)
+}
+
 /// What `wrap` refuses with where the send goes by proposal and no account is there to make it. Where
 /// something of the account's own keys could not be read (`unread`, of `own_keys`), that is said too: the
 /// person may be at the bottom with a device that holds the keys.
@@ -576,6 +589,8 @@ pub enum OwnKeys {
 /// NOTHING THAT FAILED IS TAKEN FOR AN ANSWER. A record that was not read is not a record without keys,
 /// a member that cannot be read is not a member that is no key, and a vault that did not answer is not a
 /// vault that holds none. Each of them still ends in a proposal (the person can go on), and each is said.
+/// AND NOTHING THAT WAS ANSWERED IS SAID AS A FAILURE: a record the service does not show to whoever
+/// asks (`is_not_shown`) is a proposal with nothing to say.
 pub fn own_keys(
     account: &str,
     record: Result<&Value, &str>,
@@ -589,6 +604,8 @@ pub fn own_keys(
     };
     let record = match record {
         Ok(record) => record,
+        // Not shown to whoever asks: no key of it is known here, and nothing failed.
+        Err(why) if is_not_shown(why) => return OwnKeys::Propose { unread: None },
         Err(why) => return unread("its record", why),
     };
     let keys = match key_members(record) {
@@ -913,46 +930,122 @@ pub struct RecordNow {
 /// The fields `record_now` reads: what the plugin asks the query service for.
 pub const RECORD_NOW_FIELDS: &str = "members { account checker key level label } membersHidden definedBy approvalsNeeded approvers public controlNeeded lifetime";
 
-/// The record of `account` as the query service gave it (`RECORD_NOW_FIELDS`). None where it is not whole: no
-/// answer, the people hidden from whoever asks, a member or a number that cannot be read. Nothing is compared
-/// with half a record.
-pub fn record_now(account: &str, record: &Value) -> Option<RecordNow> {
-    if record["membersHidden"].as_bool() != Some(false) {
-        return None;
+/// The record of `account` as the query service gave it (`RECORD_NOW_FIELDS`).
+///
+/// `Ok(None)`: THERE IS NOTHING TO COMPARE WITH, and nothing is wrong. No record was answered, or its
+/// people are hidden from whoever asks (`membersHidden`).
+///
+/// `Err`: THE RECORD WAS ANSWERED AND CANNOT BE READ, and the words say what of it: a member (counted from
+/// 1, in the record's order) that is half a key, or both an account and a key, or neither, or whose level
+/// or checker cannot be read; a number that is not there. A BROKEN RECORD DOES NOT READ THE SAME AS ONE
+/// THAT IS NOT SHOWN: nothing is compared with half a record, and whoever approves is told why.
+pub fn record_now(account: &str, record: &Value) -> Result<Option<RecordNow>, String> {
+    if record.is_null() {
+        return Ok(None);
     }
-    let number = |field: &str| record[field].as_u64().and_then(|n| u32::try_from(n).ok());
+    match record["membersHidden"].as_bool() {
+        Some(true) => return Ok(None),
+        Some(false) => {}
+        None => return Err("it does not say whether its people are hidden".to_string()),
+    }
+    let number = |field: &str| {
+        record[field]
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .ok_or_else(|| format!("it gives no number for `{field}`"))
+    };
     let text = |value: &Value| value.as_str().filter(|t| !t.is_empty()).map(str::to_string);
-    let members = record["members"]
-        .as_array()?
+    let mut members = Vec::new();
+    for (at, member) in record["members"]
+        .as_array()
+        .ok_or_else(|| "it has no list of members".to_string())?
         .iter()
-        .map(|member| {
-            // A key: its checker's 8 bytes and its bytes, both. An account: neither. Half a key, or a
-            // checker that is not the 8 bytes of an id, and the record is not whole.
-            let key = member_key(member).ok()?;
-            let who = Who {
-                account: text(&member["account"]),
-                key,
-            };
-            if who.account.is_some() == who.key.is_some() {
-                return None;
-            }
-            Some(Person {
-                who,
-                level: level_number(member["level"].as_str()?)?,
-                label: member["label"].as_str()?.to_string(),
-            })
-        })
-        .collect::<Option<Vec<_>>>()?;
-    Some(RecordNow {
+        .enumerate()
+    {
+        let said = |why: &str| format!("member {}: {why}", at + 1);
+        // A key: its checker's 8 bytes and its bytes, both. An account: neither. Half a key, or a
+        // checker that is not the 8 bytes of an id, and the member cannot be read.
+        let who = Who {
+            account: text(&member["account"]),
+            key: member_key(member).map_err(|why| said(&why))?,
+        };
+        match (&who.account, &who.key) {
+            (Some(_), Some(_)) => return Err(said("it is both an account and a key")),
+            (None, None) => return Err(said("it is neither an account nor a key")),
+            _ => {}
+        }
+        members.push(Person {
+            who,
+            level: member["level"]
+                .as_str()
+                .and_then(level_number)
+                .ok_or_else(|| said("its level cannot be read"))?,
+            label: member["label"]
+                .as_str()
+                .ok_or_else(|| said("its label cannot be read"))?
+                .to_string(),
+        });
+    }
+    Ok(Some(RecordNow {
         account: account.to_string(),
         members,
         needed: number("approvalsNeeded")?,
         approvers: number("approvers")?,
         control: number("controlNeeded")?,
-        public: record["public"].as_bool()?,
+        public: record["public"]
+            .as_bool()
+            .ok_or_else(|| "it does not say whether it is public".to_string())?,
         lifetime: number("lifetime")?,
         definer: text(&record["definedBy"]),
-    })
+    }))
+}
+
+/// The rule of an account as the ask page states it: how many of how many approvers, and how long a
+/// proposal stays open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RuleNow {
+    pub needed: u8,
+    pub approvers: u8,
+    pub lifetime: u32,
+}
+
+/// The fields `rule_of` reads: what the plugin asks the query service for.
+pub const RULE_FIELDS: &str = "approvalsNeeded approvers lifetime";
+
+/// THE RULE OF `account`, from what the query service was asked for it: `answer` is the `record` of its
+/// answer (`RULE_FIELDS`), or the words the read failed with.
+///
+/// `Ok(None)`: the account's rule is NOT SHOWN to whoever asks (the service refused in its words for
+/// that, `is_not_shown`, or answered no record). The ask page then says that the account's approvers
+/// decide, which is true of every account here.
+///
+/// `Err`: THE RULE COULD NOT BE READ, in words: the read failed (the words it failed with), or the record
+/// was answered without one of its numbers. A FAILED READ IS NOT "NOT SHOWN": the page is handed the
+/// failure, and does not state a rule, or the lack of one, that nobody read.
+pub fn rule_of(account: &str, answer: Result<&Value, &str>) -> Result<Option<RuleNow>, String> {
+    let record = match answer {
+        Ok(record) if record.is_null() => return Ok(None),
+        Ok(record) => record,
+        Err(why) if is_not_shown(why) => return Ok(None),
+        Err(why) => return Err(format!("{account}'s rule could not be read: {why}")),
+    };
+    let broken = |what: String| format!("{account}'s rule was answered and cannot be read: {what}");
+    let number = |field: &str| {
+        record[field]
+            .as_u64()
+            .ok_or_else(|| broken(format!("it gives no number for `{field}`")))
+    };
+    let small = |field: &str| {
+        let n = number(field)?;
+        u8::try_from(n).map_err(|_| broken(format!("`{field}` is {n}")))
+    };
+    let lifetime = number("lifetime")?;
+    Ok(Some(RuleNow {
+        needed: small("approvalsNeeded")?,
+        approvers: small("approvers")?,
+        lifetime: u32::try_from(lifetime)
+            .map_err(|_| broken(format!("`lifetime` is {lifetime}")))?,
+    }))
 }
 
 /// How a line stands against the record as it is now.
@@ -1028,19 +1121,30 @@ pub const OWN_LIST: &str = "Its own list";
 /// `record` of its answer (`RECORD_NOW_FIELDS`), or the words the read failed with.
 ///
 /// The record, where it was answered whole. Else none, and nothing is compared (`Described::compared`). Of
-/// the reasons for none, ONE IS A FAILURE and is said: the read itself failed. Its words come back beside,
-/// as a caution for whoever approves. A record that is not shown to this person is no failure, and nothing
-/// is said of it here.
+/// the reasons for none, TWO ARE FAILURES and are said, each in a caution for whoever approves: the read
+/// itself failed (the words it failed with), and the record was answered but cannot be read (what of it).
+/// A record that is NOT SHOWN to this person (the service refused in its words for that, `is_not_shown`;
+/// or its people are hidden) is no failure, and nothing is said of it here.
 pub fn record_to_compare(
     account: &str,
     answer: Result<&Value, &str>,
 ) -> (Option<RecordNow>, Option<String>) {
+    let not_compared = "what this would change is not compared with it.";
     match answer {
-        Ok(record) => (record_now(account, record), None),
+        Ok(record) => match record_now(account, record) {
+            Ok(now) => (now, None),
+            Err(what) => (
+                None,
+                Some(format!(
+                    "{account}'s record as it is now was answered and cannot be read ({what}): {not_compared}"
+                )),
+            ),
+        },
+        Err(why) if is_not_shown(why) => (None, None),
         Err(why) => (
             None,
             Some(format!(
-                "{account}'s record as it is now could not be read ({why}): what this would change is not compared with it."
+                "{account}'s record as it is now could not be read ({why}): {not_compared}"
             )),
         ),
     }
