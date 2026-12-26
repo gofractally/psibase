@@ -1746,14 +1746,22 @@ await step(c, `AT THE WALLET'S OWN ADDRESS, outside Home, in the tab of the step
     c.visited.length = 0;
     await tab.click('form button[type="submit"]');
     // WHAT COMES OF THE PRESS, looked for 20 s at most: the tab is taken from the wallet (`left`: where to), or the
-    // wallet's page goes on to the token's own screen (`sent`), or neither.
+    // wallet's page goes on to the token's own screen (`sent`), or neither. WHAT THE WALLET'S PAGE SAYS OF IT IS READ AS
+    // IT IS SAID (`said`: the words, and how long after the press they were first read): the page says it in a notice
+    // that comes and goes (Tokens ui pages/send.tsx), which a look at the end of the 20 s no longer finds.
     let left;
     let sent = false;
-    for (const end = Date.now() + 20000; Date.now() < end && !left && !sent; ) {
+    let said;
+    const pressed = Date.now();
+    for (const end = pressed + 20000; Date.now() < end && !left && !sent; ) {
         const at = new URL(tab.url());
         if (at.host !== `${wallet}.${root}`) left = at;
         else if (at.pathname.startsWith("/token/")) sent = true;
-        else await tab.waitForTimeout(200);
+        else {
+            const now = await text(tab);
+            if (!said && now.includes("Could not send")) said = { words: now.slice(now.indexOf("Could not send")).slice(0, 220), after: Date.now() - pressed };
+            await tab.waitForTimeout(200);
+        }
     }
     check(!sent, `the transfer WAS SENT from the wallet at its own address, with a replaced key in this browser's vault: the page went on to ${tab.url().slice(0, 200)}`);
     // LED TO THE PASSKEY AND BROUGHT BACK to this page (gofractally/psibase#2905 decides who leads). It is open: the
@@ -1763,8 +1771,8 @@ await step(c, `AT THE WALLET'S OWN ADDRESS, outside Home, in the tab of the step
     held(LED_AT_OWN_ADDRESS, !!left, `pressed "Send" in the wallet at its own address with a replaced key of ${C} in the vault: led nowhere, the page is still ${new URL(tab.url()).pathname}`);
     const did = hopped(c);
     check(did.get === 0 && did.create === 0 && did.hops === 0, `20 s after "Send" the tab is still at the wallet, and the passkey: ${JSON.stringify(did)}`);
-    const says = await text(tab);
-    return `the wallet's Send page came up at its own address by way of ${way}, with the passkey not asked for; the transfer was NOT SENT, and the passkey was not asked for after the press; ${await NO_KEY.unmended(c)}. TOLD AS FOUND, 20 s after "Send" the wallet's page says ${says.includes("Could not send") ? `"${says.slice(says.indexOf("Could not send")).slice(0, 220)}"` : `nothing of it: "${says.slice(-200)}"`}`;
+    const still = (await text(tab)).includes("Could not send");
+    return `the wallet's Send page came up at its own address by way of ${way}, with the passkey not asked for; the transfer was NOT SENT, and the passkey was not asked for after the press; ${await NO_KEY.unmended(c)}. TOLD AS FOUND, WHAT THE WALLET'S PAGE SAID OF IT: ${said ? `"${said.words}", first read ${said.after} ms after "Send"; 20 s after the press ${still ? "it still says so" : "it no longer says so"}` : "nothing, in the 20 s after the press"}`;
 });
 
 await step(c, `the first browser, which keeps an old key, is signed out: the vault keeps no key of ${C}'s`, async (page) => {
