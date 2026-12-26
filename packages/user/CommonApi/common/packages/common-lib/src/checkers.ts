@@ -80,6 +80,8 @@ export const readCheckers = (packed: Uint8Array): Checker[] => {
 export const NO_CHECKERS_HERE = "this network does not say which code checks a key";
 const NO_CHECKERS = "the network did not say which code checks a key";
 
+/** Where every host answers the list. */
+export const CHECKERS_PATH = "/common/checkers";
 /** What a host answers the list as: bytes. */
 const BYTES = "application/octet-stream";
 
@@ -93,7 +95,7 @@ const BYTES = "application/octet-stream";
  * none is put in its place.
  */
 export const fetchCheckers = async (baseUrl = ""): Promise<Checker[]> => {
-    const reply = await fetch(baseUrl.replace(/\/+$/, "") + "/common/checkers", { cache: "no-store" });
+    const reply = await fetch(baseUrl.replace(/\/+$/, "") + CHECKERS_PATH, { cache: "no-store" });
     if (reply.status === 404) throw new Error(NO_CHECKERS_HERE);
     if (reply.status !== 200) throw new Error(`${NO_CHECKERS} (${reply.status})`);
     if ((reply.headers.get("Content-Type") ?? "").split(";")[0].trim().toLowerCase() !== BYTES) throw new Error(`${NO_CHECKERS}: its answer is not bytes`);
