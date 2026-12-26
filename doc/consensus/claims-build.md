@@ -138,7 +138,7 @@ order a signer works in is `claims.md`, section 8.
 
 The numbers are constants of the libraries: a signer reads the pair from the head and
 takes what a proof needs from its library. They are PROVISIONAL DEFAULTS FROM MEASUREMENT
-ON ONE MACHINE (4.1, "The numbers"). In the Rust library: `claimGasLimit` 4,294,967,296 and
+ON TWO HOSTS (4.1, "The numbers"). In the Rust library: `claimGasLimit` 4,294,967,296 and
 `claimGasSetup` 1,000,000 for a chain that has written no pair, and what a check needs as a
 number for each verifier, which a signer asks by the type of its key. The C++, the
 TypeScript and the Python library, and the Rust signers that 4.1 lists as not moved, have
@@ -2600,7 +2600,7 @@ A transaction that changes the pair is held to the pair it writes as well as to 
 force (4.2, G6): the node asks it at the put, with what the check of the transaction's
 proofs left.
 
-THE NUMBERS ARE PROVISIONAL DEFAULTS FROM MEASUREMENT ON ONE MACHINE (4.1, "The numbers"):
+THE NUMBERS ARE PROVISIONAL DEFAULTS FROM MEASUREMENT ON TWO HOSTS (4.1, "The numbers"):
 a `limit` of 4,294,967,296 and a `setup` of 1,000,000 for a chain that has written no pair
 of its own, and what a signer states for a check as a number for each verifier, in the
 library's table of verifiers. The first two are changed by writing table 32; the needs are
@@ -2839,9 +2839,15 @@ a `PAGE` of 0: on such a chain memory costs nothing, which is that chain's choic
   and holds its memory by its own limits; a producer's claim (a listed verify service) is
   not counted at all.
 
-Why a page is charged, and why this much: "The numbers", 2, below, has the measurement
-(memory a run WRITES was paid by neither `setup` nor the count, 50 to 100 times under what
-it took) and says what the figure is and is not.
+Why a page is charged, and what the charge is held to. The budget bounds a node's time by
+the costliest time a charged unit can buy, not by the cheapest: a unit takes up to three
+times as long in one standard checker as in another, and a limit is read at the costliest.
+So the charge for a page is right where THE TIME A CHARGED UNIT BUYS IN A RUN THAT WRITES
+EVERY PAGE IT HOLDS IS AT MOST WHAT A UNIT BUYS IN THE COSTLIEST STANDARD CHECKER. "The
+numbers", 2, below, has the measurement that asked for a charge (memory a run WRITES was
+paid by neither `setup` nor the count, 50 to 100 times under what it took), the figures
+of two hosts for the comparison (it holds on both, with about a factor of two), what is
+not covered and why the bound does not need it, and what would make the charge wrong.
 
 **Measured: what the standard checkers use** (BUILT: `what_the_stored_checkers_use` of the
 Rust node's `tests/claim_gas_checkers.rs`, which pins the counts and prints the times;
@@ -2992,11 +2998,32 @@ that run the other four lines took 51 to 59 µs to make an instance and 0.033 to
 for each unit.) The first run of a module in a process compiles it: 23 to 39 ms for each
 of the three, 82 ms for P-384's in its run, once for a node that keeps what it compiled.
 
-So: a unit is 0.02 to 0.045 ns of one core here, and a K1 check about 0.18 ms, R1 0.35 to
-0.4 ms, BLS 6.5 to 8 ms. Making an instance, entering its `start` and ending it take 11
-to 33 µs in the release build, which is what 250,000 to 1,300,000 units take to run.
+THE SAME TEST ON A SECOND HOST, an x86_64 Linux machine with pages of 4 KiB (one run, the
+node's own code not optimized; NOT PINNED, and no rule). Every count was the one of the
+tables above, to the unit: the test holds them and passed. The times:
 
-**The numbers. DECIDED: PROVISIONAL DEFAULTS FROM MEASUREMENT ON ONE MACHINE** (BUILT in
+| Check | Make the instance | Its `start` | End the instance | The three | The rest of the check | For each unit |
+|---|---|---|---|---|---|---|
+| K1 `verifySys` | 20.4 µs | 3.5 µs | 11.8 µs | 35.7 µs | 0.219 ms | 0.044 ns |
+| R1 `verifySys` | 20.4 µs | 3.6 µs | 12.0 µs | 36.0 µs | 0.458 ms | 0.048 ns |
+| BLS `verifySys` | 23.2 µs | 4.1 µs | 14.2 µs | 41.5 µs | 8.426 ms | 0.028 ns |
+| BLS `verifyPop` | 21.6 µs | 3.9 µs | 13.3 µs | 38.8 µs | 8.402 ms | 0.028 ns |
+| P-384 `verifySys` | 22.0 µs | 7.9 µs | 21.7 µs | 51.6 µs | 7.735 ms | 0.080 ns |
+
+(The first run of a module compiled it in 43 to 56 ms for the three and in 108 ms for
+P-384's.)
+
+So: on the arm64 Mac a unit is 0.02 to 0.045 ns of one core, and a K1 check about 0.18
+ms, R1 0.35 to 0.4 ms, BLS 6.5 to 8 ms; making an instance, entering its `start` and
+ending it take 11 to 33 µs in the release build, which is what 250,000 to 1,300,000
+units take to run. On the x86_64 Linux machine a unit is 0.028 to 0.080 ns, a K1 check
+0.22 ms, R1 0.46 ms, BLS 8.4 ms and P-384 7.7 ms; the three take 36 to 52 µs, which is
+what 450,000 to 1,850,000 units take to run there. A UNIT IS NOT ONE TIME: on one host,
+in one run, a unit of P-384's arithmetic took nearly three times what a unit of BLS's
+took (0.080 ns for 0.028 ns). What a number of units is worth in time is therefore a
+range, and a bound on a node's time is made at its costly end ("The numbers", 2).
+
+**The numbers. DECIDED: PROVISIONAL DEFAULTS FROM MEASUREMENT ON TWO HOSTS** (BUILT in
 the Rust library; the C++, the TypeScript and the Python library have the numbers of
 before: 4.9). Each can change as is said with it.
 
@@ -3029,12 +3056,19 @@ before: 4.9). Each can change as is said with it.
    node's measurement holds each figure to what the node draws for the stored module, to
    the unit. A verifier that is not measured gets its number by the same rule when it is.
 
-   THE FOUR FIGURES WERE MEASURED ON ONE HOST, AN arm64 MAC, AND ON NO OTHER. A count is
-   meant to be the same on every host (4.1: it hangs on no machine), and a page is 64 KiB
-   on every host, so the figures should be the same to the unit on x86-64; that has not
-   been run. THE MEASUREMENT ON x86-64 IS OWED: the same test
-   (`what_the_stored_checkers_use`) on the Linux build machine, which fails to the unit
-   where a figure differs.
+   THE FOUR FIGURES ARE MEASURED ON TWO HOSTS AND ARE THE SAME ON BOTH, TO THE UNIT: an
+   arm64 Mac, whose own pages are 16 KiB, and an x86_64 Linux machine with 4 KiB pages.
+   The same test (`what_the_stored_checkers_use`), which fails where a figure differs by
+   one unit, passed on both from the same sources: the most drawn for one check was
+   5,301,522 (K1), 9,738,520 (R1), 299,790,819 (BLS) and 100,583,284 (P-384, with its 17
+   pages) on each, and so was every count of "Measured", above. That is what the rule
+   says should be: a count hangs on no machine (4.1) and a page is 64 KiB on every host,
+   so what is drawn is arithmetic every node does alike. IT WAS SEEN, NOT ONLY
+   PREDICTED. What differs between the hosts is time, and time is in no figure
+   ("Measured" has the times of both).
+
+   STILL OWED, by the same rule and from a build that has them: `verify-br1`,
+   `verify-fn5` and `verify-mld` ("Not measured, and given no number", below).
 
    THE FIGURES HOLD THE PAGES AT THE DEFAULT `setup` (250,000 a page). On a chain that
    has written a larger `setup` a page costs more, and a check by `verify-384`, which
@@ -3138,7 +3172,9 @@ before: 4.9). Each can change as is said with it.
    µs here; making and ending an instance took 11 to 33 µs (release) and up to 75 µs
    (the node's code not optimized). 1,000,000 units run in 26 to 44 µs at the rates
    measured: about what the most costly of the three instances took, and two to three
-   times what K1's and R1's took. `setup` is a flat charge and no bound: what an instance
+   times what K1's and R1's took. (On the x86_64 Linux machine: 36 to 52 µs for an
+   instance, the node's code not optimized, and 28 to 80 µs for 1,000,000 units. The
+   same reading.) `setup` is a flat charge and no bound: what an instance
    costs to make grows with its module's memory and data, which the limits for proofs
    bound, not `setup`. It does not cover compiling a module the node has not run before
    (23 to 39 ms here, what a billion units take): that is once for each code a chain
@@ -3164,6 +3200,31 @@ before: 4.9). Each can change as is said with it.
    | 512 pages, a byte written in every 4 KiB | 54.5 µs | 1,923.8 µs | 489.6 µs | 2,479.0 µs | 90,114 | 55.1 to 123.9 million |
    | 1 page grown to 512, a byte written in every 4 KiB | 38.7 µs | 2,346.9 µs (and 32.3 µs for the grow, in its start) | 590.7 µs | 3,061.9 µs | 90,118 | 68.0 to 153.1 million |
 
+   (A later run on the same host, with less other work going on, took less: 14.5 µs for
+   512 pages never written, 473.0 µs with the data segment, and 1,375.3 µs, 1,442.2 µs
+   and 1,416.8 µs for the three that write. The table is the costlier run and is what the
+   figures below are taken from.)
+
+   The same test on the second host, an x86_64 Linux machine with pages of 4 KiB (release
+   build, one run; the units are at that host's rates):
+
+   | Instance | Make | Run | End | The whole | Gas the run used | The whole in units, at 0.080 and at 0.028 ns a unit |
+   |---|---|---|---|---|---|---|
+   | 1 page, nothing in it | 0.8 µs | | 0.6 µs | 1.4 µs | 0 | 18,000 to 50,000 |
+   | 512 pages, never written | 0.8 µs | | 1.7 µs | 2.5 µs | 0 | 31,000 to 89,000 |
+   | 512 pages and a table of 8,192 filled by a segment | 0.8 µs | | 2.0 µs | 2.9 µs | 0 | 36,000 to 104,000 |
+   | 512 pages and a data segment of 8 MiB | 0.8 µs | | 3.8 µs | 4.7 µs | 0 | 59,000 to 168,000 |
+   | 512 pages, a byte written in every 16 KiB | 1.6 µs | 977.9 µs | 133.3 µs | 1,114.1 µs | 22,530 | 13.9 to 39.8 million |
+   | 512 pages, a byte written in every 4 KiB | 13.2 µs | 4,680.3 µs | 645.2 µs | 5,341.5 µs | 90,114 | 66.8 to 190.8 million |
+   | 1 page grown to 512, a byte written in every 4 KiB | 26.7 µs | 4,748.8 µs (and 4.8 µs for the grow, in its start) | 633.3 µs | 5,416.6 µs | 90,118 | 67.7 to 193.5 million |
+
+   The gas is the same on both hosts, to the unit. The times are not: an instance that is
+   not written takes a tenth there of what it takes on the first host (2.5 µs for 27.6
+   µs; the data segment is mapped and not copied, 4.7 µs for 621.5 µs), and a page that
+   is written whole takes twice as long (5.3 ms for 2.5 ms over 512 pages: the host's
+   page is 4 KiB, so a 64 KiB page written whole is 16 of them in place of 4), while a
+   byte in every 16 KiB takes half (1.1 ms for 2.0 ms: one host page in four is given).
+
    What it shows:
    - The largest instance, made and never written, is what `setup` stands for: 28 µs,
      0.6 to 1.4 million units' worth.
@@ -3172,8 +3233,9 @@ before: 4.9). Each can change as is said with it.
      are written.)
    - THE HOLE AS IT STOOD: MEMORY THAT IS WRITTEN WAS PAID BY NEITHER `setup` NOR THE
      COUNT. A byte written in each page of 32 MiB is 22,530 to 90,118 units, which run in
-     1 to 4 µs at the rates measured, and it takes 2 to 3 ms: the host gives a page when
-     it is first written and takes it back when the instance ends. That is 45 to 153
+     1 to 4 µs at the rates measured, and it takes 2 to 3 ms (1.1 to 5.4 ms on the second
+     host): the host gives a page when it is first written and takes it back when the
+     instance ends. That is 45 to 153
      million units' worth for a claim that stated `setup` and a tenth of it: paid 50 to
      100 times under what it took. At the default pair one transaction could hold some
      3,900 such claims: about 10 seconds of one core, under a limit that is worth a
@@ -3185,33 +3247,111 @@ before: 4.9). Each can change as is said with it.
    1. `setup` stays what it is, the flat charge of an instance: it covers the largest one
       that is not written.
    2. A PAGE IS A QUARTER OF `setup`: 250,000 under the default pair, and no new number
-      in table 32. Measured here: 3 ms for 512 pages written and given back, 6 µs a page,
-      which is what 130,000 to 300,000 units take to run. With it a check by K1, R1 or
-      BLS draws 250,000 more than it counts and one by P-384 4,250,000 more (3.2% of what
+      in table 32. Measured on the first host: 3 ms for 512 pages written and given back,
+      6 µs a page, which is what 130,000 to 300,000 units take to run there. On the
+      second: 5.4 ms, 10.5 µs a page, what 130,000 to 375,000 units take to run there.
+      (What the figure is held to: "What the charge is held to", below.) With it a check
+      by K1, R1 or BLS draws 250,000 more than it counts and one by P-384 4,250,000 more
+      (3.2% of what
       its signer states); an instance of 512 pages draws 128,000,000, so that the default
       limit holds 33 of them and the worst transaction is back at a tenth of a second.
    3. NOT TAKEN in this step: bringing the default limits for proofs down to what
       checkers use (a memory of 32 pages, a module of 1 MiB). A chain's default limits
       are not this step's.
 
-   WHAT THE FIGURE IS AND IS NOT. The three measurements behind it (512 pages never
-   written; a byte written in every 16 KiB and in every 4 KiB; 1 page grown to 512 and
-   written) are of ONE HOST: an arm64 Mac, whose own pages are 16 KiB, with other work
-   going on. IT HAS NOT BEEN MEASURED ON x86_64 WITH PAGES OF 4 KiB, where a 64 KiB page
-   written whole is 16 of the host's pages in place of 4. 250,000 IS A SETTLEMENT, NOT A
-   MEASUREMENT OF EVERY HOST: it is the round share of `setup` that covers what was seen
-   here. The line to run on another host, in `rust/node`, prints the table above:
+   WHAT THE CHARGE IS HELD TO. DECIDED 26 December by the conductor. THE BUDGET BOUNDS
+   THE NODE'S TIME BY THE COSTLIEST TIME A CHARGED UNIT CAN BUY, NOT BY THE CHEAPEST. A
+   unit is not one time ("Measured", above), so what a limit of `L` units is worth in
+   time is `L` times the unit of the costliest standard checker. A charge for memory is
+   right if memory buys no more than that: THE TIME A CHARGED UNIT BUYS IN A RUN THAT
+   WRITES EVERY PAGE IT HOLDS IS AT MOST WHAT A UNIT BUYS IN THE COSTLIEST STANDARD
+   CHECKER. A later measurement, on another host or of another engine, is held to this
+   comparison.
+
+   Both hosts. A check that writes every page of the largest instance is charged a
+   `setup`, 512 pages and its count: 129,090,114 units where its memory is made with 512
+   pages, 129,090,118 where it grows to them. What a unit took in each checker is of
+   "Measured"; what the two instances took is of the tables above.
+
+   | Host | A unit in K1, R1, BLS, P-384 | 512 pages written: the whole; for each charged unit | 1 page grown to 512 and written: the same | The costliest checker's unit is this many times it |
+   |---|---|---|---|---|
+   | arm64 Mac, pages of 16 KiB | 0.035, 0.044, 0.027, 0.046 ns | 2,479.0 µs; 0.0192 ns | 3,061.9 µs; 0.0237 ns | 2.40 and 1.94 |
+   | x86_64 Linux, pages of 4 KiB | 0.044, 0.048, 0.028, 0.080 ns | 5,341.5 µs; 0.0414 ns | 5,416.6 µs; 0.0420 ns | 1.93 and 1.91 |
+
+   The costliest is P-384's on both. (The first host's times are of several runs with
+   other work going on and are read to a factor of two; P-384's unit there is of a run in
+   which the other checkers took 0.033 to 0.057 ns. Against the costliest of the one
+   release run, R1's 0.044 ns, the two instances are covered 2.29 and 1.86 times. In the
+   later run on that host the two took 0.0112 and 0.0110 ns for each charged unit.) THE
+   COMPARISON HOLDS ON BOTH HOSTS, WITH ABOUT A FACTOR OF TWO.
+
+   WHAT IS NOT COVERED, AND WHY THE BOUND DOES NOT NEED IT. A charged unit of memory
+   that is written buys more of a node's time than a unit of the cheapest checker. On
+   the second host, at the 0.028 ns of a unit of BLS, the charge for the two instances
+   is 68% and 67% of the time they took: a run that does nothing but write its memory
+   buys 1.48 and 1.50 times the time that the same units buy in BLS's arithmetic. (On
+   the first host both are covered at BLS's rate of the release run as well, 0.027 ns:
+   1.41 and 1.14 times.) The bound is not made at BLS's rate. It is made at the unit of
+   the costliest checker, which the limit has to be read at anyway, since a transaction
+   may spend all of it there; and memory that is written is under that by half. A page
+   charged at the cheapest checker's rate would be half as much again and would bound
+   nothing more.
+
+   WHAT WOULD MAKE THE CHARGE WRONG, AND IS WATCHED FOR: a host or an engine where
+   writing a page takes more for each charged unit than a unit of the costliest
+   checker takes. On the second host that is a 64 KiB page that takes above about 20
+   µs to be written and given back (it took 10.4 to 10.6 µs), the rest unchanged; or a
+   costliest checker made twice as fast. What measures it is
+   `measure_the_largest_instance_the_proof_limits_allow` of the engine crate, whose last
+   column is the time for each charged unit, beside the `ns/gas` that
+   `what_the_stored_checkers_use` prints. IT IS RUN BY HAND (`--ignored`) AND IS NOT IN
+   THE SET: it measures time, which no test of the set hangs on. In `rust/node`:
 
    ```
-   cargo test --locked --release -p psizam --features engine --test engine measure_the_largest_instance_the_proof_limits_allow -- --ignored --nocapture
+   cargo test --locked --release -p psizam --features engine --test engine \
+     measure_the_largest_instance_the_proof_limits_allow -- --ignored --nocapture
    ```
+
+   250,000 IS ONE OF "THE NUMBERS": a settlement, the round share of `setup` that meets
+   the comparison on the hosts measured, which a chain changes with its `setup`. It is
+   no measurement of every host.
+
+   MORE THAN ONE FAULT FOR ONE CHARGE: what was looked for, so that the time for a
+   charged unit is not more than these rows say.
+   - An instance is made once for a code in a run: a second call of the code enters the
+     instance the run has, and every instance a check makes pays for its own pages (4.1,
+     "Memory"). No memory is made twice for one charge.
+   - A grow that is refused (beyond the limits for proofs) maps nothing.
+   - Giving the pages back when the instance ends IS in the times above ("End", and so
+     "The whole").
+   - A PAGE READ BEFORE IT IS WRITTEN is given twice by a host that gives a page of zeros
+     to the read and a page of its own to the write. The test has the row (`512 pages,
+     every 4 KiB read and then written`; the run counts 196,613 units, so the check is
+     charged 129,196,613). On the first host, in the later run: 1,607.5 µs, 0.0124 ns
+     for each charged unit, where the same pages written without being read took 1,442.2
+     µs, 0.0112 ns, in the same run: a ninth more, and a quarter of the costliest
+     checker's unit. NOT MEASURED ON THE SECOND HOST: OWED, with the next run of the test
+     there.
+   - NOT CLOSED: A RUN THAT IS REFUSED PAYS NOTHING, AND WHAT A RUN GROWS BY IS DRAWN
+     WHEN ITS ENTRY ENDS (4.1, "Memory", "Why not at the grow itself"). So a run given
+     too little to pay for its growth can grow to 512 pages and write them all before
+     the node finds it over: 3 to 5.4 ms of a node's time for a run given some 100,000
+     units, and one such instance for each code it has called by then, nested (each
+     call draws a `setup` first; a chain allows 14 nested calls at most). It happens
+     once in the check of a transaction, which ends at its first refusal, and the
+     transaction is refused and billed nothing. What would close it is a bound on the
+     pages an entry may grow by, taken from the gas the run has when the entry begins
+     and held by the engine's limiter, so that a grow the run could not pay for is
+     refused at the grow. That changes what a run sees, so it is a rule between nodes:
+     NOT DECIDED, NOT BUILT.
 3. **`limit`: 4,294,967,296 (2^32)** (`DEFAULT_LIMIT`, as it was). BLS FITS: with the
    numbers above one BLS claim is 391,000,000 (what its signer states and its `setup`),
    9.1% of the limit, and one transaction's limit holds 10 BLS claims, 32 P-384, 306 R1 or
    536 K1 (`the_default_limit_holds_this_many_claims_of_each_verifier`). (It held 12 BLS
    claims while a signer stated 330,000,000; the limit is a default a chain can set.) The
    least limit that holds one BLS claim at all is 391,000,000. The whole limit runs in a
-   tenth to a fifth of a second of one core here. The smallest step a budget can state is
+   tenth to a fifth of a second of one core on the first host and in 0.12 to 0.34 s on
+   the second (0.028 to 0.080 ns a unit). The smallest step a budget can state is
    `limit / 1,048,512`, 4,096 units: under a thousandth of a K1 check. Nothing measured
    asks for another number; what would is a wish that no one transaction's proofs take
    more than some time on the slowest producer. A quarter of it (2^30) still holds 2 BLS
@@ -3221,8 +3361,11 @@ The pair of 2 and 3 is the DEFAULT: the pair of a chain that has not written one
 chain changes it by writing table 32 (4.2). The default itself is a rule between nodes
 (4.2).
 
-These come from one machine, with other work going on. The counts are exact and the same
-everywhere; the times, and so `setup` and what the limit is worth in time, are to be
+These come from two hosts, an arm64 Mac and an x86_64 Linux machine with 4 KiB pages, each
+with other work going on. The counts are exact and were seen the same on both, to the
+unit. The times are of those two machines and are not the same on both (a unit of one
+checker by up to a factor of two, a page that is written by two, an instance that is not
+written by ten); so `setup`, the page and what the limit is worth in time are to be
 measured again on the slowest machine a producer is expected to run before the numbers
 are final.
 
@@ -3240,7 +3383,7 @@ ClaimGasRow   = limit u64, setup u64,                        the pair in force
 
 One row, the record of `claims.md`, section 7. NO ROW is the record of a chain that never
 set a pair: the library's default pair as both pairs (`DEFAULT_LIMIT` 4,294,967,296,
-`DEFAULT_SETUP` 1,000,000: PROVISIONAL DEFAULTS FROM MEASUREMENT ON ONE MACHINE, 4.1, "The
+`DEFAULT_SETUP` 1,000,000: PROVISIONAL DEFAULTS FROM MEASUREMENT ON TWO HOSTS, 4.1, "The
 numbers") and `changeBlock` 0 (`claim_gas::DEFAULT_RECORD`, which is what
 `ClaimGasRow::default()` holds). The numbers stay settings: a chain changes them by writing
 the row, and nothing in the node holds them but that default. The default is a rule between
