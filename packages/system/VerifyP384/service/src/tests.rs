@@ -361,12 +361,6 @@ fn a_minimal_chain_has_no_verify_384_and_auth_sig_takes_no_p384_key_there() {
     assert!(transact_signed(&chain, USER, &r1, |hash| sign_r1(&other, hash)).is_some());
 }
 
-#[link(wasm_import_module = "psibase")]
-extern "C" {
-    /// psitest: makes what was written between blocks the chain's state.
-    fn commitState(chain_handle: u32);
-}
-
 // A TEST SIGNS UNDER THE PAIR ITS CHAIN WROTE
 // (doc/consensus/claims-build.md, 4.2). The tester's head
 // (`Chain::signing_head`) and its budget (`Chain::signature_budget`) read
@@ -439,8 +433,7 @@ fn a_test_signs_under_the_pair_its_chain_wrote() {
     );
     // (a row written between blocks is dropped when the next block starts,
     // unless the tester is told to keep it as the chain's state)
-    chain.select_chain();
-    unsafe { commitState(psibase::tester_raw::get_selected_chain()) };
+    chain.commit_state();
     chain.start_block();
     let head = chain.signing_head().unwrap();
     assert_eq!((head.headNum, head.refBlockNum), (change, change));

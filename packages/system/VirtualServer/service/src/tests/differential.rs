@@ -217,14 +217,8 @@ fn replace_code(chain: &mut Chain, account: AccountNumber, code: &[u8]) {
 /// unless the tester is told to keep them as the chain's state.
 fn keep_what_was_written(chain: &Chain) {
     chain.select_chain();
-    unsafe { commitState(psibase::tester_raw::get_selected_chain()) };
+    chain.commit_state();
     chain.start_block();
-}
-
-#[link(wasm_import_module = "psibase")]
-extern "C" {
-    /// psitest: makes what was written between blocks the chain's state.
-    fn commitState(chain_handle: u32);
 }
 
 /// Every row of a database of `chain`.

@@ -659,6 +659,15 @@ impl Chain {
         Some(psio::from_pssz(&get_result_bytes(size)).expect("a packed StateDeltaRef"))
     }
 
+    /// Keeps what the test wrote in the chain's state while no block was
+    /// being built (`kv_put` after `finish_block`): it becomes the head's
+    /// state, and the chain's next block starts on it. What is written and
+    /// not kept is gone when the next block starts, which starts from the
+    /// head.
+    pub fn commit_state(&self) {
+        unsafe { tester_raw::commitState(self.chain_handle) }
+    }
+
     /// Writes what the test changed in the chain's state outside a block
     /// (`commitState`), and `reference` to the head's entry as what names
     /// the head's state delta: for a state the chain did not run a block

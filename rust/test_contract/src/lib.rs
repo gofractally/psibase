@@ -540,18 +540,23 @@ fn block_headers_by_number(chain: psibase::Chain) -> Result<(), psibase::Error> 
 // and does nothing.
 
 /// A chain whose first block stores that `transact`, and a block being
-/// built after it. The module:
+/// built after it. The module (a service must export `called`, and
+/// `psibase_alloc` to be handed its arguments):
 /// (module (memory (export "memory") 1)
+///         (func (export "psibase_alloc") (param i32) (result i32)
+///           (i32.const 1024))
+///         (func (export "called") (param i64 i64 i64 i32 i32))
 ///         (func (export "processTransaction") (param i32 i32)))
 #[cfg(test)]
 fn bare_chain() -> psibase::Chain {
     use psibase::*;
     const TRANSACT: &[u8] = b"\0asm\x01\0\0\0\
-        \x01\x06\x01\x60\x02\x7f\x7f\0\
-        \x03\x02\x01\0\
+        \x01\x13\x03\x60\x01\x7f\x01\x7f\x60\x05\x7e\x7e\x7e\x7f\x7f\0\x60\x02\x7f\x7f\0\
+        \x03\x04\x03\0\x01\x02\
         \x05\x03\x01\0\x01\
-        \x07\x1f\x02\x06memory\x02\0\x12processTransaction\0\0\
-        \x0a\x04\x01\x02\0\x0b";
+        \x07\x38\x04\x06memory\x02\0\x0dpsibase_alloc\0\0\x06called\0\x01\
+        \x12processTransaction\0\x02\
+        \x0a\x0d\x03\x05\0\x41\x80\x08\x0b\x02\0\x0b\x02\0\x0b";
     let chain = Chain::new();
     let boot = GenesisActionData {
         memo: String::new(),
