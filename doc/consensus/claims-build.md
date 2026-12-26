@@ -519,8 +519,11 @@ Changed and compiled, NOT run: the checkers `verify-384`, `verify-fn5` (Falcon) 
 the other node's half. The tests of `verify-384` and of `auth-recover` that sign a
 transaction form its claim with the id of the checker's code (`Chain::key_claim` of the
 tester library, which reads the id from the test's chain); they are not run yet either.
-The checkers' tests that run `verifySys` by itself still hand it a claim that names the
-account: an action run alone, not a transaction's claim. Of `auth-multi` the service is
+The tests of `verify-384`, `verify-fn5` and `verify-mld` that run `verifySys` by itself
+name the id of the checker's code too, in the action and in the claim they hand it
+(`Chain::code_id_of`, `psibase::key_claim`): the tester runs such an action as the node
+runs a claim's code, by id, and an account's number there is refused (V2) before any
+code runs. Of `auth-multi` the service is
 built; everything else of its package that forms
 or shows a member's key (its plugin, its terminal side, its pages, its query service, the
 service's own tests in the tester) has NOT moved (below). Not built: `verify-br1` (it has

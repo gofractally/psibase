@@ -7,8 +7,8 @@ use p384::ecdsa::signature::Signer;
 use p384::ecdsa::{Signature, SigningKey};
 use psibase::services::auth_sig::{self, KeySpec, SubjectPublicKeyInfo};
 use psibase::{
-    account, code_key, AccountNumber, Action, Chain, Claim, CodeRow, DbId, MethodNumber, Push,
-    RunMode, ServiceWrapper, SignedTransaction, Transaction,
+    account, code_key, AccountNumber, Action, Chain, CodeRow, DbId, MethodNumber, Push, RunMode,
+    ServiceWrapper, SignedTransaction, Transaction,
 };
 
 const SERVICE: AccountNumber = account!("verify-384");
@@ -28,24 +28,26 @@ fn spki(point: &[u8]) -> Vec<u8> {
     key
 }
 
-/// What the service answered: nothing, or the text it refused with
+/// What the service answered: nothing, or the text it refused with.
+///
+/// In verify mode the node finds code by its id and never by an account
+/// (a claim's code, doc/consensus/claims-build.md, 3.2): so the action and
+/// the claim name the id of the code the service's account holds on this
+/// chain, read from the chain. The account's number in that place is
+/// refused before any code runs.
 fn verify(chain: &psibase::Chain, id: &[u8; 32], key: &[u8], proof: &[u8]) -> Option<String> {
+    let checker = chain
+        .code_id_of(SERVICE)
+        .expect("the verify service holds code on this chain");
+    let claim = psibase::key_claim(checker, key);
     let trace = chain.run_action(
         RunMode::VERIFY,
         true,
         Action {
             sender: AccountNumber::default(),
-            service: SERVICE,
+            service: claim.service,
             method: MethodNumber::from("verifySys"),
-            rawData: psio::to_pssz(&(
-                *id,
-                Claim {
-                    service: SERVICE,
-                    rawData: key.to_vec(),
-                },
-                proof.to_vec(),
-            ))
-            .into(),
+            rawData: psio::to_pssz(&(*id, claim, proof.to_vec())).into(),
         },
     );
     trace
@@ -127,19 +129,18 @@ fn time_of_a_verification(chain: psibase::Chain) -> Result<(), psibase::Error> {
     };
     let count: u32 = count.parse().unwrap();
     let run = |service: AccountNumber, key: &[u8], proof: &[u8]| {
-        let action = || Action {
-            sender: AccountNumber::default(),
-            service,
-            method: MethodNumber::from("verifySys"),
-            rawData: psio::to_pssz(&(
-                ID,
-                Claim {
-                    service,
-                    rawData: key.to_vec(),
-                },
-                proof.to_vec(),
-            ))
-            .into(),
+        // (by the id of the service's code, as in `verify`)
+        let checker = chain
+            .code_id_of(service)
+            .expect("the verify service holds code on this chain");
+        let action = || {
+            let claim = psibase::key_claim(checker, key);
+            Action {
+                sender: AccountNumber::default(),
+                service: claim.service,
+                method: MethodNumber::from("verifySys"),
+                rawData: psio::to_pssz(&(ID, claim, proof.to_vec())).into(),
+            }
         };
         // (the first run compiles or loads the module)
         assert!(chain
