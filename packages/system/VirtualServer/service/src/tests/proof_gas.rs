@@ -23,6 +23,10 @@
 //! reads the budget. (What the Rust build of `Transact` hands is held in the
 //! node's crate: `transact_hands_the_billing_service_the_gas_a_transaction_
 //! states` in `rust/node/psinode-native/tests/system_services.rs`.)
+//!
+//! TWO MORE, of the arithmetic the billed time goes through, with no proof
+//! gas in them: the time billed in a block is a sum that never wraps, and
+//! a billable unit of 0 is refused where it is set.
 
 use super::chain::fuel_of;
 use super::helpers::{assert_error, buy_fuel, enable_billing, initial_setup};
@@ -234,5 +238,116 @@ fn a_time_over_the_largest_the_service_bills_fails_the_transaction(
     assert_eq!(billed_time(0, u64::MAX, 500), LARGEST + 1);
     set_rate(&chain, 500).get()?;
     assert_error(charge(&chain, 0, u64::MAX), "Consumed CPU overflow");
+    Ok(())
+}
+
+// THE TIME BILLED IN A BLOCK IS A SUM THAT NEVER WRAPS: the charge that
+// would take it past 2^64 - 1 ns fails, with `CPU usage of the block
+// overflow`, and leaves the sum as it was.
+// The chain here counts and does not bill (`init` alone): the time of
+// every transaction is added to its block's sum and nobody is charged
+// for it, so no charge is held to anybody's fuel. All the test's charges
+// are in ONE block. Two fill the sum past three quarters of 64 bits (the
+// largest time one transaction is billed, 2^63 - 1 ns, and 2^62 ns); a
+// third of 2^63 - 1 ns is over whatever else the block's own
+// transactions added, and is the one refused. A charge that fits is
+// taken after it.
+// WHAT THIS DOES NOT SHOW: that a block's start begins a new sum
+// (`RateLimitPricing::new_block`; read, not run here).
+// FAULT THIS CATCHES: the sum added with a plain `+=`, which the
+// packages' release build does not check: the third charge would go
+// through with no error.
+#[psibase::test_case(packages("VirtualServer", "StagedTx"))]
+fn the_time_billed_in_a_block_never_wraps(mut chain: Chain) -> Result<(), psibase::Error> {
+    initial_setup(&chain)?;
+    Wrapper::push(&chain).init().get()?;
+    // Every charge below is in the block started here.
+    chain.start_block();
+    chain.set_auto_block_start(false);
+    let used = |chain: &Chain| pricing(chain, ResourceType::Cpu).current_usage;
+    const LARGEST: u64 = i64::MAX as u64;
+    const QUARTER: u64 = 1 << 62;
+    // More than the block's own transactions add: 2^40 ns, 18 minutes.
+    const OWN: u64 = 1 << 40;
+    assert!(used(&chain) < OWN);
+
+    charge(&chain, LARGEST, 0).get()?;
+    charge(&chain, QUARTER, 0).get()?;
+    let before = used(&chain);
+    assert!(
+        before >= LARGEST + QUARTER && before - (LARGEST + QUARTER) < OWN,
+        "{before}"
+    );
+
+    assert!(before.checked_add(LARGEST).is_none());
+    assert_error(
+        charge(&chain, LARGEST, 0),
+        "CPU usage of the block overflow",
+    );
+    assert_eq!(used(&chain), before, "the refused charge left nothing");
+
+    charge(&chain, 1, 0).get()?;
+    let after = used(&chain);
+    assert!(after > before && after - before < OWN, "{after} {before}");
+    Ok(())
+}
+
+// A BILLABLE UNIT OF 0 IS REFUSED, for processor time and for bandwidth:
+// `cpu_min_unit` and `net_min_unit` fail with `Billable unit must be
+// greater than 0` and the row keeps its unit. The unit divides: what a
+// transaction used is rounded up to whole units (`consume`,
+// `get_cpu_cost`, `get_net_cost`), and a block's time is counted in them
+// (`cpu_limit`). With a unit of 0 each of those divides by zero.
+// WHAT A UNIT OF 0 DID BEFORE THE REFUSAL, on a chain that counts use (by
+// reading; this test shows the first): for processor time the
+// transaction that set it failed at its own end, by the division and in
+// no words of the service; for bandwidth it was taken, bandwidth being
+// counted before a transaction's actions run, and every transaction
+// after it failed at its start, the one that could set the unit back
+// among them.
+// Both setters are the service's own to send (a transaction of its
+// account; here one the producer stages), as its other prices are.
+// FAULT THIS CATCHES: a setter that takes 0, or fails for it in other
+// words than the refusal's; one of the two setters left without the
+// refusal; a refusal that also refuses a unit that is not 0; a setter
+// anybody may send.
+#[psibase::test_case(packages("VirtualServer", "StagedTx"))]
+fn a_billable_unit_of_0_is_refused(chain: Chain) -> Result<(), psibase::Error> {
+    initial_setup(&chain)?;
+    Wrapper::push(&chain).init().get()?;
+    let unit = |chain: &Chain, resource| pricing(chain, resource).billable_unit;
+    let own = || chain.propose::<Wrapper>(PRODUCER_ACCOUNT, Wrapper::SERVICE);
+    let (cpu, net) = (
+        unit(&chain, ResourceType::Cpu),
+        unit(&chain, ResourceType::Net),
+    );
+    assert!(cpu > 0 && net > 0, "{cpu} {net}");
+
+    assert_error(
+        own().cpu_min_unit(0),
+        "Billable unit must be greater than 0",
+    );
+    assert_error(
+        own().net_min_unit(0),
+        "Billable unit must be greater than 0",
+    );
+    assert_eq!(unit(&chain, ResourceType::Cpu), cpu);
+    assert_eq!(unit(&chain, ResourceType::Net), net);
+
+    // Any other unit is the service's to set, and nobody else's.
+    own().cpu_min_unit(cpu + 1).get()?;
+    own().net_min_unit(net + 1).get()?;
+    assert_eq!(unit(&chain, ResourceType::Cpu), cpu + 1);
+    assert_eq!(unit(&chain, ResourceType::Net), net + 1);
+    assert_error(
+        Wrapper::push_from(&chain, PRODUCER_ACCOUNT).cpu_min_unit(cpu),
+        "Unauthorized",
+    );
+    assert_error(
+        Wrapper::push_from(&chain, PRODUCER_ACCOUNT).net_min_unit(net),
+        "Unauthorized",
+    );
+    assert_eq!(unit(&chain, ResourceType::Cpu), cpu + 1);
+    assert_eq!(unit(&chain, ResourceType::Net), net + 1);
     Ok(())
 }
