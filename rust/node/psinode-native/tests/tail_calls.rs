@@ -482,11 +482,10 @@ fn the_first_block_takes_no_verify_service_of_version_2() {
 /// that joins by deltas applies one (`state_deltas::apply`): a put record
 /// of such a row is refused, and so is a part record that makes a stored
 /// row one; a delta that is refused is not applied. (This is the node's
-/// own function on a delta made here. The test in which one node joins
-/// another's chain by deltas, `the_fallback_case_both_nodes_run` of
-/// `psinode/tests/delta_join.rs`, does not pass on the branch this is
-/// built on, for a reason that is not this rule: the refusal is not shown
-/// from one node to another.)
+/// own function on a delta made here. The refusal is not shown from one
+/// node to another: the tests in which a node joins another's chain by
+/// deltas, `psinode/tests/delta_join.rs`, join on chains that have no
+/// such row.)
 #[test]
 fn a_state_delta_brings_no_verify_code_row_of_version_2() {
     let chain = Chain::new(
