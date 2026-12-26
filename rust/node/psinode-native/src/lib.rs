@@ -43,6 +43,7 @@ pub mod clock;
 pub mod db;
 pub mod db_mode;
 pub mod delta_attest;
+pub mod deployments;
 pub mod error;
 pub mod event_indexer;
 pub mod execution_context;
