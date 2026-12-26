@@ -752,9 +752,11 @@ TEST_CASE("the verification of a proof is held to the proof configuration's numE
       t.startBlock();
       auto trx = t.makeTransaction(c.actions({}));
       trx.claims.push_back(Claim{verifier, {}});
-      SignedTransaction signedTrx{
-          psio::shared_pssz<Transaction>{trx},
-          {psio::to_pssz(std::vector<Action>(calls.begin(), calls.begin() + n))}};
+      // The budget for the claim's check, as the tester states it for a
+      // claim that is there (no key: it adds no claim): a transaction
+      // that states none is refused for its budget, before any count
+      auto signedTrx   = t.signTransaction(std::move(trx));
+      signedTrx.proofs = {psio::to_pssz(std::vector<Action>(calls.begin(), calls.begin() + n))};
       return t.pushTransaction(signedTrx);
    };
    // The claim's code and bound - 1 others: at the bound
@@ -764,9 +766,9 @@ TEST_CASE("the verification of a proof is held to the proof configuration's numE
       t.startBlock();
       auto trx = t.makeTransaction(c.actions({}));
       trx.claims.push_back(Claim{verifier, {}});
-      SignedTransaction signedTrx{
-          psio::shared_pssz<Transaction>{trx},
-          {psio::to_pssz(std::vector<Action>{calls[0], calls[1], calls[0], calls[1]})}};
+      auto signedTrx   = t.signTransaction(std::move(trx));
+      signedTrx.proofs = {
+          psio::to_pssz(std::vector<Action>{calls[0], calls[1], calls[0], calls[1]})};
       CHECK(!t.pushTransaction(signedTrx).error);
    }
    // One over
