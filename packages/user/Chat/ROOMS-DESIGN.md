@@ -419,12 +419,15 @@ row), which step 1 replaces.
   - **The ceiling rises** only when a peer is done: to the time of the newest note that peer gave in the
     round which the judge believed (then, or when the device first took it), less the judge's own two
     minutes, by that constant's name (`ROOM_LIVE_WINDOW_MS`: a note dated that much before another may still
-    be on its way as it is written). A note outside what was asked is not judged and raises nothing, whatever
-    its date; and an answer counts only once the caller knows of every writer in it. A note dated later than
-    the device's time and those two minutes is refused by the judge however it arrives, as history too, so
-    it raises nothing and no ceiling stands above the time an answer was taken at. Never on a word that
-    nothing is new: two devices that come back together and ask each other first leave each other's ceiling
-    where it was, and the peer that has the notes is asked from there.
+    be on its way as it is written). It is capped by the device's own time: a note dated later than the time
+    the answer is taken at counts as dated then, so a writer whose clock runs ahead (the judge believes up to
+    two minutes) puts no ceiling above that time less the two minutes, where a note may still be on its way.
+    A note outside what was asked is not judged and raises nothing, whatever its date; and an answer counts
+    only once the caller knows of every writer in it. A note dated later than the device's time and those
+    two minutes is refused by the judge however it arrives, as history too, so it raises nothing and no
+    ceiling stands above the time an answer was taken at less the two minutes. Never on a word that nothing
+    is new: two devices that come back together and ask each other first leave each other's ceiling where it
+    was, and the peer that has the notes is asked from there.
 - **The lines written since** (`HeldRoom::ask_newer`). A line names the lines before it, so a device learns
   that lines are missing as soon as one newer line comes. If nobody writes after, none comes: a device that
   came back would read the room as it left it. So once after the value is made or made again, and once after
@@ -441,7 +444,8 @@ row), which step 1 replaces.
   the deletes that the peer's slots and marks hold. If every peer asked in one coming-back leaves a note out
   and one of them gives a newer true note, later peers are not asked for it. Of a peer that keeps more notes
   than a device of 2000 slots can, the oldest are not asked for. The notes dated within two minutes under
-  the ceiling's note are given again in every round. Of the lines written while a device was away, a peer can
+  the ceiling's note, or under the time it was taken at if that is earlier, are given again in every round.
+  Of the lines written while a device was away, a peer can
   leave some out, as in any answer; the next peer that comes is asked again. A line dated under the device's
   newest slot (one writer's clock may be up to two minutes ahead of another's) is not in what is asked: it
   comes when a line that came names it. A gap is known only by what lines name: under a line that names

@@ -2850,7 +2850,9 @@ fn a_note_dated_past_the_judges_window_ahead_is_refused_as_history_and_raises_no
     );
     // A YEAR AHEAD, and a millisecond past the judge's window: the judge refuses the note, as history too. It is
     // not believed, line 2 is read still, and no ceiling rises. AT THE WINDOW it is believed, and the ceiling is
-    // its time less the window: the time handed in. So no ceiling stands above the time an answer is taken at.
+    // the time handed in less the window, for it is capped by that time. So no ceiling stands above the time an
+    // answer is taken at less the window.
+    let capped = Some(NOW - ROOM_LIVE_WINDOW_MS);
     assert_eq!(
         [
             dated(365 * 24 * 3600 * S),
@@ -2860,8 +2862,108 @@ fn a_note_dated_past_the_judges_window_ahead_is_refused_as_history_and_raises_no
         [
             refused.clone(),
             refused,
-            ((vec![KEPT], None), Some(NOW), vec![1, 3, 4, 5])
+            ((vec![KEPT], None), capped, vec![1, 3, 4, 5])
         ]
+    );
+}
+
+#[test]
+fn the_ceiling_rises_no_higher_than_the_time_an_answer_is_taken_at_less_the_judges_window() {
+    let carol = who(3);
+    let made = chain(5, &[]);
+    // Carol takes line 2 back, and a peer gives her note in answer to a round's first ask, taken at the time of
+    // these tests; the peer is done. What became of the note, and where the ceiling is after, by the note's date.
+    let ceiling = |at_ms: u64| {
+        let mut device = Device::holding(16, false, &made, &[1, 2, 3, 4, 5]);
+        let ask = device.room.ask_notes(1).unwrap();
+        let gone = delete(&carol, at_ms, id(&made[&2]));
+        let took = device.noted(&ask, &noting(&[&gone]), 0).0;
+        (took, device.head().ceiling)
+    };
+    // DATED AHEAD, by the judge's window (the latest the judge believes) or by a millisecond: the note is
+    // believed, and counts as dated at the time the answer is taken at. The ceiling is that time less the window,
+    // under which a note of an honest writer may still be on its way: a clock that runs ahead puts it no higher.
+    // Dated at that time, the same. DATED BEFORE IT, the ceiling is the note's time less the window.
+    let capped = Some(NOW - ROOM_LIVE_WINDOW_MS);
+    assert_eq!(
+        [
+            ceiling(NOW + ROOM_LIVE_WINDOW_MS),
+            ceiling(NOW + 1),
+            ceiling(NOW),
+            ceiling(NOW - 1)
+        ],
+        [
+            (vec![KEPT], capped),
+            (vec![KEPT], capped),
+            (vec![KEPT], capped),
+            (vec![KEPT], Some(NOW - 1 - ROOM_LIVE_WINDOW_MS))
+        ]
+    );
+}
+
+#[test]
+fn a_note_still_on_its_way_when_a_peer_answered_is_inside_what_the_next_round_asks() {
+    let (alice, carol) = (who(1), who(3));
+    let admin = reads(&carol, RIGHT_DELETE);
+    let made = chain(5, &[]);
+    let holding = || Device::holding(16, false, &made, &[1, 2, 3, 4, 5]);
+    // Carol's clock runs ahead by the judge's window: her delete of line 2 is dated that much after the time of
+    // these tests. Half a minute before that time alice took her own line 4 back. The first peer has carol's
+    // note and not yet alice's, which is still on its way to it; the second peer has both.
+    let ahead = delete(&carol, NOW + ROOM_LIVE_WINDOW_MS, id(&made[&2]));
+    let late = own_delete(&alice, NOW - 30 * S, &made[&4]);
+    let (mut first, mut second) = (holding(), holding());
+    first.note(&ahead, &admin, History, NOW);
+    second.note(&ahead, &admin, History, NOW);
+    second.note(&late, &reads(&alice, 0), History, NOW);
+    // The device that was away asks the first peer, and is done with it after one answer: carol's note is the
+    // newest it gave. Then the second peer comes, and a round begins from the ceiling.
+    let mut device = holding();
+    let ask = device.room.ask_notes(1).unwrap();
+    let asked = device.notes_of(&first, ask, 0).len();
+    device.room.peer_came();
+    let next = device.room.ask_notes(1).unwrap();
+    let answer = second.room.answer(&next, 0, NOW, WAIT).unwrap();
+    let took = device.noted(&next, &answer, 0);
+    // THE CEILING IS THE DEVICE'S TIME LESS THE WINDOW, not the time of carol's note less the window: alice's
+    // note is inside what is asked. The second peer gives it, after carol's, which the device has seen, and line
+    // 4 is read no more.
+    let seen = Outcome::Dropped(Dropped::Seen);
+    assert_eq!(
+        (asked, next, took, device.shown(NOW)),
+        (
+            1,
+            notes_ask(NOW - ROOM_LIVE_WINDOW_MS, LAST),
+            (vec![seen, KEPT], None),
+            vec![1, 3, 5]
+        )
+    );
+}
+
+#[test]
+fn a_ceiling_that_stands_above_where_a_later_answer_would_put_it_stays() {
+    let Away {
+        mut device,
+        gone,
+        pinning,
+        ..
+    } = away();
+    // Two peers are asked. Peer 0 gives the pin note, the newer of the two, and is done: the ceiling rises by it.
+    // Peer 1 gives only the delete, which is older, and is done too: by it the ceiling would stand lower. THE
+    // CEILING NEVER MOVES BACK.
+    let ask = device.room.ask_notes(2).unwrap();
+    let rose = (
+        device.noted(&ask, &noting(&[&pinning]), 0).0,
+        device.head().ceiling,
+    );
+    let stays = (
+        device.noted(&ask, &noting(&[&gone]), 1).0,
+        device.head().ceiling,
+    );
+    let ceiling = Some(pinning.note.at_ms - ROOM_LIVE_WINDOW_MS);
+    assert_eq!(
+        (rose, stays),
+        ((vec![KEPT], ceiling), (vec![KEPT], ceiling))
     );
 }
 

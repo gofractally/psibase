@@ -153,12 +153,16 @@
 //! note that peer gave in the round which the judge believed (now, or
 //! when the device first took it), less the judge's own window
 //! (`ROOM_LIVE_WINDOW_MS`: a note dated that much before another may
-//! still be on its way as it is written). A note outside what was asked
-//! is not judged and raises nothing, whatever its date. A note dated
-//! later than the time handed in and the window is refused by the judge,
-//! as history too (`crate::room`): it raises nothing, and no ceiling
-//! stands above the time an answer was taken at. NEVER ON A WORD
-//! THAT NOTHING IS NEW: two devices that come back together and ask each
+//! still be on its way as it is written). IT IS CAPPED BY THE DEVICE'S
+//! OWN TIME: a note dated later than the time the answer is taken at
+//! counts as dated then, so a writer whose clock runs ahead puts no
+//! ceiling above that time less the window, where a note may still be
+//! on its way. A note outside what was asked is not judged and raises
+//! nothing, whatever its date. A note dated later than the time handed
+//! in and the window is refused by the judge, as history too
+//! (`crate::room`): it raises nothing, and no ceiling stands above the
+//! time an answer was taken at, less the window. NEVER ON A WORD THAT
+//! NOTHING IS NEW: two devices that come back together and ask each
 //! other first leave each other's ceiling where it was, and the peer
 //! that has the notes is asked from there. It never moves back.
 //! LIMITS. IF EVERY PEER ASKED IN ONE COMING-BACK LEAVES A NOTE OUT AND
@@ -167,7 +171,8 @@
 //! pin note that holds, and the deletes that its slots and its marks
 //! hold. Of a peer that keeps more than a device of `ROOM_KEEP` can, the
 //! oldest are not asked for. And the notes dated within the window under
-//! the ceiling's note are given again in every round.
+//! the ceiling's note, or under the time it was taken at if that is
+//! earlier, are given again in every round.
 //!
 //! THE LINES WRITTEN SINCE ([`HeldRoom::ask_newer`]). A line names the
 //! lines before it, so a device learns that lines are missing as soon as
@@ -1328,18 +1333,19 @@ impl HeldRoom {
         Some(self.notes_ask(after, RoomKey::LAST))
     }
 
-    /// An answer was taken, and nothing of it is by a writer the caller
-    /// does not know: what it is to the round. `took`: what became of its
-    /// notes. If it answers an ask of the round, by a peer asked, it is
-    /// counted for that peer; the ceiling rises if the peer is done; and
-    /// what is answered here is the next ask for that peer, if it may
-    /// hold more.
+    /// An answer was taken at `now_ms`, and nothing of it is by a writer
+    /// the caller does not know: what it is to the round. `took`: what
+    /// became of its notes. If it answers an ask of the round, by a peer
+    /// asked, it is counted for that peer; the ceiling rises if the peer
+    /// is done; and what is answered here is the next ask for that peer,
+    /// if it may hold more.
     fn round_took(
         &mut self,
         ask: &RoomAsk,
         answer: &RoomAnswer,
         from: u32,
         took: &[Outcome],
+        now_ms: u64,
     ) -> Option<RoomAsk> {
         let range = ask.range?;
         let round = self.round.as_mut()?;
@@ -1373,8 +1379,13 @@ impl HeldRoom {
         let gave = *gave;
         if answer.notes.len() < MAX_ANSWER_NOTES {
             // THE PEER IS DONE: the ceiling rises to the newest believed
-            // note it gave, less the judge's window. It never moves back.
-            let to = gave.newest?.saturating_sub(ROOM_LIVE_WINDOW_MS);
+            // note it gave, or to the time this answer is taken at if
+            // that is earlier, less the judge's window. (A note that had
+            // not reached the peer when it answered is dated, by an honest
+            // clock, no earlier than this device's time less the window:
+            // above that, a note still on its way would be passed by.) It
+            // never moves back.
+            let to = gave.newest?.min(now_ms).saturating_sub(ROOM_LIVE_WINDOW_MS);
             if !self.ceiling.is_some_and(|ceiling| ceiling >= to) {
                 self.ceiling = Some(to);
             }
@@ -1651,7 +1662,7 @@ impl HeldRoom {
         // The round of asking for notes: counted, like everything above,
         // only once the caller knows of every writer in the answer.
         let more = if ours && !unknown {
-            self.round_took(ask, answer, from, &notes)
+            self.round_took(ask, answer, from, &notes, now_ms)
         } else {
             None
         };
