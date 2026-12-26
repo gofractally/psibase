@@ -13,10 +13,12 @@ const made = (who: string | null = "alice", more: Partial<Parameters<typeof carr
     const unasked = new Set<string>();
     const devices: string[] = [];
     const unpublished: string[] = [];
+    const keyNeeded: object[] = [];
     const state = { parted: false };
     const carry = carrier({
         parted: () => state.parted,
         unpublished: (why) => void unpublished.push(why),
+        keyNeeded: (said) => void keyNeeded.push(said),
         post: (m) => void posted.push(m as Record<string, unknown>),
         tell: (page, message) => void told.push({ page, message: message as Record<string, unknown> }),
         who: () => who,
@@ -27,7 +29,7 @@ const made = (who: string | null = "alice", more: Partial<Parameters<typeof carr
         device: (user) => void devices.push(user),
         ...more,
     });
-    return { carry, posted, told, presented, dismissed, unserved, unasked, devices, unpublished, state };
+    return { carry, posted, told, presented, dismissed, unserved, unasked, devices, unpublished, keyNeeded, state };
 };
 const ask = (action: string, more: object = {}, channel = "c1") => ({ type: REQUEST, channel, action, ...more });
 const back = (channel: string, payload: object) => ({ type: MESSAGE, channel, payload });
@@ -773,6 +775,65 @@ describe("the supervisor says the account's keys were not published: the dock is
         carry.back(back("tokens:1:c1", { kind: "dock-unpublished", session: 1 }));
         carry.back(back("tokens:9:c1", { kind: "dock-unpublished", session: 1, why: "vault-locked" }));
         expect(unpublished).toEqual([]);
+    });
+});
+
+describe("the supervisor says this device could not sign for the account (`dock-key-needed`, gofractally/psibase#2905): the dock is told, and no page is", () => {
+    it("on an app's channel it reaches the dock ONCE, with why, the app whose page it was (the dock's own word for the channel) and the vault's request; the page hears nothing", () => {
+        const { carry, told, keyNeeded, posted } = made();
+        carry.from(1, "tokens", ask("open"));
+        carry.from(2, "chat", ask("open"));
+        carry.back(back("tokens:1:c1", { kind: "dock-key-needed", session: 1, why: "locked" }));
+        carry.back(back("chat:2:c1", { kind: "dock-key-needed", session: 1, why: "no-key", enter: "rq.A_b~c-9" }));
+        carry.back(back("tokens:1:c1", { kind: "dock-key-needed", session: 1, why: "" }));
+        expect(keyNeeded).toEqual([
+            { why: "locked", app: "tokens" },
+            { why: "no-key", app: "chat", enter: "rq.A_b~c-9" },
+            { why: "", app: "tokens" },
+        ]);
+        expect(told).toEqual([]);
+        // (And nothing is answered to the supervisor.)
+        expect(posted).toHaveLength(2);
+    });
+    it("THE APP IS THE CHANNEL'S, whatever the word names; nothing else it holds goes on", () => {
+        const { carry, keyNeeded } = made();
+        carry.from(1, "tokens", ask("open"));
+        carry.back(back("tokens:1:c1", { kind: "dock-key-needed", session: 1, why: "locked", app: "bank", account: "bob", path: "/@bank/pay" }));
+        expect(keyNeeded).toEqual([{ why: "locked", app: "tokens" }]);
+    });
+    it("a `why` that is not one of the supervisor's three words is dropped whole", () => {
+        const { carry, keyNeeded } = made();
+        carry.from(1, "tokens", ask("open"));
+        for (const why of ["signed-out", "LOCKED", "locked ", 1, null, undefined, ["locked"], { toString: () => "locked" }]) carry.back(back("tokens:1:c1", { kind: "dock-key-needed", session: 1, why }));
+        expect(keyNeeded).toEqual([]);
+    });
+    it("a request of the vault's that is not in the form of one is left out: the word still reaches the dock", () => {
+        const { carry, keyNeeded } = made();
+        carry.from(1, "tokens", ask("open"));
+        for (const enter of ["a b", "https://elsewhere.example/?x=1", "", "x".repeat(513), 7, null]) carry.back(back("tokens:1:c1", { kind: "dock-key-needed", session: 1, why: "no-key", enter }));
+        expect(keyNeeded).toEqual(Array.from({ length: 6 }, () => ({ why: "no-key", app: "tokens" })));
+    });
+    it("no request goes with the word that this device signed", () => {
+        const { carry, keyNeeded } = made();
+        carry.from(1, "tokens", ask("open"));
+        carry.back(back("tokens:1:c1", { kind: "dock-key-needed", session: 1, why: "", enter: "rq.A_b~c-9" }));
+        expect(keyNeeded).toEqual([{ why: "", app: "tokens" }]);
+    });
+    it("on a channel no page opened, and on the terminal page's channel, it is dropped", () => {
+        const { carry, keyNeeded, told } = made();
+        carry.from(1, "tokens", ask("open"));
+        carry.from(4, "cli", ask("open", { view: "tokens" }));
+        carry.back(back("tokens:9:c1", { kind: "dock-key-needed", session: 1, why: "locked" }));
+        carry.back(back("cli:4:c1", { kind: "dock-key-needed", session: 1, why: "locked" }));
+        expect([keyNeeded, told]).toEqual([[], []]);
+    });
+    it("A PAGE CANNOT SAY IT: asked of the dock as a request it is carried to nobody, and the dock's ear is not the page's to speak into", () => {
+        const { carry, keyNeeded, posted } = made();
+        carry.from(1, "tokens", ask("open"));
+        expect(carry.from(1, "tokens", ask("dock-key-needed", { why: "", session: 1 }))).toBe(true);
+        carry.from(1, "tokens", back("c1", { kind: "dock-key-needed", session: 1, why: "" }));
+        carry.from(1, "tokens", back("tokens:1:c1", { kind: "dock-key-needed", session: 1, why: "locked" }));
+        expect([keyNeeded, posted.length]).toEqual([[], 1]);
     });
 });
 
