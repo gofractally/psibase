@@ -125,6 +125,74 @@ program written in C++.
 - New in this tip: the browser's sign-in pages and the terminal client take a stored key's
   checker from the account's record ("New in this tip", above).
 
+## Since round 5, for PsiDE
+
+For the agent that owns the branch `codex/pside-next` (`99a1c33035`). It stands on `2568f8061e`
+with 38 commits of its own. This branch is 110 commits past that point today, and its next move
+(the tree published as `claude/verify-code-joined`) adds about 350 more. Written 26 December
+from a reading of both trees by commit. Nothing below was built or run.
+
+**A merge of this tip into yours has no conflict in the text of any file.** Twelve files changed
+on both sides; each was read for its meaning and none was found wrong: Home's `README.md`,
+`desk.ts`, `desk.test.ts`, `main.ts`; the Supervisor's `host-entry.ts`; the Vault's
+`keystore.ts`; the file store's service `lib.rs`; `driver.rs`, `main.rs` and `vaultd.rs` of
+`rust/clpsi`; `rust/Cargo.lock` and `packages/user/Cargo.lock`. Run Home's page tests for
+`main.ts`.
+
+To follow now, for what is on this branch today:
+
+- **Two lock files.** Your branch adds `base64` to `rust/psibase_vault/Cargo.toml` and to that
+  crate's entry in `rust/Cargo.lock`. The crate's entry in `rust/node/Cargo.lock` and in
+  `rust/node/psibrowser/Cargo.lock` does not have it, and the Rust node program is built with
+  `--locked` (top `CMakeLists.txt`), so that build is expected to refuse. Add it to
+  both. Run `sh tools/check-workspace-hack.sh` too: you added 19 workspace members.
+- **Deploy: nothing to change.** Your path stores files and has the App Store release a folder;
+  it sends no code, so `inflatedSize` (code stored as one Brotli stream with a stated size)
+  does not reach it.
+- **Signing: nothing of yours forms or signs a transaction.** But `ide/source-setup.json` pins
+  a built `bin/clpsi`: build it again. The terminal client now takes a stored key's checker
+  from the account's record.
+- **The test-chain kit.** `test-chain/native/export.py` compares the hash of each package
+  module with the chain's `codeHash`. That is now the hash of the COMPRESSED bytes, so a fresh
+  capture will stop there: compare the inflated modules. `kit/native.json` has no
+  `transactionFormat`, so it is a capture under the old header.
+- **The kit's list of plugin calls.** The Accounts plugin's `set_code` has taken
+  `inflated_size` since your base (`ide/test/client-api.test.mjs` pins the old form).
+- **Templates, the skill, tail calls: nothing.** The first two teach plugin calls and name no
+  checker, key or `setCode`. Verify code cannot be stored under code version 2.
+
+At this branch's next move a claim names the CODE of its checker: 8 bytes, the beginning of the
+hash of the stored code, where today it is an account's number (`doc/consensus/claims.md` and
+`claims-build.md`, 3.3 and 3.4, in that tree). It will require of your branch:
+
+- `tickets` admits by `c.service == VERIFY_TKT` (`services/tickets.rs`, `tickets_host.rs`).
+  Those 8 bytes will be a code id: decide by the id of the code your checker's account holds.
+- `verify_tkt.rs` compares the claim with its own account, returns nothing, and calls
+  `verify-r1` by account. A checker will accept only by returning `true`, and one checker
+  reaches another by the id of its code.
+- `Tickets/verify/Cargo.toml` asks the flag `isVerify`. Only the chain's own authority sets
+  it, and code that a claim names does not need it.
+- The plugin's `tx.evidence("verify-tkt", ...)` stays as it is: the host writes the id.
+- `Chain::signature_budget` will take the verifiers' accounts, not a count
+  (`Tickets/tests/tickets.rs`, `test-chain/native/generate.rs` will not compile as they are).
+- The test chain takes only a claim that names the account `verify-tkt` (`src/wire.rs`), and it
+  embeds `rust/node/psinode-native/tests/data/transact-service.wasm`, which is other bytes
+  in that tree. A test chain left as it is would go on passing apps under rules the chain no
+  longer has.
+- The Tickets example pins `verify-r1`'s `verifySys` with no result; it will return `bool`.
+  Tickets' sources are kept three times (also under `ide/examples` and `ide/test`).
+- The four artifacts `ide/source-setup.json` pins (`clpsi`, `vault.wasm`, `common-lib.js`,
+  `supervisor.wasm`) are all made again then.
+- Two conflicts, one import line each, in Home's `main.ts` and `approvals.test.ts`: keep both
+  names (`layerBody` and `approvalAddress`). Nine more files change on both sides there and
+  merge by text; they have not been read for their meaning yet.
+
+The kit's capture changes again at that move, so capturing it once, after the move, is enough.
+
+You bring your branch up yourself, by merging this branch into yours; nobody else pushes to
+your branch. This branch takes PsiDE in by a merge of your branch once it has caught up and its
+own tests pass; that merge is made on the project lead's word, not before.
+
 ## What is on it
 
 | Member | Pull request | Design | On this branch |
