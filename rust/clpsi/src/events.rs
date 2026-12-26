@@ -507,13 +507,16 @@ mod tests {
             "bytes are packed as the node's string is"
         );
 
-        // A pql request is bytes that are no text: they arrive as they are.
+        // A pql request is bytes that are no text: they arrive as they are,
+        // and with them what the node is to say they are, as it was given
+        // (driver.rs, `subscription`: `application/x-pql`). THE FAULT: the
+        // type left out of what is sent, so that the node says its default.
         let body = vec![0xff, 0x00, 0xc3, 0x28, 0x80];
         let pql = Wanted {
             service: "forum".into(),
             target: "/pql".into(),
             query: body.clone(),
-            content_type: Some("application/octet-stream".into()),
+            content_type: Some("application/x-pql".into()),
             sent: false,
         };
         let packed = psio::to_pssz(&query_request(18, &pql).unwrap());
@@ -526,7 +529,7 @@ mod tests {
                 query.content_type.as_deref(),
                 query.body
             ),
-            (18, "/pql", Some("application/octet-stream"), Some(body))
+            (18, "/pql", Some("application/x-pql"), Some(body))
         );
         assert!(query_request(
             19,

@@ -679,6 +679,8 @@ impl Node {
     /// GraphQL text and whatever else, and for a pql request or the pql
     /// schema the door the plugin library names (`host::door`: `/pql`,
     /// `/pql-schema`). The request and the answer are carried as they are.
+    /// What a request posted to such a door says its body is, is
+    /// [`crate::pql::posted_as`]: to `/pql`, `application/x-pql`.
     async fn send_query(
         &self,
         service: &str,
@@ -702,7 +704,7 @@ impl Node {
                 .post(self.url(service, door.path)?)
                 .header(
                     "Content-Type",
-                    door.content_type.unwrap_or("application/octet-stream"),
+                    crate::pql::posted_as(&door).unwrap_or("application/octet-stream"),
                 )
                 .body(body),
         };
@@ -1913,10 +1915,16 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
     /// service's own host, as the signed-in user, and its answer comes back
     /// as it is with the block it was read at: GraphQL text to `/graphql`
     /// as before, a pql request to `/pql`, the pql schema from `/pql-schema`.
+    ///
+    /// A PQL REQUEST SAYS ON THE WIRE WHAT IT IS, `application/x-pql`, byte
+    /// for byte and once, on both roads a plugin's own compiled query takes
+    /// (`read`, `query`): a door that takes pql requests may refuse a body
+    /// that says it is plain bytes. THE FAULT: the type the plugin
+    /// library's door names for `/pql` sent as it is.
     #[tokio::test]
     async fn a_query_goes_to_the_door_of_its_content_type_with_the_session() {
         use psibase_client_plugin::host;
-        let (mut node, seen, whole) = node_serving(
+        let (mut node, seen, requests) = node_serving(
             "200 OK",
             "Psibase-Block: 60\r\nPsibase-Block-Id: ab\r\n",
             "the answer",
@@ -1950,7 +1958,7 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
             );
         }
         // (A copy: the node keeps what it is asked next under the same lock.)
-        let whole = whole.lock().unwrap().clone();
+        let whole = requests.lock().unwrap().clone();
         let heads: Vec<String> = whole
             .iter()
             .map(|request| String::from_utf8_lossy(request).to_ascii_lowercase())
@@ -1963,7 +1971,6 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
             assert!(head.contains("\r\nhost: forum.psibase.localhost"), "{head}");
         }
         assert!(heads[0].contains("content-type: application/graphql\r\n"));
-        assert!(heads[1].contains("content-type: application/octet-stream\r\n"));
         assert!(!heads[2].contains("content-type:"));
         // The compiled query's bytes arrive as they are.
         assert!(whole[1].ends_with(&pql));
@@ -1973,7 +1980,14 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
             node.query("forum", host::PQL, pql).await.unwrap(),
             b"the answer"
         );
+        let whole = requests.lock().unwrap().clone();
         assert_eq!(seen.lock().unwrap().len(), 4);
+        // What each of the two compiled queries said its body is (`read`'s,
+        // then `query`'s).
+        assert_eq!(
+            [content_types_of(&whole[1]), content_types_of(&whole[3])],
+            [["application/x-pql"], ["application/x-pql"]]
+        );
     }
 
     /// The body of a request the test node kept.
@@ -2015,11 +2029,14 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
     /// is compiled here and answered through `/pql`: no text goes to the
     /// node, the schema is fetched once for all queries, the session goes
     /// with the query, and the answer is a GraphQL answer with its block.
+    /// What this host compiled says on the wire what it is,
+    /// `application/x-pql`, byte for byte and once. THE FAULT: the type the
+    /// plugin library's door names for `/pql` sent as it is.
     #[tokio::test]
     async fn text_for_a_service_with_a_schema_is_compiled_here_and_sent_as_pql() {
         use crate::pql::tests::{answer_of_root, schema_of_root};
         use psibase_client_plugin::host;
-        let (mut node, seen, _) = node_playing(|line, request| match line {
+        let (mut node, seen, whole) = node_playing(|line, request| match line {
             "GET /pql-schema HTTP/1.1" => ("200 OK", String::new(), schema_of_root()),
             "POST /pql HTTP/1.1" => (
                 "200 OK",
@@ -2086,6 +2103,15 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
                 "POST /graphql HTTP/1.1"
             ]
         );
+        // What each of the two compiled queries said its body is.
+        let said: Vec<Vec<String>> = whole
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|request| request.starts_with(b"POST /pql "))
+            .map(|request| content_types_of(request))
+            .collect();
+        assert_eq!(said, [["application/x-pql"], ["application/x-pql"]]);
     }
 
     /// A published schema is no promise that it holds every field: a
