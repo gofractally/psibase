@@ -955,6 +955,9 @@ from `libraries/psibase/common/include/psibase/UiEvent.hpp`,
   signed `loginSys` transaction (`psibase login`). Being signed in is per
   filter (per service), not per socket. On a node with the identity gate a
   socket without an account is refused, and a guest gets block events only.
+  The token is looked up when it is sent and not again: when it ends later
+  (a change of the account's authority, gofractally/psibase#2817) the
+  filters made for it go on being served until the socket closes. **Open.**
 * **Who writes, and when an event becomes visible: per transaction.** The
   chain thread is the only writer of one ring (`EventStream`: one mapping,
   records of 16-byte multiples, positions are 64-bit byte counts). An emit

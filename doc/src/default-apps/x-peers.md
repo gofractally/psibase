@@ -82,6 +82,19 @@ type Peer {
 | `url`   | String         | The peer that the token should be used for               |
 | `token` | String or null | A bearer token to be passed in an `Authorization` header |
 
+The token is a sign-in at THE PEER, as an account the peer accepts (its `/users`), made there
+(`POST /login` on its `transact`, `psibase login`). This node keeps it as it was given and sends
+it each time it connects to that URL. It cannot make another: it holds no key of that account.
+
+The peer looks at the token once, when the connection is made. A connection that is open goes
+on when the token ends. The next attempt to connect is then refused (`401`, unless the peer
+accepts every connection: `p2p` on), and so is every one after it: for a peer it is set to stay
+connected to, this node tries again at its usual intervals, each time with the same token. A
+token ends after 30 days, when it is given up, and when the authority of its account changes
+(see [What ends a sign-in](transact.md#what-ends-a-sign-in)). So after a key of the peer account
+is replaced, a connection to that peer that was lost does not come back until somebody signs in
+there again and posts the new token here.
+
 ### p2p
 
 `/p2p` accepts incoming p2p connections. This requires the [`p2p` config option](x-admin.md#accept-incoming-p2p-connections) to be enabled or for the request to be from a whitelisted account.

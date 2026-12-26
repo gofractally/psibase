@@ -327,6 +327,13 @@ A WIF string also says in which form the public key is used. Strings that start 
 
 Get a bearer token that can used to access authenticated APIs. The token can only be used with the host that created it. The request must be signed with the same keys that the account would use for a transaction.
 
+The token is good for 30 days at most, and only until the account's authority changes (a
+replaced key, a freeze, another auth service: see
+[What ends a sign-in](../../default-apps/transact.md#what-ends-a-sign-in)). After that the node
+answers `401` to what needs a sign-in, `psibase` prints the node's words and stops, and a new
+`psibase login` under the account's keys as they are now gives a new token. Nothing renews a
+token by itself.
+
 - *account*
 
   The account logging in
