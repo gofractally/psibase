@@ -1050,8 +1050,13 @@ could be made for on purpose ("Before it joins"). The rule, as the service has i
     the service takes it for a new key as well (the id is current), and the key goes on
     under the code its checker's account holds now, as after a move that was asked for.
     Nothing the service's rule refuses is stored, and whoever approves the change is told
-    of it where the record is shown to them: the description has one key taken out and one
-    that is not in the record (a key is the same member only under the same id). A check
+    of it. Where the record is shown to them, the description has ONE line for the key: it
+    is the same key, to be checked by other code than now, with the id of the code it
+    would be and of the code it is now. (To the service a key is the same member only
+    under the same id, so this is one member taken out and one brought in; told as two
+    lines that name the same key, a person reads that nothing happens to it.) Where the
+    record is not shown to them, or was not read for any other reason, the description
+    says that what the change does was not compared with the record, and why. A check
     in the plugins was weighed and left out: a plugin is not always shown the record
     (somebody who acts through a role is no member of the account: the service refuses
     them the record, or shows it without its members), so the check would hold for some
