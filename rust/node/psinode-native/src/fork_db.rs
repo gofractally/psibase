@@ -33,9 +33,10 @@ use std::rc::Rc;
 #[path = "fork_db_snapshot.rs"]
 mod snapshot;
 pub use snapshot::{
-    consensus_state_hash, is_block_data_of, KeyRange, KeyRanges, LightHeaderState, LightVerify,
-    SnapshotLoader, SnapshotPart, SnapshotSender, HEADERS_OVER_BUDGET, HEADER_CARRIES_BODY,
-    HEADER_DOES_NOT_LINK, MAX_UNVERIFIED_HEADER_BYTES, NOT_BLOCK_DATA,
+    consensus_state_hash, is_block_data_of, verify_state_limits, KeyRange, KeyRanges,
+    LightHeaderState, LightVerify, SnapshotLoader, SnapshotPart, SnapshotSender,
+    HEADERS_OVER_BUDGET, HEADER_CARRIES_BODY, HEADER_DOES_NOT_LINK, LIMITS_NO_BLOCK_WROTE,
+    MAX_UNVERIFIED_HEADER_BYTES, NOT_BLOCK_DATA,
 };
 
 // The node's records for a light client (`LIGHT-RECORDS.md`). A child

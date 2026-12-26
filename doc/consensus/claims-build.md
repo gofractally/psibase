@@ -4397,13 +4397,26 @@ node asks them is below ("What a check costs a node").
        block arrived): there the limits of the header are the only bound on code that
        nobody has signed for yet, as far as this node knows. No harm from that gap was
        shown.
-    3. THE STATE OF A SNAPSHOT FILE, whose rows are stored as the file has them. The
-       two rows of limits, those for services and those for proofs, go each as the
-       file's bytes through the check of the write (the form, the key, the limits),
-       after the rows are read and before anything of the file is kept. A file that
-       fails is refused as `Snapshot holds limits no block could have written: ` and
-       the words of the check, and the database is as it was
-       (`a_file_whose_state_holds_limits_no_block_could_have_written_is_refused`).
+    3. THE STATE OF A SNAPSHOT, from a file and from a peer, whose rows are stored as
+       they come. The two rows of limits, those for services and those for proofs, go
+       each as the snapshot's bytes through the check of the write (the form, the key,
+       the limits), by one function for both loaders (`fork_db::verify_state_limits`):
+       after the rows were read against the checksum the snapshot states, and before
+       anything of the snapshot is the node's. A snapshot that fails is refused as
+       `Snapshot holds limits no block could have written: ` and the words of the
+       check.
+       - A FILE (the node program's `load_snapshot`): the database is as it was
+         (`a_file_whose_state_holds_limits_no_block_could_have_written_is_refused`).
+       - A PEER'S (`ForkDb::apply_snapshot`, after the producers' signatures over the
+         checksum and the checksum itself): the node is at the head it had, nothing is
+         recorded, and the rows that came go with the loader, as for a snapshot whose
+         checksum is not the signed one
+         (`a_peers_snapshot_whose_state_holds_limits_no_block_could_have_written_is_refused`).
+
+       THE PEER'S WAS NOT HELD WHEN THIS LIST WAS FIRST WRITTEN, and the list said
+       "three places" all the same. A node that joined from a peer's snapshot took the
+       two rows as they came, and for its state B2a to B2d were the only guard, not
+       the second. Found by a reader of the commit that built the file's check.
 
     A NODE READING ITS OWN STATE asks the same of the limits its state's consensus
     announces, as a change from the all-zero limits a chain starts with

@@ -839,34 +839,17 @@ fn verify_state(database: &Database, status: &StatusRow) -> Result<()> {
     )
 }
 
-/// What a file is refused with whose state holds limits that no block
-/// could have written; the words of the check follow.
-pub const LIMITS_NO_BLOCK_WROTE: &str = "Snapshot holds limits no block could have written: ";
+/// What a snapshot is refused with whose state holds limits that no
+/// block could have written; the words of the check follow.
+pub use psinode_native::fork_db::LIMITS_NO_BLOCK_WROTE;
 
 /// THE TWO ROWS OF LIMITS OF THE FILE'S STATE, those for services and
-/// those for proofs, each as the bytes the file has, through the check
-/// of a service's write of such a row: its form, its key, then the
-/// limits (`native_functions::check_limits`). A state with no such row
-/// has the default, which passes that check.
-///
-/// The rows of a file are stored as the file has them, with no write of
-/// a service. What says they are the chain's is the producers'
-/// signatures over the checksum of the state; this is the node's own
-/// check of the limits it will run code under, the same one in the three
-/// places it takes limits from (a service's write, a header, here). No
-/// other row of `native` is held to the check of its write here.
+/// those for proofs, held to what a block could have written: the one
+/// function a snapshot's state is asked this by, whether it came in a
+/// file or from a peer (`fork_db::verify_state_limits`, which says what
+/// is asked and why).
 fn verify_limits(database: &Database) -> Result<()> {
-    for table in [
-        nt::TRANSACTION_WASM_CONFIG_TABLE,
-        nt::PROOF_WASM_CONFIG_TABLE,
-    ] {
-        let key = psio::to_key(&nt::WasmConfigRow::key(table));
-        if let Some(value) = native(database.kv_get_raw(DbId::Native, &key))? {
-            psinode_native::native_functions::verify_wasm_config_row(table, &key, &value)
-                .map_err(|e| Refused(format!("{LIMITS_NO_BLOCK_WROTE}{e}")))?;
-        }
-    }
-    Ok(())
+    native(psinode_native::fork_db::verify_state_limits(database))
 }
 
 /// C++ `verifyHeaders`.

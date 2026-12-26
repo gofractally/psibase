@@ -27,6 +27,43 @@
 use super::*;
 use psibase::StateSignature;
 
+/// What a snapshot is refused with whose state holds limits that no block
+/// could have written, from a file or from a peer; the words of the check
+/// follow.
+pub const LIMITS_NO_BLOCK_WROTE: &str = "Snapshot holds limits no block could have written: ";
+
+/// THE TWO ROWS OF LIMITS OF A SNAPSHOT'S STATE, those for services and
+/// those for proofs, each as the bytes the snapshot has, through the
+/// check of a service's write of such a row: its form, its key, then the
+/// limits (`native_functions::check_limits`). A state with no such row
+/// has the default of that table, which passes that check.
+///
+/// The rows of a snapshot are stored as they come, with no write of a
+/// service, from a file (the node program's `load_snapshot`) and from a
+/// peer ([`SnapshotLoader::add`]). What says they are the chain's is the
+/// producers' signatures over the checksum of the state; this is the
+/// node's own check of the limits it will run code under, the same one
+/// wherever it takes limits from (a service's write, a row of a state
+/// delta, a header, a snapshot). BOTH LOADERS ASK IT BY THIS FUNCTION,
+/// after the state's checksum and before anything of the snapshot is
+/// the node's ([`ForkDb::apply_snapshot`] for a peer's). No other row of
+/// `native` is held to the check of its write here.
+///
+/// `database`: the snapshot's state, with a session open that reads it.
+pub fn verify_state_limits(database: &Database) -> Result<()> {
+    for table in [
+        nt::TRANSACTION_WASM_CONFIG_TABLE,
+        nt::PROOF_WASM_CONFIG_TABLE,
+    ] {
+        let key = psio::to_key(&nt::WasmConfigRow::key(table));
+        if let Some(value) = database.kv_get_raw(DbId::Native, &key)? {
+            crate::native_functions::verify_wasm_config_row(table, &key, &value)
+                .map_err(|e| Error::msg(format!("{LIMITS_NO_BLOCK_WROTE}{e}")))?;
+        }
+    }
+    Ok(())
+}
+
 /// What a node says of a row of its own database (`nativeSubjective`,
 /// 65) that a snapshot holds and it does not take, whether the snapshot
 /// is a file or comes from a peer: the text is followed by the row's key
@@ -964,6 +1001,20 @@ impl ForkDb {
         let actual_hash =
             build_state_checksum(&self.system_context, &revision)?.with_head_delta(hash.headDelta);
         check(actual_hash == *hash, "State checksum does not match")?;
+        // THE LIMITS OF THE STATE: its two rows of limits are held to
+        // what a block could have written, as those of a file's state
+        // are. The rows were stored as they came. The state is the one
+        // the producers signed by now; whether this node runs code under
+        // its limits is the node's own to say, and it says so here,
+        // before anything of the snapshot is its own.
+        {
+            let state = Database::new(
+                self.system_context.shared_database.clone(),
+                revision.clone(),
+            );
+            let _session = state.start_read()?;
+            verify_state_limits(&state)?;
+        }
         // A node that has state deltas holds the header of the next block
         // to this, and names it in the next block it produces: without
         // it the snapshot is refused.
