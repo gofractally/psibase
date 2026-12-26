@@ -2793,3 +2793,11 @@ article.show-api > #ts-tools:not([hidden]) {display:none}
 .ts-popover .primary:hover {background:#b9ffdf}
 .ts-popover[data-mode="completions"] {min-width:min(235px,calc(100% - 12px))}
 @media (max-width:560px) {#ts-tools button {padding:4px 5px}}
+
+#ai-connect.a-primary-connect {display:block;width:100%;font-size:14px;line-height:1.45;font-weight:650;padding:8px 12px;background:var(--accent);color:#0b2520;border-color:transparent}
+#ai-connect.a-primary-connect:not(:disabled):hover {background:#a6f5d4}
+#ai-connect.a-primary-connect + #ai-refresh {margin-top:5px}
+@media(max-width:740px) {
+  #ai-connect.a-primary-connect {font-size:13px;line-height:1.25;padding:6px 8px}
+  .a-model:has(.a-primary-connect:not([hidden])) #ai-privacy {display:none}
+}

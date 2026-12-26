@@ -1,11 +1,12 @@
 import { profileRequest, scopePolicy } from "./github-policy";
 import { onDevice } from "./on-device";
+import { desktopSupervisor, checkLocalAI, type LocalAccess } from "./desktop-ai";
 import type { OutsideFor } from "./outside-client";
 import type { VaultAnswer } from "../vault-client";
 import { checkedInput, checkedPolicy, HTTP_TIMEOUT, record, validId, validName, type HttpInput, type HttpPolicy, type HttpResult } from "./http-policy";
 
 export type CredentialDoor = (request: string, who: OutsideFor, signal: AbortSignal) => Promise<string>;
-type Transport = (policy: HttpPolicy, input: HttpInput, secret: string, signal: AbortSignal) => Promise<HttpResult>;
+type Transport = (policy: HttpPolicy, input: HttpInput, secret: string, signal: AbortSignal, local?: LocalAccess) => Promise<HttpResult>;
 type Trust = {
     vault: (op: object) => Promise<VaultAnswer>;
     show: (who: OutsideFor, ticket: string) => Promise<void>;
@@ -106,6 +107,13 @@ export function makeCredentialDoor({ vault, show, send, device = onDevice }: Tru
             scopePolicy(who.via, name, policy);
             if (!owner && !policy.delegated) return denied();
             const input = checkedInput(policy, req);
+            // The broker stamps the provider and initiating app. The plugin
+            // cannot request the desktop transport or turn a key into a local
+            // request. Validate its exact route before spending a Vault use.
+            const local = who.via === "ai" && name === "ai-loopback" && desktopSupervisor()
+                ? owner ? "discovery" : "inference"
+                : undefined;
+            if (local) checkLocalAI(policy, input, local);
             // Account identity stays with the connector, even when a
             // repository grant allows other apps to fetch or push.
             if (profileRequest(policy, input) && (!owner || who.via !== "github" || !name.startsWith("github-"))) return denied();
@@ -120,7 +128,8 @@ export function makeCredentialDoor({ vault, show, send, device = onDevice }: Tru
                 return denied();
             bound.throwIfAborted();
             try {
-                const reply = await send(policy, input, grant.secret, bound);
+                if (local && grant.secret !== "") return denied();
+                const reply = local ? await send(policy, input, "", bound, local) : await send(policy, input, grant.secret, bound);
                 bound.throwIfAborted();
                 return JSON.stringify(reply);
             } catch {
@@ -137,7 +146,7 @@ export function makeCredentialDoor({ vault, show, send, device = onDevice }: Tru
 
 // A fresh network-only document and private reply port for each granted
 // request. No credential is sent to a plugin, the shared worker, or Home.
-const transport: Transport = (policy, input, secret, signal) =>
+const transport: Transport = (policy, input, secret, signal, local) =>
     new Promise((resolve, reject) => {
         const frame = document.createElement("iframe");
         frame.hidden = true;
@@ -164,7 +173,7 @@ const transport: Transport = (policy, input, secret, signal) =>
             frame.onload = null;
             try {
                 if (!frame.contentWindow) return finish();
-                frame.contentWindow.postMessage({ psibaseHttp: 1, policy, input, secret }, location.origin, [port2]);
+                frame.contentWindow.postMessage({ psibaseHttp: 1, policy, input, secret, local }, location.origin, [port2]);
             } catch {
                 finish();
             }

@@ -2,8 +2,21 @@ import { clientPlugin } from "/common/common-lib.js";
 import { appleRelease } from "./apple-release.js";
 
 clientPlugin();
+if (new URLSearchParams(location.search).get("share") === "pside") {
+  // Keep the fixed destination when the user follows the local setup guide.
+  for (const link of document.querySelectorAll('a[href="./"], a[href^="./?setup="]')) {
+    const next = new URL(link.href);
+    next.searchParams.set("share", "pside");
+    link.href = next.href;
+  }
+}
 const byId = (id) => document.getElementById(id);
 const platform = byId("platform");
+const desktop =
+  (location.origin === "https://ai.pside.test" ||
+    (window.__psibaseHostedAI === true && self !== top &&
+      location.protocol === "https:" && location.hostname.startsWith("ai."))) &&
+  typeof window.webkit?.messageHandlers?.psibaseAI?.postMessage === "function";
 const os = navigator.userAgentData?.platform || navigator.platform;
 platform.value = /^Win/i.test(os) ? "windows" : /^Mac/i.test(os) ? "mac" : "linux";
 
@@ -29,7 +42,7 @@ function setupOllama() {
   byId("permissions").hidden = !origin;
   byId("invalid-origin").hidden = !!origin;
   byId("connect-ollama").hidden = !origin;
-  if (!origin) return;
+  if (!origin || desktop) return;
   byId("supervisor-origin").textContent = origin;
   const steps = {
     mac: [
@@ -54,7 +67,20 @@ function setupOllama() {
   byId("after-command").textContent = after;
 }
 
-if (appleRelease) {
+if (desktop) {
+  platform.disabled = true;
+  platform.value = "mac";
+  byId("apple-release").closest("li").hidden = true;
+  byId("connect-apple").previousElementSibling.textContent =
+    "Choose Check availability, add Apple Intelligence and share it with the apps you choose. PsiDE includes the connection.";
+  byId("permissions").closest("li").hidden = true;
+  byId("switch-ollama").closest("aside").hidden = true;
+  byId("switch-ollama").closest("li").querySelector("p").textContent =
+    "In Developer → Server Settings, leave Serve on Local Network and Enable CORS off. Start your local server.";
+  byId("server-help").textContent =
+    "Check that the server is running and the loopback address matches the one approved in Vault.";
+}
+if (!desktop && appleRelease) {
   const download = document.createElement("a");
   download.href = "./Psibase-AI-macOS.zip";
   download.download = "Psibase-AI-macOS.zip";

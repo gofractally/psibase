@@ -349,6 +349,22 @@ button:focus-visible {
 #share-status:empty {
   display: none;
 }
+#pside .row {
+  gap: 8px;
+  margin-bottom: 18px;
+}
+#pside button {
+  padding-inline: 12px;
+  font-size: 14px;
+}
+#pside-back {
+  background: transparent;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+#sharing {
+  scroll-margin-block: 12px;
+}
 #grants {
   margin-top: 14px;
 }

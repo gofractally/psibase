@@ -1,6 +1,16 @@
 # Chat with PsiDE in Home
 
-[Open PsiDE](https://home.tix31.localhost:9657/@pside/) and choose **AI → Connect in AI**. Add the models you want to use in AI, then close its settings page. Back in PsiDE choose **Refresh models**. If prompted, select which models to share with PsiDE. Pick one marked **@ai** in the assistant menu. Sharing lets PsiDE see those models. Using one requires separate approval.
+[Open PsiDE](https://home.tix31.localhost:9657/@pside/) and choose **AI → Connect AI**. If you have a model in AI, choose it in the Home prompt and select **Share models**. Otherwise, add AI from the App Store if prompted, choose a provider, and add a model. Review the selection for @pside and share it to return to the editor. Your pending prompt stays in the editor. Sharing models permits discovery. Sending a request has a separate approval. Use **Manage AI** to change the selection.
+
+## On the Mac desktop
+
+Choose **Local development** to work on the private chain. Choose **Hosted network** to open another chain’s Home directly. Enter the network domain or HTTPS Home URL, including a port if needed. Use **Change Network…** (⌘,) to switch. Each network has its own sign-in and storage.
+
+Hosted mode trusts the selected provider to serve Home, Supervisor and the apps. It runs no node and does not verify blocks. To use native models, enable **Allow this network to request local AI** for a trusted provider. The network needs a compatible Supervisor and AI release. The first request to Apple Intelligence or each local model server requires separate Mac approval for that window. This choice grants no app a model. Use AI to share the models with PsiDE.
+
+In local development, Connect AI opens Local Home when needed. **Set up Apple Intelligence** checks this Mac directly. Enable Apple Intelligence in System Settings and allow the model to download. The native edition uses the system model in process. It needs no extension, extra helper, local server or API key. Apple supports focused edits. Use a tool-capable model for autonomous projects.
+
+If LM Studio, Ollama or another compatible server is already running, use **Local server** and its actual loopback address. Keep network sharing and CORS off when using the native Mac edition. The editor passes model requests through the signed-in PsiDE client, AI and Supervisor. Only Supervisor can ask the native bridge to contact an approved server. The browser edition still needs a server configured to accept requests from that network’s Supervisor origin. Avoid enabling unrestricted CORS on a keyless server.
 
 ## Connect a local model
 

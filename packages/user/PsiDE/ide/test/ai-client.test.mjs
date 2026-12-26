@@ -293,3 +293,54 @@ test("On-device prompts preserve literal source, the latest task and credential 
   assert(value.endsWith("Rename the title"));
   assert.throws(() => build('password="ABCDEFGHIJKL"'));
 });
+
+test("AI setup returns once to the original Home session and never grants access", async () => {
+  const { visitAI } = await import("../ai-client.mjs");
+  for (const reason of ["return", "switch", "silentSwitch", "close", "openError"]) {
+    const state = { user: "alice", session: 1 };
+    const events = [];
+    let visibility, sessionChanged, stopped = 0;
+    const dock = {
+      open(app, route) {
+        assert.equal(app, "ai");
+        assert.equal(route, "/?share=pside");
+        if (reason === "openError") throw Error("closed");
+      },
+      onVisibility(cb) { visibility = cb; return () => stopped++; },
+    };
+    const plugin = {
+      state: () => ({ ...state }),
+      onSession(cb) { sessionChanged = cb; return () => stopped++; },
+    };
+    const go = () => visitAI(dock, plugin, () => events.push("resume"), () => events.push("logout"));
+    if (reason === "openError") {
+      assert.throws(go, /closed/);
+    } else {
+      const stop = go();
+      visibility(true);
+      assert.deepEqual(events, []);
+      visibility(false);
+      if (reason === "close") stop();
+      if (reason === "switch") sessionChanged();
+      if (reason === "silentSwitch") state.session++;
+      visibility(true);
+      visibility(false);
+      visibility(true);
+      stop();
+    }
+    assert.equal(stopped, 2);
+    assert.deepEqual(events, reason === "return" ? ["resume"] :
+      ["switch", "silentSwitch"].includes(reason) ? ["logout"] : []);
+  }
+});
+
+test("local models may introduce one validated tool, never a second or an unlisted one", async () => {
+  const { LocalToolError } = await import("../ai-client.mjs");
+  const chat = (...calls) => ({ choices: [{ finish_reason: "tool_calls",
+    message: { content: "One moment.", tool_calls: calls.map(f => ({function:f})) } }] });
+  const parse = body => aiReply(body, "chat", prompt, "local");
+  assert.equal(JSON.parse(parse(chat(command))).action, "stepInto");
+  assert.throws(() => parse(chat(command, command)), LocalToolError);
+  assert.throws(() => parse(chat({name:"deploy",arguments:"{}"})), LocalToolError);
+  assert.throws(() => parse({choices:[{finish_reason:"stop",message:{refusal:"no"}}]}), /declined/);
+});

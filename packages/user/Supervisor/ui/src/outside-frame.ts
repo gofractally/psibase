@@ -52,6 +52,7 @@ if (window.parent !== window) window.parent.postMessage({ psibaseOutside: 1, rea
 // The authenticated lane has a one-shot reply port. It is never reachable
 // through a page message or the unauthenticated OutsideRequest format.
 import { credentialFetch } from "./host/http-network";
+import { desktopLocal } from "./host/desktop-ai";
 window.addEventListener("message", (event: MessageEvent) => {
     if (
         event.source !== window.parent ||
@@ -64,8 +65,11 @@ window.addEventListener("message", (event: MessageEvent) => {
     const reply = event.ports[0];
     const ctrl = new AbortController();
     reply.onmessage = () => ctrl.abort();
-    const { policy, input, secret } = event.data;
-    credentialFetch(policy, input, secret, ctrl.signal)
+    const { policy, input, secret, local } = event.data;
+    const result = local === undefined
+        ? credentialFetch(policy, input, secret, ctrl.signal)
+        : desktopLocal(policy, input, secret, local, ctrl.signal);
+    result
         .then(
             (result) => reply.postMessage({ ok: true, result }),
             () => reply.postMessage({ ok: false }),

@@ -1,7 +1,7 @@
 import { createAgentChain } from "./ai-chain.mjs";
 import { checkDraft } from "./ai-check.mjs";
 import { pickCheckout } from "./ai-checkout.mjs";
-import { discoverAI, providers } from "./ai-client.mjs";
+import { discoverAI, LocalToolError, providers, visitAI } from "./ai-client.mjs";
 import { demo, makePrompt, propose, source } from "./ai-core.mjs";
 import { practiceReply } from "./ai-practice.mjs";
 import { createPreview } from "./ai-preview.mjs";
@@ -83,6 +83,7 @@ export function attachAssistant({ snapshot, openCopy }) {
   const home =
     !!document.querySelector('meta[name="pside-host"][content="psibase"]') &&
     window !== top;
+  let leaveSetup;
   let companion,
     preferred,
     discovering = false,
@@ -336,16 +337,17 @@ export function attachAssistant({ snapshot, openCopy }) {
       paid =
         choice === "relay" ||
         (choice === "shared" && shared?.provider !== "local");
+    const waiting = choice === "connect";
     $("paste").hidden = !manual;
     $("copy").hidden = !manual;
-    $("inspect").hidden = manual || paid || discovering;
+    $("inspect").hidden = waiting || manual || paid || discovering;
     $("connect").hidden = !home || discovering;
-    $("connect").textContent = sharedModels.size
-      ? "Manage AI"
-      : "Connect in AI…";
-    $("connect").disabled = busy;
-    $("connect").title =
-      "Open @ai in Home to choose a provider and manage permissions.";
+    $("connect").textContent = sharedModels.size ? "Manage AI" : "Connect AI";
+    $("connect").classList.toggle("a-primary-connect", !sharedModels.size);
+    $("connect").disabled = $("mode").disabled;
+    $("connect").title = history.length
+      ? "Reset this chat before changing models."
+      : "Choose models through Home. No project data is sent during setup.";
     $("refresh").hidden = (!home && !bridge) || discovering;
     $("refresh").textContent =
       home || companion ? "Refresh models" : "Reconnect to this Mac";
@@ -412,6 +414,15 @@ export function attachAssistant({ snapshot, openCopy }) {
           : "Rates unknown";
       $("privacy").textContent +=
         " " + [limits, cost].filter(Boolean).join(" · ") + ".";
+    }
+    if (waiting) {
+      $("privacy").textContent =
+        "Choose a model in AI. Home asks before sharing a model or sending a request.";
+      $("ask").textContent = "Connect first";
+      $("ask").disabled = busy;
+    } else if (!home && !bridge && !relay && choice === "practice") {
+      $("privacy").textContent =
+        "Practice runs three sample commands. To connect an AI provider, open PsiDE inside Home.";
     }
     task.placeholder =
       choice === "practice"
@@ -649,6 +660,7 @@ export function attachAssistant({ snapshot, openCopy }) {
     if (prepared && !review && request?.agent && dlg.open) $("submit").click();
   }
   function prepare(review) {
+    if (modeType() === "connect") return $("connect").click();
     if (agentMode()) return prepareAgent(review);
     focusedFiles();
     try {
@@ -774,9 +786,14 @@ export function attachAssistant({ snapshot, openCopy }) {
                 "One approved preview image · " + shared.model,
               );
             }
-            const answer = await shared.ask(prompt, signal, data);
-            shared.remaining--;
-            return answer;
+            try {
+              const answer = await shared.ask(prompt, signal, data);
+              shared.remaining--;
+              return answer;
+            } catch (error) {
+              if (error instanceof LocalToolError) shared.remaining--;
+              throw error;
+            }
           }
           if (image) {
             if (
@@ -1118,6 +1135,8 @@ export function attachAssistant({ snapshot, openCopy }) {
     if (dlg.open) return;
     discovering = false;
     discovery++;
+    leaveSetup?.();
+    leaveSetup = undefined;
     cancel();
     request = null;
     history = [];
@@ -1137,6 +1156,7 @@ export function attachAssistant({ snapshot, openCopy }) {
   });
   function selectModels(device = false) {
     const options = [];
+    if (home && !sharedModels.size) options.push(["connect", "No model connected"]);
     for (const [key, shared] of sharedModels)
       options.push([
         key,
@@ -1148,17 +1168,22 @@ export function attachAssistant({ snapshot, openCopy }) {
     for (const m of companion?.models || [])
       if (m === "apple" || m === "studio") options.push([m, labels[m]]);
     if (device) options.push(["device", labels.device]);
-    options.push(["practice", labels.practice], ["manual", labels.manual]);
     mode.replaceChildren(...options.map(([k, t]) => new Option(t, k)));
+    const fallback = document.createElement("optgroup");
+    fallback.label = "Without an AI connection";
+    for (const k of ["practice", "manual"]) fallback.append(new Option(labels[k], k));
+    mode.append(fallback);
     if (preferred?.startsWith("shared:")) {
       const previous = [...sharedModels].find(
         ([, m]) => sharedKey(m) === preferred,
       );
-      mode.value = previous?.[0] ?? "practice";
+      if (previous) mode.value = previous[0];
+      else if (home && !sharedModels.size) mode.value = "connect";
+      else mode.selectedIndex = 0;
     } else if (
       preferred &&
       preferred !== "manual" &&
-      options.some(([k]) => k === preferred)
+      [...mode.options].some(option => option.value === preferred)
     ) {
       mode.value = preferred;
     }
@@ -1235,7 +1260,10 @@ export function attachAssistant({ snapshot, openCopy }) {
     discovering = false;
     studio?.sync();
     selectModels();
-    if (discoveryError && refreshSignal) throw discoveryError;
+    if (discoveryError) {
+      if (refreshSignal) throw discoveryError;
+      say("Home could not check your shared models. Choose Connect AI to try again.", true);
+    }
     if (innerWidth > 640 && !task.value) task.focus();
     try {
       if (globalThis.LanguageModel) {
@@ -1249,7 +1277,7 @@ export function attachAssistant({ snapshot, openCopy }) {
         )
           return;
         const initial = mode.value;
-        mode.add(new Option(labels.device, "device"), mode.options.length - 2);
+        mode.querySelector("optgroup").before(new Option(labels.device, "device"));
         if (
           !preferred &&
           !task.value &&
@@ -1261,27 +1289,57 @@ export function attachAssistant({ snapshot, openCopy }) {
       }
     } catch {}
   }
-  $("connect").onclick = () =>
-    work(async () => {
-      if (!home) return;
-      const { dock } = await import("./sdk/deps/common-lib.js");
-      say(
-        "Add models in AI, then return here and refresh models to choose which ones to share with PsiDE.",
-      );
-      dock.open("ai", "/");
+  function canConnect() {
+    return dlg.open && !image && !request && !history.length && !pending;
+  }
+  function describeConnection() {
+    const m = selectedModel();
+    if (m) say(m.model + " is ready. Review your request before sending.");
+    else if (sharedModels.size) say("Choose a model marked @ai.");
+    else say("No compatible model shared yet. Select a chat model with tool support in AI.");
+  }
+  $("connect").onclick = () => {
+    if (!home || !canConnect()) return;
+    leaveSetup?.();
+    return work(async (signal, current) => {
+      const { clientPlugin, dock } = await import("./sdk/deps/common-lib.js");
+      if (!current()) return;
+      const client = clientPlugin();
+      const account = client.state();
+      if (!account.user) throw Error("Sign in to Home to connect AI.");
+      if (!sharedModels.size) {
+        // Only a deliberate click may request permission. If a model is
+        // available, Home can grant it without leaving this project.
+        preferred = undefined;
+        say("Checking for models in AI…");
+        await discover(signal);
+        if (!current()) return;
+        if (sharedModels.size) return describeConnection();
+      }
+      if (client.state().session !== account.session || client.state().user !== account.user)
+        throw Error("Home account changed. Reopen the assistant.");
+      say("Choose a model in AI and share it with PsiDE.");
+      leaveSetup = visitAI(dock, client, () => {
+        if (!canConnect()) return;
+        if (!selectedModel()) preferred = undefined;
+        // Never submit the pending text or prompt again on return.
+        work(async (_signal, active) => {
+          await discover();
+          if (active()) describeConnection();
+        });
+      }, () => {
+        if (dlg.open) dlg.close();
+      });
     });
+  };
   $("refresh").onclick = () =>
     work(async (signal, current) => {
       if (history.length || request) return;
       if (home) {
+        if (!selectedModel()) preferred = undefined;
         await discover(signal);
-        if (!current()) return;
-        if (!sharedModels.size)
-          return say(
-            "Add models in AI, then refresh models to share them with PsiDE.",
-          );
-        if (!selectedModel()) return say("Choose a shared model marked @ai.");
-        return say(selectedModel().model + " is selected through @ai.");
+        if (current()) describeConnection();
+        return;
       }
       if (!companion || companion.deadline <= Date.now()) {
         await discover();

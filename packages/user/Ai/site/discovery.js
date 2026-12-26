@@ -187,7 +187,7 @@ export function modelBrowser(call, perform, added) {
     const config = JSON.stringify({ provider, origin, version, models });
     perform(
       () => call("add_models", { config }),
-      added,
+      () => added({ provider, origin, models }),
       (e) => {
         error.textContent = e.message;
       },

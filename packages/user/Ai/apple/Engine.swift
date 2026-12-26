@@ -1,8 +1,9 @@
-// Shared by the Safari web extension and the one-shot integration test runner.
+// Shared by the Safari web extension, PsiDE for Mac and the integration test runner.
 // No files, credentials, external URLs, model tools or persistent conversations.
 import Foundation
 import FoundationModels
 
+@available(macOS 26.0, *)
 enum AppleEngine {
     private typealias JSON = [String: Any]
     private static let model = "apple-on-device"

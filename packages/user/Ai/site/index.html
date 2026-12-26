@@ -16,11 +16,24 @@
         >
         <span id="who"></span>
       </header>
-      <h1>Model access</h1>
-      <p class="intro">
-        Add models once, then choose which ones each app can see. Home asks for
-        permission before an app can use a model.
-      </p>
+      <div id="overview">
+        <h1>Model access</h1>
+        <p class="intro">
+          Add models once, then choose which ones each app can see. Home asks for
+          permission before an app can use a model.
+        </p>
+      </div>
+      <div id="pside" hidden>
+        <h1>Connect PsiDE</h1>
+        <p class="intro" id="pside-step">
+          Add a model, then review what you want to share with @pside.
+        </p>
+        <div class="row">
+          <button class="secondary" id="pside-add" hidden>Add another model</button>
+          <button class="secondary" id="pside-apple" hidden>Set up Apple Intelligence</button>
+          <button class="secondary" id="pside-back">Back to PsiDE</button>
+        </div>
+      </div>
       <a class="local-setup" id="local-guide" href="./local.html">
         <span>Set up local AI</span>
         <span>Mac · Windows · Linux <span aria-hidden="true">→</span></span>
@@ -44,7 +57,7 @@
                 <p>Use Apple Intelligence offline. No API key or per-token fee.</p>
               </div>
             </div>
-            <p class="hint">Requires an Apple Intelligence–capable Mac with macOS 26 or later, the downloaded model and Safari or a Safari Dock web app.</p>
+            <p class="hint" id="apple-requirements">Requires an Apple Intelligence–capable Mac with macOS 26 or later, the downloaded model and Safari or a Safari Dock web app.</p>
             <div class="row">
               <a id="apple-download" hidden download="Psibase-AI-macOS.zip">Download for Mac</a>
               <span id="apple-release">A signed Mac download is not available on this network yet.</span>
@@ -83,7 +96,7 @@
                 </select>
               </label>
             </div>
-            <p class="hint">
+            <p class="hint" id="local-access">
               Allow keyless browser requests from Supervisor. Choose LM Studio
               or Ollama for more model details. This can use additional
               requests.
@@ -236,24 +249,26 @@
           </p>
         </section>
         <section id="sharing" hidden>
-          <h2>Share with an app</h2>
+          <h2 id="share-title">Share with an app</h2>
           <p>
             The app can see the selected models, their capabilities and prices.
             Using them requires separate approval. Sharing stays in effect
             across Home sessions on this device.
           </p>
           <fieldset id="share-controls">
-            <label for="share-app">App account</label>
-            <input
-              id="share-app"
-              placeholder="Enter an account or choose below"
-              autocapitalize="off"
-              autocomplete="off"
-              spellcheck="false"
-            />
-            <div id="shortcuts" class="row"></div>
+            <div id="recipient">
+              <label for="share-app">App account</label>
+              <input
+                id="share-app"
+                placeholder="Enter an account or choose below"
+                autocapitalize="off"
+                autocomplete="off"
+                spellcheck="false"
+              />
+              <div id="shortcuts" class="row"></div>
+            </div>
             <div id="share-access" hidden>
-              <div id="share-models"></div>
+              <div id="share-models" role="group" aria-labelledby="share-title"></div>
               <div class="row">
                 <button id="share-save">Save sharing</button>
                 <button id="share-none" class="secondary">

@@ -1,7 +1,10 @@
+import { desktopApple, desktopSupervisor } from "./desktop-ai";
+
 // Private, single-reply channel to the Web Extension's isolated script in
 // this very document. Other frames cannot see or answer these messages.
 type Request = { action: "status" } | { action: "infer"; input: Record<string, unknown> };
 export function onDevice(request: Request, signal: AbortSignal): Promise<string> {
+    if (desktopSupervisor()) return desktopApple(request, signal);
     return new Promise((resolve, reject) => {
         signal.throwIfAborted();
         const { port1, port2 } = new MessageChannel();

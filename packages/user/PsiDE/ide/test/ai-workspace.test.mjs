@@ -247,3 +247,26 @@ test("web-only output makes skipped client and service sources visible", () => {
     "",
   );
 });
+
+test("malformed local calls get at most two corrections within the original budget", async () => {
+  const tree = new Map();
+  const { LocalToolError } = await import("../ai-client.mjs");
+  const run = async (limit, fail) => {
+    let count = 0;
+    const job = runAgent({
+      index: kit, tree, context: { ...agentContext(tree, "Check the project", kit), limit },
+      signal: AbortSignal.timeout(5000), progress: () => {},
+      ask: async prompt => {
+        if (++count > 1) assert.match(prompt, /No tool ran/);
+        if (count <= fail) throw new LocalToolError();
+        return JSON.stringify({tool:"answer",message:"Done"});
+      }
+    });
+    if (limit > fail && fail < 3) assert.equal((await job).message,"Done");
+    else await assert.rejects(job, LocalToolError);
+    return count;
+  };
+  assert.equal(await run(12, 2), 3);
+  assert.equal(await run(12, 4), 3);
+  assert.equal(await run(2, 4), 2);
+});

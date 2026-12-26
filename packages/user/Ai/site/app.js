@@ -1,7 +1,7 @@
 import { appleRelease } from "./apple-release.js";
 import { specs, rates } from "./model-info.js";
 import { modelBrowser } from "./discovery.js";
-import { clientPlugin } from "/common/common-lib.js";
+import { clientPlugin, dock } from "/common/common-lib.js";
 
 import {
   cloud,
@@ -29,7 +29,13 @@ let serial = 0,
 const picker = $("cloud-provider");
 // The guide may select a provider. Only an explicit connection click can
 // submit settings. No endpoint or credential is accepted from a URL.
-let preset = new URL(location.href).searchParams.get("setup");
+const query = new URLSearchParams(location.search);
+let preset = query.get("setup");
+// Home loads a new document when the route changes, including when AI
+// already has an open frame. The link may suggest only this fixed app.
+// It supplies neither the selection nor a grant or a return address.
+let forPsiDE = query.get("share") === "pside";
+let owner;
 const saved = (provider) =>
   state?.savedProviders?.includes(provider) ||
   (state?.saved && state.provider === provider);
@@ -41,7 +47,23 @@ const button = (text, action, secondary = true) => {
   return item;
 };
 const providers = [...Object.keys(cloud), "apple", "local"];
-if (appleRelease) {
+// An approved Mac window can reach local models through Supervisor.
+// A page flag changes only setup copy. It cannot grant model access.
+const desktop =
+  (location.origin === "https://ai.pside.test" ||
+    (window.__psibaseHostedAI === true && self !== top &&
+      location.protocol === "https:" && location.hostname.startsWith("ai."))) &&
+  typeof window.webkit?.messageHandlers?.psibaseAI?.postMessage === "function";
+if (desktop) {
+  $("apple-settings").querySelector("h3").textContent = "Apple Intelligence";
+  $("apple-requirements").textContent =
+    "Use the model built into this Mac for short requests and focused edits. Enable Apple Intelligence in System Settings on a compatible Mac running macOS 26 or later.";
+  $("apple-release").parentElement.hidden = true;
+  $("apple-instructions").hidden = true;
+  $("local-access").textContent =
+    "Use the address shown by your running model server. Keep network sharing and browser CORS off. PsiDE contacts it locally after approval.";
+}
+if (!desktop && appleRelease) {
   const link = $("apple-download");
   link.href = "./Psibase-AI-macOS.zip";
   link.hidden = false;
@@ -49,9 +71,24 @@ if (appleRelease) {
     "Developer ID · Apple notarized · " + appleRelease.size + " MB";
   $("apple-release").title = "SHA-256 " + appleRelease.sha256;
 }
-const browse = modelBrowser(call, perform, () => {
+const browse = modelBrowser(call, perform, ({ provider, origin, models }) => {
   editing = false;
-  $("active").scrollIntoView({ block: "start" });
+  controls();
+  if (!forPsiDE) return $("active").scrollIntoView({ block: "start" });
+
+  // Review the exact models just added alongside existing grants. Adding a
+  // model never grants access. Only the Share button writes the selection.
+  const added = new Set(
+    available()
+      .filter((m) =>
+        m.provider === provider && m.origin === origin && models.includes(m.model)
+      )
+      .map((m) => m.connection),
+  );
+  for (const input of choices.querySelectorAll("input"))
+    if (added.has(input.value)) input.checked = true;
+  updateSelection();
+  $("sharing").scrollIntoView({ block: "start" });
 });
 const localApi = $("local-api");
 const address = () => $("origin").value.trim().replace(/\/$/, "");
@@ -142,8 +179,45 @@ $("use-local").onclick = () => {
 };
 const target = $("share-app");
 const choices = $("share-models");
-const appName = () => target.value.trim().replace(/^@/, "");
+const appName = () => forPsiDE ? "pside" : target.value.trim().replace(/^@/, "");
 const available = () => (state?.models ?? []).filter((item) => item.ready);
+function displayRecipient() {
+  $("overview").hidden = $("recipient").hidden = forPsiDE;
+  $("pside").hidden = !forPsiDE;
+  $("share-title").textContent = forPsiDE
+    ? "Choose models for @pside"
+    : "Share with an app";
+  $("local-guide").href = forPsiDE ? "./local.html?share=pside" : "./local.html";
+  if (forPsiDE) $("active").prepend($("sharing"));
+  else document.querySelector(".session").after($("sharing"));
+  target.value = forPsiDE ? "pside" : "";
+  selectApp();
+}
+function endSetup() {
+  if (!forPsiDE) return;
+  forPsiDE = false;
+  owner = undefined;
+  history.replaceState(history.state, "", "/");
+  displayRecipient();
+}
+function currentOwner() {
+  const now = plugin.state();
+  return owner && now.status === "live" && now.user === owner.user &&
+    now.session === owner.session;
+}
+function returnToPsiDE() {
+  if (!currentOwner() || !dock.visible()) return;
+  endSetup();
+  // An empty path asks Home to resume the previous place in PsiDE. A
+  // new "/" route could reload an editor opened from the App Store.
+  dock.open("pside", "");
+}
+$("pside-back").onclick = returnToPsiDE;
+$("pside-add").onclick = () => $("edit").click();
+$("pside-apple").onclick = () => {
+  picker.value = "apple";
+  $("edit").click();
+};
 function selectApp() {
   const app = appName();
   $("share-access").hidden = !app;
@@ -155,10 +229,15 @@ function selectApp() {
 }
 function updateSelection() {
   const app = appName();
-  const some = selectedModels(choices).length > 0;
+  const count = selectedModels(choices).length;
+  const some = count > 0;
   const shared = state?.models?.some((item) => item.apps.includes(app));
-  $("share-save").textContent =
-    !some && shared ? "Stop sharing" : "Save sharing";
+  $("share-save").textContent = !some && shared
+    ? "Stop sharing"
+    : forPsiDE
+      ? (some ? "Share " + count + (count === 1 ? " model" : " models") : "Share") +
+        " and return to PsiDE"
+      : "Save sharing";
   $("share-save").disabled = !some && !shared;
   $("share-none").disabled = !some;
   $("share-status").textContent =
@@ -177,11 +256,22 @@ $("share-none").onclick = () => {
 $("share-save").onclick = () => {
   const app = appName();
   if (!app) return;
-  const connections = JSON.stringify(selectedModels(choices));
+  const selected = selectedModels(choices);
+  const returning = forPsiDE && selected.length > 0;
+  if (forPsiDE && (!currentOwner() || !dock.visible())) return;
+  const connections = JSON.stringify(selected);
   perform(
     () => call("share", { app, connections }),
     () => {
       $("share-status").textContent = "Saved for @" + app + ".";
+      if (!returning || !currentOwner()) return;
+      const grants = state.models.filter((m) => m.apps.includes(app));
+      if (grants.length !== selected.length ||
+          !grants.every((m) => m.ready && selected.includes(m.connection))) {
+        $("share-status").textContent = "Model access changed. Review your selection again.";
+        return;
+      }
+      returnToPsiDE();
     },
     (error) => {
       $("share-status").textContent = error.message;
@@ -276,6 +366,15 @@ function keysList() {
 }
 function controls() {
   const hasModels = !!state?.models?.length;
+  if (forPsiDE) {
+    $("pside-step").textContent = available().length && !editing
+      ? "Review which models PsiDE can see. You’ll approve requests to use them separately."
+      : "Add a model, then review what you want to share with @pside.";
+    $("pside-add").hidden = !hasModels || editing;
+    $("pside-apple").hidden = !state || !!state.pending ||
+      state.models?.some((m) => m.provider === "apple") ||
+      ((!hasModels || editing) && picker.value === "apple");
+  }
   $("setup").hidden = hasModels && !editing;
   $("setup").disabled = busy || !state || !!state.pending;
   $("share-controls").disabled = $("setup").disabled;
@@ -294,6 +393,7 @@ function controls() {
 function reset() {
   clearTimeout(timer);
   ++serial;
+  endSetup();
   state = grants = usage = savedKeys = catalog = undefined;
   busy = editing = false;
   $("retry").hidden = true;
@@ -527,7 +627,9 @@ function configure(provider, replace = false) {
       },
       (e) => {
         status.textContent = e.message;
-        $("apple-instructions").open = true;
+        if (desktop && /extension|Safari/.test(e.message))
+          status.textContent = "Apple Intelligence is unavailable. Check System Settings → Apple Intelligence & Siri and wait for the model download.";
+        if (!desktop) $("apple-instructions").open = true;
       },
     );
   }
@@ -573,6 +675,7 @@ $("back").onclick = () => {
   controls();
   $("edit").focus();
 };
+if (forPsiDE) displayRecipient();
 plugin.onSession(reset);
 plugin.onState((current) => {
   $("who").textContent = current.user ? "@" + current.user : "";
@@ -580,5 +683,8 @@ plugin.onState((current) => {
   if (current.status !== "live" || !current.user) {
     reset();
     say(current.reason || "Open AI in Home and sign in to connect a provider.");
-  } else if (!busy) refresh(++serial);
+  } else if (!busy) {
+    if (forPsiDE && !owner) owner = {user: current.user, session: current.session};
+    refresh(++serial);
+  }
 });

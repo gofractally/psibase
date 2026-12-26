@@ -5,6 +5,7 @@ import { catalogPages, readStore } from "./store-read.mjs";
 import { decodeChecks } from "./prompt.mjs";
 import { diffText } from "./git-diff.mjs";
 import { agentGit, diffPaths, gitAction, gitWrites } from "./ai-git.mjs";
+import { LocalToolError } from "./ai-client.mjs";
 import { snapshotCommand, patchFiles } from "./ai-tools.mjs";
 
 const enc = new TextEncoder(),
@@ -876,6 +877,7 @@ export async function runAgent({
   const git = index.git || draftGit(tree, index.repo);
   const events = [];
   const limit = context.limit || 36;
+  let corrections = 0;
   for (let i = 0; i < limit; i++) {
     signal.throwIfAborted();
     progress("Working · step " + (i + 1) + " of " + limit);
@@ -891,10 +893,18 @@ export async function runAgent({
               .findLast((e) => e.saved?.length)
               ?.saved.find((p) => /\.(?:tsx|ts|rs|cpp|js)$/.test(p)) || "",
           ).scope;
-    const raw = await ask(
-      toolPrompt({ ...context, scope }, events, i + 1),
-      signal,
-    );
+    let raw;
+    try {
+      raw = await ask(toolPrompt({ ...context, scope }, events, i + 1), signal);
+      corrections = 0;
+    } catch (error) {
+      signal.throwIfAborted();
+      if (!(error instanceof LocalToolError) || ++corrections > 2 || i + 1 >= limit)
+        throw error;
+      events.push({ failed: true, error: error.message });
+      progress("Correcting a malformed local tool call…");
+      continue;
+    }
     signal.throwIfAborted();
     let a;
     try {

@@ -143,12 +143,23 @@ export function aiRequest(status: Model, prompt: string, image?: string) {
   };
 }
 
+// Only a completed response with a malformed tool choice qualifies for
+// correction. Transport, authorization, refusal and cancellation failures
+// remain terminal. The correction must fit within the original call limit.
+export class LocalToolError extends Error {
+  constructor() {
+    super("No tool ran. Send exactly one function call with arguments matching its schema, or a single JSON object.");
+  }
+}
+
 export function aiReply(body: unknown, format: ResponseFormat, prompt: string, provider?: Provider): string {
   function fail(): never {
+    if (provider === "local" && completed) throw new LocalToolError();
     throw Error(
       "Expected one completed function call or JSON message from the model.",
     );
   }
+  let completed = false;
   if (!record(body)) fail();
   let text: unknown;
   let calls: unknown[];
@@ -170,18 +181,20 @@ export function aiReply(body: unknown, format: ResponseFormat, prompt: string, p
     const first: unknown = body.choices[0];
     if (!record(first) || (first.finish_reason !== "stop" && first.finish_reason !== "tool_calls") ||
         !record(first.message)) fail();
+    if (first.message.refusal != null) throw Error("The model declined this request.");
+    completed = true;
     text = first.message.content;
     const tools = first.message.tool_calls ?? [];
     if (!Array.isArray(tools)) fail();
     calls = tools.map((item: unknown) => record(item) ? item.function : fail());
   }
   if (calls.length) {
-    // Claude may introduce a tool_use block with explanatory text.
+    // Some chat models introduce a single function with explanatory text.
     // Only the single validated function is executable.
     const call = calls[0];
     if (calls.length !== 1 || !record(call) || typeof call.name !== "string" ||
         typeof call.arguments !== "string" ||
-        (text != null && (typeof text !== "string" || (text.trim() && provider !== "claude"))))
+        (text != null && (typeof text !== "string" || (text.trim() && provider !== "claude" && provider !== "local"))))
       fail();
     return functionReply(call.name, call.arguments, providerTools(prompt)) || fail();
   }
@@ -309,4 +322,52 @@ function bindModel(
       }
     },
   };
+}
+
+// The dock can keep a background frame alive while another app is visible.
+// Return only to the same signed-in editor. The route conveys intent, never
+// authorization, account details, project contents or a callback URL.
+export function visitAI(
+  dock: {
+    onVisibility(handler: (visible: boolean) => void): () => void;
+    open(app: string, path: string): void;
+  },
+  plugin: Pick<ClientPlugin<AICommands>, "state" | "onSession">,
+  resume: () => void,
+  changed: () => void,
+): () => void {
+  const { user, session } = plugin.state();
+  if (!user) throw Error("Sign in to Home to connect AI.");
+  let hidden = false;
+  let done = false;
+  let unwatch = () => {};
+  let unbind = () => {};
+  function dispose() {
+    if (done) return;
+    done = true;
+    unwatch();
+    unbind();
+  }
+  function endSession() {
+    if (done) return;
+    dispose();
+    changed();
+  }
+  unbind = plugin.onSession(endSession);
+  unwatch = dock.onVisibility(visible => {
+    if (done) return;
+    if (!visible) { hidden = true; return; }
+    if (!hidden) return;
+    const now = plugin.state();
+    if (now.user !== user || now.session !== session) return endSession();
+    dispose();
+    resume();
+  });
+  try {
+    dock.open("ai", "/?share=pside");
+    return dispose;
+  } catch (error) {
+    dispose();
+    throw error;
+  }
 }
