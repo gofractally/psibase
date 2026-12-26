@@ -757,6 +757,13 @@ pub const SITE_KIND: u8 = 1;
 /// One further code entry of an account: something of the kind `kind`
 /// whose hash is `hash`. Kind 0 is no entry's kind: it stands for the
 /// account's own program, which is in its code row ([`CodeRow`]).
+///
+/// AN ENTRY PACKS TO AT MOST 255 BYTES, now and with whatever members
+/// follow these: that is stated here (the cap), not left to follow from
+/// the members, because it is what makes the size before each entry's
+/// fixed part ONE byte. An entry is 34 bytes today (that byte, the kind,
+/// the hash). A member that could take an entry past 255 bytes would make
+/// that size 2 or 4 bytes wide and change every stored row: a hard fork.
 #[derive(
     Debug,
     Clone,
@@ -769,6 +776,7 @@ pub const SITE_KIND: u8 = 1;
     psio::JsonText,
     psio::Serde,
 )]
+#[pssz(max_dynamic_data = 255)]
 pub struct CodeEntry {
     pub kind: u8,
     pub hash: Checksum256,
@@ -780,6 +788,14 @@ pub struct CodeEntry {
 /// service with a write handle to `native` (`setcode`); the node holds
 /// every put to the canonical form, whoever makes it
 /// ([`CodeEntriesRow::canonical`]). An account with no entry has no row.
+/// A row of one entry packs to 54 bytes and each entry more is 38 bytes
+/// more, so a row is at most [`CodeEntriesRow::MAX_PACKED`] bytes.
+///
+/// THE FORM IS OPEN AND THE CHECK IS CLOSED: the row and its entries are
+/// packed so that a later member can follow the ones here (an entry has
+/// room to grow to 255 bytes, [`CodeEntry`]), and the check refuses a row
+/// that carries a member this node does not know, so a later member is a
+/// change of the rule made on purpose, never bytes that pass.
 #[derive(
     Debug,
     Clone,
@@ -798,8 +814,14 @@ pub struct CodeEntriesRow {
 }
 
 /// Why bytes under a key are not a row of [`CODE_ENTRY_TABLE`]
-/// ([`CodeEntriesRow::canonical`]): one rule each, in the order they are
-/// looked at.
+/// ([`CodeEntriesRow::canonical`]): one rule each. THE ORDER THEY ARE
+/// LOOKED AT, which decides the answer for bytes that break more than
+/// one: the format; the key; that there is an entry; and then ENTRY BY
+/// ENTRY, in the row's order, of each entry its kind 0, its hash of
+/// zeros, and its kind against the entry's before it. So the first entry
+/// that breaks a rule gives the answer, by the first rule it breaks: the
+/// kinds 2, 1, 0 are "kinds do not strictly rise" (the second entry), not
+/// "kind 0" (the third).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NotCodeEntries {
     /// The bytes are not exactly the packing of a row: they do not read
@@ -839,12 +861,19 @@ impl std::error::Error for NotCodeEntries {}
 impl CodeEntriesRow {
     pub const DB: DbId = DbId::Native;
 
+    /// The most bytes a row in canonical form packs to: 16 bytes and 38
+    /// for each of 255 entries, one of every kind there is.
+    pub const MAX_PACKED: usize = 16 + 38 * 255;
+
     pub fn key(&self) -> (NativeTable, NativeIndex, AccountNumber) {
         code_entries_key(self.account)
     }
 
     /// The hash of the row's entry of the kind `kind`, if it has one. Of a
     /// row in canonical form: the kinds rise, so it is found by halving.
+    /// Of any other row the answer is not defined. The members are public,
+    /// so a row made by writing its members out has passed no check: only
+    /// what [`Self::canonical`] returned is known to be in that form.
     pub fn entry(&self, kind: u8) -> Option<&Checksum256> {
         self.entries
             .binary_search_by_key(&kind, |entry| entry.kind)
@@ -868,8 +897,14 @@ impl CodeEntriesRow {
     /// 5. The kinds strictly rise: one entry a kind, in one order.
     ///
     /// So a row has at most 255 entries, and an account's entries have
-    /// exactly one row of bytes.
+    /// exactly one row of bytes. Bytes longer than the longest row
+    /// ([`Self::MAX_PACKED`]) are not looked into: they are refused for
+    /// their format before anything is decoded (a decoder sets room aside
+    /// by what the bytes say).
     pub fn canonical(key: &[u8], value: &[u8]) -> Result<CodeEntriesRow, NotCodeEntries> {
+        if value.len() > Self::MAX_PACKED {
+            return Err(NotCodeEntries::Format);
+        }
         let row: CodeEntriesRow = crate::exact_pssz(value).map_err(|_| NotCodeEntries::Format)?;
         if key != psio::to_key(&code_entries_key(row.account)).as_slice() {
             return Err(NotCodeEntries::Key);
@@ -2896,6 +2931,11 @@ mod code_entries_tests {
         assert_eq!(key_of(alice())[2..], code[2..]);
     }
 
+    // THIS LITERAL IS WHAT HOLDS THE ENTRY'S HEADER AT ONE BYTE (the "21"
+    // before each entry: the size of its fixed part). `CodeEntry` states
+    // that an entry packs to at most 255 bytes; a member or a change of
+    // that statement that widens the header changes every stored row and
+    // is a hard fork, and these bytes then no longer come out.
     #[test]
     fn a_row_in_canonical_form_is_taken_and_its_bytes_are_these() {
         let one = row(alice(), &[(SITE_KIND, 0xab)]);
@@ -2903,11 +2943,18 @@ mod code_entries_tests {
         assert_eq!(hex(&packed), WORKED_EXAMPLE);
         assert_eq!(packed.len(), 54);
         assert_eq!(checked(&one), Ok(one.clone()));
+        // Two entries, written out from the rules as the one is.
+        let two = row(alice(), &[(SITE_KIND, 0xab), (2, 0xcd)]);
+        let packed = psio::to_pssz(&two);
+        assert_eq!(hex(&packed), TWO_ENTRIES);
+        assert_eq!(packed.len(), 92);
+        assert_eq!(checked(&two), Ok(two.clone()));
         // Every kind there is, in rising order: the most a row holds.
         let all: Vec<(u8, u8)> = (1..=255u8).map(|kind| (kind, kind)).collect();
         let full = row(alice(), &all);
         assert_eq!(full.entries.len(), 255);
         assert_eq!(psio::to_pssz(&full).len(), 16 + 38 * 255);
+        assert_eq!(psio::to_pssz(&full).len(), CodeEntriesRow::MAX_PACKED);
         assert_eq!(checked(&full), Ok(full.clone()));
         // Kinds need not be next to each other.
         let some = row(alice(), &[(1, 9), (7, 9), (255, 1)]);
@@ -2935,6 +2982,34 @@ mod code_entries_tests {
         "abababababababababababababababababababababababababababababababab",
     );
 
+    /// `{ account: alice, entries: [{ kind: 1, hash: 32 bytes of 0xab },
+    /// { kind: 2, hash: 32 bytes of 0xcd }] }`, packed: 92 bytes, the 54 of
+    /// a row of one entry and 38 for the second.
+    const TWO_ENTRIES: &str = concat!(
+        // the row's fixed part is 12 bytes
+        "0c000000",
+        // account: alice, least significant byte first
+        "00000000008f1709",
+        // entries: they begin 12 bytes after the start of the fixed part
+        "0c000000",
+        // the list, a place for each entry, counted from the list's start:
+        // the first begins at byte 8 (after the two places), the second at
+        // byte 42 (after the first entry's 34 bytes)
+        "08000000",
+        "2a000000",
+        // the first entry: its fixed part is 33 bytes; kind; hash
+        "21",
+        "01",
+        "abababababababababababababababababababababababababababababababab",
+        // the second entry: the same
+        "21",
+        "02",
+        "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+    );
+
+    // (Not the test of the exact reader: a reader that skips what it does
+    // not know refuses these three by itself. The two tests of a member
+    // this node does not know, below, are the ones that need it.)
     #[test]
     fn bytes_that_are_not_exactly_a_packed_row_are_refused() {
         let packed = psio::to_pssz(&row(alice(), &[(1, 0xab), (2, 0xcd)]));
@@ -2947,9 +3022,13 @@ mod code_entries_tests {
         assert_eq!(CodeEntriesRow::canonical(&key, &longer), format);
         let shorter = &packed[..packed.len() - 1];
         assert_eq!(CodeEntriesRow::canonical(&key, shorter), format);
-        // A MEMBER THE TYPE DOES NOT HAVE, after `entries`: one more place
-        // in the row's fixed part, and its byte at the end. A reader that
-        // skips what it does not know reads the same row from it.
+    }
+
+    /// `row` packed as a writer would pack it whose `CodeEntriesRow` has
+    /// one member more, after `entries`: one more place in the row's fixed
+    /// part, and the member's byte at the end.
+    fn with_a_member_more_in_the_row(row: &CodeEntriesRow) -> Vec<u8> {
+        let packed = psio::to_pssz(row);
         let fixed = u32::from_le_bytes(packed[..4].try_into().unwrap()) as usize;
         let (head, entries) = packed.split_at(4 + fixed);
         let mut wider = ((fixed + 4) as u32).to_le_bytes().to_vec();
@@ -2958,12 +3037,83 @@ mod code_entries_tests {
         wider.extend_from_slice(&((fixed + 4 + entries.len()) as u32).to_le_bytes());
         wider.extend_from_slice(entries);
         wider.push(7);
+        wider
+    }
+
+    /// `row` packed as a writer would pack it whose `CodeEntry` has one
+    /// member more, after `hash`: in every entry one more place in its
+    /// fixed part (34 bytes, not 33), and the member's byte after it: 36
+    /// bytes an entry, not 34.
+    fn with_a_member_more_in_each_entry(row: &CodeEntriesRow) -> Vec<u8> {
+        let mut list = Vec::new();
+        let places = 4 * row.entries.len();
+        for (at, _) in row.entries.iter().enumerate() {
+            list.extend_from_slice(&((places + at * 36) as u32).to_le_bytes());
+        }
+        for entry in &row.entries {
+            list.push(34);
+            list.push(entry.kind);
+            list.extend_from_slice(&entry.hash);
+            list.push(34);
+            list.push(7);
+        }
+        let mut wider = 12u32.to_le_bytes().to_vec();
+        wider.extend_from_slice(&row.account.value.to_le_bytes());
+        wider.extend_from_slice(&12u32.to_le_bytes());
+        wider.extend_from_slice(&list);
+        wider
+    }
+
+    // The form is open, the check is closed (two tests: one for a member
+    // more in the row, one for a member more in an entry). A reader that
+    // skips what it does not know reads the same row from either; the
+    // check takes neither, so a later member cannot come in as bytes that
+    // happen to pass.
+    #[test]
+    fn a_row_with_a_member_this_node_does_not_know_is_refused() {
+        let known = row(alice(), &[(1, 0xab), (2, 0xcd)]);
+        let wider = with_a_member_more_in_the_row(&known);
+        assert_eq!(wider.len(), psio::to_pssz(&known).len() + 4 + 1);
         assert_eq!(
             psio::from_pssz::<CodeEntriesRow>(&wider).ok(),
-            Some(row(alice(), &[(1, 0xab), (2, 0xcd)])),
-            "the bytes built here are a row with one member more"
+            Some(known.clone()),
+            "the bytes built here are the row with one member more"
         );
-        assert_eq!(CodeEntriesRow::canonical(&key, &wider), format);
+        let refused = CodeEntriesRow::canonical(&key_of(alice()), &wider);
+        assert_eq!(refused, Err(NotCodeEntries::Format));
+        assert_eq!(
+            refused.unwrap_err().to_string(),
+            "CodeEntriesRow has invalid format"
+        );
+    }
+
+    #[test]
+    fn an_entry_with_a_member_this_node_does_not_know_is_refused() {
+        let known = row(alice(), &[(1, 0xab), (2, 0xcd)]);
+        let wider = with_a_member_more_in_each_entry(&known);
+        assert_eq!(wider.len(), psio::to_pssz(&known).len() + 2 * 2);
+        assert_eq!(
+            psio::from_pssz::<CodeEntriesRow>(&wider).ok(),
+            Some(known.clone()),
+            "the bytes built here are the row with one member more in each entry"
+        );
+        let refused = CodeEntriesRow::canonical(&key_of(alice()), &wider);
+        assert_eq!(refused, Err(NotCodeEntries::Format));
+        assert_eq!(
+            refused.unwrap_err().to_string(),
+            "CodeEntriesRow has invalid format"
+        );
+        // One entry with a member more among entries without is no better.
+        let one = row(alice(), &[(1, 0xab)]);
+        let wider = with_a_member_more_in_each_entry(&one);
+        assert_eq!(
+            psio::from_pssz::<CodeEntriesRow>(&wider).ok(),
+            Some(one.clone())
+        );
+        assert_eq!(
+            CodeEntriesRow::canonical(&key_of(alice()), &wider),
+            Err(NotCodeEntries::Format)
+        );
     }
 
     #[test]
@@ -3019,18 +3169,110 @@ mod code_entries_tests {
 
     #[test]
     fn each_rule_is_refused_in_words_of_its_own() {
+        // The words are what a node answers and what a service aborts
+        // with: they are fixed, each one exactly this.
         let all = [
-            NotCodeEntries::Format,
-            NotCodeEntries::Key,
-            NotCodeEntries::NoEntry,
-            NotCodeEntries::KindZero,
-            NotCodeEntries::ZeroHash,
-            NotCodeEntries::KindsNotRising,
+            (NotCodeEntries::Format, "CodeEntriesRow has invalid format"),
+            (NotCodeEntries::Key, "CodeEntriesRow has incorrect key"),
+            (
+                NotCodeEntries::NoEntry,
+                "CodeEntriesRow has no entry: an account with no entry has no row",
+            ),
+            (
+                NotCodeEntries::KindZero,
+                "CodeEntriesRow has an entry of kind 0: an account's own program is in its code row",
+            ),
+            (
+                NotCodeEntries::ZeroHash,
+                "CodeEntriesRow has an entry whose hash is all zeros",
+            ),
+            (
+                NotCodeEntries::KindsNotRising,
+                "CodeEntriesRow's kinds do not strictly rise",
+            ),
         ];
+        for (refusal, words) in all {
+            assert_eq!(refusal.to_string(), words);
+        }
         let texts: std::collections::BTreeSet<String> =
-            all.iter().map(|refusal| refusal.to_string()).collect();
+            all.iter().map(|(refusal, _)| refusal.to_string()).collect();
         assert_eq!(texts.len(), all.len());
-        assert!(texts.iter().all(|text| text.starts_with("CodeEntriesRow")));
+    }
+
+    /// BYTES THAT BREAK TWO RULES are answered by the one looked at first:
+    /// the format, the key, that there is an entry, and then entry by
+    /// entry, of each its kind 0, its hash of zeros, its kind against the
+    /// one before. One case for each two rules next to each other, and
+    /// the case that tells "entry by entry" from "rule by rule".
+    #[test]
+    fn a_row_that_breaks_two_rules_is_refused_by_the_first_looked_at() {
+        let bob = key_of("bob".parse().unwrap());
+        let packed = |row: &CodeEntriesRow| psio::to_pssz(row);
+        // the format before the key: bytes that are no row, under a key
+        // that is no account's row's
+        assert_eq!(
+            CodeEntriesRow::canonical(&[], &[1, 2, 3]),
+            Err(NotCodeEntries::Format)
+        );
+        // the key before "no entry": alice's row with no entry, under bob's key
+        assert_eq!(
+            CodeEntriesRow::canonical(&bob, &packed(&row(alice(), &[]))),
+            Err(NotCodeEntries::Key)
+        );
+        // "no entry" has no rule of an entry to come before. Kind 0 before
+        // the hash of zeros, in one entry
+        assert_eq!(
+            checked(&row(alice(), &[(0, 0)])),
+            Err(NotCodeEntries::KindZero)
+        );
+        // the hash of zeros before the order, in one entry: the second
+        // entry here has both
+        assert_eq!(
+            checked(&row(alice(), &[(2, 0xab), (1, 0)])),
+            Err(NotCodeEntries::ZeroHash)
+        );
+        assert_eq!(
+            checked(&row(alice(), &[(2, 0xab), (2, 0)])),
+            Err(NotCodeEntries::ZeroHash)
+        );
+        // ENTRY BY ENTRY: an earlier entry's breach of a later rule comes
+        // before a later entry's breach of an earlier one
+        assert_eq!(
+            checked(&row(alice(), &[(2, 0xab), (1, 0xab), (0, 0xab)])),
+            Err(NotCodeEntries::KindsNotRising)
+        );
+        assert_eq!(
+            checked(&row(alice(), &[(1, 0), (0, 0xab)])),
+            Err(NotCodeEntries::ZeroHash)
+        );
+        assert_eq!(
+            checked(&row(alice(), &[(2, 0xab), (2, 0xab), (3, 0)])),
+            Err(NotCodeEntries::KindsNotRising)
+        );
+    }
+
+    /// Bytes longer than the longest row are refused for their format,
+    /// before they are looked into: here they are a row of 256 entries
+    /// that packs well and breaks the order of kinds, which is what would
+    /// be answered if they were decoded.
+    #[test]
+    fn bytes_longer_than_the_longest_row_are_refused_before_they_are_decoded() {
+        let mut kinds: Vec<(u8, u8)> = (1..=255u8).map(|kind| (kind, kind)).collect();
+        kinds.push((255, 1));
+        let long = row(alice(), &kinds);
+        let packed = psio::to_pssz(&long);
+        assert_eq!(packed.len(), CodeEntriesRow::MAX_PACKED + 38);
+        assert_eq!(
+            psio::from_pssz::<CodeEntriesRow>(&packed).ok(),
+            Some(long.clone()),
+            "the bytes are a row that packs"
+        );
+        assert_eq!(checked(&long), Err(NotCodeEntries::Format));
+        // (one entry fewer is looked into, and is refused for what it is)
+        kinds.remove(0);
+        let at_most = row(alice(), &kinds);
+        assert_eq!(psio::to_pssz(&at_most).len(), CodeEntriesRow::MAX_PACKED);
+        assert_eq!(checked(&at_most), Err(NotCodeEntries::KindsNotRising));
     }
 
     #[test]

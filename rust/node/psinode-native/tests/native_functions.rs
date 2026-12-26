@@ -3332,6 +3332,216 @@ fn a_put_of_the_claim_gas_row_is_as_the_vectors_say() {
     assert!(may >= 3 && may_not >= 3, "{may} and {may_not}");
 }
 
+// THE FURTHER CODE ENTRIES OF ACCOUNTS (gofractally/psibase#3374): native
+// table 34, one row an account beside its code row, which a privileged
+// service writes (`setcode`) and the node holds, at every put, to the one
+// canonical form (`psibase::CodeEntriesRow::canonical`).
+
+/// The key of an account's row of code entries.
+fn entries_key(name: &str) -> Vec<u8> {
+    psio::to_key(&psibase::code_entries_key(name.parse().unwrap()))
+}
+
+/// The row of an account with these entries, packed: each a kind and the
+/// byte its hash is 32 of.
+fn entries_row(name: &str, entries: &[(u8, u8)]) -> Vec<u8> {
+    psio::to_pssz(&psibase::CodeEntriesRow {
+        account: name.parse().unwrap(),
+        entries: entries
+            .iter()
+            .map(|(kind, byte)| psibase::CodeEntry {
+                kind: *kind,
+                hash: [*byte; 32],
+            })
+            .collect(),
+    })
+}
+
+/// The row the chain holds under a key of `native`, if it has one.
+fn native_stored(chain: &Chain, key: &[u8]) -> Option<Vec<u8>> {
+    chain
+        .block()
+        .db
+        .kv_get_raw(psibase::DbId::Native, key)
+        .unwrap()
+}
+
+/// A privileged service puts, changes and removes an account's row of
+/// code entries, and each write is counted for storage as any row a
+/// service writes: by the row's key and value, and by the difference when
+/// a row takes the place of another. A service without the privilege
+/// writes none.
+#[test]
+fn a_privileged_service_writes_an_accounts_code_entries() {
+    use psibase::{storage_cost, StorageUsage};
+    let mut chain = Chain::new("code-entries");
+    chain.set_privileged(true);
+    let none = StorageUsage {
+        objectiveAdded: 0,
+        objectiveRemoved: 0,
+        writeOnlyAdded: 0,
+        writeOnlyRemoved: 0,
+    };
+    let key = entries_key("alice");
+    assert_eq!(key, [0, 34, 0, 0x09, 0x17, 0x8f, 0, 0, 0, 0, 0]);
+    let one = entries_row("alice", &[(psibase::SITE_KIND, 0xab)]);
+    let two = entries_row("alice", &[(psibase::SITE_KIND, 0xab), (2, 0xcd)]);
+    assert_eq!((one.len(), two.len()), (54, 92));
+    assert_eq!(native_stored(&chain, &key), None, "no account has a row");
+
+    let (trace, usage) = chain.run_usage(native_put(&key, &one));
+    assert_eq!(trace.error_text(), None);
+    assert_eq!(native_stored(&chain, &key), Some(one.clone()));
+    assert_eq!(
+        usage,
+        StorageUsage {
+            objectiveAdded: storage_cost(11, 54),
+            ..none.clone()
+        },
+        "a new row: its key and its value"
+    );
+    // One entry more: the difference.
+    let (trace, usage) = chain.run_usage(native_put(&key, &two));
+    assert_eq!(trace.error_text(), None);
+    assert_eq!(native_stored(&chain, &key), Some(two.clone()));
+    assert_eq!(
+        usage,
+        StorageUsage {
+            objectiveAdded: storage_cost(11, 92) - storage_cost(11, 54),
+            ..none.clone()
+        }
+    );
+    // Another hash under a kind: the row is as long as it was.
+    let other = entries_row("alice", &[(psibase::SITE_KIND, 0xef), (2, 0xcd)]);
+    let (trace, usage) = chain.run_usage(native_put(&key, &other));
+    assert_eq!(trace.error_text(), None);
+    assert_eq!(native_stored(&chain, &key), Some(other));
+    assert_eq!(usage, none);
+    // One entry fewer: the difference, as removed.
+    let (trace, usage) = chain.run_usage(native_put(&key, &one));
+    assert_eq!(trace.error_text(), None);
+    assert_eq!(
+        usage,
+        StorageUsage {
+            objectiveRemoved: storage_cost(11, 92) - storage_cost(11, 54),
+            ..none.clone()
+        }
+    );
+    // Another account's row is another row.
+    let bob = entries_key("bob");
+    let bobs = entries_row("bob", &[(7, 1)]);
+    assert_eq!(chain.run(native_put(&bob, &bobs)).error_text(), None);
+    assert_eq!(native_stored(&chain, &bob), Some(bobs.clone()));
+    assert_eq!(native_stored(&chain, &key), Some(one.clone()));
+    // The row removed: an account with no entry has no row.
+    let (trace, usage) = chain.run_usage(native_remove(&key));
+    assert_eq!(trace.error_text(), None);
+    assert_eq!(native_stored(&chain, &key), None);
+    assert_eq!(
+        usage,
+        StorageUsage {
+            objectiveRemoved: storage_cost(11, 54),
+            ..none.clone()
+        }
+    );
+    assert_eq!(native_stored(&chain, &bob), Some(bobs.clone()));
+
+    // A service without the privilege opens no write handle to `native`:
+    // it neither puts a row nor removes one.
+    chain.set_privileged(false);
+    const NO_DATABASE: &str = "service may not open databases";
+    let error = chain.run(native_put(&key, &one)).error_text();
+    assert_eq!(error.as_deref(), Some(NO_DATABASE));
+    assert_eq!(native_stored(&chain, &key), None);
+    let error = chain.run(native_remove(&bob)).error_text();
+    assert_eq!(error.as_deref(), Some(NO_DATABASE));
+    assert_eq!(native_stored(&chain, &bob), Some(bobs));
+}
+
+/// Every put of a row of table 34 is held to the canonical form, whoever
+/// makes it: a row that breaks a rule is refused in that rule's own words
+/// (the library's, `psibase::NotCodeEntries`), fails its transaction, and
+/// leaves what was there. Where there was no row, and where there was one.
+#[test]
+fn a_code_entries_row_that_breaks_a_rule_is_refused_in_the_rules_own_words() {
+    const FORMAT: &str = "CodeEntriesRow has invalid format";
+    const KEY: &str = "CodeEntriesRow has incorrect key";
+    const NO_ENTRY: &str = "CodeEntriesRow has no entry: an account with no entry has no row";
+    const KIND_ZERO: &str =
+        "CodeEntriesRow has an entry of kind 0: an account's own program is in its code row";
+    const ZERO_HASH: &str = "CodeEntriesRow has an entry whose hash is all zeros";
+    const NOT_RISING: &str = "CodeEntriesRow's kinds do not strictly rise";
+    let key = entries_key("alice");
+    let good = entries_row("alice", &[(1, 0xab), (2, 0xcd)]);
+    let mut longer = good.clone();
+    longer.push(0);
+    let mut longer_key = key.clone();
+    longer_key.push(0);
+    let cases: Vec<(&str, Vec<u8>, Vec<u8>, &str)> = vec![
+        ("other bytes", key.clone(), b"junk".to_vec(), FORMAT),
+        ("no bytes", key.clone(), Vec::new(), FORMAT),
+        ("one byte more", key.clone(), longer, FORMAT),
+        (
+            "one byte short",
+            key.clone(),
+            good[..good.len() - 1].to_vec(),
+            FORMAT,
+        ),
+        (
+            "another account's key",
+            entries_key("bob"),
+            good.clone(),
+            KEY,
+        ),
+        ("a key that goes on", longer_key, good.clone(), KEY),
+        ("no entry", key.clone(), entries_row("alice", &[]), NO_ENTRY),
+        (
+            "kind 0",
+            key.clone(),
+            entries_row("alice", &[(0, 0xab), (1, 0xcd)]),
+            KIND_ZERO,
+        ),
+        (
+            "a hash of zeros",
+            key.clone(),
+            entries_row("alice", &[(1, 0xab), (2, 0)]),
+            ZERO_HASH,
+        ),
+        (
+            "a kind twice",
+            key.clone(),
+            entries_row("alice", &[(1, 0xab), (1, 0xcd)]),
+            NOT_RISING,
+        ),
+        (
+            "kinds falling",
+            key.clone(),
+            entries_row("alice", &[(2, 0xab), (1, 0xcd)]),
+            NOT_RISING,
+        ),
+    ];
+    let texts: std::collections::BTreeSet<&str> = cases.iter().map(|case| case.3).collect();
+    assert_eq!(texts.len(), 6, "a text for each rule");
+
+    // Where the account has no row.
+    let mut chain = Chain::new("code-entries-rules");
+    chain.set_privileged(true);
+    for (name, at, value, text) in &cases {
+        let error = chain.run(native_put(at, value)).error_text();
+        assert_eq!(error.as_deref(), Some(*text), "{name}");
+        assert_eq!(native_stored(&chain, at), None, "{name}");
+    }
+    // The row in canonical form is taken: only the rows were at fault.
+    assert_eq!(chain.run(native_put(&key, &good)).error_text(), None);
+    assert_eq!(native_stored(&chain, &key), Some(good.clone()));
+    // Where it has one: the row stays as it was.
+    for (name, at, value, text) in &cases {
+        let error = chain.run(native_put(at, value)).error_text();
+        assert_eq!(error.as_deref(), Some(*text), "{name}, over a row");
+        assert_eq!(native_stored(&chain, &key), Some(good.clone()), "{name}");
+    }
+}
+
 /// `serviceWrites` of doc/consensus/vectors/delta-attest-rules.json: what
 /// a service's put and remove in the two tables of attesting delta sets end
 /// with, and the row after. The outcomes are the file's, written by hand in
