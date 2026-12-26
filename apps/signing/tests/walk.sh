@@ -69,10 +69,14 @@ step "a provider (prova, with its own account key) and an app (walkapp) exist an
 generate() { "$DAEMON" generate "$W/secrets" > "$W/deployment.json"; }
 step "the daemon makes the provider's custody secret, on this machine only" generate
 DEPLOYMENT=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["deployment"])' "$W/deployment.json")
+# FOR THIS THROW-AWAY DEVELOPMENT CHAIN ONLY: "sign_unproven". The chain has
+# one producer, so it is crash-tolerant and gives no proof that a block is
+# final; a daemon that signs on proof (its configuration names the chain's
+# id: README.md, "Daemon") would sign nothing here.
 cat > "$W/daemon.json" <<JSON
 {"node_url":"unix:$CHAIN/socket","host":"signhash.$PSIBASE_HOST","chain_url":"http://$PSIBASE_HOST/","cli_proxy":"unix:$CHAIN/socket",
  "cli":"$PSIBASE","provider":"prova","key_path":"$W/secrets/signer-0.key","auth_key_path":"$W/provider-account.key",
- "deployment":"$DEPLOYMENT","journal":"$W/journal.json"}
+ "deployment":"$DEPLOYMENT","journal":"$W/journal.json","sign_unproven":true}
 JSON
 
 step "signhash names its provider (init)" \

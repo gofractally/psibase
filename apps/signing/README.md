@@ -89,10 +89,111 @@ application's hardened branch. No private key is published on chain.
 | `init(deployment, providers)` | the service's own account, once | names the providers |
 | `newKey(provider) -> u32` | an app | asks a provider for a key the app owns |
 | `publishKey(key, public_root)` | that provider, once the request is final | the key's public half; it cannot be replaced |
-| `requestHash(key, path, hash) -> u64` | the key's owner | asks for a signature of a 32-byte digest |
+| `requestHash(key, path, hash) -> u64` | the key's owner | asks for a signature of a 32-byte digest, and says the request as a provable event (below) |
+| `sayAgain(request)` | anyone | says a waiting request's event again, in this block and in the same bytes (below). Refused for a request that is answered, or for none. Nothing is stored |
 | `publishSig(request, signature)` | anyone relaying it | stored only if it verifies |
 | `getKey(key) -> Key`, `getRequest(request) -> HashRequest` | anyone | the row; fails if there is none |
 | `findRequest(request) -> Option<HashRequest>` | anyone | the row, or none. For another app's query service, which cannot open this service's tables |
+
+## Public interface: a request's provable event
+
+`requestHash` says each request a second time, as a merkle event
+(`merkle.emit`): a leaf under the event root of its block's header. A row
+can only be read from a node, which may say anything; a leaf can be PROVEN
+from the block headers the producers signed
+(gofractally/psibase#2732). The `merkle` service must be on the chain; a
+chain that has `tokens` has it (the Tokens package depends on it).
+
+| | |
+|---|---|
+| emitter | `signhash` (the merkle service takes it from its caller, not from an argument) |
+| key | 9 bytes: `01`, then the request's id, the highest byte first (`signing_core::request_key`) |
+| value | the record `signing_core::Requested`, packed (PSSZ): `id` (u64), `key` (u32), `provider` (the account's number, u64), `path` (at most 8 u32), `digest` (its 32 bytes) and `public_key` (its 33 bytes, SEC1 compressed). Bytes, never hex text: 87 bytes and four for each child of the path, 119 at most |
+| kept | 30 days, the most the merkle service keeps a proof |
+
+The record holds everything a signature depends on, so a daemon needs no
+row beside it. `Requested::read` answers a record only for bytes that are
+exactly one. A key request (`newKey`) gets no event: what answers it is a
+public key, the same whoever asks.
+
+**Said again.** A proof is kept 30 days, and a daemon proves a request
+from the producers it has followed to, never from an earlier set. A
+request whose first event can no longer be proven to its provider (the
+days passed; the producers changed and no node kept the commits across
+the change) is said again with `sayAgain(request)`: the same call to
+`merkle.emit`, byte for byte, in a block of today. Anyone may call it and
+pays for the transaction as for any other; the request's row is not
+changed.
+
+**Built and not built.** The service says the event, and tests pin its
+key and its bytes (`core`'s `a_requests_event_is_these_bytes_and_is_read_only_exactly`,
+`service/src/tests.rs`'s `a_request_is_said_as_a_provable_event`) and
+that a request said again is said in the same bytes
+(`a_waiting_request_is_said_again_by_anyone_in_the_same_bytes`). The
+daemon signs a request only on its proof (the next section, and "Daemon"
+for how a provider sets it up). Not built: a run on a chain with several
+producers and a node that only receives blocks.
+
+## The proof a daemon signs on
+
+`offchain/daemon/src/proof.rs` is what a daemon signs on
+(gofractally/psibase#2732). The node it asks hands it, and it believes
+none of it:
+
+- the event's value, and the event's path to its block's event root;
+- that block's header, the headers after it up to a block the producers
+  committed, and their commits of that block;
+- each change of producers since the last one the daemon followed.
+
+`merkle+1`'s `blockProofs` answers all three for an emitter's keys, and
+its `descent` answers the line of producers from the chain's first block.
+
+| Function | What it gives |
+|---|---|
+| `first(chain id, descent)` | the producers of the chain whose first block has that id (the id the provider names in the daemon's configuration), by changes each made final by the set before it |
+| `follow(where it stands, descent)` | the same for a daemon that already stands somewhere: forward along that line, never back and never aside |
+| `request(where it stands, what was handed)` | the request's record, its block's id, and where the daemon stands after the proof |
+
+When there is no record, it says why by what the daemon does next:
+
+| | |
+|---|---|
+| `Wrong` | what was handed is not a proof: a signature that is not a producer's, a leaf that is not under the header's event root, headers that are not a chain, producers that are not reached from the daemon's own, a value that is not exactly a request's record. The node is believed about nothing else |
+| `Never` | nothing is wrong, and the request can never be shown: a crash-tolerant chain; finality by one aggregated signature; a producer's key of a kind the daemon does not verify, said with the producer's name and the key's verify service; producers who changed to another verify service, or another version of one; producers with no key, who sign nothing (a chain started with no block key has such a first producer, and its line cannot be followed from its first block) |
+| `Behind` | the proof follows more changes of producers than one proof may ask signatures for (the relay's limit, 256): the daemon follows the producers first |
+| `NotYet` | the node is behind the daemon |
+
+The checks of the headers, the commits and the path are the relay's
+(`packages/user/Relay/core`: what one chain applies to another chain's
+proof), used as they are. The daemon makes each claim itself, from where
+it stands and from the proof, and verifies every signature with its own
+code: `verify-k1` and `verify-r1` keys, by those services' own rules
+(64 bytes, s in the low half, a point written as the service takes it).
+
+Tested on a chain made by hand with real keys (`./build.sh test` runs
+them; `offchain/daemon/src/proof/tests.rs`): a request shown from each
+place a daemon can stand, a node that invents a request with forged
+commits or with producers of its own, and every other way a proof was
+found to be wrong.
+
+**What it costs.** The relay's checks are written on the `psibase` crate,
+so the daemon is now built with that crate and everything it needs: its
+lock file names 428 packages where it named 124.
+
+**What is still trusted.** More than two thirds of the producers the
+daemon stands with, for as long as it stands with them: a daemon that has
+not been shown a change of producers yet still takes the old set's
+commits. The chain id the provider named. The code at `signhash`. The
+daemon's own machine. A provider's node is not among them, except under
+`sign_unproven`.
+
+And that the producers keep their keys to one chain. A proof of a block
+does not name its chain: a commit signs the block's id, the producer and
+its key, and where a daemon stands is a hash of the producers' names, keys
+and verify services. If the same accounts produced two chains with the
+same keys and the same verify services, a block final on one would pass as
+a block of the other. Development chains started from one default key are
+in that position; a network whose producers hold a key for it alone is not.
 
 ## Security boundary
 
@@ -101,11 +202,12 @@ not second-guess its transaction policy. A bug or malicious upgrade in that
 contract can authorize an unwanted digest; a valid finalized request will be
 signed. Requests whose signatures may have escaped cannot safely be revoked.
 
-Each production provider must validate Psibase consensus/finality using its own
-trusted node, pin the signing deployment identity, and protect its own secret.
-A remote endpoint's JSON claim about finality is not a cryptographic finality
-proof. The daemon rejects stale chain timestamps, mismatched deployment/key
-identities, and mutation of previously observed finalized requests. Its journal
+Each provider names its chain's id, pins the signing deployment identity, and
+protects its own secret. A node's word about what was asked, or about what is
+final, is not a proof, and a daemon does not sign on it: it checks the
+producers' commits itself (the section above). The daemon rejects mismatched
+deployment/key identities, and a request that differs from the one its journal
+holds under the same id. Its journal
 is flushed before signature publication, and an OS lock prevents concurrent use
 of the same journal. What keeps a provider from signing another provider's
 rows is the KEY, not the name a row carries: every key is derived from the
@@ -116,10 +218,11 @@ check is taken out). The name on a row is only how the daemon tells an
 answer to its own question: the query service finds rows by the provider's
 number and writes each one's provider in the spelling the question used, so
 a provider whose name has no short form (its number is written `#...`) is
-served like any other, and a row spelled otherwise stops the pass. What the
-daemon cannot tell is a request its node
-invented under the provider's own key: it believes its node about what was
-asked. Provider queues use separate pending indexes and bounded
+served like any other, and a row spelled otherwise stops the pass. A request
+a node invents under the provider's own key gets no signature: the node has
+no proof to hand, and what it hands instead is written to the journal with
+the reason and stops the pass. (The exception is the development setting,
+`sign_unproven`, below.) Provider queues use separate pending indexes and bounded
 read pages. Provider resource pricing/admission and hardware key backends remain
 production integration work; do not expose an unfunded daemon to arbitrary
 request volume.
@@ -149,6 +252,53 @@ of its psibase account key (`auth_key_path`), the deployment identity and
 the journal's path. Publication is signed with the provider's own account
 key. The configuration holds no Bitcoin or Ethereum setting: the daemon
 signs digests and knows nothing of what they are for.
+
+**How it signs** is written in the configuration, one of two ways:
+
+| | |
+|---|---|
+| `"chain": "<the chain's id>"` | The id of the chain's first block, in hex, as a node prints a block's id. A request is signed only when the daemon has checked the proof that it was asked in a final block of that chain. The node's list of what waits is then only a hint of what to ask a proof for, and what is signed is the record the proof shows |
+| `"sign_unproven": true` | FOR A DEVELOPMENT CHAIN ONLY. The daemon signs what its node says was asked. A chain with one producer is crash-tolerant and gives no proof that a block is final, so a daemon that signs on proof signs nothing there. The daemon says this setting on every pass |
+
+A configuration with neither, or with both, does not start.
+
+A daemon new to its chain follows the producers from the chain's first
+block. On a chain that has changed its producers, its provider can name
+the point it starts from instead, so that no older set's keys are ever
+followed:
+
+```json
+"start": {"consensus": "<hex>", "changes": 3, "block": "<hex>"}
+```
+
+`consensus` is the hash a block's header names while the producers in
+office have no change pending, `changes` is how many changes of producers
+the chain had had, and `block` is the id of the block the provider read
+them at. The provider reads them from its own node and compares them,
+outside the chain, with what another provider's daemon holds. The daemon
+keeps `block` in its journal and checks nothing by it. A point that is not
+on the chain's line is not told apart from a node that lies: no proof
+leads from it, and each is refused as a proof that is wrong.
+
+A chain started with no block key needs `start`: its first producer signs
+nothing, so no proof leads from its first block. A daemon new to such a
+chain signs nothing and says so on every pass, until its provider names a
+point after producers with keys took office.
+
+**What a pass does with a request**, and says where its operator sees it:
+
+| | |
+|---|---|
+| proven | writes it to the journal with the id of its block, signs, publishes |
+| the node gives no proof yet | says the node's reason; asks again on the next pass |
+| the proof follows more changes of producers than one proof may | follows the producers along the chain's line, then asks for the request once more |
+| it can never be shown (`Never`, above) | says why on every pass; the request stays waiting on the chain |
+| what was handed is not a proof | writes the reason and the bytes handed to the journal (the last four are kept) and stops the pass: that node is believed about nothing else |
+
+The journal also keeps where the daemon stands: its chain, the producers
+it has followed to, and how many changes of producers that was. It only
+moves forward. A journal kept on one chain is refused under a
+configuration that names another.
 
 ## A daemon that signs in (not built)
 
