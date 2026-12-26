@@ -585,6 +585,19 @@ namespace
       return {reinterpret_cast<const char*>(id.data()), id.size()};
    }
 
+   // A key's DER bytes
+   std::span<const char> bytesOf(const SubjectPublicKeyInfo& key)
+   {
+      return {reinterpret_cast<const char*>(key.data.data()), key.data.size()};
+   }
+
+   // A key's text as the type itself writes it (its JSON is this text in
+   // one string): the PEM armor of its bytes.
+   std::string pemOf(const SubjectPublicKeyInfo& key)
+   {
+      return AuthSig::SubjectPublicKeyInfoText::text(key);
+   }
+
    stored::AuthRecord aliceRow(AccountNumber partner)
    {
       stored::AuthRecord row{
@@ -778,6 +791,196 @@ TEST_CASE("auth-sig's checker is never text that reads as an account's name over
    // A JSON string is `"..."`: what is inside the quotes is the text.
    if (shown.size() >= 2 && shown.front() == '"' && shown.back() == '"')
       CHECK(!readsAsAccountName(std::string_view{shown}.substr(1, shown.size() - 2)));
+}
+
+// A READER THAT POSTS TEXT TO `/graphql` AND ASKS `key` GETS WHAT IT ALWAYS
+// GOT, the PEM text of the key; the same query, compiled, gets the key's
+// bytes at `/pql`. Over HTTP the text is not answered by the service's own
+// text door: the node compiles it, asks `/pql` and writes the JSON by the
+// schema (GraphqlProxy). The PEM there is the handler GraphqlProxy has for
+// the id `SubjectPublicKeyInfo` in a table of its own (proxyTypes in
+// packages/system/HttpServer/src/GraphqlProxy.cpp).
+//
+// The text half fails when GraphqlProxy reads the answer with a table that
+// has no handler for the id (the key is then an array of numbers, which is
+// where this stood before the handler), or with one that writes another
+// text than the type's own (another label, base64 with no armor, hex). The
+// packed half fails when the query object declares `key` as text, or
+// anything else puts the armor and not the DER bytes into the packed
+// answer.
+TEST_CASE("auth-sig answers key as its PEM text at /graphql and as its bytes at /pql")
+{
+   Fixture f;
+   f.store(aliceRow(f.bob));
+   const SubjectPublicKeyInfo ownerKey  = someKey(0x11, 0x12);
+   const SubjectPublicKeyInfo activeKey = someKey(0x21, 0x22);
+   const SubjectPublicKeyInfo priorKey  = someKey(0x31, 0x32);
+   // What a reader of today asks: no `checker`
+   const std::string_view query =
+       "query { account(name: \"alice\") { owner { key seq } active { key seq } "
+       "priorOwners { key } } }";
+   // The armor, said once in so many words
+   REQUIRE(pemOf(ownerKey).starts_with("-----BEGIN PUBLIC KEY-----\n"));
+   REQUIRE(pemOf(ownerKey).ends_with("-----END PUBLIC KEY-----\n"));
+
+   SECTION("text posted to /graphql: the PEM of the stored key")
+   {
+      auto reply = f.nodeText(query);
+      INFO(text(reply));
+      REQUIRE(reply.status == HttpStatus::ok);
+      CHECK(reply.contentType.starts_with("application/json"));
+      auto response = parse(text(reply));
+      CHECK(!hasErrors(response));
+      // The text of a member that is one JSON string; anything else (an
+      // array of numbers, an object) is shown as what it is.
+      auto shown = [](const psio::json_value& member) -> std::string
+      {
+         auto string = member.as_string();
+         return string ? *string : "<not one JSON string: " + psio::to_ijson(member) + ">";
+      };
+      const auto& owner = at(response, {"data", "account", "owner", "key"});
+      CHECK(shown(owner) == pemOf(ownerKey));
+      CHECK(shown(at(response, {"data", "account", "active", "key"})) == pemOf(activeKey));
+      auto priors = at(response, {"data", "account", "priorOwners"}).as_array();
+      REQUIRE(priors != nullptr);
+      REQUIRE(priors->size() == 1);
+      CHECK(shown(at((*priors)[0], {"key"})) == pemOf(priorKey));
+      CHECK(psio::to_ijson(at(response, {"data", "account", "owner", "seq"})) == "1");
+      // ... and the type itself reads that member back to the stored key
+      if (owner.is_string())
+      {
+         const std::string json = psio::to_ijson(owner);
+         CHECK(psio::from_ijson<SubjectPublicKeyInfo>(
+                   std::span<const char>{json.data(), json.size()}) == ownerKey);
+      }
+   }
+
+   SECTION("the same query, compiled, at /pql: the key's bytes")
+   {
+      auto                schema = f.schema();
+      pql::compiled_query compiled;
+      auto                answer = f.pqlAnswer(schema, query, compiled);
+      REQUIRE(!answer.empty());
+      REQUIRE(answer[0] == 0);
+      for (const auto* key : {&ownerKey, &activeKey, &priorKey})
+         CHECK(contains(answer, bytesOf(*key)));
+      // No armor in the packed answer
+      CHECK(!containsText(answer, "PUBLIC KEY"));
+
+      // Member by member, read with an empty table: the wire type's text,
+      // which for a list of bytes is their hex.
+      psio::pssz_ir::CustomHandlers none;
+      auto json = pql::read_answer(schema, compiled, answer, pql::read_options{.handlers = &none});
+      INFO((json ? *json : json.error()));
+      REQUIRE(json.has_value());
+      auto response = parse(*json);
+      auto member   = at(response, {"data", "account", "owner", "key"}).as_string();
+      REQUIRE(member != nullptr);
+      auto der = bytesOf(ownerKey);
+      CHECK(unhex(*member) == std::vector<char>(der.begin(), der.end()));
+   }
+}
+
+// THE SHARED TABLE, psibase::psibase_types(), HAS NO TEXT OF ITS OWN FOR A
+// KEY. By it a key is its wire type's text: one string of hex digits (upper
+// case) by the I-JSON rule, an array of numbers in plain JSON, and never
+// PEM. The PEM of `/graphql` is GraphqlProxy's own handler (the case above)
+// and nothing of the shared table.
+//
+// The shared table has twins that write a key the same way: in Rust
+// `psibase::schema_handlers()`, in JavaScript the browser host's table and
+// the Config page's. An id is put into all of them together or into none.
+// Fails when a handler for `SubjectPublicKeyInfo` is put into the shared
+// table alone (to give `/graphql` its PEM there, or for any other reason):
+// the key then comes out of it as PEM text and the id is found in it.
+TEST_CASE("psibase_types() writes a key as its wire type's text and not as PEM")
+{
+   const auto shared = psibase::psibase_types();
+   CHECK(shared.find("SubjectPublicKeyInfo") == nullptr);
+
+   Fixture f;
+   f.store(aliceRow(f.bob));
+   const SubjectPublicKeyInfo ownerKey = someKey(0x11, 0x12);
+   const auto                 der      = bytesOf(ownerKey);
+   auto                       schema   = f.schema();
+   pql::compiled_query        compiled;
+   auto answer =
+       f.pqlAnswer(schema, "query { account(name: \"alice\") { owner { key } } }", compiled);
+   REQUIRE(!answer.empty());
+   REQUIRE(answer[0] == 0);
+
+   SECTION("by the I-JSON rule: one string of hex digits, upper case")
+   {
+      auto json =
+          pql::read_answer(schema, compiled, answer, pql::read_options{.handlers = &shared});
+      INFO((json ? *json : json.error()));
+      REQUIRE(json.has_value());
+      CHECK(json->find("PUBLIC KEY") == std::string::npos);
+      auto response = parse(*json);
+      auto member   = at(response, {"data", "account", "owner", "key"}).as_string();
+      REQUIRE(member != nullptr);
+      CHECK(*member == hex(der, true));
+   }
+
+   SECTION("in plain JSON: an array of numbers")
+   {
+      auto json = pql::read_answer(schema, compiled, answer,
+                                   pql::read_options{.handlers = &shared, .plain = true});
+      INFO((json ? *json : json.error()));
+      REQUIRE(json.has_value());
+      CHECK(json->find("PUBLIC KEY") == std::string::npos);
+      // [48,89,48,19,...]: each byte as its number
+      std::string numbers = "[";
+      for (std::size_t i = 0; i < der.size(); ++i)
+         numbers += (i ? "," : "") + std::to_string(static_cast<unsigned char>(der[i]));
+      numbers += "]";
+      CHECK(json->find(numbers) != std::string::npos);
+   }
+}
+
+// NO READER OF THE TEXT DOOR BREAKS. For a text that does not ask `checker`,
+// what `/graphql` answers over HTTP (compiled by the node, asked of `/pql`,
+// written by the schema) is what the service's own text door answers, member
+// for member: keys as PEM, times, enumerators, names, numbers, nulls. The
+// record is paused with a pending change and a replaced owner key, so that
+// every kind of member is there. Fails when any member of the record comes
+// out of the node's door in another JSON form than the service's own.
+TEST_CASE("auth-sig's /graphql over HTTP answers a text as the service's own text door does")
+{
+   Fixture f;
+   auto    row    = aliceRow(f.bob);
+   row.state      = AccountState::paused;
+   row.stateSince = TimePointSec{Seconds{4102358400}};  // 2099-12-31
+   row.stateUntil = TimePointSec{Seconds{4102444800}};  // 2100-01-01: the pause has not ended
+   row.pending    = stored::PendingChange{
+          .kind      = ChangeKind::ownerKeys,
+          .owner     = stored::AuthKey{priorId, someKey(0x41, 0x42), 4},
+          .active    = stored::AuthKey{priorId, someKey(0x43, 0x44), 5},
+          .requested = TimePointSec{Seconds{4102358400}},
+   };
+   f.store(row);
+
+   const std::string_view query =
+       "query { account(name: \"alice\") { account owner { key seq } active { key seq } partner "
+       "pauseSeconds freezeSeconds state stateSince stateUntil "
+       "pending { kind owner { key seq } active { key seq } partner pauseSeconds freezeSeconds "
+       "requested } priorOwners { key seq expires paused } nextRequestId "
+       "recoveryRequests { id } } }";
+
+   auto own  = f.ownText(query);
+   auto node = f.nodeText(query);
+   INFO("the service's own text door: " << text(own));
+   INFO("/graphql over HTTP:           " << text(node));
+   REQUIRE(node.status == HttpStatus::ok);
+   auto ownResponse  = parse(text(own));
+   auto nodeResponse = parse(text(node));
+   CHECK(!hasErrors(ownResponse));
+   CHECK(!hasErrors(nodeResponse));
+   // The record is there, at the door this test takes the other's word from
+   const auto& ownKey = at(ownResponse, {"data", "account", "owner", "key"});
+   REQUIRE(ownKey.as_string() != nullptr);
+   CHECK(*ownKey.as_string() == pemOf(someKey(0x11, 0x12)));
+   CHECK(psio::to_ijson(at(nodeResponse, {"data"})) == psio::to_ijson(at(ownResponse, {"data"})));
 }
 
 // Who is signed in is http-server's word, at BOTH doors. Fails when the pql
