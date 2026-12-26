@@ -3931,7 +3931,8 @@ is held to. (The C++ library's default `setup` is still 100,000: 4.9.)
     node's function is run against too.
   - **Whose put it is.** Every place that checks the proofs of a transaction before it
     runs it hands what the check left to the block that runs it (4.3): a block that is
-    applied, a producer's queue, the tester, the replay tool. A put made by anything else
+    applied, a producer's queue, the door of a chain's first block, the tester, the
+    replay tool. A put made by anything else
     is the put of no transaction whose proofs were checked, and changes no pair (the
     first text of G6): the block's start, a callback, a transaction run with nothing said
     of its proofs. ONE RUN IS NOT ASKED G6 AT ALL, and takes a change by G1 to G5: a
@@ -4409,6 +4410,16 @@ hands tokens on as bytes, and they are the 32 bytes they were.
   declines a transaction it could have taken, which is no rule of the chain. BUILT
   (`ForkDb::push_transaction`). A producer's OWN claim, a listed verify service run by
   its account, is not counted (4.1).
+- **The node that makes a chain's first block** takes its transactions by a door of its
+  own (`push_boot`), which refuses a transaction that comes with a proof: proofs are
+  checked on the state the block starts from, and that state is empty. It makes the
+  same check there as every other door (BUILT in the Rust node;
+  `a_boot_transaction_with_no_claim_states_the_budget_0`): with no proof no code is run,
+  a transaction with no claim states the budget 0 (B1), and one with a claim is refused
+  (B0: the empty state holds no block to name). Before this the door asked for no proof
+  and nothing else, and a boot transaction that stated a budget made a first block that
+  every node executing it refused by B1 (found by the second reading; seen failing so:
+  the boot taken and the block made).
 - **A sign-in** names no block and is held to the pair in force (`in_force` with no
   block): B1 to B4 as for any transaction, the hash signed over 32 zero bytes
   (`claims.md`, section 3), and nobody is billed: it is never in a block. NOT BUILT, and
