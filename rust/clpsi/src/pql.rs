@@ -67,6 +67,24 @@ impl Doors {
     }
 }
 
+/// What a request posted to a door the plugin library names
+/// (`psibase_client_plugin::host::door`) says its body is (its
+/// `Content-Type`), wherever it leaves this client: over http to the
+/// service's host ([`crate::node::Node`]) and in the query the event
+/// socket is asked to make (driver.rs, `subscription`).
+///
+/// A REQUEST TO `/pql` SAYS `application/x-pql` (`host::PQL`): the one
+/// type a pql request has on the wire, and a door that takes pql requests
+/// may refuse any other. THIS CLIENT SAYS SO ITSELF, whatever the
+/// library's door names for `/pql`; for every other door it says what the
+/// library's door names (`None`: it names none).
+pub fn posted_as(door: &psibase_client_plugin::host::Door) -> Option<&'static str> {
+    match door.path {
+        "/pql" => Some(psibase_client_plugin::host::PQL),
+        _ => door.content_type,
+    }
+}
+
 /// The schema a service publishes, from the bytes of its `/pql-schema`;
 /// `None`: they are no schema (another file of the service's site, say).
 pub fn published(bytes: &[u8]) -> Option<Arc<Published>> {

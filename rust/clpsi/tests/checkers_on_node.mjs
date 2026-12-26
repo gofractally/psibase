@@ -255,8 +255,8 @@ if (made) {
     }
     try {
         fs.rmdirSync(HOME);
-    } catch {
-        console.log(`left behind, not empty: ${HOME}`);
+    } catch (error) {
+        console.log(`could not be taken away (${error.code}): ${HOME}`);
     }
 }
 
