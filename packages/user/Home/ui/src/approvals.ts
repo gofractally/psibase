@@ -70,10 +70,12 @@ export const hostQuestion = (el: El, at: HostAsked, held: boolean): Node[] => {
 // A SEND IN A ROLE: THE DOCK'S OWN SHEET
 
 /**
- * THE SHEET'S BODY: the dock's sentence of what "Approve" does, its line that says whose naming the list is, and the
- * list: every action on a line set apart as the app's own, its argument behind a closed "Details".
+ * THE SHEET'S BODY: WHO SENDS what "Approve" signs (the account in use, or the person for it); the dock's sentence
+ * of what "Approve" does; its line that says whose naming the list is; and the list: every action on a line set
+ * apart as the app's own, its argument behind a closed "Details".
  */
 export const approvalBody = (el: El, sheet: ApprovalSheet): Node[] => [
+    el("p", { class: "said", id: "ask-approve-sender" }, sheet.sender),
     el("p", { id: "ask-approve-says" }, sheet.says),
     el("small", { id: "ask-approve-named" }, sheet.named),
     el("ol", { id: "ask-approve-list", "aria-label": "What is sent" }, ...sheet.actions.map((action) => el("li", {}, el("span", { class: "what app-said" }, action.line), el("details", {}, el("summary", {}, "Details"), el("code", {}, action.details))))),

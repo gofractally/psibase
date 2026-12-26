@@ -147,6 +147,15 @@ pub fn take_open_actions() -> Result<Vec<psibase::Action>, HostTypes::Error> {
 /// header is counted from the HEAD BLOCK'S time, read with the reference
 /// block in one answer; this computer's clock is not read.
 ///
+/// WHOSE CLAIM AND PROOF: those of the account the host says is signed in
+/// for this transaction (`OpenTx::connection_user`), asked of THAT
+/// account's own auth service (`UserAuth::of`). It is the default sender of
+/// every action. In the dock's own send as an account the person entered
+/// the host says that account (Supervisor host/acting.ts `legacySaid`), so
+/// the sender's own auth service names the claim: an owned account's
+/// (auth-delg) passes the question to its owner's, and the key is the
+/// person's. (Old-style plugin, to be replaced: nothing more is built here.)
+///
 /// Returns the sequence it was signed with, if it is sequenced, and the
 /// account the sequence is of.
 pub fn make_transaction(

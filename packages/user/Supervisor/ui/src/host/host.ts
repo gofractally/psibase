@@ -166,7 +166,8 @@ export type Payload =
     /** The frame's own answer to the dock's `roles-wrap` and `roles-send` (./roles-wire.ts): a send in a role, unwound by the dock. */
     | { kind: "roles"; id: number; ok: true; value: unknown }
     // (`code`: WHY a stack is not confirmed, where the request was `roles-use`: "unread" or "refused". ./acting.ts `stackVerdict`)
-    | { kind: "roles"; id: number; ok: false; code?: "unread" | "refused"; message: string }
+    // (And of a `roles-send` as an entered account that the node refused because that account has no fuel: "out-of-fuel". ./roles-wire.ts `sendFailure`)
+    | { kind: "roles"; id: number; ok: false; code?: "unread" | "refused" | "out-of-fuel"; message: string }
     | { kind: "seal"; id: number; ok: true; data: string }
     | { kind: "seal"; id: number; ok: false; code: "locked" | "another-account" | "refused" | "unavailable"; message: string }
     /** The frame's answer to `signed` (./signed-reader.ts): the person's log of what this browser sent, for an app they gave leave. */

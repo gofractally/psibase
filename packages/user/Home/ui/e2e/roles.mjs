@@ -27,16 +27,30 @@
 //      says "Can't confirm <team> just now", no app's page is told anybody and nothing is sent; when the queries
 //      answer again the role is confirmed BY ITSELF, the notice goes and the app's page is told the team
 //   c  in the team: a fresh load at the team's own auth service tells its page THE PERSON; an ordinary app THE TEAM
-//   d  in the team: one Save is ONE ask and ONE proposal; the page says "Proposed for … — waiting for approval" calmly
-//      and keeps the form; the console has no error line for it
+//   d  in the team, where ONE person's approval is enough (1 of 2), a Save is A DIRECT SEND (gofractally/psibase#3031):
+//      THE DOCK'S OWN SHEET asks (it says the team sends, lists both actions and speaks of no proposal; no layer's
+//      page is up) and nothing goes out before the answer; one "Approve" is ONE transaction, every action of it SENT
+//      BY THE TEAM; the page says "Saved" and keeps the form; NOTHING IS PROPOSED: no notice of the dock's, no error
+//      line
 //   e  two deep: the auth service of the rung BELOW (in no list) is framed and told the person
-//   f  two deep: a Save unwinds union-vote's ask, then auth-multi's ask, then ONE proposal by the person
+//   f  two deep: a Save is union-vote's own ask (a union acts by a motion its members pass; the walk opens it WITHOUT
+//      the team's yes) and then ONE transaction OF THE TEAM'S OWN, the opening of the motion: no page of auth-multi,
+//      no proposal of the team's; the app is told the motion waits
 //   g  two deep: a LEGACY call from the union's own page is told the team, never the person; a legacy vote unwinds
-//      from the team downward (auth-multi's ask only) into one proposal
+//      from the team downward into THE DOCK'S OWN SHEET (no layer's page) and ONE transaction, the vote, sent by the
+//      team
+//   d, f, g also: THE TEAM'S SERVICE KEEPS NOTHING of what the team sent itself, no proposal open and none closed
+//      (asked on that service's own page, at j0); and THE PERSON PAYS FOR NONE OF IT: their own fuel, as the dock is
+//      told it while no role is in use, is the same before the team is entered and once they are themselves again
+//      (said at j)
+//   (HELD BY NO LINE HERE: what becomes of a motion that one member's votes pass alone, which is union-vote's own;
+//   and the team's own fuel, which its Resources page would tell at two more fresh loads.)
 //   h  a rung that cannot be entered (hold, through the team) leaves the person IN THE TEAM, in plain words
 //   j0 A PAGE'S FIRST READ AFTER AN EVENT IS OF THE EVENT'S BLOCK OR AFTER: on the account's own page a handler of the
 //      walk's reads once through the client plugin, once by fetch of /graphql and once through the plugin of the older
-//      kind, when the walk's key lowers and raises the person's level; each first read is the new level
+//      kind, when the walk's key lowers and raises the person's level; each first read is the new level, and every
+//      fetch of the page's says the block of the event before it to the node (once, or again where the node did not
+//      hold the read back: the note at the line)
 //   j  A REAL REMOVAL ON THE CHAIN, NOTHING PRESSED: the person is taken out of an account they act as (by a key that
 //      is a member of it, from the command line) while its form is typed in on an app's page; the blocking notice
 //      comes up BY ITSELF (the auth service's client plugin says the members changed, and the stack is confirmed again
@@ -46,7 +60,7 @@
 //   at each role entered (c1, e, j): THE ONLY HOSTS OF CLIENT PLUGINS ALIVE are the person's and those of the
 //      accounts on the path now: the host of a role that was left is gone (Chromium, which lists them; the count
 //      follows the depth of the path, not how many roles were entered before)
-//   d, f, g also: where a layer's own page asked, the dock's own approval sheet does not ask as well
+//   f also: where a layer's own page asked (union-vote's), the dock's own approval sheet does not ask as well
 //   k  (ROLES_OWNED=1 only: a chain with owned accounts) an account the person owns, MADE FROM THE COMMAND LINE
 //      (auth-delg::newAccount; no page of Home makes one: an action of auth-delg is sent from its own page) and
 //      entered by its row in the menu; a Save there brings up THE DOCK'S OWN SHEET, which lists every action the
@@ -83,7 +97,20 @@
 //   (Home, a send in a role not confirmed again before it goes on: by its unit test only since j changed; a
 //   removal on the chain is now heard before anything can be pressed.)
 //   Supervisor, `legacySaid` letting get-current-user run                                       -> g
-//   Supervisor, `callAnswer` answering a proposal as done                                       -> d
+//   Supervisor, `callAnswer` answering a proposal as done                                       -> d, AS d THEN WAS (a
+//   Save in the team was a proposal; no line holds that now)
+// AND THE LINES OF THE DIRECT SEND (d, f, g, the two after j0 and j, and j0's second), each fault planted likewise
+// (2026-12-22):
+//   Home, roles-core.ts: `mustApprove` asking where a layer's page was shown and not where none was, and
+//   `relayAnswerAsked` answering the account's own send "proposed"       -> d: the sheet asks; the sheet says; one
+//   Save and one Approve; the page says it is saved. The walk then stops in f, where the dock's sheet cannot come
+//   while union-vote's own page is up (f's last line is not reached red by itself)
+//   auth-multi's plugin, `wrap` making the send a proposal of the member's with no page (for every action)
+//                                       -> d: the sheet says; one Save and one Approve; the page says it is saved;
+//   nothing is proposed. f: a Save is union-vote's own ask and then one transaction of the team's own
+//   the same, for every action but the opening of a motion               -> the four of d again; g: the legacy
+//   vote; the team's service keeps nothing; the person paid for none of it
+//   common-lib, the page's floor not raised by an event (as above)       -> j0, both lines: the fetch said no block
 // (The exports an app may call in a role are walked apart: roles-x.mjs.)
 import { execFileSync } from "node:child_process";
 import { createPublicKey } from "node:crypto";
@@ -192,21 +219,51 @@ const loadAt = async (app, wait = 60) => {
     for (let i = 0; i < wait && !(frame = frameOf(page, app)); i++) await page.waitForTimeout(500);
     return frame;
 };
-/** The transactions the supervisor's frame published since log line `from`: each one's actions as "service::method". */
-const published = (from) => {
+/** An app's own client plugin, asked from the app's own page in `frame` as its hooks ask it; `{ ok, value | error }`. */
+const askPlugin = (frame, method, args) =>
+    within(
+        frame.evaluate(async ([method, args]) => { try { return { ok: true, value: await (await import("/common/common-lib.js")).clientPlugin().call(method, args) }; } catch (e) { return { ok: false, error: String(e?.message ?? e).slice(0, 200) }; } }, [method, args]), // prettier-ignore
+        60000,
+        { ok: false, error: "(no answer in 60 s)" },
+    );
+/**
+ * THE PERSON'S OWN FUEL, AS THE DOCK IS TOLD IT NOW by the billing app's plugin (`__home.fuelNow`), WHILE NO ROLE IS
+ * IN USE: in a role the dock is not told the person's (the answer is another account's, or is refused). No page is
+ * loaded for it. A text: it was not told, and why.
+ */
+const ownFuelNow = async () => {
+    const fuel = await within(page.evaluate(() => window.__home.fuelNow().catch((e) => `FAILED: ${e?.message ?? e}`)), 30000, "(no answer in 30 s)");
+    return fuel && fuel.enabled === true && /^\d+$/.test(String(fuel.balance ?? "")) ? BigInt(fuel.balance) : `not told: ${JSON.stringify(fuel)}`;
+};
+/**
+ * WHAT THE SHARED ACCOUNTS' SERVICE KEEPS FOR `account`: how many proposals are open and how many are closed, as its
+ * own page in `frame` is told by its plugin (a page of that service told a member of the account).
+ */
+const keptFor = async (frame, account) => {
+    const open = frame ? await askPlugin(frame, "proposals_of", { account }) : { ok: false, error: "(no frame)" };
+    const closed = frame ? await askPlugin(frame, "history", { account }) : { ok: false, error: "(no frame)" };
+    return { open: open.ok && Array.isArray(open.value) ? open.value.length : open.error ?? "not a list", closed: closed.ok && Array.isArray(closed.value) ? closed.value.length : closed.error ?? "not a list" };
+};
+/**
+ * The transactions the supervisor's frame published since log line `from`: each one's actions as "service::method".
+ * `bySender`: each as "sender > service::method", WHO SENDS IT being what the transaction's own plugin prints of the
+ * action (the text of the account's number: its name, for a name that reads back).
+ */
+const published = (from, bySender = false) => {
     const out = [];
     const seen = new Set();
     p.log.forEach((l, i) => {
         if (i < from || !/Publishing transaction/.test(l)) return;
-        // (A line may be heard twice by the walk; a transaction is one sequence number.)
-        const sequence = /sequence (\d+) of/.exec(l)?.[1] ?? `line ${i}`;
+        // (A line may be heard twice by the walk; a transaction is one sequence number OF ONE ACCOUNT: two accounts'
+        // transactions may well have the same number, as the person's and the team's at g.)
+        const sequence = /sequence (\d+ of [^\s)]+)/.exec(l)?.[1] ?? `line ${i}`;
         if (seen.has(sequence)) return;
         seen.add(sequence);
         const text = p.log.slice(i, i + 60).join(" ");
         const end = text.indexOf("Transaction applied");
         const part = end < 0 ? text : text.slice(0, end);
         const actions = part.slice(0, part.indexOf('"claims"') < 0 ? undefined : part.indexOf('"claims"'));
-        out.push([...actions.matchAll(/"service": "([^"]+)",?\s*(?:\[console\.log\])?\s*"method": "([^"]+)"/g)].map((x) => `${x[1]}::${x[2]}`));
+        out.push([...actions.matchAll(/(?:"sender": "([^"]*)",?\s*(?:\[console\.log\])?\s*)?"service": "([^"]+)",?\s*(?:\[console\.log\])?\s*"method": "([^"]+)"/g)].map((x) => `${bySender ? `${x[1] ?? "?"} > ` : ""}${x[2]}::${x[3]}`));
     });
     return out;
 };
@@ -303,15 +360,23 @@ const sheet = () =>
     page.evaluate(() => {
         const approve = document.getElementById("ask-role-approve");
         if (!approve || !approve.checkVisibility()) return null;
-        return { title: document.getElementById("ask-app")?.textContent ?? "", lines: [...document.querySelectorAll("#ask-approve-list .what")].map((x) => x.textContent ?? ""), open: document.querySelectorAll("#ask-approve-list details[open]").length, cancel: document.getElementById("ask-role-close")?.textContent ?? "" };
+        const said = (id) => (document.getElementById(id)?.textContent ?? "").replace(/\s+/g, " ").trim();
+        // (`sender`, `says`: the dock's own two lines over the list, who sends and what "Approve" does. `layer`: the
+        // service whose own page is up in the window beside the sheet; null: none is.)
+        return { title: document.getElementById("ask-app")?.textContent ?? "", sender: said("ask-approve-sender"), says: said("ask-approve-says"), lines: [...document.querySelectorAll("#ask-approve-list .what")].map((x) => x.textContent ?? ""), open: document.querySelectorAll("#ask-approve-list details[open]").length, cancel: document.getElementById("ask-role-close")?.textContent ?? "", layer: document.getElementById("ask-layer")?.dataset.service ?? null };
     });
 /** How many times the walk pressed the sheet's "Approve". */
 let approvals = 0;
+/** The services whose own page was up in the window while the last `asked` waited, in the order they came. */
+let layersSeen = [];
 /** The window is over: closed, or it says the send was not sent. What it says where it was not. (The dock's own sheet, where it comes up, is approved by its visible button, once.) */
 const asked = async () => {
     const over = () => page.evaluate(() => !document.getElementById("ask-strip") || document.getElementById("ask-role")?.dataset.outcome === "refused");
     let pressed = false;
+    layersSeen = [];
     for (const until = Date.now() + 90000; Date.now() < until && !(await over()); await page.waitForTimeout(250)) {
+        const service = await page.evaluate(() => document.getElementById("ask-layer")?.dataset.service ?? null);
+        if (service && !layersSeen.includes(service)) layersSeen.push(service);
         if (pressed || !(await sheet())) continue;
         await shot(`sheet-${approvals + 1}`);
         await page.locator("#ask-role-approve").click({ timeout: 5000 });
@@ -372,6 +437,8 @@ try {
     // c. IN THE TEAM, fresh loads.
     await page.goto(`${HOME}/`);
     await page.waitForFunction(() => window.__home?.account, null, { timeout: T });
+    // (d, f, g: THE PERSON'S OWN FUEL BEFORE ANY ROLE IS IN USE. It is read again at j, once they are themselves.)
+    const ownFuel = await ownFuelNow();
     await enter(team, 2);
     await shot("c-entered-team");
     // c1. THE SAME ARRIVAL IN THE TEAM, at the auth service of the rung below (the person's own).
@@ -402,29 +469,34 @@ try {
     const appTold = await toldTo(await loadAt("profiles"));
     say(appTold === team, `c. IN THE TEAM, A FRESH LOAD AT AN ORDINARY APP tells the page ${appTold} (the team, ${team})`);
 
-    // d. IN THE TEAM: one Save, one ask, one proposal, said calmly.
+    // d. IN THE TEAM, WHERE ONE PERSON'S APPROVAL IS ENOUGH (1 of 2), A SAVE IS A DIRECT SEND (a direct send where
+    // one person's signatures are enough, a proposal where several must approve: gofractally/psibase#3031). The
+    // team's own service answers the person's key at once and shows no page of its own, so THE DOCK'S OWN SHEET is
+    // the asking; ONE "Approve" is ONE transaction, every action of it SENT BY THE TEAM; the page says it is saved;
+    // nothing is proposed, and the team's service keeps nothing waiting (read at j0, on that service's page).
+    // THE PERSON PAYS FOR NONE OF IT, nor for what the team sends at f and g: their own fuel is read before the team
+    // is entered and again once they are themselves (at j), and is the same. (THE TEAM'S OWN FUEL IS NOT READ: its
+    // Resources page would tell it, at two more fresh loads, and this walk is near what one headless tab holds.)
     const applied = () => p.log.filter((l) => /Transaction applied/.test(l)).length;
     let before;
     ({ f, from, before } = await typeAndSave("Team " + team));
-    await page.waitForSelector("#ask-strip", { timeout: 30000 });
-    say(applied() === before, "d. NOTHING WENT OUT before the question");
-    let lf = await layer("auth-multi");
-    await lf.waitForSelector('[data-do="continue"]', { timeout: 30000 });
-    const text = (await lf.locator("body").innerText()).replace(/\s+/g, " ");
-    await shot("d-team-ask");
-    await lf.fill("#reason", "One save").catch(() => undefined);
-    await lf.click('[data-do="continue"]');
+    const sheetCame = await page.waitForSelector("#ask-role-approve", { state: "visible", timeout: 30000 }).then(() => true, () => false);
+    let onSheet = await sheet();
+    await shot("d-team-sheet");
+    say(sheetCame && applied() === before && published(from).length === 0, `d. THE DOCK'S OWN SHEET ASKS, AND NOTHING WENT OUT before the answer: the sheet up: ${sheetCame}; applied ${applied() - before}; published ${JSON.stringify(published(from))}; the window: "${await strip()}"; a layer's own page up: ${await page.evaluate(() => document.getElementById("ask-layer")?.dataset.service ?? null)}`);
+    say(!!onSheet && onSheet.title === `As ${team}` && onSheet.sender === `Sent by ${team}` && onSheet.says === "Approve signs the actions below on this device." && onSheet.lines.join() === "profiles · setProfile,profiles · setProvider" && onSheet.layer === null, `d. THE SHEET SAYS WHO SENDS, LISTS BOTH ACTIONS AND SPEAKS OF NO PROPOSAL, and no layer's page is up beside it: ${JSON.stringify(onSheet)}`);
     let refused = await asked();
-    await page.waitForTimeout(8000);
-    let sent = published(from);
-    say(!refused && (await page.locator("#ask-strip").count()) === 0 && sent.length === 1 && sent[0].join() === "auth-multi::propose" && /setProfile/i.test(text) && /setProvider/i.test(text), `d. IN THE TEAM, ONE SAVE IS ONE ASK (showing both actions) AND ONE PROPOSAL: not sent: ${refused}; published ${JSON.stringify(sent)}`);
+    await f.locator("#save-status", { hasText: /Saved|Not saved|Proposed/ }).waitFor({ timeout: 60000 }).catch(() => undefined);
+    let sent = published(from, true);
+    say(!refused && (await page.locator("#ask-strip").count()) === 0 && approvals === 1 && sent.length === 1 && sent[0].join() === `${team} > profiles::setprofile,${team} > profiles::setprovider` && applied() - before === 1, `d. IN THE TEAM, ONE SAVE AND ONE APPROVE ARE ONE TRANSACTION, EVERY ACTION OF IT SENT BY THE TEAM: not sent: ${refused}; Approve pressed ${approvals} time(s); published ${JSON.stringify(sent)}; applied ${applied() - before}`);
     let status = await f.locator("#save-status").innerText().catch(() => "?");
     let calm = !((await f.locator("#save-status").getAttribute("class").catch(() => "bad")) ?? "").includes("bad");
-    say(status === `Proposed for ${team} — waiting for approval` && calm && (await f.inputValue("#display-name")) === "Team " + team, `d. THE PAGE SAYS IT CALMLY AND KEEPS THE FORM: "${status}" (calm: ${calm}); as typed: ${await f.inputValue("#display-name")}`);
-    say(errorsAboutProposed() === 0, `d. THE CONSOLE HAS NO ERROR LINE FOR THE PROPOSAL: ${errorsAboutProposed()}`);
-    say(approvals === 0, `d. THE TEAM'S OWN PAGE WAS THE ASKING: the dock's own sheet did not ask a second time (its Approve pressed ${approvals} time(s))`);
-    await shot("d-team-proposed");
-    await page.locator('[data-do="role-note-close"]').click({ timeout: 2000 }).catch(() => undefined);
+    say(status === "Saved" && calm && (await f.inputValue("#display-name")) === "Team " + team, `d. THE PAGE SAYS IT IS SAVED AND KEEPS THE FORM: "${status}" (calm: ${calm}); as typed: ${await f.inputValue("#display-name")}`);
+    const noted = (await page.locator("#role-note").count()) ? (await page.locator("#role-note").first().innerText()).replace(/\s+/g, " ").trim() : null;
+    await shot("d-team-saved");
+    sent = published(from, true);
+    say(noted === null && errorsAboutProposed() === 0 && sent.length === 1, `d. NOTHING IS PROPOSED: the dock's notice of a proposal: ${JSON.stringify(noted)}; error lines about one: ${errorsAboutProposed()}; published since the Save: ${JSON.stringify(sent)}`);
+    if (noted !== null) await page.locator('[data-do="role-note-close"]').click({ timeout: 2000 }).catch(() => undefined);
 
     // e. TWO DEEP: the union in use (its service: union-vote); auth-multi is the service of the rung below.
     // (WHAT e NO LONGER CATCHES: "`mayFrame` without the stack's auth services". A row of the dock's own menu offers
@@ -443,7 +515,12 @@ try {
     const belowTold = await toldTo(below);
     say(!!below && at.active === "auth-multi" && at.role?.length === 3 && belowTold === name, `e. TWO DEEP, THE AUTH SERVICE OF THE RUNG BELOW (in no list) IS FRAMED and told ${belowTold} (the person): ${JSON.stringify(at)}`);
 
-    // f. TWO DEEP: a Save unwinds through both services.
+    // f. TWO DEEP: a Save as the union. A UNION ACTS BY A MOTION ITS MEMBERS PASS, so union-vote's own page asks (the
+    // motion's title, and whether the team's yes is cast as it opens) and answers ONE action for the team, the
+    // opening of the motion. THE TEAM'S OWN SERVICE THEN ANSWERS THE PERSON'S KEY (one approval is enough for the
+    // team, as in d), so the team itself sends it: ONE transaction, no page of auth-multi, no proposal of the team's,
+    // and no second asking by the dock (union-vote's page was the asking). The walk opens the motion WITHOUT the
+    // team's yes: it waits for votes, and the app is told so.
     ({ f, from, before } = await typeAndSave("Union " + union));
     await page.waitForSelector("#ask-strip", { timeout: 30000 });
     const uf = await layer("union-vote");
@@ -453,20 +530,16 @@ try {
     // (Moved without the team's yes: the motion stays open.)
     const yes = uf.locator("label.uv-check input");
     if (await yes.isChecked().catch(() => false)) await yes.uncheck();
+    let pressedBefore = approvals;
     await uf.click('[data-act="continue"]');
-    lf = await layer("auth-multi");
-    await lf.waitForSelector('[data-do="continue"]', { timeout: 30000 });
-    const strip2 = await strip();
-    await shot("f-team-ask");
-    await lf.fill("#reason", "The union's profile").catch(() => undefined);
-    await lf.click('[data-do="continue"]');
     refused = await asked();
-    await page.waitForTimeout(8000);
-    sent = published(from);
-    say(!refused && sent.length === 1 && sent[0].join() === "auth-multi::propose" && (await rolePath())?.length === 3, `f. TWO DEEP, A SAVE UNWINDS union-vote THEN auth-multi INTO ONE PROPOSAL: strips "${strip1}" then "${strip2}"; not sent: ${refused}; published ${JSON.stringify(sent)}`);
+    const layersAfter = layersSeen.filter((service) => service !== "union-vote");
+    await f.locator("#save-status", { hasText: /Saved|Not saved|Proposed/ }).waitFor({ timeout: 60000 }).catch(() => undefined);
+    sent = published(from, true);
+    say(!refused && layersAfter.length === 0 && sent.length === 1 && sent[0].join() === `${team} > union-vote::propose` && applied() - before === 1 && (await rolePath())?.length === 3, `f. TWO DEEP, A SAVE IS union-vote's OWN ASK AND THEN ONE TRANSACTION OF THE TEAM'S OWN, the opening of the union's motion: the window "${strip1}"; another layer's page after it: ${JSON.stringify(layersAfter)}; not sent: ${refused}; published ${JSON.stringify(sent)}; applied ${applied() - before}`);
     status = await f.locator("#save-status").innerText().catch(() => "?");
     say(status === `Proposed for ${union} — waiting for approval`, `f. the page: "${status}"`);
-    say(approvals === 0, `f. two layers' own pages were the asking: the dock's own sheet did not ask as well (its Approve pressed ${approvals} time(s))`);
+    say(approvals === pressedBefore, `f. union-vote's own page was the asking: the dock's own sheet did not ask as well (its Approve pressed ${approvals - pressedBefore} time(s))`);
     await shot("f-union-proposed");
     await page.locator('[data-do="role-note-close"]').click({ timeout: 2000 }).catch(() => undefined);
 
@@ -482,25 +555,25 @@ try {
     af = frameOf(page, "union-vote");
     from = p.log.length;
     before = applied();
+    pressedBefore = approvals;
+    // (A VOTE IS THE TEAM'S OWN ACT, and one person's approval is enough for the team: it unwinds from the team
+    // downward into THE DOCK'S OWN SHEET, no layer's page, and ONE transaction, the vote itself, sent by the team.)
     await af.locator('[data-act="vote-yes"]').click({ timeout: 15000 });
-    await page.waitForSelector("#ask-strip", { timeout: 30000 });
+    const voteSheetCame = await page.waitForSelector("#ask-role-approve", { state: "visible", timeout: 30000 }).then(() => true, () => false);
     const early = applied() - before;
-    const vf = await layer("auth-multi");
-    await vf.waitForSelector('[data-do="continue"]', { timeout: 30000 });
+    onSheet = await sheet();
     const unionAsk = page.frames().some((x) => x.url().startsWith(`https://union-vote.${root}/ask.html`));
-    await shot("g-vote-ask");
-    await vf.fill("#reason", "The team votes yes").catch(() => undefined);
-    await vf.click('[data-do="continue"]');
+    await shot("g-vote-sheet");
     refused = await asked();
-    await page.waitForTimeout(8000);
-    sent = published(from);
+    // (Until the vote is applied: the walk's own count of what the browser was told was applied; a minute at most.)
+    for (const until = Date.now() + 60000; Date.now() < until && applied() - before < 1; ) await page.waitForTimeout(250);
+    sent = published(from, true);
     // (The legacy plugin logs the vote's own transaction as it builds it; the frame stops it before it is signed or
-    // pushed. What counts is what was APPLIED: one transaction, the person's proposal.)
+    // pushed. What counts is what was APPLIED: one transaction, the team's own vote.)
     const went = applied() - before;
-    say(early === 0 && !unionAsk && !refused && went === 1 && sent.length > 0 && sent[sent.length - 1].join() === "auth-multi::propose", `g. A LEGACY VOTE UNWINDS FROM THE TEAM DOWNWARD into one proposal: out before the question: ${early}; the union's own ask up: ${unionAsk}; not sent: ${refused}; applied since the press: ${went}; built ${JSON.stringify(sent)}`);
-    say(errorsAboutProposed() === 0, `g. the console has no error line for the proposals: ${errorsAboutProposed()}`);
-    say(approvals === 0, `g. the dock's own sheet did not ask as well (its Approve pressed ${approvals} time(s))`);
-    await shot("g-vote-proposed");
+    say(voteSheetCame && early === 0 && !unionAsk && !!onSheet && onSheet.title === `As ${team}` && onSheet.sender === `Sent by ${team}` && onSheet.lines.join() === "union-vote · vote" && onSheet.layer === null && layersSeen.length === 0 && !refused && approvals - pressedBefore === 1 && went === 1 && sent.length > 0 && sent[sent.length - 1].join() === `${team} > union-vote::vote`, `g. A LEGACY VOTE UNWINDS FROM THE TEAM DOWNWARD into the dock's own sheet and ONE transaction of the team's own: out before the question: ${early}; the union's own ask up: ${unionAsk}; the sheet: ${JSON.stringify(onSheet)}; a layer's own page: ${JSON.stringify(layersSeen)}; not sent: ${refused}; Approve pressed ${approvals - pressedBefore} time(s); applied since the press: ${went}; built ${JSON.stringify(sent)}`);
+    say(errorsAboutProposed() === 0, `g. the console has no error line about a proposal: ${errorsAboutProposed()}`);
+    await shot("g-vote-sent");
     await page.locator('[data-do="role-note-close"]').click({ timeout: 2000 }).catch(() => undefined);
 
     // h. A RUNG THAT CANNOT BE ENTERED: hold, through the team (its service answers only its direct members, and
@@ -582,7 +655,23 @@ try {
     const firstRead = (got, word) => !!got && got.block > 0 && got.plugin === word && got.older === word && got.fetch?.stamp >= got.block;
     say(firstRead(lowered, "propose") && firstRead(raised, "approve") && raised.block > lowered.block,
         `j0. A PAGE'S FIRST READ AFTER THE EVENT IS OF THE EVENT'S BLOCK OR AFTER, three ways (client plugin; fetch; older plugin): level lowered ${JSON.stringify(lowered)}; raised again ${JSON.stringify(raised)}`);
-    say(floorAsked.length === 2 && floorAsked[0] === String(lowered?.block) && floorAsked[1] === String(raised?.block), `j0. the page's own fetch said the event's block to the node: ${JSON.stringify(floorAsked)}`);
+    // (EVERY FETCH OF THE PAGE'S SAYS THE BLOCK OF THE EVENT BEFORE IT, once or more. A node holds back only a read
+    // that comes with a session (psinode-http parking.rs, since 2026-12-07); one that comes with none is answered at
+    // once, and where that answer is a block short the page asks again by its own rule, at most ASK_AGAIN.times more
+    // (common-lib floor.ts and read-floor.ts, since 2026-12-14). The browser's session at this host used to be left
+    // by the ask page of d. Under single press d shows no page of this host, so the first event's read comes with
+    // no session: its block was said twice in most runs and once in some; by the second event the browser has a
+    // session and the block is said once. Head's own packages, at 27923a47c1, do the same where this host's session
+    // cookie is taken away before the page opens: both blocks said twice, 2026-12-22.)
+    const saidOf = (block) => floorAsked.filter((f) => f === String(block)).length;
+    const saidTimes = [saidOf(lowered?.block), saidOf(raised?.block)];
+    say(saidTimes.every((n) => n >= 1 && n <= 4) && floorAsked.length === saidTimes[0] + saidTimes[1] && floorAsked.every((f, i) => i === 0 || Number(f) >= Number(floorAsked[i - 1])),
+        `j0. each fetch of the page's said the block of the event before it to the node, the first event's and then the second's, none without one and none of another block (said again only where the node did not hold the read back): ${JSON.stringify(floorAsked)}`);
+    // (d, f, g, READ HERE: this page is the shared accounts' own, told the person, who is a member of the team, and
+    // its plugin has just answered it. Of what the team sent itself (the Save of d, the opening of the motion at f,
+    // the vote of g) the team's service keeps nothing: no proposal open, none closed. No page is loaded for it.)
+    const kept = await keptFor(mf, team);
+    say(kept.open === 0 && kept.closed === 0, `d, f, g. THE TEAM'S SERVICE KEEPS NOTHING OF WHAT THE TEAM SENT ITSELF, no proposal open and none closed (asked on that service's own page, here): ${JSON.stringify(kept)}`);
     say((await rolePath())?.length === 2 && !(await page.locator("#role-left").count()), `j0. the role is kept through both (the person stayed a member): ${JSON.stringify(await rolePath())}`);
     await shot("j0-first-read");
 
@@ -610,6 +699,10 @@ try {
     for (let i = 0; i < 60 && !(jf = frameOf(page, "profiles")); i++) await page.waitForTimeout(500);
     const jTold = await toldTo(jf);
     say(jTold === name, `j. on OK the app is loaded afresh and told ${jTold} (the person, ${name})`);
+    // (d, f, g: WHAT WAS SENT AS THE TEAM COST THE PERSON NOTHING. They are themselves again here, for the first
+    // time since the team was entered, and have sent nothing of their own since: their fuel is what it was.)
+    const ownFuelAfter = await ownFuelNow();
+    say(typeof ownFuel === "bigint" && ownFuelAfter === ownFuel, `d, f, g. THE PERSON PAID FOR NONE OF WHAT WAS SENT AS THE TEAM: their own fuel, as the dock is told it, ${ownFuel} before the team was entered and ${ownFuelAfter} now that they are themselves again`);
 
     // i. A ROLE THE FRAME DOES NOT CONFIRM AT ALL. The stack kept for this tab is made one of an account the person
     // has no role in (the same way through the dock as a role lost while the tab was away).

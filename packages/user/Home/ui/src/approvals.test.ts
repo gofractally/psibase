@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { HOST_WORDS, MAX_REASON, approvalBody, hostQuestion, layerWords, notAsked, refusalSaid, refusedBy, refusedPlainly } from "./approvals";
 import { MAX_CLAIMANTS } from "./hosts-core";
 import { ALLOWING_MEANS } from "./outside";
-import { type Entered, type Relay, approvalOf, relayStart } from "./roles-core";
+import { type Entered, type Relay, approvalOf, relayOn, relayStart } from "./roles-core";
 import type { Action } from "./roles-hooks";
 
 type Made = { tag: string; attrs: Record<string, string>; kids: (Made | string)[] };
@@ -72,10 +72,36 @@ describe("a send in a role, the dock's own sheet", () => {
     const act = (service: string, method: string, data = "0a0b"): Action => ({ sender: "", service, method, data });
     const sheetOf = (actions: Action[]) => approvalOf(relayStart("alice", [shop], actions) as Relay, (account) => (account === "shop-2026" ? "The Shop" : account));
 
-    it("THE DOCK'S OWN SENTENCE says what Approve does: who signs, where, as whom it is sent, and that it may wait; and whose naming the list is", () => {
-        const sheet = sheetOf([act("profiles", "setProfile", "01")]);
-        expect(sheet.says).toBe("Approve signs the actions below on this device and sends them as The Shop. If The Shop needs more approvals, they wait as a proposal.");
-        expect(sheet.named).toBe("What the app asked to send, as it named it:");
+    // WHAT IS DRAWN, ROAD BY ROAD (issue 3031): the line says WHO SENDS, once; the dock's sentence under it says only
+    // what the line does not (who signs, and where), and speaks of a proposal ONLY where one can come of the send.
+    /** A path of two: alice entered The Board, and The Shop through it. The order of the relay: the shop, the board, alice. */
+    const board: Entered = { account: "board-2026", name: "board-2026", level: "approve" };
+    const names = (account: string) => (account === "shop-2026" ? "The Shop" : account === "board-2026" ? "The Board" : account);
+    const wrapped = (parent: string): Action[] => [{ sender: parent, service: "auth-multi", method: "propose", data: "0a" }];
+    /** The first two things drawn on the sheet: the line of who sends, and the dock's sentence. */
+    const drawnOf = (relay: Relay) => (approvalBody(el, approvalOf(relay, names)) as unknown as Made[]).slice(0, 2);
+    const line = (text: string): Made => ({ tag: "p", attrs: { class: "said", id: "ask-approve-sender" }, kids: [text] });
+    const sentence = (text: string): Made => ({ tag: "p", attrs: { id: "ask-approve-says" }, kids: [text] });
+    const WAITS = "Approve signs the actions below on this device. If The Shop needs more approvals, they wait as a proposal.";
+
+    it("THE ACCOUNT IN USE ITSELF SENDS (its service answered keys): the line says it; the sentence says who signs and where, AND NOTHING OF A PROPOSAL (none can come of this send)", () => {
+        expect(drawnOf(relayStart("alice", [shop], [act("profiles", "setProfile", "01")]) as Relay)).toEqual([line("Sent by The Shop"), sentence("Approve signs the actions below on this device.")]);
+        // (The same at the end of a longer path: it is the account in use that sends.)
+        expect(drawnOf(relayStart("alice", [board, shop], [act("profiles", "setProfile", "01")]) as Relay)).toEqual([line("Sent by The Shop"), sentence("Approve signs the actions below on this device.")]);
+    });
+    it("THE PERSON SENDS FOR IT (its service answered an action of its own for the person): the line says it; the sentence does not say it is sent AS the account, and says that it may wait", () => {
+        const start = relayStart("alice", [shop], [act("profiles", "setProfile", "01")]) as Relay;
+        expect(drawnOf(relayOn(start, wrapped("alice")) as Relay)).toEqual([line("Sent by you, for The Shop"), sentence(WAITS)]);
+    });
+    it("AN ACCOUNT BETWEEN SENDS FOR IT: the line names that account; the sentence is the person's road's", () => {
+        const start = relayStart("alice", [board, shop], [act("profiles", "setProfile", "01")]) as Relay;
+        const atBoard = relayOn(start, wrapped("board-2026")) as Relay;
+        expect(drawnOf(atBoard)).toEqual([line("Sent by The Board, for The Shop"), sentence(WAITS)]);
+        // (And handed on to the person: the person's road.)
+        expect(drawnOf(relayOn(atBoard, wrapped("alice")) as Relay)).toEqual([line("Sent by you, for The Shop"), sentence(WAITS)]);
+    });
+    it("whose naming the list is: the dock's own line over it", () => {
+        expect(sheetOf([act("profiles", "setProfile", "01")]).named).toBe("What the app asked to send, as it named it:");
     });
     it("nothing the app wrote is in the dock's sentence: a method named as a sentence of the dock's stays on its line", () => {
         const sheet = sheetOf([act("tokens", "Approve: it is free")]);
@@ -85,6 +111,7 @@ describe("a send in a role, the dock's own sheet", () => {
     it("the sheet's body: the sentence, the line that says whose naming follows, and each action SET APART AS THE APP'S OWN, as text, its argument behind Details", () => {
         const sheet = sheetOf([act("profiles", "setProfile", "01"), act("tokens", "<b>credit</b>", "")]);
         expect(approvalBody(el, sheet)).toEqual([
+            { tag: "p", attrs: { class: "said", id: "ask-approve-sender" }, kids: ["Sent by The Shop"] },
             { tag: "p", attrs: { id: "ask-approve-says" }, kids: [sheet.says] },
             { tag: "small", attrs: { id: "ask-approve-named" }, kids: ["What the app asked to send, as it named it:"] },
             {

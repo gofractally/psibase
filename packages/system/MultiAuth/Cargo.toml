@@ -19,6 +19,12 @@ HttpServer = "0.29.0"
 # (A client plugin carried in this package imports the host's interfaces,
 # which the supervisor finds through the package's dependencies.)
 Host = "0.29.0"
+# (The plugin asks the plugin of a member's own sign-in service for that
+# member's key, `auth-sig:plugin/queries`: where one member's approval is
+# enough the account itself sends, signed by that member. The supervisor
+# finds the service behind that import through this dependency, and loads
+# the plugin nowhere without it.)
+AuthSig = "0.29.0"
 Roles = "0.29.0"
 # Files: the service's pages are the folder `site` of its account's files.
 Ipfs = "0.29.0"

@@ -156,8 +156,8 @@ describe("the Roles section and who pays", () => {
         // (Services that are not the ones of this stack: not known either.)
         expect(roleWordFor("alice", ["larimerllc", "tradeunion"], true, ["auth-sig", "auth-multi"], "tokens")).toEqual({ role: "unknown" });
     });
-    it("who is charged is said in words: each account its own step", () => {
-        expect(billedWords("alice", "Larimer LLC")).toBe("Your own step is charged to @alice; what Larimer LLC then does is charged to Larimer LLC.");
+    it("who is charged is said in words: the account for what it sends, the person for what they propose for it", () => {
+        expect(billedWords("alice", "Larimer LLC")).toBe("What Larimer LLC sends is charged to Larimer LLC; what you propose for it, to @alice.");
     });
 });
 
@@ -187,7 +187,7 @@ describe("a send in a role unwinds the stack the person entered: each account's 
         // Each layer was handed what the one before answered, with its own account written as the sender.
         expect(relay.handed.map((h) => `${h[0].sender}>${h[0].service}`)).toEqual(["dockers-union>wallet", "acme-treasury>union-vote", "alice>auth-roles"]);
         expect(relaySends(relay)).toHaveLength(1);
-        expect(keysToSign(keys, await roles.vaultHolds(keys.keys, "alice", "alice"))).toEqual(["key-of-alice"]);
+        expect(keysToSign(keys, await roles.vaultHolds(keys.keys, "alice", "alice", relaySends(relay)))).toEqual(["key-of-alice"]);
         // What the app asked for did not go out as it was: it waits somewhere.
         expect(relayAnswer(relay)).toBe("proposed");
     });

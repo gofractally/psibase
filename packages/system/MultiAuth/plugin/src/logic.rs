@@ -373,6 +373,12 @@ pub fn is_control(actions: &[Act]) -> bool {
                 .contains(&method_name(&a.method).as_str()))
             || (a.service == "accounts" && method_name(&a.method) == "setAuthServ")
             || (a.service == "transact" && method_name(&a.method) == "runAs")
+            // (Who owns an account under auth-delg: sent as an account this
+            // one owns, it is put to this account. By the method's number,
+            // as the service compares it: an app names it `setOwner`, the
+            // chain keeps it in small letters.)
+            || (a.service == "auth-delg"
+                && MethodNumber::from(a.method.as_str()) == MethodNumber::from("setOwner"))
     })
 }
 
@@ -416,6 +422,267 @@ pub fn key_members(record: &Value) -> Vec<(String, Vec<u8>)> {
         })
         .filter(|(service, key)| !service.is_empty() && !key.is_empty())
         .collect()
+}
+
+// ---------------------------------------------------------------------------
+// THE ROAD OF A SEND (gofractally/psibase#3031). The owner's rule: a direct
+// send when one person's signatures are enough; a staged proposal only when
+// several must approve.
+//
+// Where the next account toward the person is a member whose ONE approval
+// the record takes for these actions, the account itself sends them as they
+// are, signed with that member's own sign-in key: no page, no reason, no
+// stored proposal. The service accepts it (`checkAuthSys`: an approving
+// account member is satisfied by a claim its own auth service accepts).
+// Everywhere else the road is the proposal's, as before.
+
+/// The auth service of an account that signs in with one key of its own. A
+/// member under it is the one kind whose own key this plugin can name: that
+/// service keeps the member's key record in the open, and its plugin makes
+/// the proof.
+pub const SIGN_IN_SERVICE: &str = "auth-sig";
+/// Where that service's plugin is asked for a proof: the plugin and the
+/// interface every auth service's plugin has for the transaction's plugin.
+pub const AUTH_PLUGIN: &str = "plugin";
+pub const USER_AUTH_HOOK: &str = "transact-hook-user-auth";
+/// The plugin that puts a transaction together: it alone is answered a claim
+/// or a proof.
+pub const TRANSACT: &str = "transact";
+
+/// A key as a claim names it: the verify service, and the key as that
+/// service reads it.
+pub type Key = (String, Vec<u8>);
+
+/// What `record(account)` is asked for where the road is decided.
+pub const RECORD_ROAD_FIELDS: &str =
+    "members { account keyService key level } approvalsNeeded controlNeeded membersHidden";
+
+/// What the decisions below read outside themselves, so that a test can play
+/// the host.
+pub trait Reads {
+    /// The record of `account` (`RECORD_ROAD_FIELDS`) as the service answers
+    /// whoever is signed in. None: it was not answered.
+    fn record(&mut self, account: &str) -> Option<Value>;
+    /// How many of these keys the device's vault holds.
+    fn vault_holds(&mut self, keys: &[Key]) -> u8;
+    /// The auth service of `account` as the chain says it now. None: there is
+    /// no such account, or it was not answered.
+    fn auth_service(&mut self, account: &str) -> Option<String>;
+    /// The sign-in key of `account`, an account under `SIGN_IN_SERVICE`, as
+    /// that service gives it for a claim. None: it has none, or it was not
+    /// answered.
+    fn sign_in_key(&mut self, account: &str) -> Option<Key>;
+    /// The level the service says of `person` in `account` (`mayAct`). None:
+    /// it does not say it to whoever asks.
+    fn level(&mut self, account: &str, person: &str) -> Option<String>;
+    /// The account signed in here, as the host says it to this plugin.
+    fn signed_in(&mut self) -> Option<String>;
+}
+
+/// Whether `member` ALONE satisfies `record` for `actions`: these actions
+/// need ONE approval by the record's own number for them (the control number
+/// where one of them changes who controls the account), and `member` is one
+/// of its approving account members. With no action: for an action that
+/// changes nothing of control.
+pub fn approves_alone(record: &Value, member: &str, actions: &[Act]) -> bool {
+    // (By number, as everywhere: an account may be said by name or as the
+    // text of its number.)
+    let Some(member) = account_number(member) else {
+        return false;
+    };
+    needed_for(record, actions) == 1
+        && record["members"].as_array().into_iter().flatten().any(|m| {
+            m["level"] == "approve"
+                && m["account"].as_str().and_then(account_number) == Some(member)
+        })
+}
+
+/// What `wrap` answers before the person said anything on a page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Road {
+    /// THE ACCOUNT ITSELF SENDS the actions as they are, signed with `needed`
+    /// of `keys`.
+    Keys { keys: Vec<Key>, needed: u8 },
+    /// Nothing is sent: why.
+    Refused(String),
+    /// BY PROPOSAL: the person is asked on the service's own page first.
+    Ask,
+    /// The next account toward the person is no account's name: nothing was
+    /// read with it.
+    NoSuchName,
+}
+
+/// THE ROAD of what `account` is to send, `parent` being the next account
+/// toward the person (none: there is nobody further).
+pub fn road<R: Reads>(reads: &mut R, account: &str, parent: Option<&str>, actions: &[Act]) -> Road {
+    let record = reads.record(account);
+    // The account's own keys, where this device holds enough of them: then
+    // it ends here and nothing is proposed.
+    if let Some(record) = &record {
+        let keys = key_members(record);
+        let needed = needed_for(record, actions);
+        if needed > 0 && keys.len() >= needed as usize && reads.vault_holds(&keys) >= needed {
+            return Road::Keys { keys, needed };
+        }
+    }
+    let Some(parent) = parent else {
+        return Road::Refused(format!(
+            "{account} sends by proposal, and nobody is there to propose it."
+        ));
+    };
+    if account_number(parent).is_none() {
+        return Road::NoSuchName;
+    }
+    // ONE PERSON'S SIGNATURE IS ENOUGH: the member's own sign-in key, needed
+    // once. Only for a member that signs in with one key of its own; any
+    // other goes by proposal, as before.
+    if let Some(record) = &record {
+        if approves_alone(record, parent, actions)
+            && reads.auth_service(parent).as_deref() == Some(SIGN_IN_SERVICE)
+        {
+            if let Some(key) = reads.sign_in_key(parent) {
+                return Road::Keys {
+                    keys: vec![key],
+                    needed: 1,
+                };
+            }
+        }
+    }
+    // BY PROPOSAL, which the next account toward the person makes. The
+    // proposer's level, where the service tells it to this person (it tells
+    // a person about itself and a member about anybody). Where it does not,
+    // the chain has the last word when the proposal arrives.
+    if let Some(level) = reads.level(account, parent) {
+        if let Some(reason) = level_refusal(&level, account) {
+            return Road::Refused(reason);
+        }
+    }
+    Road::Ask
+}
+
+// THE CLAIM AND THE PROOF OF A SEND AS THE ACCOUNT. The transaction's own
+// plugin asks the SENDER's auth plugin for them; for a shared account that
+// is this plugin, which has no key. No action is in sight there (a name, and
+// for the proof a hash): which actions go this road was decided in `road`,
+// and the chain holds each action to the record's number for it.
+
+/// Why a claim or a proof is not given.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refusal {
+    /// The caller is not the transaction's own plugin: nothing was read.
+    NotTransact,
+    /// Nobody signs for the account: why, in words.
+    Nobody(String),
+}
+
+/// WHO SIGNS A SEND AS `account`: THE ACCOUNT SIGNED IN HERE, and only where
+/// the record takes its one approval for a send and it signs in with one key
+/// of its own. Asked by anybody but the transaction's own plugin (`caller`:
+/// the host's own stamp of who calls): refused, and nothing is read.
+fn who_signs<R: Reads>(reads: &mut R, caller: &str, account: &str) -> Result<String, Refusal> {
+    if caller != TRANSACT {
+        return Err(Refusal::NotTransact);
+    }
+    let nobody = |why: String| Err(Refusal::Nobody(why));
+    // (Nothing is asked with a name that is no account's.)
+    if account_number(account).is_none() {
+        return nobody(format!("{account:?} is not an account."));
+    }
+    let Some(member) = reads
+        .signed_in()
+        .filter(|name| account_number(name).is_some())
+    else {
+        return nobody(format!("Nobody is signed in here to sign for {account}."));
+    };
+    let alone = reads
+        .record(account)
+        .is_some_and(|record| approves_alone(&record, &member, &[]));
+    if !alone {
+        return nobody(format!(
+            "{account} is not sent with the one signature of {member}: it sends by proposal."
+        ));
+    }
+    if reads.auth_service(&member).as_deref() != Some(SIGN_IN_SERVICE) {
+        return nobody(format!("{member} does not sign in with a key of its own."));
+    }
+    Ok(member)
+}
+
+/// THE CLAIM of a send as `account`: the signer's OWN sign-in key, as its
+/// own service gives it, and no other key.
+pub fn claim_for<R: Reads>(reads: &mut R, caller: &str, account: &str) -> Result<Key, Refusal> {
+    let member = who_signs(reads, caller, account)?;
+    reads
+        .sign_in_key(&member)
+        .ok_or_else(|| Refusal::Nobody(format!("{member} has no sign-in key.")))
+}
+
+/// What is asked of the signer's own sign-in service for the proof.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProofAsk {
+    pub service: String,
+    pub plugin: String,
+    pub interface: String,
+    /// Under whose name it is asked: the signer's.
+    pub account: String,
+    pub hash: Vec<u8>,
+}
+
+/// THE PROOF of a send as `account` is passed to the plugin of the signer's
+/// own sign-in service UNDER THE SIGNER'S NAME, the hash AS IT WAS GIVEN.
+/// Refused exactly where the claim is.
+pub fn proof_ask<R: Reads>(
+    reads: &mut R,
+    caller: &str,
+    account: &str,
+    hash: &[u8],
+) -> Result<ProofAsk, Refusal> {
+    let member = who_signs(reads, caller, account)?;
+    Ok(ProofAsk {
+        service: SIGN_IN_SERVICE.to_string(),
+        plugin: AUTH_PLUGIN.to_string(),
+        interface: USER_AUTH_HOOK.to_string(),
+        account: member,
+        hash: hash.to_vec(),
+    })
+}
+
+/// The one ask the hook makes beyond its reads: THE PROOF ITSELF, of the
+/// plugin of the signer's own sign-in service.
+pub trait Proves: Reads {
+    type Error;
+
+    /// The proof `ask` names, with the claim the transaction's plugin handed
+    /// back. Only `proof_for` asks it.
+    fn prove(
+        &mut self,
+        ask: &ProofAsk,
+        claim: Option<&Key>,
+    ) -> Result<Option<Vec<u8>>, Self::Error>;
+}
+
+/// Why no proof is answered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NoProof<E> {
+    /// Refused here: NO PROOF WAS ASKED FOR.
+    Refused(Refusal),
+    /// It was asked for, and the asking failed.
+    Failed(E),
+}
+
+/// THE PROOF of a send as `account`. THE SIGN-IN SERVICE IS ASKED ONLY AFTER
+/// the caller and the signer are settled (`proof_ask`): for a caller that is
+/// not the transaction's own plugin, and wherever nobody signs for the
+/// account, nothing is asked of it at all, so nothing is signed.
+pub fn proof_for<H: Proves>(
+    host: &mut H,
+    caller: &str,
+    account: &str,
+    hash: &[u8],
+    claim: Option<&Key>,
+) -> Result<Option<Vec<u8>>, NoProof<H::Error>> {
+    let ask = proof_ask(host, caller, account, hash).map_err(NoProof::Refused)?;
+    host.prove(&ask, claim).map_err(NoProof::Failed)
 }
 
 /// What `working(account, hash)` is asked with: 64 hex digits of

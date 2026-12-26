@@ -5,6 +5,7 @@ world impl {
     include host:client/imports;
     include host:http/imports;
     include host:crypto/imports;
+    include host:accounts/imports;
     include permissions:plugin/imports;
     include virtual-server:plugin/imports;
 

@@ -8,9 +8,23 @@
 // account's people is looking.
 //
 // WHAT DOES NOT CHANGE: whose token the app's queries carry, whose keys sign,
-// whose consent and standing permissions are checked, who pays: the PERSON's,
-// as the frame read them from the key store. "Told" is a name handed to the
-// plugin and its page; it opens nothing.
+// whose consent and standing permissions are checked: the PERSON's, as the
+// frame read them from the key store. "Told" is a name handed to the plugin
+// and its page; it opens nothing, and an app never signs in a role by itself.
+//
+// WHO SENDS, AND WHO PAYS, WHAT IS SENT IN A ROLE (the owner's rule: direct
+// send when one person's signatures are enough, a proposal when several must
+// approve). The dock unwinds the send through the auth plugin of each account
+// on the stack (`wrap`), and only the dock's own send reaches the vault
+// (roles-wire.ts `whyNotSent`):
+//   - the account's own auth service, step by step up its owners, answers
+//     KEYS the person holds: ONE transaction whose every action is SENT BY
+//     THE ENTERED ACCOUNT, as its app made them, signed with the person's own
+//     key. The account is billed. The chain passes the question up the owners
+//     (`auth-delg::checkAuthSys`) with that one claim.
+//   - a step says several must approve: nothing is signed as the account. The
+//     PERSON sends that layer's own action (a proposal), and pays for it.
+// The key is the person's either way: there is no other in the vault.
 //
 // WHO SAYS A ROLE IS IN USE: the dock's page, on its own channel, for the
 // account it is signed in as (frame.ts `roles-use`). It names the role account
@@ -36,6 +50,13 @@ export type Acting = {
     stack: readonly string[];
     /** The auth services, read from the chain: `auth[0]` the person's own, `auth[i + 1]` that of `stack[i]`. */
     auth: readonly string[];
+    /**
+     * THE LEVEL EACH RUNG WAS CONFIRMED AT, as its own auth service's plugin said it for the one who entered it when
+     * the dock said this role (`levels[i]` of `stack[i]`; undefined: none was kept). View is enough to enter an
+     * account and read as it; ONLY "approve" LETS ANYTHING BE SIGNED AS IT (roles-wire.ts `whyNotSent`). Of this
+     * entered role only: gone with it, kept nowhere else.
+     */
+    levels: readonly (string | undefined)[];
 };
 
 /**
@@ -48,11 +69,13 @@ export type Acting = {
 const ACCOUNT = accountNamePattern;
 const SERVICE = appNamePattern;
 
-/** A stack and the services read for it, read strictly; undefined: no role is in use (or it is not one). */
-export const actingOf = (person: string, stack: unknown, auth: unknown): Acting | undefined => {
+/** A stack, the services read for it and the level each rung's service said, read strictly; undefined: no role is in use (or it is not one). */
+export const actingOf = (person: string, stack: unknown, auth: unknown, levels?: unknown): Acting | undefined => {
     if (!ACCOUNT.test(person) || !Array.isArray(stack) || stack.length === 0 || stack.length > 8 || !stack.every((a): a is string => typeof a === "string" && ACCOUNT.test(a) && a !== person)) return undefined;
     if (!Array.isArray(auth) || auth.length !== stack.length + 1 || !auth.every((a): a is string => typeof a === "string" && SERVICE.test(a))) return undefined;
-    return { person, account: stack[stack.length - 1], stack: [...stack], auth: [...auth] };
+    // (Levels that are not one for each rung, or not a level: none is kept, and nothing is signed as any rung.)
+    const said: unknown[] = Array.isArray(levels) && levels.length === stack.length ? levels : [];
+    return { person, account: stack[stack.length - 1], stack: [...stack], auth: [...auth], levels: stack.map((_, i) => (said[i] === "view" || said[i] === "propose" || said[i] === "approve" ? said[i] : undefined)) };
 };
 
 /**
@@ -143,11 +166,12 @@ export const stackVerdict = (own: Read<string | undefined>, rungs: readonly Read
 
 /**
  * WHERE A CLIENT PLUGIN'S TRANSACTION GOES. `told`: the plugin that made it was told a role account (so what it
- * packed names that account). `dock`: what the dock answered when asked whether a role is in use (undefined: it did
- * not answer).
+ * packed names that account). `dock`: what the dock answered when asked whether a role is in use (undefined: NOBODY
+ * WAS ASKED, because no dock stands above this frame's page: roles-submit.ts `askedFor`). A dock that was asked and
+ * did not answer is not asked of here: nothing is sent, whatever the plugin was told (roles-submit.ts `sendOrHand`).
  *   "sign"     no role anywhere: signed with the person's key, as ever
  *   "dock"     the dock unwinds it through the role's auth service (`wrap`); nothing is signed here
- *   "nothing"  the two disagree, or the dock did not answer for a plugin that was told a role: NOTHING is sent.
+ *   "nothing"  the two disagree, or nobody was asked for a plugin that was told a role: NOTHING is sent.
  *              What a plugin made as a role never reaches the vault with the person's key as if it were the role's.
  */
 export const whereItGoes = (told: boolean, dock: boolean | undefined): "sign" | "dock" | "nothing" => (told ? (dock === true ? "dock" : "nothing") : dock === true ? "nothing" : "sign");
@@ -171,6 +195,8 @@ export const SUPERVISOR_CALLER = "supervisor";
  * `caller`: who calls, from the host's own call stack; the supervisor's OWN reads (who signs, whose token, whose
  * session) keep meaning the person and are never answered here. `told`: undefined, no role for this call (everything
  * runs as ever); else the account told, or `{ as: undefined }` where a role is in use and the dock named none.
+ * `sendAs`: set for the one call that is the dock's own send as an account the person entered; the transaction's own
+ * plugin, and no other caller, is then answered that account.
  *
  * Answers: `run` (the accounts plugin answers, as ever); `answer` with the value; `refuse` (the call fails: rather
  * nothing than the person).
@@ -180,17 +206,22 @@ export const legacySaid = (
     told: { as: string | undefined } | undefined,
     intf: string | undefined,
     method: string,
+    sendAs?: string,
 ): { do: "run" } | { do: "answer"; value: unknown } | { do: "refuse"; why: string } => {
-    if (!told || caller === SUPERVISOR_CALLER) return { do: "run" };
+    if (caller === SUPERVISOR_CALLER) return { do: "run" };
+    // (THE TRANSACTION'S OWN MACHINERY, `transact`: it asks who is signed in, makes that account the sender of what
+    // is added, and has that account's own auth plugin name the claim and make the proof. THAT IS THE PERSON, in a
+    // role too, for every call but one: THE DOCK'S OWN SEND AS AN ACCOUNT THE PERSON ENTERED (`sendAs`: supervisor.ts
+    // `rolesSend`, after roles-wire.ts `whyNotSent`; set by nothing an app or a plugin can reach). Then it is answered
+    // THAT ACCOUNT, so the transaction's actions are the account's and the claim comes from the account's own auth
+    // service, which passes the question to its owner's. An app's call in a role is captured before it is signed or
+    // pushed (supervisor.ts `roleCapture`) and is answered the person here, as ever.)
+    if (caller === TRANSACT_CALLER) return sendAs !== undefined && intf === "api" && method === "get-current-user" ? { do: "answer", value: sendAs } : { do: "run" };
+    if (!told) return { do: "run" };
     // (THE HOST'S OWN PLUGINS, `host:*`: they carry a plugin's request to the node and pick WHOSE TOKEN it bears.
     // Token, keys and consent stay the person's in a role, so they are answered as ever. Seen on a chain: answered
     // the role account, a layer's own plugin's query went out with no token at all, "sign-in required".)
     if (caller === HOST_CALLER) return { do: "run" };
-    // (THE TRANSACTION'S OWN MACHINERY, `transact`: it asks who signs, and loads that account's auth plugin. Who
-    // signs is the person, in a role too; a captured transaction is stopped before it is signed or pushed
-    // (supervisor.ts `roleCapture`), and the dock names its sender. Seen on a chain: answered the role account, it
-    // went for the role's auth plugin, which the call had not loaded, and the page's call failed before the capture.)
-    if (caller === TRANSACT_CALLER) return { do: "run" };
     const no = (why: string) => ({ do: "refuse" as const, why });
     if (intf === "api" && method === "is-logged-in") return { do: "run" };
     // (`admin`: the accounts plugin itself answers only the network's own privileged plugins there, which keep the

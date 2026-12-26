@@ -42,8 +42,11 @@ pub fn is_sequence_refusal(text: &str) -> bool {
 }
 
 /// SEQUENCED where the first action is sent by the account this browser is
-/// signed in as: a person's account, whose key may ask before it signs,
-/// and that can take longer than the ten seconds of the other mode. HASH
+/// signed in as (as the host says it for this transaction: the person, or
+/// in the dock's own send the account the person entered, which is then
+/// the sender and has the sequence): an account whose key may ask before
+/// it signs, and that can take longer than the ten seconds of the other
+/// mode. HASH
 /// otherwise: the first action's sender was set by a plugin (the invite
 /// plugin's sender hook: the account every invited visitor sends from) or
 /// nobody is signed in. Such an account is sent from by many at once, who
