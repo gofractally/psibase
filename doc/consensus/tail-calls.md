@@ -3,7 +3,9 @@
 A service may use the two tail-call instructions of WebAssembly, `return_call` and
 `return_call_indirect`, where its code is stored under code version 2 (`vmVersion` 2). Version 2
 is version 1 with these two instructions and nothing else. Nothing changes for code stored under
-versions 0 and 1 (gofractally/psibase#2260).
+versions 0 and 1 (gofractally/psibase#2260): what is admitted, what it costs and what the budget
+does are what they were. One number of their engines is new, a limit of the native stack that
+no run is meant to meet (section 5).
 
 This page is the rule: what is admitted, what a function costs, what the stack budget does at a
 tail call, and why the native stack stays bounded. `vectors/tail-calls.json` holds the modules
@@ -77,7 +79,8 @@ stored, so that no block can lead to an account that verify mode cannot run:
      function that applies a delta, with deltas the test makes. The test in which one node
      joins another's chain by deltas, `the_fallback_case_both_nodes_run` of
      `rust/node/psinode/tests/delta_join.rs`, does not pass on the branch this is built on,
-     for a reason that is not this rule; so the refusal is not shown from node to node.)
+     for a reason that is not this rule, as section 9 says; so the refusal is not shown from
+     node to node.)
   4. The verify services a header names. A header that changes the verify services
      (`newConsensus.services`, their code in `authCode`) makes the node write rows flagged for
      verify mode into the database that block signatures are checked with, before the block is
@@ -98,6 +101,22 @@ stored, so that no block can lead to an account that verify mode cannot run:
     name is stored, if the signed checksum covers it, and for that row the refusal of verify
     mode, below, is the lock that is live.
   - This is read from the code of the two loaders; no test loads such a snapshot.
+- THE NODE'S OWN CODE TABLE IS NOT UNDER THIS RULE. A node has a code table of its own beside
+  the chain's (in its database `nativeSubjective`): the services of the node itself, and code
+  the node runs in place of a chain service's where it answers for itself. The rows there are
+  written by the node's own services and are in no block, header or delta (and a part of a
+  snapshot that names that database is refused). Their write check asks the row's form and its
+  key and nothing else: no version is refused there, with the verify flag or without it. What
+  holds:
+  - Verify mode never reads that table. The node looks there for an account's code only in
+    the modes that are a node's own (a query, a callback); verify mode is not one of them and
+    reads the chain's table alone.
+  - Of a row found there the node keeps two flags, `isPrivileged` and `isReplacement`: the
+    verify flag on a row of the node's own table means nothing.
+  - So code of version 2 in that table runs, with tail calls, on that node, in those modes,
+    and nothing of consensus reads it.
+  - Read from the code (`get_code` of the execution context, `verify_write_subjective`); no
+    test writes such a row.
 - IS A HEADER'S LIST OF VERIFY SERVICES CHECKED AGAINST THE STORED CODE WHEN ITS BLOCK IS RUN?
   Yes, through the block's id. A node that runs a block takes no list from the header: it makes
   the list from the code rows of its own state that have the flag, and the id of the block it
@@ -314,56 +333,84 @@ byte of cost; this work does not touch that and does not prove it (see NOT SHOWN
 term is new, and the node gives it room of its own.
 
 THE LIMITS, AND THE ARITHMETIC THEY ARE MADE BY. `C` is the largest `max_stack_bytes` a chain
-may set, 16 MiB.
+may set, 16 MiB. The engines of every version have the same two figures:
 
-| | Versions 0 and 1, as before | Version 2 |
+| | Every version | Versions 0 and 1 before; the node program written in C++ |
 |---|---|---|
-| The limit of one entry into a service | 128 MiB = 8 x `C` | 160 MiB = 8 x `C` + 2 x `C` |
-| Native bytes an entry has for a byte of budget | 8 | 10: 8 for ordinary frames, 2 for `room` |
-| The stack the engine is given | 256 MiB = 16 x `C` | 288 MiB = 16 x `C` + 2 x `C` |
+| The limit of one entry into a service | 160 MiB = 8 x `C` + 2 x `C` | 128 MiB = 8 x `C` |
+| Native bytes an entry has for a byte of budget | 10: 8 for ordinary frames, 2 for `room` | 8 |
+| The stack a thread maps | 288 MiB = 16 x `C` + 2 x `C` | 256 MiB = 16 x `C` |
 
-- ONE ENTRY. The engine has one limit for the native stack: each time the host enters an
-  instance that is not running, the code of that entry traps with `stack overflow` once the
-  machine's stack is more than the limit below where the entry began (a call back into a
-  running instance stays under the limit of its first entry). The budget in use inside one
-  entry is at most `max_stack_bytes`, so at most `C`. Ordinary frames, at 8 native bytes for a
-  byte of cost, then take at most 8 x `C` = 128 MiB: the limit of versions 0 and 1, unchanged.
-  `room` takes at most 2 x the budget in use (the bound above), so at most 2 x `C` = 32 MiB.
-  The limit of version 2 is the sum, 160 MiB. So by construction a tail call cannot bring an
-  entry to the native limit before the budget: what ordinary frames are given, 8 for a byte of
-  budget, is the same under every version, and all the room tail calls can take is given
-  beside it.
+- ONE ENTRY, AND THE SPAN UNDER ITS LIMIT. The engine has one limit for the native stack. Each
+  time the host enters an instance that is not running, the code of that instance traps with
+  `stack overflow` once the machine's stack is more than the limit below where that entry
+  began. A call back into an instance that is running sets no limit: the instance runs on
+  under the limit of its FIRST entry. So what lies under one limit is a SPAN of the stack:
+  from where an instance was first entered down to its deepest frame, with the frames of that
+  instance in every entry, the frames of every service called in between, of whatever
+  version, and the host's frames between them.
+  - The functions live in a span belong to one transaction, and the budget is one number for
+    all of them (NESTED ENTRIES, below): their costs together are at most `max_stack_bytes`,
+    so at most `C`. Their ordinary frames, at 8 native bytes for a byte of cost, take at most
+    8 x `C` = 128 MiB. Their `room` takes at most 2 x the budget in use (the bound above), so
+    at most 2 x `C` = 32 MiB. The limit is the sum, 160 MiB.
+  - It is the limit of the engines of EVERY version, not of version 2's alone, because the
+    `room` is in the span whichever version the instance first entered is of. A service of
+    version 1 calls one of version 2, which calls it back: after the call back the service of
+    version 1 runs under a limit that began above the frames of version 2 and the `room` of
+    its tail calls. With 128 MiB for versions 0 and 1, that span had 96 MiB for ordinary
+    frames where 128 are meant. With 160 MiB for all, what ordinary frames are given, 8 for a
+    byte of budget, is the same in every span, and all the room tail calls can take is given
+    beside it.
+  - Held by `a_call_back_runs_under_the_limit_of_its_first_entry_the_same_for_every_version`,
+    on engines given a small stack (18 parts of 256 KiB) and a budget that does not run out:
+    an instance of version 0, 1 or 2 calls one of another version, which calls it back; the
+    instance called back goes down until the engine stops it, and that is 10 parts below
+    where its first entry began, with the frames of the other instance in between.
+  - What this arithmetic does not count is the host's own frames in a span: NOT SHOWN, below.
+- WHAT THAT CHANGES FOR VERSIONS 0 AND 1: one number of their engines, the limit of one entry,
+  160 MiB where it was 128. (The stack their engines are given is written as 288 MiB where
+  it was 256: the stack a thread mapped already, whichever engine it entered first.) The
+  limit is given to an engine when it is made and is no part of the code it compiles: the
+  same code is compiled (the test
+  `a_module_without_tail_calls_compiles_alike_with_the_proposal_on_and_off` compiles under
+  another limit as well), and the keys of stored artifacts are what they were. A run can end
+  differently for it only if it met 128 MiB of native stack before its budget, which the
+  margin of 8 is there to exclude (NOT SHOWN). The node program written in C++ has 128 MiB
+  (section 10): until it has 160, such a run ends on that program and goes on on the Rust
+  node, a disagreement of the kind the next point describes, between the two programs where
+  it was between two machines.
 - BOTH OVERFLOWS READ THE SAME. Running out of budget and meeting the native limit are the
   same trap, with the same words (`stack overflow`): nothing in the outcome of a transaction
   says which one it was. A run that met the native limit first on one machine and the budget
   first on another would end at different depths on the two, and be a disagreement nobody is
   told of. That is why the native limit has to be the one that is never met first, and why
   it is made by arithmetic from the bound and not by measuring frames.
-- NESTED ENTRIES SHARE THE MAPPED STACK. A thread maps one stack for its outermost entry. A
-  service that calls another service enters it on the same stack, below its own frames and the
-  host's, and that entry has a limit of its own from where it began. So the limits of the
-  entries do not bound the whole: three entries of 128 MiB do not fit in 256 MiB, and never
-  did. What bounds the whole is the budget, which is ONE number for all the nested entries of
-  a transaction: an entry is given what its caller had left, less 4,096. Over every entry on
-  the thread together, the costs of the live functions are at most `C`: their ordinary frames
-  take at most 8 x `C` = 128 MiB, and their `room` at most 2 x `C` = 32 MiB. The stack of
-  versions 0 and 1 is 256 MiB: the 128 MiB, and 128 MiB more for all else that is on it (the
-  frames of the host between the entries are). With version 2 it is 288 MiB: the same two, and
-  the 32 MiB of `room`. A thread maps its stack at 288 MiB whichever version is entered first,
-  because a service of version 1 may call one of version 2. Below it is a guard page: running
-  into it is a fault that ends the process, not a trap.
-- THE NODE'S CHECK. Before it runs code the node holds `max_stack_bytes` x 8 (10 for code of
-  version 2) to be at most the limit of one entry, else `max_stack_bytes is larger than the
-  wasmtime engine's native stack allows`. Under both versions that says `max_stack_bytes` is at
-  most `C`, which the ceiling of that limit says already where a chain sets it: the check
-  refuses only a setting that came into a state without the ceiling being asked (as with a
-  snapshot). The node's test `a_budget_above_the_ceiling_runs_no_code` writes one into a
-  database and sees code of version 1 and of version 2 run at `C` and not one byte above.
+- NESTED ENTRIES SHARE THE MAPPED STACK AND ONE BUDGET. A thread maps one stack for its
+  outermost entry. A service that calls another service enters it on the same stack, below
+  its own frames and the host's. The budget is ONE number for all of them: where a service
+  calls another, the host takes 4,096 from what the calling service has left and the service
+  entered starts from the remainder (the same where the host enters `psibase_alloc`). So over
+  every entry on the thread together the costs of the live functions are at most `C`: their
+  ordinary frames take at most 8 x `C` = 128 MiB and their `room` at most 2 x `C` = 32 MiB.
+  The stack is 288 MiB: those 160 MiB, and 128 MiB more for all else that is on it (the
+  frames of the host between the entries are). It is the same whichever version is entered
+  first. The limits of the entries are NOT what bounds the whole: each counts from where its
+  own instance was first entered, wherever on the stack that was, so they add up to nothing
+  (three limits of 160 MiB do not fit in 288 MiB, as three of 128 did not fit in 256). Only
+  the budget bounds the sum, and NOT SHOWN says what that rests on.
+- THE NODE'S CHECK. Before it runs code, of any version, the node holds `max_stack_bytes` x 10
+  to be at most the limit of one entry, else `max_stack_bytes is larger than the wasmtime
+  engine's native stack allows`. That says `max_stack_bytes` is at most `C`, which the ceiling
+  of that limit says already where a chain sets it: the check refuses only a setting that came
+  into a state without the ceiling being asked (as with a snapshot). The node's test
+  `a_budget_above_the_ceiling_runs_no_code` writes one into a database and sees code of
+  version 1 and of version 2 run at `C` and not one byte above.
 - Each constant is held to its formula by the unit tests of the engine's configuration
   (`the_stack_ceiling_fits_the_native_stack`,
-  `an_engine_with_tail_calls_is_given_the_larger_native_stack`): `C` to the ceiling admission
-  has for `max_stack_bytes`, the limits and the mapped stack to the products above, and the
-  engines to the limits.
+  `every_engine_has_the_one_stack_and_the_one_limit_of_an_entry`): `C` to the ceiling
+  admission has for `max_stack_bytes`, the limit and the stack to the products above, and the
+  engines of every version to both.
 
 The three statements the bound rests on, each about the code an engine compiles to:
 
@@ -444,16 +491,19 @@ WHAT IS PROVEN, WHAT IS ARGUED, WHAT IS MEASURED:
   the callee of the `tail` convention removes its own stack arguments, the arguments are laid
   out as said above, and code after an instruction that ends reachable code is not compiled.
   A second engine has to establish them for itself.
-- MEASURED, on aarch64 and on no other architecture, on the modules of the test
+- MEASURED, on aarch64 and on x86_64, on the modules of the test
   (`rust/node/psizam/tests/tail_calls.rs`; the modules are the test's own, not the vectors').
-  X86_64 HAS NOT RUN. The tests hold what they measure on whatever machine runs them, the
-  layout above included, so they are the measure for x86_64 too, and they have to pass there
-  before a node on it takes code of version 2. In `rust/node`:
+  The tests hold what they measure on whatever machine runs them, the layout above included,
+  so they are the measure for both. They have to pass on an architecture before a node on it
+  takes code of version 2, and again there after every change of the engine or of the
+  compiler. In `rust/node`:
 
       cargo test --locked -p psizam --features psizam/engine --lib --test tail_calls -- --nocapture
 
   (`--nocapture` prints what each call measured.) A machine that is neither is refused by the
-  test: the layout was not read for it.
+  test: the layout was not read for it. ON X86_64 the tests ran and passed on 26 December
+  2026, at commit `07fd22f741` of the branch this is built on, on an x86_64 Linux machine with
+  rustc 1.100.0; what they measured there is below, beside aarch64.
   - (N1), `a_chain_of_tail_calls_uses_the_native_stack_of_one_function`: the machine's stack
     pointer inside a function reached through 1,000,000 tail calls is the one after a single
     tail call, also where the functions of the chain have different parameter lists; through
@@ -465,37 +515,66 @@ WHAT IS PROVEN, WHAT IS ARGUED, WHAT IS MEASURED:
     most `2 x P + 16`), and never higher. The function that makes the tail call holds 150
     values across calls, so that its own frame is more than that bound (the test holds that it
     is, by the same function making a call): were its frame left behind, neither could hold.
-    What the layout gives on each machine, what was measured (on aarch64), and the bound:
+    What the layout gives and what was measured, each on aarch64 and on x86_64, and the bound:
 
-    | Function entered | `P` | aarch64 | x86_64 | Measured | `2 x P + 16` | By a call |
-    |---|---|---|---|---|---|---|
-    | 40 i64 | 320 | 304 | 304 | 304 | 656 | 1,536 |
-    | i64, 24 i32, 24 f32, 4 f64, 2 v128 | 264 | 368 | 368 | 368 | 544 | 1,600 |
-    | 64 i32 | 256 | 496 | 496 | 496 | 528 | 1,728 |
-    | 40 i64, through `return_call_indirect` | 320 | 304 | 304 | 304 | 656 | 1,536 |
-    | 4 i32 | 16 | 16 | 16 | 16 | 48 | 1,248 |
-    | 41 i64, returning 16 i64 | 328 | 304 | 320 | 304 | 672 | 1,616 |
-    | 3 i32, returning 16 i64 | 12 | 0 | 16 | 0 | 40 | 1,312 |
+    | Function entered | `P` | Layout | Measured | `2 x P + 16` | By a call |
+    |---|---|---|---|---|---|
+    | 40 i64 | 320 | 304, 304 | 304, 304 | 656 | 1,536, 1,536 |
+    | i64, 24 i32, 24 f32, 4 f64, 2 v128 | 264 | 368, 368 | 368, 368 | 544 | 1,600, 1,600 |
+    | 64 i32 | 256 | 496, 496 | 496, 496 | 528 | 1,728, 1,728 |
+    | 40 i64, through `return_call_indirect` | 320 | 304, 304 | 304, 304 | 656 | 1,536, 1,552 |
+    | 4 i32 | 16 | 16, 16 | 16, 16 | 48 | 1,248, 1,248 |
+    | 41 i64, returning 16 i64 | 328 | 304, 320 | 304, 320 | 672 | 1,616, 1,632 |
+    | 3 i32, returning 16 i64 | 12 | 0, 16 | 0, 16 | 40 | 1,312, 1,328 |
 
-    (40 i64: 36 on the stack and the budget are 296, rounded 304. The two that return sixteen
-    i64 are passed a pointer to their results; x86_64 gives it a register an argument would
-    have had. "By a call": how much lower the function runs when the function that reaches it
-    calls it, with its own frame in place.)
+    (In each pair the first is aarch64, the second x86_64. 40 i64: 36 on the stack and the
+    budget are 296, rounded 304. The two that return sixteen i64 are passed a pointer to their
+    results; x86_64 gives it a register an argument would have had. "By a call": how much
+    lower the function runs when the function that reaches it calls it, with its own frame in
+    place.)
   - What a tail call added is, in each of the seven, within 2 native bytes for a byte of the
     budget then in use, less 16: the 2 that the engines of version 2 are given for `room`.
   - (N2'), `a_tail_call_the_cost_does_not_count_takes_no_room`: a function with a tail call
     into the function of 40 i64 after its `return` runs exactly where the same function without
     that tail call runs. With the same tail call where it can be reached, and not made, it runs
-    320 bytes lower (304 are the arguments as laid out; the rest is what differs between two
-    functions that are not the same), of the 656 that (N2) allows: the room is kept while the
-    function is live.
-- NOT SHOWN, and not changed by this work: that an ordinary frame, on every machine and for
-  every admitted function, takes at most 8 native bytes for each byte of its cost. That is the
-  margin the node relies on for all code, with or without tail calls; gofractally/psibase#2279
-  is where it is followed. Nothing here holds the 8: the frames these tests run take less than
-  2, and no test that measures a few frames can fail for it, so the tests no longer assert a
-  ratio for ordinary frames. What is held is what tail calls add, and the arithmetic that puts
-  it beside the 8 and not inside it.
+    320 bytes lower on both machines (304 are the arguments as laid out; the rest is what
+    differs between two functions that are not the same), of the 656 that (N2) allows: the
+    room is kept while the function is live.
+- NOT SHOWN, and not changed by this work: WHAT THE 160 MiB AND THE 288 MiB REST ON.
+  1. ONLY THE BUDGET BOUNDS THE SUM. The `room` of tail calls is shared by the nested entries
+     of a transaction because the budget is one number: the host takes 4,096 and the service
+     entered starts from the remainder. The engine's limits are not shared: the limit of each
+     instance counts from where its own first entry began. So the limits on a stack add up to
+     no bound, and the budget alone stands between a transaction and the end of the mapped
+     stack.
+  2. FROM THE BUDGET TO BYTES OF THE MACHINE'S STACK THERE ARE TWO ASSUMPTIONS.
+     - That an ordinary frame, on every machine and for every admitted function, takes at
+       most 8 native bytes for each byte of its cost. That is the margin the node relies on
+       for all code, with or without tail calls. It is NOT PROVEN; gofractally/psibase#2279
+       is where it is followed. Nothing here holds the 8: the frames these tests run take
+       less than 2, and no test that measures a few frames can fail for it, so the tests
+       assert no ratio for ordinary frames.
+     - That the host's own frames between the entries fit: in the other 128 MiB of the mapped
+       stack, and, inside one span, in the 40,960 native bytes that the 4,096 a call takes
+       from the budget leave under the limit, at 10 for a byte. What the host puts on the
+       stack between a service and the service it enters (its function `call` and the entry
+       into the engine; the same for `psibase_alloc`) was NEVER MEASURED for the node, on any
+       machine. Two things are known. How many there can be: a transaction has at most 15
+       services entered by calls at one time (the action the node starts and 14 calls below
+       it, the most `maxCallDepth` may be), and one `psibase_alloc`. And one figure, which is
+       not the node's: in the test of the call back, between a frame of the service that
+       calls and the first frame of the service it enters lie 8,352 bytes (aarch64, a build
+       that is not optimized; the test prints it). That is the test's own small `call` and
+       the engine's way in; the node's `call` does more.
+  3. BELOW THE MAPPED STACK THERE IS ONE PAGE THAT CANNOT BE TOUCHED, and that is all there
+     is. Reaching it is a fault that ends the process: no trap, no failed transaction. A
+     frame larger than a page that does not touch each of its pages as it is made could step
+     over it. (The engine is configured to have the compiler probe the frames of compiled
+     code, `enable_probestack`: read, not tried. Nothing here says it of the host's frames.)
+
+  Tail calls change none of the three and hide none of them: they add `room`, which is given
+  beside the 8 by arithmetic, and they inherit the rest. No margin is added here for any of
+  it: it is the open matter of gofractally/psibase#2279.
 
 ## 6. Traps, the time limit, fuel
 
@@ -550,10 +629,10 @@ WHAT IS PROVEN, WHAT IS ARGUED, WHAT IS MEASURED:
 
 The engine (wasmtime) takes its set of WebAssembly proposals for a whole engine, not for a
 module. So the node has engines of its own for version 2: the configuration of version 1 with
-the tail-call proposal on and the limits of section 5 (160 MiB for one entry, of a stack of
-288 MiB), and nothing else different. The engines of versions 0 and 1 are configured exactly as
-before, with the proposal off: they refuse to compile a module with a tail call even if one
-reached them.
+the tail-call proposal on, and nothing else different. The engines of versions 0 and 1 have
+the proposal off, as before: they refuse to compile a module with a tail call even if one
+reached them. One number is new for the engines of every version, the limit of one entry of
+section 5 (160 MiB, of a stack of 288 MiB), which is no part of the code an engine compiles.
 
 - WHAT IT COSTS A NODE: a node makes six engines at start where it made four (for each version,
   one with a pool of instances and one without), whether or not its chain stores any code under
@@ -566,10 +645,21 @@ reached them.
   its key does not say them: a change to what a function costs under any version, version 2's
   tail calls included, must change the revision in the key (`ARTIFACT_REVISION`).
 - Not in the vectors: held by `the_module_cache_keeps_version_2_on_engines_of_its_own`,
-  `only_the_engine_of_version_2_compiles_a_tail_call` and the unit tests of the engine's
-  configuration (`the_stack_ceiling_fits_the_native_stack`,
-  `an_engine_with_tail_calls_is_given_the_larger_native_stack`,
+  `only_the_engine_of_version_2_compiles_a_tail_call`,
+  `a_call_back_runs_under_the_limit_of_its_first_entry_the_same_for_every_version` and the
+  unit tests of the engine's configuration (`the_stack_ceiling_fits_the_native_stack`,
+  `every_engine_has_the_one_stack_and_the_one_limit_of_an_entry`,
   `a_thread_maps_one_stack_for_the_engines_of_every_version`).
+- AN ENGINE COUNTS FUEL WHICHEVER WAY ITS OPTIONS ARE ASKED. The node asks an engine for tail
+  calls and then for fuel. Asked for fuel first and for tail calls after, an engine counts
+  fuel as well (`an_engine_counts_fuel_whichever_way_its_options_are_asked`). A FAULT THAT NO
+  TEST CAUGHT when it was planted, early in this work: with the asking for tail calls made to
+  turn the count of fuel off, every test passed, because each built its engine the node's way
+  and the asking for fuel, coming after, turned the count on again. No engine a node makes
+  was changed by it; the first one built the other way would have counted nothing. Two tests
+  fail for that fault now: that one, and the unit test that holds an engine with tail calls
+  to differ from the one without in nothing else
+  (`every_engine_has_the_one_stack_and_the_one_limit_of_an_entry`).
 - NOT DECIDED HERE: whether the proposal, were it on for all versions, would change how a module
   with no tail call is compiled. Nothing here depends on it. For what it is worth, the test
   `a_module_without_tail_calls_compiles_alike_with_the_proposal_on_and_off` compares the machine
@@ -578,8 +668,8 @@ reached them.
 
 ## 8. What stays as it was
 
-- Versions 0 and 1: admission, costs, engine configuration, the native stack their engines are
-  given, artifact keys.
+- Versions 0 and 1: admission, costs, the code their engines compile, artifact keys. Of the
+  configuration of their engines one number is new: the limit of one entry (section 5).
 - The cost of every function that holds no tail call.
 - The 4,096 bytes of `call` and of `psibase_alloc`, `maxCallDepth`, and every other limit.
 
@@ -630,6 +720,23 @@ replaces (160,736 for 162,869). That is not the two constants: the module it rep
 built by another state of the toolchain, and the service's source as it was before this work
 builds here to 160,726 bytes.
 
+FOUR TEST TARGETS OF `rust/node` DO NOT PASS ON THE BRANCH THIS IS BUILT ON, each in one test.
+They fail there without this work as with it (run on that branch as it was before: the same
+four tests, with the same texts), and none is of this rule:
+
+- `psinode`, target `delta_join`: `the_fallback_case_both_nodes_run`, with
+  `state delta: native table 3: CodeByHashRow has invalid format`. This is the one test in
+  which a node joins another's chain by state deltas: the refusal of section 1, place 3, is
+  held on the function that applies a delta and not from node to node.
+- `psinode-difftest`, target `chain`: `native_rows_decode_as_their_tables`, with
+  `not strictly valid: pssz: required record field missing` for a row of native table 3 of a
+  stored snapshot.
+- `psinode-native`, target `fixture_state`:
+  `captured_state_reads_back_and_hashes_to_the_signed_checksum`, with
+  `row does not decode: pssz: required record field missing`.
+- `psinode-prover`, target `node_signatures`: `blocks_signed_with_every_kind_of_key`, which
+  finds no block in what it reads (`blocks signed with node-generated verify-k1`).
+
 ## 10. What the native node program written in C++ must do
 
 Nothing of this is built. From this text and the vectors:
@@ -642,11 +749,12 @@ Nothing of this is built. From this text and the vectors:
    `return_call_indirect type index out of range`.
 4. The measuring code writer of admission counts nothing for a tail call (as for `return`).
 5. Engines for version 2: the engine options of version 1 with the tail-call bit (bit 6) in the
-   feature set and the limits of section 5: the limit of one entry 160 MiB where 0 and 1 have
-   128 (it is not half of the stack the engine is given: it is the 128 and the whole 32 MiB of
-   `room`); the stack a thread maps 288 MiB, whichever version is entered first; the check of
-   `max_stack_bytes` against the limit of one entry, by version; `Runtimes` and the artifact
-   key by version.
+   feature set; `Runtimes` and the artifact key by version. And for the engines of EVERY
+   version, 0 and 1 with it, the limits of section 5: the limit of one entry 160 MiB where it
+   is 128 (it is not half of the stack: it is the 128 and the whole 32 MiB of `room`, which a
+   span that began in an instance of version 0 or 1 can hold); the stack a thread maps
+   288 MiB where it is 256; the check of `max_stack_bytes` against the limit of one entry,
+   at 10 for a byte.
 6. THE ENGINES, each for itself. The node program written in C++ is built with one of several
    engines, or with several to choose from when it starts (`external/psizam-core.cmake`:
    WASMTIME, LLVM_AOT, JIT2, JIT1). For each engine it can be built with, either that engine
