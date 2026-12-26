@@ -1845,7 +1845,7 @@ fn measure_what_a_counted_unit_buys() {
     // An operator that has a size or that the compiled code may ask the
     // engine for, at the least it can be asked: 8 times a round. What is
     // counted by its size counts nothing or one here. (`$one` is 1 and
-    // no constant to the compiler.)
+    // `$none` is 0, and neither is a constant to the compiler.)
     let asked_of_the_engine = |once: &str, rounds: u64| {
         format!(
             r#"(module (memory (export "memory") 1)
@@ -1854,10 +1854,11 @@ fn measure_what_a_counted_unit_buys() {
                  (elem $e func $f)
                  (data $d "d")
                  (global $one (mut i32) (i32.const 1))
+                 (global $none (mut i32) (i32.const 0))
                  {})"#,
             run(
-                "(local $one i32)",
-                "(local.set $one (global.get $one))",
+                "(local $one i32) (local $none i32)",
+                "(local.set $one (global.get $one)) (local.set $none (global.get $none))",
                 &once.repeat(8),
                 "",
                 rounds
@@ -2073,49 +2074,83 @@ fn measure_what_a_counted_unit_buys() {
             rounds: 100_000,
         },
     ]);
+    // (A fill of nothing is asked of a place that was never written and
+    // of one that was: a host's library may fill a short length by a
+    // store under a mask, which is slow on some processors where the
+    // place it would have stored to is not there to be written, and a
+    // store of nothing never brings it there.)
+    let fresh: fn(&mut [u8]) = nothing;
     rows.extend(
         [
             (
-                "memory.fill of nothing",
+                "memory.fill of nothing, in memory never written",
                 "(memory.fill (i32.const 64) (i32.const 1) (i32.const 0))",
+                fresh,
+            ),
+            (
+                "memory.fill of nothing, in memory that was written",
+                "(memory.fill (i32.const 64) (i32.const 1) (i32.const 0))",
+                written,
+            ),
+            (
+                "memory.fill of nothing, its length no constant, never written",
+                "(memory.fill (i32.const 64) (i32.const 1) (local.get $none))",
+                fresh,
             ),
             (
                 "memory.fill of one byte",
                 "(memory.fill (i32.const 64) (i32.const 1) (i32.const 1))",
+                fresh,
+            ),
+            (
+                "memory.fill of one byte, the last of 4 KiB before memory never written",
+                "(memory.fill (i32.const 4095) (i32.const 1) (i32.const 1))",
+                fresh,
             ),
             (
                 "memory.copy of one byte",
                 "(memory.copy (i32.const 64) (i32.const 128) (i32.const 1))",
+                fresh,
             ),
             (
                 "memory.copy of one byte, its length no constant",
                 "(memory.copy (i32.const 64) (i32.const 128) (local.get $one))",
+                fresh,
+            ),
+            (
+                "memory.copy of nothing, its length no constant, never written",
+                "(memory.copy (i32.const 64) (i32.const 128) (local.get $none))",
+                fresh,
             ),
             (
                 "memory.init of nothing",
                 "(memory.init $d (i32.const 64) (i32.const 0) (i32.const 0))",
+                fresh,
             ),
-            ("data.drop", "(data.drop $d)"),
-            ("elem.drop", "(elem.drop $e)"),
-            ("ref.func", "(drop (ref.func $f))"),
-            ("table.get", "(drop (table.get $t (i32.const 0)))"),
+            ("data.drop", "(data.drop $d)", fresh),
+            ("elem.drop", "(elem.drop $e)", fresh),
+            ("ref.func", "(drop (ref.func $f))", fresh),
+            ("table.get", "(drop (table.get $t (i32.const 0)))", fresh),
             (
                 "table.init of nothing",
                 "(table.init $t $e (i32.const 0) (i32.const 0) (i32.const 0))",
+                fresh,
             ),
             (
                 "table.fill of nothing",
                 "(table.fill $t (i32.const 0) (ref.null func) (i32.const 0))",
+                fresh,
             ),
             (
                 "table.grow beyond the limits (refused: -1)",
                 "(drop (table.grow $t (ref.null func) (i32.const 8193)))",
+                fresh,
             ),
         ]
-        .map(|(name, once)| Row {
+        .map(|(name, once, prepare)| Row {
             name: format!("{name}, 8 a round"),
             module: asked_of_the_engine(once, 100_000),
-            prepare: nothing,
+            prepare,
             rounds: 100_000,
         }),
     );
