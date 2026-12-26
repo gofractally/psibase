@@ -884,16 +884,11 @@ impl Socket for WebSocket {
         let Some(node) = self.node.upgrade() else {
             return;
         };
-        // What the close frame says. When the service closes the socket it
-        // is what the service kept for it. A close the node asked for
-        // itself (`Sockets::async_close`: the peer manager closes the
-        // socket, or its service takes no more messages) is the node's
-        // own, whatever a service kept: 1000 and no reason, as before.
-        let said = self
-            .close_said
-            .borrow_mut()
-            .take()
-            .filter(|_| !self.base.force_close.get());
+        // What the close frame says: what the service kept for it, whoever
+        // asked for the close. A close the node asked for itself
+        // (`Sockets::async_close`: the peer manager closes the socket, or
+        // its service takes no more messages) has no code of the node's.
+        let said = self.close_said.borrow_mut().take();
         node.post_local(Box::new(move |node| {
             self.normal.set(false);
             self.setup.borrow_mut().take();
