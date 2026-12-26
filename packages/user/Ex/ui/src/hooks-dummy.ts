@@ -93,6 +93,12 @@ export type DummyOptions = {
      */
     background?: "off" | "no";
     /**
+     * ONE STOP THAT WAITS ON ANOTHER DEVICE OF THE PERSON'S is among their stops (where stops are on): its record
+     * names that device. This one does not watch it, does not send its order at its price or at a press, and does
+     * not cancel it, as the plugin has it; the person's switch on this device says nothing of it.
+     */
+    elsewhere?: boolean;
+    /**
      * THE FLAGS A NETWORK HAS: `features` answers what the live hooks answer (hooks-live.ts: `margin`, its level and
      * the most of an order at a press, nothing of stage 2), whatever else is asked for here. The page is then drawn as a network draws it, over the
      * mock-up's figures: with `margin`, the first market's margin is open and no other's.
@@ -593,6 +599,8 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         if (options.markets === "twin") { orders.push(makeOrder(9115n, 8, "BUY", 4, 0.03, 0, false, null)); spot.set(15, 40_000_000n); } // prettier-ignore
         if (show === "busy") for (let i = orders.length; i < MAX_ORDERS; i++) orders.push(makeOrder(9200n + BigInt(i), 1, i % 2 ? "SELL" : "BUY", 6 + ((i >> 1) % 60), 0.002 + (i % 7) * 0.001, 0, false, NOW + (2 + (i % 5)) * 86400));
         if (stopsOn) stops = [{ id: "s311", market: 1, side: "SELL", trigger: ratioOf(61000, SPEC[1]), amount: 10_000_000n, worst_price: ratioOf(60500, SPEC[1]), at_least: 0n, state: "ARMED", made: NOW - 7200, device: "this", here: true, watching: true, tx: null, refused: null, collected: null, unread: false, unknown: false }];
+        // (`elsewhere`: one more, that waits on another device of the person's)
+        if (stopsOn && options.elsewhere) stops.push({ id: "s312", market: 1, side: "SELL", trigger: ratioOf(63900, SPEC[1]), amount: 5_000_000n, worst_price: ratioOf(63400, SPEC[1]), at_least: 0n, state: "ARMED", made: NOW - 9000, device: "other", here: false, watching: false, tx: null, refused: null, collected: null, unread: false, unknown: false });
         // the person's own orders are part of the book's levels
         for (const o of orders) addToLevel(o.market, o.side, o.price, o.remaining, o.kind === "LEND");
     }
@@ -1222,7 +1230,8 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             const m = markets.get(s.market);
             // (a take profit reads its trigger the other way about: a SELL at or over it, a BUY at or under)
             const reads: Side = s.kind === "TAKE_PROFIT" ? (s.side === "SELL" ? "BUY" : "SELL") : s.side;
-            if (!m || s.state !== "ARMED" || !live || !stopReached({ base: m.X, quote: m.Y }, reads, s.trigger)) continue;
+            // (only the stop's own device sends its order: one that waits on another device is not this one's to send)
+            if (!m || !s.here || s.state !== "ARMED" || !live || !stopReached({ base: m.X, quote: m.Y }, reads, s.trigger)) continue;
             const refused = place({ market: s.market, mode: s.mode ?? "SPOT", side: s.side, amount: s.amount, limit: s.worst_price, kind: "STANDARD", expires: null, auto: false }, s.at_least) || null;
             Object.assign(s, { state: refused ? "FAILED" : "DONE", tx: refused ? null : "tx" + nextTx++, refused });
             any = true;
@@ -1306,7 +1315,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         // (a host that holds this app's updates says so, and the page is not live; else live where the source is, and the wallet could say the person's rows)
         stamp: open<Stamp>(["STAMP"], () => (onHold ? { block, live: false, reason: HELD_WORDS } : { block, live: live && lost() === null })),
         orders: (market) => open<Order[]>(["ORDERS", "SESSION"], () => (user ? orders.filter((o) => market === null || o.market === market).map(publicOrder) : [])),
-        stops: (market) => open<Stop[]>(["STOPS", "SESSION", "STAMP"], () => (user ? stops.filter((s) => market === null || s.market === market).map((s) => ({ ...s, state: saidState(s), watching: live && (s.state === "ARMED" || s.state === "ASK") })) : [])),
+        stops: (market) => open<Stop[]>(["STOPS", "SESSION", "STAMP"], () => (user ? stops.filter((s) => market === null || s.market === market).map((s) => ({ ...s, state: saidState(s), watching: s.here && live && (s.state === "ARMED" || s.state === "ASK") })) : [])),
         auto_permission: open<boolean>(["AUTO"], () => background),
         balances: (asked) => open<Balance[] | Unread>(["BALANCES", "ORDERS", "SESSION"], () => { const why = lost(); return why !== null ? { unread: why } : balanceRows(asked); }), // prettier-ignore
         // (The wallet's own list: a line a token it has for the person, one that holds nothing included, by the token's number.)
@@ -1424,9 +1433,10 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             if (stop.amount <= 0n) return "zero amount";
             stops = [{ id: "s" + nextOrder++, market: stop.market, side: stop.side, trigger: stop.trigger, amount: stop.amount, worst_price: stop.worst_price, at_least: stop.at_least, state: stop.auto ? "ARMED" : "ASK", made: now(), device: "this", here: true, watching: live, tx: null, refused: null, collected: null, unread: false, unknown: false, ...(stop.mode ? { mode: stop.mode } : null), ...(stop.kind ? { kind: stop.kind } : null) }, ...stops];
         }, "STOPS"), // prettier-ignore
+        // (A WAITING STOP IS CANCELLED ON ITS OWN DEVICE ONLY, as the plugin has it: another device's is refused, and stays.)
         cancel_stop: (id) => send(0, () => {
             const s = stops.find((s) => s.id === id);
-            if (!s || (s.state !== "ARMED" && s.state !== "ASK")) return "no order";
+            if (!s || !s.here || (s.state !== "ARMED" && s.state !== "ASK")) return "no order";
             s.state = "CANCELLED";
         }, "STOPS"), // prettier-ignore
         // THE PRESS ON A STOP THAT ASKS, as the plugin has it: the stop is SENT before its order leaves; ONE take of what

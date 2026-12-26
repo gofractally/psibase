@@ -3061,6 +3061,16 @@ impl ApiHandler for Ex {
             drop(w);
             // (Nothing is held for a person's records until theirs are read.)
             keep_watch();
+            // WHAT A PERSON WAS PROMISED IS WATCHED FROM THIS WORD ON, VIEW OR NO VIEW. Their device's records
+            // are read HERE and not left to the next evaluation of a live query: with no query open nothing
+            // would read them, and an order's time or an armed stop's price would pass with nothing sent. For
+            // WHO IS SIGNED IN, as the runtime has it (the host's own word alone sets that): a `login` that
+            // names somebody else, or nobody, while the person is signed in still has THEIR records read
+            // back. Not where nobody is signed in: there is nothing to watch. A read that fails does not
+            // fail the word: the records stay unread, and the next query or intent reads them.
+            if names::me() != 0 {
+                let _ = restore().await;
+            }
         }
         announce();
         Ok(())

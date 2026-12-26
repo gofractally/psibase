@@ -21,6 +21,8 @@
 //   ?background=off | no                          the person's switch for what the exchange sends by itself is off as
 //                                                 the page is drawn: an order's time and a stop ask. off: at "Send
 //                                                 without asking" the played person allows; no: they say no
+//   ?elsewhere=on                                 one stop more among the person's stops, that waits on another device
+//                                                 of theirs (where stops are on)
 //   ?margin=none | empty | small | long | edge | risk | short | waiting | stops | covered | both | wide
 //                                                 the margin form, the Positions tab and their sheets (turns stage2 on;
 //                                                 the form opens on Margin), and the state of the person's margin
@@ -87,6 +89,7 @@ export const hooks = makeDummy({
     stage2: query.get("stage2") === "on",
     stops: query.get("stops") === "on",
     ...(query.get("background") === "off" ? { background: "off" as const } : query.get("background") === "no" ? { background: "no" as const } : {}),
+    elsewhere: query.get("elsewhere") === "on",
     network: query.get("flags") === "network",
     margin,
     tokens: query.get("tokens") === "long" ? "long" : query.get("tokens") === "longest" ? "longest" : undefined,

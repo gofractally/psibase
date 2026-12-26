@@ -642,6 +642,24 @@ describe("expiration and stops are the client's", () => {
         d.switched(false);
         expect([(await d.send_stop(id)).state, (await now(d.stops(1)))[0].state]).toEqual(["APPLIED", "DONE"]);
     });
+
+    // ONE STOP THAT WAITS ON ANOTHER DEVICE OF THE PERSON'S (`elsewhere`), as the plugin has it: this device is told of
+    // it and does nothing for it.
+    it("a stop that waits on another device is told as that device's and as not watched here, whatever this device's switch says; past its price nothing of it is sent here, and it is not cancelled here", async () => {
+        const d = dummy({ stops: true, elsewhere: true, background: "off" });
+        const other = async () => (await now(d.stops(1))).find((s) => s.id === "s312") as Stop;
+        // (this device's switch is off: its own stops are told as asking; this one is told as its record has it)
+        expect(await other()).toMatchObject({ state: "ARMED", device: "other", here: false, watching: false });
+        d.switched(true);
+        await push(d);
+        // (others sell on, until the pool's price is under its trigger; and once more past it)
+        const at = (await other()).trigger;
+        const reached = async () => { const m = (await now(d.market(1)))!; return m.pool.quote * at.base <= m.pool.base * at.quote; }; // prettier-ignore
+        for (let i = 0; i < 40 && !(await reached()); i++) d.tick_once(1, "SELL");
+        d.tick_once(1, "SELL");
+        expect([await reached(), (await other()).state, (await other()).tx]).toEqual([true, "ARMED", null]);
+        expect([(await d.cancel_stop("s312")).state, (await other()).state]).toEqual(["REFUSED", "ARMED"]);
+    });
 });
 
 describe("the pool", () => {

@@ -1146,9 +1146,19 @@ fn an_overdue_cancel_the_host_did_not_send_at_the_opening_is_sent_in_the_pages_c
     host.gate = Gate::Browser;
     let (_, id, _) = placed(&mut host, true);
     host.closed_for(600);
-    // The app opens: the page's first call comes before the picture of the person's orders is held.
+    // The app opens: the page's first call comes before the picture of the person's orders is held. (The
+    // device's records are read at the host's word of who is signed in, and the picture is asked for then:
+    // here the node has no place for it yet, and the host holds the asking.)
+    host.follows = false;
     host.sign_in("alice");
+    assert_eq!(
+        host.held_subscriptions(),
+        1,
+        "the picture of the person's orders is asked for, and not there yet"
+    );
     assert!(host.view("tick", psio::to_pssz(&())).is_ok());
+    // The node has a place: the picture arrives, and with it the plugin's own try.
+    host.place();
     let orders = host.open(ORDERS);
     assert_eq!(
         first(&host.latest(&orders))["auto"],
@@ -2167,11 +2177,22 @@ fn said(host: &mut Host, stops: &Query) -> (Value, Value) {
     )
 }
 
+/// THE APP OPENS WHERE THE PERSON'S SWITCH IS `switch` AT THE HOST (alice; the one market). The plugin reads
+/// the switch with the device's records, at the host's word of who is signed in: a test of what is said and
+/// sent "while the switch is off" sets it BEFORE the app opens. (Set after, it is a switch the person
+/// changed in the host's settings while the app was open, of which no plugin is told: the tests that mean
+/// that say so.)
+fn opens_with(switch: Option<bool>) -> Host {
+    let mut host = Host::with_market();
+    host.background = switch;
+    host.sign_in("alice");
+    host
+}
+
 #[test]
 fn while_the_switch_is_off_an_order_past_its_time_asks_and_nothing_is_sent_in_a_views_call_either()
 {
-    let mut host = Host::with_market();
-    host.background = Some(false);
+    let mut host = opens_with(Some(false));
     // (Placed with the permission on its record, and said as one that asks: `placed_for`.)
     let (orders, id, expires) = placed(&mut host, true);
     host.wait(61_000);
@@ -2215,8 +2236,7 @@ fn while_the_switch_is_off_an_order_past_its_time_asks_and_nothing_is_sent_in_a_
 fn the_host_is_asked_for_the_switch_at_an_orders_time_whatever_it_was_when_the_order_was_placed() {
     // OFF WHEN PLACED, ON AT ITS TIME (switched on in the host's settings; no view's call since): the
     // plugin's own wake-up asks the host at that moment, and the ONE cancel leaves.
-    let mut host = Host::with_market();
-    host.background = Some(false);
+    let mut host = opens_with(Some(false));
     let (orders, id, _) = placed(&mut host, true);
     host.background = Some(true);
     host.wait(61_000);
@@ -2250,8 +2270,7 @@ fn the_host_is_asked_for_the_switch_at_an_orders_time_whatever_it_was_when_the_o
 
 #[test]
 fn while_the_switch_is_off_a_reached_stop_asks_and_the_persons_press_sends_its_take() {
-    let mut host = Host::with_market();
-    host.background = Some(false);
+    let mut host = opens_with(Some(false));
     let stops = host.open(SWITCH);
     let id = host.intent("place_stop", stop_input(true)).id.unwrap();
     let shown = host.latest(&stops);
@@ -2303,8 +2322,7 @@ fn while_the_switch_is_off_a_reached_stop_asks_and_the_persons_press_sends_its_t
 fn the_host_is_asked_for_the_switch_when_a_stops_price_is_reached_whatever_it_was_when_it_was_placed(
 ) {
     // OFF WHEN PLACED, ON WHEN REACHED (switched on in the host's settings; no view's call since).
-    let mut host = Host::with_market();
-    host.background = Some(false);
+    let mut host = opens_with(Some(false));
     let stops = host.open(SWITCH);
     host.intent("place_stop", stop_input(true));
     assert_eq!(said(&mut host, &stops), (json!("ASK"), json!(false)));
@@ -2344,10 +2362,93 @@ fn the_host_is_asked_for_the_switch_when_a_stops_price_is_reached_whatever_it_wa
     assert_eq!(said(&mut host, &stops), (json!("DONE"), json!(true)));
 }
 
+// THE SWITCH TURNED OFF WHILE THE APP IS OPEN, AND SOMETHING PLACED AFTER THAT. The person turns it off in the
+// host's settings, of which no plugin is told: the plugin read "on" with the device's records when the app
+// opened, and holds that. Then a stop is placed, and an order is given a time, with no view's call in
+// between (a placing does not ask the host).
+
+#[test]
+fn switched_off_after_the_app_opened_what_is_placed_then_does_not_go_by_itself_at_its_price_or_its_time(
+) {
+    // A STOP. At its price the host is asked: off. Nothing leaves, and the row asks.
+    let mut host = Host::with_market();
+    let stops = host.open(SWITCH);
+    host.background = Some(false);
+    host.intent("place_stop", stop_input(true));
+    host.act("bob", take(1, 1, 400_000, 1, 1_000)).unwrap();
+    host.block();
+    host.block();
+    assert_eq!(
+        (
+            takes(&host),
+            host.under.len(),
+            host.unsent.len(),
+            said(&mut host, &stops)
+        ),
+        (Vec::new(), 0, 0, (json!("ASK"), json!(false))),
+        "a stop placed over a switch that is off went by itself, or its row does not ask"
+    );
+
+    // AN ORDER GIVEN A TIME. At its time the host is asked: off. Nothing leaves, and the row asks.
+    let mut host = Host::with_market();
+    let orders = host.open(ORDERS);
+    host.background = Some(false);
+    let expires = host.chain.time + 60;
+    assert_eq!(
+        host.intent("place_limit", resting(Some(expires), true))
+            .state,
+        state::APPLIED
+    );
+    host.block();
+    host.wait(61_000);
+    host.block();
+    let told = host.latest(&orders);
+    assert_eq!(
+        (
+            cancels(&host),
+            host.under.len(),
+            host.unsent.len(),
+            first(&told)["auto"].clone(),
+            told["autoPermission"].clone()
+        ),
+        (Vec::new(), 0, 0, json!("DUE"), json!(false)),
+        "an order given a time over a switch that is off was cancelled by itself, or its row does not ask"
+    );
+}
+
+#[test]
+fn switched_off_after_the_app_opened_what_is_placed_then_is_said_as_asking_from_the_next_views_call_on(
+) {
+    let mut host = Host::with_market();
+    let stops = host.open(SWITCH);
+    let orders = host.open(ORDERS);
+    host.background = Some(false);
+    host.intent("place_stop", stop_input(true));
+    let expires = host.chain.time + 3600;
+    assert_eq!(
+        host.intent("place_limit", resting(Some(expires), true))
+            .state,
+        state::APPLIED
+    );
+    host.block();
+    // THE NEXT VIEW'S CALL (the page's own, long before the price or the time): the host is asked, and both
+    // rows are told as asking. Neither goes on saying it goes by itself.
+    assert!(host.view("tick", psio::to_pssz(&())).is_ok());
+    let told = host.latest(&orders);
+    assert_eq!(
+        (
+            said(&mut host, &stops),
+            first(&told)["auto"].clone(),
+            told["autoPermission"].clone()
+        ),
+        ((json!("ASK"), json!(false)), json!("ASK"), json!(false)),
+        "after a view's call a row still says it goes by itself over a switch that is off"
+    );
+}
+
 #[test]
 fn the_one_question_is_put_by_the_host_at_the_persons_press_and_never_before() {
-    let mut host = Host::with_market();
-    host.background = None;
+    let mut host = opens_with(None);
     let stops = host.open(SWITCH);
     assert_eq!(
         host.latest(&stops)["autoPermission"],
@@ -2392,8 +2493,7 @@ fn the_one_question_is_put_by_the_host_at_the_persons_press_and_never_before() {
 
 #[test]
 fn allowed_a_stop_already_past_its_price_goes_in_that_press_only_from_a_live_picture() {
-    let mut host = Host::with_market();
-    host.background = None;
+    let mut host = opens_with(None);
     let stops = host.open(SWITCH);
     host.intent("place_stop", stop_input(true));
     host.act("bob", take(1, 1, 400_000, 1, 1_000)).unwrap();
@@ -2418,8 +2518,7 @@ fn allowed_a_stop_already_past_its_price_goes_in_that_press_only_from_a_live_pic
 #[test]
 fn a_no_to_the_one_question_leaves_every_stop_asking_and_only_not_now_is_kept() {
     // "NOT NOW": the host keeps it as off; asked again, it answers no and puts no question.
-    let mut host = Host::with_market();
-    host.background = None;
+    let mut host = opens_with(None);
     host.person = Person::NotNow;
     let stops = host.open(SWITCH);
     host.intent("place_stop", stop_input(true));
@@ -2442,8 +2541,7 @@ fn a_no_to_the_one_question_leaves_every_stop_asking_and_only_not_now_is_kept() 
     );
 
     // CLOSED WITH NOTHING PRESSED: no; nothing is kept, and the next press has the question put again.
-    let mut host = Host::with_market();
-    host.background = None;
+    let mut host = opens_with(None);
     host.person = Person::Closes;
     let stops = host.open(SWITCH);
     host.intent("place_stop", stop_input(true));
@@ -2463,7 +2561,9 @@ fn a_stop_pressed_while_the_switch_was_off_that_only_collected_goes_by_itself_on
 ) {
     // (Dave's sale, which every send of only collects for ONE; his stop for it, which any price reaches.)
     let mut host = a_sale_that_collects();
+    // (The app opens with the switch off: the plugin reads it at the host's word of who is signed in.)
     host.background = Some(false);
+    host.sign_in("dave");
     let id = host.intent("place_stop", sale_stop(true)).id.unwrap();
     // THE PERSON'S PRESS (the switch is off: the stop asks): one send, a collection only. Not done: the
     // stop waits again as it was placed, and the row asks and says for how many it collected.
@@ -2503,8 +2603,7 @@ fn a_stop_pressed_while_the_switch_was_off_that_only_collected_goes_by_itself_on
 
 #[test]
 fn allowed_at_the_one_question_an_order_past_its_time_is_cancelled_in_that_call() {
-    let mut host = Host::with_market();
-    host.background = None;
+    let mut host = opens_with(None);
     let (orders, id, _) = placed(&mut host, true);
     host.wait(61_000);
     assert_eq!(
@@ -2523,8 +2622,7 @@ fn allowed_at_the_one_question_an_order_past_its_time_is_cancelled_in_that_call(
 
 #[test]
 fn the_one_question_is_asked_for_by_the_exchanges_own_view_alone() {
-    let mut host = Host::with_market();
-    host.background = None;
+    let mut host = opens_with(None);
     assert!(host
         .call_on("other", "other/view", "allow_auto", psio::to_pssz(&()))
         .unwrap_err()
@@ -2539,8 +2637,7 @@ fn the_one_question_is_asked_for_by_the_exchanges_own_view_alone() {
 /// switch is set to the next person's own, and they find the stop here as they would find one of theirs.)
 #[test]
 fn an_answer_to_the_one_question_that_comes_after_another_person_signed_in_is_not_said_of_them() {
-    let mut host = Host::with_market();
-    host.background = None;
+    let mut host = opens_with(None);
     host.intent("place_stop", stop_input(true));
     host.act("bob", take(1, 1, 400_000, 1, 1_000)).unwrap();
     host.block();
@@ -2795,8 +2892,7 @@ fn a_stop_placed_past_its_price_in_a_market_that_is_live_sends_its_one_take_in_t
 
 #[test]
 fn while_the_switch_is_off_a_stop_placed_past_its_price_asks_at_once_and_nothing_is_sent() {
-    let mut host = Host::with_market();
-    host.background = Some(false);
+    let mut host = opens_with(Some(false));
     let stops = a_live_market_past_the_stops_price(&mut host);
     host.latest(&stops);
     let asked = host.switch_asked;
@@ -2825,9 +2921,8 @@ fn while_the_switch_is_off_a_stop_placed_past_its_price_asks_at_once_and_nothing
 /// switch is set to the next person's own, and they find the stop here as they would find one of theirs.)
 #[test]
 fn a_stop_past_its_price_is_sent_where_another_persons_records_are_read_while_its_market_is_live() {
-    let mut host = Host::with_market();
     // The stop is armed and past its price; the switch of who is signed in is off, so nothing was sent.
-    host.background = Some(false);
+    let mut host = opens_with(Some(false));
     let stops = a_live_market_past_the_stops_price(&mut host);
     host.intent("place_stop", stop_input(true));
     host.block();
@@ -2955,5 +3050,280 @@ fn a_stop_written_before_the_counts_were_kept_still_reads() {
             ..a_stop(1, stop::SENT)
         }),
         "as it was, and with no count, nothing collected, nothing unread"
+    );
+}
+
+// ------------------------------------------------ a `login` word, and what was promised for later
+//
+// WHAT THE PLUGIN PROMISED TO DO LATER (an order's cancel at its time, an armed stop's take at its price) it
+// does from what it holds in memory, read from the device's records. The `login` handler empties that memory
+// where the word names another account. These tests say what is still done after such a word, with a view's
+// live query open over it all and with none.
+
+/// What reaches the plugin between the promise and its moment.
+#[derive(Clone, Copy, Debug)]
+enum Word {
+    /// Nothing.
+    None,
+    /// ANOTHER APP'S PLUGIN sends a `login` request that names another account. Not the host's word: who is
+    /// signed in did not change.
+    Others,
+    /// The same, and then one that names the person again.
+    OthersAndBack,
+    /// Another app's `login` request that names NOBODY, while the person is signed in.
+    OthersNobody,
+    /// THE HOST'S OWN WORD: another person signs in on the app as it runs, and then the first one again. (The
+    /// played device keeps one set of records whoever is signed in. Here each person has their own, as on a
+    /// host that keeps them apart: the other person's are empty.)
+    HostsAndBack,
+}
+
+/// A `login` request from another app's plugin, naming `user`: whether it was answered (not failed).
+fn login_from_another_app(host: &mut Host, user: &str) -> bool {
+    let named = (user.to_string(), "ex".to_string(), "c0ffee".to_string());
+    host.call_on("other", "other/plugin", "login", psio::to_pssz(&named))
+        .is_ok()
+}
+
+fn arrives(host: &mut Host, word: Word) {
+    match word {
+        Word::None => {}
+        Word::Others => {
+            login_from_another_app(host, "bob");
+        }
+        Word::OthersAndBack => {
+            login_from_another_app(host, "bob");
+            login_from_another_app(host, "alice");
+        }
+        Word::OthersNobody => {
+            login_from_another_app(host, "");
+        }
+        Word::HostsAndBack => {
+            let hers = host.store.clone();
+            host.store.tables.clear();
+            host.becomes("bob");
+            host.store = hers;
+            host.becomes("alice");
+        }
+    }
+}
+
+/// Alice's order with a time a minute ahead, armed (her switch is on). Then `word` reaches the plugin, and
+/// then the time passes on the device with no block and NO FURTHER QUERY OR INTENT OF A VIEW. `view`: the
+/// view that shows her orders stays open over it all; false: it was closed before the word came. The orders
+/// whose cancel left the plugin, and her order.
+fn cancelled_at_its_time(view: bool, word: Word) -> (Vec<u64>, u64) {
+    let mut host = Host::with_market();
+    let (orders, id, _) = placed(&mut host, true);
+    if !view {
+        host.close(orders);
+    }
+    arrives(&mut host, word);
+    host.wait(61_000);
+    (cancels(&host), id)
+}
+
+/// Alice's armed stop (her switch is on). Then `word` reaches the plugin, and then the pool's price falls
+/// through the stop's trigger, with NO FURTHER QUERY OR INTENT OF A VIEW. `view`: a view that lists her stops
+/// and shows nothing of the stop's market stays open over it all; false: it was closed before the word
+/// came. The takes that left the plugin.
+fn sold_at_its_price(view: bool, word: Word) -> Vec<Action> {
+    let mut host = Host::with_market();
+    let stops = host.open(SWITCH);
+    host.intent("place_stop", stop_input(true));
+    assert_eq!(
+        host.latest(&stops)["stops"][0]["state"],
+        json!("ARMED"),
+        "the view is told the stop goes by itself"
+    );
+    if !view {
+        host.close(stops);
+    }
+    arrives(&mut host, word);
+    host.act("bob", take(1, 1, 400_000, 1, 1_000)).unwrap();
+    host.block();
+    host.block();
+    takes(&host)
+}
+
+// (With nothing in between, and no view open: the plugin keeps its own watch.)
+#[test]
+fn with_no_view_open_an_order_is_cancelled_at_its_time_and_an_armed_stop_sold_at_its_price() {
+    let (cancelled, id) = cancelled_at_its_time(false, Word::None);
+    assert_eq!(
+        (cancelled, sold_at_its_price(false, Word::None)),
+        (vec![id], vec![recorded()])
+    );
+}
+
+// T1, a view open.
+#[test]
+fn an_order_is_cancelled_at_its_time_after_another_apps_login_named_another_account_while_a_view_shows_it(
+) {
+    let (cancelled, id) = cancelled_at_its_time(true, Word::Others);
+    assert_eq!(cancelled, vec![id]);
+}
+
+// T1, no view open.
+#[test]
+fn an_order_is_cancelled_at_its_time_after_another_apps_login_named_another_account_with_no_view_open(
+) {
+    let (cancelled, id) = cancelled_at_its_time(false, Word::Others);
+    assert_eq!(cancelled, vec![id]);
+}
+
+// T2, a view open.
+#[test]
+fn an_armed_stop_is_sold_at_its_price_after_another_apps_login_named_another_account_while_a_view_lists_it(
+) {
+    assert_eq!(sold_at_its_price(true, Word::Others), vec![recorded()]);
+}
+
+// T2, no view open.
+#[test]
+fn an_armed_stop_is_sold_at_its_price_after_another_apps_login_named_another_account_with_no_view_open(
+) {
+    assert_eq!(sold_at_its_price(false, Word::Others), vec![recorded()]);
+}
+
+// T3, a view open.
+#[test]
+fn both_are_still_acted_on_after_another_apps_login_named_another_account_and_then_the_person_again_while_a_view_is_open(
+) {
+    let (cancelled, id) = cancelled_at_its_time(true, Word::OthersAndBack);
+    assert_eq!(
+        (cancelled, sold_at_its_price(true, Word::OthersAndBack)),
+        (vec![id], vec![recorded()])
+    );
+}
+
+// T3, no view open: the order.
+#[test]
+fn an_order_is_cancelled_at_its_time_after_another_apps_login_named_another_account_and_then_the_person_again_with_no_view_open(
+) {
+    let (cancelled, id) = cancelled_at_its_time(false, Word::OthersAndBack);
+    assert_eq!(cancelled, vec![id]);
+}
+
+// T3, no view open: the stop.
+#[test]
+fn an_armed_stop_is_sold_at_its_price_after_another_apps_login_named_another_account_and_then_the_person_again_with_no_view_open(
+) {
+    assert_eq!(
+        sold_at_its_price(false, Word::OthersAndBack),
+        vec![recorded()]
+    );
+}
+
+// A word that names NOBODY, from another app, while the person is signed in: THEIR records are read back
+// all the same (who is signed in is the host's to say, and that word did not say it). No view open.
+#[test]
+fn both_are_still_acted_on_after_another_apps_login_named_nobody_with_no_view_open() {
+    let (cancelled, id) = cancelled_at_its_time(false, Word::OthersNobody);
+    assert_eq!(
+        (cancelled, sold_at_its_price(false, Word::OthersNobody)),
+        (vec![id], vec![recorded()])
+    );
+}
+
+// A READ OF THE DEVICE THAT FAILS DOES NOT FAIL THE WORD: it is answered, the records stay unread, and the
+// next query reads them.
+#[test]
+fn a_login_whose_read_of_the_device_fails_is_answered_and_the_next_query_reads_the_records() {
+    let mut host = Host::with_market();
+    let (orders, id, _) = placed(&mut host, true);
+    host.close(orders);
+    host.fail_tables = true;
+    let answered = login_from_another_app(&mut host, "bob");
+    host.fail_tables = false;
+    let orders = host.open(ORDERS);
+    let shown = first(&host.latest(&orders));
+    assert_eq!(
+        (answered, shown["id"].clone(), shown["auto"].clone()),
+        (true, json!(id), json!("ARMED"))
+    );
+}
+
+// THE HOST'S OWN WORD: another person signs in on the app as it runs, and then the first one again. A view open.
+#[test]
+fn both_are_still_acted_on_after_another_person_signed_in_and_the_first_one_again_while_a_view_is_open(
+) {
+    let (cancelled, id) = cancelled_at_its_time(true, Word::HostsAndBack);
+    assert_eq!(
+        (cancelled, sold_at_its_price(true, Word::HostsAndBack)),
+        (vec![id], vec![recorded()])
+    );
+}
+
+// The same with no view open: the order.
+#[test]
+fn an_order_is_cancelled_at_its_time_after_another_person_signed_in_and_the_first_one_again_with_no_view_open(
+) {
+    let (cancelled, id) = cancelled_at_its_time(false, Word::HostsAndBack);
+    assert_eq!(cancelled, vec![id]);
+}
+
+// The same with no view open: the stop.
+#[test]
+fn an_armed_stop_is_sold_at_its_price_after_another_person_signed_in_and_the_first_one_again_with_no_view_open(
+) {
+    assert_eq!(
+        sold_at_its_price(false, Word::HostsAndBack),
+        vec![recorded()]
+    );
+}
+
+// T4: WHAT A VIEW'S OPEN LIVE QUERIES ARE TOLD at another app's `login` that names another account. Every
+// answer since that word: of the orders, [pending, the order's `auto`, the switch]; of the stops, [pending,
+// the stop's state, `here`, `watching`, the switch].
+#[test]
+fn what_a_views_open_queries_are_told_at_another_apps_login_that_names_another_account() {
+    let mut host = Host::with_market();
+    let (orders, _, _) = placed(&mut host, true);
+    let stops = host.open(SWITCH);
+    host.intent("place_stop", stop_input(true));
+    // (The order's row was told as ARMED where it was placed. Whatever else the views were told so far is
+    // taken off: what follows is what they are told from that word on.)
+    assert_eq!(
+        said(&mut host, &stops),
+        (json!("ARMED"), json!(true)),
+        "the view shows the stop as going by itself"
+    );
+    host.answers(&orders);
+    login_from_another_app(&mut host, "bob");
+    let told_orders: Vec<Value> = host
+        .answers(&orders)
+        .into_iter()
+        .map(|(_, pending, answer)| {
+            let data = &answer["data"];
+            json!([pending, data["orders"][0]["auto"], data["autoPermission"]])
+        })
+        .collect();
+    let told_stops: Vec<Value> = host
+        .answers(&stops)
+        .into_iter()
+        .map(|(_, pending, answer)| {
+            let (data, stop) = (&answer["data"], &answer["data"]["stops"][0]);
+            json!([
+                pending,
+                stop["state"],
+                stop["here"],
+                stop["watching"],
+                data["autoPermission"]
+            ])
+        })
+        .collect();
+    // THE ORDERS' VIEW IS TOLD NOTHING: what it said last stands, and is true again by the time anything
+    // could be asked of it. THE STOPS' VIEW IS TOLD THE TRUTH TWICE: the stop is this device's and armed,
+    // and for that moment NOT WATCHED (its market's picture was let go with the memory); then watched again.
+    assert_eq!(
+        (told_orders, told_stops),
+        (
+            Vec::new(),
+            vec![
+                json!([false, "ARMED", true, false, true]),
+                json!([false, "ARMED", true, true, true])
+            ]
+        )
     );
 }
