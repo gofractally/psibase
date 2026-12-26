@@ -63,10 +63,18 @@ const SAYS_THE_USER_ALLOWED: &[(&str, &str, usize)] = &[
     ),
     // accounts, the front of setcode: `setcode.setCode` for the calling app's transaction. 1. `Allowed::Once`:
     // after `erase_if` used up the record of exactly this request (this app, this account, the SHA-256 of these
-    // bytes), approved by the person in accounts' own view. 2. `Allowed::Standing`: after the row of `Trusted`
-    // for (account, app) was read, which the person wrote in accounts' own view ("Always trust <app> for
-    // this"; the row is the whole permission, no host keeps a record of it). Before either: the account is the signed-in one, the caller
-    // is an app's own plugin on that app's own page, and the program parses.
+    // bytes and the size stated with them), approved by the person in accounts' own view. Where the host then
+    // refuses to add the action, nothing was signed on that record and it is put back as it was; what becomes
+    // of the transaction after the action was added, a plugin that joined is not told. 2. `Allowed::Standing`:
+    // after the row of `Trusted` for (account, app) was read, which the person wrote in accounts' own view
+    // ("Always trust <app> for this"; the row is the whole permission, no host keeps a record of it). Before
+    // either: the account is the signed-in one, the caller is an app's own plugin on that app's own page, and
+    // the code is not empty and not above what any chain stores. WHAT THE BYTES ARE IS NOT CHECKED BY ANY
+    // WASM: an app hands over a Brotli stream, no wasm inflates one, and so none parses it. The person approves
+    // bytes by their hash and by the size the app stated; whether they are code, and a program, the chain
+    // decides when the action runs (doc/consensus/claims.md, section 5). Only a FILE the person chose in
+    // accounts' own view is parsed by this plugin, before it compresses it, and that goes out in accounts' own
+    // transaction: not from this function.
     (
         "packages/system/Accounts/client-plugin/src/lib.rs",
         "add_for_app",
