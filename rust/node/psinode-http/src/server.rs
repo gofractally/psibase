@@ -2214,10 +2214,13 @@ pub(crate) async fn websocket_session(
     // so that what the peer was writing meanwhile is taken and its writes
     // do not fail. A peer that does not answer is dropped after a second.
     //
-    // `said`: the code and the reason of a socket the event hub closed
-    // (C++ `uiCloseCode`, `closeReason`). Such a peer may not be reading
-    // at all (which is why it is too slow), so the whole of the close has
-    // a deadline (C++ `uiCloseDeadline`).
+    // `said`: what the close frame carries when it is not 1000 and no
+    // reason. Either the code and the reason of a socket the event hub
+    // closed (C++ `uiCloseCode`, `closeReason`): such a peer may not be
+    // reading at all (which is why it is too slow), so the whole of that
+    // close has a deadline (C++ `uiCloseDeadline`). Or the code and the
+    // reason a service kept for its own close of the socket
+    // (`WsCommand::Close`), which has no deadline.
     async fn close(
         ws: &mut WebSocketStream<BoxStream>,
         said: Option<(u16, std::borrow::Cow<'static, str>)>,
@@ -2275,9 +2278,11 @@ pub(crate) async fn websocket_session(
     // The execution side closed the socket: the close frame goes out when
     // the outbox has (C++ `StateType::draining`).
     let mut draining = false;
-    // The event hub closed the socket: what the close frame says, and by
-    // when the connection ends whatever the peer does.
+    // What the close frame says, if the event hub closed the socket or a
+    // service kept a code for its own close.
     let mut said: Option<(u16, std::borrow::Cow<'static, str>)> = None;
+    // The event hub closed the socket: by when the connection ends
+    // whatever the peer does.
     let mut deadline: Option<tokio::time::Instant> = None;
     // A reader of the log (`websocket::LogStream`): records wait for it.
     // They are taken while fewer than this many messages wait to be
@@ -2333,6 +2338,10 @@ pub(crate) async fn websocket_session(
         let step = tokio::select! {
             step = std::future::poll_fn(|cx| {
                 use std::task::Poll;
+                // Nothing is taken after a close: the first close decides
+                // what the close frame says. A socket the event hub closed
+                // keeps the hub's code and reason when the service closes
+                // it afterwards with ones of its own.
                 if !draining {
                     if let Poll::Ready(command) = link.commands.poll_recv(cx) {
                         return Poll::Ready(Step::Command(command));
@@ -2387,7 +2396,15 @@ pub(crate) async fn websocket_session(
             }
             Step::Command(Some(WsCommand::ReadNext)) => reading = true,
             Step::Command(Some(WsCommand::Pump)) => pump = true,
-            Step::Command(Some(WsCommand::Close) | None) => draining = true,
+            // The socket closed on the execution thread. What a service
+            // kept for the close frame changes what the frame says and
+            // nothing else: as for a close without a code, what was
+            // accepted before it is written first, with no deadline.
+            Step::Command(Some(WsCommand::Close(kept))) => {
+                said = kept.map(|(code, reason)| (code, reason.into()));
+                draining = true;
+            }
+            Step::Command(None) => draining = true,
             Step::Command(Some(WsCommand::CloseWith {
                 code,
                 reason,

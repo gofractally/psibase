@@ -5,6 +5,11 @@
 //! (`HttpSocket::acceptWebSocket`). From then on:
 //!
 //! * the service sends with `socketSend(fd, bytes, text | binary)`;
+//! * the service says what the socket's close frame is to carry with
+//!   `socketSend(fd, payload, close)`: the frame's payload, 2 bytes of code
+//!   and then the reason (`close_payload`). Nothing is sent for it: the two
+//!   are kept, and written when the service closes the socket
+//!   (gofractally/psibase#2817);
 //! * a message from the peer is given to `x-http::recv(fd, bytes, flags)`
 //!   when the service has set the socket's `recv` flag, one message for
 //!   each time it sets it: the connection is not read further until the
@@ -115,6 +120,39 @@ impl std::fmt::Debug for Written {
 pub mod web_socket_flags {
     pub const TEXT: u32 = 1;
     pub const BINARY: u32 = 2;
+    /// The bytes are the payload of the socket's close frame
+    /// (`close_payload`): kept for the close, not sent.
+    pub const CLOSE: u32 = 8;
+}
+
+/// The code and the reason in the payload of a close frame, as a service
+/// gives it to `socketSend` with the `close` flag: 2 bytes of code,
+/// big-endian, then the reason.
+///
+/// A service's codes are 4000 to 4999, the ones the protocol leaves to
+/// applications: the codes below them are the protocol's own and the
+/// registered ones, which the node uses for its own closes. The reason is
+/// UTF-8, as the protocol asks, and at most 123 bytes: with the code that
+/// is the 125 bytes a close frame can hold.
+///
+/// The words of the three refusals are the same in the node program
+/// written in C++.
+fn close_payload(payload: &[u8]) -> Result<(u16, String)> {
+    let Some((code, reason)) = payload.split_first_chunk::<2>() else {
+        return Err(Error::msg(
+            "a close frame's payload starts with its 2-byte code",
+        ));
+    };
+    let code = u16::from_be_bytes(*code);
+    if !(4000..=4999).contains(&code) {
+        return Err(Error::msg("a service's close code is 4000 to 4999"));
+    }
+    match std::str::from_utf8(reason) {
+        Ok(reason) if reason.len() <= 123 => Ok((code, reason.to_string())),
+        _ => Err(Error::msg(
+            "a close frame's reason is at most 123 bytes of UTF-8",
+        )),
+    }
 }
 
 /// The most bytes of events a WebSocket may have been given and not
@@ -138,18 +176,23 @@ pub enum WsCommand {
     },
     /// A binary message of the node's event hub. When it has been written
     /// the connection says so ([`CommandReceiver::ui_written`]).
-    Event {
-        data: Vec<u8>,
-    },
+    Event { data: Vec<u8> },
     /// The message in hand was taken: read the next one.
     ReadNext,
     /// Records wait for a reader of the log ([`LogStream`]): the
     /// connection takes them.
     Pump,
-    Close,
-    /// The event hub closes the socket, with a close code and a reason the
-    /// client is told. `drop_pending`: what waits to be written is dropped
-    /// (the socket is too slow); otherwise it is written first.
+    /// The socket closed on the execution thread: the close frame goes out
+    /// when everything accepted before it has been written, however long
+    /// that takes. `Some`: the code and the reason a service kept for the
+    /// frame (`socketSend` with the `close` flag); `None`: 1000 and no
+    /// reason.
+    Close(Option<(u16, String)>),
+    /// The node itself closes the socket (the event hub, the health
+    /// stream), with a close code and a reason the client is told, and
+    /// within a second whatever the peer does. `drop_pending`: what waits
+    /// to be written is dropped (the socket is too slow); otherwise it is
+    /// written first.
     CloseWith {
         code: u16,
         reason: &'static str,
@@ -593,6 +636,10 @@ pub struct WebSocket {
     /// a service first subscribes the socket (C++ `uiSubscribedOnce`), so
     /// a WebSocket that never subscribes holds nothing for it.
     ui_sink: RefCell<Option<Arc<WsSink>>>,
+    /// The code and the reason the service said this socket's close frame
+    /// is to carry (`socketSend` with the `close` flag), until the socket
+    /// closes.
+    close_said: RefCell<Option<(u16, String)>>,
 }
 
 impl WebSocket {
@@ -621,6 +668,7 @@ impl WebSocket {
             setup: RefCell::new(Some(setup)),
             normal: Cell::new(true),
             ui_sink: RefCell::new(None),
+            close_said: RefCell::new(None),
         });
         node.websockets.borrow_mut().insert(key, socket.clone());
         (
@@ -750,6 +798,16 @@ impl Socket for WebSocket {
         SocketInfo::WebSocketInfo(self.info.clone())
     }
     fn send(self: Rc<Self>, _writer: &Writer, data: &[u8], flags: u32) -> Result<()> {
+        if flags == web_socket_flags::CLOSE {
+            // Nothing is sent and nothing closes: the code and the reason
+            // are kept for the close frame. A later payload replaces an
+            // earlier one.
+            let said = close_payload(data)?;
+            if self.normal.get() {
+                *self.close_said.borrow_mut() = Some(said);
+            }
+            return Ok(());
+        }
         if flags != web_socket_flags::BINARY && flags != web_socket_flags::TEXT {
             return Err(Error::msg(format!("Invalid websocket flags: {flags}")));
         }
@@ -826,12 +884,22 @@ impl Socket for WebSocket {
         let Some(node) = self.node.upgrade() else {
             return;
         };
+        // What the close frame says. When the service closes the socket it
+        // is what the service kept for it. A close the node asked for
+        // itself (`Sockets::async_close`: the peer manager closes the
+        // socket, or its service takes no more messages) is the node's
+        // own, whatever a service kept: 1000 and no reason, as before.
+        let said = self
+            .close_said
+            .borrow_mut()
+            .take()
+            .filter(|_| !self.base.force_close.get());
         node.post_local(Box::new(move |node| {
             self.normal.set(false);
             self.setup.borrow_mut().take();
             self.ui_closed();
             call_close(node, &*self);
-            let _ = self.commands.send(WsCommand::Close);
+            let _ = self.commands.send(WsCommand::Close(said));
             node.websockets.borrow_mut().remove(&self.key);
             // C++: the close ends in `error(closed)`, which ends the peer
             // manager's read; the service was told first.
@@ -844,7 +912,8 @@ impl Socket for WebSocket {
         // The lock is of a socket set that has stopped.
         self.setup.borrow_mut().take();
         self.read_callback.borrow_mut().take();
-        let _ = self.commands.send(WsCommand::Close);
+        // (The node stops: the close is its own.)
+        let _ = self.commands.send(WsCommand::Close(None));
     }
 }
 
