@@ -519,9 +519,9 @@ namespace
                                           psibase::CodeRow::allowCallbackMode |
                                           psibase::CodeRow::allowSubjectiveMode};
             block.db.kvPut(row.db, row.key(), row);
-            psibase::setCode(
-                block.db, account, 0, 0,
-                std::span<const char>(reinterpret_cast<const char*>(code.data()), code.size()));
+            const auto stated = psibase::compressCode(
+                {reinterpret_cast<const char*>(code.data()), code.size()}, true);
+            psibase::setCode(block.db, account, 0, 0, stated.inflatedSize, stated.code);
          }
       }
       psibase::Action action(std::uint64_t sender = 0) const
@@ -996,9 +996,9 @@ TEST_CASE("A span of no bytes is checked where it starts in a 16-bit memory only
    {
       psibase::CodeRow row{.codeNum = account};
       fixture.block.db.kvPut(row.db, row.key(), row);
-      psibase::setCode(
-          fixture.block.db, account, 0, 0,
-          std::span<const char>(reinterpret_cast<const char*>(code->data()), code->size()));
+      const auto stated = psibase::compressCode(
+          {reinterpret_cast<const char*>(code->data()), code->size()}, true);
+      psibase::setCode(fixture.block.db, account, 0, 0, stated.inflatedSize, stated.code);
    }
    // What the service is told when it hands setRetval `length` bytes at
    // `start`: how many were taken, or the cause and the text of the failure.
@@ -1355,7 +1355,8 @@ namespace
 
       static psibase::CodeByHashRow row(const std::vector<std::uint8_t>& code)
       {
-         return {.codeHash = psibase::sha256(code.data(), code.size()), .code = code};
+         // (the code as it is stored: the module in a stream)
+         return psibase::codeRowOfModule(code, 0, 0);
       }
       void put(psibase::DbId db, const psibase::CodeByHashRow& value)
       {
@@ -2623,12 +2624,8 @@ TEST_CASE("The chain's debug status is the genesis record's")
          const auto&                     stored = last ? code : none;
          psibase::GenesisActionData      genesis;
          genesis.debug = records[i];
-         genesis.services.push_back(
-             {.service   = psibase::transactionServiceNum,
-              .flags     = psibase::CodeRow::isPrivileged,
-              .vmVersion = 0,
-              .code      = {reinterpret_cast<const char*>(stored.data()),
-                            reinterpret_cast<const char*>(stored.data()) + stored.size()}});
+         genesis.services.push_back(psibase::genesisServiceOfModule(
+             psibase::transactionServiceNum, psibase::CodeRow::isPrivileged, 0, stored));
          psibase::Transaction transaction;
          transaction.actions.push_back(psibase::Action{.rawData = psio::to_pssz(genesis)});
          psibase::SignedTransaction signedTransaction;

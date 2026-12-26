@@ -3170,10 +3170,11 @@ TEST_CASE("a record of native in a delta is held to the write check of its table
       return out.finish();
    };
 
-   // A row of every table a delta may write. The code is no module: it is
+   // A row of every table a delta may write. The code is a stream of
+   // bytes that are no module: it is held to the rule for stored code, and
    // neither admitted nor compiled when a delta brings it.
    const std::vector<std::uint8_t> code{'n', 'o', ' ', 'm', 'o', 'd', 'u', 'l', 'e'};
-   const CodeByHashRow codeByHash{.codeHash = sha256(code.data(), code.size()), .code = code};
+   const CodeByHashRow             codeByHash = codeRowOfModule(code, 0, 0);
    const CodeRow        codeRow{.codeNum = AccountNumber{"alice"}, .codeHash = codeByHash.codeHash};
    const ScheduledSnapshotRow snapshot{.blockNum = 9};
    const DeltaCommitRow       commit{.producer = AccountNumber{"prod"},
