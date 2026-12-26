@@ -12,7 +12,7 @@ import { fetchHistory, pushHistory } from "./github-full.mjs";
 
 const key = (repo, branch) => repo.toLowerCase() + "#" + branch;
 const short = (oid) => oid.slice(0, 10);
-function track(local, { repo, branch, head }, linked = false) {
+export function track(local, { repo, branch, head }, linked = false) {
   const tracking = new Map(local.tracking);
   tracking.set(key(repo, branch), { repo, branch, head });
   const upstreams = new Map(local.upstreams);

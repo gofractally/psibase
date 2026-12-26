@@ -33,6 +33,7 @@ import { commit, checkout, bundle, normalizeRepo, workingTreeId } from "./git.mj
 import { attachBranches } from "./git-panel.mjs";
 import { readRepo, writeRepo, sameRepo, storeError } from "./git-store.mjs";
 import { signingOptions, attachGitApp } from "./git-app.mjs";
+import { attachGitHubOpen } from "./github-open.mjs";
 import { attachGitHub } from "./github-panel.mjs";
 import { createProject, localInput } from "./project.mjs";
 import { attachChainPanel } from "./chain-panel.mjs";
@@ -129,19 +130,20 @@ async function refreshBranch() {
 // The active head can stay the same through a checkout or fetch. Compare the
 // repository generation as well before updating objects, refs and working files.
 // A second tab can never silently replace this project's commit history.
-async function saveCommit(key, next, previous, copy, sync) {
+async function saveCommit(key, next, previous, copy, sync, opening) {
   const db = await database;
   const editing = workspace === key, write = crypto.randomUUID(), currentRevision = revision;
   return new Promise((resolve, reject) => {
     const tx = db.transaction("projects", "readwrite"),
       store = tx.objectStore("projects");
     const stamp = store.get(generationKey(key)),
+      names = opening && store.get("names"),
       working = sync && store.get(key),
       remote = sync?.before && store.get(remoteKey(key, sync.before.localBranch)),
       prior = store.get(repoKey(key));
     let stale = false;
     prior.onsuccess = () => {
-      if (stamp.result !== (editing ? fileGeneration : undefined) ||
+      if (opening?.signal.aborted || stamp.result !== (editing ? fileGeneration : undefined) ||
           (editing && (workspace !== key || currentRevision !== revision)) ||
           !sameRepo(prior.result,previous) || (sync && (
         sync.signal.aborted || revision !== sync.revision || workspace !== key ||
@@ -152,6 +154,8 @@ async function saveCommit(key, next, previous, copy, sync) {
         tx.abort();
         return;
       }
+      // A new GitHub checkout, its history and its name become visible together.
+      if (opening) store.put({ ...names.result, [key]: opening.name }, "names");
       store.put(write, generationKey(key));
       store.put(copy, key);
       if (sync?.after) store.put(sync.after, remoteKey(key, sync.after.localBranch));
@@ -203,13 +207,14 @@ async function rememberRemote(key, before, next) {
     tx.onabort = () => reject(tx.error || Error("GitHub link changed in another tab. Reopen Git history."));
   });
 }
-async function addWorkspace(name, copy, imported) {
+async function addWorkspace(name, copy, imported, signal) {
   const id = "user-" + crypto.randomUUID();
   if (imported?.gitRepo) {
-    await saveCommit(id, imported.gitRepo, undefined, copy);
+    await saveCommit(id, imported.gitRepo, undefined, copy, undefined, signal && {name, signal});
     if(imported.link)await rememberRemote(id, undefined, imported.link);
   } else await stored(id, copy);
-  await stored("names", { ...(await stored("names")), [id]: name });
+  if (!signal) await stored("names", { ...(await stored("names")), [id]: name });
+  signal?.throwIfAborted();
   select.add(new Option(name, id));
   await activate(id, copy);
 }
@@ -321,6 +326,7 @@ async function persistGit(local,next,copy,signal){
 }
 const branchPanel=attachBranches({current:currentGit,persist:persistGit,status:gitStatus});
 const github = attachGitHub({
+  onVaultChange: () => openGitHub.changed(),
   current: currentGit,
   checkLocal,
   persistGit,
@@ -1534,7 +1540,22 @@ $("restore").onclick = () => {
   if (confirm("Replace local changes with the original example?"))
     activate(workspace, undefined, true);
 };
-$("open").onclick = () => $("directory").click();
+const openGitHub = attachGitHubOpen({
+  connection: github.vault,
+  folder: () => $("directory").click(),
+  report: say,
+  async create(name, copy, imported, signal) {
+    const before = currentGit();
+    if (!(await save())) throw Error("Save this project's changes before opening another one.");
+    await checkLocal(before, signal);
+    await addWorkspace(name, copy, imported, signal);
+  },
+});
+$("open").onclick = openGitHub.show;
+$("gh-open-project").onclick = () => {
+  $("repository").close();
+  openGitHub.show();
+};
 $("directory").onchange = async (e) => {
   try {
     const list = [...e.target.files],
