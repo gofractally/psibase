@@ -42,9 +42,10 @@ pub const EVENT_KIND_UI: u32 = 0;
 pub const MAX_UI_EVENT_SIZE: usize = 2 + 2 + 2 + 1 + 2 + 2 + 64 * 8 + (2 + 8 + 8 + 2 + 2048);
 /// The most bytes of an abort the node keeps: the first of what a service
 /// aborts with (doc/consensus/host-api.md, section 4). A caller is told of
-/// these and given these, `getResult` holds these and a trace shows these.
-/// A consensus number since an abort can be an answer
-/// (doc/consensus/claims-build.md, 3.5): every node has the same.
+/// these and given these, `getResult` holds these and a trace shows their
+/// words. A consensus number since an abort can be an answer
+/// (doc/consensus/claims-build.md, 3.5): every node has the same, the one
+/// in the table of numbers (doc/consensus/host-api.json).
 pub const MAX_ABORT_BYTES: usize = 4096;
 
 /// What a store holds (C++ `ExecutionContextImpl : NativeFunctions`): the

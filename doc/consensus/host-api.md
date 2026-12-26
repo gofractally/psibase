@@ -51,8 +51,13 @@ Each such call takes `(dest, destSize)`, `destSize` a SIGNED 32-bit number (the 
 - Wherever this page says "room" or `destSize` as a limit, read `destSize` when positive,
   `-destSize` when negative, and no limit when 0. So a scan's hard byte cap is the caller's
   own argument; there is no separate constant for it.
-- Every size is below 2^31: a returned i64 is negative only when it says "no row" (-1) or, for
-  `call`, an abort.
+- Every size is meant to be below 2^31: a returned i64 is negative only when it says "no row"
+  (-1) or, for `call`, an abort. NOTHING HOLDS THE VALUE A CALLEE RETURNS TO THAT: it is as
+  long as the callee's memory lets it be. The destination form answers a value of any length
+  as a value (section 4). The alloc form has the size in the upper 32 bits, so there a value
+  of 2^31 bytes or more reads as negative, and its caller takes it for an abort. Only a chain
+  whose limits admit a memory of 32,768 pages or more can meet that; and it turns a huge value
+  into an abort, never an abort into a value (an abort is at most 4,096 bytes).
 - While the export runs any host call traps, except `abort`; tested before any gas rule.
 - STACK: the host takes `STACK_USAGE_FOR_CALL` (4,096) from the caller's remaining stack budget
   before calling `psibase_alloc` and fails "stack overflow" if less remains; the budget is
@@ -190,11 +195,19 @@ instance's current action. Database reads never set or clear it.
 - ONE MAXIMUM LENGTH, `MAX_ABORT_BYTES` = 4,096, the same on both nodes. The node keeps the
   FIRST 4,096 bytes of what a service aborts with and no more, from the moment of the abort.
   Those are the bytes a caller is told of and given (`-size - 1` with a size of at most
-  4,096), the bytes `getResult` holds after the call, and the bytes a trace shows as the
-  error. An abort is never refused for its length: a service that aborts with more has
+  4,096) and the bytes `getResult` holds after the call. A trace shows their WORDS as the
+  error (section 16), not the bytes: a character the cut divides, like any byte that is not
+  UTF-8, is a replacement character there, so the words can be up to three times as long as
+  the bytes. An abort is never refused for its length: a service that aborts with more has
   aborted, with its first 4,096 bytes. The cut is by bytes; the node does not look at what
-  they are. (Built in the Rust node with the call of `claims-build.md`, 3.5, which made an
-  abort's bytes consensus; the node program written in C++ follows.)
+  they are, and it cuts in the middle of a character where one lies across byte 4,096.
+  THE RANGE IS CHECKED BEFORE THE CUT, as the argument of every host call is: an abort whose
+  stated `[ptr, ptr + len)` is not wholly inside the service's memory is no abort of the
+  service's but a failure the node raises, even where its first 4,096 bytes are inside.
+  WHAT IS CUT DOES NOT UNPACK: a packed error longer than 4,096 bytes reaches a caller as its
+  first 4,096 bytes, which are not a packed error; a service whose callers read its errors
+  keeps them to that. (Built in the Rust node with the call of `claims-build.md`, 3.5, which
+  made an abort's bytes consensus; the node program written in C++ follows.)
 
 ### Returning to the caller (always; today an option that is off on nodes)
 - A service's own abort ends its action and returns to its caller: `call` answers
@@ -229,7 +242,7 @@ instance's current action. Database reads never set or clear it.
   a value of any length is answered as a value. (In the alloc form the answer has the
   size in its upper 32 bits, so there a value of 2^31 bytes or more still reads as
   negative to the caller. That is the form's own and older than the value 3; nothing of
-  it is changed here.)
+  it is changed here. Section 1 says which chains can meet it, and that it goes one way.)
 - For index services and callbacks the abort bytes go nowhere.
 
 ### Types
@@ -410,7 +423,7 @@ wasm resources; an engine-level range removal; signature checks as host function
 ## 15. Not yet pinned
 
 Numbers (`status: proposed` in the table): `SCAN_ROW`, `REMOVE_ROW`,
-`MAX_REMOVE_ROWS`, `MAX_ABORT_BYTES`, `MAX_ARGS_BYTES`, the handle limit.
+`MAX_REMOVE_ROWS`, `MAX_ARGS_BYTES`, the handle limit.
 
 Forms the table states, agreed between the two nodes' lines (2026-12-12):
 1. `getResult(dest, destSize, offset)` returns i64 (it follows section 1).
