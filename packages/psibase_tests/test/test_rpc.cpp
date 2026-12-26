@@ -154,6 +154,75 @@ TEST_CASE("a request is served as its session's account only when the account it
    CHECK(name(hd::sessionUser(std::optional{alice}, true, ref)) == "alice");
 }
 
+// A page of another host can have a browser ask without an Origin: a
+// picture, a script, a frame, a fetch in no-cors mode. The browser labels
+// the request all the same (Sec-Fetch-Site). A host of the node's own
+// services is held to the label (nodeSessionUser); an app's host is not
+// (sessionUser): pages of the network enter it and read its files ahead
+// that way.
+TEST_CASE("at a host of the node's own services a cookie is nobody on a request the browser labels as another page's")
+{
+   auto name = [](std::optional<AccountNumber> user)
+   { return user ? user->str() : std::string{"nobody"}; };
+   auto labelled = [](std::string_view site, std::string_view mode, std::string_view dest)
+   {
+      std::vector<HttpHeader> headers{{"Sec-Fetch-Site", std::string{site}}};
+      if (!mode.empty())
+         headers.push_back({"Sec-Fetch-Mode", std::string{mode}});
+      if (!dest.empty())
+         headers.push_back({"Sec-Fetch-Dest", std::string{dest}});
+      return headers;
+   };
+   auto at = [&](bool bearer, std::string_view method, std::vector<HttpHeader> headers)
+   {
+      return name(hd::nodeSessionUser(std::optional{alice}, bearer,
+                                      asked("x-usage", method, "/me", std::move(headers))));
+   };
+   // What a page of another host asks without naming itself: nobody
+   CHECK(at(false, "GET", labelled("same-site", "no-cors", "image")) == "nobody");
+   CHECK(at(false, "GET", labelled("same-site", "no-cors", "empty")) == "nobody");
+   CHECK(at(false, "GET", labelled("same-site", "navigate", "iframe")) == "nobody");
+   CHECK(at(false, "GET", labelled("same-site", "", "")) == "nobody");
+   CHECK(at(false, "GET", labelled("cross-site", "no-cors", "image")) == "nobody");
+   CHECK(at(false, "GET", labelled("Same-Site", "no-cors", "image")) == "nobody");
+   CHECK(at(false, "HEAD", labelled("same-site", "navigate", "document")) == "nobody");
+   // A link the person followed: the answer goes to the person's own tab
+   CHECK(at(false, "GET", labelled("same-site", "navigate", "document")) == "alice");
+   CHECK(at(false, "GET", labelled("cross-site", "navigate", "document")) == "alice");
+   // The host's own page, the address bar, a program that is no browser
+   CHECK(at(false, "GET", labelled("same-origin", "cors", "empty")) == "alice");
+   CHECK(at(false, "GET", labelled("none", "navigate", "document")) == "alice");
+   CHECK(at(false, "GET", {}) == "alice");
+   // A token in a header means it, whatever the label
+   CHECK(at(true, "GET", labelled("same-site", "no-cors", "empty")) == "alice");
+   // An Origin is judged as everywhere: another host's is nobody, the
+   // host's own is the account
+   CHECK(at(false, "POST", {{"Origin", origin("bar")}, sameSite}) == "nobody");
+   CHECK(at(false, "POST", {{"Origin", origin("x-usage")}, {"Sec-Fetch-Site", "same-origin"}}) == "alice");
+   CHECK(at(false, "GET", {{"Origin", "null"}}) == "nobody");
+
+   // An app's host is not held to the label: the link that enters an app,
+   // the frame the dock holds it in, a file fetched ahead in no-cors mode
+   auto app = [&](std::vector<HttpHeader> headers)
+   {
+      return name(hd::sessionUser(std::optional{alice}, false,
+                                  asked("foo", "GET", "/", std::move(headers))));
+   };
+   CHECK(app(labelled("same-site", "navigate", "document")) == "alice");
+   CHECK(app(labelled("same-site", "navigate", "iframe")) == "alice");
+   CHECK(app(labelled("same-site", "no-cors", "empty")) == "alice");
+
+   // The same for a request that refers to its body
+   HttpRequestRef ref{.host    = "x-usage.psibase.io",
+                      .method  = "GET",
+                      .target  = "/me",
+                      .headers = {sameSite}};
+   CHECK(name(hd::nodeSessionUser(std::optional{alice}, false, ref)) == "nobody");
+   CHECK(name(hd::nodeSessionUser(std::optional{alice}, true, ref)) == "alice");
+   CHECK(!hd::nodeSessionSpeaks(false, ref));
+   CHECK(hd::sessionSpeaks(false, ref));
+}
+
 TEST_CASE("a page of another app's host is known by the Origin it names, with or without a label")
 {
    for (bool labelled : {true, false})

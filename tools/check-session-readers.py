@@ -14,10 +14,21 @@ session. A reader that asks neither serves another app's page as the person
 whose browser it runs in (gofractally/psibase#3386: x-events, x-peers and
 x-usage did not, and x-signup took a guest so).
 
+A request that names no origin is another matter, and the two rules differ
+on it. At an app's host (`sessionSpeaks`, `sessionUser`) the cookie counts
+on every such request: pages of the network enter an app and read its files
+ahead that way. At a host of the node's own services (`nodeSessionSpeaks`,
+`nodeSessionUser`, which the services that answer such a host ask) a cookie
+counts on a request of the host's own page, on a link the person followed,
+and on one that names no page at all (a program that is no browser); it is
+nobody on a request that the browser labels as caused by a page of another
+host (Sec-Fetch-Site) and that is no top-level navigation.
+
 Every read of a session in a service's source has to be one of these:
 
- - HELD: `sessionUser(` or `sessionSpeaks(` is called on that line or one
-   of the HELD_LINES lines after it;
+ - HELD: `sessionUser(` or `sessionSpeaks(`, or one of the two for a host
+   of the node's own services (`nodeSessionUser(`, `nodeSessionSpeaks(`),
+   is called on that line or one of the HELD_LINES lines after it;
  - A TOKEN ALONE: the request that is read is built where it is read
    (`HttpRequest{`), and its only headers are an Authorization header with
    a Bearer token (a token out of a form or a message is checked this way);
@@ -38,7 +49,10 @@ What this is not: a proof. It reads text. It does not see a session read
 through a helper of another name, it does not follow a session into the
 function it is passed to, and it does not tell a reader that asked
 `sessionUser` for the account and then took the guest of the same session
-(`session.guest`) as it came: the guest is `sessionSpeaks`'s to judge.
+(`session.guest`) as it came: the guest is `sessionSpeaks`'s to judge. And
+it does not tell which of the two rules a reader ought to ask: that a
+service of the node's own that answers its own host asks the rule for such
+a host is read by a person.
 
 usage: check-session-readers.py SOURCE_DIR   every read not held, as file:line: text; exit 1 if any
        check-session-readers.py --self-test  the rules, on lines made here
@@ -56,7 +70,7 @@ NAMES = 'getSession|getUser'
 # only ends in one of these, and not the name given to a macro
 # (`method(getUser, request)`).
 READ = re.compile(r'(?<![A-Za-z0-9_])(?:%s)\s*\(|"(?:%s)"' % (NAMES, NAMES))
-HELD = ('sessionUser(', 'sessionSpeaks(')
+HELD = ('sessionUser(', 'sessionSpeaks(', 'nodeSessionUser(', 'nodeSessionSpeaks(')
 HELD_LINES = 3
 BUILT = re.compile(r'HttpRequest\s*\{')
 BEARER = re.compile(r'\.headers\s*=\s*\{\{\s*"[Aa]uthorization",\s*"Bearer " \+')
@@ -193,6 +207,14 @@ def self_test():
          '// why\n'
          '// and more\n'
          'user = http_detail::sessionUser(session.user, session.bearer, req);', ['held']),
+        ("held by the rule of a host of the node's own services", anywhere,
+         'auto session = to<RTransact>().getSession(credentials);\n'
+         'if (auto user = http_detail::nodeSessionUser(session.user, session.bearer, request))\n'
+         '   return UsageIdentity::account(*user);', ['held']),
+        ("held for everything the session holds, at a host of the node's own services", anywhere,
+         'auto session = to<RTransact>().getSession(req);\n'
+         'if (!http_detail::nodeSessionSpeaks(session.bearer, req))\n'
+         '   session.guest.clear();', ['held']),
         ('held for everything the session holds', anywhere,
          'auto session = to<RTransact>().getSession(req);\n'
          'if (!http_detail::sessionSpeaks(session.bearer, req))\n'
@@ -296,9 +318,10 @@ def main(argv):
                   % (len(raw), len({name for name, _, _ in raw})))
             print('A session cookie that comes with a request naming another origin is nobody, account or')
             print('guest: pass the account that is read through sessionUser, or ask sessionSpeaks before')
-            print('anything else of the session is taken (services/system/HttpServerRequest.hpp), on the')
-            print('line of the read or one of the %d after it; or read a token alone; or, where the read is' % HELD_LINES)
-            print('right as it is, name the place in this script with the reason.')
+            print('anything else of the session is taken (services/system/HttpServerRequest.hpp; for a')
+            print('service of the node\'s own that answers its own host: nodeSessionUser, nodeSessionSpeaks),')
+            print('on the line of the read or one of the %d after it; or read a token alone; or, where the' % HELD_LINES)
+            print('read is right as it is, name the place in this script with the reason.')
         if stale:
             print('check-session-readers: %d entr%s of this script\'s lists match no read. Remove an entry'
                   % (len(stale), 'y' if len(stale) == 1 else 'ies'))
@@ -306,8 +329,8 @@ def main(argv):
         return 1
     kinds = [why[0] for _, _, _, why in found]
     print('check-session-readers: %d reads of a session in %d files, none taken as it comes '
-          '(%d held by sessionUser or sessionSpeaks, %d of a token alone, %d the transaction service\'s own, '
-          '%d at a named place)'
+          '(%d held by sessionUser, sessionSpeaks or their twins for a host of the node\'s own services, '
+          '%d of a token alone, %d the transaction service\'s own, %d at a named place)'
           % (len(found), len({name for name, _, _, _ in found}), kinds.count('held'),
              kinds.count('token'), kinds.count('own'), kinds.count('named')))
     return 0

@@ -782,17 +782,20 @@ namespace
    // ------------------------------------------------------------- session
 
    // WHO A REQUEST IS FROM, for every road of this service that asks: the
-   // one read of a session here. A session cookie that came with a request
-   // naming another origin is nobody, account or guest (`sessionSpeaks`,
-   // services/system/HttpServerRequest.hpp): a browser adds this host's
-   // cookie to what a page of any host of the network asks of it. The
-   // sign-in page sends its session as a token in a header, which counts
-   // wherever it is sent from; a cookie counts on a request of this host's
-   // own page.
+   // one read of a session here. A session cookie is nobody, account or
+   // guest, where it came with a request naming another origin, or with
+   // one that names none and that the browser labels as caused by a page
+   // of another host (`nodeSessionSpeaks`, services/system/
+   // HttpServerRequest.hpp): a browser adds this host's cookie to what a
+   // page of any host of the network asks of it. The sign-in page sends
+   // its session as a token in a header, which counts wherever it is sent
+   // from. A cookie counts on a request of this host's own page, on a link
+   // the person followed, and on one that names no page at all (a program
+   // that is no browser).
    SessionInfo sessionThatSpeaks(const HttpRequest& req)
    {
       auto session = to<RTransact>().getSession(req);
-      if (!http_detail::sessionSpeaks(session.bearer, req))
+      if (!http_detail::nodeSessionSpeaks(session.bearer, req))
       {
          session.user.reset();
          session.guest.clear();

@@ -296,10 +296,12 @@ namespace
                               .headers     = request.headers};
       if (chainIsBooted())
       {
-         // As every reader of a session: a cookie on a request that names
-         // another host's origin is not the account asking (sessionUser).
+         // As every reader of a session at a host of the node's own: a
+         // cookie on a request that names another host's origin, or that
+         // the browser labels as another host's page's, is not the account
+         // asking (nodeSessionUser).
          auto session = to<RTransact>().getSession(credentials);
-         if (auto user = http_detail::sessionUser(session.user, session.bearer, request))
+         if (auto user = http_detail::nodeSessionUser(session.user, session.bearer, request))
             return UsageIdentity::account(*user);
       }
       std::optional<SocketEndpoint> endpoint;
