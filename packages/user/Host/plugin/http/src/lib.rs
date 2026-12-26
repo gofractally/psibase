@@ -12,6 +12,8 @@ mod endpoint;
 mod get;
 use get::Get;
 
+mod pql;
+
 mod types;
 
 use bindings::host::auth::api as HostAuth;
@@ -81,6 +83,26 @@ fn do_get(app: String, endpoint: String, get: Get) -> Result<BridgeTypes::HttpRe
     .send()?)
 }
 
+/// A POST of a prepared query's bytes under `app`'s address. The ONE way out
+/// for `post-pql`: where it goes and what it says its body is are made in
+/// pql.rs (`pql::request`), and neither is the plugin's to give. The token
+/// is the one every POST of this relay carries (`do_post`).
+fn do_post_pql(app: String, request: Vec<u8>) -> Result<BridgeTypes::HttpResponse, Error> {
+    let auth_token = get_auth_token();
+    let (uri, headers) = pql::request(&CallContext::get_app_url(&app), auth_token.as_deref());
+    let headers: Vec<(&str, &str)> = headers
+        .iter()
+        .map(|(name, value)| (*name, value.as_str()))
+        .collect();
+    Ok(HttpRequest {
+        uri,
+        method: "POST".to_string(),
+        headers: make_headers(&headers),
+        body: Some(BridgeTypes::BodyTypes::Bytes(request)),
+    }
+    .send()?)
+}
+
 /// WHAT `get-json` ANSWERS, from what its one request came back with: the
 /// JSON text of an answer of status 2xx. A request that failed is that
 /// failure; an answer that is not 2xx is a failure in words, with the
@@ -142,6 +164,19 @@ fn graphql_answer(sent: Result<BridgeTypes::HttpResponse, Error>) -> Result<Stri
     }
 }
 
+/// WHAT `post-pql` ANSWERS, from what its one request came back with: the
+/// bytes of an answer of status 2xx whose body CAME AS BYTES. An answer of
+/// no bytes is zero bytes (the supervisor hands a 2xx that says bytes and
+/// has none as an empty body of bytes). A body of any other type, or none,
+/// is refused in the words of the two gets (`get::WRONG_BODY`): words are
+/// not handed on as the bytes of an answer. An answer that is not 2xx is a
+/// failure in the words of the status, whatever its body is; a request that
+/// failed is that failure AS IT CAME, its code with it. All that `post-pql`
+/// does after `do_post_pql` is here, so that it is under a test.
+fn pql_answer(sent: Result<BridgeTypes::HttpResponse, Error>) -> Result<Vec<u8>, Error> {
+    Get::bytes(posted(sent)?).map_err(make_error)
+}
+
 /// WHAT `get-ws-ticket` ANSWERS, from what its one request came back with:
 /// the `ticket` of an answer of status 2xx, which is JSON. `token`: the
 /// visitor's session token, which a ticket must not hold.
@@ -181,13 +216,17 @@ fn assert_active_app_caller(context: &str) -> String {
 
 impl Api for HostHttp {
     // (Every answer handed back here is of status 2xx: the one look at the
-    // status is `get::answered`, and all five go through it.)
+    // status is `get::answered`, and all six go through it.)
     fn post_graphql_get_json(graphql: String) -> Result<String, Error> {
         graphql_answer(do_post(
             CallContext::get_sender(),
             "graphql".to_string(),
             BodyTypes::Graphql(graphql),
         ))
+    }
+
+    fn post_pql(request: Vec<u8>) -> Result<Vec<u8>, Error> {
+        pql_answer(do_post_pql(CallContext::get_sender(), request))
     }
 
     fn post(request: PostRequest) -> Result<BodyTypes, Error> {
@@ -455,6 +494,82 @@ mod tests {
         );
     }
 
+    /// THE FAULT: what `post-pql` answers is taken from the body alone,
+    /// whatever status it came under. A service refuses in bytes too, and a
+    /// node answers a 404 with a body: the bytes of a refusal, handed back
+    /// as the answer to the query, would be unpacked by the plugin as the
+    /// record it asked for. An answer that is not 2xx is a failure in the
+    /// words the other calls use, and its body is not handed back.
+    #[test]
+    fn a_prepared_query_is_answered_only_from_an_answer_of_status_2xx() {
+        let record = vec![0x10, 0, 0, 0, 7];
+        let refusal = r#"{"error":"no such endpoint"}"#;
+        for status in [301, 400, 401, 403, 404, 415, 502, 503] {
+            assert_eq!(
+                words(pql_answer(came(status, Some(Body::Bytes(record.clone()))))),
+                Err(format!(
+                    "the node answered {status}, with 5 bytes that are not words"
+                )),
+                "{status}"
+            );
+            assert_eq!(
+                words(pql_answer(came(
+                    status,
+                    Some(Body::Json(refusal.to_string()))
+                ))),
+                Err(format!("the node answered {status}: {refusal}")),
+                "{status}"
+            );
+            assert_eq!(
+                words(pql_answer(came(status, None))),
+                Err(format!("the node answered {status} and said nothing")),
+                "{status}"
+            );
+            // The same words as a get of bytes, for the same answer.
+            assert_eq!(
+                words(pql_answer(came(status, Some(Body::Bytes(record.clone()))))),
+                words(bytes_answer(came(
+                    status,
+                    Some(Body::Bytes(record.clone()))
+                ))),
+                "{status}"
+            );
+        }
+        // A 2xx is the answer: its bytes, as they came.
+        for status in [200, 201, 299] {
+            assert_eq!(
+                words(pql_answer(came(status, Some(Body::Bytes(record.clone()))))),
+                Ok(record.clone()),
+                "{status}"
+            );
+        }
+    }
+
+    /// THE FAULT: a body that did not come as bytes handed back as the
+    /// bytes of the answer (the words of a page, JSON's text): the plugin
+    /// would unpack text as a record. Only bytes that came as bytes are an
+    /// answer to a prepared query; none of them is an answer too (a packed
+    /// list with no entry is no bytes at all), and no body is not.
+    #[test]
+    fn only_a_body_that_came_as_bytes_answers_a_prepared_query() {
+        for body in [
+            Some(Body::Text("\u{10}\0\0\0\u{7}".to_string())),
+            Some(Body::Json("{}".to_string())),
+            Some(Body::Graphql("{ a }".to_string())),
+            None,
+        ] {
+            assert_eq!(
+                words(pql_answer(came(200, body.clone()))),
+                Err(get::WRONG_BODY.to_string()),
+                "{body:?}"
+            );
+        }
+        assert_eq!(
+            words(pql_answer(came(200, Some(Body::Bytes(Vec::new()))))),
+            Ok(Vec::new())
+        );
+    }
+
     /// THE FAULT: a ticket taken from an answer that is not 2xx (the node's
     /// refusal, if it parses and has a `ticket`), or a ticket that holds
     /// the visitor's session token handed on.
@@ -508,7 +623,7 @@ mod tests {
     /// (its code lost, its producer replaced). The `transact` plugin tells
     /// a push the node refused by the CODE of the host's error (500, with
     /// the node's answer as its message): that error is handed on as it
-    /// came, by every one of the three.
+    /// came, by every one of the four.
     #[test]
     fn a_post_that_failed_is_that_failure_with_its_code() {
         let failed = || {
@@ -543,6 +658,7 @@ mod tests {
             graphql_answer(failed()).map_err(whole),
             Err(as_it_came.clone())
         );
+        assert_eq!(pql_answer(failed()).map_err(whole), Err(as_it_came.clone()));
         assert_eq!(
             ticket_answer(failed(), "session").map_err(whole),
             Err(as_it_came)
