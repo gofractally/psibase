@@ -211,7 +211,8 @@ pub fn from_transact() -> bool {
 /// (`../../test/vectors/record-pql.json`, written by the query service's
 /// own test from the running service: the file itself, no copy of its
 /// cases) and checks that what it was asked is, byte for byte, the file's
-/// `request`.
+/// request: the one of the pair `prepared` of a case, where the account is
+/// the query's parameter.
 ///
 /// The bytes have one maker and one reader, the crate `auth-sig-record`,
 /// held to the same file by its own tests. What is held here is this
@@ -236,6 +237,12 @@ mod tests {
             .into_iter()
             .find(|case| case["account"] == account)
             .unwrap_or_else(|| panic!("no case for `{account}`"))
+    }
+
+    /// The request this plugin may post for `case`, and nothing else: the
+    /// one of its pair `prepared`.
+    fn request_of(case: &Value) -> Vec<u8> {
+        unhex(text(member(case, "prepared"), "request"))
     }
 
     /// A member that must be there: a case without it is not read as if it
@@ -362,7 +369,7 @@ mod tests {
                 Asked::Account(text(case, "account")),
                 Service::Answers(&answer),
             );
-            assert_eq!(posted, [unhex(text(case, "request"))], "{said}");
+            assert_eq!(posted, [request_of(case)], "{said}");
             let records = records.unwrap_or_else(|e| panic!("{said}: {}", e.message));
             let expected: Vec<Status> = record_of(case).into_iter().collect();
             assert_eq!(records, expected, "{said}");
@@ -420,7 +427,7 @@ mod tests {
         let answer = unhex(text(&erin, "answer"));
         let refused = |service: Service| {
             let (records, posted) = read(Asked::Account("erin"), service);
-            assert_eq!(posted, [unhex(text(&erin, "request"))]);
+            assert_eq!(posted, [request_of(&erin)]);
             records.expect_err("no record was read").message
         };
         const NOT_READ: &str = "The account's record cannot be read: ";

@@ -38,22 +38,15 @@
 //! number (`u64`) here; whoever words a refusal says how a number is
 //! written as a name ([`NotRecord::words`]).
 //!
-//! THE ACCOUNT IS IN THE QUERY, NOT BESIDE IT. The file's `query` names the
-//! account in its text, so its `request` carries the account's number
-//! inside the compiled query, as the value of the argument `name`, and has
-//! no parameters. A module cannot compile text, so the query is prepared
-//! here once, with the number 0 in that place, and [`request`] writes the
-//! account's number there: the bytes are the ones the file has. What makes
-//! that sound is checked when this crate is built (see `PLACE`).
-//!
-//! THAT FORM DOES NOT STAY. What replaces it is the pair `prepared` of the
-//! same cases of the same file: the same selection in a text that names no
-//! account, the account its variable `$name`, a parameter of the compiled
-//! query whose value follows the query in the request. Its text is in the
-//! file; its `request` and `answer` are not yet (the service's own test
-//! writes them). When they are, [`request`] is made from the parameter and
-//! held to that pair, and the written-over form, with `PLACE`, is deleted:
-//! nothing here will ask both ways.
+//! THE ACCOUNT IS A PARAMETER OF THE QUERY. The query's text names no
+//! account: the account is its variable `$name`, a parameter of the
+//! compiled query, and its number follows the query in the request. A
+//! module cannot compile text, and has no need to: the query is prepared
+//! once, when this crate is built, and is the same bytes for every account.
+//! The pair of the file this is held to is `prepared` of each case. (The
+//! file's first pair, `request` and `answer`, is the same selection asked
+//! with the account written in the query's text, as a page that compiles
+//! text asks it; the service answers both with the same bytes.)
 
 use core::fmt::Display;
 
@@ -69,7 +62,7 @@ psio_pql_macros::pql_query! {
         ChangeKind = u8,
         DateTimeSeconds = i64,
     ),
-    query = "query { account(name: {value: 0}) { account \
+    query = "query ($name: AccountNumber!) { account(name: $name) { account \
              owner { checker key seq } active { checker key seq } \
              partner pauseSeconds freezeSeconds state stateSince stateUntil \
              pending { kind owner { checker key seq } active { checker key seq } \
@@ -77,49 +70,13 @@ psio_pql_macros::pql_query! {
              priorOwners { checker key seq expires paused } nextRequestId } }",
 }
 
-/// Where the account's number is in the compiled query: its last 8 bytes.
-///
-/// A compiled query is a header (`'p'`, the version, the operation, how
-/// many parameters; how many units; how many bytes of values), the units,
-/// and the values its arguments were given in the text. This one has no
-/// parameters and one argument, `name` of `account`, whose value is the
-/// whole of those bytes: an account's number, 8 bytes, least significant
-/// first. Each of those facts is checked here, when the crate is built: a
-/// schema or a compiler under which one of them does not hold does not
-/// build this crate.
-const PLACE: usize = {
-    let pql = whole::PQL;
-    let units = pql[4] as usize | (pql[5] as usize) << 8;
-    let values = pql[6] as usize | (pql[7] as usize) << 8;
-    assert!(pql[0] == b'p' && pql[1] == 1, "not a compiled query");
-    assert!(
-        pql[3] == 0 && whole::PARAMETERS == 0,
-        "the query has parameters"
-    );
-    assert!(
-        values == 8,
-        "the query's values are not one account's number"
-    );
-    assert!(
-        pql.len() == 8 + 2 * units + values,
-        "the query is not header, units and values"
-    );
-    // The root field's one argument: the last of its arguments, its value
-    // among the query's values, at their start.
-    assert!(
-        pql[12] == 0 && pql[13] == 0x81 && pql[14] == 0 && pql[15] == 0,
-        "`name` is not there"
-    );
-    pql.len() - values
-};
-
 /// THE ONE MAKER OF THE REQUEST: the body of the `POST /pql` that asks
-/// auth-sig's query service for the record of `account` (its number).
+/// auth-sig's query service for the record of `account` (its number). The
+/// account is the query's one parameter: its number follows the query.
 pub fn request(account: u64) -> Vec<u8> {
-    let mut request = psio::graphql::prepared::request(whole::SIGNATURE, whole::PQL, &[]);
-    let at = request.len() - whole::PQL.len() + PLACE;
-    request[at..].copy_from_slice(&account.to_le_bytes());
-    request
+    whole::Variables { name: account }
+        .request()
+        .expect("an account's number fits a request")
 }
 
 // ------------------------------------------------------------ the record

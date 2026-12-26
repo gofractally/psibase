@@ -7,8 +7,9 @@
 //! the query service's own test wrote from the running service
 //! (packages/system/AuthSig/test/vectors/record-pql.json: the file itself,
 //! no copy of its cases), and checks that what it was asked is, byte for
-//! byte, the file's `request`. What the plugin then tells a screen is
-//! compared with the file's plain members.
+//! byte, the file's request: the one of the pair `prepared` of a case,
+//! where the account is the query's parameter. What the plugin then tells
+//! a screen is compared with the file's plain members.
 //!
 //! The bytes themselves have one maker and one reader, the crate
 //! `auth-sig-record`, held to the same file by its own tests. What is held
@@ -165,12 +166,12 @@ fn status(user: &str, account: &str, service: Service) -> (Result<Status, Error>
     )
 }
 
-/// The one query the plugin may ask for `case`: the file's `request`, as a
-/// compiled query.
+/// The one query the plugin may ask for `case`: the `request` of the file's
+/// pair `prepared`, as a compiled query.
 fn the_request(case: &Value) -> Asked {
     Asked::Query {
         content_type: host::PQL.to_string(),
-        body: unhex(text(case, "request")),
+        body: unhex(text(member(case, "prepared"), "request")),
     }
 }
 

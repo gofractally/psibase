@@ -9,6 +9,11 @@
 //! side is bent to the other here: a case the reader does not read as the
 //! file says is a finding about one of them.
 //!
+//! THE PAIR OF A CASE THAT THIS CRATE IS HELD TO IS `prepared`: the query
+//! whose text names no account, the account its parameter. The case's
+//! first pair (`request`, `answer`) is the same selection with the account
+//! written in the text, which this crate does not ask.
+//!
 //! An account's number is taken from its name by the client plugins' own
 //! codec, which has no part in the bytes of the file. How the file's plain
 //! members are read is `common/mod.rs`, for this and for `lists.rs`.
@@ -32,9 +37,20 @@ fn case(account: &str) -> Value {
         .unwrap_or_else(|| panic!("no case for `{account}`"))
 }
 
+/// The pair of `case` this crate is held to: its `request` and `answer`.
+fn pair(case: &Value) -> &Value {
+    member(case, "prepared")
+}
+
+/// The whole body of the answer of the case for `account`.
+fn answer(account: &str) -> Vec<u8> {
+    unhex(text(pair(&case(account)), "answer"))
+}
+
 /// THE FAULTS THIS CATCHES: a request that is not, byte for byte, the one
 /// the service's own test sent (another selection, the account's number in
-/// another place or order, parameters where the file has none); and a
+/// another place or order, the account written into the query where the
+/// file gives it as the query's parameter); and a
 /// reader that reads the service's answer otherwise than the file's plain
 /// members say (a member skipped, two keys swapped, a checker taken from
 /// elsewhere, a record made up where there is none).
@@ -48,10 +64,10 @@ fn an_accounts_record_is_asked_and_read_as_auth_sigs_own_vector_has_it() {
         let said = text(case, "name");
         assert_eq!(
             hex(&request(account)),
-            text(case, "request"),
+            text(pair(case), "request"),
             "the request of: {said}"
         );
-        let read = read(account, &unhex(text(case, "answer")));
+        let read = read(account, &unhex(text(pair(case), "answer")));
         assert_eq!(read, Ok(record_of(case)), "the answer of: {said}");
         records.extend(read.unwrap());
     }
@@ -144,7 +160,7 @@ fn what_tells_no_set_of_new_keys_is_refused_and_never_read_as_none_waiting() {
         })
     );
     assert_eq!(read_ids(&[2]), Err(NotRecord::OtherDefinitions));
-    let answer = |account: &str| {
+    let of_ids = |account: &str| {
         let part = member(member(&file(), "recovery"), "requests").clone();
         let case = member(&part, "cases")
             .as_array()
@@ -155,7 +171,7 @@ fn what_tells_no_set_of_new_keys_is_refused_and_never_read_as_none_waiting() {
             .clone();
         unhex(text(&case, "answer"))
     };
-    let two = answer("frank");
+    let two = of_ids("frank");
     for bytes in [
         Vec::new(),
         vec![3],
@@ -163,7 +179,7 @@ fn what_tells_no_set_of_new_keys_is_refused_and_never_read_as_none_waiting() {
         two[..two.len() - 1].to_vec(),
         [two.as_slice(), &[0]].concat(),
         // The whole record of an account is not its sets of new keys.
-        unhex(text(&case("alice"), "answer")),
+        answer("alice"),
     ] {
         match read_ids(&bytes) {
             Err(NotRecord::NotAnAnswer(_)) => {}
@@ -194,7 +210,6 @@ fn without_id(answer: &[u8], id: &str, nth: usize) -> Vec<u8> {
 /// and the refusal says which key.
 #[test]
 fn a_key_whose_stored_id_is_8_zero_bytes_is_refused_in_words() {
-    let answer = |account: &str| unhex(text(&case(account), "answer"));
     // erin: the owner key and the active key have different ids.
     let erin = number("erin");
     let refused = |answer: Vec<u8>, account: u64| read(account, &answer).unwrap_err();
@@ -253,7 +268,7 @@ fn failed(message: &str) -> Vec<u8> {
 #[test]
 fn what_is_no_record_is_refused_in_words_and_never_read_as_no_record() {
     let alice = number("alice");
-    let answer = unhex(text(&case("alice"), "answer"));
+    let answer = answer("alice");
 
     let mut refused = vec![1];
     refused.extend(b"permission denied: only bob is told");
@@ -330,11 +345,9 @@ fn what_is_no_record_is_refused_in_words_and_never_read_as_no_record() {
 fn a_state_the_service_does_not_name_is_refused() {
     const STATE_AT: usize = 45;
     let dave = number("dave");
-    let mut answer = unhex(text(&case("dave"), "answer"));
-    assert_eq!(
-        unhex(text(&case("alice"), "answer"))[STATE_AT],
-        State::Normal.number()
-    );
+    let alice = answer("alice");
+    let mut answer = answer("dave");
+    assert_eq!(alice[STATE_AT], State::Normal.number());
     assert_eq!(answer[STATE_AT], State::Paused.number());
     answer[STATE_AT] = State::Frozen.number();
     assert_eq!(read(dave, &answer).unwrap().unwrap().state, State::Frozen);
