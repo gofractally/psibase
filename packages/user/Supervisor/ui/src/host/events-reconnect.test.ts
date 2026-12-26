@@ -235,7 +235,7 @@ describe("when the event socket says `live`", () => {
 
 describe("the event socket at a node that has no place (it answers, then closes with 1013)", () => {
     const NOT_LIVE = [{ status: "connecting" }, { status: "not live", reason: NO_PLACE }];
-    const PQL = { target: "/pql", contentType: "application/octet-stream" };
+    const PQL = { target: "/pql", contentType: "application/x-pql" };
 
     it("after the close ONE thing is scheduled, the probe, and no connection is made meanwhile: not as time passes, and not when a plugin subscribes again to what that close ended (which schedules nothing either)", () => {
         const s = setup();
