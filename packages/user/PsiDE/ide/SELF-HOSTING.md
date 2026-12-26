@@ -75,3 +75,35 @@ The network assigns the publication role to @appstore. Use a separate test netwo
 ## Compiler workers
 
 In Editor settings, **Build threads** chooses Auto or a limit from one through four. Auto considers the browser's CPU and memory hints and uses a single thread on mobile. Each ready Rust target has an isolated compiler filesystem. Crate dependencies and the schema generation pass determine which targets may run together. A single-threaded build provides a comparison for parallel builds. The compiler cache stays in the coordinating worker. Verification skips the cache at any concurrency.
+
+## Document a published interface
+
+The independent repositories keep two source files under `docs/`. Use
+`api-reference.md` for a guide readers can open on GitHub or in the Developer
+tab. Use `api-reference.json` for searchable notes next to the actual wire
+signatures. Keep these files when importing updated code from the platform
+checkout. See [Tickets](https://github.com/gofractally/tickets/tree/main/docs)
+for actions and UI events and [GitHub](https://github.com/gofractally/github/tree/main/docs)
+for a client plugin.
+
+The JSON format is `psibase.explorer`, version 1. The `files` object maps each
+path under `schema/` to the lowercase SHA-256 of its exact built bytes.
+For each interface with entries, `schemas[path]` holds its `sha256` and
+`entries`. Keys are `section/scope/name` as rendered by the shared reader.
+For example, `Actions/tickets/assign` describes an operation and
+`Client/github/authorize` describes a client call. Write a `description`, a
+`params` object keyed by argument name, `returns` for nonempty results and
+an `example` string where useful. Explain who may call the operation, units,
+optional values, and the fields inside a serialized request. Use placeholders
+for credentials. Signatures, type references and parameter lists come from
+the schema. The explorers ignore notes whose schema hash no longer matches.
+
+After changing a service, plugin, query or event, review the clean build's
+schema diff. Update the notes and Markdown, record the reviewed hashes,
+rebuild and run this check against the release directories. It uses the same
+reader as the two explorers and requires a complete reference. It cannot check
+the accuracy of prose or whether a code example works.
+
+```sh
+node test/check-release-reference.mjs ../git-release ../github-release
+```
