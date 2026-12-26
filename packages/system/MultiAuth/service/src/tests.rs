@@ -3118,7 +3118,7 @@ fn nobody_rejecting_closes_nothing_and_a_key_is_a_seat(
 // closes what is asked for the account: not its members (a walk gives one
 // seat) and not the account by a transaction or a proposal of its own.
 // FAULT: A QUESTION WITH NO METHOD NAMED ASKS ABOUT EVERY ACTION
-// (`psibase::auth::is_auth`), the control actions among them, and it was
+// (`psibase::is_auth`), the control actions among them, and it was
 // answered at `needed` with the account's own word taken: one member of
 // an account that needs one, and two for a change of control, stood behind
 // "all actions" (gofractally/psibase#3339).

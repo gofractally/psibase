@@ -2005,7 +2005,7 @@ pub mod service {
 
     /// The number asked: `control` for a method that changes control (or
     /// a pattern that can), `needed` for any other method. WITH NO METHOD
-    /// NAMED THE QUESTION IS ABOUT EVERY ACTION (`psibase::auth::is_auth`),
+    /// NAMED THE QUESTION IS ABOUT EVERY ACTION (`psibase::is_auth`),
     /// the control actions among them: the larger of the two.
     fn needed_for_method(set: &MemberSet, method: &Option<ServiceMethod>) -> usize {
         match method {
@@ -2020,8 +2020,9 @@ pub mod service {
     /// Every approving seat of a set: its Approve members that are
     /// accounts, each once, and its keys (a key is always an approver).
     /// FOR A STORED RECORD these are the seats `validate` counts toward
-    /// `needed`: it lets no member in twice. A DEFINER'S ANSWER is never
-    /// seen by `validate` (`read::set_of` takes it as it is): an account
+    /// `needed`: it lets no member in twice. A DEFINER'S ANSWER is taken
+    /// as it is (`read::set_of`; `validate` sees it only where the members
+    /// are given back to the record): an account
     /// it names twice is one seat here and a key it names twice is two,
     /// while the direct path (`claims_meet`) counts every Approve entry of
     /// the answer.
@@ -2039,9 +2040,10 @@ pub mod service {
     /// WHO ASKS, and what `authorizers` are:
     /// - transact's walk of who stands behind whom (`check_auth`, in both
     ///   builds of transact): the members of this account behind which the
-    ///   walk found the requester of a `runAs`, or the accounts that an
-    ///   `isAuth` was given. The answers of both change with the rule
-    ///   below.
+    ///   walk found the requester of a `runAs`, or behind which it found
+    ///   the accounts that an `isAuth` was given (where this account is
+    ///   itself among those, transact answers yes and asks nothing). The
+    ///   answers of both change with the rule below.
     /// - the staged-transaction service's policy, at its four call places:
     ///   `does_auth` where a staged transaction is accepted and where one
     ///   is executed, with the accounts it found those who accepted to
@@ -2050,7 +2052,7 @@ pub mod service {
     ///   where one is rejected, the same with those who rejected.
     /// - auth-delg, for an account that this account owns and that stands
     ///   behind the question itself: with this account alone.
-    /// - `psibase::auth::is_auth`, by which a service asks about an
+    /// - `psibase::is_auth`, by which a service asks about an
     ///   account for one of its own actions (a query, with the one account
     ///   that signed in: those answers do not change).
     ///
