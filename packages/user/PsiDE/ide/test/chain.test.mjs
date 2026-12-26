@@ -25,9 +25,10 @@ test("a fork restores state, reads PQL and advances the pending clock",async()=>
   assert.equal(result.nativeParity,false);
   assert.deepEqual(result.results[4].answer,{roster:[{account:"door"}]});
   assert.deepEqual(result.results[6].answer,{roster:[]});
-  assert.equal(result.clock,1700090043);
-  assert.match(result.results.at(-1).refused,/sales are closed/);
   const edited=JSON.parse(branch);
+  const start=edited.steps[0].actions[0].args.starts;
+  assert.equal(result.clock,start+edited.steps.find(step=>step.advance).advance);
+  assert.match(result.results.at(-1).refused,/sales are closed/);
   edited.steps[6].equals.roster.push({account:"door"});
   assert.equal((await execute(JSON.stringify(edited))).ok,false);
 });

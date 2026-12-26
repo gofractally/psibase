@@ -39,7 +39,9 @@ test("the full Cargo catalog includes files outside the prefetch list", async ()
   const inputs = JSON.parse(await readFile(new URL("../source-setup.json", import.meta.url)));
   const graph = JSON.parse(new TextDecoder().decode(await localInput("sdk/cargo/manifest.json")));
   const hints = new Set(JSON.parse(new TextDecoder().decode(await localInput("sdk/cargo/prefetch.json"))));
-  assert.equal(graph.files.length, 300);
+  assert.equal(new Set(graph.files.map(f => f.path)).size, graph.files.length);
+  for (const f of graph.files)
+    assert.equal(inputs.files["sdk/cargo/files/" + f.sha256]?.bytes, f.size, f.path);
   assert.ok(hints.size > 0 && hints.size < graph.files.length);
   const catalog = new Set(graph.files.map(f => f.sha256));
   for (const hash of hints) assert.ok(catalog.has(hash));

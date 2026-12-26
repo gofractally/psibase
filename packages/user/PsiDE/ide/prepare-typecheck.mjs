@@ -1,8 +1,8 @@
 // SDK preparation only. Run after prepare-deps.mjs, with the same checkout,
-// built CommonApi declarations and PSIO runtime. No application code is run.
+// CommonApi sources and built PSIO runtime. No application code is run.
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import fs from "node:fs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -75,13 +75,35 @@ declarations["/node_modules/lucide-react/index.d.ts"] =
   lucideTypes +
   "\n" +
   exports.map((x) => "export declare const " + x + ": LucideIcon;").join("\n");
-declarationsIn(
-  join(
-    repo,
-    "packages/user/CommonApi/common/packages/common-lib/dist/user/CommonApi/common/packages/common-lib/src",
-  ),
-  "@psibase/common-lib",
-);
+// Generate types from the same CommonApi source as prepare-deps. The
+// workspace's ignored dist/ can still belong to an earlier chain revision.
+const common = join(repo, "packages/user/CommonApi/common/packages/common-lib");
+const config = ts.readConfigFile(join(common, "tsconfig.json"), read);
+if (config.error) throw Error(ts.flattenDiagnosticMessageText(config.error.messageText, "\n"));
+const parsed = ts.parseJsonConfigFileContent(config.config, ts.sys, common, {
+  noEmit: false,
+  declaration: true,
+  emitDeclarationOnly: true,
+  noEmitOnError: true,
+  newLine: ts.NewLineKind.LineFeed,
+});
+const program = ts.createProgram(parsed.fileNames, parsed.options);
+const generated = new Map();
+const result = program.emit(undefined, (name, data) => {
+  const path = relative(join(common, "src"), name).split(sep).join("/");
+  if (!path.startsWith("../") && path.endsWith(".d.ts"))
+    generated.set(path, data);
+});
+const diagnostics = [...parsed.errors, ...result.diagnostics];
+if (result.emitSkipped || diagnostics.length)
+  throw Error(ts.formatDiagnostics(diagnostics, {
+    getCanonicalFileName: (file) => file,
+    getCurrentDirectory: () => repo,
+    getNewLine: () => "\n",
+  }));
+if (!generated.has("index.d.ts")) throw Error("Missing CommonApi declarations");
+for (const name of [...generated.keys()].sort())
+  declarations["/node_modules/@psibase/common-lib/" + name] = generated.get(name);
 declarationsIn(join(repo, "packages/psio-pql-runtime/dist"), "psio");
 const markdown = read(
   join(repo, "packages/user/AppStore/ui/src/lib/markdown.ts"),

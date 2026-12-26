@@ -30,6 +30,21 @@ for (const dir of ["sdk/deps", "sdk/pql"]) {
   for (const [name, data] of await readTree(join(home, dir)))
     content.set(dir + "/" + name, data);
 }
+// An SDK upgrade may otherwise pin stale CommonApi bundles or declarations
+// from an earlier chain revision, even when every artifact hashes correctly.
+const decode = (data) => new TextDecoder().decode(data);
+const declarations = JSON.parse(decode(content.get("sdk/typecheck/declarations.json")));
+const commonTypes = Object.entries(declarations)
+  .filter(([name]) => name.startsWith("/node_modules/@psibase/common-lib/"))
+  .map(([, data]) => data)
+  .join("\n");
+const runtime = [...content]
+  .filter(([name]) => name.startsWith("sdk/deps/") && name.endsWith(".js"))
+  .map(([, data]) => decode(data))
+  .join("\n");
+for (const data of [commonTypes, runtime])
+  if (!/\bclaimBudget\b/.test(data) || !/\bhashTapos\b/.test(data) || /\brefBlockSuffix\b/.test(data))
+    throw Error("CommonApi TAPOS mismatch. Run prepare-deps and prepare-typecheck before locking.");
 for (const profile of ["web", "rust", "cpp", "cargo"]) {
   const inputs = new Map(content);
   if (profile !== "web") inputs.set("layout.mjs", await read("layout.mjs"));

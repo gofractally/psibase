@@ -100,7 +100,7 @@ Check that the tools you need say **Ready**. Launch Home offline and select **Op
 
 The Cargo lock covers both Tickets implementations. It pins the Rust dependency manifest and the hashes of Clang, wasm-ld and the PSIDK service pack. The Rust ledger can build without downloading those C++ binaries. The C++ driver checks their bytes against the pins before compiling.
 
-The Rust offline installation retains the full set of 300 Cargo inputs. Builds prefetch the inputs seen in a representative build. Every dependency still has a directory entry and its original size. If the compiler or a macro needs a file outside that set, PsiDE retries the build once in a fresh filesystem with all inputs verified. This saves transfer and memory during typical builds without limiting which files can be read. Adding dependencies outside the installed Cargo graph still requires a new profile.
+The Rust offline installation retains every Cargo input in the selected SDK manifest. Builds prefetch the inputs seen in a representative build. Every dependency still has a directory entry and its original size. If the compiler or a macro needs a file outside that set, PsiDE retries the build once in a fresh filesystem with all inputs verified. This saves transfer and memory during typical builds without limiting which files can be read. Adding dependencies outside the installed Cargo graph still requires a new profile.
 
 ### C++ service support
 

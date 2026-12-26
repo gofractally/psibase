@@ -16,7 +16,7 @@
     },
     "client/client-plugin.wasm": {
       "bytes": 5569176,
-      "sha256": "e15caaf3b871679e301c18f5b686c75f2d3699212e3bf8193cccb272b4f44d58"
+      "sha256": "9c9547c0d801467689c33d54705293d88e4c51e4ab38c76ea3c8d058cb9a12c9"
     },
     "sdk/BROTLI-LICENSE.txt": {
       "bytes": 11357,
@@ -44,7 +44,7 @@
     },
     "sdk/accounts.json": {
       "bytes": 2090410,
-      "sha256": "a045c8f3ec13b895d20c3a4327547013c1b587acb6c01a4e280e342ba45ae69f"
+      "sha256": "c339a8c96c880d94171dce2a9136151b8d7849ac7aafc5581b054082152139d6"
     },
     "sdk/brotli.mjs": {
       "bytes": 14343,
@@ -60,11 +60,11 @@
     },
     "sdk/cargo-inputs.json": {
       "bytes": 2511,
-      "sha256": "49ff3afbae27c3a13932d386bdf68985297bfc821aa373c4bd154170328eb90b"
+      "sha256": "e1f353249e666b8410e8898dc5a3f6dc5e8842b42283e93713f3bce279efac29"
     },
     "sdk/cargo.lock": {
       "bytes": 161,
-      "sha256": "d736d5e47922d98962a46e822603e4bb77d7f4dfe7790f00b4f96fe93ac30307"
+      "sha256": "f59c7cbabab805f3b0428b9e3253749b3fb3e406ecfc40c858d580920ceaf4af"
     },
     "sdk/cargo/app-rust.json": {
       "bytes": 12853,
@@ -1480,15 +1480,15 @@
     },
     "sdk/client-api.json": {
       "bytes": 474294,
-      "sha256": "10ac3e227e438bbfb5eb6ab9a938b35790a64500a88c6278e3d77bcba0df035a"
+      "sha256": "989a66e4ebde4143c595b33ee0b37ab2e16e1af4ca1dbf0cbe66cfabf11bef87"
     },
     "sdk/cpp-inputs.json": {
       "bytes": 1785,
-      "sha256": "2c0349637ee73010dca8fa5614bfafc9c81fc1aefbca45116af2773efa850d5d"
+      "sha256": "8d60ff8794d0ee04dd9de4a13c811773ac91e9d08bfa5c76d1646c23bf5287f2"
     },
     "sdk/cpp.lock": {
       "bytes": 159,
-      "sha256": "e61f9aff423db10fb7e9953081a5e63bb3549c3bfde6f5fd871716bde3098a48"
+      "sha256": "4b4bcbb1491176b7b0d4bf826e6da7e068d5ae4bf7631c8041fcc7d7ee3a9d94"
     },
     "sdk/cpp/clang.wasm": {
       "bytes": 45316783,
@@ -1522,65 +1522,65 @@
       "bytes": 26395,
       "sha256": "a1cdf89b925f55632a14ab3ecc592cddec15a4f077f318d832006b78d596d026"
     },
-    "sdk/deps/chunk-2YTMN4EM.js": {
-      "bytes": 150,
-      "sha256": "a3685e179f7998e53697215ad44468a9f834e3ae4057d0fb62f050314c0d9107"
+    "sdk/deps/chunk-2ZNDS7NT.js": {
+      "bytes": 215746,
+      "sha256": "f402d0f687993c3ca72ecc13e4092d4f1d994507a2303d4d00b6dbbb3549e034"
     },
-    "sdk/deps/chunk-EK7ODJWE.js": {
-      "bytes": 544,
-      "sha256": "06b1bf39b7cee1b3c77db45b5dcd007b5b5af2cc32b2a9638637ba7a9006436c"
+    "sdk/deps/chunk-5TBO732O.js": {
+      "bytes": 605,
+      "sha256": "adcdc9077e5b925090fd1f5edb50d5a1fda3e28574b2a0e2fa5ba2c8ea589ce1"
     },
-    "sdk/deps/chunk-ETKSIBHS.js": {
-      "bytes": 208590,
-      "sha256": "f1a2159f86fff1ea61e0596f94aea3fdf81b367e7994b73eebdae71cd2c5bc4a"
-    },
-    "sdk/deps/chunk-NTO2NAKC.js": {
-      "bytes": 7814,
-      "sha256": "32c7b0c7923b800b806691b421e6521e1d982ae1436a4a9b9791331f208aa133"
-    },
-    "sdk/deps/chunk-TM6L2Q36.js": {
+    "sdk/deps/chunk-62VOQVAY.js": {
       "bytes": 3858,
-      "sha256": "cb211fda96093e8238cfad1a21a239ad8ce2de8e77bcefa836b28b8d781d2b3f"
+      "sha256": "8f996e7073ef55b5947d1e4035510ff3a3097b75316e722024eed46d9d350bbc"
+    },
+    "sdk/deps/chunk-JNONI7Z4.js": {
+      "bytes": 7814,
+      "sha256": "ad63bd044826509770063bb48f569e009e123c3457de33915b55593881eac0f3"
+    },
+    "sdk/deps/chunk-QRFFA3OL.js": {
+      "bytes": 150,
+      "sha256": "5d63e118a8c622dc30b0a064e9884e58fdbb2386c24cfa9930395f784ab6c778"
     },
     "sdk/deps/common-lib.js": {
-      "bytes": 41355,
-      "sha256": "4bbb1f9b49590c8428c55a9d905853b541e0252d8a557a616ea4438766bd9af9"
+      "bytes": 41981,
+      "sha256": "66742f35dbc1216b56f9e8559acf2d3e142b3f083e76942467545e4e582cecfb"
     },
     "sdk/deps/index.json": {
       "bytes": 532,
-      "sha256": "1a0ced9782f828edd2a5101ff28eaf17264d8be93a0a3ba421ea5cf7cb095404"
+      "sha256": "d9caa3b76a21227a4b10a5fcbd126c2b30614367d0dd1d7a2cb8e7b57904177e"
     },
     "sdk/deps/jsqr.js": {
       "bytes": 130555,
-      "sha256": "5fa160f4863b9f2923ed222f3b99d1b17567f4c0161b122bab9bfc3bfb8b7b55"
+      "sha256": "d3d932fc9d20d1c126e5a7cbdf9f5ff0d03bb12b8563efdbafc1b80cfde35828"
     },
     "sdk/deps/lucide-react.js": {
       "bytes": 11137,
-      "sha256": "0b578bd4a34c300074ee1da63cf33bd2934a2a6be903069a20db78bf86fa3dfc"
+      "sha256": "1f29dd0b0e298f1f231db4242af5861bb662968f85ace51696caaf5d25f7fc29"
     },
     "sdk/deps/markdown.js": {
       "bytes": 2394,
-      "sha256": "b84d7d4e30b0874de6efbbb6f3976c6d6be3f745b7f44c658f81dc76d95cfb0a"
+      "sha256": "d513147af75d56f83b9c882c0bf01bfc954b83ff911fc6b6848a4a8428edabb2"
     },
     "sdk/deps/pql-runtime.js": {
       "bytes": 11446,
-      "sha256": "e1016580ec6809cf11c681d297bab924088a3a35550774e8af4c647399a1fd46"
+      "sha256": "eb7b1b413491450e5644ceabbc7b2126f2de88a320485a423f28df40d60ffb37"
     },
     "sdk/deps/react-dom-client.js": {
       "bytes": 180834,
-      "sha256": "f7cbdff2ac03db4effca4da995f53abc93dc6f0cd415642e444f56fffd87fdd5"
+      "sha256": "a89822d5c5d7b6eddc7ad8e00e57708f2b75f85a9968e8d6113a74364075ca70"
     },
     "sdk/deps/react-dom.js": {
       "bytes": 1148,
-      "sha256": "3cc1d4907e9aec6bd6313b79959e1fb1d76cc5a43ecbb9a2a452013be13b00ee"
+      "sha256": "ed94abb754595f184115967411ea1928d6bac8248d88cf1a898ee3eebc3163a0"
     },
     "sdk/deps/react-jsx-runtime.js": {
       "bytes": 907,
-      "sha256": "9964b4bdbce374bdd24d8efbf6e4b4253f444486e6bc875774be3d12ce2a3a0e"
+      "sha256": "f1b1cb51a132722b1db7fdbe0c31333eab2a7459121fd94352a95f1c0b13afe5"
     },
     "sdk/deps/react.js": {
       "bytes": 2985,
-      "sha256": "3dfd33373d073521c3442c1281bc947bf57fd3e9330a8572868f3c0153df3abf"
+      "sha256": "c94dfc06063bcd550a90e0785c3fe2981703d07878ba574eb385f8af87cb5703"
     },
     "sdk/input.mjs": {
       "bytes": 419,
@@ -1744,11 +1744,11 @@
     },
     "sdk/rust-inputs.json": {
       "bytes": 1964,
-      "sha256": "08b3e415f619cf0564c256d902fd4b5e3096b47b4730f2a82dd8c574742b5fd9"
+      "sha256": "6634c3f19078366c66749fb5b1e62a59a0172df16a532f441b99371f87bb63d6"
     },
     "sdk/rust.lock": {
       "bytes": 160,
-      "sha256": "51a0329c96198d08f9b56f7251665a2806adcadfe27c50c804f3d1ed4389000d"
+      "sha256": "32cf87a748d5a8355a2832d5c3c9379bc0527b9a6d3c6e80742147621001c214"
     },
     "sdk/rust/fs.mjs": {
       "bytes": 3768,
@@ -1784,15 +1784,15 @@
     },
     "sdk/self-assets.json": {
       "bytes": 80014,
-      "sha256": "4bba53d2340da72136885318edc6b8eabd369e36e67e515efb3410ecc23489d5"
+      "sha256": "f8ccf986120e88326dcb07663d5619f628162c0e78cab51c1b9d9e5c8d8129ef"
     },
     "sdk/self-inputs.json": {
       "bytes": 3028,
-      "sha256": "fb358c25ac5957fe9291a9bb1de777022263921ada01caabfe835a6ba6533f3b"
+      "sha256": "5e5a8bcab881fe40f3776ded24d2a4ebd5f613e3d088fa3f37a7bf06b227502a"
     },
     "sdk/self.lock": {
       "bytes": 160,
-      "sha256": "5fff6451100f268e8602f322a462e915433e3efcb9e4489d3c237e0a81b43c2b"
+      "sha256": "0ed01043cc081a8a4450434d15929093062579df914042b93fda9eb941d9aa04"
     },
     "sdk/store-rust/4fbce28fa0ba167bb61112ac73d3adc02529dcc3251e02ea26a7016e6ab92b86": {
       "bytes": 4642590,
@@ -1863,16 +1863,16 @@
       "sha256": "dbf0fb0adec7643661b20d8cefbd9ccdb1b01c868f623ea42f3e3fa2568f2991"
     },
     "sdk/typecheck/declarations.json": {
-      "bytes": 3764347,
-      "sha256": "fb08e6fd139ec589896045037eaf1e76e3adc85e9a8cb8665f70c9a4be219beb"
+      "bytes": 3781295,
+      "sha256": "a733e459a39996811a454ae743ce10eda1d21ae1562b834fffaa6dff7e8388e2"
     },
     "sdk/web-inputs.json": {
       "bytes": 1638,
-      "sha256": "ebf60171ccee7e5ef44a1ff1ee7bf3bc76d5fbcec08db91881da3fb6c7e54352"
+      "sha256": "53dc9ffe4da7f2745abb3497161dfb6ad8821cb30a7af452b491c69b6641cde9"
     },
     "sdk/web.lock": {
       "bytes": 159,
-      "sha256": "908c48e388b4b46856ccda4419dcc59c35b704408eee781b71635c1423221411"
+      "sha256": "43cb99e06bd88f0899bc1f751c4b0ce6add5a2cc7a47e2225446fda28b1545e6"
     },
     "test/native-ticket-reference/release/cli/cli.wasm": {
       "bytes": 390288,
