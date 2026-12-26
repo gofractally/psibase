@@ -2261,9 +2261,9 @@ library's test `a_head_states_the_pages_of_a_check_at_its_own_setup` has the num
 `the_librarys_signer_states_the_pages_of_a_check_at_the_heads_setup` holds the signer to
 the head's statement past them and pins a header, an id and a proof under the default
 pair. A caller that states its needs itself (`sign_transaction_stating`) is taken at its
-word under every pair. (Which pair a head carries is 4.2, "The head a signer reads": NOT
-BUILT there, `Transact` answers the default pair until its `signingHead` reads the chain's
-row.)
+word under every pair. (Which pair a head carries is 4.2, "The head a signer reads": the
+Rust build of `Transact` answers the pair in force for the block the head names; the C++
+build, the one in the packages, still answers the default pair.)
 
 Refused by the two entry points, and no header is made to sign:
 
@@ -4109,8 +4109,29 @@ is held to. (The C++ library's default `setup` is still 100,000: 4.9.)
   (`in_force`). The block that changes the pair has number `changeBlock`: transactions in
   it name earlier blocks and are held to the pair their signers read.
 - **The head a signer reads** (2.1, `SigningHead`) carries the pair in force for the
-  block it names, from this row. NOT BUILT: `Transact` answers the default pair until
-  its `signingHead` reads the row (three lines of `signing_head` in its Rust build).
+  block it names, from this row: the pair before the change where that block is before
+  `changeBlock`, as a transaction that names it is held. The block named is not always
+  the head (the newest final block is named while the record of recent blocks holds it:
+  `claims.md`, section 8), so the pair is chosen after the block is, by the number the
+  answer carries.
+  - BUILT IN THE RUST BUILD of `Transact` (`signing_head` of its
+    `service-rs/src/state.rs`), and held by two tests of the Rust node's test of the
+    stored services. `transact_answers_a_signer_the_pair_in_force_for_the_block_it_names`:
+    with one producer and with two, the pair before in the block that changes the pair
+    and for as long as the block named is before it, whatever the head is; the pair
+    written once the block named is the one that changed it. (Seen failing with the
+    default pair answered, and with the pair chosen by the head's number: the head is
+    the block that changed the pair and the block named is before it.)
+    `a_transaction_signed_for_the_head_transact_answers_is_taken_after_the_pair_changed`:
+    the library's signer signs for the answer and the node takes the transaction; with
+    the default pair in the answer's place the node refuses it, `a run is over the
+    budget`.
+  - NOT BUILT IN THE C++ BUILD of `Transact` (`signingHead` of `Transact.hpp` hands the
+    library its `defaultPair`), AND THAT IS THE BUILD IN THE PACKAGES: the Rust build is
+    in no package and runs as the stored module of the Rust node's test only. So every
+    chain booted from the packages, a tester's chain among them, still answers the
+    default pair whatever its row says, and a signer that reads its head there states
+    under a pair no node holds it to once the row is written.
 - NOT BUILT, and not the node's: an action of a system service by which the producers
   write the row. A test writes it with a privileged test service. Such an action is
   given the new pair alone and makes the rest of the row itself: the previous pair from
@@ -4421,7 +4442,34 @@ What is missing, exactly:
    proof gas costs, whether it shares the processor's price curve or has one, its
    settings and its line in a billing event are the billing service's rule and its
    owner's decision. Nothing here invents one.
-3. The same in the C++ builds of both services.
+3. The C++ side, WHICH IS NOT A SECOND BUILD OF BOTH. `VirtualServer` has one build, in
+   Rust (`packages/system/VirtualServer/service`); in C++ there is only the header that
+   declares its actions for C++ callers
+   (`service/cpp/include/services/system/VirtualServer.hpp`). `Transact` has two, and THE
+   ONE IN THE PACKAGES IS THE C++ BUILD (`packages/system/Transact/src/Transact.cpp`):
+   the Rust build is in no package and runs as the stored module of the Rust node's
+   test only. So on every chain booted from the packages it is the C++ `Transact` that
+   calls `useCpuSys`, with two arguments, and such a chain bills the stated gas when
+   THAT build hands it over.
+
+THE THIRD ARGUMENT CANNOT BE ADDED IN THE RUST BUILDS ALONE. Two checks hold the actions
+of the Rust `VirtualServer` and the C++ header to each other:
+
+- the C++ test `VirtualServer-test` (`CHECK_SCHEMA(VirtualServer)`) compares the actions
+  of the built service with the header's: an action more, an action less, or other
+  parameter types fail it;
+- `libraries/psibase/common/tests/rust-twins.json` is written from the C++ declarations
+  (the C++ test that writes it fails when the file is not what they give), and the
+  library's test `rust_views_name_parameters_as_the_implementation_does` holds the
+  parameter names of each Rust view to that file: the view of this service,
+  `rust/psibase/src/services/virtual_server.rs`, is what the Rust `Transact` calls
+  through.
+
+So a third parameter of `useCpuSys`, and any new action that sets a rate, is one change
+in five places: the Rust service, its view in the library, the header (the declaration
+and its line of the reflection list), the twin file, and the call in `Transact.cpp`,
+which does not compile once the header declares a third parameter (a C++ caller packs
+exactly the declared arguments: `too few arguments passed to the method`).
 
 ### 4.8 Tests
 
@@ -4721,6 +4769,11 @@ step, from this text and the vector files:
   code; the one function of 4.3 in place of the check of one claim, held to `budget` and
   `inForce` of `vectors/claim-gas.json`; the budget of a service's question (4.3); a
   shortcut of its own under the budget (4.5: its own form, the same rule);
+- `Transact::signingHead` (4.2, "The head a signer reads"): the C++ build reads the row
+  (no row: the default record) and answers the pair in force for the block its answer
+  names, chosen after the block is, as the Rust build does. The tester's test
+  `a_test_signs_under_the_pair_its_chain_wrote` then compares the pairs of the two heads
+  and signs for the chain's own answer (4.1, "Who asks the table");
 - `Transact` and `VirtualServer` (4.7);
 - the checkers the C++ services build are other code than the Rust builds measured here,
   with other ids: what each uses is to be measured as 4.1 does before a signer is told
