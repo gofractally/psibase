@@ -779,7 +779,8 @@ try {
     // sent. bob's People page, left alone, follows it. (alice, acting as
     // larimerllc with the Profile form open, is told she no longer is, without pressing anything.)
     const peopleOf = (f) => f.locator(".prow[data-member]").evaluateAll((rows) => rows.map((r) => r.dataset.member).sort().join(","));
-    const member = (account) => ({ account, key_service: "", key: "", level: "approve", label: "" });
+    // (A member that is an account: no key, so no checker. Bytes are hex text in a terminal's call; both are empty.)
+    const member = (account) => ({ account, checker: "", key: "", level: "approve", label: "" });
     /** bob proposes larimerllc's people, carol approves, larimerllc sends: all from the terminal and the command line. */
     const setPeople = async (names, reason) => {
         const id = Number(execFileSync(`${DEMO}/clpsi.sh`, ["bob", "call", "auth-multi", "propose_set_record", JSON.stringify({ account: "larimerllc", members: names.map(member), needed: 2, control: 2, public: false, lifetime: 604800, reason })], { encoding: "utf8" }).trim().split("\n").pop());
