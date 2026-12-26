@@ -2958,7 +2958,7 @@ fn verify_args(id: u64, proof: &[u8]) -> Vec<u8> {
 /// the code it has asked, the rest are the arguments for that code, and
 /// the method is passed on. It returns exactly what it was answered. Told
 /// of an abort it aborts in its turn with "told " and the bytes it was
-/// given, unless its method is 1: then it goes on and returns.
+/// given, unless its method is 1: then it goes on and returns nothing.
 fn asker() -> Vec<u8> {
     wat::parse_str(
         r#"(module
@@ -2991,7 +2991,7 @@ fn asker() -> Vec<u8> {
 /// Test 1 of 3.5. A SERVICE ASKS, AND IS GIVEN WHAT THE CHECKER RETURNED:
 /// `call` with the flag value 3 answers as any call does. The node decides
 /// nothing: 01 is the checker's yes and the caller reads it. A checker's
-/// abort reaches the caller, which may only abort in its turn.
+/// abort reaches the caller as an answer, and the caller goes on.
 #[test]
 fn a_service_has_a_claim_checked_by_the_code_an_id_names() {
     let mut chain = Chain::new("verify-call");
@@ -3039,13 +3039,13 @@ fn a_service_has_a_claim_checked_by_the_code_an_id_names() {
     );
     assert_eq!(ask(&mut chain, b"a proof: ?"), Ok((0, vec![untouched; 8])));
 
-    // THE CHECKER'S ABORT REACHES THE CALLER. On a node that shows where an
-    // abort began (these tests' nodes, until the last part below) a run
-    // ends with the first abort's text whatever its callers said after
-    // it; a caller that goes on is stopped by the node.
+    // THE CHECKER'S ABORT IS AN ANSWER TOO: the caller is told as any
+    // caller is told of an abort (`-size - 1`, the bytes at the
+    // destination), and its run goes on. (The rule has a test of its own
+    // below.)
     assert_eq!(
         ask(&mut chain, b"a proof: a"),
-        Err("a service went on after it was told of an abort: no".to_string())
+        Ok((-3, [b"no".to_vec(), vec![untouched; 6]].concat()))
     );
 
     // The same through a service that says what it was told. Its account
@@ -3082,15 +3082,18 @@ fn a_service_has_a_claim_checked_by_the_code_an_id_names() {
     assert_eq!(through(&chain, verify_sys, b"n"), Ok(vec![0]));
     assert_eq!(through(&chain, verify_sys, b"2"), Ok(vec![1, 0]));
     assert_eq!(through(&chain, verify_sys, b"?"), Ok(vec![]));
-    assert_eq!(through(&chain, verify_sys, b"a"), Err("no".to_string()));
+    // Told of the checker's abort, this caller aborts in its turn. The
+    // abort is its own and the first of its run: the text is what `call`
+    // gave it (the size as `-size - 1`, the checker's bytes at the
+    // destination), not the checker's.
     assert_eq!(
-        through(&chain, 1, b"a"),
-        Err("a service went on after it was told of an abort: no".to_string())
+        through(&chain, verify_sys, b"a"),
+        Err("told no".to_string())
     );
-    // A node that does not show where an abort began (a node as it runs
-    // for users) ends the run with the caller's own text. This caller's
-    // text is what `call` gave it: the size as `-size - 1`, and the
-    // checker's bytes at the destination.
+    // (and one that goes on and returns is not stopped for it)
+    assert_eq!(through(&chain, 1, b"a"), Ok(vec![]));
+    // The same on a node that does not show where an abort began (a node
+    // as it runs for users)
     let mut context = SystemContext::new(
         chain.system_context.shared_database.clone(),
         WasmCache::new(16, None).unwrap(),
@@ -3102,10 +3105,7 @@ fn a_service_has_a_claim_checked_by_the_code_an_id_names() {
         through(&chain, verify_sys, b"a"),
         Err("told no".to_string())
     );
-    assert_eq!(
-        through(&chain, 1, b"a"),
-        Err("a service went on after it was told of an abort".to_string())
-    );
+    assert_eq!(through(&chain, 1, b"a"), Ok(vec![]));
 }
 
 /// Test 2 of 3.5. THE CALLEE IS ENTERED AS A CLAIM'S CODE IS: no sender,
@@ -4077,4 +4077,723 @@ fn a_block_with_a_call_in_the_run_mode_verify_replays_the_same() {
     assert_eq!(producer.answer(), told(1, 0));
     assert_eq!(follower.apply(&block), Ok(id_here));
     assert_eq!(follower.answer(), told(1, 0));
+
+    // A block whose transaction is answered an ABORT by the checker. The
+    // transaction went on and is in the block where it was made, with the
+    // abort as its row (`-size - 1`, the checker's "no"); the node that
+    // applies the block is answered the same and agrees.
+    let (block, id_here) = producer.produce(vec![asking(5, b"a proof: a")], true);
+    assert_eq!(block.transactions.len(), 1);
+    assert_eq!(block.subjectiveData, vec![Vec::<Vec<u8>>::new()]);
+    let told_no = Some([(-3i64).to_le_bytes().to_vec(), b"no\0\0\0\0\0\0".to_vec()].concat());
+    assert_eq!(producer.answer(), told_no);
+    assert_eq!(follower.apply(&block), Ok(id_here));
+    assert_eq!(follower.answer(), told_no);
+}
+
+/// A service that does nothing when it is called
+const IDLE_WAT: &str = r#"(module
+  (memory (export "memory") 1)
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called") (param i64 i64 i64 i32 i32)))"#;
+
+/// A module of two pages that returns `true`
+fn two_pages() -> Vec<u8> {
+    wat::parse_str(
+        r#"(module
+  (import "env" "setRetval" (func $setRetval (param i32 i32)))
+  (memory (export "memory") 2)
+  (data (i32.const 0) "\01")
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called") (param i64 i64 i64 i32 i32)
+    (call $setRetval (i32.const 0) (i32.const 1))))"#,
+    )
+    .unwrap()
+}
+
+/// Gives accounts stored code by the node's own hand, as `set_privileged`
+/// writes a code row: each runs `code`, with no flag.
+fn give_code(chain: &mut Chain, accounts: &[AccountNumber], code: &psibase::CodeByHashRow) {
+    let bc = chain.block();
+    for account in accounts {
+        let row = CodeRow {
+            codeNum: *account,
+            flags: 0,
+            codeHash: code.codeHash,
+            vmType: code.vmType,
+            vmVersion: code.vmVersion,
+        };
+        bc.db.kv_put(CodeRow::DB, &row.key(), &row).unwrap();
+    }
+    chain.finish(bc);
+}
+
+/// Writes a row of limits by the node's own hand (not `kvPut`: the row is
+/// not held to the checks of a write).
+fn put_limits(chain: &mut Chain, table: psibase::NativeTable, limits: &psibase::WasmConfigRow) {
+    let bc = chain.block();
+    bc.db
+        .kv_put(
+            psibase::WasmConfigRow::DB,
+            &psibase::WasmConfigRow::key(table),
+            limits,
+        )
+        .unwrap();
+    chain.finish(bc);
+}
+
+/// Sets how many services a transaction may enter, by the node's own hand
+fn put_services_limit(chain: &mut Chain, limit: u32) {
+    let bc = chain.block();
+    let mut config: psibase::ConfigRow = bc
+        .db
+        .kv_get_or_default(psibase::ConfigRow::DB, &psibase::config_key())
+        .unwrap();
+    config.maxServicesPerTransaction = Some(limit);
+    bc.db
+        .kv_put(psibase::ConfigRow::DB, &psibase::config_key(), &config)
+        .unwrap();
+    chain.finish(bc);
+}
+
+/// Test 8 of 3.5. AN ABORT MADE BY THE CODE THAT IS ASKED IS AN ANSWER, NOT
+/// THE END OF THE ASKING RUN. The caller is told as any caller is told of
+/// an abort, and then goes on: it asks again, writes, returns, and its
+/// transaction is taken. Everything else that ends the call still ends the
+/// run of the service that asked.
+#[test]
+fn an_abort_by_the_code_a_service_asks_is_an_answer() {
+    const WENT_ON: &str = "a service went on after it was told of an abort";
+    let mut chain = Chain::new("verify-call-abort");
+    chain.set_privileged(true);
+    let verify_sys = MethodNumber::from("verifySys").value;
+    let run = MethodNumber::from("run").value;
+    let id = id_number(&store_code(&mut chain, &reads_proof(), 0));
+    let o = Ops::new;
+    let ask = |ops: Ops, id: u64, proof: &[u8]| {
+        ops.call(
+            conf().value,
+            id,
+            verify_sys,
+            &verify_args(id, proof),
+            RUN_MODE_VERIFY,
+            8,
+        )
+    };
+    // The caller opens its database to write (the run's first handle, 0)
+    // and puts a row
+    let puts = |ops: Ops, key: &[u8]| {
+        ops.op(11)
+            .word(0)
+            .bytes(&[])
+            .word(3)
+            .op(16)
+            .word(0)
+            .bytes(key)
+            .bytes(b"v")
+            .word(0)
+    };
+    // What a later run reads under the key: `kvGet`'s result and 8 bytes
+    let row = |chain: &mut Chain, key: &[u8]| -> (i64, Vec<u8>) {
+        let reads = o()
+            .op(11)
+            .word(0)
+            .bytes(&[])
+            .word(3)
+            .op(18)
+            .word(0)
+            .bytes(key)
+            .word(8)
+            .word(0)
+            .done();
+        let trace = chain.run(reads);
+        assert_eq!(trace.error_text(), None);
+        call_answer(&trace.action_traces[0].raw_retval, 4, 8)
+    };
+    let there = (1, [b"v".to_vec(), vec![0xEE; 7]].concat());
+    let told_no = (-3, [b"no".to_vec(), vec![0xEE; 6]].concat());
+    let accepted = (1, [vec![1], vec![0xEE; 7]].concat());
+
+    // TOLD OF THE ABORT, THE CALLER WRITES A ROW AND RETURNS. Its run is
+    // taken: the row is there.
+    let trace = chain.run(puts(ask(o(), id, b"a"), b"after-no").done());
+    assert_eq!(trace.error_text(), None);
+    assert_eq!(chain.last_cause, None);
+    let root = &trace.action_traces[0];
+    assert_eq!(call_answer(&root.raw_retval, 0, 8), told_no);
+    // (its handle; the put's answer: no row was there)
+    assert_eq!(root.raw_retval[16..20], 0u32.to_le_bytes());
+    assert_eq!(root.raw_retval[20..28], (-1i64).to_le_bytes());
+    assert_eq!(row(&mut chain, b"after-no"), there);
+    // The trace of the call keeps the abort's text, in a run that has none
+    let errors: Vec<Option<String>> = root
+        .inner_traces
+        .iter()
+        .filter_map(|inner| match &inner.inner {
+            psibase::InnerTraceEnum::ActionTrace(trace) => Some(trace.error_text()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(errors, [Some("no".to_string())]);
+
+    // THE SAME WITH A SECOND QUESTION, WHICH IS ACCEPTED, and a third
+    // that is refused again
+    let asked = ask(ask(ask(o(), id, b"a"), id, b"y"), id, b"a");
+    let trace = chain.run(puts(asked, b"after-yes").done());
+    assert_eq!(trace.error_text(), None);
+    let output = &trace.action_traces[0].raw_retval;
+    assert_eq!(call_answer(output, 0, 8), told_no);
+    assert_eq!(call_answer(output, 16, 8), accepted);
+    assert_eq!(call_answer(output, 32, 8), told_no);
+    assert_eq!(row(&mut chain, b"after-yes"), there);
+
+    // An abort with no bytes, and one made in the code's start function
+    let silent = store_code(
+        &mut chain,
+        &checker("(call $abort (i32.const 0) (i32.const 0))"),
+        0,
+    );
+    let at_start = store_code(
+        &mut chain,
+        &checker_with(
+            "(func $init (call $abort (i32.const 2) (i32.const 2))) (start $init)",
+            "(call $setRetval (i32.const 0) (i32.const 1))",
+        ),
+        0,
+    );
+    let asked = ask(
+        ask(o(), id_number(&silent), b"-"),
+        id_number(&at_start),
+        b"-",
+    );
+    let trace = chain.run(puts(asked, b"after-two").done());
+    assert_eq!(trace.error_text(), None);
+    let output = &trace.action_traces[0].raw_retval;
+    assert_eq!(call_answer(output, 0, 8), (-1, vec![0xEE; 8]));
+    assert_eq!(call_answer(output, 16, 8), told_no);
+    assert_eq!(row(&mut chain, b"after-two"), there);
+
+    // In a node's own runs the caller goes on as well: it reads the clock
+    for mode in [DbMode::rpc(), DbMode::callback()] {
+        let output = script_in(&chain, mode, ask(o(), id, b"a").op(5).word(0).done()).unwrap();
+        assert_eq!(call_answer(&output, 0, 8), told_no, "{mode:?}");
+        assert_eq!(output[16..20], 0u32.to_le_bytes(), "{mode:?}");
+    }
+
+    // WHAT WAS ANSWERED IS NOT WHERE A LATER ABORT BEGAN. After it the
+    // caller calls itself, with no flag, and that call aborts with "b": of
+    // this abort the caller may only say what it tells its own caller. It
+    // goes on, and the node ends the run naming "b", not the "no" before.
+    let aborts = o().op(4).bytes(b"b").done();
+    let then_told = ask(o(), id, b"a")
+        .call(conf().value, conf().value, run, &aborts, 0, 8)
+        .done();
+    assert_eq!(
+        chain.run(then_told).error_text(),
+        Some(format!("{WENT_ON}: b"))
+    );
+    // (and its own abort, after an answer, has its own text and cause)
+    let then_aborts = ask(o(), id, b"a").op(4).bytes(b"mine").done();
+    assert_eq!(chain.run(then_aborts).error_text().as_deref(), Some("mine"));
+    assert_eq!(chain.last_cause, Some(0));
+
+    // AN ABORT INSIDE A NESTED CALL BY ID reaches the code that made the
+    // call as it reaches any caller: that code may only say what it tells
+    // its own caller. `always_no` aborts with "no".
+    let always_no = id_number(&store_code(
+        &mut chain,
+        &checker("(call $abort (i32.const 2) (i32.const 2))"),
+        0,
+    ));
+    let calls_no = format!(
+        "(call $call (local.get $service) (i64.const {}) (local.get $method) (i32.const 0) \
+         (i32.const 0) (i64.const 0) (i32.const 512) (i32.const 16))",
+        always_no as i64
+    );
+    // It aborts in its turn, with "o": the service that asked is told "o"
+    // and goes on.
+    let passes_on = id_number(&store_code(
+        &mut chain,
+        &checker(&format!(
+            "(if (i64.lt_s {calls_no} (i64.const 0)) \
+             (then (call $abort (i32.const 3) (i32.const 1)))) \
+             (call $setRetval (i32.const 0) (i32.const 1))"
+        )),
+        0,
+    ));
+    let trace = chain.run(puts(ask(o(), passes_on, b"-"), b"after-nested").done());
+    assert_eq!(trace.error_text(), None);
+    assert_eq!(
+        call_answer(&trace.action_traces[0].raw_retval, 0, 8),
+        (-2, [b"o".to_vec(), vec![0xEE; 7]].concat())
+    );
+    assert_eq!(row(&mut chain, b"after-nested"), there);
+    // It goes on instead, by returning or by a host call: the node ends
+    // the call as it ends any service that does, and that is no abort of
+    // the code's: the run of the service that asked ends with it.
+    let returns = store_code(&mut chain, &checker(&format!("(drop {calls_no})")), 0);
+    let sets = store_code(
+        &mut chain,
+        &checker(&format!(
+            "(drop {calls_no}) (call $setRetval (i32.const 0) (i32.const 1))"
+        )),
+        0,
+    );
+    for went_on in [&returns, &sets] {
+        let trace = chain.run(puts(ask(o(), id_number(went_on), b"-"), b"never").done());
+        assert_eq!(trace.error_text(), Some(format!("{WENT_ON}: no")));
+        assert!(chain.last_cause.is_some_and(|cause| cause != 0));
+    }
+    assert_eq!(row(&mut chain, b"never").0, -1);
+
+    // A TRAP IN THE CODE, AND MEMORY IT DOES NOT HAVE, END THE RUN OF THE
+    // SERVICE THAT ASKED, as before: neither is an abort made by the code.
+    let traps = store_code(&mut chain, &checker("(unreachable)"), 0);
+    let trace = chain.run(puts(ask(o(), id_number(&traps), b"-"), b"never").done());
+    assert_eq!(
+        trace.error_text().as_deref(),
+        Some("wasm trap: wasm `unreachable` instruction executed")
+    );
+    assert!(chain.last_cause.is_some_and(|cause| cause != 0));
+    // (it asks for more memory than any limit gives, is refused it, and
+    // writes there)
+    let out_of_memory = store_code(
+        &mut chain,
+        &checker(
+            "(if (i32.eq (memory.grow (i32.const 65535)) (i32.const -1)) \
+             (then (i32.store (i32.const 0x7fff0000) (i32.const 1)))) \
+             (call $setRetval (i32.const 0) (i32.const 1))",
+        ),
+        0,
+    );
+    let trace = chain.run(puts(ask(o(), id_number(&out_of_memory), b"-"), b"never").done());
+    let error = trace.error_text().unwrap_or_default();
+    assert!(
+        error.ends_with("wasm trap: out of bounds memory access"),
+        "{error}"
+    );
+    assert!(chain.last_cause.is_some_and(|cause| cause != 0));
+    assert_eq!(row(&mut chain, b"never").0, -1);
+}
+
+/// A chain for the tests of the count: three stored codes (`x` and `y`
+/// return `true`; the third calls `x`, so asking it runs two codes) and 63
+/// accounts that do nothing when called. The conformance service has no
+/// privilege.
+fn counting_chain(name: &str) -> (Chain, [u64; 3], Vec<AccountNumber>) {
+    let mut chain = Chain::new(name);
+    chain.set_privileged(true);
+    let returns_true = "(call $setRetval (i32.const 0) (i32.const 1))";
+    let x = id_number(&store_code(&mut chain, &checker(returns_true), 0));
+    let y = id_number(&store_code(
+        &mut chain,
+        &checker(&format!("{returns_true} (nop)")),
+        0,
+    ));
+    let through = id_number(&store_code(&mut chain, &calls_code(x), 0));
+    let idle_code = store_code(&mut chain, &wat::parse_str(IDLE_WAT).unwrap(), 0);
+    chain.set_privileged(false);
+    let idle: Vec<AccountNumber> = (0..63)
+        .map(|i| format!("idle{i}").parse().unwrap())
+        .collect();
+    give_code(&mut chain, &idle, &idle_code);
+    (chain, [x, y, through], idle)
+}
+
+/// The service enters each of these accounts: a call with no flag
+fn enters_each(mut ops: Ops, names: &[AccountNumber]) -> Ops {
+    for name in names {
+        ops = ops.call(conf().value, name.value, 0, &[], 0, 8);
+    }
+    ops
+}
+
+/// The service asks the code of this id
+fn asks_code(ops: Ops, id: u64) -> Ops {
+    ops.call(conf().value, id, 0, &[], RUN_MODE_VERIFY, 8)
+}
+
+/// What a transaction's run of the script ended with. A refusal is the
+/// node's: no abort of a service.
+fn run_counted(chain: &mut Chain, script: Ops) -> Option<String> {
+    let error = chain.run(script.done()).error_text();
+    assert_eq!(
+        error.is_some(),
+        chain.last_cause.is_some_and(|cause| cause != 0),
+        "{error:?} with the cause {:?}",
+        chain.last_cause
+    );
+    error
+}
+
+/// Test 9 of 3.5. THE CODES A SERVICE ASKS ARE COUNTED WITH THE SERVICES
+/// ITS RUN ENTERS (doc/consensus/service-count.md): once for each id in
+/// one execution, in the group of the service that asks, against that
+/// group's limit, and the count is not given back when the call ends. The
+/// codes the asked code calls are counted the same way. So services
+/// entered and distinct ids run are together at most the group's limit,
+/// and no call has more instances than the room that is left.
+#[test]
+fn the_codes_a_service_asks_are_counted_with_the_services_it_enters() {
+    const TRANSACTIONS: &str = "service limit exceeded: at most 16 services in one transaction";
+    const NODES: &str = "exceeded maximum number of running services";
+    let (mut chain, [x, y, through], idle) = counting_chain("verify-call-count");
+    put_services_limit(&mut chain, 16);
+    let o = Ops::new;
+    let (enters, asks, run) = (enters_each, asks_code, run_counted);
+
+    // A TRANSACTION, WITH ROOM FOR 16. The service that runs is the first;
+    // it enters 14 more and asks: the id is the 16th, and is taken. The
+    // call has ended, and its instance is gone: the id stays counted, and
+    // a service the run has not entered is refused with the words of the
+    // transaction's count.
+    let fifteen = |ops: Ops| asks(enters(ops, &idle[..14]), x);
+    assert_eq!(run(&mut chain, fifteen(o())), None);
+    assert_eq!(
+        run(&mut chain, enters(fifteen(o()), &idle[14..15])).as_deref(),
+        Some(TRANSACTIONS)
+    );
+    // (one it has entered is called again, and the id is asked again)
+    assert_eq!(
+        run(&mut chain, asks(enters(fifteen(o()), &idle[..1]), x)),
+        None
+    );
+    // The services entered before the question are still counted after
+    // it: 13 and the id leave room for one, not for two.
+    let fourteen = |ops: Ops| asks(enters(ops, &idle[..13]), x);
+    assert_eq!(run(&mut chain, enters(fourteen(o()), &idle[13..14])), None);
+    assert_eq!(
+        run(&mut chain, enters(fourteen(o()), &idle[13..15])).as_deref(),
+        Some(TRANSACTIONS)
+    );
+    // AN ID ASKED TWICE COUNTS ONCE; another id counts
+    assert_eq!(
+        run(&mut chain, enters(asks(fourteen(o()), x), &idle[13..14])),
+        None
+    );
+    assert_eq!(
+        run(&mut chain, enters(asks(fourteen(o()), y), &idle[13..14])).as_deref(),
+        Some(TRANSACTIONS)
+    );
+    // THE SERVICES ENTERED COUNT AGAINST A QUESTION: with 16 entered no
+    // id is asked, and with 15 entered and one id asked no second id is.
+    assert_eq!(
+        run(&mut chain, asks(enters(o(), &idle[..15]), x)).as_deref(),
+        Some(TRANSACTIONS)
+    );
+    assert_eq!(
+        run(&mut chain, asks(fifteen(o()), y)).as_deref(),
+        Some(TRANSACTIONS)
+    );
+    // A CALL THAT NEEDS MORE INSTANCES THAN THE ROOM LEFT IS REFUSED: the
+    // code that is asked calls a second code. With room for both it runs,
+    // and both stay counted.
+    assert_eq!(
+        run(&mut chain, asks(enters(o(), &idle[..14]), through)).as_deref(),
+        Some(TRANSACTIONS)
+    );
+    let both = |ops: Ops| asks(enters(ops, &idle[..13]), through);
+    assert_eq!(run(&mut chain, asks(both(o()), x)), None);
+    assert_eq!(
+        run(&mut chain, enters(both(o()), &idle[13..14])).as_deref(),
+        Some(TRANSACTIONS)
+    );
+
+    // INSIDE ONE CALL NO MORE THAN THE LIMITS FOR PROOFS ALLOW, whatever
+    // room the group has: that count is asked first, and its words are
+    // those of the check of a transaction's claim (3.2).
+    let mut proofs = psibase::WasmConfigRow::default();
+    proofs.numExecutionMemories = 1;
+    put_limits(&mut chain, psibase::PROOF_WASM_CONFIG_TABLE, &proofs);
+    assert_eq!(run(&mut chain, asks(o(), through)).as_deref(), Some(NODES));
+    assert_eq!(
+        run(&mut chain, asks(enters(o(), &idle[..14]), through)).as_deref(),
+        Some(NODES)
+    );
+    assert_eq!(run(&mut chain, asks(asks(o(), x), y)), None);
+
+    // A NODE'S OWN RUN (a query) has the node's bound, 32 here, and its
+    // words.
+    let query = |script: Ops| script_in(&chain, DbMode::rpc(), script.done()).err();
+    let thirty_two = |ops: Ops| asks(enters(ops, &idle[..30]), x);
+    assert_eq!(query(enters(thirty_two(o()), &idle[..1])), None);
+    assert_eq!(
+        query(enters(thirty_two(o()), &idle[30..31])).as_deref(),
+        Some(NODES)
+    );
+    assert_eq!(
+        query(asks(enters(o(), &idle[..31]), x)).as_deref(),
+        Some(NODES)
+    );
+}
+
+/// Test 9, at the largest limits a chain can have: 64 services for a
+/// transaction, 64 for its calls in another run mode, 64 codes in the
+/// check of a claim. THE SUM NEVER PASSES A GROUP'S LIMIT, so a context,
+/// which has room for 128 instances, never has more. (Before the codes
+/// asked were counted in their caller's group, such a run had 64 and 64
+/// and as many again as it asked.)
+#[test]
+fn two_groups_and_the_codes_they_ask_have_no_more_than_128_instances() {
+    const TRANSACTIONS_64: &str = "service limit exceeded: at most 64 services in one transaction";
+    const NODES: &str = "exceeded maximum number of running services";
+    let (mut chain, [x, _, through], idle) = counting_chain("verify-call-count-128");
+    let o = Ops::new;
+    let run_method = MethodNumber::from("run").value;
+    let (enters, asks, run) = (enters_each, asks_code, run_counted);
+    let mut limits = psibase::WasmConfigRow::default();
+    limits.numExecutionMemories = 64;
+    put_limits(&mut chain, psibase::PROOF_WASM_CONFIG_TABLE, &limits);
+    put_limits(&mut chain, psibase::TRANSACTION_WASM_CONFIG_TABLE, &limits);
+    put_services_limit(&mut chain, 64);
+    // The service calls itself in the run mode `rpc`, where it runs `inner`
+    let in_rpc = |ops: Ops, inner: Ops| {
+        ops.call(conf().value, conf().value, run_method, &inner.done(), 1, 8)
+    };
+    // 64 services entered by the transaction, and 64 in the other run mode,
+    // where an id is then asked: refused, with the words of that group.
+    assert_eq!(
+        run(
+            &mut chain,
+            in_rpc(enters(o(), &idle[..63]), asks(enters(o(), &idle[..63]), x))
+        )
+        .as_deref(),
+        Some(NODES)
+    );
+    // 64 entered by the transaction; in the other run mode 63 and an id,
+    // which is taken. Back in the transaction an id is asked: refused,
+    // with the words of the transaction's count.
+    let sixty_four_there = |ops: Ops| in_rpc(ops, asks(enters(o(), &idle[..62]), x));
+    assert_eq!(
+        run(
+            &mut chain,
+            asks(sixty_four_there(enters(o(), &idle[..63])), x)
+        )
+        .as_deref(),
+        Some(TRANSACTIONS_64)
+    );
+    // 63 and an id on each side: 64 and 64, and the run is taken. One code
+    // more on either side is refused.
+    assert_eq!(
+        run(
+            &mut chain,
+            asks(sixty_four_there(enters(o(), &idle[..62])), x)
+        ),
+        None
+    );
+    assert_eq!(
+        run(
+            &mut chain,
+            asks(sixty_four_there(enters(o(), &idle[..62])), through)
+        )
+        .as_deref(),
+        Some(TRANSACTIONS_64)
+    );
+    assert_eq!(
+        run(
+            &mut chain,
+            in_rpc(
+                enters(o(), &idle[..62]),
+                asks(enters(o(), &idle[..62]), through)
+            )
+        )
+        .as_deref(),
+        Some(NODES)
+    );
+}
+
+/// Test 10 of 3.5. AFTER THE CALL THE CALLER'S RUN IS WHAT IT WAS, however
+/// the call ended: the limits it runs under are its own again, and so is
+/// what the node keeps of it. And two things of the call itself: the stack
+/// is no more than the limits for proofs give, and a value set while the
+/// code starts is its answer.
+#[test]
+fn a_call_in_the_run_mode_verify_leaves_the_callers_run_as_it_was() {
+    const TOO_LARGE_FOR_PROOFS: &str = "native WASM exceeds max_pages: 2 is more than 1";
+    let mut chain = Chain::new("verify-call-restore");
+    chain.set_privileged(true);
+    let o = Ops::new;
+    let run = MethodNumber::from("run").value;
+    let returns_true = "(call $setRetval (i32.const 0) (i32.const 1))";
+    let x = id_number(&store_code(&mut chain, &checker(returns_true), 0));
+    let through = id_number(&store_code(&mut chain, &calls_code(x), 0));
+    let large = store_code(&mut chain, &two_pages(), 0);
+    let large_account: AccountNumber = "large".parse().unwrap();
+    give_code(&mut chain, &[large_account], &large);
+    let asks = |ops: Ops, id: u64| ops.call(conf().value, id, 0, &[], RUN_MODE_VERIFY, 8);
+    let accepted = (1, [vec![1], vec![0xEE; 7]].concat());
+
+    // THE LIMITS. The limits for proofs give a code one page; those for
+    // transactions give a service many. The service asks a code of one
+    // page and then enters, for the first time in its run, a service of
+    // two pages: admitted, under the limits of the transaction.
+    let mut one_page = psibase::WasmConfigRow::default();
+    one_page.vmOptions.max_pages = 1;
+    put_limits(&mut chain, psibase::PROOF_WASM_CONFIG_TABLE, &one_page);
+    let enters_large = |ops: Ops| ops.call(conf().value, large_account.value, 0, &[], 0, 8);
+    let output = script_in(
+        &chain,
+        DbMode::transaction(),
+        enters_large(asks(o(), x)).done(),
+    )
+    .unwrap();
+    assert_eq!(call_answer(&output, 0, 8), accepted);
+    assert_eq!(call_answer(&output, 16, 8), accepted);
+    // (asked by its id, the same module is held to the limits for proofs)
+    assert_eq!(
+        script_in(
+            &chain,
+            DbMode::transaction(),
+            asks(o(), id_number(&large)).done()
+        ),
+        Err(TOO_LARGE_FOR_PROOFS.to_string())
+    );
+
+    // AFTER A REFUSAL, WHERE THE RUN GOES ON. A node that applies a block
+    // makes a call in the run mode `callback` and drops its failure: the
+    // transaction is answered what the block recorded. Here the call asks
+    // the code of two pages, which the node refuses inside the question.
+    // The transaction then enters the service of two pages, asks a code,
+    // and writes a row.
+    {
+        let bc = BlockContext::new(
+            &chain.system_context,
+            chain.revision.clone(),
+            chain.writer.clone(),
+            false,
+        )
+        .unwrap();
+        bc.start(None, AccountNumber::default(), 0, 0).unwrap();
+        let recorded = b"recorded".to_vec();
+        let tc = TransactionContext::new(
+            &bc,
+            Rc::new(SignedTransaction {
+                subjectiveData: Some(vec![recorded.clone()]),
+                ..Default::default()
+            }),
+            DbMode::transaction(),
+        );
+        let _session = bc.db.start_write(chain.writer.clone()).unwrap();
+        let refused = asks(o(), id_number(&large)).done();
+        let script = asks(
+            enters_large(o().call(conf().value, conf().value, run, &refused, 2, 16)),
+            x,
+        )
+        .op(11)
+        .word(0)
+        .bytes(&[])
+        .word(3)
+        .op(16)
+        .word(0)
+        .bytes(b"k")
+        .bytes(b"v")
+        .word(0)
+        .done();
+        let result = tc.exec_non_trx_action(
+            0,
+            Action {
+                sender: conf(),
+                service: conf(),
+                method: MethodNumber::new(run),
+                rawData: script,
+            },
+        );
+        assert_eq!(result.map_err(|e| e.what()), Ok(()));
+        let output = tc.take_trace().action_traces[0].raw_retval.clone();
+        assert_eq!(
+            call_answer(&output, 0, 16),
+            (8, [recorded, vec![0xEE; 8]].concat())
+        );
+        assert_eq!(call_answer(&output, 24, 8), accepted);
+        assert_eq!(call_answer(&output, 40, 8), accepted);
+        assert_eq!(output[56..60], 0u32.to_le_bytes());
+        assert_eq!(output[60..68], (-1i64).to_le_bytes());
+    }
+
+    // WHAT THE NODE KEEPS OF A RUN. That the code of a claim asked for a
+    // call is kept of a run in verify mode by id; the code a service asked
+    // made a call, and the run of the service has no such mark after it.
+    {
+        let bc = chain.block();
+        let tc = TransactionContext::new(
+            &bc,
+            Rc::new(SignedTransaction::default()),
+            DbMode::transaction(),
+        );
+        let _session = bc.db.start_write(chain.writer.clone()).unwrap();
+        let result = tc.exec_non_trx_action(
+            0,
+            Action {
+                sender: conf(),
+                service: conf(),
+                method: MethodNumber::new(run),
+                rawData: asks(o(), through).done(),
+            },
+        );
+        assert_eq!(result.map_err(|e| e.what()), Ok(()));
+        let output = tc.take_trace().action_traces[0].raw_retval.clone();
+        assert_eq!(call_answer(&output, 0, 8), accepted);
+        assert!(!tc.verify_made_call.get());
+    }
+
+    // THE STACK of the code that is asked is what its caller has left, and
+    // no more than the limits for proofs give. A recursion of 1,000 calls
+    // has room in 65,536 bytes; one of 10,000 has not, though the caller
+    // has that room left and the limits for proofs, as a chain starts with
+    // them, give it.
+    let recursion = |depth: u32| {
+        checker_with(
+            "(func $deep (param $n i32) (result i32)
+               (if (result i32) (i32.eqz (local.get $n))
+                 (then (i32.const 0))
+                 (else (i32.add (call $deep (i32.sub (local.get $n) (i32.const 1)))
+                   (i32.const 1)))))",
+            &format!(
+                "(drop (call $deep (i32.const {depth}))) \
+                 (call $setRetval (i32.const 0) (i32.const 1))"
+            ),
+        )
+    };
+    let shallow = id_number(&store_code(&mut chain, &recursion(1_000), 0));
+    let deep = id_number(&store_code(&mut chain, &recursion(10_000), 0));
+    let answered = |chain: &Chain, id: u64| {
+        script_in(chain, DbMode::transaction(), asks(o(), id).done())
+            .map(|output| call_answer(&output, 0, 8))
+    };
+    put_limits(
+        &mut chain,
+        psibase::PROOF_WASM_CONFIG_TABLE,
+        &psibase::WasmConfigRow::default(),
+    );
+    assert_eq!(answered(&chain, shallow), Ok(accepted.clone()));
+    assert_eq!(answered(&chain, deep), Ok(accepted.clone()));
+    let mut small_stack = psibase::WasmConfigRow::default();
+    small_stack.vmOptions.max_stack_bytes = 65_536;
+    put_limits(&mut chain, psibase::PROOF_WASM_CONFIG_TABLE, &small_stack);
+    assert_eq!(answered(&chain, shallow), Ok(accepted.clone()));
+    assert_eq!(answered(&chain, deep), Err("stack overflow".to_string()));
+
+    // A VALUE SET WHILE THE CODE STARTS, in its start function or in its
+    // export `start`, is its answer where `called` sets none; the last
+    // value set counts. As in the check of a transaction's claim (3.2).
+    let in_start = "(func $init (call $setRetval (i32.const 0) (i32.const 1))) (start $init)";
+    let in_export =
+        r#"(func (export "start") (param i64) (call $setRetval (i32.const 0) (i32.const 1)))"#;
+    let by_start = id_number(&store_code(&mut chain, &checker_with(in_start, "(nop)"), 0));
+    let by_export = id_number(&store_code(
+        &mut chain,
+        &checker_with(in_export, "(nop) (nop)"),
+        0,
+    ));
+    let overruled = id_number(&store_code(
+        &mut chain,
+        &checker_with(in_start, "(call $setRetval (i32.const 1) (i32.const 1))"),
+        0,
+    ));
+    assert_eq!(answered(&chain, by_start), Ok(accepted.clone()));
+    assert_eq!(answered(&chain, by_export), Ok(accepted));
+    assert_eq!(
+        answered(&chain, overruled),
+        Ok((1, [vec![0], vec![0xEE; 7]].concat()))
+    );
 }

@@ -87,6 +87,16 @@ struct TransactionContextImpl {
     alt_service_limit: Cell<u32>,
     /// The limit is the chain's, on a transaction: its message names it.
     service_limit_is_chains: Cell<bool>,
+    /// The ids of the codes this execution ran for a service's calls in the
+    /// run mode `verify` (doc/consensus/claims-build.md, 3.5): the code
+    /// that was asked and every code it called. They are counted with the
+    /// names of the group of the service that asked, once for each id, and
+    /// stay counted when the call ends.
+    asked_codes: RefCell<std::collections::BTreeSet<AccountNumber>>,
+    alt_asked_codes: RefCell<std::collections::BTreeSet<AccountNumber>>,
+    /// The call in the run mode `verify` that is open, if one is (never
+    /// one inside another: verify code may not ask).
+    verify_call: RefCell<Option<VerifyCallCount>>,
     /// The time since the context was made, where there is no watchdog.
     started: Instant,
     /// The time `unbilled` took out of this context's limit: loading and
@@ -267,6 +277,9 @@ impl TransactionContext {
                 service_limit: Cell::new(0),
                 alt_service_limit: Cell::new(0),
                 service_limit_is_chains: Cell::new(false),
+                asked_codes: RefCell::default(),
+                alt_asked_codes: RefCell::default(),
+                verify_call: RefCell::new(None),
                 started: Instant::now(),
                 unbilled_time: Cell::new(Duration::ZERO),
                 timeout,
@@ -340,34 +353,81 @@ impl TransactionContext {
     /// doc/consensus/service-count.md defines. Fails, before anything is
     /// looked up or instantiated, if it is a service this execution has not
     /// called and the execution may call no more.
+    ///
+    /// While a service's call in the run mode `verify` is open (3.5 of
+    /// claims-build.md) `service` is the id of code, and it is counted
+    /// twice over. In the call's own count, which starts at nothing with
+    /// each such call and is held to the limits for proofs, as the count
+    /// of the check of a transaction's claim is. And among what the group
+    /// of the service that asked has counted: a group's names and the ids
+    /// run for it are together at most the group's limit, an id is counted
+    /// there once in an execution however often it is run, and nothing is
+    /// given back when a call ends. So no call has more instances than the
+    /// group has room left, and a group's instances and those of its open
+    /// call are never more than its limit.
     pub fn count_call(&self, service: AccountNumber) -> Result<()> {
-        let alt = self.imp.alt_mode.get();
-        let mut called = if alt {
-            self.imp.alt_called_services.borrow_mut()
-        } else {
-            self.imp.called_services.borrow_mut()
+        let imp = &self.imp;
+        let mut open = imp.verify_call.borrow_mut();
+        let alt = match &*open {
+            Some(call) => call.alt,
+            None => imp.alt_mode.get(),
         };
-        if called.contains(&service) {
-            return Ok(());
-        }
-        let limit = if alt {
-            self.imp.alt_service_limit.get()
+        let (called, asked, limit) = if alt {
+            (
+                &imp.alt_called_services,
+                &imp.alt_asked_codes,
+                imp.alt_service_limit.get(),
+            )
         } else {
-            self.imp.service_limit.get()
+            (
+                &imp.called_services,
+                &imp.asked_codes,
+                imp.service_limit.get(),
+            )
         };
-        if called.len() >= limit as usize {
-            if !alt && self.imp.service_limit_is_chains.get() {
-                return Err(Error::caused(
+        let mut called = called.borrow_mut();
+        let mut asked = asked.borrow_mut();
+        // The group has no room: its words, whichever kind is refused
+        let no_room = || {
+            if !alt && imp.service_limit_is_chains.get() {
+                Error::caused(
                     Cause::Limit,
                     format!("service limit exceeded: at most {limit} services in one transaction"),
-                ));
+                )
+            } else {
+                Error::caused(Cause::Node, "exceeded maximum number of running services")
             }
-            return Err(Error::caused(
-                Cause::Node,
-                "exceeded maximum number of running services",
-            ));
+        };
+        match &mut *open {
+            None => {
+                if called.contains(&service) {
+                    return Ok(());
+                }
+                if called.len() + asked.len() >= limit as usize {
+                    return Err(no_room());
+                }
+                called.insert(service);
+            }
+            Some(call) => {
+                if call.codes.contains(&service) {
+                    return Ok(());
+                }
+                // The call's own count is asked first, with 3.2's words
+                if call.codes.len() >= call.limit as usize {
+                    return Err(Error::caused(
+                        Cause::Node,
+                        "exceeded maximum number of running services",
+                    ));
+                }
+                if !asked.contains(&service) {
+                    if called.len() + asked.len() >= limit as usize {
+                        return Err(no_room());
+                    }
+                    asked.insert(service);
+                }
+                call.codes.insert(service);
+            }
         }
-        called.insert(service);
         Ok(())
     }
 
@@ -392,6 +452,8 @@ impl TransactionContext {
     fn start_service_count(&self, kind: ServiceCount) {
         self.imp.called_services.borrow_mut().clear();
         self.imp.alt_called_services.borrow_mut().clear();
+        self.imp.asked_codes.borrow_mut().clear();
+        self.imp.alt_asked_codes.borrow_mut().clear();
         self.imp.service_limit_is_chains.set(false);
         // Calls in another run mode inside a transaction, and executions
         // that are the node's own (queries, callbacks to node-local
@@ -843,6 +905,10 @@ impl TransactionContext {
     /// What the code returned is the caller's to read: the node decides
     /// nothing (there is no V5 here) and records nothing, so a node that
     /// applies a block makes the call as the producer did.
+    ///
+    /// An abort made by the code is an answer too (`call_impl` tells the
+    /// caller and does not end its run). Whatever else ends the call is
+    /// the node's and ends the run of the service that asked.
     fn exec_verify_call(&self, mut action: Action) -> (ActionTrace, Result<()>) {
         let db = &self.block_context.db;
         // Entered as a claim's code is: by nobody
@@ -860,18 +926,25 @@ impl TransactionContext {
         let (ac, result) = match limits {
             Err(e) => (ac, Err(e)),
             Ok(limits) => {
-                let saved = self.enter_verify_call(limits);
+                // (the caller's context comes back when this is dropped,
+                // however the call ends)
+                let _open = self.enter_verify_call(limits);
                 // The count, then V4 (the code is admitted and compiled
                 // under the limits for proofs where it is first loaded)
-                let outcome = match self
+                match self
                     .count_call(service)
                     .and_then(|()| self.get_execution_context(service))
                 {
-                    Ok(ec) => ec.exec_called(self, 0, ac),
+                    Ok(ec) => {
+                        let (ac, result) = ec.exec_called(self, 0, ac);
+                        // The code returned although code it called had
+                        // aborted: the node's refusal, as for any service
+                        // that goes on. It is asked here because what the
+                        // call was told of aborts is forgotten with it.
+                        (ac, result.and_then(|()| self.fail_if_told()))
+                    }
                     Err(e) => (ac, Err(e)),
-                };
-                self.leave_verify_call(saved);
-                outcome
+                }
             }
         };
         let mut atrace = ac.finish(db);
@@ -884,13 +957,16 @@ impl TransactionContext {
     /// The context becomes what the check of a transaction's claim has
     /// (`exec_verify_proof`) for as long as a service's call in the run
     /// mode `verify` is open: verify mode by id, the limits for proofs, a
-    /// count that starts at nothing, and no instance. What the caller had
-    /// is returned, for [`Self::leave_verify_call`]. Such a call is never
-    /// open inside another: verify code may not ask for one.
-    fn enter_verify_call(&self, limits: WasmConfigRow) -> VerifyCallSaved {
+    /// count of its own that starts at nothing, no instance, and no abort
+    /// that anything was told of. What the caller had is in what this
+    /// returns, which gives it back when it is dropped. Such a call is
+    /// never open inside another: verify code may not ask.
+    fn enter_verify_call(&self, limits: WasmConfigRow) -> VerifyCallOpen<'_> {
         let imp = &self.imp;
         // The stack: what the caller has left after this call's charge,
-        // and no more than the limits for proofs give a claim's code
+        // and no more than the limits for proofs give a claim's code.
+        // (The host function `call` gives the caller its stack back, as
+        // after any call.)
         let stack = self.remaining_stack.get();
         self.remaining_stack
             .set(stack.min(limits.vmOptions.max_stack_bytes));
@@ -911,52 +987,34 @@ impl TransactionContext {
         // What the caller exported for its next call is not for this one:
         // the callee imports no handle.
         self.exported_handles.borrow_mut().clear();
-        VerifyCallSaved {
+        // (the instances of both of the caller's groups are kept aside:
+        // nothing in this call reaches them or lets them go)
+        let alt_mode = imp.alt_mode.replace(false);
+        let execution_contexts = imp.execution_contexts.take();
+        let alt_exec_contexts = imp.alt_exec_contexts.take();
+        // The call's own count; what it runs is counted in the group of
+        // the service that asks as well (`count_call`).
+        *imp.verify_call.borrow_mut() = Some(VerifyCallCount {
+            codes: Default::default(),
+            limit: count,
+            alt: alt_mode,
+            aside: execution_contexts.len() + alt_exec_contexts.len(),
+        });
+        VerifyCallOpen {
+            context: self,
             db_mode: self.db_mode.replace(DbMode::verify()),
             verify_made_call: self.verify_made_call.get(),
-            remaining_stack: stack,
             wasm_config: imp.wasm_config.replace(limits),
-            // (the instances of both of the caller's groups are kept
-            // aside: nothing in this call reaches them or lets them go)
-            alt_mode: imp.alt_mode.replace(false),
-            execution_contexts: imp.execution_contexts.take(),
-            alt_exec_contexts: imp.alt_exec_contexts.take(),
-            called_services: imp.called_services.take(),
-            service_limit: imp.service_limit.replace(count),
-            service_limit_is_chains: imp.service_limit_is_chains.replace(false),
+            alt_mode,
+            execution_contexts,
+            alt_exec_contexts,
             interrupters,
+            // An abort inside the call is the call's: the caller was told
+            // of none when it made the call (a service that was told
+            // makes no call), and is told of this one as of an answer.
+            aborting: self.aborting.replace(false),
+            first_abort: self.first_abort.take(),
         }
-    }
-
-    /// The end of a service's call in the run mode `verify`, however it
-    /// ended: the instances the call made are let go, and the context is
-    /// the caller's again.
-    fn leave_verify_call(&self, saved: VerifyCallSaved) {
-        let imp = &self.imp;
-        // New instances for each such call: these go.
-        drop(imp.execution_contexts.replace(saved.execution_contexts));
-        drop(imp.alt_exec_contexts.replace(saved.alt_exec_contexts));
-        // (and the watchdog forgets them: every instance made since the
-        // call began was the call's)
-        if imp.budget.is_none() {
-            imp.timeout
-                .interrupters
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .truncate(saved.interrupters);
-        }
-        imp.alt_mode.set(saved.alt_mode);
-        *imp.called_services.borrow_mut() = saved.called_services;
-        imp.service_limit.set(saved.service_limit);
-        imp.service_limit_is_chains
-            .set(saved.service_limit_is_chains);
-        *imp.wasm_config.borrow_mut() = saved.wasm_config;
-        self.db_mode.set(saved.db_mode);
-        self.verify_made_call.set(saved.verify_made_call);
-        self.remaining_stack.set(saved.remaining_stack);
-        // No handle comes back from verify code.
-        self.imported_handles.borrow_mut().clear();
-        self.exported_handles.borrow_mut().clear();
     }
 
     // TODO (C++): different wasmConfig, controlled by config file
@@ -1131,13 +1189,26 @@ impl TransactionContext {
         // because the count starts again with each execution and a context
         // is not forbidden to run more than one: instances would then
         // outnumber the names counted.
+        //
+        // While a service's call in the run mode `verify` is open the two
+        // maps are the call's, and the caller's instances are kept aside:
+        // they are counted here all the same, so that the number is of
+        // every instance the context has.
         let memories = self.block_context.system_context.execution_memories;
+        let aside = self
+            .imp
+            .verify_call
+            .borrow()
+            .as_ref()
+            .map_or(0, |call| call.aside);
         check_as(
             self.imp.execution_contexts.borrow().len() < memories,
             Cause::Node,
             "exceeded maximum number of running services",
         )?;
-        if self.imp.execution_contexts.borrow().len() + self.imp.alt_exec_contexts.borrow().len()
+        if self.imp.execution_contexts.borrow().len()
+            + self.imp.alt_exec_contexts.borrow().len()
+            + aside
             >= memories
         {
             if
@@ -1300,22 +1371,77 @@ impl Drop for TransactionContext {
     }
 }
 
-/// What a context keeps aside while a service's call in the run mode
-/// `verify` is open (`TransactionContext::enter_verify_call`): everything
-/// that is the caller's and not the callee's.
-struct VerifyCallSaved {
+/// The count of a service's call in the run mode `verify` that is open
+/// (`TransactionContext::count_call`).
+struct VerifyCallCount {
+    /// The ids of the codes this call has run
+    codes: std::collections::BTreeSet<AccountNumber>,
+    /// How many it may run: the limits for proofs, as read at the call
+    limit: u32,
+    /// The service that asked is in another run mode of a transaction:
+    /// its group is the one the codes are counted in
+    alt: bool,
+    /// How many instances of the caller's are kept aside
+    aside: usize,
+}
+
+/// A service's call in the run mode `verify` that is open
+/// (`TransactionContext::enter_verify_call`). It holds everything that is
+/// the caller's and not the callee's, and gives it back when it is
+/// dropped: however the call ends, and wherever a later change lets it
+/// end.
+struct VerifyCallOpen<'a> {
+    context: &'a TransactionContext,
     db_mode: DbMode,
     verify_made_call: bool,
-    remaining_stack: u32,
     wasm_config: WasmConfigRow,
     alt_mode: bool,
     execution_contexts: BTreeMap<AccountNumber, Rc<ExecutionContext>>,
     alt_exec_contexts: BTreeMap<AccountNumber, Rc<ExecutionContext>>,
-    called_services: std::collections::BTreeSet<AccountNumber>,
-    service_limit: u32,
-    service_limit_is_chains: bool,
     /// How many instances the watchdog knew when the call began
     interrupters: usize,
+    aborting: bool,
+    first_abort: Option<String>,
+}
+
+impl Drop for VerifyCallOpen<'_> {
+    fn drop(&mut self) {
+        let tc = self.context;
+        let imp = &tc.imp;
+        // New instances for each such call: these go.
+        drop(
+            imp.execution_contexts
+                .replace(std::mem::take(&mut self.execution_contexts)),
+        );
+        drop(
+            imp.alt_exec_contexts
+                .replace(std::mem::take(&mut self.alt_exec_contexts)),
+        );
+        // (and the watchdog forgets them: every instance made since the
+        // call began was the call's)
+        if imp.budget.is_none() {
+            imp.timeout
+                .interrupters
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .truncate(self.interrupters);
+        }
+        // The call's own count goes; what it counted in the caller's
+        // group stays counted there.
+        *imp.verify_call.borrow_mut() = None;
+        imp.alt_mode.set(self.alt_mode);
+        *imp.wasm_config.borrow_mut() = std::mem::take(&mut self.wasm_config);
+        tc.db_mode.set(self.db_mode);
+        tc.verify_made_call.set(self.verify_made_call);
+        // What the call was told of aborts is forgotten with it. (The
+        // bytes of the abort that ended it, if one did, are in
+        // `abort_error` for the caller, which is told of it: `call_impl`.)
+        tc.aborting.set(self.aborting);
+        *tc.first_abort.borrow_mut() = self.first_abort.take();
+        // No handle comes back from verify code.
+        tc.imported_handles.borrow_mut().clear();
+        tc.exported_handles.borrow_mut().clear();
+    }
 }
 
 /// An open call (`TransactionContext::enter_call`): closed when dropped.

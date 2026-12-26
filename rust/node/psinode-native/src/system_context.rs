@@ -29,11 +29,10 @@ pub struct SystemContext {
     /// (`WasmConfigRow::EXECUTION_MEMORY_SLOTS`), room for the largest
     /// limits a chain can have. With wasmtime a memory belongs to its
     /// instance; the number still bounds how many instances a context has
-    /// at once, but for those of a service's call in the run mode `verify`
-    /// (doc/consensus/claims-build.md, 3.5), which are counted apart for
-    /// as long as that call is open: as many again as the limits for
-    /// proofs allow. It is never changed, and nothing outside the
-    /// context's thread reads it.
+    /// at once, those of a service's call in the run mode `verify`
+    /// (doc/consensus/claims-build.md, 3.5) included: the codes of such a
+    /// call are counted in the group of the service that asked. It is
+    /// never changed, and nothing outside the context's thread reads it.
     pub execution_memories: usize,
     /// Whether what runs here keeps a trace: for every action and nested
     /// call, the action with its arguments, what it returned, its console

@@ -6272,8 +6272,8 @@ fn a_service_has_a_signature_checked_by_the_code_of_verify_k1() {
     let named = checker(VERIFY_K1_WASM);
     let key = spki(curve.algorithm, &curve.points[1]);
     // What `call` answered the service: its result and the 8 bytes of its
-    // destination. (The script ends there: where the checker aborted, the
-    // service goes on, and the node stops it.)
+    // destination. (The script ends there and the service returns: where
+    // the checker aborted, the service was told, and went on.)
     let mut ask = |hash: &[u8; 32], proof: &[u8]| -> Result<Vec<u8>, String> {
         let args = psio::to_pssz(&(
             *hash,
@@ -6306,10 +6306,13 @@ fn a_service_has_a_signature_checked_by_the_code_of_verify_k1() {
     let answer = ask(&HASH, &curve.signature).unwrap();
     assert_eq!(answer[..8], 1u64.to_le_bytes());
     assert_eq!(answer[8..], [1, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE]);
-    // Another hash, and a changed signature: the checker's abort
-    const WENT_ON: &str = "a service went on after it was told of an abort: signature invalid";
-    refused_by("verify-k1", ask(&[0x5b; 32], &curve.signature), WENT_ON);
+    // Another hash, and a changed signature: the checker's abort, which
+    // is an answer. The service is told `-size - 1` for the 17 bytes of
+    // "signature invalid", the first 8 of them at its destination, and
+    // its run is taken.
+    let told = [(-18i64).to_le_bytes().to_vec(), b"signatur".to_vec()].concat();
+    assert_eq!(ask(&[0x5b; 32], &curve.signature), Ok(told.clone()));
     let mut changed = curve.signature.clone();
     changed[5] ^= 1;
-    refused_by("verify-k1", ask(&HASH, &changed), WENT_ON);
+    assert_eq!(ask(&HASH, &changed), Ok(told));
 }
