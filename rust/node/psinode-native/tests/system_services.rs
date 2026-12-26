@@ -8057,3 +8057,139 @@ fn auth_multi_keeps_for_an_approver_that_needs_several_keys_exactly_those() {
     ];
     assert_eq!(seen, meant);
 }
+
+// ONE KEY IS ONE KEY IN EITHER OF ITS FORMS. A key of a curve has two forms
+// that its checker takes, its point compressed or uncompressed, and they
+// are other bytes. FAULT (before this change): keys were told apart by
+// their bytes, so one key was two keys: two members that hold it, one in
+// each form, were two approvals by its one holder, who lists both claims
+// with the one signature; and it came into a record a second time in its
+// other form.
+#[test]
+fn auth_multi_takes_a_key_in_either_of_its_forms_for_one_key() {
+    let (first, shared, other) = (k1_key(92), k1_key(93), k1_key(94));
+    // The shared key with its point not compressed: the same key, signing
+    // the same
+    let wide = Key {
+        spki: spki(
+            K1_ALGORITHM,
+            shared.signing.verifying_key().to_encoded_point(false).as_bytes(),
+        ),
+        signing: shared.signing.clone(),
+    };
+    assert_ne!(wide.spki, shared.spki);
+    let (mut chain, mut now) = multi_chain("auth-multi-key-in-two-forms", Vec::new());
+    let mut nonce = 0u32;
+    const TEAM: &str = "team";
+    const ONE: &str = "memberone";
+    const TWO: &str = "membertwo";
+    const THREE: &str = "memberthree";
+    const NEW: &str = "newteam";
+    let k1 = genesis_id(VERIFY_K1_WASM);
+    let by_k1 = id_number(k1);
+
+    // Three accounts under the service, the members of a team that needs
+    // two. The first two have THE SAME KEY, ONE IN EACH FORM; the third has
+    // another key.
+    team_of_three(
+        &mut chain,
+        &mut now,
+        &mut nonce,
+        TEAM,
+        &first,
+        [
+            (ONE, key_member(k1, &shared.spki)),
+            (TWO, key_member(k1, &wide.spki)),
+            (THREE, key_member(k1, &other.spki)),
+        ],
+    );
+    // A record keeps a key in the bytes it was given
+    let in_two_forms = vec![key_member(k1, &shared.spki), key_member(k1, &wide.spki)];
+    assert_eq!(members_of(&chain, TWO), Some((in_two_forms[1..].to_vec(), None)));
+
+    let yes: Result<Vec<u8>, String> = Ok(psio::to_pssz(&true));
+    let not_yet: Result<Vec<u8>, String> = Ok(psio::to_pssz(&false));
+    let no = not_approved(TEAM, "accounts", "getAuthOf");
+    let proposed = action(
+        ONE,
+        "auth-multi",
+        "propose",
+        psio::to_pssz(&(
+            account(TEAM),
+            vec![asks_its_auth(TEAM)],
+            String::from("one key, two forms"),
+            None::<u32>,
+        )),
+    );
+    let approve = |name: &str| action(name, "auth-multi", "approve", psio::to_pssz(&(1u64,)));
+    let send = action(THREE, "auth-multi", "sendPreApproved", psio::to_pssz(&(1u64,)));
+    // (each step with what the node said of the proofs and what the action
+    // answered; a step that is no transaction has no proofs)
+    let mut seen = Vec::new();
+    let mut step = |name: &'static str, act: Action, keys: &[&Key]| {
+        let ran = run_naming(&mut chain, &mut now, &mut nonce, by_k1, act, keys);
+        seen.push((name, ran));
+    };
+
+    // Each member is met by its own whole claim, the key in the form it
+    // has it in, and the checker takes the proof for either form
+    step("the first member's action, the key compressed", asks_its_auth(ONE), &[&shared]);
+    step("the second member's action, the key not compressed", asks_its_auth(TWO), &[&wide]);
+    step("the second member's action, the key compressed", asks_its_auth(TWO), &[&shared]);
+    // IN A TRANSACTION OF THE TEAM its one holder lists the key in both
+    // forms, with the one signature: one key, one approval
+    step("the team's action, the key in one form", asks_its_auth(TEAM), &[&shared]);
+    step("the team's action, the key in both forms", asks_its_auth(TEAM), &[&shared, &wide]);
+    // Two different keys are two approvals, in whichever form
+    step("the team's action, the key and the other key", asks_its_auth(TEAM), &[&wide, &other]);
+    // AS APPROVALS OF A PROPOSAL the same: one by the key in one form, one
+    // by the key in the other
+    step("the first member proposes", proposed, &[&shared]);
+    step("the second member approves, by the same key in its other form", approve(TWO), &[&wide]);
+    step("a member sends it", send.clone(), &[&other]);
+    step("the third member approves, by another key", approve(THREE), &[&other]);
+    step("a member sends it again", send, &[&other]);
+    // THE KEY IN ITS OTHER FORM IS NO SECOND MEMBER: beside the stored key
+    // by the control rule, and as an account's first record
+    step(
+        "the first member's record, its key in the other form too",
+        set_record(ONE, &in_two_forms, 1),
+        &[&shared],
+    );
+    plain_account(&mut chain, &mut now, NEW);
+    let first_record = by_itself(&mut chain, &mut now, set_record(NEW, &in_two_forms, 1));
+    seen.push(("a first record with the key in both forms", (Ok(()), first_record)));
+
+    let taken = || -> (Result<(), String>, Result<Vec<u8>, String>) { (Ok(()), taken_as_multi()) };
+    let refused: Result<Vec<u8>, String> = Err(KEY_TWICE.to_string());
+    let meant = vec![
+        ("the first member's action, the key compressed", taken()),
+        ("the second member's action, the key not compressed", taken()),
+        (
+            "the second member's action, the key compressed",
+            (Ok(()), not_approved(TWO, "accounts", "getAuthOf")),
+        ),
+        ("the team's action, the key in one form", (Ok(()), no.clone())),
+        ("the team's action, the key in both forms", (Ok(()), no)),
+        ("the team's action, the key and the other key", taken()),
+        ("the first member proposes", (Ok(()), Ok(psio::to_pssz(&1u64)))),
+        (
+            "the second member approves, by the same key in its other form",
+            (Ok(()), not_yet),
+        ),
+        (
+            "a member sends it",
+            (Ok(()), Err("proposal is not approved: 1 of 2 approvals".to_string())),
+        ),
+        ("the third member approves, by another key", (Ok(()), yes)),
+        ("a member sends it again", (Ok(()), Ok(Vec::new()))),
+        (
+            "the first member's record, its key in the other form too",
+            (Ok(()), refused.clone()),
+        ),
+        ("a first record with the key in both forms", (Ok(()), refused)),
+    ];
+    assert_eq!(seen, meant);
+    assert_eq!(members_of(&chain, ONE), Some((in_two_forms[..1].to_vec(), None)));
+    assert_eq!(multi_record(&chain, NEW), None);
+}

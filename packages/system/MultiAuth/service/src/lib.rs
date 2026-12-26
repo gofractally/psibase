@@ -61,11 +61,13 @@
 //!   auth service accepts for it. EACH CLAIM COUNTS FOR ONE MEMBER: a key
 //!   two members share does not count twice. (ON THIS PATH ONE KEY IS ONE
 //!   MEMBER, WHATEVER IDS IT IS CLAIMED UNDER: the claims are taken key by
-//!   key, by the key's bytes. A member is still met only by its own whole
-//!   claim, the id and the key. So a claim carried twice, and one key under
-//!   two ids that are each another member's stored claim, are one approval.
-//!   NOT CLOSED YET: "one key" is the same BYTES; a key in its compressed
-//!   and in its uncompressed form is two keys here.)
+//!   key. A member is still met only by its own whole claim, the id and
+//!   the key's bytes. So a claim carried twice, and one key under two ids
+//!   that are each another member's stored claim, are one approval.)
+//!   ONE KEY IS ONE KEY IN EITHER OF ITS FORMS, here and wherever this
+//!   service tells keys apart: a key with its point compressed and the
+//!   same key with it uncompressed are compared in the one form
+//!   (`psibase::compressed_key`). A record keeps the bytes it was given.
 //!
 //! `checkAuthSys` says yes in exactly those two cases. A View or Propose
 //! member gets no. A transaction with no sufficient claims is accepted
@@ -125,9 +127,10 @@
 //!   while its id is that of the code a verifier allowed for its type
 //!   holds (`claims_meet`).
 //! - A LIST OF MEMBERS NEVER HOLDS ONE KEY TWICE: no two members that are
-//!   keys have the same key bytes, whatever code each names. (A claim is
-//!   an id and a key: one key under two ids would be two claims, and its
-//!   one holder two approvals.) Such a list is refused as a record
+//!   keys have the same key, whatever code each names and in whichever of
+//!   its forms each has it. (A claim is an id and a key's bytes: one key
+//!   under two ids, or in its two forms, would be two claims, and its one
+//!   holder two approvals.) Such a list is refused as a record
 //!   (`validate`). A definer's answer that is one is refused whole: it is
 //!   not taken as the record, and while the definer is named no claims
 //!   meet it (`claims_meet`), which STOPS THE ACCOUNT (not closed yet).
@@ -312,12 +315,13 @@ pub fn is_control_pattern(service: AccountNumber, method: MethodNumber) -> bool 
         || (service == psibase::services::auth_delegate::SERVICE && is("setOwner"))
 }
 
-/// A claim as one number, for telling KEYS apart: over the key's bytes
-/// alone, whatever code the claim names, so one key claimed under two ids
-/// is one number. (Two different keys with the same number would count as
-/// one: fewer approvals, never more.)
+/// A claim as one number, for telling KEYS apart: over the key alone, in
+/// its one form (`psibase::compressed_key`), whatever code the claim
+/// names. So one key claimed under two ids, or with its point compressed
+/// and not, is one number. (Two different keys with the same number would
+/// count as one: fewer approvals, never more.)
 pub fn claim_number(claim: &Claim) -> u64 {
-    let hash = psibase::sha256(&claim.rawData);
+    let hash = psibase::sha256(&psibase::compressed_key(&claim.rawData));
     u64::from_le_bytes(hash[..8].try_into().unwrap())
 }
 
@@ -675,8 +679,8 @@ pub mod tables {
         /// Block time, seconds.
         pub when: u32,
         /// THE KEYS THAT MADE THIS APPROVAL, as numbers (`claim_number`,
-        /// over a key's bytes alone): what keeps one key from counting
-        /// twice. Those of its transaction's keys that are the member's own
+        /// over the key alone, in its one form): what keeps one key from
+        /// counting twice. Those of its transaction's keys that are the member's own
         /// by its auth service, or, given by running a proposal of the
         /// member's own, the keys behind that proposal (`approval_keys`,
         /// which also says what is not held to this yet). Empty: no key
@@ -1404,22 +1408,21 @@ pub mod service {
         if stack.is_empty() {
             unsafe { QUESTIONS = 0 }
         }
-        // ONE KEY IS ONE APPROVER, WHATEVER IDS IT IS CLAIMED UNDER. The
-        // transaction's claims are taken KEY BY KEY: those with the same
-        // key bytes are one thing a member is paired with, each of them
-        // once. (Nothing refuses a transaction that lists a claim twice,
-        // and one key can be claimed under two ids, each the stored claim
-        // of another member. Paired claim by claim, its one holder would
-        // be two approvals.)
-        let mut keys: Vec<Vec<&Claim>> = Vec::new();
+        // ONE KEY IS ONE APPROVER, WHATEVER IDS IT IS CLAIMED UNDER AND IN
+        // WHICHEVER OF ITS FORMS. The transaction's claims are taken KEY
+        // BY KEY: those of the same key (`compressed_key`) are one thing a
+        // member is paired with, each of them once. (Nothing refuses a
+        // transaction that lists a claim twice; one key can be claimed
+        // under two ids, and with its point compressed and not, each the
+        // stored claim of another member. Paired claim by claim, its one
+        // holder would be two approvals.)
+        let mut keys: Vec<(Vec<u8>, Vec<&Claim>)> = Vec::new();
         for claim in &claims[..claims.len().min(MAX_CLAIMS)] {
-            match keys
-                .iter_mut()
-                .find(|of_key| of_key[0].rawData == claim.rawData)
-            {
-                Some(of_key) if of_key.contains(&claim) => {}
-                Some(of_key) => of_key.push(claim),
-                None => keys.push(vec![claim]),
+            let key = compressed_key(&claim.rawData);
+            match keys.iter_mut().find(|(of, _)| *of == key) {
+                Some((_, of_key)) if of_key.contains(&claim) => {}
+                Some((_, of_key)) => of_key.push(claim),
+                None => keys.push((key, vec![claim])),
             }
         }
         let approvers: Vec<&Member> = set
@@ -1474,6 +1477,7 @@ pub mod service {
         // member's: no claim that is rightly there is dropped.
         let met = matching(approvers.len(), keys.len(), needed, &mut |member, key| {
             keys[key]
+                .1
                 .iter()
                 .any(|claim| is_of(approvers[member], claim))
         });
@@ -1599,17 +1603,17 @@ pub mod service {
     }
 
     /// Whether one key is two of `members`: two members that are keys
-    /// have the same key bytes, whatever code each names. A claim is an id
-    /// and a key, so such a key would be two claims, and its one holder
-    /// two approvals.
+    /// have the same key (`compressed_key`: in whichever of its forms each
+    /// has it), whatever code each names. A claim is an id and a key's
+    /// bytes, so such a key would be two claims, and its one holder two
+    /// approvals.
     fn one_key_twice(members: &[Member]) -> bool {
-        let mut keys = members.iter().filter_map(|member| member.key.as_ref());
-        while let Some(key) = keys.next() {
-            if keys.clone().any(|other| other.rawData == key.rawData) {
-                return true;
-            }
-        }
-        false
+        let keys: Vec<Vec<u8>> = members
+            .iter()
+            .filter_map(|member| member.key.as_ref())
+            .map(|key| compressed_key(&key.rawData))
+            .collect();
+        (1..keys.len()).any(|at| keys[..at].contains(&keys[at]))
     }
 
     fn validate(account: AccountNumber, members: &[Member], needed: u8, control: u8) {
@@ -1651,7 +1655,7 @@ pub mod service {
             }
         }
         // (the same claim twice was refused above, as a member named
-        // twice; this is one key under two ids)
+        // twice; this is one key under two ids, or in its two forms)
         check(!one_key_twice(members), KEY_TWICE);
         check(approvers >= 1, "a record has at least one approver");
         check(
