@@ -1113,6 +1113,12 @@ fn a_code_row_binds_the_id_of_its_code_for_good() {
 /// A checker for the test below: a module whose `called` is `body`. At
 /// address 0 its memory holds the bytes 01 00 and the text "no".
 fn checker(body: &str) -> Vec<u8> {
+    checker_with("", body)
+}
+
+/// The same with more of a module before `called`: `items` (a start
+/// function, a `start` export).
+fn checker_with(items: &str, body: &str) -> Vec<u8> {
     wat::parse_str(format!(
         r#"(module
   (import "env" "setRetval" (func $setRetval (param i32 i32)))
@@ -1123,6 +1129,7 @@ fn checker(body: &str) -> Vec<u8> {
   (memory (export "memory") 1)
   (data (i32.const 0) "\01\00no")
   (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  {items}
   (func (export "called")
     (param $sender i64) (param $service i64) (param $method i64) (param i32 i32)
     {body}))"#
@@ -1274,6 +1281,58 @@ fn a_transactions_claim_is_checked_by_the_code_its_id_names() {
     );
     assert_eq!(check(&chain, id_of(&aborts)).as_deref(), Some("no"));
 
+    // BEFORE `called`, THE SAME ACTION: the first time a check enters a
+    // code the node runs the module's start function and then its `start`
+    // export, handed the id as `called` is. What either leaves with
+    // `setRetval` is the action's value unless `called` sets another, and
+    // an abort in either refuses the claim. FOUND by the second reading:
+    // the text named the start function and not the export, and neither
+    // had a case.
+    let in_start = "(func $init (call $setRetval (i32.const 0) (i32.const 1))) (start $init)";
+    let in_export =
+        r#"(func (export "start") (param i64) (call $setRetval (i32.const 0) (i32.const 1)))"#;
+    let by_start = store(&mut chain, &checker_with(in_start, "(nop)"), 0);
+    assert_eq!(check(&chain, id_of(&by_start)), None);
+    let by_export = store(&mut chain, &checker_with(in_export, "(nop) (nop)"), 0);
+    assert_eq!(check(&chain, id_of(&by_export)), None);
+    // (the last value counts: `called` says 00 after `start` said 01)
+    let overruled = store(
+        &mut chain,
+        &checker_with(in_export, "(call $setRetval (i32.const 1) (i32.const 1))"),
+        0,
+    );
+    assert_eq!(check(&chain, id_of(&overruled)).as_deref(), Some(NOT_ACCEPTED));
+    let start_aborts = store(
+        &mut chain,
+        &checker_with(
+            "(func $init (call $abort (i32.const 2) (i32.const 2))) (start $init)",
+            &returns(1),
+        ),
+        0,
+    );
+    assert_eq!(check(&chain, id_of(&start_aborts)).as_deref(), Some("no"));
+    let export_aborts = store(
+        &mut chain,
+        &checker_with(
+            r#"(func (export "start") (param i64) (call $abort (i32.const 2) (i32.const 2)))"#,
+            &returns(1),
+        ),
+        0,
+    );
+    assert_eq!(check(&chain, id_of(&export_aborts)).as_deref(), Some("no"));
+    // (the export is handed the id `called` is handed: it keeps its
+    // argument, and `called` accepts only where its own is the same)
+    let same_id = store(
+        &mut chain,
+        &checker_with(
+            r#"(func (export "start") (param i64) (i64.store (i32.const 600) (local.get 0)))"#,
+            "(if (i64.eq (i64.load (i32.const 600)) (local.get $service)) \
+             (then (call $setRetval (i32.const 0) (i32.const 1))))",
+        ),
+        0,
+    );
+    assert_eq!(check(&chain, id_of(&same_id)), None);
+
     // NO CODE, AND CODE THE CHAIN DOES NOT HOLD: the zero id; an id that
     // was never bound; code of a kind the chain does not run (vmType 1).
     assert_eq!(check(&chain, [0u8; 8]).as_deref(), Some(NO_CODE));
@@ -1419,9 +1478,19 @@ fn a_transactions_claim_is_checked_by_the_code_its_id_names() {
         check(&chain, id_of(&through)).as_deref(),
         Some("exceeded maximum number of running services")
     );
+    // (an id is counted before it is looked for: with no room, a call to
+    // an id the chain does not hold is refused by the count)
+    assert_eq!(
+        check(&chain, id_of(&to_nothing)).as_deref(),
+        Some("exceeded maximum number of running services")
+    );
     limits.numExecutionMemories = 2;
     put_limits(&mut chain, &limits);
     assert_eq!(check(&chain, id_of(&through)), None);
+    assert_eq!(
+        check(&chain, id_of(&to_nothing)).as_deref(),
+        Some(CALLS_NOT_HELD)
+    );
 
     // V4. A MODULE THE LIMITS FOR PROOFS DO NOT ADMIT refuses every claim
     // that names it, though the chain holds it: it was stored under the

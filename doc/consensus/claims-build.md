@@ -71,7 +71,7 @@ RecentBlockRow   = slot u8, blockId 32 bytes                  definitionWillNotC
 ### 2.3 The proof check in both nodes
 
 Wherever a transaction's claim is checked (`BlockContext::verifyProof` and
-`TransactionContext::execVerifyProof`; `verify_proof_of`, `exec_verify_proof_index`), the 32
+`TransactionContext::execVerifyProof`; in the Rust node `verify_proof_of`), the 32
 bytes handed to the verify code are no longer the transaction's id but
 
 ```
@@ -293,13 +293,19 @@ the first that fails refusing the transaction:
 | V4 | the module is loaded as any code is: taken from the node's compiled modules, or read, inflated, admitted and compiled; here under the limits for proofs | what loading any code is refused with |
 | V5 | it is run (below) and returns `true` | the checker's own abort text, or `the claim's code did not accept the proof` |
 
-- V1 to V3 are made in every check and by every way into it (a block's proofs, a node's own
-  pre-check, `exec_verify_proof`), whether or not the node holds the compiled module, so
-  that a node which has it and one which does not agree (as for a service's code row today).
-  After V3 the code is counted (below), then loaded.
-- Nodes must agree on taken or refused. The text of a refusal is for people: which text is
-  reported where one abort follows another is a node's setting, and admission's words are an
-  engine's.
+- V1 to V3 are made in every check and by every way into it (a block's proofs and a node's
+  own pre-check), whether or not the node holds the compiled module, so that a node which
+  has it and one which does not agree (as for a service's code row today). After V3 the
+  code is counted (below), then loaded. (The Rust node has one more entry to a claim's run,
+  `exec_verify_proof`. The node itself uses it for producers' claims only, in the listed
+  mode; by id only a test enters it. It makes V1 to V3 all the same.)
+- Nodes must agree on taken or refused, and they refuse with the same texts (the rule at
+  the top of these notes): the texts of V1 to V3 and of V5, of the table of calls below and
+  of a call's checks are the ones the twin's tests are held to. Two things are outside
+  that. The words of a refusal at V4 are the engine's own words for admission and
+  compiling; no vector here holds them. And where a caller aborts after code it called
+  did, a node ends the run with the caller's text, or with the first abort's text where it
+  is set to show where an abort began: either way the claim is refused.
 - **One profile.** The module is compiled under the strict profile (`vmVersion` 0) and the
   limits of the chain's settings for proofs (native table 6), whatever version the row was
   stored under: one id, one behaviour. The profile refuses no module. It settles how an
@@ -311,13 +317,18 @@ the first that fails refusing the transaction:
 - **No account.** The run has no account and no flag of one: it is never privileged, and
   the flag `isVerify` of whoever holds the bytes is not read. (The flag keeps its other use:
   it lists a service in the consensus record, for producers' claims.)
-- **The entry.** `called`, with `sender` 0, `service` the id as a number, `method`
-  `verifySys`, and the packed `VerifyArgs` as the arguments. The claim is accepted when the
-  run ends without an abort and the value the claim's own code returned is exactly the one
-  byte `01`. That value is the last `setRetval` of its own action, made in `called` or in
-  the module's start function; a value that code it called returned is not it. No return
-  value, any other bytes (`00`, `01 00`, ...): refused, `the claim's code did not accept
-  the proof`. An abort: refused, with the aborting code's text.
+- **The entry.** The first time a check enters a code (the claim's own, or one that is
+  called) the node makes its one instance and runs, in this order and as one action: the
+  module's start function, if it has one; its export `start`, if it has one, handed the
+  code's id as a number; then `called`. A later call to the same code in the same check
+  runs `called` alone. For the claim's own code `called` is handed `sender` 0, `service`
+  the id as a number, `method` `verifySys`, and the packed `VerifyArgs` as the arguments.
+  The claim is accepted when the run ends without an abort and the value the claim's own
+  code returned is exactly the one byte `01`. That value is the last `setRetval` of its
+  own action, whether it was made in the start function, in `start` or in `called`; a
+  value that code it called returned is not it. No return value, any other bytes (`00`,
+  `01 00`, ...): refused, `the claim's code did not accept the proof`. An abort in any of
+  the three: refused, with the aborting code's text.
 - **What it may ask of the node.** The node has 41 calls. Six are answered as for any
   code: `call` (next point), `setRetval`, `getResult`, `abortMessage`, `sha256`, and
   `writeConsole` (kept where a node keeps a trace, nowhere else). Two more are answered
@@ -388,15 +399,28 @@ the first that fails refusing the transaction:
 - **What bounds a claim's run until it is metered (step 4).** Any stored code can be named
   by anyone's claim. Today its run is bounded by: the count and the depth above; the memory
   and stack of the limits for proofs; the time limit of a node's pre-check, and a producer's
-  own limit for proofs where it has set one. NOT bounded today: a node that applies a block
-  sets no time limit on a claim's run (it never did, for a listed verify service either);
-  and the first claim that names a code makes each node compile that code under the limits
-  for proofs, once per node and code, outside any time limit and unbilled. Step 4 bills a
-  claim's run in gas and charges `setup` for each code made ready (claims.md, section 7);
-  `setup` has to be set knowing that a claim can make a node compile stored code a second
-  time. This branch does not go on a chain that takes strangers' transactions before then.
-- **A producer's claim is not changed here.** Its 8 bytes still name the account of a listed
-  verify service, and a block's signature is checked as before, until step 5.
+  own limit for proofs where it has set one. Each of these is for ONE claim: a transaction
+  carries as many claims as its size allows (nothing else caps their number), and each is
+  a run of its own, with its own count and, where a time limit is set, its own limit. NOT
+  bounded today: a node that applies a block sets no time limit on a claim's run (it never
+  did, for a listed verify service either); and a claim makes a node compile, under the
+  limits for proofs, every code its run enters that the node does not hold compiled for
+  those limits: the code it names and the codes that one calls. That compile is outside
+  any time limit and unbilled, and it is NOT once for good. A node holds a compiled module
+  by the limits it was compiled under, for as long as its process runs and its store has
+  room (the Rust node: a map that starts over at 4096 modules, and a store on disk only
+  where the operator has set one). So it compiles again after a restart without a store
+  on disk, after the map has started over, and every code again after each change of the
+  limits for proofs. Step 4 bills a claim's run in gas and charges `setup` for each code
+  made ready (claims.md, section 7); `setup` has to be set knowing all of this. This
+  branch does not go on a chain that takes strangers' transactions before then.
+- **A producer's claim** still names the account of a listed verify service by its 8
+  bytes, and a block's signature is checked as before, until step 5, with ONE change: a
+  listed verify service too is refused the three section calls (the table above). The
+  other node answers those calls in every mode today, so this refusal is part of its half
+  of this part. No verify service in the tree makes the three calls (looked for in the
+  verify services, in `auth-sig` and in the test verify services), so nothing that runs
+  today changes.
 - Gone with this part: running a transaction's claim by account. There is no second path.
 
 Tests (Rust; checkers are small modules written as text, or the conformance module named
@@ -406,12 +430,16 @@ before the change (the node took the 8 bytes for an account) and fails again wit
 these faults put into the change: any return accepted; the row's version deciding the
 profile; the stored row not looked for; the flag `isVerify` asked for; a token standing
 for a run that called other code; the limits for proofs left out of what a token stands
-for. The case of another sender (in 5) cannot fail by a fault of this part: the refusal is
-the one any code without the privilege gets. It is there for its text.
+for; and a value set before `called` wiped when `called` is entered. The case of another
+sender (in 5) cannot fail by a fault of this part: the refusal is the one any code without
+the privilege gets. It is there for its text.
 
 1. A checker that returns `true` is accepted by its id. Its code is a row of stored code
    and nothing else: no account holds it and no flag is anywhere.
-2. Returns nothing, `00`, `01 00`, or aborts: refused, each with its text.
+2. Returns nothing, `00`, `01 00`, or aborts: refused, each with its text. Before `called`:
+   `01` set in the start function, or in the export `start`, and nothing in `called`:
+   accepted; `00` set in `called` after it: refused; an abort in either: refused with its
+   text; `start` is handed the id `called` is handed.
 3. A zero id; an id never bound; a row of that hash with `vmType` 1 only.
 4. V1 to V3 are made when the module is compiled: the code is removed after a successful
    check and the claim is refused; stored again under another version it is taken again.
@@ -421,14 +449,18 @@ the one any code without the privilege gets. It is there for its text.
    one that opens a database.
 6. Compiled strict whatever the row's version: a module that returns `true` only where a
    relaxed multiply-add is computed in two steps is accepted when stored under version 1.
+   (This case can fail only on an engine and a machine that compute it in one step under
+   the other profile.)
 7. The other entry (`exec_verify_proof`) makes V1 to V3 with the same texts.
 8. The node's shortcut, with tokens the node's own pre-check made (a posted verify run):
    taken without a run; run again with no token, with the token of another proof, after
    the limits for proofs changed, and always where the run called other code; refused,
    token or not, when the called code is gone, when the claim's code is gone, and for the
    zero id.
-9. The count (room for one code: a checker that calls another is refused; room for two:
-   taken). V4 (a module of two pages under limits of one: refused; under the default
+9. The count (room for one code: a checker that calls another is refused, and so is one
+   that calls an id the chain does not hold, because an id is counted before it is looked
+   for; room for two: the first is taken and the second refused for the id). V4 (a module
+   of two pages under limits of one: refused; under the default
    limits: taken). The entry as the code is entered and as the trace has it: no sender,
    its own id, `verifySys`, the packed `VerifyArgs`. The lookup of V2 and V3 on a state
    that is only read.

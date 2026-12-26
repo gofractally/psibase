@@ -617,31 +617,6 @@ impl TransactionContext {
         result
     }
 
-    pub fn exec_verify_proof_index(&self, i: usize) -> Result<()> {
-        // TODO (C++): PSSZ validation, allowing new fields in inner
-        // transaction. Might be redundant elsewhere?
-        let trx = psio::pssz::try_from_pssz_trusted::<psibase::Transaction>(
-            self.signed_transaction.transaction.bytes(),
-        )
-        .map_err(|e| Error::msg(format!("invalid transaction: {e}")))?;
-        check(
-            self.signed_transaction.proofs.len() == trx.claims.len(),
-            "proofs and claims must have same size",
-        )?;
-        let id = psibase::sha256(self.signed_transaction.transaction.bytes());
-        let claim = trx
-            .claims
-            .get(i)
-            .cloned()
-            .ok_or_else(|| Error::msg("proofs and claims must have same size"))?;
-        // What the keys signed is not the id but the hash over it and the
-        // id of the block the transaction names.
-        let signed = self
-            .block_context
-            .signed_hash_of(self.signed_transaction.transaction.bytes(), &id)?;
-        self.exec_verify_proof(&signed, claim, self.signed_transaction.proofs[i].clone())
-    }
-
     pub fn exec_verify_proof(&self, id: &Checksum256, claim: Claim, proof: Vec<u8>) -> Result<()> {
         self.prepare(nt::PROOF_WASM_CONFIG_TABLE, ServiceCount::Verify)?;
         let data = VerifyArgs {
