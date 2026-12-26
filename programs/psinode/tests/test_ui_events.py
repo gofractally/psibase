@@ -4,9 +4,11 @@
 # delivers to the WebSockets that subscribed and may see the event.
 
 import asyncio
+import hashlib
 import json
 import socket
 import struct
+import time
 import types
 from dataclasses import dataclass
 from typing import Optional
@@ -19,7 +21,7 @@ import websockets
 from name import account_to_number
 from predicates import *
 from services import Transact
-from psinode import Action, Transaction, TransactionError
+from psinode import Action, PrivateKey, Transaction, TransactionError
 
 SUBSCRIBED, EVENTS, RESET, RESULT, GAP = 0, 1, 2, 3, 4
 # The type of an event: its kind in the top 8 bits, one bit each, and which
@@ -50,6 +52,19 @@ def open_socket(node, url, headers):
             if 'additional_headers' in inspect.signature(ws_connect).parameters
             else 'extra_headers')
     return websockets.unix_connect(node.socketpath, url, **{name: headers})
+
+def guest_session(node):
+    '''The session of a guest: a key that has no account, signed in as a browser's passkey
+    is before its person has an account (POST /guest-login at the transaction service,
+    with what the sign-in page sends). The chain has to hold the key's verifier: the
+    AuthSig package brings it.'''
+    key = PrivateKey()
+    exp = int(time.time()) + 60
+    said = 'psibase guest login\n%s\n%d' % (node.hostname, exp)
+    proof = key.sign_prehashed(hashlib.sha256(said.encode()).digest())
+    with node.post('/guest-login', 'transact', json={'key': key.spki_der().hex(), 'exp': exp, 'sig': proof.hex()}) as reply:
+        reply.raise_for_status()
+        return reply.json()['access_token']
 
 # What a client sends: binary messages, the packed (pssz) EventSocketRequest
 # of services/local/XEvents.hpp. Nothing on this socket is JSON.
@@ -1034,6 +1049,60 @@ class TestUiEvents(unittest.TestCase):
             other = await t.listen(ws, t.bob)
             await t.emit()
             self.assertEqual(await t.sent(other), ['for bob', 'for all'])
+
+    @testutil.psinode_test
+    async def test_guest_cookie_from_another_hosts_page_is_nobody(self, cluster):
+        # A GUEST'S COOKIE says no more than an account's. On a node that
+        # answers only whom it can bill, a guest (a passkey with no account
+        # yet) is told of the chain's blocks and nothing else, and nobody is
+        # told nothing. A cookie that a browser sent with a socket another
+        # host's page opened is not the visitor speaking: such a socket is
+        # nobody, and is refused what nobody is refused. A page of any app
+        # would otherwise have a guest's standing for the asking.
+        #
+        # Where the session is the visitor speaking it is a guest's, as
+        # before: a token (in the header, or in a message), and the cookie on
+        # a request that names no other host (`crossOrigin`,
+        # HttpServerRequest.hpp:389-404).
+        #
+        # Fails if the guest is read from the opening request's session as
+        # it comes: the last socket below is then told of blocks.
+        (a,) = cluster.complete(*testutil.generate_names(1))
+        a.boot(packages=['Minimal', 'Explorer', 'AuthSig'])
+        a.install_local(['XEvents'])
+        a.wait(new_block())
+        guest = guest_session(a)
+        url = websocket_url(a, '/subscribe', service='x-events')
+        cookie = {'Cookie': '__Host-SESSION=' + guest}
+        def page_of(label):
+            return {'Origin': 'https://%s.%s' % (label, a.hostname)}
+        with a.put('/identity_gate', service='x-http', json={'required': True}) as reply:
+            reply.raise_for_status()
+        async def told_of_blocks(headers, token=None):
+            '''Whether a socket that opens with these headers (and then says this token,
+            if any) may listen to the chain's blocks: if not, the node closes it.'''
+            async with open_socket(a, url, headers) as ws:
+                if token is not None:
+                    await ws.send(request(token=token))
+                await ws.send(request(subscribe=filters([{'service': 'transact'}])))
+                try:
+                    kind, _, _ = parse(await asyncio.wait_for(ws.recv(), 10))
+                except websockets.exceptions.ConnectionClosed:
+                    return False
+                self.assertEqual(kind, SUBSCRIBED)
+                return True
+
+        # Nobody is told nothing on this node, wherever the socket is opened from
+        self.assertFalse(await told_of_blocks({}))
+        self.assertFalse(await told_of_blocks(page_of(SERVICE)))
+        # The guest by a token, from wherever it is sent
+        self.assertTrue(await told_of_blocks(page_of(SERVICE), token=guest))
+        self.assertTrue(await told_of_blocks({'Authorization': 'Bearer ' + guest, **page_of(SERVICE)}))
+        # The guest by the cookie, on a request that names no other host
+        self.assertTrue(await told_of_blocks(cookie))
+        self.assertTrue(await told_of_blocks({**cookie, **page_of('x-events')}))
+        # The cookie with a socket that a page of another host opens: nobody
+        self.assertFalse(await told_of_blocks({**cookie, **page_of(SERVICE)}))
 
     @testutil.psinode_test
     async def test_limits(self, cluster):
