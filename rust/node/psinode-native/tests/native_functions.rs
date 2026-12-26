@@ -391,6 +391,21 @@ impl Chain {
     /// then its transactions are run. The text the block was refused
     /// with; where it was taken the chain is at it.
     fn apply(&mut self, block: &psibase::Block, checks: bool) -> Result<(), String> {
+        self.apply_as_the_door_sees_it(block, checks)
+            .map_err(|e| e.what())
+    }
+
+    /// [`Chain::apply`] with the failure AS THE BLOCK'S DOOR IS GIVEN IT
+    /// (`ForkDb::execute_block`): the door reads what a failure says of
+    /// the block from its KIND and not from its words. An `Other` is the
+    /// block's own refusal, and the block is marked invalid; an `Engine`,
+    /// a `Timeout` or a `Deferred` says nothing of the block, which is
+    /// left untaken and tried again; a `Storage` stops the node.
+    fn apply_as_the_door_sees_it(
+        &mut self,
+        block: &psibase::Block,
+        checks: bool,
+    ) -> Result<(), psinode_native::Error> {
         let bc = BlockContext::new(
             &self.system_context,
             self.revision.clone(),
@@ -398,19 +413,17 @@ impl Chain {
             false,
         )
         .unwrap();
-        bc.make_state_delta(block.header.previousDelta)
-            .map_err(|e| e.what())?;
-        bc.start_block(block.clone()).map_err(|e| e.what())?;
+        bc.make_state_delta(block.header.previousDelta)?;
+        bc.start_block(block.clone())?;
         if checks {
             psinode_native::fork_db::validate_transaction_signatures(
                 &self.system_context,
                 &bc,
                 block,
                 &self.revision,
-            )
-            .map_err(|e| e.what())?;
+            )?;
         }
-        bc.exec_all_in_block().map_err(|e| e.what())?;
+        bc.exec_all_in_block()?;
         self.finish(bc);
         Ok(())
     }
@@ -8933,13 +8946,26 @@ fn a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_r
                     .trust_producers_for_transaction_proofs();
             }
             let head = follower.chain.head_slot();
-            let error = follower.chain.apply(block, true).err();
+            let error = follower.chain.apply_as_the_door_sees_it(block, true).err();
             assert_eq!(
                 follower.chain.head_slot() == head,
                 error.is_some(),
                 "{name}, {node}: a block refused is not applied"
             );
-            error
+            // THE CLASS OF THE REFUSAL, on every row (reading-3 T2). Each
+            // of these blocks breaks a rule, so its refusal is the
+            // BLOCK'S OWN: the kind the block's door marks a block
+            // invalid for. The same words in the kind of a failure of the
+            // node's own would leave the block untaken, to be tried
+            // again, and every comparison of words below would pass.
+            if let Some(error) = &error {
+                assert!(
+                    matches!(error, psinode_native::Error::Other(_)),
+                    "{name}, {node}: a rule's refusal is the block's own, not the node's: \
+                     {error:?}"
+                );
+            }
+            error.map(|e| e.what())
         };
         [
             answer("with", &block, true),
