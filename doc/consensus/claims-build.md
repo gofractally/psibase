@@ -4637,6 +4637,15 @@ service's own account sends (`set_network_variables`, `set_specs`), as it sends 
   nothing of it was kept. (A stored factor of 0 that no setter wrote still fails that
   way, where the capacities are derived.)
 
+KNOWN, AND NOT MENDED HERE: two settings still fail the transaction that derives the
+capacities by a division by zero, in no words of the service, and keep nothing of it.
+One is a stored replay factor of 0 that no setter wrote, just above. The other is
+`setMaxProds` of the producers' service, which takes 0 (read in its Rust build): a
+block's bandwidth is divided by the most producers there may be, so with 0 there
+`set_specs` and `set_network_variables` fail until it is set again. Neither stops a
+block's start or any other transaction: the capacities a block's start divides by are
+the stored ones.
+
 The rate is set as that service's other prices are, by the service's own account: the
 action `cpu_proof_rate(ps_per_unit)`. 0 is allowed and bills nothing for proofs. Until it
 is set the rate is `claim_gas::DEFAULT_PICOSECONDS_A_UNIT`, 80, which the service's `init`
@@ -4681,8 +4690,18 @@ BUILT, and what holds it:
    `the_systems_share_of_the_second_leaves_a_block_cpu_time` (the setter),
    `a_stored_share_no_setter_wrote_fails_where_the_capacity_is_derived` (a row the test
    writes in the chain's state directly, then `set_specs`),
-   `allotments_whose_sum_passes_64_bits_are_over_the_servers_storage` (both roads) and
-   `a_replay_factor_of_0_is_refused`. THESE NINE HAVE NOT RUN. They were compiled with the
+   `allotments_whose_sum_passes_64_bits_are_over_the_servers_storage` (both roads),
+   `a_replay_factor_of_0_is_refused`, and the three of the least CPU capacity on a chain
+   that bills: `at_the_least_cpu_capacity_billed_transactions_run_and_it_can_be_set_again`
+   (ON THE CLOCK, and meant to be: red with `transaction timed out` on a machine where one
+   of its transactions takes longer than the least capacity; it prints the times the
+   service was told),
+   `a_cpu_capacity_under_the_least_is_refused_where_it_is_set_and_where_it_is_derived` and
+   `after_a_cpu_capacity_of_1_ns_is_asked_billed_transactions_still_run`; and, of the sums
+   of money that pass 64 bits (`service/src/tests/price_sums.rs`),
+   `a_disk_price_that_passes_64_bits_is_refused_not_told_as_the_largest_number` and
+   `the_fees_of_one_transaction_that_pass_64_bits_fail_it_and_nothing_is_kept`. THESE
+   FOURTEEN HAVE NOT RUN. They were compiled with the
    service for the wasm target where they were written, and not run there: the package's
    tests need a set of packages built from this tree. The other refusals of the first
    list above have no test of their own. The first three call `useCpuSys` AS `transact`

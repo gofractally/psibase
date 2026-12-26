@@ -1,12 +1,34 @@
-//! NO SETTING OF THE NETWORK'S VARIABLES STOPS THE CHAIN, AND NO SUM OR
-//! DIFFERENCE OF THEM WRAPS.
+//! WHAT `set_network_variables` REFUSES, AND WHAT THE DERIVATION OF A
+//! BLOCK'S CAPACITIES REFUSES OF A STORED ROW.
 //!
-//! A block's capacities are derived from the variables
+//! WHAT THIS FILE SHOWS. Refused in words, and the chain makes a block and
+//! takes a transaction after each: a share of the second for the system
+//! that is above the second, or leaves a block no CPU, or leaves it less
+//! than the least CPU capacity; a replay factor of 0, or one that leaves
+//! less than the least; two storage allotments whose sum passes 64 bits.
+//! The share and the allotments also by a stored row no setter wrote,
+//! where the capacities are derived. And on a chain that bills: at the
+//! least CPU capacity transactions run, the one that sets the variables
+//! among them.
+//!
+//! WHAT IT DOES NOT SHOW: that no setting of the network's variables
+//! stops a chain. Two are known and not mended: a stored replay factor of
+//! 0 that no setter wrote, and 0 for the most producers there may be
+//! (`setMaxProds` of the producers' service, which the bandwidth is
+//! divided by). Each fails the transaction that derives the capacities,
+//! by a division by zero and in no words of the service; by reading,
+//! neither stops a block. The service's other settings (its prices, the
+//! disk's parameters) are not this file's.
+//!
+//! WHY. A block's capacities are derived from the variables
 //! (`NetworkSpecs::update`), and every block's start divides the use of the
 //! block before by them (`RateLimitPricing::new_block`). The packages'
 //! release build does not check arithmetic: a difference below zero wraps
 //! to a huge capacity, and a capacity of 0 is a division by zero in the
 //! start of every block from then on, which no transaction could mend.
+//! And with billing on no transaction's time limit is more than the
+//! block's CPU capacity: under a capacity less than a transaction takes,
+//! none runs on a node that makes blocks.
 //!
 //! WHO SETS THEM: `set_network_variables` and `set_specs` are the service's
 //! own to send (a transaction of its account; here one the producer
