@@ -1066,20 +1066,28 @@ fn code_rows(chain: &psibase::Chain) -> Vec<Vec<u8>> {
 /// test here removes code; one that did would fail the invariant by that
 /// row's whole count.
 pub(super) fn code_over_count(chain: &psibase::Chain) -> u64 {
+    code_rows_since_boot(chain)
+        .iter()
+        .map(|key| {
+            let stored = chain
+                .kv_get_bytes(DbId::Native, key)
+                .expect("a row of stored code");
+            let row: psibase::CodeByHashRow = psio::from_pssz(&stored).expect("a code row");
+            let cost = |value: u64| psibase::storage_cost(key.len() as u64, value);
+            let length = stored.len() as u64;
+            cost(length.max(4 * u64::from(row.inflatedSize))) - cost(length)
+        })
+        .sum()
+}
+
+/// The keys of the rows of stored code that the chain has and the chain
+/// as booted has not.
+fn code_rows_since_boot(chain: &psibase::Chain) -> Vec<Vec<u8>> {
     CODE_ROWS_AT_BOOT.with(|at_boot| {
         code_rows(chain)
-            .iter()
-            .filter(|key| !at_boot.contains(*key))
-            .map(|key| {
-                let stored = chain
-                    .kv_get_bytes(DbId::Native, key)
-                    .expect("a row of stored code");
-                let row: psibase::CodeByHashRow = psio::from_pssz(&stored).expect("a code row");
-                let cost = |value: u64| psibase::storage_cost(key.len() as u64, value);
-                let length = stored.len() as u64;
-                cost(length.max(4 * u64::from(row.inflatedSize))) - cost(length)
-            })
-            .sum()
+            .into_iter()
+            .filter(|key| !at_boot.contains(key))
+            .collect()
     })
 }
 
@@ -1216,6 +1224,9 @@ fn disk_invariant_delta(label: &str, chain: &psibase::Chain) -> i128 {
 fn disk_accounting_invariant(chain: psibase::Chain) -> Result<(), psibase::Error> {
     chain.finish_block();
     let after_boot = check_disk_invariant("after boot", &chain);
+    // (Both packages this test names are of the default boot: no code is
+    // stored after it until the upload below.)
+    assert_eq!(code_rows_since_boot(&chain).len(), 0);
 
     // Test a few actions that exercise edge-case paths in database writes, namely those
     // cases where a table is written to by both native and a service.
@@ -1251,7 +1262,8 @@ fn disk_accounting_invariant(chain: psibase::Chain) -> Result<(), psibase::Error
     // by exactly the difference of the two figures for the row this upload
     // wrote: `code_over_count` reads it from the row itself, and the
     // invariant holds it to the byte, so a row that is counted otherwise
-    // fails this. The upload is the only code stored since the boot, so
+    // fails this. The upload is the only code stored since the boot (one
+    // new row of code, held below), so
     // the figure is this one row's, and it is not nothing. (And "consumed"
     // stays above for good: a code row that is removed later is never
     // counted as removed, so "consumed" keeps all that was counted for it
@@ -1259,6 +1271,7 @@ fn disk_accounting_invariant(chain: psibase::Chain) -> Result<(), psibase::Error
     // table 31) is the node's own row and is outside both sides, as the
     // record of recent blocks is that every block here adds to
     // (`NODE_OWN_NATIVE_TABLES`).
+    assert_eq!(code_rows_since_boot(&chain).len(), 1);
     let code_over = code_over_count(&chain);
     let isverify_delta = disk_invariant_delta("after isVerify service", &chain);
     println!(
