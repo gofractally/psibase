@@ -483,6 +483,16 @@ pub fn random(len: usize) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// A GIVEN one-time key, for tests of the sign-in only: its 32 bytes in
+/// base64url, as the nonce given beside it is written.
+pub fn given_secret(text: &str) -> Result<SecretKey> {
+    let bytes = unb64(text)?;
+    if bytes.len() != 32 {
+        bail!("a one-time key is 32 bytes in base64url");
+    }
+    SecretKey::from_slice(&bytes).map_err(|_| anyhow!("not a P-256 key"))
+}
+
 impl Offer {
     pub fn new(port: u16, account: &str) -> Result<Offer> {
         let secret = loop {
@@ -1079,6 +1089,16 @@ mod tests {
             secret: "dd".repeat(32),
         };
         (offer, ephemeral, record)
+    }
+
+    #[test]
+    fn a_given_one_time_key_is_its_32_bytes_in_base64url() {
+        let key = given_secret(&b64(&[0x11; 32])).unwrap();
+        assert_eq!(key.to_bytes().as_slice(), &[0x11; 32]);
+        // The same bytes as 64 hex digits: no key is given so.
+        assert!(given_secret(&"11".repeat(32)).is_err());
+        // One byte short: nothing is put in its place.
+        assert!(given_secret(&b64(&[0x11; 31])).is_err());
     }
 
     fn unhex(text: &str) -> Vec<u8> {

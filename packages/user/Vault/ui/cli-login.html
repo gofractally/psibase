@@ -56,7 +56,11 @@
                     <label for="cl-code">The code your terminal shows</label>
                     <input id="cl-code" name="code" type="text" inputmode="text" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false" maxlength="20" placeholder="XXXX-XXXX-XXXX" />
                     <p class="small">The terminal shows it under the link, for the account you told it. Type it from the terminal. If a website, a message or a person gave you a code, stop: only a terminal you started yourself shows the right one.</p>
+                    <!-- (The button asks for what opens the account named: its passkey, or its secret key where that
+                         is what opens its vault here. The small link under it is the other of the two; both are
+                         worded by src/cli-login/ways.ts as the name is typed.) -->
                     <button class="primary" id="cl-approve" type="submit" disabled>Approve with passkey</button>
+                    <p class="other" id="cl-other" hidden><button class="link" id="cl-other-way" type="button">Other options</button></p>
                 </form>
                 <p class="small">Did somebody else send you here? Close this page.</p>
             </div>
@@ -69,10 +73,21 @@
                     <label for="pw-name">Username</label>
                     <input id="pw-name" name="username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" readonly />
                     <label for="pw-input">Password</label>
-                    <input id="pw-input" name="password" type="password" autocomplete="current-password" spellcheck="false" />
-                    <button class="primary" type="submit">Continue</button>
+                    <input id="pw-input" name="password" type="password" autocomplete="current-password" spellcheck="false" aria-describedby="pw-why" />
+                    <p class="small" id="pw-why" role="status" hidden></p>
+                    <button class="primary" id="pw-go" type="submit" aria-disabled="true">Continue</button>
                 </form>
                 <button id="pw-cancel" type="button">Cancel</button>
+            </div>
+
+            <!-- The account's secret key, typed in a passkey's place: what is handed, and the key's form (the account's
+                 name and its key, as a username and a password), which the script makes
+                 (src/passkey/secret-key.ts `secretKeyForm`) -->
+            <div id="view-key" hidden>
+                <h1 id="key-title"></h1>
+                <p id="key-detail"></p>
+                <p class="small" id="key-lede"></p>
+                <div id="cl-sk"></div>
             </div>
 
             <!-- Working -->
@@ -122,7 +137,8 @@
 
             <ul>
                 <li>The signing key is kept by this vault, on <span id="host"></span>, and leaves it only from this page, sealed for the one terminal whose code you typed.</li>
-                <li>The account's owner key stays with its passkey. Replacing the signing key ends the terminal's acting as the account. It does not end its reading what is sealed to the account or opening your apps' sealed data: the terminal is handed your passkey's secret for the account, which its vault keeps in memory only. Stopping that vault, or signing the terminal out, ends it.</li>
+                <!-- (Says "secret key" where that is what the approval is given with: src/cli-login/words.ts `about`.) -->
+                <li id="cl-about">The account's owner key stays with its passkey. Replacing the signing key ends the terminal's acting as the account. It does not end its reading what is sealed to the account or opening your apps' sealed data: the terminal is handed your passkey's secret for the account, which its vault keeps in memory only. Stopping that vault, or signing the terminal out, ends it.</li>
             </ul>
         </main>
     </body>

@@ -16,12 +16,11 @@
 // sealed to it (`pk/key-finish`), and dropped where nothing was
 // (`pk/key-drop`) or the account is signed out (`pk/forget-account`).
 import { accountNamePattern, appNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
-import { forgetAccountKey, keepAccountKey, keepsAccountKey, keptStands, signAsAccount, signingKeyForGrant } from "../keystore";
+import { keepAccountKey, keepsAccountKey, keptStands, signAsAccount, signOutAccount, signingKeyForGrant } from "../keystore";
 import { openWith } from "../session";
 import { noteEntered } from "../enter/again";
 import { noteChosen } from "../enter/chosen";
 import { epochs, presentEpoch, raiseEpoch } from "../enter/epoch";
-import { dropGrant } from "../enter/kept";
 import { digestOf, encodeStatement, statedBytes, transitOf } from "../enter/statement";
 import {
     CARRIED_KEY,
@@ -138,11 +137,22 @@ export const publicKeys = (kept: Unlocked, account: string, ownerSeq: bigint, ac
     }
 };
 
+/**
+ * WHETHER WHAT IS HELD WAS OPENED BY THE ACCOUNT'S SECRET KEY, TYPED IN A PASSKEY'S PLACE, and not by a passkey: its
+ * id is then what stands in for a passkey's, which is made of the typed key itself (secret-key.ts `standInId`), and
+ * no passkey's id is that. SAID WHERE THE KEY STILL WAS (passkey.ts `unlockWith`: a secret key holds the network's
+ * seed, and the root is one way from it, so nothing that holds the root can work it out again), kept with the root
+ * (held.ts), and read here and nowhere else. (A passkey that gives no secret and was used with its password holds a
+ * seed that was typed too, under the passkey's own id: a passkey.)
+ */
+export const openedByKey = (kept: Pick<Unlocked, "byKey">): boolean => kept.byKey === true;
+
 export const describe = (handle: string, kept: Held): Described => ({
     handle,
     chainId: bytesToHex(kept.chainId),
     guestPublicKey: kept.guest.publicKey,
     credentialId: kept.credentialId,
+    byKey: openedByKey(kept),
     userId: kept.userId,
     notes: kept.notes,
     notesWritten: kept.notesWritten,
@@ -177,7 +187,8 @@ export const openVaultWith = async (kept: Unlocked, account: string, fresh: bool
     // (P: the vault's secret from this passkey. Made and wiped with the wrap key; session.ts says what it is for.)
     const derived = vaultSecretOf(kept.chainId, kept.root, numberOf(account));
     try {
-        return await openWith(account, key, fromB64Url(kept.credentialId), fresh, forNewAccount, startAgain, derived);
+        // (And which kind of thing this is, for the vault's record: the account's secret key, typed, or a passkey.)
+        return await openWith(account, key, fromB64Url(kept.credentialId), fresh, forNewAccount, startAgain, derived, openedByKey(kept));
     } finally {
         key.fill(0);
         derived.fill(0);
@@ -396,8 +407,11 @@ export const passkeyOp = async (request: PasskeyOp): Promise<unknown> => {
         case "pk/keeps-account-key":
             return { kept: await keepsAccountKey(String(request.account)) };
         case "pk/forget-account":
-            await forgetAccountKey(String(request.account));
-            await dropGrant(String(request.account));
+            // What this storage keeps that signs or opens as the account
+            // goes: its vault's kept secret, its signing key, its grants,
+            // and what a passkey unlocked that is still held (keystore.ts
+            // `signOutAccount`).
+            await signOutAccount(String(request.account));
             // And the request this frame keeps waiting for the account's signing key to be carried to it
             // (`pk/key-begin`): a vault's page that was opened with it before the sign-out may still be showing
             // its question, and nothing it seals after this is opened here.

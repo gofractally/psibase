@@ -38,6 +38,12 @@ export interface Described {
     guestPublicKey: string;
     /** Base64url id of the passkey. */
     credentialId: string;
+    /**
+     * WHICH KIND OF ID THAT IS. True: no passkey was used; the account's secret key was typed in a passkey's place,
+     * and the id is what stands in for a passkey's (secret-key.ts `standInId`). The sign-in page notes the kind with
+     * the id, and asks no device for a passkey of that id (gofractally/psibase#3310). False: a passkey's own.
+     */
+    byKey: boolean;
     /** Base64url user id of the passkey, when the browser reported it. */
     userId?: string;
     notes?: PasskeyNotes;
@@ -96,7 +102,11 @@ export type PasskeyOp =
      * when a transaction found no key the network takes.
      */
     | { op: "pk/keeps-account-key"; account: string }
-    /** The account is signed out of this browser: the vault forgets the signing key it kept for it, whichever it is. */
+    /**
+     * The account is signed out of this browser: the vault forgets what it kept for it here (its vault's kept secret,
+     * its signing key, whichever it is, its grants), ends every hold of what a passkey unlocked, and raises the
+     * account's epoch. The account's passkey is what brings them back.
+     */
     | { op: "pk/forget-account"; account: string }
     /**
      * Whether this frame sees the vault's own page's storage (`shared`), or

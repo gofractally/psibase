@@ -93,7 +93,7 @@ button.primary {
     color: #06101a;
     background: linear-gradient(100deg, var(--a), var(--b));
 }
-button:disabled { opacity: 0.6; cursor: default; }
+button:disabled, button[aria-disabled="true"] { opacity: 0.6; cursor: default; }
 button:focus-visible, a:focus-visible { outline: 2px solid var(--b); outline-offset: 3px; }
 .notice { color: var(--bad); }
 .warn { margin-top: 14px; padding: 12px 14px; border-radius: 12px; border: 1px solid color-mix(in srgb, var(--bad) 45%, transparent); color: var(--ink); font-size: 14px; }
@@ -102,7 +102,9 @@ form { margin-top: 6px; }
 label { display: block; margin: 12px 0 6px; font-size: 13.5px; color: var(--soft); }
 input { width: 100%; height: 44px; padding: 0 12px; border: 1px solid var(--line); border-radius: 10px; background: transparent; color: inherit; font: inherit; }
 input[type="file"] { padding: 9px 12px; height: auto; }
-textarea { width: 100%; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: transparent; color: inherit; font: 15px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; resize: vertical; }
+/* (No field a person types in is under 16 px: under it, WebKit on a phone zooms the whole page in when the field
+   takes the caret, and the page is then wider than the window.) */
+textarea { width: 100%; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: transparent; color: inherit; font: 16px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; resize: vertical; }
 .words { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 6px 0 0; padding: 0; list-style: none; counter-reset: w; }
 .words li { counter-increment: w; margin: 0; padding: 8px 8px 8px 34px; border: 1px solid var(--line); border-radius: 9px; color: var(--ink); font: 14px ui-monospace, SFMono-Regular, Menlo, monospace; }
 .words li::before { content: counter(w); left: 10px; top: 9px; width: auto; height: auto; background: none; color: var(--dim); font-size: 11.5px; }
@@ -153,8 +155,24 @@ ul.safe li {
 }
 
 /* Another way than a passkey (passkey.html, src/passkey/secret-key.ts): the small link, with room to press it, and
-   the field a key is typed in, in which a browser draws no button of its own (common-lib quiet-field.ts). */
+   the field a key is typed in. */
 .other { margin: 10px 0 0; text-align: center; font-size: 13.5px; }
 .other button.link { display: inline-flex; align-items: center; min-height: 44px; padding: 0 10px; color: var(--dim); }
-#sk-field { font: 13.5px ui-monospace, SFMono-Regular, Menlo, monospace; }
-input[data-form-type="other"]::-webkit-credentials-auto-fill-button, input[data-form-type="other"]::-webkit-contacts-auto-fill-button { visibility: hidden; display: none !important; pointer-events: none; position: absolute; right: 0; }
+/* (16 px, as every field: at 13.5 px WebKit on a phone zoomed the page in as the key field took the caret, and the
+   key screens stood wider than the window, their fields partly off its right side.) */
+#sk-field { font: 16px ui-monospace, SFMono-Regular, Menlo, monospace; }
+/* THE KEY'S OWN LINE (src/passkey/secret-key.ts `secretKeyForm`): the field, and "Show" after it at the line's right
+   end, as high as the field and as wide whichever of its two words it says, so that the field keeps its width at a
+   press. Nothing but the reason's line (below) is then ever between the field and the button under it: a phone's
+   keyboard leaves little room there. */
+.key-line { display: flex; align-items: stretch; gap: 6px; }
+.key-line input { flex: 1; min-width: 0; }
+.key-line button.link { flex: none; display: flex; align-items: center; justify-content: center; min-width: 52px; padding: 0 6px; font-size: 13.5px; }
+/* (Where a finger presses: 44 px high at the least, whatever a field's height becomes.) */
+@media (pointer: coarse) { .key-line button.link { min-height: 44px; } }
+
+/* Why a form's button is off, in one line between the field and the button: quiet while what is typed is only not
+   whole yet, in the colour of a fault where more typing cannot put it right (src/passkey/secret-key.ts
+   `gatedForm`). */
+#sk-why, #fb-why, #pw-why { margin: 6px 0 0; }
+.small.notice { color: var(--bad); }

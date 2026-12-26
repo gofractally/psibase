@@ -66,8 +66,9 @@ screen (`signin.rs`), with three ways in:
 `$CLPSI_SIGNIN_PASTE_AFTER_S` (20) when the paste is offered, `$CLPSI_SIGNIN_PORT` a port to
 listen on instead of one the system picks. For tests: `$CLPSI_SIGNIN_LINK_FILE` (the link and
 the code are also written there), and, only with `CLPSI_TEST_SIGN_IN=1`,
-`$CLPSI_SIGNIN_TEST_KEY` / `$CLPSI_SIGNIN_TEST_NONCE` (a given one-time key and nonce) and the
-command `clpsi sign-in --test-key <file> --port <n> --account <name> [--machine <name>] --json`
+`$CLPSI_SIGNIN_TEST_KEY` / `$CLPSI_SIGNIN_TEST_NONCE` (a given one-time key and nonce, each its
+bytes in base64url) and the
+command `clpsi sign-in --test-key <a PKCS #8 PEM file> --port <n> --account <name> [--machine <name>] --json`
 (with `$CLPSI_SIGNIN_TEST_MACHINE` for the screen's own sign-in; the real listener and unsealing
 for the sign-in page's own tests: it prints what arrived and signs nothing in).
 (A value a program made may begin with "-": a nonce is base64url, so one in 64 does. `--nonce`,

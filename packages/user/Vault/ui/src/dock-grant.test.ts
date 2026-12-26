@@ -21,32 +21,38 @@ const NOTE = hex(utf8ToBytes("note/1"));
 const DAY = 24 * 60 * 60;
 
 const browser = () => {
+    /** The vault's database (`rows`), and the one of what a passkey unlocked and is still held (passkey/held.ts): each its own, as a browser keeps them. */
     const rows = new Map<string, unknown>();
-    /** `reads`: called with the id of each row as it is read (what another tab does between two steps of one page). */
+    const held = new Map<string, unknown>();
+    /** `reads`: called with the id of each row of the vault's database as it is read (what another tab does between two steps of one page). */
     const place: { rows: Map<string, unknown>; reads?: (id: string) => void; use: () => void } = { rows, use: () => void ((globalThis as { indexedDB?: unknown }).indexedDB = idb) };
     const request = <T>(tx: { oncomplete?: () => void }, result: T) => {
         const req = { result };
         queueMicrotask(() => tx.oncomplete?.());
         return req;
     };
-    const db = {
+    const db = (of: Map<string, unknown>) => ({
         createObjectStore: () => undefined,
         close: () => undefined,
         transaction: () => {
             const tx: { oncomplete?: () => void; objectStore: () => unknown } = {
                 objectStore: () => ({
-                    get: (id: string) => (place.reads?.(id), request(tx, rows.get(id))),
-                    put: (row: { id: string }) => (rows.set(row.id, row), request(tx, row.id)),
-                    delete: (id: string) => (rows.delete(id), request(tx, undefined)),
-                    getAllKeys: () => request(tx, [...rows.keys()]),
+                    get: (id: string) => {
+                        if (of === rows) place.reads?.(id);
+                        return request(tx, of.get(id));
+                    },
+                    put: (row: { id: string }) => (of.set(row.id, row), request(tx, row.id)),
+                    delete: (id: string) => (of.delete(id), request(tx, undefined)),
+                    clear: () => (of.clear(), request(tx, undefined)),
+                    getAllKeys: () => request(tx, [...of.keys()]),
                 }),
             };
             return tx;
         },
-    };
+    });
     const idb = {
-        open: () => {
-            const req: { result: typeof db; onsuccess?: () => void } = { result: db };
+        open: (name: string) => {
+            const req: { result: ReturnType<typeof db>; onsuccess?: () => void } = { result: db(name.startsWith("psibase-passkey") ? held : rows) };
             queueMicrotask(() => req.onsuccess?.());
             return req;
         },
@@ -579,14 +585,8 @@ describe("WHEN IT GOES: the dock's grant, and P with it", () => {
         const { readFileSync } = await import("node:fs");
         expect(readFileSync(new URL("./frame.ts", import.meta.url), "utf8")).toMatch(/op === "ks\/entered" \|\| message\.request\?\.op === "ks\/arrived" \|\| message\.request\?\.op === "ks\/left"\) \{\s+const above = location\.ancestorOrigins;/);
     });
-    it("the vault's sign-out drops the grant here and raises the account's epoch, both (passkey/ops.ts)", async () => {
-        const { readFileSync } = await import("node:fs");
-        const source = readFileSync(new URL("./passkey/ops.ts", import.meta.url), "utf8");
-        const forget = source.slice(source.indexOf('case "pk/forget-account"'));
-        const body = forget.slice(0, forget.indexOf("case ", 10));
-        expect(body).toMatch(/await dropGrant\(String\(request\.account\)\)/);
-        expect(body).toMatch(/raiseEpoch\(String\(request\.account\)\)/);
-    });
+    // (That the sign-in page's sign-out drops the grant kept where it is asked and raises the account's epoch is held
+    // by what it does, in sign-out.test.ts.)
     it("SIGNED OUT ELSEWHERE in this browser (the account's epoch moved on): nothing is answered, and the grant is deleted by the next thing asked of the frame, whatever it is", async () => {
         const k = passkey(0x2a, "bob");
         at(T0 + 60);

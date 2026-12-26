@@ -14,9 +14,10 @@
 //   (`extractable: false`), so script on this origin can use it and never
 //   read it; the key and the ciphertext sit in this origin's IndexedDB;
 // - under a random handle, which is all that Supervisor's page is given;
-// - until it is released (the action it was for is finished, the visitor
-//   signs out), and in any case no longer than ten minutes: what is past
-//   its time is removed whenever anything here is used.
+// - until it is released (the action it was for is finished), until an
+//   account is signed out of this browser (`releaseAll`: every hold kept
+//   here ends then), and in any case no longer than ten minutes: what is
+//   past its time is removed whenever anything here is used.
 import { guestSecret, publicKeyHex } from "./account-keys";
 import type { PasskeyNotes } from "./labels";
 import { dbName } from "../place";
@@ -47,6 +48,11 @@ export interface Facts {
 interface Payload extends Facts {
     root: string;
     chainId: string;
+    /**
+     * What was given was the account's secret key, typed, and no passkey (passkey.ts `Unlocked.byKey`): kept with the
+     * root, which cannot say it. Not a fact a caller gives (`Facts`): it is what `unlockWith` said.
+     */
+    byKey?: true;
 }
 
 const hex = (b: Uint8Array) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
@@ -115,6 +121,7 @@ export const sealHeld = async (unlocked: Unlocked, facts: Omit<Facts, "credentia
         notes: unlocked.notes,
         notesWritten: unlocked.notesWritten,
         ...facts,
+        ...(unlocked.byKey === true ? { byKey: true as const } : {}),
     };
     const data = await crypto.subtle.encrypt(
         { name: "AES-GCM", iv, additionalData: bound(handle) },
@@ -132,7 +139,7 @@ export const openHeld = async (held: Held, handle: string): Promise<Kept | undef
             held.key,
             held.data,
         );
-        const { root: rootHex, chainId: chainHex, ...facts } = JSON.parse(new TextDecoder().decode(plain)) as Payload;
+        const { root: rootHex, chainId: chainHex, byKey, ...facts } = JSON.parse(new TextDecoder().decode(plain)) as Payload;
         const root = unhex(rootHex);
         const chainId = unhex(chainHex);
         const secret = guestSecret(chainId, root);
@@ -141,6 +148,7 @@ export const openHeld = async (held: Held, handle: string): Promise<Kept | undef
             root,
             guest: { publicKey: publicKeyHex(secret), secret },
             credentialId: facts.credentialId,
+            ...(byKey === true ? { byKey: true as const } : {}),
             userId: facts.userId,
             notes: facts.notes,
             notesWritten: facts.notesWritten,
@@ -171,6 +179,16 @@ export const release = async (handle: string): Promise<void> => {
     } catch {
         // Nothing was kept, or this browser has no such storage.
     }
+};
+
+/**
+ * Ends every hold kept here, whoever's: an account was signed out of this browser (keystore.ts `signOutAccount`).
+ * A root is a passkey's and not one account's (the same root makes the keys of every account of that passkey), so no
+ * hold can be told to be only another account's: all go, and the passkey, used again, is what brings a root back.
+ * Rejects where they could not be removed.
+ */
+export const releaseAll = async (): Promise<void> => {
+    await run("readwrite", (s) => s.clear());
 };
 
 /** What is kept under `handle`: use it and wipe it. Nothing if it is gone or past its time. */

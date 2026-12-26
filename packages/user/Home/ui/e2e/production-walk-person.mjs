@@ -72,8 +72,9 @@ export const personWalk = async (handOff, { plant, operator } = {}) => {
         return `${whole.replace(/\B(?=(\d{3})+(?!\d))/g, ",")}.${part}`;
     };
 
-    const A = `a${rand()}pw`;
-    const B = `b${rand()}pw`;
+    // (A name the network gives for nothing has a digit in it.)
+    const A = `a${rand()}7w`;
+    const B = `b${rand()}7w`;
     const a = await person();
     const b = await person();
     a.pushes = pushesOf(a);

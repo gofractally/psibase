@@ -22,31 +22,39 @@ const CHAIN = new Uint8Array(32).fill(7);
 const OTHER_CHAIN = new Uint8Array(32).fill(8);
 
 type Rows = Map<string, unknown>;
-/** The browser's database over `rows`, as far as the store uses it. `reads`: told the id of each row as it is read. */
-const database = (rows: Rows, reads: (id: string) => void) => {
+/**
+ * The browser's databases, as far as the store uses them: the vault's over `rows`, and the one of what a passkey
+ * unlocked and is still held (held.ts) over `held`, each its own, as a browser keeps them. `reads`: told the id of
+ * each row of the vault's as it is read.
+ */
+const database = (rows: Rows, held: Rows, reads: (id: string) => void) => {
     const request = <T>(tx: { oncomplete?: () => void }, result: T) => {
         const req = { result };
         queueMicrotask(() => tx.oncomplete?.());
         return req;
     };
-    const db = {
+    const db = (of: Rows) => ({
         createObjectStore: () => undefined,
         close: () => undefined,
         transaction: () => {
             const tx: { oncomplete?: () => void; objectStore: () => unknown } = {
                 objectStore: () => ({
-                    get: (id: string) => (reads(id), request(tx, rows.get(id))),
-                    put: (row: { id: string }) => (rows.set(row.id, row), request(tx, row.id)),
-                    delete: (id: string) => (rows.delete(id), request(tx, undefined)),
-                    getAllKeys: () => request(tx, [...rows.keys()]),
+                    get: (id: string) => {
+                        if (of === rows) reads(id);
+                        return request(tx, of.get(id));
+                    },
+                    put: (row: { id: string }) => (of.set(row.id, row), request(tx, row.id)),
+                    delete: (id: string) => (of.delete(id), request(tx, undefined)),
+                    clear: () => (of.clear(), request(tx, undefined)),
+                    getAllKeys: () => request(tx, [...of.keys()]),
                 }),
             };
             return tx;
         },
-    };
+    });
     return {
-        open: () => {
-            const req: { result: typeof db; onsuccess?: () => void } = { result: db };
+        open: (name: string) => {
+            const req: { result: ReturnType<typeof db>; onsuccess?: () => void } = { result: db(name.startsWith("psibase-passkey") ? held : rows) };
             queueMicrotask(() => req.onsuccess?.());
             return req;
         },
@@ -56,6 +64,8 @@ const database = (rows: Rows, reads: (id: string) => void) => {
 /** One document of the vault's host. */
 interface Place {
     rows: Rows;
+    /** What a passkey unlocked and is still held in this place (held.ts): a database of its own. */
+    held: Rows;
     /** Called with the id of each row of this place as it is read: for what another tab does between two steps of one page. */
     reads?: (id: string) => void;
     window: Record<string, unknown>;
@@ -77,7 +87,7 @@ let now: Place;
 /** Everything that follows runs in `place`: its window and its database are the ones found. */
 const at = (place: Place): Place => {
     now = place;
-    (globalThis as { indexedDB?: unknown }).indexedDB = database(place.rows, (id) => place.reads?.(id));
+    (globalThis as { indexedDB?: unknown }).indexedDB = database(place.rows, place.held, (id) => place.reads?.(id));
     vi.stubGlobal("window", place.window);
     return place;
 };
@@ -87,7 +97,7 @@ const open = async (own: boolean, chain = CHAIN): Promise<Place> => {
     const window: Record<string, unknown> = {};
     window.top = own ? window : {};
     vi.resetModules();
-    const place = { rows: new Map(), window, chain } as Place;
+    const place = { rows: new Map(), held: new Map(), window, chain } as Place;
     at(place);
     place.ops = await import("./ops");
     place.keystore = await import("../keystore");

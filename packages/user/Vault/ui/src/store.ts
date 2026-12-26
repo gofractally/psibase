@@ -12,7 +12,9 @@
 //   has NO END IN TIME (decided 3 December, gofractally/psibase#2334): the
 //   passkey is asked for when the account is first signed in to the vault on
 //   a browser, and after that the vault stays usable until the account is
-//   signed out here or its holder locks the vault. What that gives up:
+//   signed out here (`signedOut`: the cache goes, and the passkey is what
+//   makes V again) or its holder locks the vault (`lock`). What that gives
+//   up:
 //   someone with the unlocked device can use it at any later time, not only
 //   within some hours of the passkey's last use. What hands a secret OUT of
 //   the vault (a recovery phrase, the backup file, the signing key, a
@@ -99,7 +101,18 @@ export interface VaultRecord {
      * the passkey anew.
      */
     lockedAt?: number;
+    /**
+     * WHAT LAST OPENED THIS VAULT WAS NO PASSKEY: the account's secret key was typed in a passkey's place, and the id
+     * its wrapper is kept under only stands in for a passkey's (passkey/secret-key.ts). Kept in the clear, as the id
+     * is; it opens nothing, and says only which question the vault's pages ask first while the vault is locked: the
+     * key, with no passkey named to the device (gofractally/psibase#3314). Absent: a passkey, or a vault from before
+     * this was kept, which is asked for a passkey as ever. One writer (`noteOpenedBy`), one reader (`opensByKey`).
+     */
+    byKey?: true;
 }
+
+/** The mark of a vault that is opened with its account's secret key: read here and nowhere else. */
+export const opensByKey = (record: Pick<VaultRecord, "byKey"> | undefined): boolean => record?.byKey === true;
 
 /** What the encrypted state holds. */
 export interface Contents {
@@ -278,6 +291,18 @@ export const addWrapper = async (id: string, wrapper: Wrapper) => {
     await copied(id);
 };
 
+/**
+ * Notes what just opened (or made) the vault `id`: the account's secret key, typed (`byKey`), or a passkey. Written
+ * here and nowhere else, at every making and every unlock (session.ts `openWith`), so a passkey that opens the vault
+ * later takes the mark away, and a vault from before gets its mark the next time its key opens it.
+ */
+export const noteOpenedBy = async (id: string, byKey: boolean) => {
+    const record = await load(id);
+    if (!record || opensByKey(record) === byKey) return;
+    const { byKey: _was, ...rest } = record;
+    await save({ ...rest, ...(byKey ? { byKey: true as const } : {}) });
+};
+
 /** This vault's V was found to be P itself (a vault restored from a backup file of a vault made by the same passkey). */
 export const markRooted = async (id: string) => {
     const record = await load(id);
@@ -343,7 +368,7 @@ export const writeContents = async (id: string, stateKey: Uint8Array, contents: 
     await copied(id);
 };
 
-/** Keeps V usable across page loads, until the vault is locked (`lock`) or the account signed out. */
+/** Keeps V usable across page loads, until the vault is locked (`lock`) or the account signed out (`signedOut`). */
 export const remember = async (id: string, v: Uint8Array) => {
     const record = await load(id);
     if (!record) throw new Error("No vault to unlock.");
@@ -419,15 +444,28 @@ export interface TerminalRecord {
 export const terminalNoteId = (chainIdHex: string, account: string) => `terminal:${chainIdHex}:${account}`;
 
 /**
- * Locks the vault. `byHolder`: its holder pressed the lock, and what a
- * passkey unlocked before now does not open it again. Not so where the
- * vault's own page closes a vault whose account was signed out of the
- * browser (enter/page.ts): the passkey used to sign in again was used
- * before that page ran, and is what opens it.
+ * Locks the vault: its holder pressed the lock, and what a passkey unlocked
+ * before now does not open it again.
  */
-export const lock = async (id: string, byHolder = true) => {
+export const lock = async (id: string) => {
     const record = await load(id);
-    if (record?.cache) await save({ ...record, cache: undefined, proved: undefined, ...(byHolder ? { lockedAt: Date.now() } : {}) });
+    if (record?.cache) await save({ ...record, cache: undefined, proved: undefined, lockedAt: Date.now() });
+};
+
+/**
+ * THE ACCOUNT WAS SIGNED OUT OF THIS BROWSER (keystore.ts `signOutAccount`;
+ * the vault's own page, for an account that was signed out where its
+ * storage could not be reached: enter/page.ts). THE VAULT'S KEPT SECRET
+ * GOES, and with it the mark that the passkey was just used. WHAT ONLY THE
+ * PASSKEY OPENS STAYS: the wrappers, the state, P's wrapping beside a V
+ * that is not P. So nothing that was sealed is lost, and the same passkey
+ * brings the same vault back at the next sign-in. It is not the holder's
+ * lock (`lock`): the passkey used to sign in again is what opens it, also
+ * one used before this ran.
+ */
+export const signedOut = async (id: string) => {
+    const record = await load(id);
+    if (record && (record.cache !== undefined || record.proved !== undefined)) await save({ ...record, cache: undefined, proved: undefined });
 };
 
 /** How long a passkey prompt made for the vault's page stays good for its action. */
@@ -456,15 +494,47 @@ interface Restoring {
     iv: Uint8Array;
     data: ArrayBuffer;
     state?: VaultRecord["state"];
+    /**
+     * The file said the vault it was saved from was last opened with the account's secret key (session.ts
+     * `BackupFile.byKey`). A HINT and nothing else: it decides only which of the two the unlock that follows asks for
+     * first (`heldRestore`). The record that unlock makes is marked from what was used there (`noteOpenedBy`).
+     */
+    byKey?: true;
     until: number;
 }
 
-export const holdRestore = async (id: string, v: Uint8Array, state?: VaultRecord["state"]) => {
+export const holdRestore = async (id: string, v: Uint8Array, state?: VaultRecord["state"], byKey = false) => {
     const key = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
     const iv = crypto.getRandomValues(new Uint8Array(12));
     const data = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, v as BufferSource);
-    await run("readwrite", (s) => s.put({ id: `restore:${id}`, key, iv, data, state, until: Date.now() + PROVED_MS }));
+    const held: Restoring = { id: `restore:${id}`, key, iv, data, state, ...(byKey ? { byKey: true as const } : {}), until: Date.now() + PROVED_MS };
+    await run("readwrite", (s) => s.put(held));
 };
+
+/**
+ * WHAT A VAULT HELD FROM ITS BACKUP FILE SAYS OPENED THE VAULT IT WAS SAVED FROM, read without taking it: it stands
+ * in a record's place for the one reader (`opensByKey`) where the account has no vault here yet. None where nothing
+ * is held, where what is held has run out, and where the file said nothing.
+ */
+export const heldRestore = async (id: string): Promise<Pick<VaultRecord, "byKey"> | undefined> => {
+    const found = (await run<unknown>("readonly", (s) => s.get(`restore:${id}`))) as Restoring | undefined;
+    return found && found.until > Date.now() && found.byKey === true ? { byKey: true } : undefined;
+};
+
+/**
+ * WHAT SAYS WHICH OF THE TWO OPENS THE VAULT `id`, for the question its pages ask first: its record; and where the
+ * account has no vault here yet, a vault held from its backup file, in the record's place.
+ */
+export const markOf = async (id: string): Promise<Pick<VaultRecord, "byKey"> | undefined> => (await load(id)) ?? (await heldRestore(id));
+
+/**
+ * A vault that waits to be restored is not kept any more: its account was
+ * signed out of this browser (keystore.ts `signOutAccount`), and it is V
+ * as much as the cache is. (Not where the vault's own page finds that an
+ * account was signed out elsewhere, enter/page.ts: one that waits there may
+ * have been read since, for the passkey that page is about to ask for.)
+ */
+export const dropRestore = (id: string) => run("readwrite", (s) => s.delete(`restore:${id}`));
 
 export const takeRestore = async (id: string): Promise<{ v: Uint8Array; state?: VaultRecord["state"] } | undefined> => {
     const found = (await run<unknown>("readonly", (s) => s.get(`restore:${id}`))) as Restoring | undefined;
