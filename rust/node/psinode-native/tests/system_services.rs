@@ -10287,3 +10287,201 @@ fn auth_multi_takes_nobodys_rejection_for_none_and_counts_a_key_as_a_seat() {
     ];
     assert_eq!(seen, meant);
 }
+
+/// [`members_become`], with a number of its own for a change of control
+fn members_become_for(
+    chain: &mut Chain,
+    now: &mut i64,
+    nonce: &mut u32,
+    team: &str,
+    first: &Key,
+    names: &[&str],
+    needed: u8,
+    control: u8,
+) -> Vec<MultiMember> {
+    let k1 = genesis_id(VERIFY_K1_WASM);
+    let invites: Vec<MultiInvite> = names
+        .iter()
+        .map(|name| MultiInvite {
+            person: account(name),
+            level: 3,
+            label: String::new(),
+        })
+        .collect();
+    let invited = action(
+        team,
+        "auth-multi",
+        "inviteMembers",
+        psio::to_pssz(&(account(team), invites)),
+    );
+    assert_eq!(
+        run_naming(chain, now, nonce, id_number(k1), invited, &[first]),
+        (Ok(()), Ok(Vec::new()))
+    );
+    for name in names {
+        let accepted = by_itself(
+            chain,
+            now,
+            action(name, "auth-multi", "acceptInvite", psio::to_pssz(&(account(team),))),
+        );
+        assert_eq!(accepted, Ok(Vec::new()));
+    }
+    let members: Vec<MultiMember> = names.iter().map(|name| account_member(name)).collect();
+    let record = action(
+        team,
+        "auth-multi",
+        "setRecord",
+        psio::to_pssz(&(account(team), members.clone(), needed, control, false, 3600u32)),
+    );
+    assert_eq!(
+        run_naming(chain, now, nonce, id_number(k1), record, &[first]),
+        (Ok(()), Ok(Vec::new()))
+    );
+    assert_eq!(
+        multi_record(chain, team).map(|record| (record.members, record.needed, record.control)),
+        Some((members.clone(), needed, control))
+    );
+    members
+}
+
+// THE ACCOUNT ITSELF AMONG THE REJECTERS IS FINAL, WHATEVER THE METHOD: a
+// refusal needs no control rule. AND A QUESTION WITH NO METHOD NAMED ASKS
+// ABOUT EVERY ACTION, the control actions among them: the number asked is
+// the LARGER of the two, and the account's own word is not taken, as it is
+// not for a control action (doc/consensus/claims-build.md, 3.3).
+// FAULT (before this change): `isRejectSys` had no answer for the account
+// itself, so where not every seat is needed nothing closed what is asked
+// for the account, not even the account by a transaction or a proposal of
+// its own. And with no method named both answers went by `needed` with the
+// account's own word taken: one member of an account that needs one, and
+// two for a change of control, stood behind "all actions".
+#[test]
+fn auth_multi_takes_the_accounts_own_rejection_and_asks_every_action_where_none_is_named() {
+    let first = k1_key(138);
+    let (mut chain, mut now) = multi_chain("auth-multi-own-word", Vec::new());
+    let mut nonce = 0u32;
+    // one of two for a send, both for a change of control
+    const TEAM: &str = "team";
+    // one of two, for a change of control too
+    const OF_ONE: &str = "teamofone";
+    // one of three for a send, all three for a change of control
+    const OF_THREE: &str = "teamofthree";
+    const ONE: &str = "memberone";
+    const TWO: &str = "membertwo";
+    const THREE: &str = "memberthree";
+    const ANYBODY: &str = "anybody";
+    let k1 = genesis_id(VERIFY_K1_WASM);
+    for name in [ONE, TWO, THREE, ANYBODY] {
+        plain_account(&mut chain, &mut now, name);
+    }
+    let starts = [key_member(k1, &first.spki)];
+    multi_team(&mut chain, &mut now, TEAM, &starts, 1);
+    members_become_for(&mut chain, &mut now, &mut nonce, TEAM, &first, &[ONE, TWO], 1, 2);
+    multi_team(&mut chain, &mut now, OF_ONE, &starts, 1);
+    members_become_for(&mut chain, &mut now, &mut nonce, OF_ONE, &first, &[ONE, TWO], 1, 1);
+    multi_team(&mut chain, &mut now, OF_THREE, &starts, 1);
+    let three = [ONE, TWO, THREE];
+    members_become_for(&mut chain, &mut now, &mut nonce, OF_THREE, &first, &three, 1, 3);
+
+    let about = |method: &str| {
+        Some(psibase::ServiceMethod {
+            service: account("accounts"),
+            method: MethodNumber::from(method),
+        })
+    };
+    let a_send = || about("getAuthOf");
+    let a_change_of_control = || about("setAuthServ");
+    // What the service answers when it is asked outright
+    let mut seen = Vec::new();
+    macro_rules! asked {
+        ($name:expr, $question:expr, $team:expr, $who:expr, $about:expr) => {
+            let names: &[&str] = &$who;
+            let who: Vec<AccountNumber> = names.iter().map(|name| account(name)).collect();
+            let about: Option<psibase::ServiceMethod> = $about;
+            let asks = psio::to_pssz(&(account($team), who, about));
+            let answer = by_itself(
+                &mut chain,
+                &mut now,
+                action(ANYBODY, "auth-multi", $question, asks),
+            );
+            eprintln!("{}: {:?}", $name, answer);
+            seen.push(($name, answer));
+        };
+    }
+    // THE ACCOUNT'S OWN REJECTION, where one of two is needed:
+    asked!(
+        "the team rejects for itself, an ordinary action",
+        "isRejectSys", TEAM, [TEAM], a_send()
+    );
+    asked!(
+        "the team rejects for itself, a change of control",
+        "isRejectSys", TEAM, [TEAM], a_change_of_control()
+    );
+    asked!("the team rejects for itself, no method named", "isRejectSys", TEAM, [TEAM], None);
+    // (and nobody else's word is the account's)
+    asked!(
+        "somebody who is no member rejects for the team",
+        "isRejectSys", TEAM, [ANYBODY], a_send()
+    );
+    asked!(
+        "one member rejects for the team, where one of two is needed",
+        "isRejectSys", TEAM, [ONE], a_send()
+    );
+    // NO METHOD NAMED: every action, so the larger number,
+    asked!(
+        "one member stands behind the team, an ordinary action",
+        "isAuthSys", TEAM, [ONE], a_send()
+    );
+    asked!("one member stands behind the team, no method named", "isAuthSys", TEAM, [ONE], None);
+    // which one member meets where a change of control needs one too;
+    asked!(
+        "one member stands behind the team that needs one for control too, no method named",
+        "isAuthSys", OF_ONE, [ONE], None
+    );
+    // and the account's own word is not taken for it.
+    asked!(
+        "the team stands behind itself, an ordinary action",
+        "isAuthSys", TEAM, [TEAM], a_send()
+    );
+    asked!("the team stands behind itself, no method named", "isAuthSys", TEAM, [TEAM], None);
+    asked!(
+        "the team that needs one for control too stands behind itself, no method named",
+        "isAuthSys", OF_ONE, [OF_ONE], None
+    );
+    // A rejection is weighed against the same number.
+    asked!(
+        "one of three rejects where control needs all three, an ordinary action",
+        "isRejectSys", OF_THREE, [ONE], a_send()
+    );
+    asked!(
+        "one of three rejects where control needs all three, no method named",
+        "isRejectSys", OF_THREE, [ONE], None
+    );
+
+    let says = |yes: bool| -> Result<Vec<u8>, String> { Ok(psio::to_pssz(&yes)) };
+    let meant = vec![
+        ("the team rejects for itself, an ordinary action", says(true)),
+        ("the team rejects for itself, a change of control", says(true)),
+        ("the team rejects for itself, no method named", says(true)),
+        ("somebody who is no member rejects for the team", says(false)),
+        ("one member rejects for the team, where one of two is needed", says(false)),
+        ("one member stands behind the team, an ordinary action", says(true)),
+        ("one member stands behind the team, no method named", says(false)),
+        (
+            "one member stands behind the team that needs one for control too, no method named",
+            says(true),
+        ),
+        ("the team stands behind itself, an ordinary action", says(true)),
+        ("the team stands behind itself, no method named", says(false)),
+        (
+            "the team that needs one for control too stands behind itself, no method named",
+            says(false),
+        ),
+        (
+            "one of three rejects where control needs all three, an ordinary action",
+            says(false),
+        ),
+        ("one of three rejects where control needs all three, no method named", says(true)),
+    ];
+    assert_eq!(seen, meant);
+}
