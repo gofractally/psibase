@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { afterEach, test } from "node:test";
 
-const { NO_CHECKER, NO_CHECKERS_HERE, checkerOf, fetchCheckers, readCheckers } = await import("../src/checkers.ts");
+const { NO_CHECKER, NO_CHECKERS_HERE, cannotCheckHere, checkerOf, fetchCheckers, readCheckers } = await import("../src/checkers.ts");
 
 const file = JSON.parse(readFileSync(new URL("../../../../../../../doc/consensus/vectors/checkers.json", import.meta.url), "utf8"));
 const bytesOf = (hex) => Uint8Array.from(hex.match(/../g) ?? [], (pair) => parseInt(pair, 16));
@@ -163,4 +163,38 @@ test("bytes that are no packed list, or a list that is refused, are no answer: t
     await assert.rejects(fetchCheckers(), /^Error: the network did not say which code checks a key: not a packed list of checkers: the length is no multiple of 16$/);
     host(200, listOf(ENTRY, ENTRY));
     await assert.rejects(fetchCheckers(), /^Error: the network did not say which code checks a key: a checker account listed twice$/);
+});
+
+// WHAT A PAGE TELLS A PERSON OF A READING THAT FAILED hangs on which of two kinds it is: one that asking again cannot
+// mend, and one that it may.
+test("a reading that failed is one of two kinds: THIS NETWORK CANNOT (no such path; no entry for the key's type), which asking again does not mend, or it DID NOT ANSWER, which it may", async () => {
+    const failureOf = async (reading) => {
+        try {
+            await reading();
+        } catch (e) {
+            return e;
+        }
+        return assert.fail("the reading did not fail");
+    };
+    host(404, "Not found", "text/plain");
+    assert.equal(cannotCheckHere(await failureOf(() => fetchCheckers())), true, "no such path");
+    host(200, bytesOf(EMPTY.packed));
+    assert.equal(cannotCheckHere(await failureOf(async () => checkerOf(await fetchCheckers(), BigInt(ONE.entries[0].account)))), true, "no entry");
+
+    for (const [name, status, body, type] of [
+        ["another status", 503, bytesOf(ONE.packed), AS_BYTES],
+        ["not bytes", 200, bytesOf(ONE.packed), "text/html"],
+        ["a byte short", 200, bytesOf(ONE.packed).subarray(0, 15), AS_BYTES],
+        ["a list that is refused", 200, listOf(ENTRY, ENTRY), AS_BYTES],
+    ]) {
+        host(status, body, type);
+        assert.equal(cannotCheckHere(await failureOf(() => fetchCheckers())), false, name);
+    }
+    // (No answer at all: the browser's own error, whatever it says.)
+    globalThis.fetch = async () => {
+        throw new TypeError("Failed to fetch");
+    };
+    assert.equal(cannotCheckHere(await failureOf(() => fetchCheckers())), false, "no answer");
+    // (And a failure that carries nothing: it is not this network's "cannot".)
+    assert.equal(cannotCheckHere(undefined), false, "nothing thrown with it");
 });

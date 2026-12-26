@@ -119,3 +119,14 @@ export const checkerOf = (checkers: readonly Checker[], account: bigint): Checke
     if (!found) throw new Error(NO_CHECKER);
     return found;
 };
+
+/**
+ * Which of two kinds a reading that failed with `e` is, for what a page tells a person. True: THIS NETWORK CANNOT
+ * (it has no list, `NO_CHECKERS_HERE`, or its list has no entry for the key's type, `NO_CHECKER`), and asking again
+ * does not mend it. False: the network DID NOT ANSWER as it should (no answer, another status, an answer that is not
+ * the list), and asking again may be answered.
+ */
+export const cannotCheckHere = (e: unknown): boolean => {
+    const said = e instanceof Error ? e.message : undefined;
+    return said === NO_CHECKERS_HERE || said === NO_CHECKER;
+};

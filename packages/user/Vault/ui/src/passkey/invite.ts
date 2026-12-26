@@ -43,7 +43,7 @@ export const inviteAddress = (value: string | null, root: string, protocol: stri
     }
 };
 
-const CODES: FinaliseCode[] = ["name-taken", "name-invalid", "ticket-unknown", "ticket-expired", "closed", "no-funds", "not-confirmed", "unreachable"];
+const CODES: FinaliseCode[] = ["name-taken", "name-invalid", "ticket-unknown", "ticket-expired", "closed", "no-funds", "not-confirmed", "unreachable", "network-cannot", "no-answer"];
 
 /** What the opener answered, read as data: created, or one of the codes a sign-up knows. */
 export const readOutcome = (said: unknown): Outcome => {
@@ -155,8 +155,17 @@ const METHOD: { [method: string]: bigint } = { accept: methodToNumber("accept"),
  * page's host answers (`checkers`: signing.ts), read with the head, for
  * this signing and no other. A host whose list has no entry for it: this
  * chain cannot check that type of key, and nothing is signed.
+ *
+ * BY THE TABLE THIS KEY IS A STORED ONE by now (the account exists, and
+ * its auth service stored the key with the id of the code that checked it
+ * when the account was made). The list's id and the stored one differ
+ * only if the checker's code was replaced between the account's making
+ * and this claim; then the node refuses the claim, nothing is signed
+ * again here, and the gift goes on waiting for the account. This reading
+ * moves to the account's record (`storedChecker`) when the record's form
+ * for it is given.
  */
-export const signedClaim = async (account: string, actions: ClaimAction[], activePublicHex: string, activeSecret: Uint8Array, head: AskHead, checkers: AskCheckers): Promise<string> => {
+export const signedClaim =async (account: string, actions: ClaimAction[], activePublicHex: string, activeSecret: Uint8Array, head: AskHead, checkers: AskCheckers): Promise<string> => {
     const sender = accountOf(account);
     // (The head, then which code checks the key: each once, and nothing else is asked.)
     const at = await head();

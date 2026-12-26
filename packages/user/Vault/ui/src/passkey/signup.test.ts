@@ -8,7 +8,7 @@ import { SIGNATURE_CHECK_GAS, budgetOutcome } from "../../../../CommonApi/common
 import { accountNumber, publicKeyHex } from "./account-keys";
 import { FILE_HEAD, FILE_SIGN_IN, HOST_CHECKERS, LOGIN_DATA, askOf, checkersOf, idOfCode, packCheckers, readSigned, readTransaction, signedHashOf, toHex, wireOf } from "./new-form.testkit";
 import { type SigningHead, askCheckers } from "./signing";
-import { type Outcome, createAccount, signedLogin } from "./signup";
+import { type Outcome, asksAgain, createAccount, signedLogin } from "./signup";
 
 describe("having the account made", () => {
     const made: Outcome = { created: true };
@@ -68,6 +68,11 @@ describe("having the account made", () => {
         const standing = vi.fn(async () => no("unreachable"));
         expect(await createAccount(async () => no("unreachable"), standing, { pause: 0 })).toEqual(no("unreachable"));
         expect(standing).toHaveBeenCalledTimes(3);
+    });
+
+    it("offers the visitor another try only where another try can be answered: not confirmed in time, the connection lost, a list of checkers the network did not answer; never where this network cannot check the key", () => {
+        expect((["not-confirmed", "unreachable", "no-answer"] as const).map(asksAgain)).toEqual([true, true, true]);
+        expect(asksAgain("network-cannot")).toBe(false);
     });
 });
 

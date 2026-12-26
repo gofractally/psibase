@@ -74,7 +74,7 @@ import { forgetAccountKey, keepsAccountKey } from "../keystore";
 import { ownPageStarts } from "../own-page";
 import { put, putFor, putOwnLogin, waitingOtk } from "../transit";
 import { sealedGrantFor } from "../enter/make-grant";
-import { LOGIN_SECONDS, type FinaliseCode, type Outcome, createAccount, signedLogin } from "./signup";
+import { LOGIN_SECONDS, type FinaliseCode, type Outcome, asksAgain, createAccount, signedLogin } from "./signup";
 import { type Channel, inviteAddress, inviteOrigin, openChannel, readClaim, readOutcome, signedClaim } from "./invite";
 import { askCheckers, askHead } from "./signing";
 import { appOnTheWay } from "./app";
@@ -556,6 +556,9 @@ const WORDS: Record<FinaliseCode, (name: string) => string> = {
     "not-confirmed": (name) => `The network did not confirm ${name} in time. Nothing was lost: try again, or choose another name.`,
     "other-browser": () => "This sign-up was started in another browser; start again here.",
     unreachable: () => "The sign-up service could not be reached. Check your connection and try again.",
+    // (The list of the code that checks a key could not be had, the invite's page says. "Try again" only where it can help.)
+    "network-cannot": () => "This network cannot create accounts from invitations yet.",
+    "no-answer": () => "The network did not answer. Nothing was lost: try again, or choose another name.",
     // (The invite's page says the same: pressing again there is what works. The same name, the same invitation.)
     refused: () => "Go back and press Create passkey again.",
 };
@@ -700,7 +703,7 @@ const signUp = async (via: Channel) => {
     for (;;) {
         if (outcome.created) break;
         const code = outcome.code;
-        const again = code === "not-confirmed" || code === "unreachable";
+        const again = asksAgain(code);
         if (!again) {
             firstKey?.fill(0);
             // The passkey and the vault made for this name open nothing and never will: the password manager is

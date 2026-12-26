@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 import { type Drawn, drawFailure } from "./failure";
-import { MAX_DETAIL, NOT_IN_TIME, OUT_OF_FUEL, codeOf, failedReply, pushAnswer, refusalDetail } from "./create";
+import { MAX_DETAIL, NOT_IN_TIME, OUT_OF_FUEL, codeOf, detailFor, failedReply, pushAnswer, refusalDetail } from "./create";
 
 const SECRET = "c2VjcmV0LW9mLXRoZS1saW5r";
 const accept = readFileSync(new URL("./accept.ts", import.meta.url), "utf8");
@@ -78,8 +78,13 @@ describe("the invite's page (accept.ts)", () => {
         expect(accept.match(/console\.warn\(/g)?.length ?? 0).toBe(1);
     });
     it("tells the vault's window the code and the words (failedReply), and shows the words under its own sentence only for `refused` that is not the fuel's", () => {
-        expect(accept).toMatch(/const reply = failedReply\(sent\);\s*detail = reply\.detail;\s*return reply;/);
-        expect(accept).toContain('said.code === "refused" && !fuelShort ? detail : undefined);');
+        // (What the page keeps of a creation, `failedReply`, and what it shows when the vault's window tells that code back, `detailFor`.)
+        const shown = (sent: { why: string; detail?: string }) => {
+            const last = failedReply(sent);
+            return detailFor(last.code, last);
+        };
+        expect(shown({ why: "service 'invite' aborted: assertion failed at row 7", detail: "trial_failed: service 'invite' aborted: assertion failed at row 7" })).toBe("trial_failed: service 'invite' aborted: assertion failed at row 7");
+        expect(shown({ why: OUT_OF_FUEL, detail: "trial_failed: cred-sys.5 has insufficient resource balance" })).toBeUndefined();
     });
     it("draws through drawFailure, and its own sentence for a refusal has no word of the chain's", () => {
         expect(accept).toContain("drawFailure<HTMLElement>(alert, text, detail, (tag) => document.createElement(tag), (into, ...parts) => into.append(...parts));");

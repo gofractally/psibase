@@ -4,7 +4,7 @@ import { methodToNumber } from "../../../../../external/psio/js/src/compress-nam
 import { accountNumber } from "../../../../shared-ui/lib/account-codec.ts";
 import type { Checker } from "../../../CommonApi/common/packages/common-lib/src/checkers";
 import { SIGNATURE_CHECK_GAS, type SigningHead, budgetOutcome } from "../../../CommonApi/common/packages/common-lib/src/transaction-bytes";
-import { type Bytes, LIMIT_TOO_SMALL, NOT_IN_TIME, type Node, OUT_OF_FUEL, type Sent, askCheckers, askHead, failedReply, isFuelRefusal, isTimeRefusal, refusalOf, sendFresh } from "./create";
+import { type Bytes, LIMIT_TOO_SMALL, LIST_FAILED, NETWORK_CANNOT, NOT_IN_TIME, NO_ANSWER, type Node, OUT_OF_FUEL, type Sent, askCheckers, askHead, detailFor, failedReply, isFuelRefusal, isTimeRefusal, refusalOf, sendFresh } from "./create";
 import { make, open, sign } from "./link";
 import { FILE_HEAD, FILE_HEADS, HOST_CHECKERS, type Read, fromHex, headOfCase, idOfCode, packCheckers, preimageOf, readSigned, toHex, wireOf } from "./new-form.testkit";
 
@@ -347,16 +347,30 @@ describe("a refusal of the header's time", () => {
         expect(log).toEqual([]);
     });
 
-    it("a list of checkers that cannot be read is an error, not a guess: the key is asked nothing and nothing is sent", async () => {
+    // A LIST THAT CANNOT BE READ, as the host really answers it (the page's own asking, `askCheckers`, over a host
+    // that answers `status`, `body` and the content type): never a guess, the key is asked nothing, nothing is sent,
+    // and the page is told WHICH OF TWO KINDS it is, with the library's words kept for whoever is asked to help.
+    const list = packCheckers(HOST_CHECKERS);
+    for (const [what, status, body, type, why, detail] of [
+        ["the host has no such path (404)", 404, new TextEncoder().encode("Not Found"), "text/plain", "network-cannot", "this network does not say which code checks a key"],
+        ["the host answers another status", 503, list, "application/octet-stream", "no-answer", "the network did not say which code checks a key (503)"],
+        ["the answer is not bytes", 200, list, "text/html", "no-answer", "the network did not say which code checks a key: its answer is not bytes"],
+        ["the answer is a byte short of a list", 200, list.slice(0, -1), "application/octet-stream", "no-answer", "the network did not say which code checks a key: not a packed list of checkers: the length is no multiple of 16"],
+    ] as const)
+        it(`a list of checkers that cannot be read because ${what} is told as "${why}": the key is asked nothing and nothing is sent`, async () => {
+            vi.stubGlobal("fetch", async () => new Response(body, { status, headers: { "Content-Type": type } }));
+            const { node, log } = nodeOf({ seconds: S }, [{ ok: true }]);
+            node.checkers = askCheckers;
+            expect([await sendFresh(node, ACTION, claim()), log]).toEqual([{ ok: false, why, detail }, ["head"]]);
+        });
+
+    it('a list of checkers that is not answered at all is told as "no-answer", in the browser\'s words: the key is asked nothing and nothing is sent', async () => {
+        vi.stubGlobal("fetch", async () => {
+            throw new TypeError("Failed to fetch");
+        });
         const { node, log } = nodeOf({ seconds: S }, [{ ok: true }]);
-        node.checkers = async () => {
-            throw new Error("this network does not say which code checks a key");
-        };
-        const ended = await sendFresh(node, ACTION, claim()).then(
-            () => "answered",
-            (e: Error) => e.message,
-        );
-        expect([ended, log]).toEqual(["this network does not say which code checks a key", ["head"]]);
+        node.checkers = askCheckers;
+        expect([await sendFresh(node, ACTION, claim()), log]).toEqual([{ ok: false, why: "no-answer", detail: "Failed to fetch" }, ["head"]]);
     });
 });
 
@@ -375,12 +389,28 @@ describe("what is not signed", () => {
         const others = HOST_CHECKERS.filter((checker) => checker.account !== accountNumber("verify-r1"));
         for (const checkers of [[], others, [{ account: accountNumber("verify-r1") + 1n, codeId: idOfCode("the code verify-r1 holds") }]] as Checker[][]) {
             const { node, log } = nodeOf({ seconds: S }, [{ ok: true }], checkers);
-            expect([await sendFresh(node, ACTION, claim()), log], `${checkers.length} entries`).toEqual([{ ok: false, why: NO_CHECKER, detail: NO_CHECKER }, ["head", "checkers"]]);
+            expect([await sendFresh(node, ACTION, claim()), log], `${checkers.length} entries`).toEqual([{ ok: false, why: "network-cannot", detail: NO_CHECKER }, ["head", "checkers"]]);
         }
     });
 
-    it("the vault's window is told that too as a refusal, with the sentence for whoever is asked to help", () => {
-        expect(failedReply({ why: NO_CHECKER, detail: NO_CHECKER })).toEqual({ created: false, code: "refused", detail: "this chain cannot check that type of key" });
+    // WHAT THE PERSON IS TOLD OF A LIST THAT COULD NOT BE HAD. The vault's window is told the kind as a code of its
+    // own (never "refused", whose sentence says to press again), and the library's words go with it for "Details".
+    it("the vault's window is told each kind by its own code, with the library's words for whoever is asked to help", () => {
+        expect(failedReply({ why: NETWORK_CANNOT, detail: NO_CHECKER })).toEqual({ created: false, code: "network-cannot", detail: "this chain cannot check that type of key" });
+        expect(failedReply({ why: NO_ANSWER, detail: "the network did not say which code checks a key (503)" })).toEqual({ created: false, code: "no-answer", detail: "the network did not say which code checks a key (503)" });
+    });
+
+    it('the person is told to press again ONLY where pressing again can help: where this network cannot, the sentence says whom to tell; where it did not answer, "press again" is true', () => {
+        expect(LIST_FAILED[NETWORK_CANNOT]).not.toMatch(/again/i);
+        expect(LIST_FAILED[NETWORK_CANNOT]).toMatch(/Tell whoever invited you\.$/);
+        expect(LIST_FAILED[NO_ANSWER]).toMatch(/press again\.$/);
+    });
+
+    it("the words behind Details are those of THIS page's last creation, and only for the failure the vault's window tells back: one it found by itself has none here", () => {
+        const last = { code: "no-answer", detail: "the network did not say which code checks a key (503)" };
+        expect(detailFor("no-answer", last)).toBe("the network did not say which code checks a key (503)");
+        expect(detailFor("network-cannot", last)).toBeUndefined();
+        expect(detailFor("no-answer", undefined)).toBeUndefined();
     });
 
     for (const [what, action, account] of [

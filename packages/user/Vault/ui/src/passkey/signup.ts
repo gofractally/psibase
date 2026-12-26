@@ -23,10 +23,21 @@ export type FinaliseCode =
     | "not-confirmed"
     | "other-browser"
     | "unreachable"
+    // (The list of the code that checks a key could not be had, the invite's page says: this network cannot check the
+    // key at all, or the network did not answer as it should. Invite ui create.ts `NETWORK_CANNOT`, `NO_ANSWER`.)
+    | "network-cannot"
+    | "no-answer"
     | "refused";
 
 /** `detail`: with `refused` only, the chain's own words as the invite's page kept them (invite.ts `readOutcome`): shown behind "Details". */
 export type Outcome = { created: true } | { created: false; code: FinaliseCode; detail?: string };
+
+/**
+ * Whether the visitor is offered ANOTHER TRY with the same keys for a creation that ended in `code`: only where
+ * another try can be answered (the network did not confirm in time, the connection was lost, the list of checkers
+ * was not answered). Anything else another request would not change, and "try again" is not said of it.
+ */
+export const asksAgain = (code: FinaliseCode): boolean => code === "not-confirmed" || code === "unreachable" || code === "no-answer";
 
 /**
  * HAS THE ACCOUNT MADE, AND ASKS AGAIN ONCE (gofractally/psibase#2512).

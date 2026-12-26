@@ -29,7 +29,7 @@
 // of the record: every word of it is set as text.
 import { arrivalPath, askNext, vaultWindow, wayWords } from "./arrival";
 import { drawFailure } from "./failure";
-import { type Node, OUT_OF_FUEL, type Sent, askCheckers, askHead, failedReply, pushAnswer, refusalOf, sendFresh } from "./create";
+import { LIST_FAILED, type Node, OUT_OF_FUEL, type Sent, askCheckers, askHead, detailFor, failedReply, pushAnswer, refusalOf, sendFresh } from "./create";
 import { identiconElement } from "./identicon";
 import { LABEL, RULE, WORDS, asTyped, leaveField, nameField } from "./name-field";
 import { fromB64url, open, sign, toHex } from "./link";
@@ -320,6 +320,8 @@ const FAILED: { [code: string]: string } = {
     "not-confirmed": "The network did not confirm the account in time. Nothing was lost: press again.",
     refused: "The account was not created. Press again, or ask for a new invitation.",
     failed: "The account was not created. Press again.",
+    // (The list of the code that checks a key could not be had: this network cannot, or it did not answer. create.ts.)
+    ...LIST_FAILED,
 };
 
 const withVault = async (vault: Window, name: string, key: { sign: CryptoKey; publicKey: Uint8Array<ArrayBuffer> }, fail: (text: string, detail?: string) => void) => {
@@ -329,8 +331,9 @@ const withVault = async (vault: Window, name: string, key: { sign: CryptoKey; pu
     // The chain refused twice for the invitation's prepaid fuel. (The vault's window knows the codes of any
     // sign-up and tells this one back as `refused`: this page keeps what it was.)
     let fuelShort = false;
-    // The chain's words for the last creation it refused with no code (create.ts `failedReply`): shown with the sentence.
-    let detail: string | undefined;
+    // What this page's last creation ended in, with the words kept for it (create.ts `failedReply`): the chain's for a
+    // refusal with no code, the library's for a list of checkers that could not be had. Shown with the sentence.
+    let last: ReturnType<typeof failedReply> | undefined;
 
     const create = async (said: { owner?: { key?: unknown; seq?: unknown }; active?: { key?: unknown; seq?: unknown } }) => {
         const part = (spec?: { key?: unknown; seq?: unknown }) => (typeof spec?.key === "string" && /^[0-9a-f]+$/i.test(spec.key) && /^\d+$/.test(String(spec.seq)) ? { key: spec.key.toLowerCase(), seq: String(spec.seq) } : undefined);
@@ -358,9 +361,8 @@ const withVault = async (vault: Window, name: string, key: { sign: CryptoKey; pu
             return { created: true };
         }
         fuelShort = sent.why === OUT_OF_FUEL;
-        const reply = failedReply(sent);
-        detail = reply.detail;
-        return reply;
+        last = failedReply(sent);
+        return last;
     };
 
     const answer = async (said: { ask?: unknown; n?: unknown; [more: string]: unknown }): Promise<object | undefined> => {
@@ -386,7 +388,7 @@ const withVault = async (vault: Window, name: string, key: { sign: CryptoKey; pu
             case "failed":
                 finished = true;
                 if (created) return void arrived(name, false);
-                fail(fuelShort ? outOfFuel(fromHost, record.inviter) : failed(String(said.code)), said.code === "refused" && !fuelShort ? detail : undefined);
+                fail(fuelShort ? outOfFuel(fromHost, record.inviter) : failed(String(said.code)), detailFor(said.code, last));
                 return undefined;
             case "done":
                 finished = true;

@@ -36,6 +36,11 @@ describe("a sign-up with a gift invite", () => {
         expect(readOutcome(undefined)).toEqual({ created: false, code: "refused" });
     });
 
+    it("reads a list of checkers that could not be had as a code of its own, each of the two kinds: never as a refusal, whose sentence says to press again", () => {
+        expect(readOutcome({ created: false, code: "network-cannot", detail: "this chain cannot check that type of key" })).toEqual({ created: false, code: "network-cannot" });
+        expect(readOutcome({ created: false, code: "no-answer", detail: "the network did not say which code checks a key (503)" })).toEqual({ created: false, code: "no-answer" });
+    });
+
     it("signs a claim only for accept and then transfer", () => {
         const accept = { method: "accept", rawData: "0401000000" };
         const take = { method: "transfer", rawData: "1a00" };

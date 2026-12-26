@@ -23,9 +23,12 @@
 // the default checker ACCOUNT of the key's type holds now, which this
 // page's host answers at `/common/checkers`. It is read with the head for
 // each signing and never kept: the code an account holds may be replaced
-// at any block. A host whose list has no entry for that account: this
-// chain cannot check that type of key, nothing is signed, and nothing
-// stands in for the id (`NO_CHECKER`).
+// at any block. Where the id cannot be had nothing is signed and nothing
+// stands in for it, and the person is told which of two kinds it is: THIS
+// NETWORK CANNOT (its host has no such list, or the list has no entry for
+// that account: `NETWORK_CANNOT`, and pressing again does not mend it), or
+// the network DID NOT ANSWER as it should (`NO_ANSWER`, and pressing again
+// may be answered).
 //
 // Ten seconds is less than a person takes over a passkey. So nothing here
 // is made ahead: the head is read, the header made, the transaction signed
@@ -49,7 +52,7 @@
 // shared library, from their sources: none imports anything of a page.)
 import { methodToNumber } from "../../../../../external/psio/js/src/compress-name";
 import { accountNumber } from "../../../../shared-ui/lib/account-codec.ts";
-import { type Checker, NO_CHECKER, checkerOf, fetchCheckers } from "../../../CommonApi/common/packages/common-lib/src/checkers";
+import { type Checker, cannotCheckHere, checkerOf, fetchCheckers } from "../../../CommonApi/common/packages/common-lib/src/checkers";
 import { readRefusal, refusalWords } from "../../../CommonApi/common/packages/common-lib/src/refusal";
 import {
     HASH_SIGN_AHEAD_SECONDS,
@@ -162,6 +165,28 @@ export const NOT_IN_TIME = "not-in-time";
 /** What `sendFresh` says where the budget's function gives nothing: nothing is signed then, and never with a budget of 0. */
 export const LIMIT_TOO_SMALL = "the chain's limit for proofs does not cover one signature";
 
+/**
+ * What `sendFresh` says where THIS NETWORK CANNOT check the invite's key: its host has no list of the code that
+ * checks a key, or the list has no entry for the key type's checker account. Nothing is signed, and pressing again
+ * does not mend it. Also the code the vault's window is told and the person's sentence goes by.
+ */
+export const NETWORK_CANNOT = "network-cannot";
+
+/**
+ * What `sendFresh` says where the list was NOT ANSWERED as it should be (no answer, another status, an answer that
+ * is not the list). Nothing is signed; pressing again may be answered. Also the code, as above.
+ */
+export const NO_ANSWER = "no-answer";
+
+/**
+ * What the person is told of each on the invitation's page. "Press again" is said only where pressing again can
+ * help; the library's own words for what happened are kept behind "Details" (`failedReply`).
+ */
+export const LIST_FAILED: { [code: string]: string } = {
+    [NETWORK_CANNOT]: "This network cannot create accounts from invitations yet. Your invitation was not used. Tell whoever invited you.",
+    [NO_ANSWER]: "The network did not answer. Your invitation was not used: press again.",
+};
+
 /** `name` as an account's number; throws for a name that is none. */
 const accountOf = (name: string): bigint => {
     const account = accountNumber(name);
@@ -191,11 +216,13 @@ const bytesOf = (hex: string): Bytes => {
  *
  * Each signing also reads, ONCE, which code checks a key: the claim's 8
  * bytes are the id of the code `claim.account` holds at that reading, so
- * a second signing carries what the host answers then. Where the host's
- * list has no entry for the account nothing is signed and nothing is
- * sent: `NO_CHECKER`, which the person is shown as a refusal with that
- * sentence behind "Details". A list that cannot be read throws, as a head
- * that cannot be read does.
+ * a second signing carries what the host answers then. Where that id
+ * cannot be had nothing is signed and nothing is sent, and what is said
+ * is one of two kinds (common-lib checkers.ts `cannotCheckHere`):
+ * `NETWORK_CANNOT` where the host has no such list or the list has no
+ * entry for the account, `NO_ANSWER` for a list that was not answered as
+ * it should be. The library's or the browser's own words go with either
+ * as `detail`. (A head that cannot be read throws.)
  */
 export const sendFresh = async (node: Node, action: CreatingAction, claim: CreatingClaim): Promise<Sent> => {
     const pause = node.pause ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
@@ -211,12 +238,12 @@ export const sendFresh = async (node: Node, action: CreatingAction, claim: Creat
         const claimBudget = signatureBudget(head.claimGasLimit, head.claimGasSetup, 1);
         if (claimBudget === null) return { ok: false, why: LIMIT_TOO_SMALL, detail: LIMIT_TOO_SMALL };
         // (The id of the code the key type's checker account holds now: of this reading, for this signing alone.)
-        const listed = await node.checkers();
         let verifier: Uint8Array;
         try {
-            verifier = checkerOf(listed, checkerAccount).codeId;
-        } catch {
-            return { ok: false, why: NO_CHECKER, detail: NO_CHECKER };
+            verifier = checkerOf(await node.checkers(), checkerAccount).codeId;
+        } catch (e) {
+            const detail = refusalDetail(e instanceof Error ? e.message : String(e), undefined);
+            return { ok: false, why: cannotCheckHere(e) ? NETWORK_CANNOT : NO_ANSWER, ...(detail === undefined ? {} : { detail }) };
         }
         const packed = packTransaction({
             tapos: { expiration: head.headTime + BigInt(HASH_SIGN_AHEAD_SECONDS), flags: 0, refBlockIndex: head.refBlockIndex, claimBudget },
@@ -277,6 +304,8 @@ export const pushAnswer = (said: { outcome?: unknown; error?: unknown } | null |
 
 /** What the chain said, as one of the codes the vault's sign-up page has words for. */
 export const codeOf = (why: string): string => {
+    // (The list of the code that checks a key could not be had: each kind is its own code, with its own sentence.)
+    if (why === NETWORK_CANNOT || why === NO_ANSWER) return why;
     // (The chain twice refused the transaction's own time, not the invite: nothing was made; the person presses again.)
     if (why === NOT_IN_TIME) return "not-confirmed";
     if (why === OUT_OF_FUEL) return "refused";
@@ -290,9 +319,18 @@ export const codeOf = (why: string): string => {
 
 /**
  * What the vault's window is told of a creation that failed: the code, and THE CHAIN'S WORDS ONLY FOR A REFUSAL
- * THAT HAS NO CODE (one with a code has its own sentence, and the fuel's has its own too).
+ * THAT HAS NO CODE (one with a code has its own sentence, and the fuel's has its own too). The words for a list of
+ * checkers that could not be had go with its code too: they are the library's own, for whoever is asked to help.
  */
 export const failedReply = (sent: { why: string; detail?: string }): { created: false; code: string; detail?: string } => {
     const code = codeOf(sent.why);
-    return { created: false, code, ...(code === "refused" && sent.why !== OUT_OF_FUEL && sent.detail ? { detail: sent.detail } : {}) };
+    const withWords = (code === "refused" && sent.why !== OUT_OF_FUEL) || code === NETWORK_CANNOT || code === NO_ANSWER;
+    return { created: false, code, ...(withWords && sent.detail ? { detail: sent.detail } : {}) };
 };
+
+/**
+ * The words behind "Details" for a failure the vault's window tells back as `code`: those of THIS page's last
+ * creation (`last`: what `failedReply` gave), and only where that creation ended in the same code. A failure the
+ * vault's window found by itself has no words here.
+ */
+export const detailFor = (code: unknown, last: { code: string; detail?: string } | undefined): string | undefined => (last && last.code === code ? last.detail : undefined);
