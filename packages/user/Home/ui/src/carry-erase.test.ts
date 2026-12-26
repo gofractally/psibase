@@ -3,7 +3,8 @@
 // it is kept, and what it says comes through `back`, in the envelope the frame answers the dock's own words in.
 //   - whether the frame takes the word is what its hello names, said when the hello has come and not before;
 //   - the word goes on the dock's own channel, only to a frame that has come up and named it;
-//   - nothing ends the wait but the frame's answer, taken only on the dock's own channel with the word's own id;
+//   - nothing ends the wait but the frame's answer, taken only on the dock's own channel with the word's own id; or the
+//     frame's saying hello again, which means the document that was asked is gone: ended there, as interrupted;
 //   - a page's `erase-kept` is not carried;
 //   - where the frame is made: the word goes to that one frame's window at the supervisor's origin, and the hello and
 //     the answer are taken from that window at that origin and from no other.
@@ -171,6 +172,29 @@ describe("THE WORD IS SENT ONLY TO A FRAME THAT HAS COME UP AND NAMED IT: any ot
     });
 });
 
+describe("THE FRAME SAYS HELLO AGAIN WHILE AN ERASING WAITS: its document was loaded anew, and the one that was asked is gone", () => {
+    it("EVERY ERASING THAT WAITS IS ENDED THERE, as interrupted: not as erased, and not as nothing erased, which nobody knows", async () => {
+        const c = made();
+        const [one, two] = [c.erase(), c.erase()];
+        await turn();
+        const before = [[...one.said], [...two.said]];
+        c.carry.frameUp(WITH);
+        await turn();
+        expect([before, one.said, two.said]).toEqual([[[], []], [{ ok: false, why: "interrupted" }], [{ ok: false, why: "interrupted" }]]);
+    });
+    it('"Erase" pressed again after that goes to the frame that is there now: the word alone, with an id of its own, and that one\'s answer ends it', async () => {
+        const c = made();
+        const first = c.erase();
+        c.carry.frameUp(WITH);
+        await turn();
+        const before = c.posted.length;
+        const again = c.erase();
+        c.answers("dock", { id: again.id, ok: true });
+        await turn();
+        expect([c.posted.slice(before), again.id === first.id, again.said]).toEqual([[{ type: REQUEST, channel: "dock", action: "erase-kept", id: expect.any(Number) }], false, [{ ok: true }]]);
+    });
+});
+
 describe("A PAGE'S `erase-kept` IS NOT CARRIED: the word is the dock's own", () => {
     it("on a channel the page opened: nothing reaches the frame, and the page is told nothing", () => {
         const c = made();
@@ -234,5 +258,26 @@ describe("WHERE THE FRAME IS MADE (`startCarrier`): one frame, one window, one o
         p.hears(p.frame.contentWindow, SUPERVISOR, answer);
         await turn();
         expect([before, said]).toEqual([[], [{ ok: true }]]);
+    });
+    it("A LATER HELLO FROM THAT WINDOW AT THAT ORIGIN ends an erasing that waits, as interrupted; one from an app's slot, at another origin, or of another protocol ends nothing", async () => {
+        const p = page();
+        p.hears(p.frame.contentWindow, SUPERVISOR, p.HELLO);
+        const said: ErasedSaid[] = [];
+        void p.carry.eraseKept().then((word) => void said.push(word));
+        p.hears(SLOT, SUPERVISOR, p.HELLO);
+        p.hears(p.frame.contentWindow, "https://ex.example", p.HELLO);
+        p.hears(p.frame.contentWindow, SUPERVISOR, { ...p.HELLO, protocol: "another" });
+        await turn();
+        const before = [...said];
+        p.hears(p.frame.contentWindow, SUPERVISOR, p.HELLO);
+        await turn();
+        expect([before, said]).toEqual([[], [{ ok: false, why: "interrupted" }]]);
+    });
+    it("a later hello does nothing else of the first: nothing is posted to the frame for it, and what the page's library reads of the frame is what the first hello said", () => {
+        const p = page();
+        p.hears(p.frame.contentWindow, SUPERVISOR, p.HELLO);
+        const posted = p.posted().length;
+        p.hears(p.frame.contentWindow, SUPERVISOR, { ...p.HELLO, answers: WITHOUT });
+        expect([p.posted().length - posted, p.frame.dataset.answers]).toEqual([0, JSON.stringify(WITH)]);
     });
 });

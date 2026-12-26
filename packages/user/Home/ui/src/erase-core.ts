@@ -9,7 +9,8 @@
 //
 //   THE FIRST PRESS ERASES NOTHING: it asks. "Cancel" puts the question away. "Erase" sends the word, once.
 //   WHILE IT RUNS the press says so on itself, and neither it nor "Cancel" is taken: an erasing under way is not
-//   taken back. NOTHING ENDS IT BUT THE FRAME'S ANSWER: no clock runs here.
+//   taken back. NOTHING ENDS IT BUT THE FRAME: its answer, or its saying hello again, which means its document was
+//   loaded anew and the one that was asked is gone (carry.ts `frameUp`: `interrupted`). No clock runs here.
 //   "ERASED" IS SAID ONLY ON THE FRAME'S ANSWER THAT ALL OF IT IS GONE. Any other answer is said as a failure, in
 //   Home's own words (`ERASE_WORDS.why`); the frame's word is never shown.
 //   WHERE THE WORD WOULD NOT BE TAKEN THE PRESS IS DISABLED, WITH THE REASON UNDER IT (`ERASE_WORDS.off`): the frame
@@ -39,6 +40,8 @@ export const ERASE_WORDS = {
         "not-the-dock": "Nothing was erased. This works only where Home is open in a tab or window of its own.",
         "not-taken": "Nothing was erased.",
         refused: "Nothing was erased.",
+        // (The frame's document was loaded anew while it erased. What is gone is not known: neither "Erased" nor "Nothing was erased" is said.)
+        interrupted: "The erasing was interrupted. Try again.",
     } satisfies Record<ErasedWhy, string>,
     /** Why the press is not taken. `not-taken`: ONLY for a frame whose hello does not name the word (a supervisor older than this Home). */
     off: {

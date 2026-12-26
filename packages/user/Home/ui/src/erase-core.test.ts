@@ -13,7 +13,7 @@ import { type EraseShown, erasedOf, erasing } from "./erase-core";
 import { ERASE_ASK, ERASE_NO, ERASE_YES, eraseRows } from "./erase-settings";
 import type { ErasedSaid, ErasedWhy } from "./hooks";
 
-const WHYS: ErasedWhy[] = ["not-erased", "not-the-dock", "not-taken", "refused"];
+const WHYS: ErasedWhy[] = ["not-erased", "not-the-dock", "not-taken", "refused", "interrupted"];
 const turn = async () => {
     for (let i = 0; i < 4; ++i) await Promise.resolve();
 };
@@ -286,6 +286,8 @@ describe("the rows of Home's settings", () => {
         ["not-the-dock", "Nothing was erased. This works only where Home is open in a tab or window of its own."],
         ["not-taken", "Nothing was erased."],
         ["refused", "Nothing was erased."],
+        // (The frame's document was loaded anew while it erased: nobody knows what is gone, and neither is said.)
+        ["interrupted", "The erasing was interrupted. Try again."],
     ] as const)("failed (%s): the first press again, and under it Home's own sentence and nothing else, as an alert (not the frame's word, and not that it is erased)", (why, sentence) => {
         expect(rows({ is: "failed", why })).toEqual([RULE, first(), { tag: "p", attrs: { class: "said", id: "erase-said", role: "alert" }, kids: [sentence] }]);
     });

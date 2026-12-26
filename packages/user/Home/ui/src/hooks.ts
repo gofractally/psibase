@@ -182,11 +182,13 @@ export interface SignedHooks {
 // ---- erasing what this browser kept: the supervisor's frame does it, in its own storage (Supervisor host/erase-dock.ts) ----
 /**
  * Why "Erased" is not said. The frame's own two words: `not-erased` (a part could not be emptied; the others are gone)
- * and `not-the-dock` (the word was not taken: nothing was erased). And two of Home's: `not-taken` (the frame has not
- * come up, or does not know the word: nothing was sent) and `refused` (an answer that is none of these). NONE OF THEM
- * IS SHOWN: Home says each in its own plain words (erase-core.ts `ERASE_WORDS.why`).
+ * and `not-the-dock` (the word was not taken: nothing was erased). And three of Home's: `not-taken` (the frame has not
+ * come up, or does not know the word: nothing was sent), `refused` (an answer that is none of these), and `interrupted`
+ * (the frame said hello again while the erasing waited: its document was loaded anew, the one that was asked is gone,
+ * and nobody knows what it erased). NONE OF THEM IS SHOWN: Home says each in its own plain words (erase-core.ts
+ * `ERASE_WORDS.why`).
  */
-export type ErasedWhy = "not-erased" | "not-the-dock" | "not-taken" | "refused";
+export type ErasedWhy = "not-erased" | "not-the-dock" | "not-taken" | "refused" | "interrupted";
 /** The frame's answer to the word. `ok`: all of it is gone. */
 export type ErasedSaid = { ok: true } | { ok: false; why: ErasedWhy };
 
@@ -204,8 +206,8 @@ export interface EraseHooks {
     eraseTaken(onSaid: (taken: boolean) => void): () => void;
     /**
      * `erase-kept`: the frame erases, in its own storage, and answers when that has ended. Never rejects. NOTHING ENDS
-     * THE WAIT BUT THE FRAME'S ANSWER. Where the word would not be taken (`eraseTaken` said no, or nothing yet) it is
-     * not sent, and this is answered `not-taken` at once.
+     * THE WAIT BUT THE FRAME: its answer, or its saying hello again (`interrupted`). No clock does. Where the word
+     * would not be taken (`eraseTaken` said no, or nothing yet) it is not sent, and this is answered `not-taken` at once.
      */
     eraseKept(): Promise<ErasedSaid>;
 }
