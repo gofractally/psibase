@@ -1084,6 +1084,26 @@ fn a_header_is_held_to_the_limits_for_proofs_a_block_could_have_written() {
         with_a_service_more(|c| c.vmOptions.max_stack_bytes = 0).as_deref(),
         Some("wasm configuration: max_stack_bytes is 0, under its floor of 48")
     );
+    // THE SAME OF A HEADER THAT CARRIES NO CODE AT ALL (it has no
+    // `authCode`, which a header that changes the side of the verify
+    // services must have): the limits are asked before the node asks for
+    // the code.
+    let without_code = |change: fn(&mut psibase::BlockHeaderWasmConfig)| {
+        let mut header = header5.clone();
+        let mut consensus = current.clone();
+        change(&mut consensus.wasmConfig);
+        header.newConsensus = Some(consensus);
+        header.authCode = None;
+        node.follow(&state4, &header).err()
+    };
+    assert_eq!(
+        without_code(|c| c.numExecutionMemories = 33).as_deref(),
+        Some("code must be provided when changing auth services")
+    );
+    assert_eq!(
+        without_code(|c| c.vmOptions.max_stack_bytes = 0).as_deref(),
+        Some("wasm configuration: max_stack_bytes is 0, under its floor of 48")
+    );
 }
 
 /// THE SAME WHERE A BLOCK ARRIVES (`ForkDb::insert_block`), which is
