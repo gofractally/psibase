@@ -535,6 +535,86 @@ fn block_headers_by_number(chain: psibase::Chain) -> Result<(), psibase::Error> 
     Ok(())
 }
 
+// THE TESTER'S OWN CHAIN (`psibase::Chain`), on a chain that needs no
+// package: its one service is a `transact` that takes every transaction
+// and does nothing.
+
+/// A chain whose first block stores that `transact`, and a block being
+/// built after it. The module:
+/// (module (memory (export "memory") 1)
+///         (func (export "processTransaction") (param i32 i32)))
+#[cfg(test)]
+fn bare_chain() -> psibase::Chain {
+    use psibase::*;
+    const TRANSACT: &[u8] = b"\0asm\x01\0\0\0\
+        \x01\x06\x01\x60\x02\x7f\x7f\0\
+        \x03\x02\x01\0\
+        \x05\x03\x01\0\x01\
+        \x07\x1f\x02\x06memory\x02\0\x12processTransaction\0\0\
+        \x0a\x04\x01\x02\0\x0b";
+    let chain = Chain::new();
+    let boot = GenesisActionData {
+        memo: String::new(),
+        services: vec![GenesisService::of_module(
+            TRANSACTION_SERVICE,
+            CodeRow::IS_PRIVILEGED,
+            1,
+            TRANSACT,
+        )],
+        debug: None,
+    };
+    let trace = chain.push(&SignedTransaction {
+        transaction: psio::pssz::Nested::new(&Transaction {
+            tapos: Default::default(),
+            actions: vec![Action {
+                rawData: psio::to_pssz(&boot).into(),
+                ..Default::default()
+            }],
+            claims: Vec::new(),
+        })
+        .unwrap(),
+        proofs: Vec::new(),
+        subjectiveData: None,
+    });
+    assert!(trace.error.is_none(), "{:?}", trace.error_text());
+    chain.start_block();
+    chain
+}
+
+/// A TEST KEEPS WHAT IT WROTE BETWEEN BLOCKS (`Chain::commit_state`). A
+/// row a test writes into a chain's state while no block is being built
+/// is there until the chain's next block starts, which starts from the
+/// head again. `commit_state` makes what was written the head's state, so
+/// the next block starts on it.
+///
+/// THE FAULT THIS CATCHES: a `commit_state` that does not reach the
+/// tester, or reaches it for another chain: the row is gone when the next
+/// block starts, as the row that was not committed is.
+#[test]
+fn a_row_written_between_blocks_is_kept_by_commit_state() {
+    use psibase::*;
+    let mut chain = bare_chain();
+    let key = (account!("nobody"), 7u16);
+    let read = |chain: &Chain| chain.kv_get::<u32, _>(DbId::Service, &key).unwrap();
+
+    // Written and not committed: the next block does not have it.
+    chain.finish_block();
+    chain.kv_put(DbId::Service, &key, &1u32);
+    assert_eq!(read(&chain), Some(1));
+    chain.start_block();
+    assert_eq!(read(&chain), None, "a row that was not committed");
+
+    // Written and committed: the next block starts on it, and the blocks
+    // after that one.
+    chain.finish_block();
+    chain.kv_put(DbId::Service, &key, &2u32);
+    chain.commit_state();
+    chain.start_block();
+    assert_eq!(read(&chain), Some(2), "a row that was committed");
+    chain.start_block();
+    assert_eq!(read(&chain), Some(2));
+}
+
 #[test]
 fn dump_schema() {
     use psibase::*;
