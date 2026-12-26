@@ -970,6 +970,221 @@ mod tests {
         );
     }
 
+    /// A HEAD STATES THE PAGES OF A CHECK AT ITS OWN `setup`. A run pays,
+    /// for each page its instance holds, the chain's `setup` divided by
+    /// [`claim_gas::PAGES_A_SETUP`]: so the same check is charged more on
+    /// a chain whose `setup` is larger ([`claim_gas::Run::used`], which
+    /// is what a node says a run used under a pair). The budget a head
+    /// states for a key covers the costliest check measured for the key's
+    /// type AS IT IS CHARGED UNDER THE HEAD'S PAIR. (The fault: the pages
+    /// stated at the default `setup`, 250,000 a page, whatever the head's.
+    /// From the setups below on the check is over the budget, and a node
+    /// refuses the transaction.)
+    #[test]
+    fn a_head_states_the_pages_of_a_check_at_its_own_setup() {
+        use crate::claim_gas::{self, Pair, Refusal, Run};
+        let head_under = |pair: Pair| {
+            crate::SigningHead::of_block(
+                77,
+                &[7; 32],
+                crate::TimePointSec::from_ticks(1_700_000_000),
+                pair,
+            )
+        };
+        let under = |setup: u64| Pair {
+            limit: claim_gas::DEFAULT_LIMIT,
+            setup,
+        };
+        // What a node keeps of the costliest run measured for each type's
+        // verifier: the count with its call, no code called, the pages of
+        // the instance. (Under the default pair it is the figure the
+        // library records.)
+        let k1 = (
+            spki(KeyType::Secp256k1, &[2; 33]),
+            VERIFY_K1,
+            Run {
+                counted: 5_051_522,
+                called: 0,
+                pages: 1,
+            },
+        );
+        let r1 = (
+            spki(KeyType::Secp256r1, &[2; 33]),
+            VERIFY_R1,
+            Run {
+                counted: 9_488_520,
+                called: 0,
+                pages: 1,
+            },
+        );
+        let p384 = (
+            spki(KeyType::Secp384r1, &[2; 49]),
+            VERIFY_384,
+            Run {
+                counted: 96_333_284,
+                called: 0,
+                pages: 17,
+            },
+        );
+        let charged = |run: &Run, pair: Pair| u64::try_from(run.used(pair)).unwrap();
+        for (_, verifier, run) in [&k1, &r1, &p384] {
+            assert_eq!(
+                Ok(charged(run, claim_gas::DEFAULT_PAIR)),
+                check_measured(*verifier),
+                "{verifier}"
+            );
+        }
+
+        // THE FIRST `setup` AT WHICH THE NEED WITH ITS PAGES AT THE
+        // DEFAULT IS UNDER WHAT THE CHECK IS CHARGED, under the default
+        // limit; then one at which every `setup` near it is; then larger
+        // ones. (Between the first two the pattern's rounding lets some
+        // through.) The head's budget covers the check at each, and at
+        // the one before the first.
+        for ((key, verifier, run), first, more) in [
+            (
+                &k1,
+                7_795_308,
+                [7_798_584, 7_808_416, 16_000_000, 400_000_000],
+            ),
+            (
+                &r1,
+                14_047_216,
+                [14_050_493, 14_060_324, 30_000_000, 400_000_000],
+            ),
+            (
+                &p384,
+                8_157_052,
+                [8_160_176, 8_160_177, 16_000_000, 400_000_000],
+            ),
+        ] {
+            // By the default page: within at the `setup` before, over
+            // from this one.
+            let by_default = [key_check_need(key).unwrap()];
+            let at_default = |setup: u64| {
+                let pair = under(setup);
+                let pattern = claim_gas::budget(pair, &by_default).unwrap();
+                claim_gas::settle(pair, pattern, &[charged(run, pair)])
+            };
+            assert!(at_default(first - 1).is_ok(), "{verifier}");
+            assert_eq!(at_default(first), Err(Refusal::RunOver), "{verifier}");
+            for setup in [first - 1, first].into_iter().chain(more) {
+                let pair = under(setup);
+                assert_eq!(at_default(setup).is_err(), setup >= first, "{verifier}");
+                let head = head_under(pair);
+                let stated = head.key_signature_budget([key]).unwrap();
+                assert!(
+                    claim_gas::settle(pair, stated, &[charged(run, pair)]).is_ok(),
+                    "{verifier}: a setup of {setup}"
+                );
+                assert_eq!(
+                    head.hash_tapos_for_keys([key])
+                        .map(|tapos| tapos.claimBudget),
+                    Ok(stated)
+                );
+                assert_eq!(key_signature_budget(pair, [key]), Ok(stated));
+            }
+        }
+        // The three in one transaction, where each alone would be over.
+        let pair = under(16_000_000);
+        let stated = head_under(pair)
+            .key_signature_budget([&k1.0, &p384.0, &r1.0])
+            .unwrap();
+        let used = [&k1, &p384, &r1].map(|(_, _, run)| charged(run, pair));
+        assert!(claim_gas::settle(pair, stated, &used).is_ok());
+
+        // UNDER A SMALLER `setup` a page costs less, and a head states
+        // less than the need with its pages at the default: still what
+        // the check is charged, and no more than that need.
+        for setup in [300_000, 4, 3, 0] {
+            let pair = under(setup);
+            for (key, verifier, run) in [&k1, &r1, &p384] {
+                let stated = head_under(pair).key_signature_budget([key]).unwrap();
+                assert!(
+                    claim_gas::settle(pair, stated, &[charged(run, pair)]).is_ok(),
+                    "{verifier}: a setup of {setup}"
+                );
+                let by_default = claim_gas::budget(pair, &[key_check_need(key).unwrap()]);
+                assert!(Some(stated) <= by_default, "{verifier}: a setup of {setup}");
+            }
+        }
+        // (a page of 75,000 and not of 250,000: under this limit that is
+        // another pattern)
+        let pair = under(300_000);
+        assert!(
+            head_under(pair).key_signature_budget([&p384.0]).unwrap()
+                < claim_gas::budget(pair, &[VERIFY_384_NEED]).unwrap()
+        );
+
+        // A `setup` whose pages are past 64 bits: no budget, and no panic.
+        let largest = Pair {
+            limit: u64::MAX,
+            setup: u64::MAX,
+        };
+        assert_eq!(
+            head_under(largest).key_signature_budget([&p384.0]),
+            Err(NoSignatureBudget::OverTheLimit(1))
+        );
+    }
+
+    /// UNDER THE DEFAULT PAIR EVERY NEED IS WHAT IT WAS, to the unit: by
+    /// a verifier, by a type, by a key, and through a head that carries
+    /// the default pair. (The fault: a change to how the pages are stated
+    /// that moves what a signer states on a chain with the default pair.)
+    #[test]
+    fn under_the_default_pair_every_need_is_what_it_was() {
+        use crate::claim_gas::{self, DEFAULT_PAIR};
+        assert_eq!(
+            DEFAULT_PAIR,
+            claim_gas::Pair {
+                limit: 4_294_967_296,
+                setup: 1_000_000
+            }
+        );
+        let head = crate::SigningHead::of_block(
+            77,
+            &[7; 32],
+            crate::TimePointSec::from_ticks(1_700_000_000),
+            DEFAULT_PAIR,
+        );
+        for (key_type, verifier, need) in [
+            (KeyType::Secp256k1, VERIFY_K1, 7_000_000),
+            (KeyType::Secp256r1, VERIFY_R1, 13_000_000),
+            (KeyType::Secp384r1, VERIFY_384, 131_000_000),
+        ] {
+            let key = spki(key_type, &vec![2; key_type.coordinate_size() + 1]);
+            assert_eq!(check_need(verifier), Ok(need));
+            assert_eq!(key_type.check_need(), Ok(need));
+            assert_eq!(key_check_need(&key), Ok(need));
+            assert_eq!(key_check_needs([&key, &key]), Ok(vec![need, need]));
+            let stated = claim_gas::budget(DEFAULT_PAIR, &[need]).unwrap();
+            assert_eq!(signature_budget(DEFAULT_PAIR, &[verifier]), Ok(stated));
+            assert_eq!(key_signature_budget(DEFAULT_PAIR, [&key]), Ok(stated));
+            assert_eq!(head.key_signature_budget([&key]), Ok(stated));
+            assert_eq!(
+                head.hash_tapos_for_keys([&key])
+                    .map(|tapos| tapos.claimBudget),
+                Ok(stated)
+            );
+        }
+        assert_eq!(check_need(VERIFY_BLS), Ok(390_000_000));
+        let bls = claim_gas::budget(DEFAULT_PAIR, &[390_000_000]).unwrap();
+        assert_eq!(signature_budget(DEFAULT_PAIR, &[VERIFY_BLS]), Ok(bls));
+        assert_eq!(
+            [
+                VERIFY_K1_NEED,
+                VERIFY_R1_NEED,
+                VERIFY_BLS_NEED,
+                VERIFY_384_NEED
+            ],
+            [7_000_000, 13_000_000, 390_000_000, 131_000_000]
+        );
+        // The patterns themselves: what a header of one claim carries.
+        let patterns = [VERIFY_K1, VERIFY_R1, VERIFY_BLS, VERIFY_384]
+            .map(|verifier| signature_budget(DEFAULT_PAIR, &[verifier]).unwrap());
+        assert_eq!(patterns, [1954, 3418, 36508, 24305]);
+    }
+
     /// HOW MANY CLAIMS OF EACH VERIFIER THE DEFAULT LIMIT HOLDS, each
     /// stated as a signer states it and with its setup: the numbers the
     /// text gives (doc/consensus/claims-build.md, 4.1, "The numbers"). One
