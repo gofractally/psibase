@@ -183,6 +183,15 @@ export const abandonRoundWrites = () => {
 
 const copyOf = (response: HttpResponse): HttpResponse => ({ ...response, headers: [...response.headers] });
 
+/** What an answer's body is handed to a plugin as, by the answer's Content-Type; undefined: a type no plugin is handed. */
+const bodyTagOf = (contentType: string): "json" | "text" | "bytes" | undefined => {
+    const ct = contentType.toLowerCase();
+    if (ct.includes("application/json")) return "json";
+    if (ct.startsWith("text/")) return "text";
+    if (ct.includes("application/octet-stream") || ct.includes("application/zip") || ct.includes("application/wasm")) return "bytes";
+    return undefined;
+};
+
 const forgetAnswers = () => {
     answers.clear();
     pausedUntil = Date.now() + PAUSE_AFTER_WRITE_MS;
@@ -227,22 +236,11 @@ export class PluginHost implements HostInterface {
     private getBodyTagFromContentType(
         contentType: string,
     ): "json" | "text" | "bytes" {
-        const ct = contentType.toLowerCase();
-        if (ct.includes("application/json")) {
-            return "json";
-        } else if (ct.startsWith("text/")) {
-            return "text";
-        } else if (
-            ct.includes("application/octet-stream") ||
-            ct.includes("application/zip") ||
-            ct.includes("application/wasm")
-        ) {
-            return "bytes";
-        } else {
-            throw this.recoverableError(
-                `Unsupported content type in response: ${contentType}`,
-            );
-        }
+        const tag = bodyTagOf(contentType);
+        if (tag) return tag;
+        throw this.recoverableError(
+            `Unsupported content type in response: ${contentType}`,
+        );
     }
 
     // Where host:db's records are (persistent: localStorage) and how a value is
@@ -410,10 +408,19 @@ export class PluginHost implements HostInterface {
                     headers.push([key, value]);
                 });
             if (!bytes) {
+                // AN ANSWER OF NO BYTES IS AN ANSWER: a 2xx whose content type says bytes and whose body is empty
+                // is handed as ZERO BYTES, not as no body (a packed list with no entry is no bytes at all, and a
+                // reader of bytes that is handed no body takes it for a failure). Any other empty body is no body,
+                // as it was: of text or JSON, of a type no plugin is handed or of no type (never an error here:
+                // there is nothing of that type to hand on), and of any status that is not 2xx (the node said nothing).
+                const answeredBytes =
+                    xhr.status >= 200 &&
+                    xhr.status < 300 &&
+                    bodyTagOf(xhr.getResponseHeader("content-type") || "") === "bytes";
                 return {
                     status: xhr.status,
                     headers: convertBack(headers),
-                    body: null,
+                    body: answeredBytes ? { tag: "bytes", val: new Uint8Array(0) } : null,
                 };
             }
 
