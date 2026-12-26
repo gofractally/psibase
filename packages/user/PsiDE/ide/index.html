@@ -387,8 +387,15 @@
       <label class="setting-row">Key bindings
         <select id="binding"><option value="standard">Standard</option><option value="vim">Vim</option></select>
       </label>
-      <p id="settings-status" role="status">Applies to all projects in this browser.</p>
       <p>In Vim mode, press <kbd>i</kbd> to insert and <kbd>Esc</kbd> to return to Normal mode. Use <kbd>:w</kbd> to save and <kbd>:build</kbd> to preview.</p>
+      <label class="setting-row">Build threads
+        <select id="build-threads" aria-describedby="threads-hint">
+          <option value="auto">Auto</option>
+          <option>1</option><option>2</option><option>3</option><option>4</option>
+        </select>
+      </label>
+      <p id="threads-hint">Limits how many Rust crates can compile at once during builds, AI checks and verification. Choose fewer threads to use less memory.</p>
+      <p id="settings-status" role="status">Applies to all projects in this browser.</p>
       <h3>Compiler cache</h3>
       <p>Builds and AI checks reuse up to 256 MiB in this browser across projects. Verify always builds from source.</p>
       <button id="clean-build">Clean build</button>

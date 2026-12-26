@@ -5,6 +5,9 @@ export type ApiType = {
     name: string;
     signature: string;
     description: string;
+    example?: string;
+    auth?: string;
+    emits?: string;
     origin: string;
     scope: string;
 };

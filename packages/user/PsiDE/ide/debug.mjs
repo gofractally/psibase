@@ -1,3 +1,4 @@
+import { buildThreads } from "./build-jobs.mjs";
 // A debugger owns one disposable worker and a single immutable project.
 // Its only executable input is compiler output produced within that worker.
 const start = () =>
@@ -68,6 +69,7 @@ export function createDebugger(progress = () => {}, spawn = start) {
           seq,
           debug: { action, path, method, user, args, steps, breakpoints },
           files: action === "launch" ? tree : undefined,
+          buildThreads: buildThreads(),
         });
       } catch (e) {
         fail(e);

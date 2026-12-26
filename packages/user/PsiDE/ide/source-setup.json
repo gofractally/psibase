@@ -59,12 +59,12 @@
       "sha256": "8a2bc8feba5372b20e960e7ce885247e0eaed48d7d04e806ddc92030e436dc16"
     },
     "sdk/cargo-inputs.json": {
-      "bytes": 2358,
-      "sha256": "e81cb70404bd18bac6c18d3df49bde5dc1a779c7bff1d8f3111e956bcb679329"
+      "bytes": 2397,
+      "sha256": "aa901d73698e2dadd367f56d599a10c1dd9d88662e258367cdb0f62ccd4dc705"
     },
     "sdk/cargo.lock": {
       "bytes": 161,
-      "sha256": "f17aff36c10edac9b1f8b015054003168f3bb7dbfc84524d350a494d63227a53"
+      "sha256": "c8ec28502e2ff1b3e759ba47ed9e24ad366ea6f2bfb899ce780abb0028c4df32"
     },
     "sdk/cargo/app-rust.json": {
       "bytes": 12853,
@@ -1779,16 +1779,44 @@
       "sha256": "e474ff20827c5a930ecef9576dc856c90cad6b6c326647d34523dbf71432d84b"
     },
     "sdk/self-assets.json": {
-      "bytes": 78533,
-      "sha256": "6d0b012560b99e45dc337751b29f9e3937105897cf8bec07810fc0c27bba6e94"
+      "bytes": 79685,
+      "sha256": "bda8767807c81c37a359682c29d8d2ae651a8e83da0dd444cc28f5a86058f501"
     },
     "sdk/self-inputs.json": {
-      "bytes": 2639,
-      "sha256": "c9046f04138c6b54dfb80508859922bc7db6c3a3551e51a5b73657980dbdf66f"
+      "bytes": 2857,
+      "sha256": "61e1319e92a2081240846f99d3d68ab72eb32d421d0580e688fe83adb7e79797"
     },
     "sdk/self.lock": {
       "bytes": 160,
-      "sha256": "e2892a2760899d5924564e62f7d8ee9e2111758a9a2aba6024e4d69715e0ebb8"
+      "sha256": "63ada39ed6c5eb44e31d98dc57dbb74386857e04fbd1576dcafb1c82ef0a1454"
+    },
+    "sdk/store-rust/0749defa56d3ccd8fd2cbc83cece77d3c1100120d06575ecebdb95768a59329d": {
+      "bytes": 5173014,
+      "sha256": "0749defa56d3ccd8fd2cbc83cece77d3c1100120d06575ecebdb95768a59329d"
+    },
+    "sdk/store-rust/90a09620ad4964938a9c66fa7f32c1e5f633fac71cb7379980c7c0c38b63db1c": {
+      "bytes": 222582,
+      "sha256": "90a09620ad4964938a9c66fa7f32c1e5f633fac71cb7379980c7c0c38b63db1c"
+    },
+    "sdk/store-rust/bd8e36d392c000f9a8f74e2a253c7338da1399ca77a32c85b51abd2a025d4eb2": {
+      "bytes": 957034,
+      "sha256": "bd8e36d392c000f9a8f74e2a253c7338da1399ca77a32c85b51abd2a025d4eb2"
+    },
+    "sdk/store-rust/e2b40e6d91fb058e83fad26cdb1a3cd22f56118a20364dc46c6203c5d9085b74": {
+      "bytes": 4631812,
+      "sha256": "e2b40e6d91fb058e83fad26cdb1a3cd22f56118a20364dc46c6203c5d9085b74"
+    },
+    "sdk/store-rust/manifest.json": {
+      "bytes": 3125,
+      "sha256": "47a0f9d3b506b72b3d67e3d94662f35b86d924bbd1130936a172648fa1319ec3"
+    },
+    "sdk/store/deps.json": {
+      "bytes": 474104,
+      "sha256": "609ff473e655cc172a5fe57274791a03a7e444d01d469496a6eb5059391dba9f"
+    },
+    "sdk/store/style.mjs": {
+      "bytes": 373631,
+      "sha256": "94570cf917c435eb5cc9879fde819ed76cefa8bf167e520741883110265b5492"
     },
     "sdk/supervisor.wasm": {
       "bytes": 981179,

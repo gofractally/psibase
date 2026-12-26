@@ -1,6 +1,6 @@
 # Rebuild an App Store release
 
-The publishing flow for Git, GitHub and PsiDE is available in both an installed PsiDE and a prepared CLI SDK. In App Store, open the app’s **Developer** tab. Choose **Documentation**, **API explorer**, **Releases**, or **Git & source**. **Open in PsiDE** selects the exact revision. Fork to create a separate local project. A published snapshot has its own Git tree and root commit. The upstream repository, project path and publisher’s commit live in a separate field. They are useful provenance claims and are never executed as build instructions.
+The publishing flow for Git, GitHub, App Store and PsiDE is available in both an installed PsiDE and a prepared CLI SDK. In App Store, open the app’s **Developer** tab. Choose **Documentation**, **API explorer**, **Releases**, or **Git & source**. **Open in PsiDE** selects the exact revision. Fork to create a separate local project. A published snapshot has its own Git tree and root commit. The upstream repository, project path and publisher’s commit live in a separate field. They are useful provenance claims and are never executed as build instructions.
 
 The local clone starts with the published snapshot. A fork records account changes in a child commit. It does not download every branch or private object from the upstream platform repository. Review the source, edit and rebuild. The nested previews of the development tools isolate the browser UI and use temporary data. They do not give a fork access to a real signing key, another app’s grants or the publisher’s account.
 
@@ -65,3 +65,13 @@ node workspace-cli.mjs workspace.json --repo git=/checkout/git --repo github=/ch
 Each project has a name, a logical repository name, an optional subdirectory, an immutable Git commit or file hash, and separate `build` and `runtime` arrays. The resolver reads immutable Git objects from explicitly provided checkouts. It deduplicates equivalent pins, rejects conflicting pins and build cycles, reports runtime cycles, and writes a composition lock. Fetch missing commits in the release pipeline with its own read-only permissions. No nested submodules, checkout hooks or remote credentials need to reach a project.
 
 Keep chain boot and emergency recovery procedures in the platform repository. Move unprivileged applications first. Require purpose-built upgrade tests for privileged services before replacing an installed authorization or account service.
+
+## App Store
+
+Run `node prepare-appstore-rust.mjs` in a prepared checkout after generating the Cargo and application profiles. Run `node prepare-appstore-web.mjs /absolute/path/to/the/yarn/workspace` with the platform's pinned Yarn dependencies. Run `node lock-self.mjs` after both steps. The SDK pins the tool inputs and dependencies. The standalone [App Store](https://github.com/gofractally/appstore) checkout supplies the service, query service, plugin, shared UI components, React source, live queries, approval page and listing. Use `node self-source.mjs appstore NEW_DIRECTORY` to export a fresh maintainer copy.
+
+The network assigns the publication role to @appstore. Use a separate test network for upgrades. Verify the service and schemas, preserve the existing catalog and dock, and publish a test listing before upgrading a running network. The App Store interface uses the terminal upload path for multi-chunk files. Its IDE preview uses an in-memory catalog.
+
+## Compiler workers
+
+In Editor settings, **Build threads** chooses Auto or a limit from one through four. Auto considers the browser's CPU and memory hints and uses a single thread on mobile. Each ready Rust target has an isolated compiler filesystem. Crate dependencies and the schema generation pass determine which targets may run together. A single-threaded build provides a comparison for parallel builds. The compiler cache stays in the coordinating worker. Verification skips the cache at any concurrency.

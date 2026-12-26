@@ -1,6 +1,7 @@
 // Locked, offline Cargo profile. The SDK's unit graph is resolved on the chain
 // maintainer's side. Only the checked-in local packages are compiled here.
 // rustc, its nested proc macros and the service linker all run as Wasm.
+import { buildThreads, schedule, isolatedRustc } from "./build-jobs.mjs";
 import { MemFS } from "./sdk/rust/fs.mjs";
 import { WASI, ExitError } from "./sdk/rust/wasi.mjs";
 import { bytes } from "./sdk/input.mjs";
@@ -413,6 +414,7 @@ export function mountInput(fs, file, data, attempt) {
   fs.writeFile(path, data ?? new Uint8Array());
   if (data && !attempt.observe) return;
   const entry = fs.get(path);
+  if (!data) entry.deferredSize = size;
   const demand = () => {
     if (!data) {
       attempt.missing ??= path;
@@ -523,7 +525,8 @@ export async function lockedDriver({
       return b;
     }),
   ]);
-  let compiler;
+  let compiler, dispatch = false;
+  let width = debugCrates || attempt.observe ? 1 : buildThreads();
   const workspace = tools.manifests([
     text.decode(fs.readFile("/work/Cargo.toml")),
   ])[0].workspace;
@@ -617,13 +620,21 @@ export async function lockedDriver({
     const env = Object.entries(kv).map((a) => a.join("="));
     const compile = async () => {
       log("rustc  " + name + " · " + type);
-      compiler ??= await WebAssembly.compile(compilerBytes);
+      const module = await (compiler ??= WebAssembly.compile(compilerBytes));
+      let result;
       try {
-        execute(compiler, job, args, env, true);
+        if (dispatch && width > 1) {
+          result = await isolatedRustc(module, job, args, env, output, attempt);
+          if (!result) {
+            if (width > 1) log("Cargo  Compiler workers unavailable. Continuing serially.");
+            width = 1;
+          }
+        }
+        if (!result) execute(module, job, args, env, true);
       } catch (e) {
         throw Error(name + "\n" + e.message, { cause: e });
       }
-      const data = job.readFile(output);
+      const data = result ?? job.readFile(output);
       failUnless(!attempt.missing && data?.length, "rustc did not produce " + output);
       if (type !== "rlib")
         failUnless(WebAssembly.validate(data), "Invalid Wasm output for " + name);
@@ -650,7 +661,22 @@ export async function lockedDriver({
     nextPass() {
       compiler = undefined;
     },
-    compile(name, type = "rlib") {
+    // A compile publishes its rlib only on success. The dependency closure
+    // and stable assembly order are the same with or without workers.
+    async batch(items, start, needs = () => []) {
+      const limit = Math.min(width, items.length);
+      if (!limit) return [];
+      dispatch = limit > 1;
+      if (dispatch) log("Cargo  Up to " + limit + " compiler workers");
+      try { return await schedule(items, limit, needs, start); }
+      finally { dispatch = false; }
+    },
+    libraries(names) {
+      return this.batch(names, name => this.compile(name), name =>
+        Object.values(units.get(name).externs ?? {})
+          .filter(path => path.startsWith("@")).map(path => path.slice(1)));
+    },
+    compile(name, type = "rlib", cfg) {
       const unit = units.get(name);
       failUnless(
         unit &&
@@ -668,7 +694,7 @@ export async function lockedDriver({
         pkgVersion: unit.pkgVersion,
         outDir: unit.outDir,
         deps: unit.externs,
-        cfg: unit.cfg,
+        cfg: cfg ?? unit.cfg,
         output:
           "/out/" +
           (type === "rlib"

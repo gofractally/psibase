@@ -1,3 +1,4 @@
+import { buildThreads } from "./build-jobs.mjs";
 import { homeShell } from "./home-shell.mjs";
 import { createPassBroker, virtualCamera } from "./pass-broker.mjs";
 
@@ -312,7 +313,9 @@ export function playground({ say }) {
     active = false,
     timer,
     modal;
-  const send = (m) => worker?.postMessage({ lab: m });
+  const send = (m) => worker?.postMessage(
+    m.type === "boot" ? { lab: m, buildThreads: buildThreads() } : { lab: m },
+  );
   const ids = new Map(),
     routes = new Map();
   function balance(name) {

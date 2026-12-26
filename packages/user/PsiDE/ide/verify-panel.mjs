@@ -1,3 +1,4 @@
+import { buildThreads } from "./build-jobs.mjs";
 // Only the trusted SDK worker reads and rebuilds an untrusted release. The
 // editor receives plain results. Opening the source is a separate action.
 export function verification({ current, save, open, network }) {
@@ -186,7 +187,7 @@ export function verification({ current, save, open, network }) {
         if (worker === job) fail(e.message || "Verification worker stopped.");
       };
       job.postMessage(
-        { verify: request },
+        { verify: request, buildThreads: buildThreads() },
         request.zip ? [request.zip.buffer] : [],
       );
     } catch (e) {

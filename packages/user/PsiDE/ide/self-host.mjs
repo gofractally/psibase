@@ -7,7 +7,7 @@ import { sha256, sdkAssets, ideOffline } from "./self-assets.mjs";
 const text = new TextDecoder("utf-8", { fatal: true });
 const utf8 = s => new TextEncoder().encode(s);
 const json = value => utf8(JSON.stringify(value, null, 2) + "\n");
-const apps = ["git", "github", "pside"];
+const apps = ["git", "github", "pside", "appstore"];
 
 export function validateHost(files, manifest, config) {
   const spec = manifest.selfHost;
@@ -19,9 +19,11 @@ export function validateHost(files, manifest, config) {
   if (!files.has("ui/index.html") || !manifest.entry.startsWith("ui/") ||
       !files.has("README.md") || !files.has("release/appstore/developer.json"))
     throw Error("Incomplete project. Include the UI, developer record and README.");
+  if (spec.app === "appstore" && (config.account !== "appstore" || manifest.entry !== "ui/src/main.tsx"))
+    throw Error("App Store uses the network's designated appstore account and ui/src/main.tsx.");
   const code = config.code ?? {};
   if (!code || typeof code !== "object" || Array.isArray(code) ||
-      (spec.app === "git" ? Object.keys(code).length !== 2 ||
+      (["git", "appstore"].includes(spec.app) ? Object.keys(code).length !== 2 ||
         code["server/service.wasm"] !== "" || code["server/query.wasm"] !== "+1"
         : Object.keys(code).length !== 0))
     throw Error("Service roles differ from the project recipe.");
@@ -77,17 +79,29 @@ export async function buildHosted(source, manifest, log = () => {}) {
   for (const [name, bytes] of source) {
     if (name.startsWith("release/") && name !== "release/appstore/developer.json")
       add(name.slice(8), bytes);
-    if (name.startsWith("ui/")) add("site/" + name.slice(3), bytes);
+    if (app !== "appstore" && name.startsWith("ui/")) add("site/" + name.slice(3), bytes);
   }
   const snapshot = await releaseIdentity(source);
   add("appstore/developer.json", json({...doc,snapshot}));
-  if (typeof config.site?.["content-policy"] !== "string" || config.site["single-page"])
-    throw Error("Expected an explicit site policy and a multi-page app.");
+  if (typeof config.site?.["content-policy"] !== "string" || config.site["single-page"] !== (app === "appstore"))
+    throw Error("Expected an explicit site policy and the correct routing mode.");
   add("site/_csp", utf8(config.site["content-policy"]));
   if (app === "git") add("site/icon.svg", get("release/appstore/img/icon.svg"));
   log("Git  Published source tree " + snapshot.tree);
-  const { buildAppRust } = await import("./app-rust.mjs");
-  const artifacts = await buildAppRust(app, source, log, account);
+  let artifacts;
+  if (app === "appstore") {
+    const { buildAppStoreRust } = await import("./appstore-rust.mjs");
+    const { buildAppStoreUI } = await import("./appstore-web.mjs");
+    artifacts = await buildAppStoreRust(source, log, account);
+    // Compile the typed page queries against this build's client schema.
+    for (const [path, bytes] of await buildAppStoreUI(source, artifacts, log)) add(path, bytes);
+    add("site/_spa", new Uint8Array());
+    for (const file of ["approve.html", "approve.css", "approve.js"])
+      add("site/" + file, get("approval/" + file));
+  } else {
+    const { buildAppRust } = await import("./app-rust.mjs");
+    artifacts = await buildAppRust(app, source, log, account);
+  }
   for (const [name, data] of artifacts) add(name, data);
   if (!out.has("client/client-plugin.wasm")) throw Error("Missing compiled client plugin.");
   const {pluginSchema, pssz, comments} = await import("./client-schema.mjs");
@@ -103,14 +117,14 @@ export async function buildHosted(source, manifest, log = () => {}) {
     for (const [name,data] of live) add(name,data);
     log("PQL  Prepared " + queries[0] + " against the compiled client schema");
   }
-  if (app === "git") {
+  if (app === "git" || app === "appstore") {
     for (const [role, suffix] of [["service",""],["query","+1"]]) {
       const path = "server/" + role;
       if (!out.has(path + ".wasm")) throw Error("Missing " + role);
       const schema = JSON.parse(text.decode(out.get(path + ".schema.json")));
       if (schema.service !== account + suffix) throw Error("Wrong schema identity " + role);
     }
-    await gitOffline(out, read("offline-worker.js"), read("ui/index.html"), add);
+    if (app === "git") await gitOffline(out, read("offline-worker.js"), read("ui/index.html"), add);
   } else if (app === "pside") {
     if (!out.has("cli/cli.wasm")) throw Error("Missing compiled CLI view.");
     const assets = await sdkAssets(out, add, log);

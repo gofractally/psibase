@@ -1,3 +1,4 @@
+import { buildThreads } from "./build-jobs.mjs";
 import { compileScope } from "./ai-workspace.mjs";
 import { decodeChecks, inPreview } from "./prompt.mjs";
 
@@ -213,6 +214,7 @@ export async function checkDraft(
       worker.postMessage({
         seq,
         files: snapshot,
+        buildThreads: buildThreads(),
         runServiceChecks: !typecheck && !verifyDraft,
         typecheck,
         verifyDraft,

@@ -1,3 +1,4 @@
+import { setBuildThreads } from "./build-jobs.mjs";
 let lab, debuggerSession;
 const previewCache = {};
 import { treeId } from "./git.mjs";
@@ -6,6 +7,7 @@ import { fingerprint } from "./files.mjs";
 onmessage = async (e) => {
   if (e.data?.reply != null) return; // Dedicated listener handles embedded SDK reads.
   const { seq, files } = e.data;
+  if (files || e.data.verify || e.data.buildThreads != null) setBuildThreads(e.data.buildThreads ?? "auto");
   try {
     if (e.data.debug) {
       if (e.data.debug.action === "launch") {

@@ -86,11 +86,37 @@ export function releaseDetails(account, { files, cid, latest, history }) {
   return {account, cid, latest, files, source, paths, docs, schemas, metadata, project, manifest:info, repository, versions:[...versions.values()]};
 }
 
+// A release may include notes for several service, client, live and query
+// schemas. Match each independently. Stale notes must never change a type,
+// invent an operation, or hide the current interface.
+export async function pairDocumentation(release) {
+  const attached = new Map();
+  const digest = async data => Array.from(new Uint8Array(
+    await crypto.subtle.digest("SHA-256",data)
+  ), n=>n.toString(16).padStart(2,"0")).join("");
+  const raw = release.source.get("docs/api-reference.json");
+  const notes = raw?.length <= 1024 * 1024 ? json(raw) : null;
+  const index = notes?.format === "psibase.explorer" && notes.version === 1 ? notes.schemas : null;
+  for (const path of release.schemas.filter(p => /^schema\/[^/]+\.(?:json|graphql|gql)$/.test(p)).slice(0,64)) {
+    const data = release.files.get(path);
+    if (!data || data.length > 1024 * 1024) continue;
+    const native = path.endsWith(".json") ? release.files.get(path.slice(0,-5)+".docs.json") : null;
+    const doc = native?.length <= 262144 ? json(native) : null;
+    const record = index && Object.hasOwn(index,path) ? index[path] : null;
+    if (!doc && !record) continue;
+    const hash = await digest(data);
+    const trusted = doc?.format === "psibase.api-docs" && doc.version === 1 && doc.schemaSha256 === hash;
+    const entries = record?.sha256 === hash ? record.entries : null;
+    if (trusted || entries) attached.set(path,{native:trusted ? doc : null, entries});
+  }
+  return {...release, documentation:attached};
+}
+
 export async function inspectRelease(network, account, revision, log = () => {}) {
   const request = releaseAddress(account, revision);
   const { readDeveloper } = await import("./store-read.mjs");
   const result = await readDeveloper(network, request.account, request.revision, log);
   if (request.revision && result.cid !== request.revision)
     throw Error("The selected release changed. Choose a revision again.");
-  return releaseDetails(request.account, result);
+  return pairDocumentation(releaseDetails(request.account, result));
 }

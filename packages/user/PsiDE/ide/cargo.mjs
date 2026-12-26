@@ -132,9 +132,8 @@ async function compileCargo(project, log, attempt, cache) {
     profile(JSON.parse(new TextDecoder().decode(project.get("pside.json"))));
   const files = new Map();
   driver.fs.writeFile(root + "/client-plugin/api/schema.bin", new Uint8Array());
-  for (const [name, unit] of driver.units) {
-    if (!unit.types.includes("cdylib")) await driver.compile(name);
-  }
+  await driver.libraries([...driver.units]
+    .filter(([, unit]) => !unit.types.includes("cdylib")).map(([name]) => name));
   await driver.package();
   const deps = Object.fromEntries(
     externs.map((name) => [
@@ -155,7 +154,7 @@ async function compileCargo(project, log, attempt, cache) {
   log("Schema  " + schemas.size + " records from Rust types");
   driver.nextPass();
   await driver.compile(account + "-client-api");
-  for (const [name, path] of Object.entries(modules)) {
+  const outputs = await driver.batch(Object.entries(modules), async ([name, path]) => {
     let code;
     if (path.startsWith("server/")) {
       let linked;
@@ -195,8 +194,9 @@ async function compileCargo(project, log, attempt, cache) {
     );
     const wasm = embedSchemas(code, records);
     verifySchemas(wasm, records);
-    files.set(path, wasm);
     log("Wasm  " + path + " · " + wasm.length + " bytes");
-  }
+    return [path, wasm];
+  });
+  for (const [path, wasm] of outputs) files.set(path, wasm);
   return { files, schemas };
 }

@@ -1,0 +1,34 @@
+{
+  "account": "appstore",
+  "site": {
+    "single-page": true,
+    "content-policy": "default-src 'self';script-src 'self';style-src 'self' 'unsafe-inline';img-src 'self' data: profiles.{{root}}/avatar/ branding.{{root}};font-src 'self';connect-src 'self' profiles.{{root}};frame-src supervisor.{{root}} vault.{{root}};frame-ancestors 'self' home.{{root}};base-uri 'none';form-action 'self';object-src 'none';"
+  },
+  "code": {
+    "server/service.wasm": "",
+    "server/query.wasm": "+1"
+  },
+  "dependencies": {
+    "accounts": {
+      "reason": "Identify the publisher and the account signed in to Home."
+    },
+    "home": {
+      "reason": "Open apps from the catalog and manage the dock."
+    },
+    "ipfs": {
+      "reason": "Read content-addressed releases and publish a reviewed folder from Files."
+    },
+    "profiles": {
+      "reason": "Show publisher names and profile images."
+    },
+    "events": {
+      "reason": "Read listing history and review previous releases."
+    },
+    "pside": {
+      "reason": "Open the selected version to explore source and verify a build."
+    },
+    "vault": {
+      "reason": "Review a publishing request in a separate trusted frame."
+    }
+  }
+}

@@ -1,3 +1,4 @@
+import { buildThreads, setBuildThreads, threadLimit } from "./build-jobs.mjs";
 import { attachDebugger } from "./debug-panel.mjs";
 import { attachCapture } from "./ai-capture.mjs";
 import { attachAssistant } from "./ai-panel.mjs";
@@ -634,14 +635,23 @@ edit.onkeydown = (e) => {
 // or when the optional module cannot be loaded by a hosted installation.
 let vimEditor,
   vimRevision = 0;
-let vimEnabled = false,
-  settingStore;
-try {
-  settingStore = localStorage.getItem("pside.vim");
-} catch {}
-if (settingStore == null)
-  settingStore = await stored("settings/editor-keys").catch(() => null);
-vimEnabled = settingStore === "on";
+async function readSetting(name, key) {
+  try {
+    const value = localStorage.getItem(name);
+    if (value != null) return value;
+  } catch {}
+  return stored(key).catch(() => null);
+}
+let vimEnabled = (await readSetting("pside.vim", "settings/editor-keys")) === "on";
+const threads = $("build-threads");
+const savedThreads = await readSetting("pside.buildThreads", "settings/build-threads");
+threads.options[0].textContent = "Auto (" + threadLimit("auto") + ")";
+threads.value = /^[1-4]$/.test(savedThreads) ? savedThreads : "auto";
+setBuildThreads(threads.value);
+threads.onchange = () => {
+  setBuildThreads(threads.value);
+  saveSetting("pside.buildThreads", "settings/build-threads", threads.value);
+};
 async function openEditor(toggle = false) {
   const turn = ++vimRevision;
   const parent = $("vim-editor");
@@ -695,16 +705,13 @@ async function openEditor(toggle = false) {
     say("Using the standard editor. Vim could not start. " + err.message);
   }
 }
-function setVim(on) {
-  vimEnabled = on;
-  $("binding").value = on ? "vim" : "standard";
-  const key = on ? "on" : "off";
+function saveSetting(name, key, value) {
   let local = false;
   try {
-    localStorage.setItem("pside.vim", key);
+    localStorage.setItem(name, value);
     local = true;
   } catch {}
-  stored("settings/editor-keys", key)
+  stored(key, value)
     .then(
       () => true,
       () => local,
@@ -714,6 +721,11 @@ function setVim(on) {
         ? "Saved for all projects in this browser."
         : "Storage is unavailable. This choice lasts until you close the editor.";
     });
+}
+function setVim(on) {
+  vimEnabled = on;
+  $("binding").value = on ? "vim" : "standard";
+  saveSetting("pside.vim", "settings/editor-keys", on ? "on" : "off");
   openEditor(true);
 }
 $("vim").onclick = () => setVim(!vimEnabled);
@@ -1368,7 +1380,7 @@ function present(result, test = false) {
     $("ui-test").hidden = true;
     $("stats").textContent = "Sandbox · in-memory demo only. No Home, Vault or network access. Use sample data.";
     $("frame").replaceChildren(homeShell({frame, account:result.account, name:result.account}));
-    try { stopSelfPreview = selfPreview(frame, result, recipe, b64, fail); }
+    try { stopSelfPreview = selfPreview(frame, result, recipe, b64, fail, files); }
     catch (error) { fail(error.message); }
     return;
   }
@@ -1493,7 +1505,7 @@ function run(show = true, ready, checked, options = {}) {
     ready?.();
   };
   if(checked)runner.onmessage({data:{seq,result:checked}});
-  else runner.postMessage({ seq, files, ...options });
+  else runner.postMessage({ seq, files, ...options, buildThreads: buildThreads() });
 }
 $("build").onclick = () => run();
 $("rerun").onclick = () => built && present(built);

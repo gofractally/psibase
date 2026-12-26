@@ -114,6 +114,10 @@ function example() {
 }
 
 function before(app) {
+  if (app==="appstore") {
+    // A srcdoc frame has an opaque URL. React keeps its own route state.
+    history.pushState = history.replaceState = () => {};
+  }
   document.addEventListener("click",event=>{
     if(event.target.closest("a"))event.preventDefault();
   },true);
@@ -135,6 +139,137 @@ function before(app) {
       }
     }
   });
+}
+
+// Runs only in the opaque sandbox. App Store's real views and subscription
+// lifecycle operate on local records, without a chain, client host or storage.
+function demoStore() {
+  const user = "demo";
+  const state = { user, status: "live", service: "appstore", session: 1 };
+  const cards = [
+    ["git", "Git", "developer", "Track project history and compare revisions."],
+    ["pside", "PsiDE", "developer", "Write and verify apps in your browser."],
+    ["tickets", "Tickets", "social", "Create events, sell tickets and check guests in."],
+    ["tokens", "Tokens", "money", "Keep track of your token balances."],
+  ].map(([account, name, category, line]) => ({
+    account, name, category, line, icon: "", banner: "", control: "", added: 10,
+    preAdded: false, published: 1796947000, updated: 1796947200, reviews: 0, average: "",
+  }));
+  const mine = new Set(["pside"]);
+  const reviews = new Map();
+  const subscriptions = new Set();
+  let block = 1;
+  function page(account) {
+    const card = cards.find(c => c.account === account);
+    if (!card) return null;
+    const rows = reviews.get(account) || [];
+    return {
+      card, developerName: "Sandbox", controlSays: "", about: "## " + card.name +
+        "\n\n" + card.line + "\n\nThis preview keeps changes here until you rebuild.",
+      shots: [], worksWith: [], source: "", terms: "Local example only.", mine: mine.has(account),
+      rating: { reviews: rows.length, average: card.average,
+        bars: [5,4,3,2,1].map(stars => rows.filter(row => row.stars === stars).length) },
+      myReview: rows.find(row => row.account === user) || null,
+    };
+  }
+  function answer(name, args) {
+    if (name === "categories") return { categories: ["developer", "money", "social"] };
+    if (name === "featured") return { featured: cards.slice(1,3) };
+    if (name === "app") return { user, app: page(args.account) };
+    if (name === "apps") {
+      const filtered = cards.filter(c => (!args.category || c.category === args.category) &&
+        c.name.toLowerCase().startsWith(args.search.toLowerCase()));
+      return { apps: { edges: filtered.slice(0, args.first).map(node => ({ node })), hasNextPage: filtered.length > args.first } };
+    }
+    if (name === "reviews") {
+      const rows = reviews.get(args.app) || [];
+      return { reviews: { reviews: rows.slice(0, args.first), hasNextPage: rows.length > args.first } };
+    }
+    throw Error("Unknown preview query");
+  }
+  const query = name => ({
+    request: args => ({name, args}),
+    read: data => ({ kind: "data", data, errors: [] }),
+  });
+  const plugin = {
+    state: () => state,
+    onSession: () => () => {},
+    onState: notify => { notify(state); return () => {}; },
+    live({name, args}, onItem) {
+      let last;
+      const update = () => {
+        if (!subscriptions.has(update)) return;
+        const data = JSON.stringify(answer(name, args));
+        if (last === data) return;
+        last = data;
+        onItem({answer: JSON.parse(data), pending: false, block, followed: true});
+      };
+      subscriptions.add(update);
+      queueMicrotask(update);
+      return () => subscriptions.delete(update);
+    },
+    async call(method, {account, stars, text}) {
+      const card = cards.find(c => c.account === account);
+      if (!card) throw Error("Unknown preview app.");
+      let message;
+      if (method === "add" || method === "remove") {
+        const add = method === "add";
+        if (mine.has(account) !== add) card.added += add ? 1 : -1;
+        if (add) mine.add(account); else mine.delete(account);
+        message = add ? "Added to the preview" : "Removed from the preview";
+      } else if (method === "review" || method === "remove_review") {
+        const rows = (reviews.get(account) || []).filter(row => row.account !== user);
+        if (method === "review") {
+          if (!mine.has(account) || !Number.isInteger(stars) || stars < 1 || stars > 5)
+            throw Error("Add the app and select a rating.");
+          rows.unshift({account:user, name:"Demo", stars, text, time:1796947200 + block});
+        }
+        reviews.set(account, rows);
+        card.reviews = rows.length;
+        card.average = rows.length ? (rows.reduce((n,r) => n+r.stars, 0) / rows.length).toFixed(1) : "";
+        message = method === "review" ? "Preview review posted" : "Preview review removed";
+      } else throw Error("Unavailable in preview.");
+      ++block;
+      for (const update of subscriptions) update();
+      return message;
+    },
+  };
+  function readDeveloper(_, account, revision) {
+    const latest = "bafybei" + "a".repeat(52);
+    const previous = "bafybei" + "b".repeat(51) + "a";
+    const data = text => new TextEncoder().encode(text);
+    const files = new Map([
+      ["source/README.md", data("# " + page(account).card.name + "\n\nThis is a local example release.")],
+      ["source/pside.json", data(JSON.stringify({name: account}))],
+      ["source/ui/main.tsx", data('export const version = ' + (revision === previous ? 1 : 2) + ';')],
+    ]);
+    return {cid:revision || latest,latest,files,history:[{version:previous,label:"Previous preview",source:"publisher"}]};
+  }
+  return {plugin,query,readDeveloper};
+}
+
+// The production bundle inlines CommonApi. Recompile a copy with explicit
+// in-memory adapters instead of rewriting the emitted JavaScript or loading
+// an untrusted plugin. No code from the project runs in this worker.
+async function bundleStore(source, schemas) {
+  const {buildAppStoreUI} = await import("./appstore-web.mjs");
+  const project = new Map(source);
+  const put = (path, text) => project.set("ui/" + path, utf8.encode(text));
+  const use = (path, change) => put(path, change(decode.decode(project.get("ui/" + path))));
+  put("src/sandbox.ts", "const demo=(" + demoStore.toString() + ")();" +
+    "export const clientPlugin=()=>demo.plugin, readDeveloper=demo.readDeveloper;" +
+    ["categories","featured","apps","app","reviews"].map(name =>
+      'export const '+name+'Query=demo.query("'+name+'");').join(""));
+  use("src/main.tsx", text => text.replace('"@psibase/common-lib"', '"./sandbox"'));
+  use("src/app.tsx", text => text.replace(/"@\/generated\/\w+\.pql"/g, '"./sandbox"'));
+  put("shared/components/theme-provider.tsx", "export const ThemeProvider=({children})=>children;");
+  put("shared/components/account-menu/index.ts", 'export const AccountMenu=()=>"@demo";');
+  put("shared/hooks/use-connect-account.ts", "export const useConnectAccount=()=>({mutate(){}});");
+  put("reader/store-read.mjs", 'export {readDeveloper} from "../src/sandbox";');
+  const compiled = await buildAppStoreUI(project, schemas);
+  const code = compiled.get("site/app.js");
+  if (code.length > limit) throw Error("UI preview is too large.");
+  return { code: decode.decode(code), style: compiled.get("site/app.css") };
 }
 
 async function bundleUI(app,account,modules) {
@@ -185,8 +320,11 @@ async function bundleUI(app,account,modules) {
   } finally {await bundle.close();}
 }
 if(typeof WorkerGlobalScope!=="undefined" && self instanceof WorkerGlobalScope){
-  self.onmessage=async ({data:{app,account,modules}})=>{
-    try {self.postMessage({code:await bundleUI(app,account,modules)});}
+  self.onmessage=async ({data:{app,account,modules,source,schemas}})=>{
+    try {
+      self.postMessage(app==="appstore" ? await bundleStore(source,schemas)
+        : {code:await bundleUI(app,account,modules)});
+    }
     catch(error){self.postMessage({error:error.message});}
   };
 }
@@ -199,10 +337,15 @@ function documentFor(app, assets, code, b64) {
   const raw=decode.decode(assets.get("index.html"));
   const head = '<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="'+policy+'"><meta name="referrer" content="no-referrer">';
   const start="("+before.toString()+")("+JSON.stringify(app)+");"+(app==="pside"?"("+example.toString()+")();":"");
+  if (app==="github" && assets.has("icon.svg")) {
+    // React sets the image's src after mount, outside the HTML below.
+    const url = icon("icon.svg");
+    code = code.replace(/(["'])\.\/icon\.svg\1/g, () => JSON.stringify(url));
+  }
   const html = raw.replace(/<!doctype html>/i,"")
     .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi,"")
     .replace(/<meta\b[^>]*name=["']pside-host["'][^>]*>/gi,"")
-    .replace(/href=(["'])(?:\.\/)?([\w-]+\.css)\1/g,(_,q,name)=>'href="'+style(name)+'"')
+    .replace(/href=(["'])(?:\.?\/)?([\w-]+\.css)\1/g,(_,q,name)=>'href="'+style(name)+'"')
     .replace(/(src|href)=(["'])(?:\.\/)?([\w-]+\.svg)\2/g,(_,attr,q,name)=>attr+'="'+icon(name)+'"');
   return head+'<script src="'+script(start)+'"></script>'+html+
     '<script type="module" src="'+script(code)+'"></script>';
@@ -210,7 +353,7 @@ function documentFor(app, assets, code, b64) {
 
 // Only pass root UI modules to the bundler. A hosted SDK or client plugin
 // may contain hundreds of megabytes and must never enter the preview.
-export function selfPreview(frame, result, app, b64, error) {
+export function selfPreview(frame, result, app, b64, error, project) {
   frame.setAttribute("sandbox","allow-scripts allow-forms");
   frame.referrerPolicy="no-referrer";
   frame.title="Sandboxed UI preview";
@@ -223,6 +366,23 @@ export function selfPreview(frame, result, app, b64, error) {
     assets.set(path.slice(5),data);
   }
   if(!assets.has("icon.svg")&&result.files.has("appstore/img/icon.svg"))assets.set("icon.svg",result.files.get("appstore/img/icon.svg"));
+  const source = new Map(), schemas = new Map();
+  if (app==="appstore") {
+    for (const [path,data] of (project || result.files)) {
+      const name = project ? path : path.replace(/^source\//,"");
+      if (!name.startsWith("ui/")) continue;
+      bytes+=data.length;
+      if (bytes>limit) throw Error("UI preview exceeds 8 MiB.");
+      source.set(name,data);
+    }
+    for (const key of ["schema/live.bin","schema/live.graphql"]) {
+      const data=result.files.get(key);
+      if (!(data instanceof Uint8Array)) throw Error("Missing App Store preview schema.");
+      bytes+=data.length;
+      if (bytes>limit) throw Error("UI preview exceeds 8 MiB.");
+      schemas.set(key,data);
+    }
+  }
   const worker=new Worker(new URL("./self-preview.mjs",import.meta.url),{type:"module"});
   const stop=()=>{clearTimeout(timer);worker.terminate();};
   const fail=message=>{stop();error(message);};
@@ -230,10 +390,11 @@ export function selfPreview(frame, result, app, b64, error) {
   worker.onmessage=({data})=>{
     stop();
     if(data.error)return error(data.error);
+    if(data.style)assets.set("app.css",data.style);
     try{frame.srcdoc=documentFor(app,assets,data.code,b64);}
     catch(e){error(e.message);}
   };
   worker.onerror=()=>fail("Preview worker stopped.");
-  worker.postMessage({app,account:result.account,modules:assets});
+  worker.postMessage(app==="appstore" ? {app,source,schemas} : {app,account:result.account,modules:assets});
   return stop;
 }

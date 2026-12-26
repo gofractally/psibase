@@ -1,20 +1,11 @@
-# App Store
+# Find an app for your Home dock
 
-The apps of this network, each with a card and a page of its own.
+Browse by category or search by name. Open a card to see the publisher, permissions, screenshots, dependencies and reviews. Choose **Add** to keep the app on your dock.
 
-## What you can do
+## Inspect a release
 
-- **Browse** by category, or **search** apps by name.
-- **Read about an app**: its description and screenshots, the apps it
-  works with, a link to its source, its terms of service, when it was
-  published and last updated, and how many accounts added it.
-- **Add an app**, and remove it again. Some apps are on every dock
-  without being added; you can remove those for yourself too.
-- **See how an app is controlled.** The store works this out from the
-  network itself, not from what the developer says.
+Open **Developer** to read the documentation, explore action parameters and results, and compare releases. Choose **Open in PsiDE** to explore the exact source attached to that version. You can run a clean verification before trying the app.
 
-## For developers
+## Learn how apps work together
 
-There is no form to fill in. An app's listing is part of the folder it
-deploys: a profile, a description in markdown, an icon. An app is shown
-only while the listing matches the site its account has now.
+Open [gofractally/appstore](https://github.com/gofractally/appstore) in PsiDE. Follow an Add request from the React view through a client plugin to a service action. Inspect the live queries that update the page, the profile integration that identifies publishers, and the Files and Home calls that publish and launch apps.

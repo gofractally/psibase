@@ -1,3 +1,4 @@
+import { buildThreads } from "./build-jobs.mjs";
 // One private GUI per agent task. Snapshots are untrusted observations, never
 // proof of a successful build, transaction, permission or test.
 import { transport } from "./playground.mjs";
@@ -102,7 +103,7 @@ function build(tree, signal) {
       });
     };
     try {
-      worker.postMessage({ seq, files: tree });
+      worker.postMessage({ seq, files: tree, buildThreads: buildThreads() });
     } catch (e) {
       finish(e);
     }

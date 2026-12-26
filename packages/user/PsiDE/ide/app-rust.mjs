@@ -82,14 +82,12 @@ async function buildServices(driver, account, files, log) {
   );
   for (const [path, data] of schemas) files.set(path, data);
   log("Schema  Git service, query and GraphQL from compiled Rust types");
-  for (const [name, , role] of roles) {
+  const services = await driver.batch(roles, async ([name, , role]) => {
     const linked = await driver.service(name);
     log("wasm-opt  " + name);
-    files.set(
-      "server/" + role + ".wasm",
-      driver.tools.finish(await optimizeService(linked)),
-    );
-  }
+    return ["server/" + role + ".wasm", driver.tools.finish(await optimizeService(linked))];
+  });
+  for (const [path, data] of services) files.set(path, data);
 }
 
 function sourceFiles(account, sources, destination) {
@@ -195,32 +193,22 @@ export async function buildAppRust(
       driver.fs.readFile(file),
     );
   const files = new Map();
-  for (const [name, unit] of units) {
-    if (name === "pside-test-chain" || !unit.types.includes("cdylib"))
-      await driver.compile(name);
-  }
+  await driver.libraries([...units].filter(([name, unit]) =>
+    name === "pside-test-chain" || !unit.types.includes("cdylib")).map(([name]) => name));
   if (account === "git") await buildServices(driver, destination, files, log);
-  const client = async (name) =>
-    driver.tools.client(await driver.compile(name, "cdylib"));
-  files.set(
-    "client/client-plugin.wasm",
-    await client(account + "-client-plugin"),
-  );
+  const targets = [["client/client-plugin.wasm", account + "-client-plugin"]];
   if (account === "pside") {
-    files.set("cli/cli.wasm", await client("pside-cli-view"));
-    for (const [path, features] of [
-      ["test-chain", ["live"]],
-      ["debug-service", ["live", "debug-hooks"]],
-    ]) {
-      units.get("pside-test-chain").cfg = features.map(
-        (name) => 'feature="' + name + '"',
-      );
-      files.set(
-        "site/sdk/" + path + ".wasm",
-        await driver.compile("pside-test-chain", "cdylib"),
-      );
-    }
+    targets.push(
+      ["cli/cli.wasm", "pside-cli-view"],
+      ["site/sdk/test-chain.wasm", "pside-test-chain", ['feature="live"']],
+      ["site/sdk/debug-service.wasm", "pside-test-chain", ['feature="live"', 'feature="debug-hooks"']],
+    );
   }
+  const outputs = await driver.batch(targets, async ([path, name, cfg]) => {
+    const data = await driver.compile(name, "cdylib", cfg);
+    return [path, cfg ? data : driver.tools.client(data)];
+  });
+  for (const [path, data] of outputs) files.set(path, data);
   for (const [path, data] of files)
     log("Built  " + path + " · " + data.length + " bytes");
   return files;

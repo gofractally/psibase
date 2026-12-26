@@ -1,7 +1,6 @@
 // Extract an independent, credential-free project. Only this maintainer
 // command knows where a checkout stores the different apps and libraries.
 // Neither the browser nor clpsi needs a psibase checkout to rebuild it.
-import { execFileSync } from "node:child_process";
 import { join, resolve } from "node:path";
 import { readFile } from "node:fs/promises";
 import { createTree, home, readTree } from "./host.mjs";
@@ -9,9 +8,9 @@ import { siteSources } from "./site-sources.mjs";
 import { validateHost } from "./self-host.mjs";
 import { safePath } from "./files.mjs";
 const [app, destination, historyFile] = process.argv.slice(2);
-const name = new Map([["git","Git"],["github","Github"],["pside","PsiDE"]]).get(app);
+const name = new Map([["git","Git"],["github","Github"],["pside","PsiDE"],["appstore","AppStore"]]).get(app);
 if (!destination || !name)
-  throw Error("Usage: node self-source.mjs git|github|pside NEW_PROJECT [HISTORY.json]");
+  throw Error("Usage: node self-source.mjs git|github|pside|appstore NEW_PROJECT [HISTORY.json]");
 const folder = resolve(home, "../..", name);
 const files = new Map();
 function insert(key, data) {
@@ -27,15 +26,19 @@ async function tree(path, prefix) {
     insert(prefix + "/" + key, bytes);
 }
 const manifest = {
-  name, entry: app === "pside" ? "ui/desk.mjs" : "ui/app.js",
+  name: app === "appstore" ? "App Store" : name, entry: app === "appstore" ? "ui/src/main.tsx" : app === "pside" ? "ui/desk.mjs" : "ui/app.js",
   selfHost: {format:1, app},
 };
 insert("pside.json", json(manifest));
 await file("pside.lock", join(home, "sdk/self.lock"));
 await file("README.md");
+await file("LICENSE",join(home,"../../../../LICENSE"));
 for (const path of ["psibase.json", "profile.json", "terms-of-service.md"])
-  await file("release/" + path, join(folder,path));
-const origin = execFileSync("git", ["rev-parse","HEAD"], {cwd:folder,encoding:"utf8"}).trim();
+  await file("release/" + path, join(folder,app === "appstore" ? "listing" : "",path));
+const url = "https://github.com/gofractally/" + app;
+const profile = JSON.parse(new TextDecoder().decode(files.get("release/profile.json")));
+profile.links = {...profile.links, source:url};
+files.set("release/profile.json", json(profile));
 // Keep history usable on networks that restrict access to the events service.
 const releases = [];
 if (historyFile) {
@@ -49,11 +52,21 @@ if (historyFile) {
 }
 insert("release/appstore/developer.json", json({
   format:1, documentation:"README.md",
-  repository:{url:"https://github.com/gofractally/psibase", commit:origin, path:"packages/user/" + name},
+  repository:{url},
   releases,
 }));
-await tree(join(folder,"client-plugin"), "client-plugin");
-if (app === "pside") {
+if (app !== "appstore") await tree(join(folder,"client-plugin"), "client-plugin");
+if (app === "appstore") {
+  const { exportAppStoreUI } = await import("./appstore-web-source.mjs");
+  for (const [key,data] of await exportAppStoreUI(resolve(folder, "../.."))) insert(key,data);
+  for (const root of ["service","query-service","client-plugin","client-plugin/api"]) {
+    await file(root + "/Cargo.toml");
+    await tree(join(folder,root,"src"),root + "/src");
+  }
+  await tree(join(folder,"approval"), "approval");
+  await tree(join(folder,"listing/appstore"), "release/appstore");
+  await file("STORE.md");
+} else if (app === "pside") {
   for (const dir of ["cli-view","templates"]) await tree(join(folder,dir),dir);
   await file("starter_names.rs");
   await file("test-chain/Cargo.toml");

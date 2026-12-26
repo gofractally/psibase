@@ -68,20 +68,26 @@ function inspect(release) {
     const id = [section,scope,name].join("/");
     if (!name || seen.has(id) || seen.size >= 1500) return;
     seen.add(id);
-    const description = text(doc.description || row.description || row.documentation);
+    const pair = release.documentation?.get(origin);
+    const entry = pair?.entries && Object.hasOwn(pair.entries,id) ? pair.entries[id] : null;
+    const native = section === "Actions" ? pair?.native?.actions?.[name] :
+      section === "Types" ? pair?.native?.types?.[name] : null;
+    const description = text(entry?.description) || text(native?.description) ||
+      text(doc.description || row.description || row.documentation);
     const parameters = array(args).slice(0, 64).map(arg => {
-      const note = array(doc.params).find(p => p?.name === arg?.name);
+      const note = array(native?.params ?? doc.params).find(p => p?.name === arg?.name);
       const options = array(note?.values).map(v => text(v?.name) + " = " + text(v?.value)).join(", ");
       return {
         name: text(arg?.name, 160), type: text(arg?.type, 1024),
-        description: [text(note?.description || arg?.description), options].filter(Boolean).join(" · "),
+        description: [text(entry?.params?.[arg?.name]) || text(note?.description || arg?.description), options].filter(Boolean).join(" · "),
       };
     });
-    const returns = text(doc.returns || row.returns);
+    const returns = text(entry?.returns) || text(native?.returns) || text(doc.returns || row.returns);
     const signature = text(row.signature) || name + "(" +
       parameters.map(p => p.name + ": " + p.type).join(", ") + ")" +
       (!result || result === "()" ? "" : " → " + result);
-    const record = {section, name, signature, description, origin, scope};
+    const record = {section, name, signature, description, origin, scope,
+      example:text(entry?.example), auth:text(native?.auth || doc.auth), emits:text(native?.emits || doc.emits)};
     if (args === undefined) types.push(record);
     else methods.push({...record, parameters, result, returns});
   }
@@ -97,7 +103,9 @@ function inspect(release) {
       const raw = JSON.parse(read(files.get(origin)));
       const schema = raw?.schema || raw;
       const role = text(schema?.service, 32);
-      if (role !== account && !role.startsWith(account + "+")) continue;
+      const auxiliary = /^[a-z][a-z0-9-]{0,23}$/.test(role) && origin === "schema/" + role + ".json" &&
+        files.has("interfaces/" + role + "/service.schema.json");
+      if (!auxiliary && role !== account && !role.startsWith(account + "+")) continue;
       checkExpansion(schema);
       const api = serviceAPI(schema);
       const fmt = typesFor(schema);
@@ -106,6 +114,12 @@ function inspect(release) {
         const value = type?.value;
         const record = value?.Type ? nodes.get(value.Type.type) : value;
         return array(record?.Object?.members).map(p => ({name:p.name, type:fmt.format(p.type)}));
+      }
+      if (origin.endsWith(".ui-events.json")) {
+        for (const event of array(schema.events)) {
+          add("UI events",event,origin,fields(event.type),"",{},role);
+        }
+        continue;
       }
       for (const item of api.actions) {
         const action = schema.actions[item.name];

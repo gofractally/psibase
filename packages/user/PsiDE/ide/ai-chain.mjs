@@ -1,3 +1,4 @@
+import { buildThreads } from "./build-jobs.mjs";
 // One disposable ledger per agent run. The controller is outside the iframe.
 // Tool requests and frame requests never share IDs or authority.
 import { compileQuery, loadSchema, readAnswer } from "./sdk/pql/pql.js";
@@ -148,7 +149,7 @@ export function createAgentChain(progress = () => {}, spawn = worker) {
       await control({ type: "start", user }, signal);
     }
     try {
-      node.postMessage({ seq: ++serial, files: tree, nativePreview: true });
+      node.postMessage({ seq: ++serial, files: tree, nativePreview: true, buildThreads: buildThreads() });
       await until(() => built, signal, 480000);
       const { account, files } = built;
       const names = [account, account + "+1"];

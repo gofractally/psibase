@@ -1,3 +1,4 @@
+import { buildThreads } from "./build-jobs.mjs";
 // The test runner gets a disposable worker, with no broker or signer.
 export function runChain(script, signal) {
   return new Promise((resolve, reject) => {
@@ -21,6 +22,6 @@ export function runChain(script, signal) {
       else resolve(data.chainReport);
     };
     worker.onerror = e => { stop(); reject(Error(e.message || "Unable to start test worker")); };
-    worker.postMessage({runChain: true, script});
+    worker.postMessage({runChain: true, script, buildThreads: buildThreads()});
   });
 }

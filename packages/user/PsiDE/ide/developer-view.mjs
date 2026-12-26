@@ -25,7 +25,7 @@ export function forkIssue(release) {
     if (project.components && !Array.isArray(project.components))
       return "This project uses an unsupported component manifest.";
     if (project.selfHost && (project.selfHost.format !== 1 ||
-        !["git", "github", "pside"].includes(project.selfHost.app)))
+        !["git", "github", "pside", "appstore"].includes(project.selfHost.app)))
       return "This project requires a different version of PsiDE.";
   } catch {
     return "This source is available for inspection but has an unsupported project layout.";
@@ -81,6 +81,8 @@ export async function forkRelease(release, next) {
   const issue = forkIssue(release);
   if (issue) throw Error(issue);
   const { account, cid, source, manifest } = release;
+  if (release.project?.selfHost?.app === "appstore")
+    throw Error("Network publishing is tied to @appstore. Open the source in PsiDE to edit and test locally.");
   if (!appAccount(next) || next === account)
     throw Error("Choose a different account starting with a lowercase letter. Use up to 24 letters, numbers or hyphens.");
   const initial = manifest?.snapshot
@@ -128,6 +130,10 @@ export function attachDeveloper({ network, open, readRelease = inspectRelease })
     body.append(tag, title);
     if (item.description) markdown(body, item.description);
     body.append(sig);
+    for (const [label,content] of [["Who can call",item.auth],["Notifications",item.emits]]) {
+      if (content) { body.append(node("h4",label)); markdown(body,content); }
+    }
+    if (item.example) body.append(node("h4","Example"),node("pre",item.example));
     if (!isMethod) return;
     const fields = node("dl","");
     fields.className = "dev-fields";
@@ -144,7 +150,7 @@ export function attachDeveloper({ network, open, readRelease = inspectRelease })
       for (const p of item.parameters) field(p.name,p.type,p.description);
       body.append(fields);
     }
-    if (item.section !== "Events") {
+    if (!item.section.endsWith("Events") && item.section !== "UI events") {
       body.append(node("h4","Returns"));
       const result = item.result;
       body.append(!result || result === "()" || result === "void"
@@ -187,7 +193,7 @@ export function attachDeveloper({ network, open, readRelease = inspectRelease })
         label = item.name;
         if (item.scope?.startsWith(release.account + "+")) detail = "@" + item.scope;
         group = item.section;
-        match = [item.name,item.section,item.scope,item.signature,item.description,item.returns,
+        match = [item.name,item.section,item.scope,item.signature,item.description,item.returns,item.auth,item.emits,item.example,
           ...((item.parameters || []).map(p => p.description))].join(" ");
       } else {
         const short = item.replace(/^source\//,"");

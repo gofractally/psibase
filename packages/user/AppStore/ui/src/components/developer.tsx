@@ -80,6 +80,9 @@ function Description({ entry, selectType, types }: { entry: Method | ApiType; se
     return <div className="dev-definition">
         <pre>{value(entry.signature)}</pre>
         {entry.description && <Markdown text={entry.description} />}
+        {entry.auth && <><h4>Who can call</h4><Markdown text={entry.auth} /></>}
+        {entry.emits && <><h4>Notifications</h4><Markdown text={entry.emits} /></>}
+        {entry.example && <><h4>Example</h4><pre>{entry.example}</pre></>}
         {"parameters" in entry && <>
             {entry.parameters.length > 0 && <>
                 <h4>Parameters</h4>
@@ -180,22 +183,23 @@ function Changes({ release, previous }: { release: Release; previous: Revision }
     </div>;
 }
 
-const Repository = ({ result }: { result: Result }) => {
+const Repository = ({ result, source }: { result: Result; source: string }) => {
     const { repository: repo, paths } = result.release;
     const [term,setTerm] = useState("");
-    const name = repo.url.replace(/^https:\/\//, "");
+    const url = repo.url || source;
+    const name = url.replace(/^https:\/\//, "");
     const rows = paths.filter(p => p.toLowerCase().includes(term.toLowerCase()));
     const [limit, setLimit] = useState(50);
     return <>
         <h3>Git repository</h3>
-        {repo.url && (linkHost(repo.url) ? <a href={repo.url} rel="noopener noreferrer nofollow" target="_blank" className="text-primary inline-flex items-center gap-2 underline">{name}<ExternalLink size={14}/></a> : <p>{repo.url}</p>)}
+        {url && (linkHost(url) ? <a href={url} rel="noopener noreferrer nofollow" target="_blank" className="text-primary inline-flex items-center gap-2 underline">{name}<ExternalLink size={14}/></a> : <p>{url}</p>)}
         {repo.path && <p className="dev-note">{repo.path}</p>}
         <dl>{repo.commit && <div><dt>Publisher commit</dt><dd><code>{repo.commit}</code></dd></div>}
             {repo.head && <div><dt>Snapshot commit</dt><dd><code>{repo.head}</code></dd></div>}
             <div><dt>Release ID</dt><dd><code data-testid="release-id">{result.release.cid}</code></dd></div>
         </dl>
         {paths.length ? <>
-            <p className="dev-note">The publisher names the upstream commit. Verify in PsiDE rebuilds the included source and checks the release bytes.</p>
+            <p className="dev-note">Verify in PsiDE rebuilds the included source and checks the release bytes.</p>
             <div className="dev-search"><Search size={17}/><input type="search" aria-label="Find source files" placeholder="Find source files" value={term} onChange={e => {setTerm(e.target.value);setLimit(50);}} /></div>
             {rows.slice(0,limit).map(p => <Raw key={p} path={p} read={result.read}/>)}
             {rows.length > limit && <button type="button" className="text-primary underline" onClick={()=>setLimit(limit+50)}>Show more files</button>}
@@ -268,7 +272,9 @@ export const Developer = ({ page }: { page: AppPage }) => {
                         <code>{short(item.version)}</code><ChevronRight size={16}/>
                     </button>)}
                 </>}
-                {tab===3 && <Repository result={result}/>}
+                {tab===3 && <Repository result={result}
+                    source={release.cid === release.latest && listingId(page) === release.cid ? page.source : ""}
+                />}
             </div>}
     </div>;
 };
