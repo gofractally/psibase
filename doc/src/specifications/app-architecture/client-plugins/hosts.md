@@ -135,7 +135,9 @@ does `read_file`'s.
    them, so a body it could not read as a list goes to the plugin unchanged. A 200 is the
    list when the MEDIA TYPE of its content type is `application/octet-stream`: the part
    before the first `;`, trimmed, letters' case not counted, as HTTP has it; the not-bytes
-   sentence quotes the content type as it came. No bytes,
+   sentence quotes the content type as it came, and one that is EMPTY or only spaces is said
+   as `(no content type)` by every host, never as `()`: a browser's host cannot tell an empty
+   header from a missing one. No bytes,
    answered so, ARE an answer: the empty list is the node's to say. Anything else FAILS the
    call, with the kind `host` (the host could not get what was asked), in words: for another
    status, the status and the node's own words (404: the node has no such path); for a 200

@@ -95,6 +95,15 @@ describe("the list of key checkers as the host is given it (deps.ts `keyCheckers
         expect(await cameTo(untyped.read())).toBe("FAILED host: the node did not say which code checks a key: its answer is not bytes (no content type)");
     });
 
+    it("a content type that is empty, or only spaces, is said as `no content type`, never as `()`: an empty header is not told from a missing one", async () => {
+        // (The header is handed AS IT STANDS: a `Response` would have trimmed it before anybody read it.)
+        const typedAs = (type: string) => ({ status: 200, headers: { get: () => type } }) as unknown as Response;
+        const empty = await node(() => typedAs(""));
+        expect(await cameTo(empty.read())).toBe("FAILED host: the node did not say which code checks a key: its answer is not bytes (no content type)");
+        const spaces = await node(() => typedAs("  "));
+        expect(await cameTo(spaces.read())).toBe("FAILED host: the node did not say which code checks a key: its answer is not bytes (no content type)");
+    });
+
     it("a node that was not reached fails and says why", async () => {
         const n = await node(() => {
             throw new TypeError("Failed to fetch");

@@ -70,14 +70,16 @@ export const loadBroker = (url: string): Promise<WebAssembly.Module> => {
  * never from its words:
  *  - the node ANSWERED with another status (404: it has no such path): the status, and the node's own words as
  *    any refused query's are read (refused-query.ts);
- *  - it answered 200 as something that is not bytes: the content type it came as;
+ *  - it answered 200 as something that is not bytes: the content type it came as. One that is missing, empty
+ *    or only spaces is said as `no content type`, never as `()`: a browser hands an empty header and a missing
+ *    one alike, so no host tells them apart;
  *  - it was NOT REACHED (nothing is carried): why, in the words of what was thrown.
  */
 const checkersNotRead = (e: unknown): string => {
     const not = "the node did not say which code checks a key";
     const answered = e as Partial<NotTheCheckers> | null | undefined;
     if (typeof answered?.status !== "number") return failure("host", `${not}: it was not reached (${String((e as Error)?.message ?? e)})`);
-    if (answered.status === 200) return failure("host", `${not}: its answer is not bytes (${answered.type || "no content type"})`);
+    if (answered.status === 200) return failure("host", `${not}: its answer is not bytes (${answered.type?.trim() ? answered.type : "no content type"})`);
     const words = Array.from(failedAnswer(answered.status, answered.said ?? "").words).slice(0, QUERY_WORDS_SHOWN).join("");
     return failure("host", `${not} (${answered.status})${words ? `: ${words}` : ""}`);
 };
