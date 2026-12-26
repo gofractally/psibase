@@ -973,7 +973,7 @@ pub mod service {
             // THE NODE'S CHECK AT THE PUT IS THE ONE THAT HOLDS THE FORM:
             // it is made of every put, whoever writes. This call of the
             // same function cannot fail while the arms above are right
-            // (each leaves a row that is in the form in the form), and no
+            // (each leaves in the form a row that was in the form), and no
             // test reaches its refusal. It stays as the guard of those
             // arms: a fault made in them ends here, in the rule's words,
             // before this service asks the node for such a row.
