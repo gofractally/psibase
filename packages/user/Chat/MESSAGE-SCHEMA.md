@@ -85,7 +85,7 @@ Chat's types (`core/src/schema.rs`, app `chat`, version 3):
 | `knock`, `welcome` | clear | signed with the sender's chain-registered key; no content (§9) |
 | `room-line` | clear | a public room's line: signed by its author, readable by anyone by design |
 | `room-note` | clear | a note on a message of a public room (it is taken back; it is the pinned one, or none is): signed by its author, readable by anyone by design. The signature says who wrote the note, not that they may: what a device believes of a line or a note, and passes on, is decided in `core/src/room.rs` |
-| `room-ask`, `room-answer` | clear | one device's ask of another for a public room's earlier messages, and the answer. Unsigned, because nothing is believed for their sake: every line and note in an answer is signed by its own author and judged by the asker like any other, the asker takes only what it asked for, and what an answer says beyond them (that it left nothing out, that the room starts there) is one peer's word |
+| `room-ask`, `room-answer` | clear | one device's ask of another for a public room's earlier messages, or for the notes made while it was away, and the answer. Unsigned, because nothing is believed for their sake: every line and note in an answer is signed by its own author and judged by the asker like any other, the asker takes only what it asked for, and what an answer says beyond them (that it left nothing out, that the room starts there) is one peer's word |
 | `hello`, `proof` | clear | the channel handshake; they carry public keys and proofs only |
 | `part`, `typing`, `ack`, `call`, `call-offer`, `call-answer`, `call-bind`, `summary`, `have`, `want`, `fetched`, `state` | clear in the envelope | only ever on an already encrypted channel between two verified ends (the carrier rule below) |
 
@@ -136,6 +136,15 @@ line ends by its writer's own wish, 0 for none of its own; when a line ends is o
 **Version 3** adds `room-ask` and `room-answer`: two more names, as the rule says, and the call `earlier` that
 pairs them. Every envelope Chat packs says version 3 from then on. `room-line` and `room-note` did not change
 with it: a room's name is one type in the Rust code now (`RoomName`), and it packs as the text it was.
+
+**One more change in place, for the same reason.** No client has ever sent a `room-ask` (§7): there is no older
+one and no older answerer of one, and the number stays 3. No field of `room-ask` or `room-answer` changed and
+both pack as they did. What changed is what one value says: `most` 0 with a range is AN ASK FOR NOTES ALONE, by
+which a device that was away asks for the notes made since. It is answered with no line and with the notes
+inside the range the newest first, whatever they say, a note's place being its time and then its id; an answer
+of 65 notes may have more under the last, and the asker asks that peer on from there. Before, such an ask was
+answered with the notes in the order of their kinds, which cannot be asked on (`ROOMS-DESIGN.md` section 12; the
+rule is in `core/src/held.rs`).
 
 ## 6. What the dock checks — STRICT OR WARN AWAITS THE OWNER
 

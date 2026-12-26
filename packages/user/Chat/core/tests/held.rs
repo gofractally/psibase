@@ -2,7 +2,8 @@
 //! passed on, the bound and the edge, lines taken back and deletes that
 //! come before their lines, the pin, the end, what a page reads, and that
 //! the value made again from its rows is the value; then asking for a
-//! room's earlier messages, answering, and an answer taken.
+//! room's earlier messages, answering, and an answer taken; and the
+//! ceiling, with the round of asking for the notes made since.
 
 mod common;
 use chat_core::clear::{
@@ -2266,5 +2267,678 @@ fn the_floor_comes_down_only_to_a_line_that_is_held_and_came_in_its_turn() {
             ],
             [(vec![], vec![KEPT]), (vec![], vec![KEPT])]
         )
+    );
+}
+
+// --------------------------------- the ceiling, and the notes made since
+
+/// Above every place: where a round's first ask ends.
+const LAST: RoomKey = ALL.1;
+
+/// The ask for the notes alone that stand from the time `after_ms` on, under the place `before`.
+fn notes_ask(after_ms: u64, before: RoomKey) -> RoomAsk {
+    let after = RoomKey {
+        at_ms: after_ms,
+        id: [0; 16],
+    };
+    asks(&[], Some((Some(after), before)), 0)
+}
+
+/// A note's place among the notes: its time, and then its id.
+fn place(note: &RoomNote) -> RoomKey {
+    RoomKey {
+        at_ms: note.note.at_ms,
+        id: note_id(note),
+    }
+}
+
+/// A delete, by its own author, of a line that nobody ever wrote (`n` tells two of one time apart): any member
+/// can sign as many as it likes, and each is believed. `signed`: by its author; else by nobody.
+fn made_up(who: &Who, at_ms: u64, n: u8, signed: bool) -> RoomNote {
+    let mut bytes = [n; 32];
+    bytes[..8].copy_from_slice(&at_ms.to_le_bytes());
+    let what = RoomNoteWhat::Delete(RoomDelete {
+        id: room_line_id_of(who.account, &bytes),
+        signed: Some(bytes),
+    });
+    if signed {
+        return note(who, at_ms, what);
+    }
+    RoomNote {
+        note: RoomNoteSigned {
+            room: lobby().clone(),
+            author: who.account,
+            author_version: who.version,
+            at_ms,
+            what,
+        },
+        sig: [0; 64],
+    }
+}
+
+/// A device that was away, and the peer that was there. Both hold five lines of alice. Then carol took line 2
+/// back and pinned line 4, and of the two only the peer was there to take her notes. Carol is nobody's peer.
+struct Away {
+    device: Device,
+    peer: Device,
+    made: BTreeMap<u16, RoomLine>,
+    gone: RoomNote,
+    pinning: RoomNote,
+}
+
+fn away() -> Away {
+    let carol = who(3);
+    let admin = reads(&carol, RIGHT_DELETE | RIGHT_PIN);
+    let made = chain(5, &[]);
+    let device = Device::holding(16, false, &made, &[1, 2, 3, 4, 5]);
+    let mut peer = Device::holding(16, false, &made, &[1, 2, 3, 4, 5]);
+    let gone = delete(&carol, NOW - 20 * S, id(&made[&2]));
+    let pinning = pin(&carol, NOW - 10 * S, Some(id(&made[&4])));
+    for note in [&gone, &pinning] {
+        peer.note(note, &admin, Live, note.note.at_ms);
+    }
+    Away {
+        device,
+        peer,
+        made,
+        gone,
+        pinning,
+    }
+}
+
+/// The answer that holds these notes and nothing else.
+fn noting(notes: &[&RoomNote]) -> RoomAnswer {
+    RoomAnswer {
+        notes: notes.iter().map(|note| (*note).clone()).collect(),
+        ..nothing(false)
+    }
+}
+
+impl Device {
+    /// Takes the answer of peer `from` to an ask for notes: what became of its notes, and what is asked of that
+    /// peer next.
+    fn noted(
+        &mut self,
+        ask: &RoomAsk,
+        answer: &RoomAnswer,
+        from: u32,
+    ) -> (Vec<Outcome>, Option<RoomAsk>) {
+        let took = self.room.take_answer(ask, answer, from, NOW, everyone);
+        self.write(took.writes);
+        (took.notes, took.more)
+    }
+
+    /// Asks `peer`, whose number is `from`, this, and then whatever each of its answers says to ask it next:
+    /// the asks, in their order. (No more than 200: asking without an end shows as that number.)
+    fn notes_of(&mut self, peer: &Device, ask: RoomAsk, from: u32) -> Vec<RoomAsk> {
+        let mut asked = vec![];
+        let mut next = Some(ask);
+        while let Some(ask) = next.take().filter(|_| asked.len() < 200) {
+            let answer = peer.room.answer(&ask, 0, NOW, WAIT).unwrap();
+            next = self.noted(&ask, &answer, from).1;
+            asked.push(ask);
+        }
+        asked
+    }
+}
+
+#[test]
+fn a_round_asks_once_for_the_notes_alone_and_none_begins_with_nobody_to_ask() {
+    let mut device = away().device;
+    // With nobody to ask, nothing is asked and no round begins. Then, once: the notes alone (it asks for no
+    // line), from the beginning, since this device has no ceiling yet. The round that was begun asks no more.
+    assert_eq!(
+        [
+            device.room.ask_notes(0),
+            device.room.ask_notes(2),
+            device.room.ask_notes(2)
+        ],
+        [None, Some(notes_ask(0, LAST)), None]
+    );
+}
+
+#[test]
+fn a_peer_that_kept_the_notes_made_since_gives_them_the_newest_first_and_no_line() {
+    let Away {
+        peer,
+        gone,
+        pinning,
+        ..
+    } = away();
+    // Five lines of the peer stand where the ask reaches: it asks for none, and none is given. The two notes are
+    // all the peer has there, and it says so.
+    assert_eq!(
+        peer.room.answer(&notes_ask(0, LAST), 0, NOW, WAIT),
+        Some(noting(&[&pinning, &gone]))
+    );
+}
+
+#[test]
+fn a_delete_and_a_pin_made_while_a_device_was_away_are_taken_from_a_peer_that_is_not_the_author() {
+    let Away {
+        mut device,
+        made,
+        gone,
+        pinning,
+        ..
+    } = away();
+    let ask = device.room.ask_notes(1).unwrap();
+    // The answer is the peer's. The notes are carol's, and are judged as hers, by her key and her rights as the
+    // caller read them from the chain: line 2 is read no more, and line 4 is the pinned one. Fewer notes than
+    // an answer holds: nothing more is asked of this peer.
+    assert_eq!(
+        (
+            device.noted(&ask, &noting(&[&pinning, &gone]), 0),
+            device.shown(NOW),
+            device.pinned(NOW)
+        ),
+        (
+            (vec![KEPT, KEPT], None),
+            vec![1, 3, 4, 5],
+            Some((id(&made[&4]), Some(4)))
+        )
+    );
+}
+
+#[test]
+fn the_ceiling_rises_when_a_peer_is_done_to_the_newest_note_it_gave_less_the_judges_window() {
+    let Away {
+        mut device,
+        gone,
+        pinning,
+        ..
+    } = away();
+    let ask = device.room.ask_notes(1).unwrap();
+    device.noted(&ask, &noting(&[&pinning, &gone]), 0);
+    // The pin note is the newer of the two. The ceiling is written in the head; and when a peer comes that was
+    // not asked, the round that begins asks from there.
+    let ceiling = pinning.note.at_ms - ROOM_LIVE_WINDOW_MS;
+    device.room.peer_came();
+    assert_eq!(
+        (device.head().ceiling, device.room.ask_notes(1)),
+        (Some(ceiling), Some(notes_ask(ceiling, LAST)))
+    );
+}
+
+#[test]
+fn the_value_made_again_from_its_rows_has_the_ceiling_and_begins_a_round_from_it() {
+    let Away {
+        mut device,
+        gone,
+        pinning,
+        ..
+    } = away();
+    let ask = device.room.ask_notes(1).unwrap();
+    device.noted(&ask, &noting(&[&pinning, &gone]), 0);
+    let written = device
+        .head()
+        .ceiling
+        .map(|ceiling| notes_ask(ceiling, LAST));
+    // THE CEILING IS WRITTEN, the round is not: the value made again from the rows is the value, has asked
+    // nothing, and asks from the ceiling. The value that began its round asks no more.
+    let mut again = HeldRoom::from_rows(lobby(), device.stored()).unwrap();
+    assert_eq!(
+        (
+            written.is_some(),
+            again.rows() == device.room.rows(),
+            again.ask_notes(1),
+            device.room.ask_notes(1)
+        ),
+        (true, true, written, None)
+    );
+}
+
+#[test]
+fn the_ceiling_does_not_rise_on_a_word_that_nothing_is_new_nor_for_a_note_that_is_not_believed() {
+    let Away {
+        mut device, gone, ..
+    } = away();
+    let ask = device.room.ask_notes(2).unwrap();
+    // Peer 0 came back when this device did and has nothing to give: it is done, and gave nothing. Peer 1 gives
+    // the delete under a signature that is not carol's: it is done too, and what it gave is not believed.
+    let forged = RoomNote {
+        sig: [7; 64],
+        ..gone
+    };
+    let took = [
+        device.noted(&ask, &nothing(false), 0),
+        device.noted(&ask, &noting(&[&forged]), 1),
+    ];
+    let unsigned = Outcome::Dropped(Dropped::Unsigned(ClearError::BadSignature));
+    // The ceiling is where it was: the peer that has the notes, when it comes, is asked from the beginning.
+    device.room.peer_came();
+    assert_eq!(
+        (took, device.head().ceiling, device.room.ask_notes(1)),
+        (
+            [(vec![], None), (vec![unsigned], None)],
+            None,
+            Some(notes_ask(0, LAST))
+        )
+    );
+}
+
+#[test]
+fn more_notes_than_an_answer_holds_are_asked_on_of_the_peer_that_gave_them_until_all_have_come() {
+    let carol = who(3);
+    let admin = reads(&carol, RIGHT_DELETE);
+    // The device and its peer hold 200 lines. While the device is away an administrator takes back every one.
+    let made = chain(200, &[]);
+    let all: Vec<u16> = (1..=200).collect();
+    let mut device = Device::holding(256, false, &made, &all);
+    let mut peer = Device::holding(256, false, &made, &all);
+    for n in 1..=200 {
+        let gone = delete(&carol, NOW - 300 * S + n as u64 * S, id(&made[&n]));
+        peer.note(&gone, &admin, History, NOW);
+    }
+    // Answers of 65, 65, 65 and 5 notes: after each full one the same peer is asked on, and after the last no
+    // more. The device reads none of the 200 lines. The ceiling rises when the peer is done, by the newest note
+    // of all it gave, which came in the first of its four answers.
+    let first = device.room.ask_notes(1).unwrap();
+    let asked = device.notes_of(&peer, first, 0);
+    let newest = NOW - 100 * S;
+    assert_eq!(
+        (asked.len(), device.shown(NOW), device.head().ceiling),
+        (4, vec![], Some(newest - ROOM_LIVE_WINDOW_MS))
+    );
+}
+
+#[test]
+fn an_answer_that_is_cut_passes_by_no_delete_of_a_line_that_its_giver_never_held() {
+    let carol = who(3);
+    let admin = reads(&carol, RIGHT_DELETE);
+    // The device holds 75 lines; its peer held 70 of them. All 75 were taken back while the device was away: the
+    // peer has 70 delete notes with its slots and, of the lines it never held, the 5 newest as marks.
+    let made = chain(75, &[]);
+    let (all, most): (Vec<u16>, Vec<u16>) = ((1..=75).collect(), (1..=70).collect());
+    let mut device = Device::holding(128, false, &made, &all);
+    let mut peer = Device::holding(128, false, &made, &most);
+    for n in 1..=75 {
+        let gone = delete(&carol, NOW - 300 * S + n as u64 * S, id(&made[&n]));
+        peer.note(&gone, &admin, History, NOW);
+    }
+    // The peer's first answer is cut: 65 notes of 75. Were they in it by their kind, the cut would fall among
+    // the deletes of held lines, the next ask would begin under it, and the 5 marks, dated above it, would never
+    // come. By their places the marks are its first five, and the device reads none of the 75 lines.
+    let first = device.room.ask_notes(1).unwrap();
+    let asked = device.notes_of(&peer, first, 0);
+    assert_eq!(
+        (peer.count("mark"), asked.len(), device.shown(NOW)),
+        (5, 2, vec![])
+    );
+}
+
+#[test]
+fn a_peer_that_gives_a_full_answer_every_time_is_asked_62_times_in_a_round_and_then_left() {
+    let mallory = who(2);
+    let mut device = Device::new(8, false);
+    // MADE-UP WORK. The peer answers every ask with 65 deletes of lines nobody wrote, a millisecond apart, the
+    // newest just under where the ask ends. Its first two answers are signed (any member can sign such notes:
+    // they are believed, and fill the marks to their bound and no further); the others are signed by nobody.
+    let mut next = device.room.ask_notes(1);
+    let mut answers = 0;
+    while let Some(ask) = next.take().filter(|_| answers < 200) {
+        let before = ask.range.unwrap().before.at_ms.min(NOW);
+        let notes = (1..=MAX_ANSWER_NOTES as u64)
+            .map(|n| made_up(&mallory, before - n, 0, answers < 2))
+            .collect();
+        let answer = RoomAnswer {
+            notes,
+            whole: false,
+            ..nothing(false)
+        };
+        // The first three answers are handed in twice, as by a caller that first had to read of a writer: an
+        // answer counts once.
+        if answers < 3 {
+            device.noted(&ask, &answer, 0);
+        }
+        next = device.noted(&ask, &answer, 0).1;
+        answers += 1;
+    }
+    // THE BOUND: as many answers as give every note that a device can hold, and after them the peer is left.
+    assert_eq!(
+        (answers, ROOM_NOTE_PAGES, device.count("mark")),
+        (62, 62, 8)
+    );
+}
+
+#[test]
+fn a_peer_that_is_cut_off_after_a_full_answer_leaves_the_ceiling_where_it_was() {
+    let mallory = who(2);
+    let mut device = Device::new(8, false);
+    let ask = device.room.ask_notes(1).unwrap();
+    // A full answer of notes that are believed. More may lie under them: the peer is asked on, from where the
+    // round began and under the place of the lowest note it gave. It never answers that. It was not done, so
+    // the ceiling has not risen for what it gave.
+    let notes: Vec<RoomNote> = (1..=MAX_ANSWER_NOTES as u64)
+        .map(|n| made_up(&mallory, NOW - n, 0, true))
+        .collect();
+    let lowest = place(&notes[MAX_ANSWER_NOTES - 1]);
+    let answer = RoomAnswer {
+        notes,
+        whole: false,
+        ..nothing(false)
+    };
+    assert_eq!(
+        (device.noted(&ask, &answer, 0).1, device.head().ceiling),
+        (Some(notes_ask(0, lowest)), None)
+    );
+}
+
+#[test]
+fn an_answer_by_a_peer_that_was_not_asked_is_taken_and_counted_for_nothing() {
+    let Away {
+        mut device,
+        gone,
+        pinning,
+        ..
+    } = away();
+    // Two peers were asked: their numbers are 0 and 1. An answer comes as peer 5's. Its notes are taken, each
+    // for its own sake; the ceiling does not rise for it.
+    let ask = device.room.ask_notes(2).unwrap();
+    assert_eq!(
+        (
+            device.noted(&ask, &noting(&[&pinning, &gone]), 5),
+            device.head().ceiling
+        ),
+        ((vec![KEPT, KEPT], None), None)
+    );
+}
+
+#[test]
+fn a_round_counts_the_answers_of_at_most_64_peers() {
+    let Away {
+        mut device, gone, ..
+    } = away();
+    // A hundred peers are there. Those a round counts have the numbers 0 to 63: for the answer of peer 64 the
+    // ceiling does not rise, and for the same answer of peer 63 it does.
+    let ask = device.room.ask_notes(100).unwrap();
+    let mut ceiling_after = |from: u32| {
+        device.noted(&ask, &noting(&[&gone]), from);
+        device.head().ceiling
+    };
+    assert_eq!(
+        (ROOM_ASK_PEERS, [ceiling_after(64), ceiling_after(63)]),
+        (64, [None, Some(gone.note.at_ms - ROOM_LIVE_WINDOW_MS)])
+    );
+}
+
+#[test]
+fn the_ceiling_rises_for_a_note_that_was_believed_and_changed_nothing() {
+    let Away {
+        mut device,
+        made,
+        gone,
+        ..
+    } = away();
+    let carol = who(3);
+    // The device has a newer delete of line 2 already. A peer gives the older one. It is carol's and she may:
+    // the judge believes it. It changes nothing, since the newer note holds, and the ceiling rises by it.
+    let newer = delete(&carol, NOW - 5 * S, id(&made[&2]));
+    device.note(&newer, &reads(&carol, RIGHT_DELETE), History, NOW);
+    let ask = device.room.ask_notes(1).unwrap();
+    assert_eq!(
+        (
+            device.noted(&ask, &noting(&[&gone]), 0).0,
+            device.head().ceiling
+        ),
+        (
+            vec![Outcome::Left(Why::Older)],
+            Some(gone.note.at_ms - ROOM_LIVE_WINDOW_MS)
+        )
+    );
+}
+
+#[test]
+fn an_answer_to_an_ask_that_is_not_of_the_round_is_taken_and_counted_for_nothing() {
+    let Away {
+        mut device,
+        gone,
+        pinning,
+        ..
+    } = away();
+    // AN ASK OF AN EARLIER ROUND. Peer 0 answers the first round with the delete, and the ceiling rises by it. A
+    // peer comes, and a round begins from there. Then the answer of peer 1 to the FIRST round's ask comes in,
+    // late, with the pin note: the note is taken, and the ceiling does not rise by it.
+    let first = device.room.ask_notes(2).unwrap();
+    device.noted(&first, &noting(&[&gone]), 0);
+    device.room.peer_came();
+    let second = device.room.ask_notes(2);
+    let late = (
+        device.noted(&first, &noting(&[&pinning]), 1),
+        device.head().ceiling,
+    );
+    // AN ASK FOR LINES over the very stretch of a round's ask is no ask of the round either.
+    let mut other = away().device;
+    let round = other.room.ask_notes(1).unwrap();
+    let for_lines = RoomAsk { most: 10, ..round };
+    let lines = (
+        other.noted(&for_lines, &noting(&[&pinning, &gone]), 0),
+        other.head().ceiling,
+    );
+    let rose = gone.note.at_ms - ROOM_LIVE_WINDOW_MS;
+    assert_eq!(
+        (second, late, lines),
+        (
+            Some(notes_ask(rose, LAST)),
+            ((vec![KEPT], None), Some(rose)),
+            ((vec![KEPT, KEPT], None), None)
+        )
+    );
+}
+
+#[test]
+fn an_answer_is_not_counted_for_the_round_until_the_caller_knows_of_every_writer_in_it() {
+    let Away {
+        mut device, gone, ..
+    } = away();
+    let (mallory, carol) = (who(2), who(3));
+    // The answer holds carol's delete and an older note of mallory, of whom the caller knows nothing yet. Were
+    // the ceiling to rise by carol's note now, and the caller never to hand the answer in again, mallory's note
+    // would lie under the ceiling and would not be asked for again.
+    let older = made_up(&mallory, gone.note.at_ms - 600 * S, 0, true);
+    let answer = noting(&[&gone, &older]);
+    let ask = device.room.ask_notes(1).unwrap();
+    let knows_carol = |author: Account, version: u32, at_ms: u64| {
+        everyone(author, version, at_ms).filter(|_| author == carol.account)
+    };
+    let before = (
+        device.answer_read(&ask, &answer, 0, knows_carol).0,
+        device.head().ceiling,
+    );
+    // The caller reads of mallory and hands the answer in again: now it counts.
+    let after = (device.noted(&ask, &answer, 0).0, device.head().ceiling);
+    let unknown = Outcome::Left(Why::UnknownWriter);
+    let seen = Outcome::Dropped(Dropped::Seen);
+    assert_eq!(
+        (before, after),
+        (
+            (vec![KEPT, unknown], None),
+            (
+                vec![seen, KEPT],
+                Some(gone.note.at_ms - ROOM_LIVE_WINDOW_MS)
+            )
+        )
+    );
+}
+
+#[test]
+fn a_note_outside_what_was_asked_is_not_judged_and_raises_no_ceiling() {
+    let mallory = who(2);
+    let mut device = Device::new(8, false);
+    let ask = device.room.ask_notes(1).unwrap();
+    // A full answer, and so the peer is asked on under the lowest note it gave. It answers that with one note
+    // dated a year from now, far above where the ask ends. The note was not asked for: nobody judges it, and the
+    // ceiling rises by the newest note of the first answer, as if the second had been empty.
+    let notes: Vec<RoomNote> = (1..=MAX_ANSWER_NOTES as u64)
+        .map(|n| made_up(&mallory, NOW - n, 0, true))
+        .collect();
+    let full = RoomAnswer {
+        notes,
+        whole: false,
+        ..nothing(false)
+    };
+    let more = device.noted(&ask, &full, 0).1.unwrap();
+    let far = made_up(&mallory, NOW + 365 * 24 * 3600 * S, 0, true);
+    assert_eq!(
+        (
+            device.noted(&more, &noting(&[&far]), 0),
+            device.head().ceiling
+        ),
+        (
+            (vec![Outcome::Left(Why::NotAsked)], None),
+            Some(NOW - 1 - ROOM_LIVE_WINDOW_MS)
+        )
+    );
+}
+
+#[test]
+fn an_old_pin_given_again_changes_nothing_once_a_newer_one_is_held() {
+    let carol = who(3);
+    let admin = reads(&carol, RIGHT_PIN);
+    let made = chain(3, &[]);
+    let i = |n: u16| id(&made[&n]);
+    let old = pin(&carol, NOW - 30 * S, Some(i(1)));
+    let newer = pin(&carol, NOW - 20 * S, Some(i(2)));
+    // A DEVICE THAT HOLDS THE NEWER PIN. A peer gives it the old one, which was true once: nothing changes.
+    let mut holds = Device::holding(8, false, &made, &[1, 2, 3]);
+    holds.note(&newer, &admin, History, NOW);
+    let ask = holds.room.ask_notes(1).unwrap();
+    let held = (holds.noted(&ask, &noting(&[&old]), 0).0, holds.pinned(NOW));
+    // A DEVICE THAT WAS AWAY OVER BOTH. Of a peer that gives the old one alone it takes that. The newer one,
+    // from any other peer asked, holds from then on; and the old one given again changes nothing.
+    let mut back = Device::holding(8, false, &made, &[1, 2, 3]);
+    let ask = back.room.ask_notes(2).unwrap();
+    let mut gave = |note: &RoomNote, from: u32| {
+        let took = back.noted(&ask, &noting(&[note]), from).0;
+        (took, back.pinned(NOW))
+    };
+    let came = [gave(&old, 0), gave(&newer, 1), gave(&old, 0)];
+    let (one, two) = (Some((i(1), Some(1))), Some((i(2), Some(2))));
+    let older = vec![Outcome::Left(Why::Older)];
+    assert_eq!(
+        (held, came),
+        (
+            (older.clone(), two),
+            [(vec![KEPT], one), (vec![KEPT], two), (older, two)]
+        )
+    );
+}
+
+#[test]
+fn no_line_is_taken_for_the_stretch_of_an_ask_for_notes_alone_and_none_is_in_its_turn() {
+    let (alice, carol) = (who(1), who(3));
+    let by = reads(&alice, 0);
+    let l = |n: u16| line(&alice, n, THEN + n as u64 * S, &[]);
+    // A device whose floor is at line 9. Line 3 is pinned and came for its id: it stands apart, below the floor.
+    let mut device = Device::new(8, false);
+    device.line(&l(9), &by, History, NOW);
+    let pinning = pin(&carol, NOW, Some(id(&l(3))));
+    device.note(&pinning, &reads(&carol, RIGHT_PIN), Live, NOW);
+    let wanted = device.ask(1).unwrap();
+    let brings = RoomAnswer {
+        lines: vec![l(3)],
+        ..nothing(false)
+    };
+    device.answer(&wanted, &brings, 0);
+    // A peer answers the ask for notes alone with two lines that stand where it reaches: line 3, which is held,
+    // and line 5, which is not. Neither was asked for: line 5 is not taken, and the floor does not come down
+    // to line 3.
+    let ask = device.room.ask_notes(1).unwrap();
+    let lines = RoomAnswer {
+        lines: vec![l(3), l(5)],
+        ..nothing(false)
+    };
+    let took = device.room.take_answer(&ask, &lines, 0, NOW, everyone);
+    device.write(took.writes);
+    assert_eq!(
+        (took.lines, device.shown(NOW), device.head().floor),
+        (
+            vec![Outcome::Left(Why::NotAsked); 2],
+            vec![3, 9],
+            Some(key(&l(9)))
+        )
+    );
+}
+
+#[test]
+fn of_an_answer_to_an_ask_for_notes_alone_only_the_notes_inside_its_stretch_are_taken() {
+    let mallory = who(2);
+    let at = THEN + 50 * S;
+    // Three notes of one millisecond, in the order of their ids; one dated a second before, one a second after.
+    let mut same: Vec<RoomNote> = (0..3).map(|n| made_up(&mallory, at, n, true)).collect();
+    same.sort_by_key(place);
+    let (before, after) = (
+        made_up(&mallory, at - S, 0, true),
+        made_up(&mallory, at + S, 0, true),
+    );
+    // THE STRETCH: from the time a second before on, and under the place of the middle one of the three. Dated
+    // above it, and of its millisecond at its end or above: not asked for. Of that millisecond under its end,
+    // and dated at the time it begins: taken.
+    let ask = notes_ask(at - S, place(&same[1]));
+    let answer = noting(&[&after, &same[2], &same[1], &same[0], &before]);
+    let not_asked = Outcome::Left(Why::NotAsked);
+    assert_eq!(
+        Device::new(8, false).noted(&ask, &answer, 0).0,
+        vec![not_asked, not_asked, not_asked, KEPT, KEPT]
+    );
+}
+
+/// A peer that holds four lines and six delete notes, and the notes in the order of their places, the lowest
+/// first: of lines 1 and 2, which it held, dated 0 and 2 seconds in; and of lines nobody wrote (marks), dated
+/// 1 and 3 seconds in, and two of one millisecond, 4 seconds in.
+fn kept_notes() -> (Device, Vec<RoomNote>) {
+    let (mallory, carol) = (who(2), who(3));
+    let made = chain(4, &[]);
+    let mut peer = Device::holding(16, false, &made, &[1, 2, 3, 4]);
+    let at = |seconds: u64| NOW - 60 * S + seconds * S;
+    let mut pair = vec![
+        made_up(&mallory, at(4), 0, true),
+        made_up(&mallory, at(4), 1, true),
+    ];
+    pair.sort_by_key(place);
+    let mut notes = vec![
+        delete(&carol, at(0), id(&made[&1])),
+        made_up(&mallory, at(1), 0, true),
+        delete(&carol, at(2), id(&made[&2])),
+        made_up(&mallory, at(3), 0, true),
+    ];
+    notes.extend(pair);
+    for note in &notes {
+        let by = everyone(note.note.author, note.note.author_version, note.note.at_ms).unwrap();
+        peer.note(note, &by, History, NOW);
+    }
+    (peer, notes)
+}
+
+#[test]
+fn an_ask_for_notes_alone_is_answered_newest_first_whatever_the_notes_are() {
+    let (peer, notes) = kept_notes();
+    // By their kind the two deletes of held lines would come before the four marks. They come by their places:
+    // the newest first, and of the two of one millisecond the one with the larger id first.
+    let newest_first: Vec<RoomNote> = notes.iter().rev().cloned().collect();
+    let answer = peer.room.answer(&notes_ask(0, LAST), 0, NOW, WAIT);
+    assert_eq!(
+        (
+            peer.count("gone"),
+            peer.count("mark"),
+            answer.map(|answer| answer.notes)
+        ),
+        (2, 4, Some(newest_first))
+    );
+}
+
+#[test]
+fn the_stretch_of_an_ask_for_notes_alone_is_from_a_time_on_and_under_a_place() {
+    let (peer, notes) = kept_notes();
+    let given = |after_ms: u64, before: &RoomNote| {
+        let ask = notes_ask(after_ms, place(before));
+        peer.room.answer(&ask, 0, NOW, WAIT).unwrap().notes
+    };
+    // UNDER A PLACE: under the larger of the two notes of one millisecond stand the smaller and all below it.
+    // FROM A TIME ON: the note dated at that time is inside, and under the note next above it that is all.
+    let under: Vec<RoomNote> = notes[..5].iter().rev().cloned().collect();
+    assert_eq!(
+        [given(0, &notes[5]), given(notes[2].note.at_ms, &notes[3])],
+        [under, vec![notes[2].clone()]]
     );
 }

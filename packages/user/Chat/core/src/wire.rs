@@ -51,9 +51,21 @@ pub const MAX_ROOM_ANSWER: usize = MAX_FRAME - 64;
 pub const ROOM_KEEP: u32 = 2000;
 /// The writers of a room a device keeps a rate for at once.
 pub const ROOM_RATES: usize = 4096;
-/// The peers whose answers are counted for one request for what lies
-/// below a held room's floor (`crate::held`).
+/// The peers whose answers a held room counts for one asking
+/// (`crate::held`): for one request for what lies below its floor, and
+/// for one round of asking for the notes made since. 64: who was counted
+/// is a bit each of one number; and a device has at most 16 neighbours in
+/// a room's mesh, so the bound holds no honest device back.
 pub const ROOM_ASK_PEERS: u32 = 64;
+/// The answers ONE peer is asked for in one round of asking for the notes
+/// made since (`crate::held`): as many as give every note that a device
+/// keeping `ROOM_KEEP` can hold, and no more. Such a device holds at most
+/// `ROOM_KEEP` delete notes with its slots, `ROOM_KEEP` marks and the one
+/// pin note, and an answer gives `MAX_ANSWER_NOTES` of them: 62 answers.
+/// A peer that still gives a full answer after those is making work, and
+/// is asked no more.
+pub const ROOM_NOTE_PAGES: u32 =
+    (2 * ROOM_KEEP + MAX_ANSWER_NOTES as u32) / MAX_ANSWER_NOTES as u32;
 /// The most bytes of a packed `Frame`.
 pub const MAX_FRAME: usize = 16 * 1024;
 /// The most bytes of a signalling event's data (`chat::signal`).
@@ -854,6 +866,19 @@ impl RoomRange {
     pub fn dated(&self, at_ms: u64) -> bool {
         !self.after.is_some_and(|after| at_ms < after.at_ms) && at_ms <= self.before.at_ms
     }
+
+    /// Whether a note is inside, for AN ASK FOR NOTES ALONE
+    /// (`RoomAsk::most` 0). Such an ask is given on, answer after answer,
+    /// so its notes have a place of their own: a note's time, and of two
+    /// of one time its id (`crate::clear::room_note_id`). Inside is from
+    /// the time of `after` on, and under `before` by that place. So the
+    /// ask that follows a full answer begins exactly under the last note
+    /// that answer gave: no note is given twice, and of notes of one
+    /// millisecond none is passed by.
+    pub fn noted(&self, at_ms: u64, id: &Id) -> bool {
+        !self.after.is_some_and(|after| at_ms < after.at_ms)
+            && (at_ms, *id) < (self.before.at_ms, self.before.id)
+    }
 }
 
 /// AN ASK FOR EARLIER MESSAGES OF A ROOM, from one device to another.
@@ -869,7 +894,10 @@ pub struct RoomAsk {
     /// And what stands in this stretch of the room; none: only the
     /// wanted.
     pub range: Option<RoomRange>,
-    /// The most lines to give.
+    /// The most lines to give. 0, with a stretch: AN ASK FOR NOTES ALONE,
+    /// by which a device that was away asks for the notes made since
+    /// (`crate::held`). No line is asked for by the stretch, and the
+    /// stretch is of the notes ([`RoomRange::noted`]).
     pub most: u32,
 }
 
@@ -885,6 +913,9 @@ pub struct RoomAnswer {
     /// Notes: the note that says which message is pinned; that a message
     /// asked for by its id was taken back, in the line's place; and the
     /// delete notes dated inside the stretch. At most `MAX_ANSWER_NOTES`.
+    /// To an ask for notes alone: the notes inside its stretch, the
+    /// newest first whatever they say; with `MAX_ANSWER_NOTES` of them
+    /// the answerer may hold more under the last.
     #[psio(max = 65)]
     pub notes: Vec<RoomNote>,
     /// Lines: the pinned one, those asked for by their ids, then the
@@ -958,6 +989,10 @@ pub struct RoomHead {
     /// The floor: the lowest place the device was filled down to in order
     /// (`crate::held`); none: it took nothing in order yet.
     pub floor: Option<RoomKey>,
+    /// The ceiling: the notes dated up to this time were asked for and
+    /// given (`crate::held`); none: no peer has given it a note it asked
+    /// for yet.
+    pub ceiling: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema)]
