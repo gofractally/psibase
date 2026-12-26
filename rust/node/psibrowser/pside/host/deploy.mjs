@@ -190,6 +190,7 @@ const kit = (prefix, name) => import(pathToFileURL(path.join(prefix, "lib/PsiDE"
 // need a matching service component and, like +N accounts, must be new or
 // owned by a previous installation of this very app.
 async function plan(files, prefix, platform) {
+  const { deployedCodeHash } = await kit(prefix, "code-hash");
   const { extractSchemas } = await kit(prefix, "schema");
   const { accountName } = await kit(prefix, "interface-compat");
   const { listing } = await kit(prefix, "publish");
@@ -287,7 +288,7 @@ async function plan(files, prefix, platform) {
       target,
       schema,
       server: info.server,
-      digest: hash(wasm),
+      digest: deployedCodeHash(wasm),
     });
   }
   expect(
@@ -359,7 +360,6 @@ function installation({ account, modules, server, card }, folder, cid, create) {
 async function verifyRelease({ prefix, zip, release, report }) {
   const { readTree } = await kit(prefix, "host");
   const { fingerprint } = await kit(prefix, "files");
-  const { profile } = await kit(prefix, "provenance");
   const { unpack } = await kit(prefix, "archive");
   const files = await readTree(release);
   const bundle = await fingerprint(files);
@@ -376,7 +376,8 @@ async function verifyRelease({ prefix, zip, release, report }) {
     proof = await read(path.join(starters, account + ".json"));
     expect(proof.source === await fingerprint(source), "The starter source differs from its receipt");
   } else {
-    const sdk = await read(path.join(prefix, "lib/PsiDE/sdk", profile(source) + ".lock"));
+    const { lockFile } = await kit(prefix, "sdk/toolchains");
+    const sdk = await read(path.join(prefix, "lib/PsiDE", lockFile(source)));
     expect(
       ["sdk", "profile", "format", "algorithm"].every((k) => pin[k] === sdk[k]),
       "The bundled SDK differs from the release",
@@ -405,9 +406,15 @@ async function verifyRelease({ prefix, zip, release, report }) {
 }
 
 // The editor entry point still requires the full original ZIP and verification.
-export async function deploy({ chain, release, prefix, onLog = () => {}, zip, report }) {
+export async function deploy({ chain, release, prefix, onLog = () => {}, zip, report, approval }) {
   const local = await context({ chain, prefix });
   const checked = await verifyRelease({ prefix, release, zip, report });
+  // Only an explicitly approved editor deployment may replace a network app.
+  // Keep native platform enrollment on its own signed, pinned path.
+  if (fileJson(checked.files, "source/pside.json").format === "network-v1") {
+    const { installNetwork } = await import("./network.mjs");
+    return installNetwork({ prefix, chain, api: local, ...checked, approval, onLog });
+  }
   return installRelease(local, chain, prefix, checked, onLog);
 }
 

@@ -23,6 +23,8 @@ assert.equal(panel.match(/mac\.ensure/g)?.length,2);
 assert.equal(panel.match(/import\("\.\/sdk\/deps\/common-lib\.js"\)/g)?.length,1);
 await writeFile(join(desk,"ai-panel.mjs"),Buffer.concat([entry,Buffer.from("\n"+panel)]));
 await copyFile(join(ide,"ai-client.mjs"),join(desk,"ai-client.mjs"));
+// The native installer and the CLI share Files' stored-code hash function.
+await copyFile(join(ide,"code-hash.mjs"),join(desk,"code-hash.mjs"));
 // Retain the desktop SDK's existing tool set, add bounded recovery for
 // malformed local replies with the same semantics as Home.
 const workspace=await readFile(join(desk,"ai-workspace.mjs"),"utf8");

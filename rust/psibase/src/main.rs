@@ -28,7 +28,6 @@ use psibase::{
 use regex::Regex;
 use reqwest::Url;
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
 use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
 use std::ffi::{OsStr, OsString};
@@ -209,6 +208,11 @@ struct BootArgs {
     package_source: Vec<String>,
 
     services: Vec<OsString>,
+
+    /// Seconds for preparing and submitting the initial boot transactions.
+    /// For large offline development kits on slower machines.
+    #[clap(long, value_name = "SECONDS", default_value = "120", value_parser = clap::value_parser!(u32).range(1..=600))]
+    boot_timeout: u32,
 
     /// Configure compression level for boot package file uploads
     /// (1=fastest, 11=most compression)
@@ -1445,8 +1449,6 @@ async fn boot(args: &BootArgs) -> Result<(), anyhow::Error> {
         );
     }
     let client = build_client(&args.node_args).await?;
-    let now_plus_120secs = Utc::now() + Duration::seconds(120);
-    let expiration = TimePointSec::from_chrono_floor(now_plus_120secs).unwrap();
     let mut package_registry = JointRegistry::new();
     let package_names = if args.services.is_empty() {
         vec!["DevDefault".to_string()]
@@ -1471,6 +1473,10 @@ async fn boot(args: &BootArgs) -> Result<(), anyhow::Error> {
         Some(key) => psibase::ProducerAccount::HeldByNode(key),
         None => psibase::ProducerAccount::of_key(&args.account_key),
     };
+    // Package resolution can involve fetching the whole distribution.
+    // Begin the boot window only after all inputs are available.
+    let deadline = Utc::now() + Duration::seconds(i64::from(args.boot_timeout));
+    let expiration = TimePointSec::from_chrono_floor(deadline).unwrap();
     let (boot_transactions, groups) = psibase::create_boot_transactions_as(
         &args.block_key,
         producer_account,
@@ -2176,8 +2182,10 @@ async fn stored_app_folder(
         {
             return Err(anyhow!("the code file {name} has no schema beside it: the folder {path} must hold {schema}, extracted from that wasm when it was built"));
         }
-        // (Raw .wasm: the hash setCode records is the hash of the file's bytes. Compressed code, #2480, changes this line.)
-        let hash: [u8; 32] = Sha256::digest(stored_bytes(api, client, &handle).await?).into();
+        // Files deploys the same stored representation from a saved folder
+        // as from a local upload. Its code hash is distinct from the file CID.
+        let bytes = stored_bytes(api, client, &handle).await?;
+        let hash = psibase::app_deploy::deployed_code_hash(&bytes);
         code.push((sub, name, hash));
     }
     let node_local = stored_entry(
@@ -4026,6 +4034,27 @@ async fn build_client(node_args: &NodeArgs) -> Result<reqwest::Client, anyhow::E
         .gzip(true)
         .dns_resolver(Arc::new(LocalhostResolver::new()))
         .build()?)
+}
+
+#[cfg(test)]
+mod boot_tests {
+    use super::{BasicArgs, Command, Parser};
+
+    #[test]
+    fn boot_timeout_is_opt_in_and_bounded() {
+        let parse = |extra: &[&str]| {
+            let args = ["psibase", "boot", "-p", "lab"];
+            let parsed = BasicArgs::try_parse_from(args.iter().chain(extra)).ok()?;
+            let Command::Boot(boot) = parsed.command? else {
+                return None;
+            };
+            Some(boot.boot_timeout)
+        };
+        assert_eq!(parse(&[]), Some(120));
+        assert_eq!(parse(&["--boot-timeout", "420"]), Some(420));
+        assert_eq!(parse(&["--boot-timeout", "0"]), None);
+        assert_eq!(parse(&["--boot-timeout", "601"]), None);
+    }
 }
 
 #[cfg(test)]

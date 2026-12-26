@@ -83,7 +83,9 @@ async function enroll(app) {
 async function boot() {
   chain = await startChain({
     ...config,
-    dir: join(dir, "Network"),
+    // Keep the pre-merge local chain intact. Its native table assignments
+    // cannot be reused. Workspace and hosted trust records stay in place.
+    dir: join(dir, "Network-v33"),
     onSetup: (change) => Object.assign(state, change),
   });
   await importJournals(chain);
@@ -164,6 +166,10 @@ async function nativeRequest(req, reply) {
     }
     const data = JSON.parse(Buffer.concat(chunks).toString());
     if (data.action === "status") return reply(200, state);
+    if (data.action === "githubHelp") {
+      const { openGitHubHelp } = await import("./github-help.mjs");
+      return reply(200, await openGitHubHelp(data));
+    }
     if (data.action === "clone") {
       const { clone } = await import("./actions.mjs");
       return reply(200, await clone(config, data));

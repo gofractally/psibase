@@ -61,7 +61,7 @@ for field in CFBundleName CFBundleDisplayName; do
     plutil -replace "$field" -string 'PsiDE AI Preview' "$plist"
 done
 plutil -lint "$plist" >/dev/null
-for name in main deploy starters; do
+for name in main deploy starters network github-help chain; do
     install -m 644 "$here/../host/$name.mjs" "$res/host/$name.mjs"
 done
 
@@ -118,8 +118,9 @@ console.log("Supervisor",replacement.sha256,cid);
 JS
 
 "$node" "$here/prepare-editor.mjs" "$ide" "$res/lib/PsiDE"
+"$node" "$here/desktop-sdk.mjs" "$ide" "$res/lib/PsiDE"
 "$node" "$here/platform-pack.mjs" "$res" "$ai" "$plugin" "$release" "$report"
-for file in "$res"/host/{main,deploy,starters,platform-pins}.mjs "$res"/lib/PsiDE/{ai-client,ai-panel,ai-workspace}.mjs; do
+for file in "$res"/host/{main,deploy,starters,network,github-help,chain,platform-pins}.mjs "$res"/lib/PsiDE/{ai-client,ai-panel,ai-workspace}.mjs; do
     "$node" --check "$file"
 done
 [[ ! -e "$out" && ! -L "$out" ]] || die "Output appeared while staging"

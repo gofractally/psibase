@@ -164,6 +164,7 @@ enum Msg {
     Ready(String),
     Chain(Value),
     Menu(String),
+    HomeTarget(Option<HomeTarget>),
     Failure(String),
     End,
 }
@@ -171,7 +172,39 @@ fn store(dir: &Path, name: &str) -> [u8; 16] {
     let digest = Sha256::digest(format!("PsiDE/{}/{}", dir.display(), name).as_bytes());
     digest[..16].try_into().unwrap()
 }
-fn menu(proxy: EventLoopProxy<Msg>, hosted: bool) -> Option<muda::Menu> {
+const EMPTY_APP_LABEL: &str = "Select a Project to Open in Home";
+
+#[derive(Debug, PartialEq)]
+struct HomeTarget {
+    label: String,
+    target: String,
+}
+fn menu_target(message: &Value) -> Option<HomeTarget> {
+    let target = message["target"].as_str()?;
+    let (operation, account) = target.split_once(':')?;
+    home_target(&format!("app:{account}"))?;
+    let name = message["name"].as_str()?;
+    if name.is_empty()
+        || name.chars().count() > 64
+        || name.chars().any(|c| {
+            c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
+    {
+        return None;
+    }
+    let label = match operation {
+        "app" => format!("Open {name} in Home"),
+        // The uninstalled project still requires confirmation in the build panel.
+        "build" => format!("Build and Open {name} in Home…"),
+        _ => return None,
+    };
+    Some(HomeTarget {
+        label,
+        target: target.into(),
+    })
+}
+
+fn menu(proxy: EventLoopProxy<Msg>, hosted: bool) -> Option<(muda::Menu, muda::MenuItem)> {
     use muda::accelerator::{Accelerator, Code, CMD_OR_CTRL};
     use muda::{Menu, MenuEvent, MenuItem, PredefinedMenuItem as Std, Submenu};
     let item = |id: &str, text: &str, k| {
@@ -203,6 +236,8 @@ fn menu(proxy: EventLoopProxy<Msg>, hosted: bool) -> Option<muda::Menu> {
         ],
     )
     .ok()?;
+    let open_app = item("show-app", EMPTY_APP_LABEL, Code::Digit3);
+    open_app.set_enabled(false);
     let view = if hosted {
         Submenu::with_items(
             "Network",
@@ -221,7 +256,7 @@ fn menu(proxy: EventLoopProxy<Msg>, hosted: bool) -> Option<muda::Menu> {
             &[
                 &item("editor", "Show Editor", Code::Digit1),
                 &item("show-home", "Open Local Home", Code::Digit2),
-                &item("show-app", "Open App in Home", Code::Digit3),
+                &open_app,
                 &Std::separator(),
                 &item("reload", "Reload", Code::KeyR),
                 &item("inspector", "Web Inspector", Code::KeyI),
@@ -262,7 +297,7 @@ fn menu(proxy: EventLoopProxy<Msg>, hosted: bool) -> Option<muda::Menu> {
             let _ = p.send_event(Msg::Menu(e.id().0.clone()));
         }
     })));
-    Some(m)
+    Some((m, open_app))
 }
 fn show(w: &Window) {
     w.set_visible(true);
@@ -458,6 +493,8 @@ fn development(
         .build(events)
         .map_err(|e| e.to_string())?;
     let _menu = menu(sender.clone(), false);
+    let mut active_target: Option<HomeTarget> = None;
+    let loading = sender.clone();
     let origin = std::sync::Arc::new(std::sync::OnceLock::<String>::new());
     let allowed_origin = origin.clone();
     let editor_origin = origin.clone();
@@ -473,6 +510,11 @@ fn development(
                 || allowed_origin.get().is_some_and(|s| url.starts_with(s))
         })
         .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
+        .with_on_page_load_handler(move |state, _| {
+            if let wry::PageLoadEvent::Started = state {
+                let _ = loading.send_event(Msg::HomeTarget(None));
+            }
+        })
         .with_ipc_handler(move |req| {
             if !editor_origin
                 .get()
@@ -483,6 +525,12 @@ fn development(
             let command = req.body();
             if command == "quit-ready" || home_target(command).is_some() {
                 let _ = ipc.send_event(Msg::Menu(command.clone()));
+            } else if command.len() < 1024 {
+                if let Ok(message) = serde_json::from_str::<Value>(command) {
+                    if message["type"] == "homeTarget" {
+                        let _ = ipc.send_event(Msg::HomeTarget(menu_target(&message)));
+                    }
+                }
             }
         })
         .build(&window)
@@ -651,6 +699,14 @@ fn development(
                     }
                 }
             }
+            Event::UserEvent(Msg::HomeTarget(next)) => {
+                if let Some((_, item)) = &_menu {
+                    item.set_text(next.as_ref().map_or(EMPTY_APP_LABEL, |t| t.label.as_str()));
+                    item.set_enabled(next.is_some());
+                }
+                active_target = next;
+                return;
+            }
             Event::UserEvent(Msg::Menu(s)) => s,
             _ => return,
         };
@@ -688,7 +744,7 @@ fn development(
             "open-github" => {
                 show(&window);
                 let _ = editor
-                    .evaluate_script(r#"document.querySelector('[data-start="github"]')?.click()"#);
+                    .evaluate_script(r#"if (!document.querySelector('dialog[open]')) document.querySelector('[data-start="github"]')?.click()"#);
             }
             "reload" | "inspector" => {
                 let current = local
@@ -703,14 +759,17 @@ fn development(
                 }
             }
             "show-home" | "show-app" => {
-                // Let the editor decide which project is active and whether
-                // to queue its request while the local chain is starting.
                 let script = if command == "show-app" {
-                    "if (window.psiOpenLocal) window.psiOpenLocal('app')"
+                    let Some(active) = active_target.as_ref() else {
+                        return;
+                    };
+                    // Check the menu's target again in the active editor before opening.
+                    let arg = serde_json::json!(active.target);
+                    format!("window.psiOpenLocal?.('app', {arg})")
                 } else {
-                    "if (window.psiOpenLocal) window.psiOpenLocal('home')"
+                    "window.psiOpenLocal?.('home')".to_string()
                 };
-                let _ = editor.evaluate_script(script);
+                let _ = editor.evaluate_script(&script);
             }
             _ if command.starts_with("app:") || command == "home" => {
                 let Some(url) = home_target(&command) else {
@@ -851,6 +910,30 @@ mod desktop_tests {
             "https://other.pside.test/@tickets/",
         ] {
             assert!(!home_shell(intermediate));
+        }
+    }
+
+    #[test]
+    fn project_menu_has_a_visible_valid_destination() {
+        let item = |name, target| menu_target(&serde_json::json!({"name":name, "target":target}));
+        assert_eq!(
+            item("Teams", "app:teamlab").unwrap().label,
+            "Open Teams in Home"
+        );
+        assert_eq!(
+            item("Teams", "build:teamlab").unwrap().label,
+            "Build and Open Teams in Home…"
+        );
+        for (name, target) in [
+            ("", ""),
+            ("", "app:pwp"),
+            ("Teams\n", "app:pwp"),
+            ("Fake\u{202e}name", "app:pwp"),
+            ("Teams", "other:teamlab"),
+            ("Teams", "app:x-unsafe"),
+            ("Teams", "app:foo/../pwp"),
+        ] {
+            assert!(item(name, target).is_none());
         }
     }
 
