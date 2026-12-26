@@ -1767,12 +1767,14 @@ fn a_transactions_claim_is_checked_by_the_code_its_id_names() {
 
     // A NODE'S OWN SHORTCUT. The token its pre-check of a claim leaves
     // stands for that run where nothing its outcome hangs on has changed:
-    // the same action, the same code, the same limits for proofs, and
-    // only for a run that called no other code.
+    // the same action, the same code, the same limits for proofs, and for
+    // a run that made a call each code it called, held as it was, and the
+    // chain's limit of open calls (`nested_check_reuse` has each of them,
+    // on two nodes).
     // FAULT (found by the second reading): the token stood for a run
-    // whatever it had called. A node that held it took a claim whose
-    // checker called code that was gone from the chain; a node without it
-    // refused: two honest nodes disagreeing about a block.
+    // whatever had become of the code it called. A node that held it took
+    // a claim whose checker called code that was gone from the chain; a
+    // node without it refused: two honest nodes disagreeing about a block.
     let direct = claim_of(&chain, id_of(&again), b"a proof");
     let (token, ended) = pre_check(&chain, &direct);
     assert_eq!(ended, None);
@@ -1782,16 +1784,19 @@ fn a_transactions_claim_is_checked_by_the_code_its_id_names() {
     assert_eq!(check_with(&chain, &direct, &[0u8; 32]), (None, true));
     let other_proof = claim_of(&chain, id_of(&again), b"another proof");
     assert_eq!(check_with(&chain, &other_proof, &token), (None, true));
-    // A run that called other code is made again, token or not
+    // A run that called other code is taken too, where the code it called
+    // is held as it was. With no token it is run.
     let calling = claim_of(&chain, id_of(&through), b"a proof");
     let (calling_token, ended) = pre_check(&chain, &calling);
     assert_eq!(ended, None);
-    assert_eq!(check_with(&chain, &calling, &calling_token), (None, true));
+    assert_eq!(check_with(&chain, &calling, &calling_token), (None, false));
+    assert_eq!(check_with(&chain, &calling, &[0u8; 32]), (None, true));
     // A TOKEN STANDS FOR A RUN ONLY WHERE THE NODE REMEMBERS WHAT THE RUN
     // USED (4.5): the claim is held to its budget by that, and a node that
     // does not remember it (it was started again since) runs the claim.
     psinode_native::block_context::forget_claim_runs();
     assert_eq!(check_with(&chain, &direct, &token), (None, true));
+    assert_eq!(check_with(&chain, &calling, &calling_token), (None, true));
     let (token, ended) = pre_check(&chain, &direct);
     assert_eq!(ended, None);
     assert_eq!(check_with(&chain, &direct, &token), (None, false));
@@ -1807,9 +1812,13 @@ fn a_transactions_claim_is_checked_by_the_code_its_id_names() {
     let (token, ended) = pre_check(&chain, &direct);
     assert_eq!(ended, None);
     assert_eq!(check_with(&chain, &direct, &token), (None, false));
-    // The code the checker calls is gone from the chain: refused, with the
-    // token as without it. And the claim that names the code which is
-    // gone: its own token does not help it, nor one the zero id.
+    let (calling_token, ended) = pre_check(&chain, &calling);
+    assert_eq!(ended, None);
+    assert_eq!(check_with(&chain, &calling, &calling_token), (None, false));
+    // The code the checker calls is gone from the chain: the claim is RUN,
+    // whatever token and remembered run there is, and refused as with no
+    // token. And the claim that names the code which is gone: its own
+    // token does not help it, nor one the zero id.
     let key = psio::to_key(&again.key());
     assert_eq!(chain.run(native_remove(&key)).error_text(), None);
     assert_eq!(

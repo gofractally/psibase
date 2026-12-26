@@ -38,6 +38,7 @@ use nested_reuse::*;
 use psibase::claim_gas::{self, Run, DEFAULT_PAIR};
 use psibase::{AccountNumber, Action, CodeByHashRow};
 use psinode_native::block_context::{forget_claim_runs, remember_claim_run};
+use psinode_native::claim_memory::{self, Called, Remembered};
 
 /// (a) THE LIMIT OF CALLS OPEN ONE INSIDE ANOTHER CHANGED BETWEEN THE
 /// PRE-CHECK AND THE BLOCK. A check that goes nine calls deep is accepted
@@ -455,6 +456,97 @@ fn a_run_through_two_called_codes_is_priced_as_a_fresh_run_in_a_block_a_node_mak
 #[test]
 fn a_run_through_two_called_codes_is_priced_as_a_fresh_run_in_a_block_a_node_is_given() {
     priced_as_a_fresh_run(Path::Received, 2);
+}
+
+/// WHAT A PRE-CHECK REMEMBERS OF A RUN IS WHAT A RUN OF THE SAME CLAIM AT A
+/// BLOCK LEAVES: the same count, the same number of called codes and the
+/// same pages, to the unit; and with them whether the run made a call, and
+/// each code it called with the hash its id names. A pre-check draws
+/// nothing for a called code or for a page (it has no transaction, so no
+/// pair to price them by) and a run at a block draws both. What each
+/// leaves apart from the pair has to be the same all the same, because a
+/// remembered run is priced in place of a run at the block. This asks the
+/// memory alone: no check takes anything here.
+///
+/// Five shapes: through one called code; through two, one inside the
+/// other; ONE code called three times (the shape of the packaged checker
+/// that calls: one call to a key checker for each signature); a code that
+/// calls only its own id, which made a call and called no code; and a
+/// code that makes no call.
+///
+/// FAILS TODAY: the node remembers nothing here, where each run is asked
+/// for.
+///
+/// WOULD FAIL IF a pre-check kept another count for a calling run than a
+/// run at a block leaves (the setups and pages it does not draw taken out
+/// of the count all the same, or a called code entered a second time
+/// counted again); if it left out a called code, or took the claim's own
+/// code for one; or if a run that called only its own id were kept as one
+/// that made no call.
+#[test]
+fn what_a_pre_check_remembers_of_a_run_is_what_a_run_at_a_block_leaves() {
+    let _one = one_at_a_time();
+    let mut pair = Pair::new("nested-pre-check-run", Path::Produced);
+    let leaf = row_of(&burner());
+    let one = row_of(&calls(1, id_of(&leaf)));
+    let two = row_of(&calls(2, id_of(&one)));
+    let thrice = row_of(&calls_often(3, id_of(&leaf), 3));
+    let own = row_of(&calls_itself(4, 9));
+    let direct = row_of(&checker(5, ACCEPT));
+    let rows = [&leaf, &one, &two, &thrice, &own, &direct];
+    pair.block(rows.map(stores).to_vec());
+    // A code as a run is to remember it: its id, and the hash the id names
+    let code = |row: &CodeByHashRow| -> Called { (psibase::code_id(&row.codeHash), row.codeHash) };
+    let set = |rows: &[&CodeByHashRow]| {
+        let mut set: Vec<Called> = rows.iter().map(|row| code(row)).collect();
+        set.sort_unstable();
+        set
+    };
+    // What the chain holds, for the codes a remembered run names
+    let held = |id: psibase::CodeId| {
+        let held = rows.map(code).into_iter().find(|(held, _)| *held == id);
+        Ok::<_, psinode_native::Error>(held.map(|(_, hash)| hash))
+    };
+    // (the claim's code; what its run called; the pages its instances held)
+    let shapes = [
+        ("through one called code", &one, Some(set(&[&leaf])), 2),
+        ("through two", &two, Some(set(&[&one, &leaf])), 3),
+        (
+            "one code called three times",
+            &thrice,
+            Some(set(&[&leaf])),
+            2,
+        ),
+        ("its own id only", &own, Some(Vec::new()), 1),
+        ("no call", &direct, None, 1),
+    ];
+    for (shape, row, called, pages) in shapes {
+        // (the code at the end of each chain uses what the proof says)
+        let proof = 70_000u64.to_le_bytes().to_vec();
+        let trx = claims_trx(pair.slot(), ample(), &[(id_of(row), proof)], None);
+        let (token, ended) = pair.pre_check(&trx);
+        assert_eq!(ended, None, "{shape}");
+        let at_a_block = pair
+            .without
+            .check_at(&pair.without.head(), &trx, &[])
+            .result
+            .expect("accepted")
+            .runs[0];
+        let codes = called.as_ref().map_or(0, |called| called.len() as u64);
+        assert_eq!(
+            (at_a_block.called, at_a_block.pages),
+            (codes, pages),
+            "{shape}"
+        );
+        assert_eq!(
+            claim_memory::recall(&token, held).unwrap(),
+            Some(Remembered {
+                run: at_a_block,
+                called
+            }),
+            "{shape}"
+        );
+    }
 }
 
 /// (g) A NODE STARTED AGAIN REMEMBERS NOTHING (`forget_claim_runs` is what

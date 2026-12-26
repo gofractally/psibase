@@ -273,6 +273,15 @@ pub fn calls(mark: u32, callee: u64) -> Vec<u8> {
     checker(mark, &format!("(drop {}) {ACCEPT}", call_of(callee)))
 }
 
+/// A checker that calls `callee` `times` times with what it was handed,
+/// one call after the other, and then accepts: the shape of a checker that
+/// has one key checker look at each of several signatures. It calls ONE
+/// other code, however often.
+pub fn calls_often(mark: u32, callee: u64, times: usize) -> Vec<u8> {
+    let calls = format!("(drop {})", call_of(callee)).repeat(times);
+    checker(mark, &format!("{calls} {ACCEPT}"))
+}
+
 /// A checker that calls `callee` with what it was handed and answers what
 /// the callee answered: it accepts exactly where the callee returns 01.
 pub fn relays(mark: u32, callee: u64) -> Vec<u8> {
