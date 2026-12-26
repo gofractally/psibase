@@ -368,6 +368,10 @@ namespace SystemService
          /// runs out, after which the replaced owner key may still freeze the account for the
          /// freeze window, or at once when the recovery partner confirms it, after which the
          /// replaced owner key has no power.
+         ///
+         /// What was given under the account's keys before the request ends with it, as at
+         /// `pause`. That holds for every request that pauses the account, also one that
+         /// replaces no key.
          void requestOwnerChange(KeySpec owner, KeySpec active);
 
          /// Request a new recovery partner for the sender, or none. Owner key only.
@@ -382,6 +386,12 @@ namespace SystemService
          ///
          /// With the owner key, or with a replaced owner key still in its freeze window,
          /// which may do this once. No key of the account ends a pause early.
+         ///
+         /// What was given under the account's keys before the pause ends with it: the
+         /// account's `authSequence` moves (`accounts::incAuthSeq`). A sign-in made before
+         /// the pause is no sign-in during it or after it (the same keys sign in again when
+         /// it is over), and an acceptance of a staged transaction given before it no longer
+         /// counts.
          void pause();
 
          /// Freeze the sender: nothing is authorized until the recovery partner installs

@@ -227,8 +227,9 @@ namespace SystemService
          // sign-in token is the account only while the account's
          // authSequence is what it was when the token was made. So this is
          // also called where no key is replaced and the account stops
-         // signing anybody in: at a freeze. What makes a new sign-in
-         // refused ends the ones made before.
+         // signing anybody in: at a freeze, and where a pause begins
+         // (`pause`, and the request of any change). What makes a new
+         // sign-in refused ends the ones made before.
          void keysChanged(AccountNumber account)
          {
             to<Accounts>().incAuthSeq(account);
@@ -298,14 +299,15 @@ namespace SystemService
             requireOwner(own);
             requireNormal(own.record);
             change.requested   = own.now;
-            bool newKeys       = change.kind == ChangeKind::ownerKeys;
             own.record.pending = std::move(change);
             beginPause(own.record, own.now);
             own.table.put(own.record);
-            // The owner key decided the change now, and no action runs
-            // when it takes effect: what was approved before ends here.
-            if (newKeys)
-               keysChanged(own.record.account);
+            // The account is paused from here and signs nobody in while
+            // the pause lasts: what was given under its keys before ends
+            // here, whatever the change is. For a change of the owner key
+            // this is also the count of the new key: the owner key decided
+            // the change now, and no action runs when it takes effect.
+            keysChanged(own.record.account);
          }
 
          void install(Loaded& account, AuthKey owner, AuthKey active)
@@ -494,6 +496,9 @@ namespace SystemService
             requireOwner(own);
          beginPause(own.record, own.now);
          own.table.put(own.record);
+         // A paused account signs nobody in: the sign-ins made before the
+         // pause end with it, as what was approved before does.
+         keysChanged(own.record.account);
       }
 
       void AuthSig::freeze()
