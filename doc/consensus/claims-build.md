@@ -1043,6 +1043,19 @@ could be made for on purpose ("Before it joins"). The rule, as the service has i
     (`Checkers::for_key`, which the `credentials` and `auth-recover` plugins form their
     claims by), and refuses in words where the list has no entry for the type or cannot
     be read. Nothing is sent then.
+  - THE RULE'S LIMIT: WHICH OF THE TWO A KEY IS, THE CALLER SAYS, by handing its checker in
+    or not. Neither plugin looks at the record to check it. A key of the record that is
+    handed in WITHOUT its checker is taken for a new key and is given the id its type's
+    checker account holds now. Where that is another id than the record holds for the key,
+    the service takes it for a new key as well (the id is current), and the key goes on
+    under the code its checker's account holds now, as after a move that was asked for.
+    Nothing the service's rule refuses is stored, and whoever approves the change is told
+    of it where the record is shown to them: the description has one key taken out and one
+    that is not in the record (a key is the same member only under the same id). A check
+    in the plugins was weighed and left out: a plugin is not always shown the record
+    (somebody who acts through a role is no member of the account: the service refuses
+    them the record, or shows it without its members), so the check would hold for some
+    callers and not for others.
   - An id of 8 zero bytes is refused where a record is read and where a member is packed:
     in a claim they mean "no code".
   The query service answers a key's `checker` as its 8 bytes (a list of 8 numbers in a

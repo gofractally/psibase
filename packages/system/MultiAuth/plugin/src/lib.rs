@@ -378,27 +378,23 @@ impl Api for AuthMulti {
     fn account_rule(account: String) -> Result<Option<Rule>, Error> {
         own_page_only("account-rule")?;
         name(&account)?;
-        let Ok(data) = ask(format!(
-            "query {{ record(account: \"{account}\") {{ approvalsNeeded approvers lifetime }} }}"
-        )) else {
-            return Ok(None);
-        };
-        let record = &data["record"];
-        let number = |field: &str| record[field].as_u64();
-        Ok(
-            match (
-                number("approvalsNeeded"),
-                number("approvers"),
-                number("lifetime"),
-            ) {
-                (Some(needed), Some(approvers), Some(lifetime)) => Some(Rule {
-                    needed: needed as u8,
-                    approvers: approvers as u8,
-                    lifetime: lifetime as u32,
-                }),
-                _ => None,
-            },
-        )
+        // None: the rule is not shown to whoever is signed in. A read that FAILED, or a record answered
+        // without its numbers, is a failure in words (`rule_of`): the ask page is not handed "no rule" for
+        // a rule that nobody read.
+        let answer = ask(format!(
+            "query {{ record(account: \"{account}\") {{ {RULE_FIELDS} }} }}"
+        ))
+        .map(|data| data["record"].clone())
+        .map_err(|error| error.message);
+        rule_of(&account, answer.as_ref().map_err(String::as_str))
+            .map(|rule| {
+                rule.map(|rule| Rule {
+                    needed: rule.needed,
+                    approvers: rule.approvers,
+                    lifetime: rule.lifetime,
+                })
+            })
+            .map_err(|text| ErrorType::Refused(text).into())
     }
 
     fn send_pre_approved(account: String, id: u64) -> Result<(), Error> {
