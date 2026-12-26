@@ -538,16 +538,27 @@ pub fn is_reservation_failure(message: &str) -> bool {
 /// state is one it must be able to honour
 /// (`WasmConfigRow::EXECUTION_MEMORY_SLOTS`). The process ends (C++
 /// `vm::memoryReservationFailed`).
+///
+/// WHY IT ENDED IS WRITTEN TO THE PROCESS'S OWN STANDARD ERROR, and not by
+/// the print macro: under the test harness the macro's output is kept
+/// with the test's and shown when the test ends, and here no test ends,
+/// the process does. A program of tests that came to the end of its
+/// address space then ended with no word of why.
 fn node_failure<I>(outcome: Result<I, CallError>) -> Result<I, CallError> {
     if let Err(CallError::Instantiation(message)) = &outcome {
         if is_reservation_failure(message) {
-            eprintln!(
+            use std::io::Write;
+            let mut stderr = std::io::stderr().lock();
+            // (nothing can be done about a failure to write it)
+            let _ = writeln!(
+                stderr,
                 "psibase: out of address space for a service's memory ({message}). Every limit \
                  this node accepts into chain state is one it must be able to honour, so this \
                  is the node's failure and not an outcome of what it was running: the process \
                  ends. Check the address space limit (ulimit -v) and the number of memory \
                  mappings the system allows."
             );
+            let _ = stderr.flush();
             std::process::abort();
         }
     }
