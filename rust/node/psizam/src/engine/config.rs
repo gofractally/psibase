@@ -225,9 +225,11 @@ pub fn every_operator_cost() -> wasmtime::OperatorCost {
     macro_rules! weigh {
         ($weight:expr; $($operator:ident)*) => { $( cost.$operator = $weight; )* };
     }
-    // Every load the engine names. (Those of floats, of 128 bits and the
-    // atomic ones are in no code a claim may name; they are loads all the
-    // same, and no entry is left to be thought of later.)
+    // Every load the engine names, at one weight: of an integer, a float
+    // or a vector, atomic or not. (No rule refuses floats, vectors or
+    // atomic operators in the code a claim names today: admission admits
+    // them, so such code may hold these loads, and each counts 4. Of
+    // their other operators none is weighed: `i8x16.popcnt` counts 1.)
     weigh!(LOAD;
         I32Load I64Load F32Load F64Load
         I32Load8S I32Load8U I32Load16S I32Load16U
@@ -1247,6 +1249,24 @@ mod tests {
                 argument: 0,
                 gas: 1 + 5 * (1 + 4) + 5,
                 count: "1 the function; five times 5: i32.const 1 and a load 4 (i32.load i32.load8_s i32.load16_u i64.load i64.load32_u); 5: i32.add i32.add i32.add i64.add i32.wrap_i64",
+            },
+            // (with `i32.load8_u`, which the case of an active data segment
+            // has, these are the twelve integer loads)
+            Count {
+                name: "the other integer loads",
+                text: r#"(module (memory (export "memory") 1)
+                    (func (export "run") (param i32) (result i32)
+                      (i32.add
+                        (i32.load16_s (i32.const 0))
+                        (i32.wrap_i64
+                          (i64.add
+                            (i64.add (i64.load8_s (i32.const 8)) (i64.load8_u (i32.const 9)))
+                            (i64.add
+                              (i64.add (i64.load16_s (i32.const 10)) (i64.load16_u (i32.const 12)))
+                              (i64.load32_s (i32.const 16))))))))"#,
+                argument: 0,
+                gas: 1 + 6 * (1 + 4) + 6,
+                count: "1 the function; six times 5: i32.const 1 and a load 4 (i32.load16_s i64.load8_s i64.load8_u i64.load16_s i64.load16_u i64.load32_s); 6: i64.add i64.add i64.add i64.add i32.wrap_i64 i32.add",
             },
             Count {
                 name: "i32 division and remainder",
