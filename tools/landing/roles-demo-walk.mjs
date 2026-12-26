@@ -172,6 +172,17 @@ ${s.file ? `<img src="${s.file}" alt="${esc(s.title)}" style="width:100%;border:
 
 // ------------------------------------------------------------------ the pages
 const text = async (locator) => (await locator.innerText().catch(() => "")).replace(/\s+/g, " ").trim();
+/**
+ * THE RULE AS auth-multi's ASK PAGE SHOWS IT (`[data-rule]`), read once the page has drawn (its Why box is there:
+ * the page draws all of itself in one go). Where the rule could not be read the page has no such line: it says so
+ * in the rule's place (`[data-unread]`, the plugin's words). Then the step FAILS AT ONCE WITH THE PAGE'S WORDS: the
+ * walk does not wait for a line that will not come, and a failed read is never passed off as a rule.
+ */
+const ruleShown = async (askPage) => {
+    const unread = askPage.locator("[data-unread]");
+    if ((await unread.count()) > 0) throw new Error(`the ask page could not read the account's rule; in the rule's place it says: "${await text(unread.first())}"`);
+    return text(askPage.locator("[data-rule]"));
+};
 /** The frame of `app` in the person's dock, once `ready(frame)` holds. */
 const frame = async (p, app, ready, what) => {
     for (const end = Date.now() + T; ; ) {
@@ -307,7 +318,7 @@ try {
         await saveProfile(alice, f, NAME, "Three partners, two signatures.");
         ask = await frameAt(alice, `https://auth-multi.${root}/ask.html`, async (f) => (await f.locator("#reason").count()) > 0, "auth-multi's ask page");
         const head = await text(ask.locator("h1"));
-        const rule = await text(ask.locator("[data-rule]"));
+        const rule = await ruleShown(ask);
         const whole = await ask.locator("[data-whole] li").evaluateAll((items) => items.map((li) => `${li.dataset.action}: ${li.querySelector("b").textContent}`));
         check(head === "larimerllc sends by proposal", `the ask page's head: ${head}`);
         check(/^2 of its 3 approvers must approve/.test(rule), `its rule: ${rule}`);
@@ -665,7 +676,7 @@ try {
         await saveProfile(carol, f, HNAME, "Holds what the company owns.");
         const a = await frameAt(carol, `https://auth-multi.${root}/ask.html`, async (f) => (await f.locator("#reason").count()) > 0, "auth-multi's ask page");
         const head = await text(a.locator("h1"));
-        const rule = await text(a.locator("[data-rule]"));
+        const rule = await ruleShown(a);
         check(head === `${HOLD} sends by proposal`, `the ask page's head: ${head}`);
         await a.fill("#reason", "The name on the deeds");
         await a.click('[data-do="continue"]');
