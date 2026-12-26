@@ -876,10 +876,12 @@ could be made for on purpose ("Before it joins"). The rule, as the service has i
   is not below the field prime. `VerifyBr1.cpp:117` checks that on the compressed path
   alone; an uncompressed point goes as it is to the library that checks the signature.
   If it is taken, it is the key of the point with X below the prime in other bytes,
-  which `compressed_key` tells apart: not settled by reading.) Two places, and one
-  function: `validate` (one key in both forms is one key twice, and refused) and the
-  pairing in `claims_meet`. A record keeps the bytes it was given, and a member is still
-  met only by its own whole claim: the id, and the key in the form the record has it in.
+  which `compressed_key` tells apart: not settled by reading.) Three places, and one
+  function: `validate` (one key in both forms is one key twice, and refused:
+  `one_key_twice`), the pairing in `claims_meet`, and `each_key_once`, which tells the
+  keys of a definer's answer apart when the answer is given back to the record. A record
+  keeps the bytes it was given, and a member is still met only by its own whole claim:
+  the id, and the key in the form the record has it in.
   FOUND by the second reading of this part: keys were told apart by their bytes, so in a
   transaction of the account two members that hold one key, one in each form (two
   accounts' own keys, or two members that are keys), were two approvals by its one
@@ -904,12 +906,20 @@ could be made for on purpose ("Before it joins"). The rule, as the service has i
     that is rightly there is dropped, wherever in the list it stands.
   - S2. A PROPOSAL'S APPROVALS ARE COUNTED BY SEAT. A seat is one member that is an
     account and may approve. An approval is the explicit act of one seat: `approve(id)`
-    sent as that member, and what `propose` records for a proposer that may approve,
-    authorized by that member's own auth service by whatever route that service allows.
-    It counts for that seat and for no other, and a seat approves once (`already
-    approved`). `approvals_of` is the number of seats that have approved and are
-    approvers now. THE SAME KEY BEHIND THE APPROVALS OF TWO SEATS COUNTS TWICE: that is
-    his case of one person in two capacities, and it is no longer something to prevent.
+    sent as that member, and what `propose` records for a proposer that may approve. It
+    is the member's by whatever the chain takes as sent by that member: a route the
+    member's own auth service allows, or one of the three that the chain lets through
+    without asking that service (the routes, below). It counts for that seat and for no
+    other, and a seat approves once (`already approved`). `approvals_of` is the number
+    of seats that have approved and are approvers now. THE SAME KEY BEHIND THE APPROVALS
+    OF TWO SEATS COUNTS TWICE: that is his case of one person in two capacities, and it
+    is no longer something to prevent.
+    WHERE A DEFINER NAMES THE MEMBERS, the definer says who the members are now, and an
+    approval stands while its approver is in the answer. Nobody tells this service that
+    an answer changed, so the row keeps the approval of whoever left the answer, and the
+    count leaves it out (`refresh`, which anybody may send, takes it out of the rows).
+    An approver that returns to the answer before that is counted again, by the
+    approval it gave. Test 25.
   - S3. WHAT WAS BUILT TO PREVENT IT IS GONE, with its tests: the keys kept with an
     approval (`Approval.keys`; the row is the member and the time), the choice of them
     (`approval_keys`: its questions to the approver's auth service and its refusals),
@@ -921,13 +931,60 @@ could be made for on purpose ("Before it joins"). The rule, as the service has i
     (`validate`); `each_key_once`; the rules for a definer's answer; the holds of code;
     the levels; the votes of a former approver leave the open proposals when the record
     changes; who may send.
-  - S5. THE STAGED-TRANSACTION ROUTE IS UNCHANGED, AND BY HIS RULE RIGHT AS IT IS: a
-    staged transaction is a proposed one. `staged-tx` keeps the accounts that accepted a
-    staged transaction and no key of theirs, and puts accounts to this service
-    (`isAuthSys`), which counts the members that may approve among them (for anything
-    but a change of control, the account itself among them is enough). So one key that
-    is the active key of two member accounts stages the account's action as one of them
-    and accepts it as the other: two seats. By reading, not run; older than this work.
+  - S5. FROM A WALK OF WHO STANDS BEHIND WHOM AT MOST ONE SEAT IS COUNTED. (Settled by
+    the session that coordinates this work, from the owner's rule: one key, one approver
+    at once; the same person in two capacities only by a proposal, each capacity its own
+    act.) Two services act for an account on the word of others, with no proposal of
+    the account: `transact::runAs`, for whoever asks it, and the staged-transaction
+    service, for the accounts that accepted. Each finds who stands behind the account by
+    a walk (`getDlgsSys`: this service answers the members that may approve, `auth-delg`
+    an account's owner, and so on down) and puts those it found to the account's auth
+    service (`isAuthSys`). A walk says who is REACHED from one requester or one
+    accepter, not who acted: an account that a member owns is found behind that member's
+    one signature. So `isAuthSys` answers yes only where
+    - the account itself is among them, for what `needed` may do (as it was:
+      gofractally/psibase#2666); or
+    - the number asked (`needed`; `control` for a change of control) is 1, and one
+      member that may approve is among them.
+
+    `isRejectSys` takes the rejecters a walk found for ONE seat: yes where one seat's
+    rejection leaves fewer approvers than the number asked. AN ACCOUNT THAT NEEDS TWO OR
+    MORE IS ACTED FOR ONLY BY ITS OWN TRANSACTION WITH ENOUGH KEYS (S1) OR BY ITS OWN
+    PROPOSAL, BY SEAT (S2).
+
+    WHAT WAS THERE BEFORE, RUN (gofractally/psibase#3339; test 23 as first written,
+    against the module of the rule by seat; logs 100 and 101, "The runs behind", below).
+    A team needs two of its two members: an
+    account with a key, and an account the first OWNS (under `auth-delg`). The first
+    member, with its one signature, asked `transact::runAs` to run actions of the team:
+    an ordinary action ran, and so did the change of the team's auth service to one that
+    asks nothing, which the control rule (two) holds. Only the change of its record was
+    refused, by this service's own reading of the transaction's keys (`changing who
+    controls the account needs its control rule`). A team that needs one, two for a
+    change of control: the same member changed its auth service the same way. Asked as a
+    walk asks, `isAuthSys` answered yes for the two members of the team that needs two,
+    and for the two behind the control rule of two; `isRejectSys` answered yes for two
+    of the three members of a team that needs two. Somebody who is no member was refused
+    (`runAs: caller is not authorized`). The staged-transaction service asks the same
+    two questions with the accounts its own walk found
+    (`packages/system/StagedTx/service/src/policy.rs`, `does_auth` and `does_reject`):
+    by reading, the same member staged an action of the team, and its one acceptance was
+    two seats. That service has no stored module here and is not run.
+
+    WHAT THE RULE TAKES AWAY, ON PURPOSE. A member no longer runs an action of an
+    account that needs two through `transact::runAs`, nor gives a consent for it
+    (`allowedActions` are put to the same walk). A staged transaction of such an account
+    runs once THE ACCOUNT accepts it, by a proposal of its own (its own acceptance is
+    enough for what `needed` may do); the acceptances of its members, however many, are
+    one seat. A staged CHANGE OF CONTROL of an account whose control rule is two or more
+    is run by no acceptances at all: the account's own is not enough for it
+    (gofractally/psibase#2666), and its members' are one seat. It is made by the
+    account's own proposal or its own transaction. A rejection found by a walk closes a
+    staged transaction only where every approver is needed. And where a walk is refused
+    the words are transact's in every case (`runAs: caller is not authorized`): they do
+    not tell "this account needs a proposal" from "you are no member". Where the walk is
+    enough and the service's own control rule refuses, the words are the service's
+    (`changing who controls the account needs its control rule`).
 
   WHAT SOMEBODY CAN DO WHO HOLDS ONE KEY THAT STANDS BEHIND TWO MEMBER ACCOUNTS (it is
   the key of both; or of one and of the owner of the other; or of one and of whoever
@@ -940,7 +997,7 @@ could be made for on purpose ("Before it joins"). The rule, as the service has i
   behind two of its seats, and counted by seat or by key its approvals are the same.
 
   The routes an approval comes by, each counted for the seat of the account that sent it
-  (tests 17 to 19):
+  (tests 17 to 19, 26 and 27):
   - a transaction of the member's own: each seat in its own, or two seats in one. ONE
     TRANSACTION THAT HOLDS THE `approve` OF TWO SEATS, SIGNED ONCE WITH THE KEY OF BOTH,
     IS TWO APPROVALS: each is an explicit approval in its own capacity. (The
@@ -950,9 +1007,26 @@ could be made for on purpose ("Before it joins"). The rule, as the service has i
     and whoever sent it, however deep;
   - the owner of a member under `auth-delg`: through `auth-delg::actAs`, through
     `transact::runAs`, and in a transaction of the owned account that its owner's key
-    signs. The owned account's seat, never the owner's;
-  - a service that acts for the member, as `staged-tx` runs an accepted transaction's
-    actions as their senders. By reading: no test runs it.
+    signs. The owned account's seat, never the owner's: an owner, and an account that a
+    member owns, approve nothing as themselves where they are no members (test 26);
+  - a member that is a service, from its own code, whoever called it and whoever signed
+    the transaction: the seat of the service whose code sent `approve`, and never of
+    the account that called that service (test 27).
+
+  THREE ROUTES DO NOT ASK THE MEMBER'S AUTH SERVICE. They are the chain's rules, not
+  this service's, and an approval that comes by one of them is the member's seat like
+  any other:
+  - `transact::runAs` runs an action as the member where the member's BASE ACCOUNT asks
+    (the member is a sub-account; `packages/system/Transact/service-rs/src/lib.rs`,
+    `runAs`: `requester != action.sender.base()`);
+  - `transact::runAs` runs it where A CONSENT IS IN FORCE for that method: the
+    `allowedActions` of a `runAs` that is still running as the member, given to the
+    service that `runAs` runs (`run_as_matches`). The consent was the member's own, or
+    passed the walk, when it was given;
+  - a service with the PRIVILEGE calls as any sender, as `staged-tx` runs an accepted
+    transaction's actions as their senders.
+
+  By reading: no test runs these three.
 
   WHOEVER SIGNS AND PAYS FOR A SEND IS NO APPROVER BY IT: a member's signature on the
   send of a proposal adds nothing to that proposal, and what the proposal's account then
@@ -978,14 +1052,44 @@ could be made for on purpose ("Before it joins"). The rule, as the service has i
   The rule was first read as one key, one approver on a proposal too: an approval was
   kept with the keys its approver's own auth service took, the keys went through a
   member team, and an approval that reached the service by another route kept every key
-  of its transaction. Run once against the module of that state (a scratch test, not
-  kept): two accounts on `auth-sig` with one key, each approving in a transaction of its
+  of its transaction. Run once against the module of that state, by a scratch test that
+  is NOT IN THE TREE (put at the end of `system_services.rs` for the run and taken out;
+  the builder's `vii-scratch.rs` and log 88, see "The runs behind" below): two accounts
+  on `auth-sig` with one key, each approving in a transaction of its
   own, were ONE approval (`1 of 2`). The same holder was TWO where a service that acts
   for the second account ran its `approve` in a transaction another key signed (a
   stand-in for `staged-tx`, which has no stored module here); and where the second seat
   was an account the first owns, approved through `transact::runAs` in a transaction
   that carried a second key made for the purpose (with the owner's key alone: one). By
   seat each of these is two, by rule.
+- NO ACTION GOES ON FROM A ROW IT READ BEFORE SOMEBODY ELSE'S CODE RAN. Two calls of this
+  service run code that is not the chain's own: a definer is asked who the members are
+  (`set_of`), and a member's own auth service is asked about a claim (`claims_meet`).
+  Either may send this service's actions while it is asked. So an action reads the row
+  again after such a call and goes on from that: the proposal after the definer
+  (`approve`, `reject`, `sendPreApproved`, and the check that lets the account's own
+  send in); the record after the members' auth services (`setRecord`, `setDefiner`,
+  `inviteMembers`), and after the definer where `setDefiner` gives its answer back. A
+  proposal that was closed meanwhile STAYS CLOSED: `approve` answers false and `reject`
+  does nothing more, neither writing anything, and a send is refused with `no such
+  proposal`. A vote given meanwhile stays in the row beside the action's own. (Whether
+  `approve` and `reject` should rather end the transaction there is a detail the
+  builder settled: they return, so that what the definer's code did is not undone.)
+  The other actions were read and need nothing: `propose` writes a new row; `withdraw`
+  and `sweep` close before they ask; `refresh` reads the proposals after it asked;
+  `acceptInvite`, `declineInvite`, `withdrawInvite` and `newAccount` ask no definer (an
+  account with a definer has no invites taken) and no member's auth service;
+  `checkAuthSys`, `isAuthSys`, `isRejectSys` and `getDlgsSys` write nothing. The other
+  calls an action makes are to the chain's own services, which run nobody's code but
+  the actions of a proposal that is sent, and a proposal is erased before its actions
+  run.
+  FOUND by the reading of the rule by seat: `approve` wrote back the row it had read
+  before the definer was asked, so a proposal that a definer's code closed meanwhile
+  was open again, with the approval; `reject` and `sendPreApproved` went on the same
+  way. RUN before the mend: the first member's approval of a proposal its proposer
+  withdrew meanwhile answered true and the second member sent it, and the account's own
+  send ran a proposal withdrawn meanwhile (log 103). Test 24; the record's side is shown
+  by no test.
 - A key in a DEFINER's answer was never settled by this service: it counts only where
   the transaction's claim equals it AND its id is a current checker of the key's type
   (`claims_meet`; the code rows are read only for a claim that equals the key, at most
@@ -1133,11 +1237,13 @@ services).
    `a_proof_is_checked_against_the_block_the_transaction_names`,
    `auth_sig_keys_and_the_states_of_an_account`, signed the same way.
 
-`auth-multi` (8 to 22), on a chain with the Rust `transact`, `accounts`, `setcode` and
+`auth-multi` (8 to 28), on a chain with the Rust `transact`, `accounts`, `setcode` and
 verify services. What the service calls beside those has no stored module and is stood
 in by a module that answers one packed value: `roles`, the registry it tells an
 account's members to (it answers who was told before: nobody), and a definer (it answers
-one set of members to every `authSet`).
+one set of members to every `authSet`). Two more modules are made by the tests: a
+definer whose code acts while it is asked (24), and a service that sends on to
+`auth-multi`, as itself, the action it is called with (27).
 
 8. `auth_multi_stores_a_new_key_by_the_id_of_its_checkers_code_and_holds_that_code`. An
    account sets its first record with a key that names the code `verify-k1` holds: the
@@ -1269,36 +1375,104 @@ one set of members to every `authSet`).
     first and the inner team. The third then sends the team's proposal, signs and pays:
     refused with `proposal is not approved: 2 of 3 approvals`, the row as it was. Its
     own `approve` is the third seat, and the proposal is sent.
+23. `auth_multi_counts_at_most_one_seat_from_a_walk_of_who_stands_behind_whom`. A member
+    under `auth-sig` owns an account (under `auth-delg`); the two are the members of a
+    team that needs two, of a team that needs one and two for a change of control, and,
+    with a third account, of a team that needs two of three. The member, with its one
+    signature, asks `transact::runAs` to run as the team that needs two an ordinary
+    action, a change of its record and a change of its auth service: each refused with
+    `runAs: caller is not authorized`. As the team that needs one: the ordinary action
+    runs, and the change of its auth service is refused the same way. Somebody who is
+    no member is refused with the same words. Where a walk is enough (a team that needs
+    one for a change of control too, one of its members an account that needs no key),
+    that member's change of the record through `runAs` passes the walk and is refused
+    by the service's own control rule, in the service's words (`changing who controls
+    the account needs its control rule`). Then the service is asked as a walk asks it.
+    `isAuthSys`: no for the two members of the team that needs two, and for one of
+    them; yes for one member of the team that needs one; no for its two members where
+    the change of control needs two, and for accounts that are no members; yes for the
+    team itself behind itself, and no for that where control changes. `isRejectSys`: no
+    for two and for one of the three where two are needed; yes for one where both
+    members are needed. Both teams have the service and the record they had.
+24. `auth_multi_goes_on_from_a_proposal_as_it_is_after_a_definers_code_ran`. Two teams,
+    each with a definer that answers two accounts and itself, two needed, and that ACTS
+    while it is asked: told so earlier in the transaction, it withdraws or rejects a
+    proposal, as itself, before it answers. The definer proposes; the first member's
+    `approve` asks it who the members are, and it withdraws then: `approve` answers
+    false, the proposal is gone, and a send finds `no such proposal`. A member proposes;
+    the definer rejects while the second member approves: the row holds both votes. The
+    definer rejects while the second member rejects: the two are counted together, and
+    two of three close it. The other definer proposes at its team and the first member
+    approves; the account's own send asks the definer twice (to be let in, and when it
+    runs), and the second time the definer withdraws: the send is refused with `no such
+    proposal`, the transaction is undone with it, and the proposal stands as it was.
+25. `auth_multi_counts_no_approval_of_whoever_a_definers_answer_no_longer_names`. A
+    definer answers three accounts, two needed. The first proposes and the second
+    approves (`true`). The definer's account is given code that answers the first and
+    the third, and nobody sends `refresh`: the third's send is refused with `1 of 2`,
+    the row still holds the second's approval, and the second approves no more. The
+    definer answers all three again: the same send goes through, by the approval that
+    was there.
+26. `auth_multi_takes_no_approval_from_an_owner_or_an_owned_account_that_is_no_member`.
+    Two teams that need two: in one an account that another owns is a member, in the
+    other its owner is. The owner's `approve` where only the account it owns is a
+    member, the owned account's where only its owner is, and that one again sent by the
+    owner through `transact::runAs`, are each refused with `not authorized: only a
+    member who may approve`, and the rows hold the proposer alone. Each then approves
+    where it is a member.
+27. `auth_multi_takes_a_services_approval_as_that_services_own`. A team needs all three
+    of its members: two accounts and a service. The second member calls a service that
+    is no member with `approve`: refused, the row as it was. Somebody who is no member
+    calls the service that is a member: that service's seat is in the row. The second
+    member calls it too: `already approved`, and the second member is in no row.
+28. `auth_multi_reads_the_approvals_of_one_proposal_for_no_other`. A member proposes the
+    same actions twice at a team that needs two, and the other member approves the
+    first. A send of the second is refused with `1 of 2`, before the first is sent and
+    after, and its row holds its proposer alone.
+
+THE RUNS BEHIND "SEEN TO FAIL" AND "RUN", for 8 to 28 and for the two scratch runs. Each
+is `cargo test --locked --offline -p psinode-native --test system_services -- auth_multi_`
+in `rust/node` (or one test's name), against the stored module that is said. A module of
+an earlier state is that state's file put in place for the run. A fault is one change of
+the service's source made by hand, the module built from it
+(`packages/system/MultiAuth/service/build.sh`), the run, and both restored. THE LOGS ARE
+THE BUILDER'S OWN AND NOT IN THE REPOSITORY: they are in its scratch folder beside the
+worktrees (`tmp/step3i`), and "log 04" below is the file there whose name begins with
+`04-`. Of 8 to 28, a claim that names no log has none: not kept. (The runs of 1 to 7,
+further down, are of the parts built before `auth-multi`'s; this part names no log for
+them.)
 
 How each of 8 to 13 was seen to fail (14 and the fourth key of 12: after them). Run
-against the module built from the service as
-it was before this part: 8, no hold (`held(.., "auth-multi", ..)` false); 9, all six
+against the module built from the service as it was before this part (logs 04 and 05):
+8, no hold (`held(.., "auth-multi", ..)` false); 9, all six
 stored, twice each; 10, the node refused the stored key's proof after the change, `the
 claim names code this chain does not hold`; 12, the definer's key under code that
 accepts everything approved; 13, that definer's answer became the record. 11 did NOT
 fail there: the service compared whole claims before too. It fails, with 10 and 12,
-where a fault is put into the service that counts a claim by its key alone. A second
-fault, every key asked for a current checker whether it is in the record or not, fails
-10 alone, where the record is set again with the key as it is.
+where a fault is put into the service that counts a claim by its key alone (log 10). A
+second fault, every key asked for a current checker whether it is in the record or not,
+fails 10 alone, where the record is set again with the key as it is (log 09).
 
-14 was run against the module as it was before its rule (the module of 8 to 13): the key
-under both ids was stored, as a first record and beside the stored key, and the stored
-key was taken a second time under the id of the code held now. (As first built it also
-had a definer whose answer holds the key twice, refused whole; that is 21 now.) The fourth key of
-12 did NOT fail there: the id was asked for the key's own type from the start. It fails
-where a fault is put into the service that asks whether the id is that of ANY checker's
-code, of whatever type of key. 15 was run against the module before its mend (the one of
-14): the claim listed twice approved as two members. 16 was run against the module of
-15: the key's two claims approved the team's action and its change of the record. (As
-first built it also had the two as approvals of a proposal; that part went with the
-rule by seat.) Its last case but one, a member's claim listed after the claim of the
-same key under another id, did NOT fail there (claims were paired one by one): it fails,
-alone, where a fault is put into the service that lets the first claim of a key stand
-for the key.
+14 was run against the module as it was before its rule (the module of 8 to 13; log 16):
+the key under both ids was stored, as a first record and beside the stored key, and the
+stored key was taken a second time under the id of the code held now. (As first built it
+also had a definer whose answer holds the key twice, refused whole; that is 21 now.) The
+fourth key of 12 did NOT fail there: the id was asked for the key's own type from the
+start. It fails where a fault is put into the service that asks whether the id is that
+of ANY checker's code, of whatever type of key (log 20). 15 was run against the module
+before its mend (the one of 14; log 21): the claim listed twice approved as two members.
+16 was run against the module of 15 (log 25, under the name the test had then): the
+key's two claims approved the team's action and its change of the record. (As first
+built it also had the two as approvals of a proposal; that part went with the rule by
+seat.) Its last case but one, a member's claim listed after the claim of the same key
+under another id, did NOT fail there (claims were paired one by one): it fails, alone,
+where a fault is put into the service that lets the first claim of a key stand for the
+key (log 29).
 
 17, 18, 19 and 22 are the tests of the rule by seat. They were run against the module as
-it was before that rule, in which an approval was kept with keys and no two approvals
-counted by the same one key. In 17 the second member's approval by the same key answered
+it was before that rule (log 82), in which an approval was kept with keys and no two
+approvals counted by the same one key. In 17 the second member's approval by the same
+key answered
 false and the send was refused with `1 of 2`; the two approvals in one transaction
 answered false and false; the approval and the proposal with nine claims were refused
 (`the transaction of an approval carries at most 8 claims`). In 18 none of the team's
@@ -1309,7 +1483,7 @@ passed there, and its reading of the rows failed: an approval's row held more th
 member and the time.
 
 What is the same against that module was seen to fail by a fault put into the service by
-hand, one at a time, each built and run:
+hand, one at a time, each built and run (logs 89 to 94, in the order of this list):
 
 - a key counts for every member it meets on the direct path: 17's transaction of the
   team signed once with the shared key is taken (15, 16, 20 and 21 fail with it);
@@ -1326,16 +1500,49 @@ hand, one at a time, each built and run:
 - a member's send counts its sender as an approval: in 22 the third's send of the team's
   proposal goes through, and in 17 the third's send of a proposal with one approval.
 
-20 was run against the module before its rule: the key in both forms approved the team's
-action, and the key was stored in both forms, beside the stored key and as a first
+20 was run against the module before its rule (log 36): the key in both forms approved
+the team's action, and the key was stored in both forms, beside the stored key and as a
+first
 record. (As first built it also had the two forms as approvals of a proposal; that part
 went with the rule by seat.) The library's function has its own test, for each type of
 key (`a_key_in_either_form_has_one_compressed_form`, `rust/psibase/src/verifier.rs`).
 
-21 was run against the module of 20, in which a definer's answer that holds a key twice
-met no claims: its three cases of two approvals were refused, the answer was not given
-back (`a member is named twice`), and so the account stayed with its definer and the
-last case was refused too.
+21 was run against the module of 20 (log 43), in which a definer's answer that holds a
+key twice met no claims: its three cases of two approvals were refused, the answer was
+not given back (`a member is named twice`), and so the account stayed with its definer
+and the last case was refused too.
+
+23 to 28 came with the rule for a walk. They were run against the module as it was
+before it, the module of the rule by seat (log 104: 19 of the 21 passed). 23 failed
+there as S5 says (what ran is in logs 100 and 101, of the test as first written, which
+set down what it saw). 24 failed there: the approval of a proposal that its proposer
+withdrew meanwhile answered true, the row was written back open, and the second member
+sent it; the account's own send ran a proposal withdrawn meanwhile (log 103). 25 to 28
+PASSED there: what they hold was there already, and no test showed it. Each was seen to
+fail by a fault put into the mended service by hand, one at a time, each built and run
+(logs 110 to 118, in the order of this list):
+
+- the count keeps the approval of whoever is no approver now (the filter by the members
+  as they are is taken out of `approvals_of`): 25 fails, alone, where the third member's
+  send goes through;
+- `approve` goes on from the row it read before it asked the definer: 24 fails, the
+  approval answers true and the proposal is sent;
+- `reject` does: 24 fails, the row of the two rejections is open still;
+- `sendPreApproved` does: 24 fails, the account's send of what was withdrawn meanwhile
+  goes through;
+- the approvals of every open proposal of the account are read for each: 28 fails,
+  alone;
+- `approve` takes whoever sends it: 26 and 27 fail, with 17 and 25;
+- an approval is recorded for whoever sent the transaction's first action: 27 fails,
+  with 17, 18, 19, 22 and 24;
+- `isAuthSys` counts every member a walk found, as it did: 23 fails, alone, at its four
+  refusals through `runAs` and at two answers;
+- `isRejectSys` does: 23 fails, alone, at one answer.
+
+After these the service was changed once more (the record read again after the definer
+where `setDefiner` gives its answer back; words), and 23 was given an assertion of its
+own for each step that ran before the rule. The 21 tests pass on the module built from
+that (log 123); the faults were not put in again.
 
 How each was seen to fail. 1, 2 and 7 failed on the services as they were before this
 part (a checker that returned nothing: `the claim's code did not accept the proof`; a key
@@ -1377,12 +1584,12 @@ Said above and shown by no test yet:
 - of a definer's answer to `auth-multi` that holds a key twice: one whose numbers
   cannot be met by the keys that stay (its giving back is refused); one of its two
   members a key that may not approve;
-- of `auth-multi`'s approvals by seat: an approval that a service runs for its member
-  (the staged-transaction service has no stored module here; the other routes are run);
-  an approval a member gives by its own code; the count where the members are a
-  DEFINER's answer and an approver has left the answer (no row is changed then: the
-  count alone leaves that approval out, and the fault of the former approver's votes,
-  above, does not reach it);
+- of `auth-multi`'s approvals by seat: an approval that comes by one of the three routes
+  that do not ask the member's auth service: its base account, a consent in force, a
+  service with the privilege (the staged-transaction service has no stored module here);
+- of `auth-multi`'s rows read again: the record's side (`setRecord`, `setDefiner`,
+  `inviteMembers` after the members' auth services were asked; `setDefiner` after the
+  definer). No stored module is a member's auth service that acts while it is asked;
 - of `auth-multi`'s direct path with many members that are accounts: a transaction has 64
   database handles and the Rust `accounts` keeps one for each question it is asked
   (gofractally/psibase#2725, not this service's to mend). In a run on this tree, with
@@ -1390,10 +1597,13 @@ Said above and shown by no test yet:
   record signed by the keys of the last two members listed went through with 2 and with 3
   members and was refused with `Too many database handles` from 4 on; signed by the first
   two listed it went through at every size tried, 2 to 16; an ordinary action signed by
-  the last two went through up to 7 members. Test 17 changes its record by a proposal for
-  this reason and no other: that detour goes when the issue is mended;
-- of a shared account's action through the staged-transaction service: one key that is
-  the active key of two member accounts, counted as both (S5, above);
+  the last two went through up to 7 members. (A scratch test that is not in the tree,
+  put at the end of `system_services.rs` for the run and taken out: the builder's
+  `handles-scratch.rs` and log 95.) Test 17 changes its record by a proposal for this
+  reason and no other: that detour goes when the issue is mended;
+- of the rule for a walk: the staged-transaction service's side of it. That service has
+  no stored module here: `transact::runAs` is run, and `isAuthSys` and `isRejectSys`
+  are asked outright, as that service asks them (S5, above);
 - `auth-multi`'s own tests, which run in the tester
   (`packages/system/MultiAuth/service/src/tests.rs`, `tests/invites.rs`): MENDED BY
   READING AND COMPILED, NOT RUN. Their `claim(chain, key)` takes the id of the code the
@@ -1406,8 +1616,14 @@ Said above and shown by no test yet:
   one; one member on the direct path, as before) and
   `what_a_sent_proposal_does_never_depends_on_who_paid_for_the_send` (what a team gives
   by a proposal of its own is the team's seat, read from the rows, whoever paid for the
-  send; a member's signature on a send is no approval). They cannot be run where this
-  part was built: the
+  send; a member's signature on a send is no approval). With the rule for a walk, by
+  reading as well: `a_teams_own_acceptance_does_not_hide_its_members` (it had three
+  members' acceptances of a staged change of control meet a control rule of three; now
+  the team's control rule is one, its own acceptance is not enough and one member's
+  is), and, new, `a_walk_of_who_stands_behind_a_team_is_one_seat` (a member's `runAs`
+  and every member's acceptance of a staged action run nothing of a team that needs
+  two; the team's own acceptance, by a proposal of its own, does). They cannot be run
+  where this part was built: the
   first whole build of the joined tree on the Linux build machine runs them. By reading,
   the packages the tester boots carry the C++ builds of `setcode` (no `holdCode`: every
   record with a key ends there) and of `auth-sig` (not moved to ids: the key of a member
@@ -1435,7 +1651,8 @@ With a key taken in either of its forms for one key: 312,838. With a key a defin
 answers twice counted once: 315,054. (The mend of these words that followed changed
 comments of the service's source and no line's number: the module built from it is the
 same bytes.) With a proposal's approvals counted by seat, and nothing of keys kept with
-them: 306,356.
+them: 306,356. With at most one seat counted from a walk, and rows read again after
+code that is not the chain's own ran: 306,922.
 
 ### 3.4 The signers (the browser's and the terminal's hosts)
 
