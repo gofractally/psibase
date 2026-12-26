@@ -34,7 +34,7 @@ The helper is two modules of `rust/psibase_client_plugin` (a plugin and a view a
 - `src/message_calls.rs` — the pairing of a request with its replies (§7). On its own so it can be taken out.
 
 The file is written by a test (`UPDATE_SCHEMA=1 cargo test -p chat-core --test schema`), committed
-(`site-settings/message-schema`, 28,120 bytes) and compared by the same test on every run: a change to a
+(`site-settings/message-schema`, 29,491 bytes) and compared by the same test on every run: a change to a
 message type that is not also a change to the published file fails.
 
 ## 3. The envelope
@@ -76,7 +76,7 @@ Each type is declared one or the other, and the helper refuses the mismatch both
 a sealed type sent clear, a clear type claiming to be sealed. A reader of the schema can therefore see what
 an observer of the carrier sees.
 
-Chat's types (`core/src/schema.rs`, app `chat`, version 1):
+Chat's types (`core/src/schema.rs`, app `chat`, version 2):
 
 | type | | what protects it |
 |---|---|---|
@@ -84,12 +84,14 @@ Chat's types (`core/src/schema.rs`, app `chat`, version 1):
 | `intro` | sealed | sealed to the recipient's pinned key; holds an `introduction` |
 | `knock`, `welcome` | clear | signed with the sender's chain-registered key; no content (§9) |
 | `room-line` | clear | a public room's line: signed by its author, readable by anyone by design |
+| `room-note` | clear | a note on a message of a public room (it is taken back; it is the pinned one, or none is): signed by its author, readable by anyone by design. The signature says who wrote the note, not that they may: what a device believes of a line or a note, and passes on, is decided in `core/src/room.rs` |
 | `hello`, `proof` | clear | the channel handshake; they carry public keys and proofs only |
 | `part`, `typing`, `ack`, `call`, `call-offer`, `call-answer`, `call-bind`, `summary`, `have`, `want`, `fetched`, `state` | clear in the envelope | only ever on an already encrypted channel between two verified ends (the carrier rule below) |
 
 Which type may ride which carrier is also declared once (`Carrier::takes`): the mailbox takes `mail` only;
-`dock.peer` takes `intro`, `knock`, `welcome`, and `part`; a channel takes everything but those three and
-`room-line`. A type on the wrong carrier is refused.
+`dock.peer` takes `intro`, `knock`, `welcome`, and `part`; a channel takes everything but those three,
+`room-line` and `room-note`; a room's log takes those two and nothing else. A type on the wrong carrier is
+refused.
 
 `part` THROUGH `dock.peer` is the one case of a `part` outside a verified channel, and it carries one thing
 only: the pieces of a sealed `intro` that is larger than the introducer passes in one blob (4096 bytes; an
@@ -107,6 +109,26 @@ it is dropped and acknowledged.
 Additive. One number for the whole schema, raised when a type is added. A receiver handed a higher version
 reads a type it knows by its own definition and refuses a name it does not know. A type's meaning never
 changes under its name: a changed message is a new name.
+
+**One type was changed in place, and why that broke nothing.** `room-line` gained `after`: at most 3 ids of the
+newest messages of the room that the writer's device held when it wrote the line, inside what the line signs, so
+that a reader can tell that a message named by a line it holds is missing. That is a changed type under an old
+name, which the rule above forbids. It was done once because no client has ever sent a `room-line` (§10): there
+is no older line and no older reader of one. The number stayed 1 for it.
+
+**Version 2** adds `room-note`: one more name, as the rule says. Every envelope Chat packs says version 2 from
+then on; a reader of version 1 reads each type it knows as before, and refuses `room-note` as a name it does not
+know.
+
+**Two more changes in place, for the same reason.** No client has ever sent a `room-line` or a `room-note` (§10):
+there is no older one and no older reader of one, and the number stays 2. `room-line`: the `id` its writer picked
+is gone, and `salt`, 16 random bytes of the writer, stands in its place. A line's id is computed by every device
+from the line's author and from what the author signed (`core/src/clear.rs`, `room_line_id`). `room-note`: its own
+`id` is gone too (computed the same way, under a label of the notes' own); and "taken back" names its line by a
+record: the line's id and, when the line's own author takes it back, the 32 bytes that author signed, by which
+anybody sees that the note's author wrote the line. And `room-line` gained `expire`: the seconds after which the
+line ends by its writer's own wish, 0 for none of its own; when a line ends is one function, `line_end` in
+`core/src/room.rs`.
 
 ## 6. What the dock checks — STRICT OR WARN AWAITS THE OWNER
 
@@ -189,4 +211,4 @@ Open:
   type is sent and taken by the direct carrier (DESIGN.md, "Transport": as built).
 - Chat's CLI view decodes nothing yet; `describe` exists and is tested for it.
 - The stable id and name of one's own instances (§8).
-- The room line is a type with sign and verify; nothing sends one.
+- The room line and the room note are types with sign and verify; nothing sends one.

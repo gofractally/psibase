@@ -143,6 +143,8 @@ changed, request changed, link changed. A private room's events carry the room a
 
 ## 5. Lines (off chain; pssz; in Chat's message schema, see MESSAGE-SCHEMA.md)
 
+**As built** a line differs (one text body, no id of its own; delete and pin are notes): section 12 says what.
+
 ```
 RoomLine { room: String, epoch: u32, id: [u8; 16], author: AccountNumber, author_version: u32,
            at_ms: u64, expire: u32 (section 13), topic: u32 (0 = the room itself), body: LineBody, sig: [u8; 64] }
@@ -161,6 +163,8 @@ clear (type `room-line`, marked clear). A private room's line is that same signe
 `epoch` (type `room-sealed`, marked sealed): the signature is inside, so only members learn who wrote it.
 
 ## 6. Who believes what (every client, and every node that relays)
+
+**As built** the judge differs (it is handed the standing and rebuilds none; fewer rules): section 12 says what.
 
 A line is dropped, silently and by everyone the same way, unless at the line's time:
 
@@ -266,6 +270,54 @@ name exists. Going back is not offered.
 
 Built so far: the registry of DESIGN.md's stage G (rooms with text names, one admin list, bans, the default room
 row), which step 1 replaces.
+
+**Built in chat-core, of step 2** (`core/src/room.rs`, `core/src/clear.rs`, `core/src/label.rs`; public rooms
+only). Where this differs from sections 5 and 6, this is what is built:
+
+- **The line.** `RoomLine { line: RoomLineSigned, sig }`, type `room-line`, clear. `RoomLineSigned { room, salt,
+  author, author_version, at_ms, expire, text, reply_to, after }`. It has one body, a text of 1 to 2000 bytes. It
+  carries no id, no epoch, no topic, no mentions and no media. `salt` is 16 random bytes of the writer: they name
+  nothing, and with them nobody who holds the id of a line that was taken back can try guesses of its text
+  against the id. `after` names at most 3 of the newest messages the writer's device held. `sig` is by the
+  author's chat signing key over `signed` = SHA-256(the line's label, the packed `RoomLineSigned`).
+- **The note.** Taking a line back and pinning are not bodies of a line. They are a second signed record,
+  `RoomNote { note: RoomNoteSigned { room, author, author_version, at_ms, what }, sig }`, type `room-note`, clear,
+  signed as a line is, under a label of its own. `what` is `Delete { id, signed: 32 bytes or none }` or
+  `Pin(an id or none)`; none: nothing is pinned. React, edit, purge and topic are not built.
+- **The computed id.** No line and no note carries an id. Its id is the first 16 bytes of SHA-256(an id label,
+  the author as 8 bytes little endian, `signed`); a line's and a note's are under two labels. So nobody picks an
+  id, and a copy of a line that another member signs is another line and shadows nothing. Every label of a digest
+  comes from one table (`label.rs`) in which no label begins another. Known and accepted: with about 2^64 work an
+  author can make two lines of its own with one id, and so can two authors together; a device shows the one that
+  came first.
+- **The judge** (`judge_line`, `judge_note`) is the one door that says a line or a note is good: nothing else
+  verifies one. It is a pure function of the line, the receiver's clock, and what the CALLER read from the chain:
+  the writer's key row and standing (member, when it joined, removed, its rights) and the room's name, whether
+  only administrators write, its wait after joining, and its timer. It rebuilds no standing for a past time:
+  which standing a line is judged by is the caller's. Dropped, and for the first of these reasons that holds: its
+  id was accepted before; it is not its author's; it is signed for another room; its author was removed; its
+  author is no member; it was written sooner after joining than the room's wait; a line, where only
+  administrators write, by one who is none; a note its author may not say; dated more than two minutes ahead of
+  the clock, or, live, more than two minutes behind it; a line at or past its end; live, faster than ten at once
+  and then one a second. What comes as history skips the clock's earlier side and the rate, and nothing else.
+  What is dropped is not passed on. Bans and mutes that end, member permissions, slow mode and the link rule are
+  not built.
+- **A note's right.** Pin, and no pin: the right to pin. Delete: the right to delete; or the line's own author,
+  which the note itself shows: it hands on the 32 bytes that the line's author signed, and the id of (the note's
+  author, those 32 bytes) is the id named. A device needs to hold nothing of the line, and nothing waits for a
+  line to come. A delete acts on lines only: the 32 bytes of a note give no line's id.
+- **The pin that holds** (`Pinned`): of the notes about the pin that the judge accepted, the one with the latest
+  time its author signed, and of two of one time the one with the larger id; "nothing is pinned" is such a note
+  too. Every device that believed the same notes holds the same pin, in whatever order they came.
+- **The walk** (`missing`, `earlier`): the messages that held lines name in `after` and the device does not hold
+  are missing; and what lies before the oldest held message is one of four states (more to ask for, arriving,
+  none to be had now, the room's start), from what the peers asked have answered. The request has no wire form
+  yet.
+- **Of section 13 only this is built:** "From SEND", for a public room's line. A line carries `expire` inside
+  what it signs; the caller hands the judge the room's timer; one function (`line_end`) says a line's end: the
+  line's time, and then the smallest non-zero of the two, in seconds (neither: it does not end). The judge drops
+  a line at or past its end, live and as history. A note has no end. Not built: removing a held line when its end
+  comes, the pin of an ended line, "From READ", the timers of small groups and direct chats, the mailbox's `ttl`.
 
 ## 13. Self-deleting messages (owner's ruling; rooms, small groups and direct chats alike)
 

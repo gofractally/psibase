@@ -28,6 +28,16 @@ pub const MIN_ROOM_NAME: usize = 3;
 pub const MAX_ROOM_NAME: usize = 32;
 /// Bytes (UTF-8) of a line in a public room.
 pub const MAX_ROOM_TEXT: usize = 2000;
+/// Earlier messages a line of a public room names (`RoomLineSigned::after`).
+pub const MAX_ROOM_AFTER: usize = 3;
+/// A line or a note of a public room that arrives as it is written is taken
+/// within this of the receiver's clock, either way; and however it arrives,
+/// not if it is dated later than the clock by more (`crate::room`).
+pub const ROOM_LIVE_WINDOW_MS: u64 = 120_000;
+/// What one writer says in a room, as it is written: this many at once,
+/// then one each `ROOM_RATE_EVERY_MS`.
+pub const ROOM_RATE_BURST: u64 = 10;
+pub const ROOM_RATE_EVERY_MS: u64 = 1000;
 /// The most bytes of a packed `Frame`.
 pub const MAX_FRAME: usize = 16 * 1024;
 /// The most bytes of a signalling event's data (`chat::signal`).
@@ -360,7 +370,7 @@ impl PictureRef {
     /// What names `bytes`.
     pub fn of(bytes: &[u8], mime: &str) -> PictureRef {
         PictureRef {
-            hash: crate::keys::digest(b"", bytes),
+            hash: crate::keys::sha256(bytes),
             mime: mime.to_string(),
             size: bytes.len() as u32,
         }
@@ -369,7 +379,7 @@ impl PictureRef {
     pub fn names(&self, bytes: &[u8]) -> bool {
         !self.is_none()
             && bytes.len() == self.size as usize
-            && crate::keys::digest(b"", bytes) == self.hash
+            && crate::keys::sha256(bytes) == self.hash
     }
 }
 
@@ -634,20 +644,37 @@ pub struct Welcome {
     pub sig: [u8; 64],
 }
 
-/// What a `RoomLine` signs: all of it but the signature.
+/// What a `RoomLine` signs: all of it but the signature. It carries no id:
+/// a line's id is computed from this record and its author
+/// (`crate::clear::room_line_id`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct RoomLineSigned {
     /// The room's name: its key on the chain.
     #[psio(max = 32)]
     pub room: String,
-    pub id: Id,
+    /// 16 random bytes of the writer, drawn afresh for each line. They
+    /// name nothing and nothing compares them. With them inside what is
+    /// signed, nobody who holds the id of a line that was taken back can
+    /// try guesses of its text against the id. A writer that does not
+    /// draw them afresh gives away only its own taken-back lines.
+    pub salt: [u8; 16],
     pub author: Account,
     /// The version of `author`'s key row that signed.
     pub author_version: u32,
     pub at_ms: u64,
+    /// The seconds after `at_ms` at which the line ends by its writer's
+    /// own wish; 0: none of its own. The room's timer may end it sooner,
+    /// and never later (`crate::room::line_end`).
+    pub expire: u32,
     #[psio(max = 2000)]
     pub text: String,
     pub reply_to: Option<Id>,
+    /// The newest messages of the room that the writer's device held when
+    /// it wrote this one, at most `MAX_ROOM_AFTER`; none: it held none. A
+    /// device that holds this line and not a message it names knows that
+    /// one is missing (`crate::room::missing`).
+    #[psio(max = 3)]
+    pub after: Vec<Id>,
 }
 
 /// A line of a PUBLIC room: clear (anybody reads a public room), signed by
@@ -655,6 +682,61 @@ pub struct RoomLineSigned {
 #[derive(Debug, Clone, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct RoomLine {
     pub line: RoomLineSigned,
+    pub sig: [u8; 64],
+}
+
+/// The line a `RoomNote` takes back.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct RoomDelete {
+    /// The line's id.
+    pub id: Id,
+    /// What the line's signature is over
+    /// (`crate::clear::room_line_signed`), handed on by the line's own
+    /// author when it takes the line back. With it anybody sees, holding
+    /// nothing of the line, that the note's author wrote the line named:
+    /// the id computed from that author and these bytes is `id`. They
+    /// give away nothing of the line's text: they are a digest of the
+    /// whole signed record, the writer's 16 random bytes in it. None:
+    /// the note shows no such thing (a holder of the right to delete
+    /// needs none).
+    pub signed: Option<[u8; 32]>,
+}
+
+/// What a `RoomNote` says of a message of its room.
+#[derive(Debug, Clone, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub enum RoomNoteWhat {
+    /// "This line is taken back."
+    Delete(RoomDelete),
+    /// "This message is the room's pinned one"; with none: "nothing is
+    /// pinned".
+    Pin(Option<Id>),
+}
+
+/// What a `RoomNote` signs: all of it but the signature. It carries no id:
+/// a note's is computed as a line's is (`crate::clear::room_note_id`), and
+/// a device takes a note once and passes it on once by it. It has no salt:
+/// what a note says is no secret, and a note is never taken back. (So two
+/// notes of one author that say the same at the same millisecond are one
+/// note.)
+#[derive(Debug, Clone, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct RoomNoteSigned {
+    /// The room's name: its key on the chain.
+    #[psio(max = 32)]
+    pub room: String,
+    pub author: Account,
+    /// The version of `author`'s key row that signed.
+    pub author_version: u32,
+    pub at_ms: u64,
+    pub what: RoomNoteWhat,
+}
+
+/// A note on a message of a PUBLIC room: that it is taken back, or that it
+/// is the pinned one. Clear and signed by its author's chat signing key, as
+/// a line is, and like a line never on chain. The signature says who wrote
+/// the note, not that they may: that is `crate::room::judge_note`.
+#[derive(Debug, Clone, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct RoomNote {
+    pub note: RoomNoteSigned,
     pub sig: [u8; 64],
 }
 
@@ -709,8 +791,10 @@ wire! {
     Knock => 128,
     WelcomeSigned => 64,
     Welcome => 128,
-    RoomLineSigned => MAX_ROOM_NAME + MAX_ROOM_TEXT + 96,
-    RoomLine => MAX_ROOM_NAME + MAX_ROOM_TEXT + 160,
+    RoomLineSigned => MAX_ROOM_NAME + MAX_ROOM_TEXT + 16 * MAX_ROOM_AFTER + 100,
+    RoomLine => MAX_ROOM_NAME + MAX_ROOM_TEXT + 16 * MAX_ROOM_AFTER + 164,
+    RoomNoteSigned => MAX_ROOM_NAME + 74,
+    RoomNote => MAX_ROOM_NAME + 140,
     SignedOp => 1024,
     Op => 1024,
     Entry => MAX_STATE_KEY + MAX_STATE_VALUE + 64,

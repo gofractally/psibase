@@ -16,7 +16,8 @@
 //!   content beyond who and when: `knock`, `welcome` (for an account that
 //!   cannot be sealed to yet), `hello`, `proof` (the handshake of a direct
 //!   channel, which names the DTLS session), `call-bind`; and `room-line`,
-//!   a line of a PUBLIC room.
+//!   a line of a PUBLIC room, with `room-note`, a note that one of its
+//!   messages is taken back or is the pinned one.
 //! - CLEAR and unsigned, because they ride ONLY inside a direct channel
 //!   that is already verified (DTLS between the two devices, its
 //!   fingerprints signed by both accounts' chat keys in `hello`/`proof`):
@@ -36,19 +37,20 @@
 
 use crate::wire::{
     Ack, Call, CallAnswer, CallBind, CallOffer, Fetched, Have, Knock, Message, Part, Proof,
-    RoomLine, Sealed, SignedHello, StateEntries, Summary, Typing, Want, Welcome, WireError,
-    MAX_FRAME, MAX_PART_BYTES, MAX_ROOM_NAME, MAX_ROOM_TEXT, MAX_SDP, MAX_SEALED,
+    RoomLine, RoomNote, Sealed, SignedHello, StateEntries, Summary, Typing, Want, Welcome,
+    WireError, MAX_FRAME, MAX_PART_BYTES, MAX_ROOM_AFTER, MAX_ROOM_NAME, MAX_ROOM_TEXT, MAX_SDP,
+    MAX_SEALED,
 };
 pub use psibase_client_plugin::message::{MessageError, MessageSchema, Messages};
 
 psibase_client_plugin::messages! {
     /// A message of Chat's, as any carrier has it.
-    pub enum ChatWire: app = "chat", version = 1 {
+    pub enum ChatWire: app = "chat", version = 2 {
         sealed Mail("mail") => Sealed, max = MAX_SEALED;
         sealed Intro("intro") => Sealed, max = MAX_SEALED;
         clear Knock("knock") => Knock, max = 128;
         clear Welcome("welcome") => Welcome, max = 128;
-        clear RoomLine("room-line") => RoomLine, max = MAX_ROOM_NAME + MAX_ROOM_TEXT + 160;
+        clear RoomLine("room-line") => RoomLine, max = MAX_ROOM_NAME + MAX_ROOM_TEXT + 16 * MAX_ROOM_AFTER + 164;
         clear Hello("hello") => SignedHello, max = 192;
         clear Proof("proof") => Proof, max = 64;
         clear Part("part") => Part, max = MAX_PART_BYTES + 64;
@@ -63,6 +65,8 @@ psibase_client_plugin::messages! {
         clear Want("want") => Want, max = MAX_FRAME;
         clear Fetched("fetched") => Fetched, max = 64;
         clear State("state") => StateEntries, max = MAX_FRAME;
+        // Version 2.
+        clear RoomNote("room-note") => RoomNote, max = MAX_ROOM_NAME + 140;
     }
     inside {
         // What a `mail` opens to: `Message.body` says which (a text, a
@@ -113,8 +117,11 @@ impl Carrier {
             // pieces make is opened as an `intro`, sealed and signed, or it is nothing.)
             Carrier::Peer => matches!(message, Intro(_) | Knock(_) | Welcome(_) | Part(_)),
             Carrier::Handshake => matches!(message, Hello(_) | Proof(_)),
-            Carrier::Channel => !matches!(message, Knock(_) | Welcome(_) | RoomLine(_) | Intro(_)),
-            Carrier::Room => matches!(message, RoomLine(_)),
+            Carrier::Channel => !matches!(
+                message,
+                Knock(_) | Welcome(_) | RoomLine(_) | RoomNote(_) | Intro(_)
+            ),
+            Carrier::Room => matches!(message, RoomLine(_) | RoomNote(_)),
         }
     }
 
