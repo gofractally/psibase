@@ -512,7 +512,7 @@ psibase files deploy --stored /todo-2 -S todo $NODE
 todo/: 4 entries, folder id bafybeib5n7…
   folder      1423658  bafybeicqxl…  todo-1/  (app folder)
   folder      1423654  bafybeign6c…  todo-2/  (app folder)
-  folder      1423700  bafybeieqwl…  todo-3/  (app folder; live)
+  folder      1423700  bafybeieqwl…  todo-3/  (app folder; kept at /site)
   …
 todo deployed from todo/todo-2 (folder bafybeign6c…), in one transaction
   code   todo: set from server/service.wasm (f9b16126…)
