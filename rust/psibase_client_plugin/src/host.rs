@@ -1234,7 +1234,10 @@ fn account_of_result(bytes: &[u8]) -> psio::pssz::PsszResult<Option<AccountNumbe
 ///
 /// A host without the call answers "no such method"
 /// ([`crate::Error::is_unknown_method`]): then which account holds an id
-/// cannot be said, and whoever needs it fails in those words.
+/// cannot be said, and whoever needs it fails in those words. NO HOST IN
+/// THIS TREE HAS THE CALL YET: this is the plugins' side of it, held by
+/// tests with a played host; the browser's host brings its side with the
+/// change that moves its pages.
 pub fn key_checkers() -> Call<Vec<u8>> {
     proxy().key_checkers()
 }

@@ -526,10 +526,13 @@ tester library, which reads the id from the test's chain); they are not run yet 
 The checkers' tests that run `verifySys` by itself still hand it a claim that names the
 account: an action run alone, not a transaction's claim. Of `auth-multi` the service is
 built, and what else of its package forms or shows a member's key has moved (below),
-EXCEPT ITS PAGES: its plugin (the component the browser's host calls), its client plugin
-and terminal side, each run by its own tests with a played host, and its query service,
-compiled. Its pages have NOT moved. Its own tests in the tester are mended, compiled and
-not run.
+EXCEPT ITS PAGES: its client plugin and terminal side, run by their own tests with a
+played host; its plugin (the component the browser's host calls), whose rules are run by
+its own tests as plain functions, with NO host (the lines of its glue that read the
+node's list and the record and hand them to those rules are held by reading only:
+`packages/system/MultiAuth/plugin/src/lib.rs`, `current_checkers`, `wrap`,
+`propose_set_record`); and its query service, compiled. Its pages have NOT moved. Its own
+tests in the tester are mended, compiled and not run.
 WRITTEN IN C++ AND NOT BUILT OR RUN YET (the whole build is their first check):
 `verify-br1` (it has a C++ build only), the C++ builds of `verify-k1`, `verify-r1` and
 `verify-bls`, and the C++ callers that have a checker's account check something
@@ -663,7 +666,13 @@ that asks it is refused). Written and NOT built or run yet. The `auth-sig` plugi
 client plugin take a key's checker as those 8 bytes and nothing else; their one read of a
 record is NOT built: it waits for the schema file and the request and answer bytes the
 compiled query is held to (`packages/system/AuthSig/schema.bin`, and
-`test/vectors/record-pql.json` beside it), and until then it asks nothing.
+`test/vectors/record-pql.json` beside it). Until then THAT READ asks nothing and fails in
+words, in both, and with it everything that needs a key's checker from the record (the
+claim of an account's own key, what a screen says of an account). What is still asked of
+the service asks nothing of a checker, and only the plugin built as a component asks it,
+in GraphQL text (`packages/system/AuthSig/plugin/src/helpers.rs`): an account's sign-in
+key ALONE (`account(name) { active { key } }`, `find_pubkey`) and the accounts that have a
+key (`accWithKey`, `get_accounts_with_key`). The client plugin asks the service nothing.
 
 **A claim holds every role stored for it** (the Rust service; gofractally/psibase#3322).
 One pair (id, key) can be in a record more than once: as the active key and as a replaced
@@ -1037,12 +1046,32 @@ could be made for on purpose ("Before it joins"). The rule, as the service has i
   - An id of 8 zero bytes is refused where a record is read and where a member is packed:
     in a claim they mean "no code".
   The query service answers a key's `checker` as its 8 bytes (a list of 8 numbers in a
-  text answer). Shown by the plugins' own tests, with a played host, and by one test of
-  the query service in the tester (compiled where it was written, not run).
-  NOT MOVED: the package's pages, which still carry a key's checker as an account's name
-  in text. Against this service every key they form is refused with the rule's text, so
-  through them no key can be made a member, and nothing wrong is stored, until they move.
-  (The service's own tests in the tester are mended: "shown by no test yet".)
+  text answer). Shown: in the client plugin by its own tests, with a played host; in the
+  component by its own tests of these rules as plain functions, with no host (no test
+  plays a host to it: the lines of its glue that read the list and the record and hand a
+  member to the rules are held by reading only); and by one test of the query service in
+  the tester (compiled where it was written, not run).
+  NOT MOVED: the pages that read and propose such a record
+  (`packages/system/MultiAuth/ui/site/hooks.js`, and the People tab that calls it,
+  `packages/system/AuthSig/ui/site/main.js`). They still carry a key's checker as an
+  account's name in text. What they do against these plugins until they move, BY READING
+  (no page was run against them):
+  - They read a member by `key_service`, which the client plugin's answer no longer has
+    (it has `checker`, the 8 bytes). So a member that is a key reaches the page as NEITHER
+    an account NOR a key: its level and its label, and nothing else.
+  - They never make a NEW key a member (somebody added there is an account, by
+    invitation). The only keys they hand in are those of the record, and by the line above
+    such a member is handed back as neither an account nor a key. The plugin refuses the
+    whole change in words (`A member is a key or an account, one of the two.`) and nothing
+    is sent: through these pages the record of an account that has a key member cannot be
+    changed. A record without one is read and changed as before.
+  - Where they hand a key's bytes in, they hand them with `keyService` and NO `checker`.
+    No key's bytes reach that line today (the line above). Should they, the plugin would
+    take the key for a NEW one and give it the id its type's checker account holds now,
+    also where the record holds the key under another id: the plugin does not look at the
+    record. Nothing the service's rule refuses is stored either way.
+  The pages are moved by the change that moves the browser's host and its pages, not by
+  this one. (The service's own tests in the tester are mended: "shown by no test yet".)
 
 **The library (Rust; the C++ library has none of it yet).** `checker_code(account)`: the
 code row of an account, where it holds code the chain runs (K3); a service reads it from
@@ -1500,6 +1529,23 @@ new person signs (sign-up, an invite) is of this row and that person's browser h
 says nothing that a signed-in reader could not read from `setcode`. One reading for every
 signer: the vault's pages, the sign-in pages, the terminal, the plugins' library. NOT BUILT:
 a path of the `common-api` service, which has a C++ build only.
+
+**How a plugin reads it.** The answer's bytes have ONE reader, the crate
+`psibase_checker_list` (`of_bytes`; the library wraps it for its own types,
+`psibase::Checkers::of_bytes`), which takes the answer whole or refuses it whole. What
+differs is who fetches the bytes:
+
+- a plugin built as a component (`auth-multi`'s, `auth-sig`'s, `credentials`,
+  `auth-recover`) asks the node itself, through the host's http plugin: `get-bytes` of
+  `/common/checkers`, where an answer that is not 2xx is a failure in words;
+- a client plugin (`auth-multi`'s, `auth-sig`'s) asks its HOST, by the call
+  `key_checkers` of the host's interface (`host::key_checkers()`,
+  `rust/psibase_client_plugin/src/host.rs`): the host makes the one request, as nobody,
+  keeps nothing, and hands the body back as it came or fails in its own words. NO HOST IN
+  THIS TREE HAS THE CALL YET: the plugins' side of it is here, held by tests with a played
+  host, and the browser's host brings its side with the change that moves its pages. A
+  host without the call answers "no such method", and a client plugin that needs the list
+  then fails in those words: it shows no name it did not read and gives no new key an id.
 
 **The reading of row 3:** `setcode`'s query, `code(account)`, members `codeHash`, `vmType`,
 made by a signed-in host about the account an app's plugin named. The test there: the row
