@@ -22,6 +22,8 @@
 //     whatever the tab keeps and however long ago the call failed. It says its cause in its address (`why`), so no
 //     note has to be young for it; and it NEVER READS OR WRITES THE MARK. The dock holds its own round to once for
 //     an account in a tab, and after that makes it only on the person's press in its note.
+//     THE ACCOUNT IS THE ONE THIS PAGE'S OWN RECORD HAS THE DOCK ENTERED AS. The frame's note names it only where
+//     the record names nobody (`keyRoad`).
 //
 // R3. AN ARRIVAL NOBODY PRESSED FOR IS TURNED TO THE PASSKEY AT MOST ONCE FOR ONE KEY (`asksByItself`), and "the
 //     same again" is decided by something exact, never by a clock. THE MARK HOLDS THE KEY THE NETWORK TAKES for the
@@ -138,14 +140,23 @@ export interface Arrival {
 export type KeyRoad = { to: "unlock"; account: string } | { to: "passkey"; account: string; guarded: boolean } | { to: "ordinary" };
 
 /**
- * THE ROAD. THE DOCK'S ROUND THAT SAYS ITS CAUSE (R2) is about that cause, for the account the frame's note names
- * WHERE THERE IS ONE, HOWEVER OLD, and else for the account this page's own record has the dock entered as. The
- * account is never the address's.
+ * THE ROAD. THE DOCK'S ROUND THAT SAYS ITS CAUSE (R2) is about that cause, FOR THE ACCOUNT THIS PAGE'S OWN RECORD HAS
+ * THE DOCK ENTERED AS. The frame's note of that cause names the account ONLY WHERE THE RECORD NAMES NOBODY, however
+ * old the note. The account is never the address's.
+ *
+ * WHY THE RECORD FIRST. The frame keeps ONE note of a cause, for whichever page's call failed last. An app's page at
+ * its own address in another tab, entered as another account, may have written it after the dock's own was taken:
+ * the dock's press was then asked for that other account's passkey. The dock's round is the dock's account's.
+ *
+ * THE NOTE OF THE CAUSE IS TAKEN OUT ALL THE SAME, at any age, whether or not it names the account: left in place,
+ * this event's own note would, inside its minute, turn the next arrival that has nothing to do with it to the
+ * passkey by itself, although the key was just put right. (A note that was another tab's goes with it: that tab
+ * still ends at the guard, by the ordinary road, as it does with a note that is too old.)
  */
 export const keyRoad = (arrival: Arrival): KeyRoad => {
     if (arrival.dock && arrival.why) {
         const noted = arrival.why === "locked" ? arrival.locked(true) : arrival.missing(true);
-        const account = noted && arrival.isName(noted) ? noted : arrival.recorded;
+        const account = arrival.recorded || (noted && arrival.isName(noted) ? noted : undefined);
         if (!account) return { to: "ordinary" };
         if (arrival.why === "no-key") return { to: "passkey", account, guarded: false };
         return arrival.unlockable ? { to: "unlock", account } : { to: "ordinary" };

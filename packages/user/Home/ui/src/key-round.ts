@@ -61,7 +61,8 @@ const ENTER = /^[A-Za-z0-9._~-]{1,512}$/;
  * otherwise knew the cause only from a note of the supervisor's frame that it takes for a minute: a press in the
  * dock's note later than that, or after the note was taken, reached a page that knew of no cause. With the cause in
  * the address that page asks for the passkey, or unlocks the vault, however long ago the call failed (Supervisor
- * sign-in/key-again.ts). No account is named: the page takes it from the frame's note or from its own record.
+ * sign-in/key-again.ts). No account is named: the page takes it from its own record, and from the frame's note only
+ * where the record names nobody.
  * `place` is the DOCK'S OWN: the caller gives this tab's address without its fragment (kept-fragment.ts
  * `placeForRound`). Nothing a page or the frame's word said is in the address but the vault's request and the cause.
  */

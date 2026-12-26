@@ -174,11 +174,11 @@ describe("THE THREE SHAPES OF THE FAULT, each as it happened", () => {
         expect((await arrive({ address: BY_APP, tab: kept, key: KEY })).does).toEqual({ does: "says", account: "alice" });
     });
 
-    it("3. A PRESS LONG AFTER THE CALL THAT FAILED: the cause is the address's, and the account is the frame's note's, however old the note", async () => {
+    it("3. A PRESS LONG AFTER THE CALL THAT FAILED: the cause is the address's, and the account is the one this page's record has the dock entered as, whatever a note of the frame's says", async () => {
         noteKeyMissing("bob");
         vi.setSystemTime(T0 + 10 * MINUTE);
         const pressed = await arrive({ address: DOCK_NO_KEY, tab: tab(), recorded: "alice" });
-        expect(pressed.does).toEqual({ does: "passkey", account: "bob" });
+        expect(pressed.does).toEqual({ does: "passkey", account: "alice" });
     });
 
     it("3, with no note at all (it was taken, or never written here): the account is the one this page's record has the dock entered as", async () => {
@@ -186,14 +186,16 @@ describe("THE THREE SHAPES OF THE FAULT, each as it happened", () => {
         expect(pressed.does).toEqual({ does: "passkey", account: "alice" });
     });
 
-    it("3, a locked vault: the vault's unlock page, for the note's account however old the note, else for the record's", async () => {
+    it("3, a locked vault: the vault's unlock page, for the record's account whatever a note says; for the note's, however old the note, only where the record names nobody", async () => {
         noteVaultLocked("bob");
         vi.setSystemTime(T0 + 10 * MINUTE);
-        const noted = await arrive({ address: DOCK_LOCKED, tab: tab(), recorded: "alice" });
         const recorded = await arrive({ address: DOCK_LOCKED, tab: tab(), recorded: "alice" });
-        expect([noted.does, recorded.does]).toEqual([
-            { does: "unlock", account: "bob" },
+        noteVaultLocked("bob");
+        vi.setSystemTime(T0 + 20 * MINUTE);
+        const noted = await arrive({ address: DOCK_LOCKED, tab: tab() });
+        expect([recorded.does, noted.does]).toEqual([
             { does: "unlock", account: "alice" },
+            { does: "unlock", account: "bob" },
         ]);
     });
 });
@@ -213,15 +215,32 @@ describe("R2: THE DOCK'S ROUND, whatever the tab keeps", () => {
         expect([pressed.does, takeVaultLocked()]).toEqual([{ does: "passkey", account: "alice" }, "bob"]);
     });
 
-    it("THE NOTE IS TAKEN OUT as it is read: the next round is for the record's account", async () => {
+    // (The frame keeps ONE note of a cause, for whichever page's call failed last, in any tab.)
+    it("THE NOTE IS ANOTHER TAB'S (an app at its own address, entered as another account, wrote it after the dock's own was taken): the dock's press asks for the account the DOCK is entered as, and the note is gone afterwards", async () => {
+        noteKeyMissing("alice");
+        const byItself = await arrive({ address: DOCK_NO_KEY, tab: tab(), recorded: "alice" });
         noteKeyMissing("bob");
-        await arrive({ address: DOCK_NO_KEY, tab: tab(), recorded: "alice" });
-        expect((await arrive({ address: DOCK_NO_KEY, tab: tab(), recorded: "alice" })).does).toEqual({ does: "passkey", account: "alice" });
+        const pressed = await arrive({ address: DOCK_NO_KEY, tab: tab(), recorded: "alice" });
+        expect([byItself.does, pressed.does, takeKeyMissing(true)]).toEqual([{ does: "passkey", account: "alice" }, { does: "passkey", account: "alice" }, undefined]);
     });
 
-    it("A NOTE THAT NAMES NO ACCOUNT is not the account: the record's is", async () => {
+    it("THE NOTE OF THE CAUSE IS TAKEN OUT although the record names the account: inside its minute it does not turn the next arrival, which has nothing to do with it, to the passkey", async () => {
+        noteKeyMissing("alice");
+        await arrive({ address: DOCK_NO_KEY, tab: tab(), recorded: "alice" });
+        expect((await arrive({ address: BY_APP, tab: tab(), key: KEY })).does).toEqual({ does: "ordinary" });
+    });
+
+    it("WHERE THE RECORD NAMES NOBODY the account is the frame's note's, however old the note, once", async () => {
+        noteKeyMissing("bob");
+        vi.setSystemTime(T0 + 10 * MINUTE);
+        const noted = await arrive({ address: DOCK_NO_KEY, tab: tab() });
+        const again = await arrive({ address: DOCK_NO_KEY, tab: tab() });
+        expect([noted.does, again.does]).toEqual([{ does: "passkey", account: "bob" }, { does: "ordinary" }]);
+    });
+
+    it("A NOTE THAT NAMES NO ACCOUNT is not one: where the record names nobody either, nothing of a key", async () => {
         noteKeyMissing("Not A Name");
-        expect((await arrive({ address: DOCK_NO_KEY, tab: tab(), recorded: "alice" })).does).toEqual({ does: "passkey", account: "alice" });
+        expect((await arrive({ address: DOCK_NO_KEY, tab: tab() })).does).toEqual({ does: "ordinary" });
     });
 
     it("NOBODY TO ASK FOR (no note, and the record has the dock entered as nobody): nothing of a key, the ordinary road", async () => {

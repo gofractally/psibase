@@ -826,7 +826,8 @@ And by who is hostile:
 5. A browser that keeps the supervisor frame's storage apart from the
    sign-in page's: the frame's note for that page may not be seen there.
    The dock's round does not need it: it says the cause in its address,
-   and the sign-in page takes the account from its own record
+   and the sign-in page takes the account from its own record, and from
+   the frame's note only where it has none
    (`Supervisor/ui/src/sign-in/key-again.ts`). An app's page in a tab of
    its own still does.
 6. An app's page at its own address still draws and acts where the app has
