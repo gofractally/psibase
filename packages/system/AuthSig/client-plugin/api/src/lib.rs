@@ -17,10 +17,22 @@ use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 pub const SERVICE: &str = "auth-sig";
 
 /// A key of an account, as far as a screen says it.
+///
+/// A KEY'S CHECKER IS 8 BYTES, NEVER A NAME: the id of the code that checks
+/// signatures made with the key, as the account's record holds it (hex
+/// text to a page, as every client plugin's bytes are). The name beside it
+/// is for showing only.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct KeyInfo {
-    /// The service that verifies signatures made with the key.
-    pub verifier: String,
+    /// The id of the code that checks signatures made with the key: 8
+    /// bytes. (Empty only where nothing is said of the account: `found` is
+    /// false.)
+    pub checker: Vec<u8>,
+    /// FOR SHOWING ONLY. The checker account of this chain that holds the
+    /// code of `checker` now, by name; empty where no checker account
+    /// holds that code any more. It is never read back, and no id is made
+    /// of it.
+    pub checker_account: String,
     /// The sequence value the key was derived with.
     pub sequence: u64,
     /// The last characters of the key's text: enough to tell two keys apart by eye.

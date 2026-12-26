@@ -1,11 +1,22 @@
 package producers:plugin;
 
 interface types {
-    use host:types/types.{claim};
+    /// A producer's key and what checks it: a BLOCK's claim, which names its checker by ACCOUNT.
+    ///
+    /// It is this plugin's own record and NOT the host's `claim` (host:types/types.claim). That one is
+    /// a TRANSACTION's claim and names its checker by the 8 bytes of its code's id. The producers
+    /// service keeps a block key under the ACCOUNT of a verify service, so this record names that
+    /// account, as it always did. The producers piece of gofractally/psibase#3275 changes it.
+    record producer-claim {
+        /// The account of the verify service that checks the key's signatures.
+        verify-service: string,
+        /// The key as that service reads it.
+        raw-data: list<u8>,
+    }
 
     variant claim-type {
         pubkey-pem(string),
-        generic(claim),
+        generic(producer-claim),
     }
 }
 

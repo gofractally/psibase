@@ -1,11 +1,18 @@
 //! A plugin's GET through this relay: ONE request, whatever type of body is
 //! asked for.
 //!
-//! `get-json` and `get-bytes` differ in the `Accept` they send and in the
-//! type of body they hand back, and in nothing else. Where the request goes
-//! (the plugin's own app's address and the endpoint under it), its method
-//! and the visitor's token are made here, once, for both: no host, origin or
-//! path is reached by one that the other does not reach.
+//! WHAT IS ASKED: `get-json` and `get-bytes` differ in the `Accept` they
+//! send and in the type of body they hand back, and in nothing else. Where
+//! the request goes (the plugin's own app's address and the endpoint under
+//! it), its method and the visitor's token are made here, once, for both:
+//! no host, origin or path is reached by one that the other does not reach.
+//!
+//! WHAT IS TAKEN FOR AN ANSWER: `get-bytes` takes the body of an answer
+//! whose status is 2xx, and an answer of any other status is a failure in
+//! words ([`Get::bytes_of`]). The supervisor hands an answer of any status
+//! but 500 on as it came, body and all, so the status has to be looked at
+//! here. (`get-json` still hands on the JSON body of whatever answer the
+//! supervisor passed on.)
 
 use crate::bindings::supervisor::bridge::types::BodyTypes;
 use crate::helpers::normalize_endpoint;
@@ -19,6 +26,34 @@ pub enum Get {
 
 /// What either says of an answer whose body is not of the type asked for.
 pub const WRONG_BODY: &str = "Http response body absent or wrong type";
+
+/// The most characters of the node's words that a failure quotes.
+pub const MOST_WORDS: usize = 300;
+
+/// What is said of an answer whose status is not 2xx: the status, and the
+/// node's words where it sent any (cut at [`MOST_WORDS`] characters). Bytes
+/// are not words and are not shown as any: their count is said.
+pub fn not_answered(status: u32, body: Option<&BodyTypes>) -> String {
+    let words = match body {
+        Some(BodyTypes::Text(words) | BodyTypes::Json(words) | BodyTypes::Graphql(words)) => {
+            words.trim()
+        }
+        Some(BodyTypes::Bytes(bytes)) => {
+            return format!(
+                "the node answered {status}, with {} bytes that are not words",
+                bytes.len()
+            )
+        }
+        None => "",
+    };
+    match words.is_empty() {
+        true => format!("the node answered {status} and said nothing"),
+        false => format!(
+            "the node answered {status}: {}",
+            words.chars().take(MOST_WORDS).collect::<String>()
+        ),
+    }
+}
 
 impl Get {
     fn accept(self) -> &'static str {
@@ -61,6 +96,20 @@ impl Get {
             Some(BodyTypes::Bytes(body)) => Ok(body),
             _ => Err(WRONG_BODY),
         }
+    }
+
+    /// WHAT `get-bytes` HANDS BACK: the bytes of an answer of status 2xx.
+    ///
+    /// AN ANSWER THAT IS NOT 2xx IS NO ANSWER TO WHAT WAS ASKED, whatever
+    /// its body is. Bytes that came under a 404 are the node's refusal and
+    /// not the thing asked for: a reader of 16-byte entries would read any
+    /// such body whose size is a multiple of 16 as a list. It is a failure,
+    /// in words, with the status and what the node said ([`not_answered`]).
+    pub fn bytes_of(status: u32, body: Option<BodyTypes>) -> Result<Vec<u8>, String> {
+        if !(200..300).contains(&status) {
+            return Err(not_answered(status, body.as_ref()));
+        }
+        Self::bytes(body).map_err(str::to_string)
     }
 }
 
@@ -156,5 +205,67 @@ mod tests {
                 Err(WRONG_BODY)
             ]
         );
+    }
+
+    /// THE FAULT: the bytes of an answer that is not 2xx handed back as
+    /// what was asked for (`get-bytes` did not look at the status: the
+    /// supervisor passes a 404 on with its body). 32 bytes under a 404
+    /// would be read by the reader of the node's list of checkers as two
+    /// entries. An answer that is not 2xx is a failure in words, with the
+    /// status and the node's own words where it sent any; a 2xx is taken
+    /// as before.
+    #[test]
+    fn bytes_are_handed_back_only_from_an_answer_of_status_2xx() {
+        let entries = vec![0xab; 32];
+        for status in [200, 201, 204, 299] {
+            assert_eq!(
+                Get::bytes_of(status, Some(BodyTypes::Bytes(entries.clone()))),
+                Ok(entries.clone()),
+                "{status}"
+            );
+        }
+        for status in [0, 199, 300, 304, 400, 401, 403, 404, 500, 503] {
+            assert_eq!(
+                Get::bytes_of(status, Some(BodyTypes::Bytes(entries.clone()))),
+                Err(format!(
+                    "the node answered {status}, with 32 bytes that are not words"
+                )),
+                "{status}"
+            );
+        }
+        assert_eq!(
+            Get::bytes_of(
+                404,
+                Some(BodyTypes::Text("  no such endpoint\n".to_string()))
+            ),
+            Err("the node answered 404: no such endpoint".to_string())
+        );
+        assert_eq!(
+            Get::bytes_of(
+                403,
+                Some(BodyTypes::Json(r#"{"error":"not yours"}"#.to_string()))
+            ),
+            Err(r#"the node answered 403: {"error":"not yours"}"#.to_string())
+        );
+        assert_eq!(
+            Get::bytes_of(503, None),
+            Err("the node answered 503 and said nothing".to_string())
+        );
+        assert_eq!(
+            Get::bytes_of(503, Some(BodyTypes::Text("  ".to_string()))),
+            Err("the node answered 503 and said nothing".to_string())
+        );
+        // A page of words is cut, at a character and not inside one.
+        let long = "é".repeat(MOST_WORDS + 50);
+        assert_eq!(
+            Get::bytes_of(404, Some(BodyTypes::Text(long))),
+            Err(format!("the node answered 404: {}", "é".repeat(MOST_WORDS)))
+        );
+        // A 2xx whose body is not bytes is refused as it was.
+        assert_eq!(
+            Get::bytes_of(200, Some(BodyTypes::Json("{}".to_string()))),
+            Err(WRONG_BODY.to_string())
+        );
+        assert_eq!(Get::bytes_of(200, None), Err(WRONG_BODY.to_string()));
     }
 }

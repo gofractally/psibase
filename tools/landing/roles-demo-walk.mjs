@@ -779,7 +779,8 @@ try {
     // sent. bob's People page, left alone, follows it. (alice, acting as
     // larimerllc with the Profile form open, is told she no longer is, without pressing anything.)
     const peopleOf = (f) => f.locator(".prow[data-member]").evaluateAll((rows) => rows.map((r) => r.dataset.member).sort().join(","));
-    // (An account: no key, so no checker either. `checker_account` is a name the plugin answers for showing, and is not handed in.)
+    // (A member that is an account: no key, so no checker. Bytes are hex text in a terminal's call; both are empty.
+    // `checker_account` is a name the plugin answers for showing, and is not handed in.)
     const member = (account) => ({ account, checker: "", key: "", level: "approve", label: "" });
     /** bob proposes larimerllc's people, carol approves, larimerllc sends: all from the terminal and the command line. */
     const setPeople = async (names, reason) => {

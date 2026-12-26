@@ -463,13 +463,19 @@ what = f"{ACCOUNT}'s record: no key member is left"
 if unreadable:
     bad(what, unreadable, "no member that is a key")
 else:
+    # (A key's checker is the id of the code that checks it: 8 bytes, a list of 8 numbers in the answer, null for
+    # an account. It is shown in hex: an id is no account's name.)
     keys = [m for m in members if m["account"] is None or m["key"] is not None or m["checker"] is not None]
     if not keys:
         ok(what)
     else:
-        # (A key's checker is the id of the code that checks it: 8 bytes, a list of numbers in the answer, null for
-        # an account. Shown in hex: an id is no account's name.)
-        told = ", ".join(f'key {str(m["key"])[:16]}... checked by code {bytes(m["checker"] or []).hex()} ({m["level"]})' for m in keys)
+        def code(checker):
+            """A checker's 8 bytes as a person reads them: 16 hex digits in fours."""
+            if not isinstance(checker, list):
+                return "no checker"
+            digits = "".join(f"{byte:02x}" for byte in checker)
+            return "code " + " ".join(digits[at:at + 4] for at in range(0, len(digits), 4))
+        told = ", ".join(f'key {str(m["key"])[:16]}... checked by {code(m["checker"])} ({m["level"]})' for m in keys)
         bad(what, f"{len(keys)} member that is a key: {told}", "no member that is a key")
 
 # ------------------------------------------------------------ the four proposals

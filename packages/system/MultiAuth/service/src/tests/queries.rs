@@ -260,6 +260,63 @@ fn each_query_answers_only_those_it_is_for(chain: psibase::Chain) -> Result<(), 
     Ok(())
 }
 
+// FAULT: the query service hands the checker of a member that is a KEY out
+// as anything but the 8 bytes stored with the key: as an account's name
+// (the text of those bytes), as hex text, or not at all. A key is made a
+// member through the service itself, and the record is read back through
+// the query service as it is built: `checker` is the 8 bytes of the id the
+// stored claim names, a list of 8 numbers; `key` is the key's own bytes;
+// the account beside it has neither.
+#[psibase::test_case(packages("MultiAuth", "TestDefiner", "AuthSig", "AuthDelegate", "Nft"))]
+fn a_member_keys_checker_is_answered_as_the_8_bytes_stored_with_it(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    open_account(&chain, ALICE);
+    let safe = key(7);
+    // The id the service stores the key under: of the code its type's
+    // checker account holds on this chain now.
+    let id = psibase::claimed_code_id(&claim(&chain, &safe));
+    role_with(
+        &chain,
+        BOARD,
+        vec![member(ALICE, APPROVE), key_member(&chain, &safe, "safe")],
+        1,
+        1,
+        false,
+    );
+    let record = data(
+        &ask(
+            &chain,
+            Some(ALICE),
+            &format!(
+                r#"record(account: "{BOARD}") {{ members {{ account checker key level label }} }}"#
+            ),
+        ),
+        "record",
+    );
+    let key_hex: String = public(&safe).iter().map(|b| format!("{b:02x}")).collect();
+    assert_eq!(
+        record["members"],
+        json!([
+            {"account": "alice", "checker": null, "key": null, "level": "approve", "label": ""},
+            {"account": null, "checker": id, "key": key_hex, "level": "approve", "label": "safe"},
+        ])
+    );
+    // 8 numbers that are bytes, and not the number of the checker's account:
+    // an id names code.
+    let checker = record["members"][1]["checker"]
+        .as_array()
+        .expect("a key's checker is a list of bytes");
+    assert_eq!(checker.len(), 8);
+    assert!(checker
+        .iter()
+        .all(|byte| byte.as_u64().is_some_and(|byte| byte < 256)));
+    let account = psibase::verifier_for(&public(&safe)).unwrap();
+    assert_ne!(id, account.value.to_le_bytes());
+    assert_ne!(id, [0; 8]);
+    Ok(())
+}
+
 // FAULT: the page is told something the tables do not say: a wrong
 // level, count, step, who can still approve; an expired proposal shown
 // as open, or missing from history; a send outcome that does not match
@@ -274,7 +331,7 @@ fn the_queries_say_what_the_service_would_do(chain: psibase::Chain) -> Result<()
             &format!(
                 r#"record(account: "{BOARD}") {{ account status definedBy approvalsNeeded approvers
                    public controlNeeded lifetime changes yourLevel membersHidden
-                   members {{ account keyService key level label }} }}"#
+                   members {{ account checker key level label }} }}"#
             ),
         ),
         "record",
@@ -287,10 +344,10 @@ fn the_queries_say_what_the_service_would_do(chain: psibase::Chain) -> Result<()
             // (set with its first key, four accepted, set as it is: `role_over`)
             "changes": 6, "yourLevel": "view", "membersHidden": false,
             "members": [
-                {"account": "alice", "keyService": null, "key": null, "level": "approve", "label": ""},
-                {"account": "erin", "keyService": null, "key": null, "level": "approve", "label": ""},
-                {"account": "bob", "keyService": null, "key": null, "level": "propose", "label": ""},
-                {"account": "carol", "keyService": null, "key": null, "level": "view", "label": ""},
+                {"account": "alice", "checker": null, "key": null, "level": "approve", "label": ""},
+                {"account": "erin", "checker": null, "key": null, "level": "approve", "label": ""},
+                {"account": "bob", "checker": null, "key": null, "level": "propose", "label": ""},
+                {"account": "carol", "checker": null, "key": null, "level": "view", "label": ""},
             ]
         })
     );

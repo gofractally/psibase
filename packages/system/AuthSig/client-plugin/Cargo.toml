@@ -15,4 +15,7 @@ doctest = false
 psio.workspace = true
 psibase_client_plugin = { path = "../../../../rust/psibase_client_plugin" }
 auth-sig-client-api = { path = "api", version = "0.29.0" }
-serde_json.workspace = true
+# The reader of the node's list of key checkers: a crate with no
+# dependencies, so that this module stays what it is (built for
+# wasm32-unknown-unknown, no chain crate in it, `psi` its only imports).
+psibase_checker_list = { path = "../../../../rust/psibase_checker_list" }

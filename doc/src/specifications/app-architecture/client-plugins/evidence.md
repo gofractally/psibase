@@ -29,8 +29,8 @@ authService }`), is `auth-delg`: that service answers an owner row whether or no
    that app is refused, and the client says why. The broker has no I/O: the host reads the list
    (`Broker::set_allowed_verifiers`; the broker asks for it with the host call `verifiers`
    and the transaction waits) and the broker refuses anything else. With no list, every
-   evidence is refused. The chain's key verifiers (`verify-sig`, `verify-k1`, `verify-r1`,
-   `verify-br1`) are refused whatever a package lists. That list is the `psibase` crate's
+   evidence is refused. The chain's key verifiers (`verify-k1`, `verify-r1`,
+   `verify-br1`, `verify-384`) are refused whatever a package lists. That list is the `psibase` crate's
    allowed verifiers of every key type (`KeyType::allowed_verifiers`,
    `rust/psibase/src/verifier.rs`; a test in `clpsi` holds the two together). A new key
    type is added to it in the same change as its verifier.
