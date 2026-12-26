@@ -13,6 +13,7 @@ import { ANY_NAME_RULE, type PageContext, el, linkButton, setLinks } from "./con
 import {
     type ChainRecord,
     adoptFromVault,
+    chooseWayFor,
     dropFromDevice,
     fetchRecord,
     forgetAccount,
@@ -192,6 +193,9 @@ export const runManageStep = async (ctx: PageContext) => {
         try {
             const record = await fetchRecord(authOrigin, name, net.token);
             if (!record) throw new Error(`${name} could not be read.`);
+            // (The way is the account's own, by this browser's record: its secret key where it signs in here with
+            // that, and then no passkey is asked for on the vault's page. device.ts `chooseWayFor`.)
+            chooseWayFor(name);
             await toExportKeyPage(name, record.owner.seq, record.active.seq, topAddress().href);
         } catch (e) {
             notice(e instanceof Error ? e.message : "Something went wrong.");

@@ -287,6 +287,12 @@ export interface Unlocked {
     };
     /** Base64url id of the passkey that was used. */
     credentialId: string;
+    /**
+     * WHICH KIND OF ID THAT IS, by the vault's word (Vault passkey/wire.ts `Described.byKey`). True: no passkey was
+     * used; the account's secret key was typed in one's place on the vault's page, and the id stands in for a
+     * passkey's. It is noted with the id (device.ts `noteCredential`), and never as "the passkey this browser uses".
+     */
+    byKey: boolean;
     /** Base64url user id of the passkey, when the browser reported it. */
     userId?: string;
     /** What the passkey carried when it was read. */
@@ -312,6 +318,7 @@ const unlockedFrom = (d: Described): Unlocked => {
                 (await ask<{ signature: string }>({ op: "pk/sign-guest", handle: d.handle, text })).signature,
         },
         credentialId: d.credentialId,
+        byKey: d.byKey === true,
         userId: d.userId,
         notes: d.notes,
         notesWritten: d.notesWritten,
@@ -410,10 +417,16 @@ export interface SealedGrant {
 // (`other=1`), and asks there for the account's secret key in place of the passkey, at once, with no passkey
 // asked for first (Vault passkey/secret-key.ts). The key itself is typed on the vault's page and nowhere else;
 // this page has no field for it. The choice is this page load's: it is not kept.
+//
+// WITHOUT A PRESS, FOR AN ACCOUNT THAT SIGNS IN HERE WITH ITS SECRET KEY: this browser's record says the account was
+// opened here with its key and no passkey (device.ts `chooseWayFor`), and the same word goes with the address. The
+// vault's page then never asks the device for a passkey the account does not have (gofractally/psibase#3310).
 let otherWay = false;
 export const chooseOtherWay = (chosen = true): void => {
     otherWay = chosen;
 };
+/** Whether the next visit to the vault's page asks for the secret key in place of the passkey. */
+export const otherWayChosen = (): boolean => otherWay;
 
 /**
  * Sends the visitor to the vault's page and never returns. What the page
@@ -704,7 +717,9 @@ export const adoptInVault = (
  * (Vault passkey/intent.ts). Never returns.
  */
 export const toExportKeyPage = async (name: string, ownerSeq: bigint | string, activeSeq: bigint | string, back: string): Promise<never> => {
-    const params = { do: "export", account: name, owner: ownerSeq.toString(), active: activeSeq.toString(), return: back };
+    // (`other=1` where the way is the account's secret key, `chooseOtherWay`: that page would otherwise ask the device
+    // for the passkey its vault was made with, by an id that, for a key account, stands in for one and is no device's.)
+    const params = { do: "export", account: name, owner: ownerSeq.toString(), active: activeSeq.toString(), ...(otherWay ? { other: "1" } : {}), return: back };
     await ask<unknown>({ op: "pk/intend", params });
     leave(`${siblingUrl(null, "vault", null)}${PASSKEY_PAGE}?${new URLSearchParams(params)}`);
     return new Promise<never>(() => undefined);

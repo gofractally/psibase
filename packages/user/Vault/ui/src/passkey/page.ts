@@ -79,7 +79,9 @@ import { type Channel, inviteAddress, inviteOrigin, openChannel, readClaim, read
 import { askHead } from "./signing";
 import { appOnTheWay } from "./app";
 import { carried } from "./held";
+import { namedPasskey } from "./named-passkey";
 import { activeKeyOf, holdAndDescribe, keepActiveKey, openVaultWith, publicKeys } from "./ops";
+import { ownLoginText } from "./own-login";
 import {
     Cancelled,
     type PrfResult,
@@ -760,11 +762,13 @@ const signUp = async (via: Channel) => {
     // passkey is used: public material and one signature, good for two minutes (the node takes none that ends
     // later). The supervisor's frame at the app exchanges it for the guest's session, which names no account: its
     // own requests and the network-wide visitor identity go under that, never under an account. With which
-    // passkey made the account, for the supervisor's record of it.
+    // passkey made the account, for the supervisor's record of it: its id, AND WHICH KIND OF ID THAT IS, a passkey's
+    // or what stands in for one where the secret key was typed here (own-login.ts: six words, the kind the last).
     try {
         const exp = Math.floor(Date.now() / 1000) + 110;
         const named: unknown = await fetch("/common/rootdomain", { cache: "no-store" }).then((r) => (r.ok ? r.json() : undefined));
-        if (typeof named === "string" && named) await putOwnLogin([account, guestKey, exp, signText(`psibase guest login\n${named}\n${exp}`, guestSecret), credentialId].join("."));
+        if (typeof named === "string" && named)
+            await putOwnLogin(ownLoginText({ account, key: guestKey, exp, sig: signText(`psibase guest login\n${named}\n${exp}`, guestSecret), credentialId }, keyUsed ? "key" : "passkey"));
     } catch (e) {
         console.warn("The guest login was not left for the supervisor:", e);
     } finally {
@@ -805,7 +809,8 @@ const exportActive = async () => {
     const confirming = () => screen("Confirm with your passkey", `Showing the signing key of ${account}.`, true);
     confirming();
     const record = await store.load(await idOf(account));
-    const known = record?.wrappers.length === 1 ? record.wrappers[0].credentialId : undefined;
+    // (No passkey is named where the sender says the account's secret key is the way: named-passkey.ts.)
+    const known = namedPasskey(record, query.get("other") === "1");
     const unlocked = await (await obtain("Use your passkey", confirming, (signal) => readPasskey(known, false, undefined, signal))).unlock();
     let wif: string;
     let pem: string;
@@ -872,7 +877,8 @@ const openVault = async () => {
             opening();
             const record = await store.load(await idOf(account));
             // The passkeys this vault is wrapped for, where there is one.
-            const known = record?.wrappers.length === 1 ? record.wrappers[0].credentialId : undefined;
+            // (And none where the sender says the account's secret key is the way: named-passkey.ts.)
+            const known = namedPasskey(record, query.get("other") === "1");
             // If the passkey the vault was made with is not on this
             // device (the account's passkey was replaced since), the
             // visitor picks from what the device has, and is told below
