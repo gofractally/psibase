@@ -2473,6 +2473,29 @@ const notBegun = (which, why) => {
 /** Whether a step noted something under a name that begins with `which`. */
 const notedUnder = (which) => notAsRuled.some((said) => said.startsWith(which));
 
+/** The supervisor's frame under Home's page: of the sign-in pages' origin and in the same tab, so the tab's own storage there is the one the sign-in page reads. */
+const supervisorUnderHome = async (tab) => {
+    check(atHome(tab), `the tab is at ${tab.url()}: the supervisor's frame under Home's page cannot be read there`);
+    let frame;
+    for (const end = Date.now() + 10000; !(frame = tab.frames().find((fr) => fr.url().startsWith(`${S}://supervisor.${root}/`))) && Date.now() < end; ) await tab.waitForTimeout(100);
+    check(frame, `no frame of the supervisor's is under Home's page at ${tab.url()}`);
+    return frame;
+};
+/**
+ * A TAB THAT COMES TO THE SIGN-IN PAGE WITHIN EIGHT SECONDS OF BEING SENT INTO AN APP is taken to have been sent back
+ * by that app (Supervisor ui sign-in/main.ts `returnedRecently`), which an address a person types is not, and a key
+ * lost later than that is not either. When the tab was last sent into `name` is read where the sign-in page keeps it
+ * (the tab's own storage under the sign-in pages, through the supervisor's frame under Home's page), and the step
+ * waits until those eight seconds are over, and no longer. Gives how long it waited, in ms.
+ */
+const pastTheReturn = async (tab, name) => {
+    const frame = await supervisorUnderHome(tab);
+    const sent = Number((await frame.evaluate((key) => window.sessionStorage.getItem(key), `psibase.sign-in.returned.${name}`)) ?? 0);
+    const left = Math.max(0, 8500 - (Date.now() - sent));
+    if (left) await tab.waitForTimeout(left);
+    return left;
+};
+
 const e = await visitor("E");
 /** The wallet's page in Home, in the tab of E: where step 1 left it. */
 let eAt;
@@ -2485,31 +2508,16 @@ await step(e, `HOME'S OWN PAIR, 1: ${E} signs up and creates a token in the wall
 await step(e, `HOME'S OWN PAIR, 1 AGAIN IN THE SAME TAB, AFTER THE ROUND THAT WENT WELL: the copy under Home's pages goes once more while Home's page stands at the wallet, and "Create token" is pressed: THE NEXT KEY LOST IS ASKED FOR BY ITSELF AGAIN. WHAT COMES IS TOLD HERE AS IT IS FOUND, and is held against the rule in the step after the pair`, async () => {
     const which = "1 again (the copy deleted once more, in the same tab, after the round that went well)";
     if (notedUnder("1 ")) return notBegun(which, "step 1 was not as the rule says, so no round went well in this tab");
-    return copyGoes(e, E, eAt, which);
+    const tab = e.page;
+    if (!atHome(tab)) return notBegun(which, `the tab of the step above is not in Home: it is at ${tab.url().slice(0, 120)}`);
+    // THE FIRST ROUND SENT THE TAB INTO HOME MOMENTS AGO, and a tab that is back at the sign-in page within eight
+    // seconds of that is taken there for one the app sent back (`pastTheReturn`): a refused session, not a key lost.
+    // The second loss this step is about is one that comes later than that, so the step waits out what is left of
+    // those seconds before the copy goes again, and says how long. (The second round INSIDE the eight seconds is
+    // not walked: it is said in the walk's last lines.)
+    const waited = await pastTheReturn(tab, "home");
+    return `${waited ? `the copy went ${waited} ms later than the step began: eight seconds from when the tab was last sent into Home` : "the eight seconds from when the tab was last sent into Home were over as the step began"}. ${await copyGoes(e, E, eAt, which)}`;
 });
-
-/** The supervisor's frame under Home's page: of the sign-in pages' origin and in the same tab, so the tab's own storage there is the one the sign-in page reads. */
-const supervisorUnderHome = async (tab) => {
-    check(atHome(tab), `the tab is at ${tab.url()}: the supervisor's frame under Home's page cannot be read there`);
-    let frame;
-    for (const end = Date.now() + 10000; !(frame = tab.frames().find((fr) => fr.url().startsWith(`${S}://supervisor.${root}/`))) && Date.now() < end; ) await tab.waitForTimeout(100);
-    check(frame, `no frame of the supervisor's is under Home's page at ${tab.url()}`);
-    return frame;
-};
-/**
- * A TAB THAT COMES TO THE SIGN-IN PAGE WITHIN EIGHT SECONDS OF BEING SENT INTO AN APP is taken to have been sent back
- * by that app (Supervisor ui sign-in/main.ts `returnedRecently`), which an address a person types is not. When the
- * tab was last sent into `name` is read where the sign-in page keeps it (the tab's own storage under the sign-in
- * pages, through the supervisor's frame under Home's page), and the step waits until those eight seconds are over,
- * and no longer. Gives how long it waited, in ms.
- */
-const pastTheReturn = async (tab, name) => {
-    const frame = await supervisorUnderHome(tab);
-    const sent = Number((await frame.evaluate((key) => window.sessionStorage.getItem(key), `psibase.sign-in.returned.${name}`)) ?? 0);
-    const left = Math.max(0, 8500 - (Date.now() - sent));
-    if (left) await tab.waitForTimeout(left);
-    return left;
-};
 
 // `relogin=<name>` IS THE SIGN-IN PAGE'S OWN SENDING (Supervisor ui sign-in/switch-sent.ts `reloginParams`): the
 // arrival is the page's own only where the address carries the value the page kept in the tab when it sent itself
@@ -2830,6 +2838,7 @@ await step(f, `HOME'S OWN PAIR, 2 AGAIN IN THE SAME TAB, AFTER THE ROUND THAT WE
 /** Cases of the rule that this run did not reach, each with the unit test that holds it: said in the walk's last lines. */
 const notReached = [
     `the dock's round with the frame's request FOR AN APP NEVER GIVEN THE ACCOUNT: a person has no way to it (every way into Home passes the vault's own page, which records the grant). Held by Supervisor ui src/sign-in/dock-round-note.test.ts, "STILL THE QUESTION: AN APP NEVER GIVEN THE ACCOUNT (the vault has no record of such a grant). The note is not even asked for"`,
+    `the second key round for one key within eight seconds of the sign-in page's last send-on (taken for a refused session before the page's no-key screen): no test holds it yet`,
 ];
 
 // AFTER A SIGN-OUT (Vault ui frame.ts: signing out of the dock as an account raises the account's epoch, and the
