@@ -61,6 +61,19 @@ impl NetworkVariables {
             "per_block_sys_cpu_ns leaves the network no CPU time",
         );
 
+        // AND WHAT IS LEFT, DIVIDED BY THE FACTOR, IS AT LEAST THE LEAST
+        // CAPACITY (`NetworkSpecs::MIN_BLOCK_CPU_NS`, which says why): a
+        // chain that bills runs no transaction in less, the one that
+        // would set these variables again among them. The same figure,
+        // by the same division, is held where the capacity is derived.
+        // (Neither the difference nor the division can fail: the check
+        // above left a difference that is not below zero, and the first
+        // check a factor that is not 0.)
+        NetworkSpecs::check_cpu_capacity(
+            (NetworkSpecs::SECOND_NS - new_vars.per_block_sys_cpu_ns)
+                / new_vars.block_replay_factor as u64,
+        );
+
         crate::db::write::<NetworkVariablesTable, _>()
             .put(new_vars)
             .unwrap();

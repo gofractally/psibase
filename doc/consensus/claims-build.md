@@ -4587,18 +4587,30 @@ service's own account sends (`set_network_variables`, `set_specs`), as it sends 
 
 - `per_block_sys_cpu_ns leaves the network no CPU time` (NEW): `set_network_variables`
   refuses a share of the second for the system that leaves a block less than 1 ns of CPU
-  after the division by the replay factor. The largest share taken is the second less the
-  factor. (A capacity that small is taken and is no working setting. BY READING, not seen:
-  with use far over the capacity the price of CPU rises at every block's start, by up to
-  some 8,200 times a block, and at the largest 64-bit number a transaction of more than
-  one billable unit fails with `CPU usage overflow` until the price has fallen again. The
-  refusal holds the chain's blocks, not a sensible capacity.) Before the refusal a share
-  above the second was taken and the capacity wrapped to a huge figure; at the second, or
-  under it by less than the factor, it was taken, the capacity was 0 and the start of the
-  next block failed, by a division by zero. And where the capacity is derived (`init`,
-  `set_specs`, `set_network_variables`), for a stored row no setter wrote: `CPU capacity
-  underflow` for a share above the second, and `CPU capacity must be greater than 0` for
-  one that leaves nothing (both NEW);
+  after the division by the replay factor. Before the refusal a share above the second
+  was taken and the capacity wrapped to a huge figure; at the second, or under it by less
+  than the factor, it was taken, the capacity was 0 and the start of the next block
+  failed, by a division by zero. And where the capacity is derived (`init`, `set_specs`,
+  `set_network_variables`), for a stored row no setter wrote: `CPU capacity underflow`
+  for a share above the second, and `CPU capacity must be greater than 0` for one that
+  leaves nothing (both NEW);
+- `Block CPU capacity must be at least 10000000 ns` (NEW): A BLOCK'S CPU CAPACITY HAS A
+  LEAST, 10 ms (`NetworkSpecs::MIN_BLOCK_CPU_NS`). `set_network_variables` holds the
+  share and the replay factor it is handed to it, and the same figure is held in the same
+  words where the capacity is derived. THE REASON IS A CHAIN THAT BILLS. With billing on,
+  a transaction's time limit is what its payer's fuel affords and never more than the
+  block's CPU capacity (`cpu_limit` in the service), and a node that makes blocks stops a
+  transaction at its limit, with `transaction timed out` (`set_max_cpu_time` in
+  `rust/node/psinode-native/src/native_functions.rs`; a node that only applies blocks
+  sets no limit). So under a capacity that is less than a transaction takes, no billed
+  transaction runs on a node that makes blocks, the one that would set the capacity
+  again among them: from the next transaction on, and whatever the price of CPU does,
+  while blocks go on being made. Before the refusal a capacity down to 1 ns was taken.
+  THE FIGURE IS NOT MEASURED. It is to be many times what the transaction that sets the
+  variables takes; the test that runs billed transactions at exactly the least capacity
+  prints the times the service was told, to hold it against. The least keeps a chain
+  that bills open to its own settings. It is not a sensible capacity: use over a small
+  capacity still raises the price of CPU at every block's start;
 - `Total storage allocation must not exceed available server storage`: as before, the
   objective and the subjective storage allotment that `set_network_variables` is handed
   are together more than the server's storage; now also two allotments whose sum passes

@@ -34,13 +34,45 @@ impl NetworkSpecs {
     /// A second, in nanoseconds: what a block's CPU capacity is taken out of.
     pub(crate) const SECOND_NS: u64 = 1_000_000_000;
 
-    /// A block's CPU capacity. NEVER WRAPPED AND NEVER 0: every block's
-    /// start divides the use of the block before by it
-    /// (`RateLimitPricing::new_block`), so at 0 no block after this one
-    /// would start, and no transaction could mend it. The setter of the
-    /// variables refuses a share that leaves less than 1 ns
-    /// (`NetworkVariables::set`); the two checks here hold for a stored
-    /// row no setter wrote.
+    /// THE LEAST CPU CAPACITY A BLOCK MAY HAVE, in nanoseconds: 10 ms.
+    ///
+    /// With billing on, a transaction's time limit is what its payer's
+    /// fuel affords and NEVER MORE THAN THE BLOCK'S CPU CAPACITY
+    /// (`cpu_limit`), and a node that makes blocks stops a transaction
+    /// at its limit. Under a capacity that is less than a transaction
+    /// takes, no billed transaction runs on such a node, the one that
+    /// would raise the capacity among them, while blocks go on being
+    /// made; and that does not pass, whatever the price of CPU does.
+    /// So the capacity is held to a least, where the variables are set
+    /// (`NetworkVariables::set`) and where it is derived (`derive_cpu`).
+    ///
+    /// THE FIGURE is to be many times what the transaction that sets the
+    /// variables takes (one of the service's own account, staged). It
+    /// was not measured where it was written: the service's test that
+    /// runs billed transactions at exactly this capacity
+    /// (`tests/network_settings.rs`) prints the times the service was
+    /// told, to hold it against.
+    pub(crate) const MIN_BLOCK_CPU_NS: u64 = 10_000_000;
+
+    /// Fails the transaction, in words, for a CPU capacity under the
+    /// least: `Block CPU capacity must be at least 10000000 ns`.
+    pub(crate) fn check_cpu_capacity(cpu_ns: u64) {
+        if cpu_ns < Self::MIN_BLOCK_CPU_NS {
+            abort_message(&format!(
+                "Block CPU capacity must be at least {} ns",
+                Self::MIN_BLOCK_CPU_NS
+            ));
+        }
+    }
+
+    /// A block's CPU capacity. NEVER WRAPPED, NEVER 0 AND NEVER UNDER THE
+    /// LEAST (`MIN_BLOCK_CPU_NS`): every block's start divides the use
+    /// of the block before by it (`RateLimitPricing::new_block`), so at
+    /// 0 no block after this one would start, and no transaction could
+    /// mend it; and under the least no billed transaction could. The
+    /// setter of the variables refuses a share or a replay factor that
+    /// leaves less (`NetworkVariables::set`); the three checks here hold
+    /// for a stored row no setter wrote.
     fn derive_cpu(vars: &NetworkVariables) -> u64 {
         // Reduce cpu ns to account for:
         // - per-block system functionality
@@ -51,6 +83,7 @@ impl NetworkSpecs {
         cpu_ns = cpu_ns / vars.block_replay_factor as u64;
 
         assert!(cpu_ns > 0, "CPU capacity must be greater than 0");
+        Self::check_cpu_capacity(cpu_ns);
 
         cpu_ns
     }
