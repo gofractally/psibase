@@ -1539,12 +1539,15 @@ mod tests {
     }
 
     /// A compressor of the tests' own. It counts its calls, and what it
-    /// makes is the module kept as it is ([`crate::code_not_compressed`]):
-    /// other bytes than either compressor of the library makes OF A MODULE
-    /// THAT COMPRESSES, as the test's modules do (it holds that first). So
-    /// code that a step made for itself, and not from the package's one
-    /// copy, is seen as other bytes. (Of a module that does not compress,
-    /// a compressor may keep the module as it is too.)
+    /// makes is the module kept as it is ([`crate::code_not_compressed`]).
+    /// OF A MODULE THAT COMPRESSES those are other bytes than either
+    /// compressor of the library makes, so code that a step made for
+    /// itself, and not from the package's one copy, is seen as other
+    /// bytes. Of a module that does not compress they are THE SAME bytes:
+    /// the library's compressors keep such a module as it is too, and for
+    /// a module of up to 65,520 bytes they state the window this form
+    /// states (2^16). The test's modules are that small, so it holds
+    /// first that they compress.
     fn counted(module: &[u8]) -> Vec<u8> {
         COMPRESSED.with(|count| count.set(count.get() + 1));
         crate::code_not_compressed(module)
@@ -1565,10 +1568,21 @@ mod tests {
         let b: Vec<u8> = (0..4_000usize).map(|i| (i * 11 + i / 90) as u8).collect();
         // Only where the library's compressors give other bytes than
         // `counted` does can a step that compressed for itself be seen.
+        // (What this holds off: a module here that does not compress.
+        // Seen with 5,000 bytes of a generator of numbers in place of
+        // `a`: both compressors gave the very bytes `counted` gives.)
         for module in [&a, &b] {
             let kept = crate::code_not_compressed(module);
-            assert_ne!(crate::compress_code(module), kept);
-            assert_ne!(crate::compress_code_quick(module), kept);
+            assert_ne!(
+                crate::compress_code(module),
+                kept,
+                "the published compressor kept a module of this test as it is"
+            );
+            assert_ne!(
+                crate::compress_code_quick(module),
+                kept,
+                "the quick compressor kept a module of this test as it is"
+            );
         }
         // Three accounts, two modules: `setcode` is given the module of
         // `transact`.
