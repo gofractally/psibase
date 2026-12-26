@@ -756,8 +756,10 @@ block it names, which is the pair its signer read: the node keeps the current pa
 previous one and the number of the block where they changed. They may change again only once
 the last change is 1,048,576 blocks back, so that no transaction can name a block under a
 pair the node has forgotten; while the current and the previous pair are equal (a chain that
-never changed them) nothing can be forgotten and they may change in any block. A sign-in is
-held to the current pair.
+never changed them) nothing can be forgotten and they may change in any block. A sign-in
+names no block and is never in one, so no rule between nodes holds it: the node that checks
+it holds it to the pair its own signing head (section 8) carries at that moment, which is the
+pair a signer who asked that node was told.
 (`vectors/claim-gas.json`: the patterns, the pair in force, the change rule, the sums.)
 
 What the lines above leave open, as step 4 writes it out (`claims-build.md`, "Step 4", has
@@ -870,8 +872,12 @@ SigningHead   1 byte    66: the size of the members that follow (the record may 
 67 bytes, `application/octet-stream`. The node names the newest final block while its record
 still holds it (the head is less than 128 blocks past it), otherwise the head itself, with
 `isFinal` 0 unless the head is that final block: a signature for a block that is not final is
-no signature on a fork without it. The service Transact answers it (action `signingHead`) from
-the status row and the record; the cases `headNamed` of the vector file pin which block.
+no signature on a fork without it. The service Transact answers it (action `signingHead`): the
+block from the status row and the record of recent blocks (the cases `headNamed` of the vector
+file pin which block), and the pair from the claim gas record (native table 32), the one in
+force for the block the answer names (section 7). That is the Rust build of Transact. The C++
+build, the one in the packages, does not read the claim gas record yet and answers the default
+pair whatever the chain's row holds (`claims-build.md`, 4.2).
 It is not consensus: no node keeps it. A sign-in reads it for `L` and `setup` only.
 
 ## 9. Fixed, and what may still move

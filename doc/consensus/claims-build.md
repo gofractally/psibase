@@ -114,7 +114,9 @@ signatures) are unchanged: they hand over what they hand over today.
   one change decided on 24 Dec: a SEQUENCED transaction may use the old form (index 128 or
   more); its life is then the slot's, and the 120-block rule applies to the short form only.
 - `headTapos` goes; in its place the action `signingHead` answers the head a signer reads
-  (2.5), from the status row and the record. `BlockSummary` loses its suffixes: it stays as
+  (2.5): the block from the status row and the record, and the pair as 4.2 has it ("The
+  head a signer reads": the Rust build from the claim gas record, the C++ build the
+  default pair). `BlockSummary` loses its suffixes: it stays as
   `{blockNum}`, which `startBlock` puts and `checkTapos` reads to know that `startBlock` ran
   in this block (and, absent, that the chain is in its first block).
 
@@ -126,7 +128,10 @@ signatures) are unchanged: they hand over what they hand over today.
   made two sign-ins in one second differ moves from the 4 bytes into the sign-in's own data:
   `LoginData` = `rootHost`, `nonce` (u32).
 - CommonApi: `GET /common/tapos/head` answers `SigningHead`, packed, as
-  `application/octet-stream`. Until step 4 the pair is the node's default pair.
+  `application/octet-stream`. It is what `Transact::signingHead` answers, the pair with
+  it (4.2, "The head a signer reads"): in the Rust build the pair in force for the block
+  the answer names; in the C++ build, the one in the packages, the default pair whatever
+  the chain's row holds, until that build reads the row (4.9).
 - `XAdmin/src/Handover.cpp` and `XKeys/.../VaultSign.hpp` sign `signedHash`.
 
 ### 2.6 Signers and testers
@@ -2763,19 +2768,29 @@ request that nobody paid for, and anybody can form one that an account's auth se
 passes. A person signs in with one key, an account of several holders with a few.
 
 Beneath that cap, a sign-in that has claims is held to its header's budget by the
-library's rule for a transaction's proofs (claims.md, section 7, which holds a sign-in to
-the current pair): the setups of all its claims are within the gas the header states
-under the pair in force now, or the request is refused before anything is asked (`the
-budget is under the setup of its claims`). `RTransact` reads the pair from `transact`
-(`signingHead`), which answers the default pair until the chain keeps one of its own;
-where it answers no head, or a pair whose setup is 0 (under which the rule would hold
-nothing), the door refuses with 503, `this chain has no limit for proofs yet`, and never
-takes that for "no bound". Two things the door does NOT do. It reads the budget of a
-sign-in with no claim not at all (the library's rule refuses a transaction with no claim
-that states a budget other than 0; no node applies the library's rule to a transaction
-in this tree, that is step 4, so there is nothing here to be the same as). And it works
-out no limit for a run: nothing meters a run in the mode `verify` yet, so each run is in
-the request's own time.
+library's rule for a transaction's proofs (claims.md, section 7): the setups of all its
+claims are within the gas the header states, or the request is refused before anything
+is asked (`the budget is under the setup of its claims`). THE PAIR IS THE ONE
+`signingHead` ANSWERS ON THE NODE THAT CHECKS THE SIGN-IN, AT THE MOMENT IT CHECKS:
+`RTransact` reads it from `transact` then. That is the pair a signer who asked that node
+for its head was told, so the two agree also between a change of the pair and the
+change being final, when the answer still names a block before the change and carries
+the pair before it (4.2); held to the record's current pair, a sign-in would be held
+in that stretch to a pair its signer was not told. A sign-in names no block and is
+never in one, so this is a node's own door and NO RULE BETWEEN NODES: no node checks
+what another's door took. What `signingHead` answers hangs on the build of `Transact`
+(4.2): the Rust build answers the pair in force for the block it names; the C++ build,
+the one in the packages, answers the default pair whatever the chain's row holds, so
+on a chain booted from the packages the door goes by the default pair until that build
+reads the row (4.9). Where the answer has no head, or a pair whose setup is 0 (under
+which the rule would hold nothing), the door refuses with 503, `this chain has no limit
+for proofs yet`, and never takes that for "no bound". Two things the door does NOT do.
+It reads the budget of a sign-in with no claim not at all (the library's rule, and the
+Rust node's check of a transaction, refuse one with no claim that states a budget other
+than 0: B1 of 4.3). And it works out no limit for a run from the sign-in's budget, and
+sums no runs (B3 and B4 are not made for a sign-in): each run is in the request's own
+time, and is counted by the node's own rule for a service's question where the node
+counts one (4.3; the Rust node does, under another pair than the door's: 4.6).
 
 An account whose auth service takes every claim (`auth-any`) asks for no key: a request
 is signed in as it with no claim at all, and with claims unless code that one of them
@@ -2866,7 +2881,9 @@ would be taken if the check were "holds code" alone (`checkerCode`).
 where it answers true" and "x-keys asks only under a claim that names the code a checker
 of the key's type holds now".
 
-Not held by a test: the 503 (a tester's chain has a head and the default pair always).
+Not held by a test: the 503. A tester's chain has a head, and whatever pair its row
+holds (a test can write one), the `Transact` of the packages, the C++ build, answers the
+default pair: the door is never answered no head or a setup of 0 there.
 
 `XRun::verify` posts a run in the mode `verify` already: its action's `service` becomes
 the id, as the node's pre-check has it (3.2).
@@ -3720,8 +3737,14 @@ before: 4.9). Each can change as is said with it.
      chain's row is written, the tester's head (`Chain::signing_head`) carries the pair
      written, what the tester states under it is taken, and the budget of the default
      pair is refused there. (Seen failing with the tester as it was before it read the
-     row: its head carried the default pair.) THAT TEST PASSES WHERE A REAL SIGNER DOES
-     NOT: a signer reads the head from the chain, the chain's answer is `Transact`'s,
+     row: its head carried the default pair.) WHAT RAN AGAINST WHAT: the package under
+     test was built from this tree, and every other package, the C++ `Transact` among
+     them, came from a set built earlier. The test passed against the set of
+     `06c997bae7` (one commit after `4edc6fa192`, where this work began) and against
+     the set of `2073d56ad5` (240 commits before `4edc6fa192`); it was seen failing
+     against the older set only. It has not run against a set built from the tree this
+     was written at. THAT TEST PASSES WHERE A REAL SIGNER DOES NOT: a signer reads the
+     head from the chain, the chain's answer is `Transact`'s,
      and the `Transact` of the packages is the C++ build, which answers the default
      pair whatever the row says (4.2, "The head a signer reads"). The test compares
      what the chain's own answer and the tester's head NAME and not their pairs; it is
@@ -4435,14 +4458,21 @@ hands tokens on as bytes, and they are the 32 bytes they were.
   declines a transaction it could have taken, which is no rule of the chain. BUILT
   (`ForkDb::push_transaction`). A producer's OWN claim, a listed verify service run by
   its account, is not counted (4.1).
-- **A sign-in** names no block and is held to the pair in force (`in_force` with no
-  block): B1 to B4 as for any transaction, the hash signed over 32 zero bytes
-  (`claims.md`, section 3), and nobody is billed: it is never in a block. NOT BUILT, and
-  it cannot be built in the node alone: a sign-in is checked by a node-local service
-  (`RTransact`), which today calls a checker's account itself and by id asks the node
-  (3.5, built in the Rust node; the service has not moved to it). What the
-  node's part can show until then: the pair in force for no block is the current pair
-  after a change (the library's `in_force`, held to the vector file's `inForce`).
+- **A sign-in** names no block and is never in one: its hash is signed over 32 zero
+  bytes (`claims.md`, section 3), nobody is billed, and NO RULE BETWEEN NODES HOLDS IT.
+  What holds it is the door of the node that checks it, a node-local service
+  (`RTransact`, 3.5), and the pair is the one `signingHead` answers on that node at
+  that moment: the pair a signer who asked that node was told (3.5 says why that and
+  not the record's current pair). BUILT IN THE DOOR: at most 16 claims, and the setups
+  of the claims within the gas the header states under that pair (B2's comparison). NOT
+  BUILT: B3 and B4 for a sign-in; the door works out no limit for a run and sums no
+  runs. WHAT THE RUST NODE DOES OF ITS OWN, UNDER ANOTHER PAIR: the door has each
+  claim's code asked by its id (`checkerAccepts`, 3.5), and the node counts each such
+  run as a service's question (4.3): under the record's CURRENT pair (`in_force` with
+  no block; `exec_verify_call`, `rust/node/psinode-native/src/transaction_context.rs`),
+  given that pair's limit less one setup, whatever the sign-in stated. Between a change
+  of the pair and the change being final that is not the pair the door went by. OPEN:
+  nothing is changed for it here.
 
 ### 4.7 Billing: where the stated gas goes (NOT BUILT)
 
@@ -4805,7 +4835,10 @@ step, from this text and the vector files:
   (no row: the default record) and answers the pair in force for the block its answer
   names, chosen after the block is, as the Rust build does. The tester's test
   `a_test_signs_under_the_pair_its_chain_wrote` then compares the pairs of the two heads
-  and signs for the chain's own answer (4.1, "Who asks the table");
+  and signs for the chain's own answer (4.1, "Who asks the table"). The door for a
+  sign-in (`RTransact`, 3.5) needs no change of its own for it: it takes its pair from
+  this answer, and with the row read a sign-in is held to the pair in force for the
+  block the node's answer names, which is what a signer who asked that node was told;
 - `Transact` and `VirtualServer` (4.7);
 - the checkers the C++ services build are other code than the Rust builds measured here,
   with other ids: what each uses is to be measured as 4.1 does before a signer is told
