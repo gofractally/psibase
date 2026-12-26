@@ -1016,10 +1016,71 @@ fn disk_consumed(chain: &psibase::Chain) -> u64 {
 /// EVERY BYTE THERE IS IS COUNTED: what every row of the objective
 /// databases is billed as (the node's own rows apart,
 /// `crate::NODE_OWN_NATIVE_TABLES`: the node writes them itself, outside
-/// every transaction's count) is the capacity less what is left and what
-/// is reserved.
+/// every transaction's count), WITH WHAT THE CODE STORED AFTER THE BOOT
+/// IS COUNTED OVER ITS BYTES ([`code_over_count`]), is the capacity less
+/// what is left and what is reserved. An equality, to the byte.
 pub(super) fn check_disk_invariant(label: &str, chain: &psibase::Chain) -> bool {
     disk_invariant_delta(label, chain) == 0
+}
+
+thread_local! {
+    /// The keys of the rows of stored code of a chain AS BOOTED: the chain
+    /// every test here starts from, before the packages it names are
+    /// installed (`Chain::test_chain`, which the test macro installs
+    /// into). Read once, from a fresh one.
+    static CODE_ROWS_AT_BOOT: std::collections::BTreeSet<Vec<u8>> =
+        code_rows(&psibase::Chain::test_chain()).into_iter().collect();
+}
+
+/// The keys of the rows of stored code: native table 3.
+fn code_rows(chain: &psibase::Chain) -> Vec<Vec<u8>> {
+    chain
+        .database_rows(DbId::Native)
+        .into_iter()
+        .map(|(key, _)| key)
+        .filter(|key| crate::native_table_of(key) == Some(psibase::CODE_BY_HASH_TABLE))
+        .collect()
+}
+
+/// WHAT THE CODE STORED AFTER THE BOOT IS COUNTED OVER ITS BYTES, in all,
+/// read from the rows (doc/consensus/storage-billing.md, "A row of stored
+/// code").
+///
+/// The node counts the write of a row of stored code as the larger of the
+/// row's length and 4 times what its code inflates to (the compiled form a
+/// node keeps is about that), where the scan of the invariant counts the
+/// bytes that are stored. The service's `init` counted the code that was
+/// there by its length, as the scan does: what a chain starts with is
+/// nobody's bill. Every package of a default boot has its code stored
+/// before `init` runs. So "consumed" stands above the scan by exactly
+/// this: for each code row that the chain as booted does not have, what
+/// the node counted for it less what the row costs by its stored length.
+/// Counted, and paid only where the transaction that stored the code had
+/// a payer: a package a test names beyond the default boot is installed
+/// after the boot with nobody to pay, so its count is on the curve as
+/// bytes nobody paid for.
+///
+/// What it cannot see: a code row that was stored after the boot and has
+/// gone again. Such a row is never counted as removed, so "consumed"
+/// keeps all that was counted for it while no row is left to read. No
+/// test here removes code; one that did would fail the invariant by that
+/// row's whole count.
+pub(super) fn code_over_count(chain: &psibase::Chain) -> u64 {
+    CODE_ROWS_AT_BOOT.with(|at_boot| {
+        code_rows(chain)
+            .iter()
+            .filter(|key| !at_boot.contains(*key))
+            .map(|key| {
+                let stored = chain
+                    .kv_get_bytes(DbId::Native, key)
+                    .expect("a row of stored code");
+                let row: psibase::CodeByHashRow = psio::from_pssz(&stored).expect("a code row");
+                let cost = |value: u64| psibase::storage_cost(key.len() as u64, value);
+                let length = stored.len() as u64;
+                cost(length.max(4 * u64::from(row.inflatedSize))) - cost(length)
+            })
+            .sum()
+    })
 }
 
 thread_local! {
@@ -1101,7 +1162,8 @@ fn print_native_changes(
     println!("    in all: counted tables {counted:+}, the node's own tables {own:+}");
 }
 
-/// What is stored less what the curve says is consumed.
+/// What is stored, with what the code stored after the boot is counted
+/// over its bytes, less what the curve says is consumed.
 fn disk_invariant_delta(label: &str, chain: &psibase::Chain) -> i128 {
     // (Each row as the node counts it: `psibase::storage_cost`.)
     let billed = |key: usize, value: usize| psibase::storage_cost(key as u64, value as u64);
@@ -1121,18 +1183,21 @@ fn disk_invariant_delta(label: &str, chain: &psibase::Chain) -> i128 {
     let service = chain.database_usage_as(DbId::Service, billed);
 
     let scanned_bytes = all_native - node_own + service;
+    // The one place the count and the stored bytes are meant to differ.
+    let code_over = code_over_count(chain);
 
     let svc_consumed = disk_consumed(chain);
 
-    let delta = scanned_bytes as i128 - svc_consumed as i128;
+    let delta = scanned_bytes as i128 + code_over as i128 - svc_consumed as i128;
     let before = NATIVE_ROWS_BEFORE.with(|b| b.replace(Some((label.to_string(), rows.clone()))));
     if delta != 0 {
         println!(
-            "[{label}] scanned={} (native={} + service={} - the node's own rows={}) == consumed={}, delta={}",
+            "[{label}] scanned={} (native={} + service={} - the node's own rows={}) + code stored after the boot, counted over its bytes={} == consumed={}, delta={}",
             fmt_num(scanned_bytes),
             fmt_num(all_native),
             fmt_num(service),
             fmt_num(node_own),
+            fmt_num(code_over),
             fmt_num(svc_consumed),
             delta,
         );
@@ -1184,34 +1249,22 @@ fn disk_accounting_invariant(chain: psibase::Chain) -> Result<(), psibase::Error
     // billing is not enabled in this test, so the count goes on the curve
     // as bytes nobody paid for.) So "consumed" stands above the scan
     // by exactly the difference of the two figures for the row this upload
-    // wrote, which is read here from the row itself: the exact figure, so a
-    // row that is counted otherwise fails this. (And it stays above for
-    // good: a code row that is removed later is never counted as removed,
-    // so "consumed" keeps all that was counted for it while the scan loses
-    // the row.) The binding of the code's id (native table 31) is the
-    // node's own row and is outside both sides, as the record of recent
-    // blocks is that every block here adds to (`NODE_OWN_NATIVE_TABLES`).
-    let code_over = {
-        let service: psibase::CodeRow = chain
-            .kv_get(DbId::Native, &psibase::code_key(account!("vrfy-svc")))
-            .unwrap()
-            .expect("the service's code row");
-        let key = psio::to_key(&psibase::code_by_hash_key(
-            &service.codeHash,
-            service.vmType,
-            service.vmVersion,
-        ));
-        let stored = chain
-            .kv_get_bytes(DbId::Native, &key)
-            .expect("the row of the service's code");
-        let row: psibase::CodeByHashRow = psio::from_pssz(&stored).expect("a code row");
-        let cost = |value: u64| psibase::storage_cost(key.len() as u64, value) as i128;
-        let length = stored.len() as u64;
-        cost(length.max(4 * u64::from(row.inflatedSize))) - cost(length)
-    };
+    // wrote: `code_over_count` reads it from the row itself, and the
+    // invariant holds it to the byte, so a row that is counted otherwise
+    // fails this. The upload is the only code stored since the boot, so
+    // the figure is this one row's, and it is not nothing. (And "consumed"
+    // stays above for good: a code row that is removed later is never
+    // counted as removed, so "consumed" keeps all that was counted for it
+    // while the scan loses the row.) The binding of the code's id (native
+    // table 31) is the node's own row and is outside both sides, as the
+    // record of recent blocks is that every block here adds to
+    // (`NODE_OWN_NATIVE_TABLES`).
+    let code_over = code_over_count(&chain);
     let isverify_delta = disk_invariant_delta("after isVerify service", &chain);
-    println!("the curve holds {} more than the code's row is long (it is counted {code_over} over its bytes)", -isverify_delta);
-    let after_isverify = code_over > 0 && isverify_delta == -code_over;
+    println!(
+        "the curve holds {code_over} more than the code's row is long: what it is counted over its bytes"
+    );
+    let after_isverify = code_over > 0 && isverify_delta == 0;
 
     // The status row is also written by the producer service when the producer set is changed
     let producers = psibase::services::producers::SERVICE;
@@ -1260,11 +1313,12 @@ fn disk_accounting_invariant(chain: psibase::Chain) -> Result<(), psibase::Error
     // it off when the node shrinks the row again without a count.
     // (`skipBilling`, which hid that one write, is gone with the notices
     // it skipped.) So "consumed" is over the scan by exactly that
-    // growth, for each change of the producers: here beside what the
-    // code's row above is counted over its bytes, which is still there.
+    // growth, for each change of the producers. (What the code's row
+    // above is counted over its bytes is still there, and the invariant
+    // has it: `code_over_count`.)
     let producers_delta = disk_invariant_delta("after producer change", &chain);
-    println!("the curve holds {} bytes of the status row's growth (the producers' write grew it by {status_grew})", -producers_delta - code_over);
-    let after_producers = status_grew > 0 && producers_delta == -(code_over + status_grew);
+    println!("the curve holds {} bytes of the status row's growth (the producers' write grew it by {status_grew})", -producers_delta);
+    let after_producers = status_grew > 0 && producers_delta == -status_grew;
 
     // Verify invariant holds
     if !after_boot {
