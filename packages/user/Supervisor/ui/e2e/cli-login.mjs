@@ -24,9 +24,10 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 
-import { S, app, chainId, check, done, newAccount, rand, root, snap, step } from "./signin-lib.mjs";
+import { S, accounts, app, chainId, check, done, newAccount, readableName, root, snap, step } from "./signin-lib.mjs";
 
-const A = process.argv[3] ?? `cl${rand()}1`;
+const A = process.argv[3] ?? readableName("cl1");
+accounts({ A });
 const work = fs.mkdtempSync(path.join(os.tmpdir(), "cli-login-"));
 const VAULT = `${S}://vault.${root}/cli-login.html`;
 const FORWARDER = `${S}://supervisor.${root}/cli-login.html`;
@@ -586,7 +587,8 @@ await step(a, "an account of this network that this browser has no vault of (one
 
 await step(a, `a passkey that does not make the keys the chain has for ${A} (here: the node's answer is given the keys of another account): refused in words after the passkey, nothing is handed over and the vault's key stays`, async (page) => {
     // Another account, made in a browser of its own: its keys are what the node is made to answer.
-    const B = `cm${rand()}1`;
+    const B = readableName("cm1");
+    accounts({ B });
     const b = await newAccount("B", B);
     const theirs = await record(b, B);
     const kept = await vaultKey(page, A);

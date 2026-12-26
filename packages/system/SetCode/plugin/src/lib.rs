@@ -32,7 +32,7 @@ psibase::define_trust! {
 struct SetcodePlugin;
 
 impl Api for SetcodePlugin {
-    fn set_service_code(account: String, code: Vec<u8>) {
+    fn set_service_code(account: String, inflated_size: u32, code: Vec<u8>) {
         assert_authorized_with_whitelist(FunctionName::set_service_code, vec!["workshop".into()])
             .unwrap();
 
@@ -42,12 +42,13 @@ impl Api for SetcodePlugin {
                 service: account.parse().unwrap(),
                 vmType: 0,
                 vmVersion: 0,
+                inflatedSize: inflated_size,
                 code: code.into(),
             }),
         )
         .unwrap();
     }
-    fn stage_service_code(account: String, id: u64, code: Vec<u8>) {
+    fn stage_service_code(account: String, id: u64, inflated_size: u32, code: Vec<u8>) {
         assert_authorized_with_whitelist(
             FunctionName::stage_service_code,
             vec!["workshop".into(), "packages".into()],
@@ -61,6 +62,7 @@ impl Api for SetcodePlugin {
                 id,
                 vmType: 0,
                 vmVersion: 0,
+                inflatedSize: inflated_size,
                 code: code.into(),
             }),
         )

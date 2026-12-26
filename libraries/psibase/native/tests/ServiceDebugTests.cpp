@@ -217,11 +217,7 @@ namespace
              [&](AccountNumber account, std::uint8_t vmVersion, const std::vector<std::uint8_t>& code)
          {
             genesis.services.push_back(
-                {.service   = account,
-                 .flags     = CodeRow::isPrivileged,
-                 .vmVersion = vmVersion,
-                 .code      = {reinterpret_cast<const char*>(code.data()),
-                               reinterpret_cast<const char*>(code.data()) + code.size()}});
+                genesisServiceOfModule(account, CodeRow::isPrivileged, vmVersion, code));
          };
          install(transactionServiceNum, vmVersion, code);
          install(peer, 0, names);

@@ -452,8 +452,9 @@ AccountNumber DefaultTestChain::addService(AccountNumber acc,
 
    transactor<SetCode> scsys{acc, SetCode::service};
 
-   auto trace =
-       pushTransaction(makeTransaction({{scsys.setCode(acc, 0, 0, readWholeFile(filename))}}));
+   const auto stated = notCompressed(readWholeFile(filename));
+   auto       trace  = pushTransaction(
+       makeTransaction({{scsys.setCode(acc, 0, 0, stated.inflatedSize, stated.code)}}));
 
    check(psibase::show(show, trace) == "", "Failed to create service");
 
@@ -470,8 +471,9 @@ AccountNumber DefaultTestChain::addService(AccountNumber acc,
    transactor<SetCode> scsys{acc, SetCode::service};
    auto setFlags = transactor<SetCode>{SetCode::service, SetCode::service}.setFlags(acc, flags);
 
-   auto trace = pushTransaction(
-       makeTransaction({{scsys.setCode(acc, 0, 0, readWholeFile(filename)), setFlags}}));
+   const auto stated = notCompressed(readWholeFile(filename));
+   auto       trace  = pushTransaction(makeTransaction(
+       {{scsys.setCode(acc, 0, 0, stated.inflatedSize, stated.code), setFlags}}));
 
    check(psibase::show(show, trace) == "", "Failed to create service");
 

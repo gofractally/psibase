@@ -206,10 +206,13 @@ namespace
          {
             auto file = package.archive.getEntry(header);
 
-            std::vector<std::uint8_t> code(file.uncompressedSize());
-            file.read({reinterpret_cast<char*>(code.data()), code.size()});
+            std::vector<char> module(file.uncompressedSize());
+            file.read({module.data(), module.size()});
+            // (the module goes into a stream as it is: the node holds a
+            // node-local service's code row to the rule for stored code)
+            const auto stated = notCompressed(module);
 
-            auto    codeHash = sha256(code.data(), code.size());
+            auto    codeHash = sha256(stated.code.data(), stated.code.size());
             CodeRow codeRow{
                 .codeNum  = account,
                 .flags    = serviceInfo.parseFlags(),
@@ -217,8 +220,9 @@ namespace
             };
             self.kvPut(DbId::nativeSubjective, codeRow.key(), codeRow);
             CodeByHashRow codeByHashRow{
-                .codeHash = codeHash,
-                .code     = std::move(code),
+                .codeHash     = codeHash,
+                .inflatedSize = stated.inflatedSize,
+                .code         = {stated.code.begin(), stated.code.end()},
             };
             self.kvPut(DbId::nativeSubjective, codeByHashRow.key(), codeByHashRow);
 
@@ -983,6 +987,22 @@ std::optional<std::vector<char>> psibase::TestChain::kvGetRaw(psibase::DbId     
    if (size == -1)
       return std::nullopt;
    return psibase::getResult(size);
+}
+
+// For tester programs (psibase/storedCode.hpp): the tester is asked, and
+// answers with the one decoder. The outcome is the native function's.
+std::uint32_t psibase::inflatedSizeOfHeaderCode(std::span<const std::uint8_t> code)
+{
+   const auto size = tester::raw::testerCodeInflatedSize(reinterpret_cast<const char*>(code.data()),
+                                                   code.size());
+   if (size < 0)
+   {
+      // (the tester left the text for why)
+      char       text[256];
+      const auto length = tester::raw::getResult(text, sizeof(text), 0);
+      check(false, "Wrong code: " + std::string{text, std::min<std::size_t>(length, sizeof(text))});
+   }
+   return static_cast<std::uint32_t>(size);
 }
 
 std::optional<std::vector<char>> psibase::TestChain::kvGreaterEqualRaw(DbId               db,

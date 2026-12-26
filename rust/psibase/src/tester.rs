@@ -48,7 +48,6 @@ use chrono::Utc;
 use futures::executor::block_on;
 use psibase_macros::account_raw;
 use serde::{de::DeserializeOwned, Deserialize};
-use sha2::{Digest, Sha256};
 use std::cell::{Cell, RefCell};
 use std::fs::File;
 use std::io::BufReader;
@@ -376,8 +375,10 @@ impl Chain {
         let root_host = "\0";
         for mut package in packages {
             for (account, info, code) in package.services() {
-                let hash: [u8; 32] = Sha256::digest(&code).into();
-                let code_hash: Checksum256 = hash.into();
+                // A package holds the module as it was built: the row's
+                // code is compressed here and its length stated.
+                let code_by_hash_row = CodeByHashRow::of_module(&code, 0, 0);
+                let code_hash: Checksum256 = code_by_hash_row.codeHash.clone();
 
                 let code_row = CodeRow {
                     codeNum: *account,
@@ -388,12 +389,6 @@ impl Chain {
                 };
                 let key = code_row.key();
                 self.kv_put(DbId::NativeSubjective, &key, &code_row);
-                let code_by_hash_row = CodeByHashRow {
-                    codeHash: code_hash,
-                    vmType: 0,
-                    vmVersion: 0,
-                    code: code.into(),
-                };
                 let key = code_by_hash_row.key();
                 self.kv_put(DbId::NativeSubjective, &key, &code_by_hash_row);
 
@@ -851,9 +846,17 @@ impl Chain {
         let account = account.into();
         self.new_account(account)?;
         let account = account.number();
+        // (A test's service: its module is compressed quickly; the bytes
+        // are published nowhere.)
         // TODO: update setcode::setCode to not need a vec. Needs changes to the service macro.
         services::setcode::Wrapper::push_from(self, account)
-            .setCode(account, 0, 0, code.to_vec().into())
+            .setCode(
+                account,
+                0,
+                0,
+                u32::try_from(code.len()).expect("a module is under 4 GiB"),
+                crate::compress_code_quick(code).into(),
+            )
             .get()
     }
 
@@ -872,7 +875,8 @@ impl Chain {
                 account,
                 0,
                 0,
-                code.to_vec().into(),
+                u32::try_from(code.len()).expect("a module is under 4 GiB"),
+                crate::compress_code_quick(code).into(),
             ),
             services::setcode::Wrapper::pack().setFlags(account, flags),
         ];

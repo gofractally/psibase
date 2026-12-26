@@ -22,6 +22,7 @@ namespace psibase
                 AccountNumber      service,
                 uint8_t            vmType,
                 uint8_t            vmVersion,
+                std::uint32_t      inflatedSize,
                 std::span<const char> code);
 
    /// What a WasmCache has done since it was created.
