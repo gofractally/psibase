@@ -1247,6 +1247,111 @@ class TestUiEvents(unittest.TestCase):
             self.assertEqual([t[0] for t in await listening.texts(1)], ['still told'])
 
     @testutil.psinode_test
+    async def test_subscribe_on_a_socket_whose_token_has_ended_closes_it(self, cluster):
+        # A socket that holds a token reads as that token's account, and a
+        # sign-in can end while its socket is open: here the account's keys
+        # change (gofractally/psibase#2817). The kept token is LOOKED AT
+        # AGAIN before a message that brings no token and asks a
+        # `subscribe` is applied, as it is before one that asks a query.
+        # Where it is no session any more the socket is closed, 4401
+        # "invalid_token", and nothing of the message is applied: nothing
+        # is said on the socket first, so no `subscribed`, and no filter was
+        # made in the name of an account whose sign-in is over.
+        #
+        # An `unsubscribe` ALONE asks to be sent less. It is applied with no
+        # look, and the socket stays open.
+        #
+        # Fails if the kept token is looked at again only where a message
+        # asks a query (the subscribe is applied: `subscribed` comes and the
+        # socket stays open, reading as alice), or if it is looked at for a
+        # message that only unsubscribes (that socket is closed instead).
+        (a,) = cluster.complete(*testutil.generate_names(1))
+        a.boot(packages=['Minimal', 'Explorer', 'TestUsers'])
+        a.install(sources=[testutil.test_packages()], packages=['UiEmitter'])
+        a.install_local(['XEvents'])
+        a.wait(new_block())
+        transact = Transact(a)
+        url = websocket_url(a, '/subscribe', service='x-events')
+        emitter = account_to_number(EMITTER)
+        def connect():
+            return websockets.unix_connect(a.socketpath, url)
+        def whoami(token):
+            with a.get('/common/whoami', 'explorer',
+                       headers={'Authorization': 'Bearer ' + token}) as reply:
+                reply.raise_for_status()
+                return reply.json()['account']
+        async def ended(ws, message):
+            # How the socket ended after this message, and the kinds of the
+            # messages that came first
+            await ws.send(message)
+            before = []
+            try:
+                while True:
+                    before.append((await asyncio.wait_for(ws.recv(), 5))[0])
+            except websockets.exceptions.ConnectionClosed as e:
+                return ((e.rcvd.code, e.rcvd.reason) if e.rcvd is not None else None), before
+            except asyncio.TimeoutError:
+                return 'not closed', before
+
+        # alice's account gets a key and she signs in under it
+        first = PrivateKey()
+        AuthSig(a).set_key('alice', first)
+        a.wait(new_block())
+        alice_token = transact.login('alice', keys=[first])
+        more = request(subscribe=filters([{'service': SERVICE}]))
+
+        async with connect() as ws_more, connect() as ws_both, \
+                   connect() as ws_less, connect() as ws_good:
+            # Three sockets of alice's and one of bob's, each subscribed to
+            # the emitter while its token is a session; one of alice's to
+            # another service as well
+            listeners = []
+            for ws, token in ((ws_more, alice_token), (ws_both, alice_token),
+                              (ws_less, alice_token), (ws_good, transact.login('bob'))):
+                listener = Listener(ws)
+                await listener.sign_in(token)
+                await listener.subscribe([{'service': EMITTER}])
+                listeners.append(listener)
+            less, good = listeners[2:]
+            await less.subscribe([{'service': SERVICE}])
+
+            # alice's owner key gives her account another active key
+            await asyncio.to_thread(
+                a.push_action, 'alice', 'auth-sig', 'setActive',
+                {'active': {'key': PrivateKey().spki_der(), 'seq': 0, 'verifier': None}},
+                keys=[first])
+            a.wait(new_block())
+            self.assertIsNone(whoami(alice_token))
+
+            # A subscribe without a token, on a socket whose token has
+            # ended: closed and told why, and nothing is said first
+            self.assertEqual(await ended(ws_more, more), (INVALID_TOKEN, []))
+            # The same where the message unsubscribes as well: it asks a
+            # subscribe, so the token is looked at
+            self.assertEqual(
+                await ended(ws_both, request(unsubscribe=[emitter],
+                                             subscribe=filters([{'service': SERVICE}]))),
+                (INVALID_TOKEN, []))
+
+            # An unsubscribe alone is applied: the socket is told from which
+            # block what it is still subscribed to is in effect, and an
+            # event of the emitter no longer reaches it (it reaches bob's
+            # socket, which is subscribed still)
+            await ws_less.send(request(unsubscribe=[emitter]))
+            kind, _, _ = parse(await asyncio.wait_for(ws_less.recv(), 10))
+            self.assertEqual(kind, SUBSCRIBED)
+            await asyncio.to_thread(transact.push_action, 'bob', EMITTER, 'priv',
+                                    {'bit': 0, 'audience': ['alice', 'bob'], 'text': 'not wanted'})
+            self.assertEqual([t[0] for t in await good.texts(1)], ['not wanted'])
+            await less.quiet(1)
+
+            # A subscribe on the socket whose token is still a session is applied
+            await good.subscribe([{'service': SERVICE}])
+            # ... and the socket that was let unsubscribe is closed when it
+            # asks for more
+            self.assertEqual(await ended(ws_less, more), (INVALID_TOKEN, []))
+
+    @testutil.psinode_test
     async def test_token_message_the_node_does_not_take_closes_with_invalid_token(self, cluster):
         # A `token` message that carries a value the node does not take as a
         # session, and no query, closes the socket (it is not read as nobody
