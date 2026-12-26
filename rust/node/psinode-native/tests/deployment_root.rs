@@ -3,8 +3,9 @@
 //! fork databases: what the node makes of the code row and the row of
 //! code entries of each account a block wrote, what it does when a row of
 //! its own tree is damaged, what the end of a block looks at and costs, the
-//! order it takes the accounts in, that the numbers whose primary is 0 are
-//! no account, and that a block whose header has no root is not taken.
+//! order it takes the accounts in, what a node has that was brought to a
+//! state by state deltas, that the numbers whose primary is 0 are no
+//! account, and that a block whose header has no root is not taken.
 //!
 //! The chain: a first block whose one service is a `transact` with the
 //! privilege that puts and removes the rows of the `native` database a
@@ -40,7 +41,8 @@ use psinode_native::db::{Database, SharedDatabase};
 use psinode_native::deployments::{work, Proved, Work};
 use psinode_native::fork_db::{ForkDb, ForkError};
 use psinode_native::state_delta::{self, Record};
-use psinode_native::state_deltas::StateDeltas;
+use psinode_native::state_delta_merge;
+use psinode_native::state_deltas::{self, StateDeltas};
 use psinode_native::system_context::SystemContext;
 use psinode_native::vm_engine::WasmCache;
 use psinode_native::Error;
@@ -2318,7 +2320,12 @@ fn tree_records(deltas: &StateDeltas, block: &SignedBlock) -> BTreeMap<String, &
         .bytes(&id_of(block))
         .unwrap()
         .expect("the block's delta");
-    let mut reader = state_delta::Reader::new(&bytes).unwrap();
+    tree_kinds(&bytes)
+}
+
+/// The records a state delta has of the rows of table 33, by key.
+fn tree_kinds(bytes: &[u8]) -> BTreeMap<String, &'static str> {
+    let mut reader = state_delta::Reader::new(bytes).unwrap();
     let mut records = BTreeMap::new();
     while let Some(record) = reader.next().unwrap() {
         let (database, key, kind) = match record {
@@ -2432,6 +2439,320 @@ fn the_accounts_of_a_block_are_taken_in_rising_order() {
             "the next header names the delta"
         );
     }
+}
+
+// ── A tree that came by state deltas ────────────────────────────────────────
+
+/// The two accounts that part at the lowest bit: their fork is the node
+/// `(63, LOW)`.
+const LOW: u64 = 0x1000;
+const HIGH: u64 = 0x1001;
+
+/// A chain of the blocks 2 to 8, made by a node that has state deltas:
+/// the blocks, the delta of each, and every row of the `native` database
+/// after each (index 0 is block 2).
+///
+/// Block 3 gives leaves to alice (a code row and two entries), bob, carol
+/// (an entry alone) and `LOW`. Block 4 changes alice's code row, gives bob
+/// an entry of kind 3 and puts `HIGH`, which makes the fork of `LOW` and
+/// `HIGH`. Block 5 removes bob's code row (his leaf stays, for the
+/// entry), carol's entry (her leaf goes) and `LOW`'s code row (its leaf
+/// goes, and the fork of the two with it). Block 6 writes nothing. Blocks
+/// 7 and 8 are for a node that was brought to block 6 and runs them:
+/// block 7 changes `HIGH`'s leaf, puts `LOW` back (the fork of the two
+/// again, beside a leaf that came), removes bob's leaf and gives carol a
+/// code row; block 8 removes `HIGH` (the fork goes) and changes alice's
+/// entries.
+struct Served {
+    blocks: Vec<SignedBlock>,
+    deltas: Vec<Vec<u8>>,
+    natives: Vec<Table>,
+}
+
+fn served(name: &str) -> Served {
+    let mut producer = Node::new(name);
+    let made = Rc::new(StateDeltas::new(producer.shared.share(), None).unwrap());
+    *producer.system_context.state_deltas.borrow_mut() = Some(made.clone());
+    let (alice, bob, carol) = (named("alice"), named("bob"), named("carol"));
+    let writes = [
+        Vec::new(),
+        vec![
+            put_code(alice, [0x11; 32], 0, 1),
+            put_entries(alice, &[(1, [0x12; 32]), (2, [0x13; 32])]),
+            put_code(bob, [0x21; 32], 0, 1),
+            put_entries(carol, &[(1, [0x31; 32])]),
+            put_code(LOW, [0x41; 32], 0, 1),
+        ],
+        vec![
+            put_code(alice, [0x14; 32], 0, 1),
+            put_entries(bob, &[(3, [0x22; 32])]),
+            put_code(HIGH, [0x42; 32], 0, 1),
+        ],
+        vec![remove_code(bob), put_entries(carol, &[]), remove_code(LOW)],
+        Vec::new(),
+        vec![
+            put_code(HIGH, [0x43; 32], 0, 1),
+            put_code(LOW, [0x44; 32], 0, 1),
+            put_entries(bob, &[]),
+            put_code(carol, [0x32; 32], 0, 1),
+        ],
+        vec![remove_code(HIGH), put_entries(alice, &[(1, [0x15; 32])])],
+    ];
+    let mut served = Served {
+        blocks: Vec::new(),
+        deltas: Vec::new(),
+        natives: Vec::new(),
+    };
+    for (n, ops) in writes.iter().enumerate() {
+        let number = n + 2;
+        let block = if ops.is_empty() {
+            producer.produce(Vec::new())
+        } else {
+            producer.produce(vec![script(n as u32, ops)])
+        };
+        assert_eq!(block.block.header.blockNum as usize, number);
+        assert_eq!(
+            scripts(&block),
+            usize::from(!ops.is_empty()),
+            "block {number}: its writes are in it"
+        );
+        check(&producer, &block, &format!("the producer's block {number}"));
+        let delta = made.bytes(&id_of(&block)).unwrap().expect("the delta");
+        if let Some(before) = served.deltas.last() {
+            assert_eq!(
+                block.block.header.previousDelta,
+                Some(state_delta::reference(before)),
+                "block {number} names the delta of the block before"
+            );
+        }
+        served.blocks.push(block);
+        served.deltas.push(delta);
+        served.natives.push(producer.native());
+    }
+    // What the deltas carry of the tree: forks and leaves that are put,
+    // that are removed, and a block that brings no row of it.
+    let kinds = |number: usize| tree_kinds(&served.deltas[number - 2]);
+    let fork = hex(&node_key(63, LOW));
+    assert_eq!(kinds(4).get(&fork), Some(&"put"));
+    assert_eq!(kinds(5).get(&fork), Some(&"remove"));
+    assert_eq!(kinds(5).get(&hex(&node_key(64, LOW))), Some(&"remove"));
+    assert_eq!(kinds(5).get(&hex(&node_key(64, carol))), Some(&"remove"));
+    assert!(kinds(6).is_empty(), "block 6 brings no row of the tree");
+    served
+}
+
+/// Every row of the `native` database in the state of a store's head.
+fn native_of(shared: &SharedDatabase) -> Table {
+    let database = Database::new(shared.clone(), shared.get_head());
+    let _reading = database.start_read().unwrap();
+    common::scan(&database, DbId::Native).into_iter().collect()
+}
+
+/// What a state that CAME is held to, the state of `block` that was not
+/// made by running the block: the tree its own code rows and rows of code
+/// entries give has the root of the block's header; its rows of table 33
+/// are that tree's and no other; and it is the producer's state of that
+/// block row for row, table 33 and every other row of `native`.
+fn came(native: &Table, block: &SignedBlock, producers: &Table, what: &str) {
+    let expected = tree(&leaves(native));
+    assert_eq!(
+        block.block.header.deploymentRoot.map(|root| hex(&root)),
+        Some(hex(&expected.root)),
+        "{what}: the root in the header is the root of the tree its rows give"
+    );
+    let rows: BTreeMap<String, String> = expected
+        .rows
+        .iter()
+        .map(|(key, value)| (hex(key), hex(value)))
+        .collect();
+    assert_eq!(table(native), rows, "{what}: the rows of table 33");
+    assert_eq!(
+        table(native),
+        table(producers),
+        "{what}: table 33, row for row with the producer's"
+    );
+    assert!(
+        native == producers,
+        "{what}: {} rows of native, the producer has {}, and they are not the same",
+        native.len(),
+        producers.len()
+    );
+}
+
+/// Opens a store that was brought to a block by state deltas as a node
+/// that has state deltas, kept as files where the join kept them.
+fn open_joined(scratch: Scratch) -> Node {
+    let shared = store(&scratch, OpenMode::Resize);
+    let system_context = Rc::new(SystemContext::new(
+        shared.clone(),
+        WasmCache::new(16, None).unwrap(),
+    ));
+    let deltas = StateDeltas::new(
+        shared.share(),
+        Some(state_deltas::directory_of(&shared.directory())),
+    )
+    .unwrap();
+    *system_context.state_deltas.borrow_mut() = Some(Rc::new(deltas));
+    let mut db = match ForkDb::new(system_context.clone()) {
+        Ok(db) => db,
+        Err(error) => panic!("the node does not start on the state that came: {error}"),
+    };
+    db.set_term(1);
+    Node {
+        shared,
+        system_context,
+        db,
+        scratch,
+    }
+}
+
+/// A node that was brought to `blocks[at]` is sent the blocks after it,
+/// which it runs. Each ends with the root of its header on the rows that
+/// came, and leaves the producer's state row for row. (The node has state
+/// deltas: it takes block 8 only if the delta it made of block 7 is the
+/// one block 8's header names.)
+fn runs_the_blocks_after(mut node: Node, served: &Served, at: usize, what: &str) {
+    assert_eq!(
+        node.head(),
+        id_of(&served.blocks[at]),
+        "{what}: the node starts at the block it was brought to"
+    );
+    check(&node, &served.blocks[at], what);
+    for (block, producers) in served.blocks.iter().zip(&served.natives).skip(at + 1) {
+        let number = block.block.header.blockNum;
+        let result = node.receive(block);
+        assert_eq!(
+            result,
+            Ok(Some(id_of(block))),
+            "{what}: block {number}; rejected: {:?}; the store failed: {:?}",
+            node.db.last_rejected.as_ref().map(|(_, why)| why),
+            node.db.store_failed()
+        );
+        check(&node, block, &format!("{what}: block {number}"));
+        assert!(
+            node.native() == *producers,
+            "{what}: after block {number} the rows of native are not the producer's"
+        );
+    }
+    assert_eq!(node.db.store_failed(), None);
+}
+
+/// A NODE THAT WAS BROUGHT TO A BLOCK BY STATE DELTAS HAS THE TREE ROW FOR
+/// ROW, AND ENDS THE NEXT BLOCK WITH ITS ROOT. The rows of the tree travel
+/// in the deltas as any row does. Where a delta is applied the root row
+/// alone is compared with the head's root (`state_deltas.rs`): the forks
+/// and the leaves are held to their form and are not walked. So what
+/// holds them is this: a store with no state is given the deltas of the
+/// blocks 2 to 6 of [`served`], one by one, each with the header of the
+/// block after it. After each, the state is the producer's row for row,
+/// and its rows of table 33 are the tree its own code rows give, with the
+/// root of that block's header: after the delta that puts a fork, the one
+/// that removes a fork and two leaves, and the one that brings no row of
+/// the tree. The store is then opened as a node and sent blocks 7 and 8.
+/// The end of block 7 changes a leaf under forks that came by a delta,
+/// makes a fork beside a leaf that came and removes a leaf that came; the
+/// node takes both blocks, each with the root of its header.
+#[test]
+fn a_node_joined_by_state_deltas_has_the_tree_and_ends_the_next_block_with_its_root() {
+    const TO: usize = 4;
+    let served = served("deltas-served");
+    let scratch = Scratch::new("deltas-joined");
+    {
+        let shared = store(&scratch, OpenMode::CreateNew);
+        let system_context = Rc::new(SystemContext::new(
+            shared.clone(),
+            WasmCache::new(16, None).unwrap(),
+        ));
+        let writer = shared.create_writer();
+        let kept = state_deltas::directory_of(&shared.directory());
+        let mut head = None;
+        for i in 0..=TO {
+            let number = i + 2;
+            let joined = match state_deltas::apply_block_delta(
+                &system_context,
+                &writer,
+                &served.deltas[i],
+                &served.blocks[i + 1].block.header,
+                Some(&kept),
+            ) {
+                Ok(joined) => joined,
+                Err(error) => panic!("the delta of block {number}: {error}"),
+            };
+            assert_eq!(joined.head.blockId, id_of(&served.blocks[i]));
+            came(
+                &native_of(&shared),
+                &served.blocks[i],
+                &served.natives[i],
+                &format!("after the delta of block {number}"),
+            );
+            head = Some(joined.head);
+        }
+        state_deltas::finish_join(&system_context, &writer, &head.expect("a head")).unwrap();
+    }
+    runs_the_blocks_after(open_joined(scratch), &served, TO, "joined by deltas");
+}
+
+/// THE SAME OF A NODE THAT WAS BROUGHT TO A BLOCK BY A DELTA SET. The set
+/// at block 6 of [`served`] is made by the merge: the base, which is the
+/// deltas of the blocks 2 to 4 merged, and the deltas of the blocks 5 and
+/// 6 merged. The base has puts alone, the fork of `LOW` and `HIGH` among
+/// them; the merged delta after it removes that fork and the two leaves
+/// that go in block 5. A store with no state is given the set, with the
+/// delta of block 6 and the header of block 7 that names it. Its state is
+/// the producer's at block 6 row for row, its rows of table 33 are the
+/// tree its own rows give, and the root row names the root of block 6's
+/// header, which is what the set's check of its root row passes on. The
+/// store is then opened as a node and sent blocks 7 and 8, as above.
+#[test]
+fn a_node_joined_by_a_delta_set_has_the_tree_and_ends_the_next_block_with_its_root() {
+    const CHECKPOINT: usize = 4;
+    let served = served("set-served");
+    let of = |blocks: std::ops::RangeInclusive<usize>| -> Vec<&[u8]> {
+        served.deltas[blocks].iter().map(Vec::as_slice).collect()
+    };
+    let base = state_delta_merge::merge(&of(0..=2), true).unwrap();
+    let after = state_delta_merge::merge(&of(3..=CHECKPOINT), false).unwrap();
+    let fork = hex(&node_key(63, LOW));
+    let in_base = tree_kinds(&base);
+    assert!(
+        in_base.values().all(|kind| *kind == "put") && in_base.contains_key(&fork),
+        "the base puts the rows of the tree, the fork among them: {in_base:?}"
+    );
+    assert_eq!(tree_kinds(&after).get(&fork), Some(&"remove"));
+
+    let scratch = Scratch::new("set-joined");
+    {
+        let shared = store(&scratch, OpenMode::CreateNew);
+        let system_context = Rc::new(SystemContext::new(
+            shared.clone(),
+            WasmCache::new(16, None).unwrap(),
+        ));
+        let writer = shared.create_writer();
+        let kept = state_deltas::directory_of(&shared.directory());
+        let joined = match state_deltas::apply_set_with_head_delta(
+            &system_context,
+            &writer,
+            &[&base, &after],
+            served.blocks[CHECKPOINT].block.header.blockNum,
+            &state_deltas::HeadDelta {
+                bytes: &served.deltas[CHECKPOINT],
+                next_header: &served.blocks[CHECKPOINT + 1].block.header,
+                store: Some(&kept),
+            },
+        ) {
+            Ok(joined) => joined,
+            Err(error) => panic!("the set: {error}"),
+        };
+        assert_eq!(joined.head.blockId, id_of(&served.blocks[CHECKPOINT]));
+        came(
+            &native_of(&shared),
+            &served.blocks[CHECKPOINT],
+            &served.natives[CHECKPOINT],
+            "after the set",
+        );
+        state_deltas::finish_join(&system_context, &writer, &joined.head).unwrap();
+    }
+    runs_the_blocks_after(open_joined(scratch), &served, CHECKPOINT, "joined by a set");
 }
 
 // ── The numbers that are no account ─────────────────────────────────────────
