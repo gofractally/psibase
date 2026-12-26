@@ -266,7 +266,7 @@ pub mod claim_gas {
     };
 
     /// Why a put of the record is refused (`doc/consensus/claims-build.md`,
-    /// 4.2: G3 to G5).
+    /// 4.2: G3 to G6).
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum NotWritten {
         /// It keeps the pair in force and is not the record that is there.
@@ -275,15 +275,33 @@ pub mod claim_gas {
         TooSoon,
         /// It changes the pair and is not the record changed in this block.
         NotRecorded,
+        /// It changes the pair, and the transaction that makes it has no
+        /// claim.
+        NoClaim,
+        /// It changes the pair, and the proofs of the transaction that
+        /// makes it are not accepted under the pair it writes.
+        NotAccepted(Refusal),
     }
 
     impl std::fmt::Display for NotWritten {
         fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.write_str(match self {
-                NotWritten::WithoutPair => "ClaimGasRow changes its record without its pair",
-                NotWritten::TooSoon => "the claim gas pair changed less than 1,048,576 blocks ago",
-                NotWritten::NotRecorded => "ClaimGasRow does not record its change",
-            })
+            match self {
+                NotWritten::WithoutPair => {
+                    f.write_str("ClaimGasRow changes its record without its pair")
+                }
+                NotWritten::TooSoon => {
+                    f.write_str("the claim gas pair changed less than 1,048,576 blocks ago")
+                }
+                NotWritten::NotRecorded => f.write_str("ClaimGasRow does not record its change"),
+                NotWritten::NoClaim => {
+                    f.write_str("a transaction with no claim does not change the claim gas pair")
+                }
+                NotWritten::NotAccepted(refusal) => write!(
+                    f,
+                    "this transaction's proofs are not accepted under the claim gas pair it \
+                     writes: {refusal}"
+                ),
+            }
         }
     }
 
@@ -308,6 +326,40 @@ pub mod claim_gas {
         }
         if *put != changed(before, block, put.current) {
             return Err(NotWritten::NotRecorded);
+        }
+        Ok(())
+    }
+
+    /// Whether a transaction may make the put that CHANGES the pair to
+    /// `put` (`doc/consensus/claims-build.md`, 4.2: G6). A change is made
+    /// by a transaction that has a claim and whose own proofs are accepted
+    /// under the pair it writes, as they were under the pair in force: so
+    /// whoever changed the pair has shown, in the same transaction, that
+    /// the same signers can change it again. A transaction with no claim
+    /// shows nothing of what the new pair lets through, and changes none.
+    ///
+    /// `pattern` is the transaction's `claimBudget`. `runs` has, for each
+    /// of its claims in their order, what the claim's run used but for the
+    /// `setup` of the codes it called, and how many codes it called (each
+    /// draws `setup` once). The runs are not made again: under `put` a run
+    /// used the first and the second times `put.setup`, and the budget
+    /// rules are those of every transaction ([`run_limit`], [`settle`]).
+    ///
+    /// WRITTEN, AND CALLED BY NOTHING YET: a node holds a put to it where
+    /// it judges the budget of the whole transaction, which is not built.
+    pub fn changed_by(put: Pair, pattern: u16, runs: &[(u64, u64)]) -> Result<(), NotWritten> {
+        if runs.is_empty() {
+            return Err(NotWritten::NoClaim);
+        }
+        let limit = run_limit(put, pattern, runs.len()).map_err(NotWritten::NotAccepted)?;
+        let used =
+            |&(counted, called): &(u64, u64)| counted as u128 + called as u128 * put.setup as u128;
+        if runs.iter().any(|run| used(run) > limit as u128) {
+            return Err(NotWritten::NotAccepted(Refusal::RunOver));
+        }
+        // (No run is over the limit here, so the sum fits its 128 bits.)
+        if runs.iter().map(used).sum::<u128>() > limit as u128 {
+            return Err(NotWritten::NotAccepted(Refusal::TogetherOver));
         }
         Ok(())
     }

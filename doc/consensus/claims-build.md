@@ -1137,6 +1137,11 @@ THE UNIT IS DECIDED: gas is what the engine counts under the node's cost table (
 `claims.md`, section 7, says what that count is. A grow costs the operator's 1 and nothing
 by its size (4.1, "A grow").
 
+DECIDED, WRITTEN AND NOT BUILT: a transaction that changes the pair is held to the pair it
+writes as well as to the pair in force (4.2, G6). The library has the rule and the vector
+file its cases; no node asks it, because it is asked where the budget of the whole
+transaction is judged (4.3).
+
 ### 4.1 The unit: what is counted in verify mode
 
 Gas is counted for the run of a claim's code named by id (3.2), and for nothing else of
@@ -1362,7 +1367,7 @@ everywhere; the times, and so `setup` and what the limit is worth in time, are t
 measured again on the slowest machine a producer is expected to run before the numbers
 are final.
 
-### 4.2 The pair `L` and `setup`: native table 32 (BUILT in the Rust node; what reads it is not)
+### 4.2 The pair `L` and `setup`: native table 32 (BUILT in the Rust node, but for G6; what reads it is not)
 
 ```
 claimGasTable = 32           database `native`, objective
@@ -1396,10 +1401,11 @@ is held to.
   | G3 | where the row's pair is `before`'s pair: its previous pair and `changeBlock` are `before`'s (the same record put again: nothing changes) | `ClaimGasRow changes its record without its pair` |
   | G4 | where the pair differs: `before`'s two pairs are equal, or `block - before.changeBlock` is at least 1,048,576 (`may_change`) | `the claim gas pair changed less than 1,048,576 blocks ago` |
   | G5 | and the row is `before` changed in this block: its previous pair is `before`'s pair, and `changeBlock` is `block` (`changed`) | `ClaimGasRow does not record its change` |
+  | G6 | WRITTEN, NOT BUILT. And the transaction that makes the put has a claim | `a transaction with no claim does not change the claim gas pair` |
+  | | and its own proofs are accepted under the row's pair, as they were under the pair in force (below) | `this transaction's proofs are not accepted under the claim gas pair it writes: ` and then `the budget is under the setup of its claims`, `a run is over the budget` or `the runs together are over the budget` |
 
-  No value of `limit` or `setup` is refused. A pair nobody can meet (a `setup` above the
-  `limit`) refuses every transaction that has a claim: the service that writes the row
-  answers for its numbers.
+  No value of `limit` or `setup` is refused for itself: a pair is refused by what it would
+  do to the transaction that writes it (G6).
   - Why G3: a row that keeps the pair and makes the previous pair equal to it would read
     as a record that never changed, and could then change again at once (G4's first
     half); one that moves `changeBlock` moves which pair a transaction is held to.
@@ -1414,6 +1420,65 @@ is held to.
     and the row there (`verify_claim_gas_put` of the Rust node's `native_functions.rs`).
     A row there that does not unpack is the node's own failure, not a rule: no put and no
     delta leaves one.
+- **G6: a change is held to the pair it writes. WRITTEN, NOT BUILT.** A transaction that
+  changes the pair is held to the pair in force AND to the pair it writes: its own claims
+  must be accepted under both, or it fails and the write with it. So whoever changes the
+  pair has shown, in the same transaction, that the same signers can change it again. A
+  pair nobody can meet (a `setup` above the `limit`, a `limit` under what a signature
+  check uses) would refuse every transaction that has a claim, the one that could set it
+  right among them; G6 refuses the transaction that would write it.
+  - **Where.** It is asked of a put that CHANGES the pair, after G5. The same record put
+    again (G3) changes nothing and is not held to it. A node asks it where it judges the
+    budget of the whole transaction (4.3), which is not built: until it is, no node asks
+    G6, and the Rust node takes a change by G1 to G5 alone. The rule is one function of
+    the library (`claim_gas::changed_by`, its texts in `claim_gas::NotWritten`), held to
+    `table.changedBy` of the vector file; nothing calls it.
+  - **A claim.** The transaction that makes the put has at least one claim. A transaction
+    with no claim shows nothing of what the new pair lets through, and changes no pair.
+    Neither does a put that no transaction makes (code the node runs for a block and not
+    for a transaction: the block's start). Both are refused with the first text of G6.
+  - **Accepted under the pair it writes.** The runs are not made again. From the check of
+    4.3 the node keeps, for each claim of the transaction it is running, what the claim's
+    run `counted`: what it used (4.4) but for the `setup` of the codes it called; and how
+    many codes it `called` (each drew one `setup`: 4.1). With `P'` the row's pair:
+
+    ```
+    gas'   = P'.limit * value(claimBudget) / TOP          the same budget, under P'
+    used'  = counted + called * P'.setup                  for each claim
+    R'     = gas' - n * P'.setup                          n: the number of claims
+    ```
+
+    and B2 to B4 of 4.3 are asked again with these: `n * P'.setup` is at most `gas'`; no
+    `used'` is over `R'`; the `used'` added up are at most `R'` (products and sums in more
+    than 64 bits). The first that fails refuses the put, with the second text of G6 and
+    its own. A claim that a token stood for (4.5) called nothing: its `counted` is the
+    `used` of its token.
+  - **Under the pair in force** the transaction was accepted before any of it ran, or it
+    did not run. Which pair that is, is not in doubt here: where G4 lets the pair change,
+    every block a transaction can name is held to `before`'s pair.
+  - A put that G6 refuses fails its transaction like any refused put: all it did is
+    undone.
+  - **What G6 does not show.** (1) It is a guard against a mistake, not against intent.
+    The node cannot tell which claims the writing service took as its authority. A
+    transaction made for the purpose (a claim for cheap code of its sender's own, beside
+    a write that something else allows) passes G6 under a pair no signature check meets:
+    who may ask for the write, and by what proof, is the rule of the service that writes
+    the row. (2) The transaction that changes the pair again is other bytes, and what a
+    check counts moves with what is signed (4.1: one part in a hundred, for K1 and R1). A
+    pair the writing transaction only just fits under can refuse the next: leave room.
+    (3) It shows the claims of this transaction, not those of others whose consent a
+    later change needs (a change that several accounts agree to in turn is made by the
+    last of their transactions, with that one's claims).
+  - **A chain that is locked anyway** (a pair under which no transaction that its
+    accounts can sign is accepted) has no way out by these rules, and none is provided:
+    no transaction with a claim is accepted, and one with no claim changes no pair.
+    NOTHING IS DONE FOR IT. G6 is what keeps a chain from getting there.
+  - **What follows for what is there, when G6 is built.** A chain does not boot with a
+    pair of its own: the transactions of a boot have no claim. It starts on the default
+    record and changes it by a transaction that is signed. A chain none of whose accounts
+    sign (a test chain on `auth-any`) keeps the default pair. The Rust node's tests of
+    this table that change the pair (4.8: 8 and 11 to 14) do it in transactions with no
+    claim, and are to do it in signed ones.
 - **A removal is refused:** `the claim gas record is not removed`, by its key or in a
   range. A chain that has set a pair does not fall back to the default record. (The
   removal of a key that has no row is nothing, as everywhere in `native`.)
@@ -1426,8 +1491,11 @@ is held to.
 - **The vectors** are the member `table` of `vectors/claim-gas.json`: the number, the key,
   the default record, a row with its bytes, 36 puts (`puts`: the row there or none, the
   block, the key, the value, and what the put ends with: each of G1 to G5 and what is
-  accepted, with the cases at the reach, which no test chain gets to) and 10 rows of a
-  delta (`rows`).
+  accepted, with the cases at the reach, which no test chain gets to), 13 transactions
+  that change the pair (`changedBy`, G6: the pair in force and the pair written, the
+  budget, what each claim's run counted and how many codes it called, what the runs used
+  under either pair, and what the put ends with: accepted under both, the three refusals
+  of a budget, no claim) and 10 rows of a delta (`rows`).
 - **Reading it.** `claim_gas_record` of the Rust node's `native_functions.rs` gives the
   record of a state: the row, or the default record. NOTHING CALLS IT YET.
 - **Which pair a transaction is held to** (NOT BUILT: it is the function of 4.3). The
@@ -1467,6 +1535,9 @@ In this order, the first that fails refusing the transaction:
 
 Accepted, the function answers `gas`, the whole stated amount: what the sender is billed
 (4.7). The texts of B1, B2, B4 and of a run over are the library's (`claim_gas::Refusal`).
+It also leaves, for as long as the transaction runs, what each claim's run counted and how
+many codes it called: a put of the transaction that changes the pair is held to them (4.2,
+G6).
 
 - A claim whose run is over `R` is refused in B3, as that claim's refusal: so a
   transaction with a run over `R` and a sum over `R` is refused for the run
@@ -1637,6 +1708,13 @@ BUILT, table 32 (4.2). The library, `rust/psibase/tests/claims_vectors.rs`:
 6. `a_put_of_the_claim_gas_record_is_as_the_vectors_say`: G3 to G5 by every case of
    `table.puts` whose form and key are right, and every `change` case as a put.
 
+WRITTEN AND NOT BUILT IN ANY NODE, G6 (4.2). The library, the same file:
+
+6a. `a_change_of_the_claim_gas_pair_is_held_to_the_pair_it_writes`: the 13 cases of
+    `table.changedBy` through `claim_gas::changed_by`, each a transaction the pair in
+    force accepts; that "accepted" is exactly "it has a claim and the budget rules take
+    what its runs used under the pair written"; and the largest numbers.
+
 The Rust node, `tests/native_functions.rs`, each on a chain whose privileged test service
 puts and removes the row, in blocks with their own numbers:
 
@@ -1680,6 +1758,13 @@ tests unless said):
 24. The same verdict and text with the claims in either order.
 25. The node's calls: each call of 4.1's table costs what the table says.
 26. That an accepted transaction's whole stated gas reaches `useCpuSys`: with 4.7.
+27. G6 in the node, on a chain whose accounts sign: a change by a transaction whose claims
+    fit both pairs; one that fits the pair in force and not the pair it writes (a `setup`
+    above the `limit`; a `limit` under what its own run used; two runs together over; a
+    run that called a code, under a larger `setup`), each failing with its write; a change
+    by a transaction with no claim, and by the block's start; the same record put again
+    by a transaction with no claim, accepted. With it, tests 8 and 11 to 14 above change
+    the pair in signed transactions.
 
 ### 4.9 The other half
 
@@ -1692,8 +1777,10 @@ step, from this text and the vector files:
   record where there is no row and `block` the block the put is in; the removal refused;
   the delta's check of the row and of its removal; held to `table` of
   `vectors/claim-gas.json` (`puts`, `rows`, `removed`, `default`);
-- the library's `claim_gas` twin (step 2.1), with the default record and the rule of a
-  put (`written`);
+- G6 (4.2), which no node has yet: with the one function of 4.3, held to `changedBy` of
+  the same file;
+- the library's `claim_gas` twin (step 2.1), with the default record, the rule of a put
+  (`written`) and the rule of the transaction that changes the pair (`changed_by`);
 - the charges of the node's calls; `setup` for a called code; the one function of 4.3 in
   place of the check of one claim; the token of 4.5 (its own form, the same rule);
 - `Transact` and `VirtualServer` (4.7);

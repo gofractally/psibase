@@ -709,6 +709,15 @@ each point with its exact refusal texts and says what of it is built):
   put, with the pair that was in force as its previous pair and that block as the block
   of the change. A chain that never wrote the row has the provisional pair as both pairs,
   changed at block 0. The row is not removed. (`table` of `vectors/claim-gas.json`.)
+- A transaction that changes the pair is held to the pair in force and to the pair it
+  writes: it has a claim, and its own claims are accepted under both, or it fails and the
+  write with it. Under the pair it writes its runs are not made again: each is counted as
+  what it used, with the new `setup` for each checker it called, against the same
+  `claimBudget` under the new `L`. So whoever changes the pair has shown, in the same
+  transaction, that the same signers can change it again; a transaction with no claim
+  shows nothing, and changes no pair. A chain whose pair none of its signers can meet has
+  no way out and is given none: this rule is what keeps a chain from getting there.
+  (WRITTEN, NOT BUILT: no node asks it yet. `table.changedBy` of the same file.)
 - The number of the block a transaction names is the first 4 bytes of the id it names.
 - The service Transact hands `gas` to the billing service in the call it makes for
   processor time. What a unit of gas costs is the billing service's rule.
@@ -808,7 +817,7 @@ ever carries. Checks of producers' signatures are not metered.
 | File | What it pins |
 |---|---|
 | `vectors/signed-transaction.json` | header; ids; sign-in data; pushed record; named block; head |
-| `vectors/claim-gas.json` | the pattern; the pair in force; when it may change; the sums; the row of the record, and what a put of it and a row in a state delta are held to |
+| `vectors/claim-gas.json` | the pattern; the pair in force; when it may change; the sums; the row of the record, what a put of it and a row in a state delta are held to, and what the transaction that changes the pair is held to |
 | `vectors/claim-gas-unit.json` | the unit of gas: what the engine counts for 26 small modules, and where it looks at the gas left |
 | `vectors/code-id.json` | the id of code; the binding rule; the row of the table and its key |
 | `vectors/stored-code.json` | code as one Brotli stream; the stated size; the limit; the row; its count |

@@ -646,6 +646,104 @@ fn a_put_of_the_claim_gas_record_is_as_the_vectors_say() {
     assert!(accepted > 0 && refused > 0);
 }
 
+/// G6 (`claims-build.md`, 4.2): a put that changes the pair is made by a
+/// transaction that has a claim and whose own proofs are accepted under
+/// the pair it writes, case by case as the file says (`table.changedBy`).
+/// Every case is a transaction the pair in force accepted: it ran.
+#[test]
+fn a_change_of_the_claim_gas_pair_is_held_to_the_pair_it_writes() {
+    let file = vectors("claim-gas.json");
+    let pair = |v: &Value| Pair {
+        limit: n64(&v["limit"]),
+        setup: n64(&v["setup"]),
+    };
+    let numbers = |v: &Value| -> Vec<u64> { v.as_array().unwrap().iter().map(n64).collect() };
+    let mut outcomes = std::collections::BTreeMap::new();
+    for case in cases(&file["table"], "changedBy") {
+        let name = case["name"].as_str().unwrap();
+        let (in_force, written) = (pair(&case["inForce"]), pair(&case["written"]));
+        assert_ne!(in_force, written, "{name}");
+        let pattern = n16(&case["claimBudget"]);
+        let runs: Vec<(u64, u64)> = numbers(&case["counted"])
+            .into_iter()
+            .zip(
+                case["called"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|v| v.as_u64().unwrap()),
+            )
+            .collect();
+        assert_eq!(
+            runs.len(),
+            case["called"].as_array().unwrap().len(),
+            "{name}"
+        );
+        // What each run used under either pair: what it counted, and the
+        // setup of each code it called.
+        let used = |pair: Pair| -> Vec<u64> {
+            runs.iter()
+                .map(|(counted, called)| counted + called * pair.setup)
+                .collect()
+        };
+        assert_eq!(used(in_force), numbers(&case["usedInForce"]), "{name}");
+        assert_eq!(used(written), numbers(&case["usedWritten"]), "{name}");
+        assert_eq!(
+            claim_gas::gas(written.limit, pattern),
+            n64(&case["gasWritten"]),
+            "{name}"
+        );
+        assert!(
+            claim_gas::settle(in_force, pattern, &used(in_force)).is_ok(),
+            "{name}"
+        );
+        let outcome = match claim_gas::changed_by(written, pattern, &runs) {
+            Ok(()) => "accepted".to_string(),
+            Err(refusal) => format!("refused: {refusal}"),
+        };
+        let expected = match case["outcome"].as_str().unwrap() {
+            "accepted" => "accepted".to_string(),
+            "refused" => format!("refused: {}", case["why"].as_str().unwrap()),
+            other => panic!("{name}: {other}"),
+        };
+        assert_eq!(outcome, expected, "{name}");
+        // Accepted under the pair written is exactly: the budget rules
+        // take what the runs used under it.
+        assert_eq!(
+            outcome == "accepted",
+            !runs.is_empty() && claim_gas::settle(written, pattern, &used(written)).is_ok(),
+            "{name}"
+        );
+        *outcomes.entry(outcome).or_insert(0) += 1;
+    }
+    assert_eq!(
+        outcomes.len(),
+        5,
+        "accepted, no claim, and the three refusals of a budget: {outcomes:?}"
+    );
+    assert!(outcomes["accepted"] >= 4, "{outcomes:?}");
+    // Beside the file: what a run used under the pair written is counted
+    // in more than 64 bits. (The largest numbers: the budget is the whole
+    // limit, one setup is all of it, and the run called a code.)
+    let most = Pair {
+        limit: u64::MAX,
+        setup: u64::MAX,
+    };
+    assert_eq!(claim_gas::changed_by(most, 0xffff, &[(0, 0)]), Ok(()));
+    assert_eq!(
+        claim_gas::changed_by(most, 0xffff, &[(0, 1)]),
+        Err(claim_gas::NotWritten::NotAccepted(
+            claim_gas::Refusal::RunOver
+        ))
+    );
+    assert_eq!(
+        claim_gas::changed_by(most, 0xffff, &[(u64::MAX, u64::MAX)]),
+        Err(claim_gas::NotWritten::NotAccepted(
+            claim_gas::Refusal::RunOver
+        ))
+    );
+}
+
 #[test]
 fn the_sum_over_a_transactions_claims_is_as_the_vectors_say() {
     let file = vectors("claim-gas.json");

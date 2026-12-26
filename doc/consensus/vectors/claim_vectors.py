@@ -244,6 +244,9 @@ ROW_WITHOUT_PAIR = "ClaimGasRow changes its record without its pair"
 ROW_TOO_SOON = "the claim gas pair changed less than 1,048,576 blocks ago"
 ROW_NOT_RECORDED = "ClaimGasRow does not record its change"
 ROW_REMOVED = "the claim gas record is not removed"
+ROW_NO_CLAIM = "a transaction with no claim does not change the claim gas pair"
+ROW_NOT_ACCEPTED = ("this transaction's proofs are not accepted under the claim gas pair it "
+                    "writes: ")
 
 
 def claim_gas_key():
@@ -275,6 +278,21 @@ def claim_gas_put(before, block, key, value):
         return ROW_TOO_SOON
     if row != changed(before, block, row[0], row[1]):
         return ROW_NOT_RECORDED
+    return None
+
+
+def claim_gas_changed_by(written, pattern, counted, called):
+    """What a put that CHANGES the pair to `written` is refused with for the transaction that
+    makes it, or None: the transaction's own proofs have to be accepted under the pair it
+    writes. `pattern` is its claimBudget; for each of its claims, `counted` is what the claim's
+    run used but for the setup of the codes it called, and `called` how many codes it called.
+    The runs are not made again: under `written` a run used counted + called * its setup."""
+    if not counted:
+        return ROW_NO_CLAIM
+    used = [c + k * written[1] for c, k in zip(counted, called)]
+    _, outcome = budget_outcome(written[0], written[1], pattern, used)
+    if outcome != "accepted":
+        return ROW_NOT_ACCEPTED + outcome[len("refused: "):]
     return None
 
 
@@ -647,6 +665,64 @@ def claim_gas_file():
         delta_row("neither the form nor the key: the form is looked at first", key + bytes(1),
                   row(rec1)[:-1], ROW_FORMAT),
     ]
+    # The transaction that changes the pair (G6): its own proofs are accepted under the pair
+    # it writes, so that whoever changed the pair can change it again.
+    changed_by = []
+    P = (1_000_000_000, 50_000)
+
+    def by(name, written, pattern, counted, called, why=None):
+        """`why` is written by hand; the function above has to give the same. Every case is a
+        transaction the pair in force accepts: otherwise it never ran."""
+        in_force = [c + k * P[1] for c, k in zip(counted, called)]
+        assert budget_outcome(P[0], P[1], pattern, in_force)[1] == "accepted", name
+        got = claim_gas_changed_by(written, pattern, counted, called)
+        assert got == why, (name, got, why)
+        case = {"name": name,
+                "inForce": {"limit": str(P[0]), "setup": str(P[1])},
+                "written": {"limit": str(written[0]), "setup": str(written[1])},
+                "claimBudget": pattern,
+                "counted": [str(c) for c in counted], "called": called,
+                "usedInForce": [str(u) for u in in_force],
+                "usedWritten": [str(c + k * written[1]) for c, k in zip(counted, called)],
+                "gasWritten": str(gas(written[0], pattern)),
+                "outcome": "refused" if why else "accepted"}
+        if why:
+            case["why"] = why
+        changed_by.append(case)
+
+    one = smallest(P[0], 1_000_000)      # one claim, with room: 50,000 and a run of 300,000
+    two = smallest(P[0], 700_000)        # two claims: 100,000 and two runs of 300,000
+    under_setup = ROW_NOT_ACCEPTED + "the budget is under the setup of its claims"
+    run_over = ROW_NOT_ACCEPTED + "a run is over the budget"
+    together_over = ROW_NOT_ACCEPTED + "the runs together are over the budget"
+    by("a larger limit and another setup: the transaction fits under both", (2_000_000_000, 60_000),
+       one, [300_000], [0])
+    by("half the limit: the same budget is half the gas, and still covers it",
+       (500_000_000, 50_000), one, [300_000], [0])
+    by("a setup above the limit: nothing with a claim would pass again", (10, 11), one,
+       [300_000], [0], under_setup)
+    by("a setup the budget does not cover", (1_000_000_000, 2_000_000), one, [300_000], [0],
+       under_setup)
+    by("a limit under what the transaction's own run used, the whole limit stated",
+       (299_999, 0), 0xFFFF, [300_000], [0], run_over)
+    by("a limit that is exactly what the run used, the whole limit stated", (300_000, 0),
+       0xFFFF, [300_000], [0])
+    by("a tenth of the limit: the same budget no longer covers the run",
+       (100_000_000, 50_000), one, [300_000], [0], run_over)
+    by("two claims: each run inside the new pair, the two together over",
+       (1_000_000_000, 100_000), two, [300_000, 300_000], [0, 0], together_over)
+    by("two claims: the new pair covers both", (1_000_000_000, 50_001), two,
+       [300_000, 300_000], [0, 0])
+    by("a run that called two codes is counted with the new setup for each: over",
+       (1_000_000_000, 300_000), one, [200_000], [2], run_over)
+    by("a run that called two codes, a new setup it still fits under",
+       (1_000_000_000, 200_000), one, [200_000], [2])
+    by("no claim: a transaction that shows nothing changes no pair", (2_000_000_000, 60_000),
+       0, [], [], ROW_NO_CLAIM)
+    by("no claim, only the setup changed", (1_000_000_000, 50_001), 0, [], [], ROW_NO_CLAIM)
+    assert ({c.get("why") for c in changed_by}
+            == {None, ROW_NO_CLAIM, under_setup, run_over, together_over})
+
     assert len(row(rec1)) == 36 and hx(key) == "002000"
     table = {
         "note": "where a node keeps the record: native table 32 of the database `native`, one "
@@ -657,7 +733,15 @@ def claim_gas_file():
                 "PAIR IS PROVISIONAL; the cases below that have no row before are made with "
                 "it). `puts` is what a service's put is held to, with `before` the row there "
                 "(null: none) and `block` the number of the block the put is in, in the order "
-                "form, key, the record. `rows` is what a row of the table in a state delta is "
+                "form, key, the record. `changedBy` is what a put that CHANGES the pair is held "
+                "to besides, by the transaction that makes it (written, and not built in any "
+                "node): the transaction has a claim, and its own proofs are accepted under the "
+                "pair it writes, `written`, as they were under the pair in force, `inForce`. "
+                "For each of its claims `counted` is what the claim's run used but for the "
+                "setup of the codes it called and `called` how many codes it called; a run "
+                "used counted + called * setup under a pair (`usedInForce`, `usedWritten`), "
+                "and `gasWritten` is what its claimBudget states under the pair written. "
+                "`rows` is what a row of the table in a state delta is "
                 "held to, in the order form, key: a refusal reads `state delta: native table "
                 "32: ` and the text. The row is never removed: a service's removal is refused "
                 "with `removed`, a delta's with `state delta: native table 32: Unrecognized key "
@@ -671,6 +755,7 @@ def claim_gas_file():
                 "previousLimit": str(rec1[2]), "previousSetup": str(rec1[3]),
                 "changeBlock": rec1[4], "key": hx(key), "value": hx(row(rec1))},
         "puts": puts,
+        "changedBy": changed_by,
         "rows": delta_rows,
         "removed": ROW_REMOVED,
     }
@@ -692,7 +777,11 @@ def claim_gas_file():
                  "the record is kept in native table 32 (`table`): a put of its row that keeps "
                  "the pair keeps the whole record; one that changes the pair is held to the "
                  "rule above and has to be the record changed in the block it is put in (the "
-                 "pair that was in force as its previous pair, that block as changeBlock)"],
+                 "pair that was in force as its previous pair, that block as changeBlock)",
+                 "a put that changes the pair is made by a transaction that has a claim and "
+                 "whose own proofs are accepted under the pair it writes, with what its runs "
+                 "used (the setup of each code a run called taken at the new setup): the runs "
+                 "are not made again (`table.changedBy`)"],
         "top": TOP,
         "reach": REACH,
         "value": [{"pattern": p, "value": value(p)} for p in patterns],
