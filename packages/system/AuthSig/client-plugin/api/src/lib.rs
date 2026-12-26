@@ -21,10 +21,23 @@
 //! read as the signed-in person, signed in to auth-sig, and a partner's two
 //! lists are answered by the chain to that person alone.
 //!
-//! It changes nothing yet. What only the account's owner key may sign is
-//! done where that key is (the sign-in page's "Account & keys"); what a
-//! recovery partner answers is still sent by the older plugin
-//! (`/plugin.wasm`, interface `partner`).
+//! WHAT A RECOVERY PARTNER ANSWERS IS SENT FROM HERE: `confirm`, `reject`,
+//! `end_pause`, `unfreeze`, `reject_recovery`. Each is ONE action of
+//! auth-sig, in a transaction of the signed-in account's own, about the
+//! account THE CALL names (and the set of new keys the call names): what
+//! the page shows the person is what is sent, and nothing is taken from
+//! what the plugin holds. They are for auth-sig's own view, as the reads
+//! are. The older plugin (`/plugin.wasm`, interface `partner`) took the
+//! same five from another app that the person had given its highest
+//! trust; here no other app is served: a host signs an action of an
+//! `auth-` service for that service's own page only
+//! (doc/src/specifications/app-architecture/client-plugins/signing.md,
+//! "Restricted services"), and the plugin says so before anything is
+//! sent. The older plugin goes on sending them for the web page until
+//! that page asks here.
+//!
+//! What only the account's owner key may sign is not sent from here: it is
+//! done where that key is (the sign-in page's "Account & keys").
 
 pub mod live;
 
@@ -95,6 +108,18 @@ pub struct Status {
     pub recovery_requests: Option<u32>,
 }
 
+/// What became of an action of the recovery partner's: it was applied.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Applied {
+    /// The id of the transaction that carried it, in hex, as the host says
+    /// it.
+    pub transaction: String,
+    /// The block it was applied in; 0: the node did not say. What a live
+    /// query says of the account is as of this block or a later one, once
+    /// it is answered again.
+    pub block: u32,
+}
+
 interface! {
     pub trait Api = "auth-sig" {
         fn login(user: String, service: String, chain: String);
@@ -121,5 +146,33 @@ interface! {
         /// block it is as of and whether changes made elsewhere arrive by
         /// themselves (`followed`). For auth-sig's own view only.
         fn live(query: Vec<u8>) -> psibase_client_plugin::live::Live;
+
+        // WHAT A RECOVERY PARTNER ANSWERS. Each of the five below is one
+        // action of auth-sig, sent as the signed-in account, about
+        // `account`: a name, or the text of an account's number as a
+        // list says it (`#...`). An empty `account` is nobody's and is
+        // refused; so is text that is no account. For auth-sig's own
+        // view only; refused with nobody signed in. The chain refuses
+        // who is not the account's recovery partner, and what the
+        // account's state does not allow, in its own words (the
+        // failure's kind is `chain`). Answered when the action was
+        // applied; the open live queries that show the account are then
+        // answered again, as of that block.
+
+        /// The change that is pending for `account` takes effect now, and
+        /// its pause ends (`confirm`).
+        fn confirm(account: String) -> Applied;
+        /// The change that is pending for `account` is dropped, and its
+        /// pause ends (`reject`).
+        fn reject(account: String) -> Applied;
+        /// The pause of `account`, for which no change is pending, ends
+        /// (`endPause`).
+        fn end_pause(account: String) -> Applied;
+        /// `account`, which is frozen, is let back in with the set of new
+        /// keys `request_id`: they become its keys (`unfreeze`).
+        fn unfreeze(account: String, request_id: u32) -> Applied;
+        /// The set of new keys `request_id` of `account` is dropped
+        /// (`rejectRecovery`).
+        fn reject_recovery(account: String, request_id: u32) -> Applied;
     }
 }
