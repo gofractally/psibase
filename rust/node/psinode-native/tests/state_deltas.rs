@@ -2105,11 +2105,11 @@ fn a_native_row_no_block_could_have_written_is_refused_when_applied() {
 
 /// AN ACCOUNT WHOSE PRIMARY IS 0 IS NO ACCOUNT, AND NO DELTA BRINGS A ROW
 /// OF ONE (gofractally/psibase#3374). The primary of a number is the
-/// number without its lowest 8 bits: these are the numbers 0 to 255. A
-/// code row of 0, of 1 or of 255 in a delta a joiner applies is refused as
-/// a put of it in a block is, in the same words; the same row for 256, the
-/// first number that is an account, is taken. No block could have left
-/// such a row.
+/// number with its lowest 8 bits made zero: these are the numbers 0 to
+/// 255. A code row of 0, of 1 or of 255 in a delta a joiner applies is
+/// refused as a put of it in a block is, in the same words; the same row
+/// for 256, the first number that is an account, is taken. No block could
+/// have left such a row.
 #[test]
 fn a_code_row_of_no_account_in_a_delta_is_refused() {
     let mut node = Node::new("no-account-code-row");

@@ -41,11 +41,13 @@ impl Deployment {
 ///
 /// AN ACCOUNT WHOSE PRIMARY IS 0 IS NO ACCOUNT, and has no leaf: the
 /// numbers 0 to 255 ([`AccountNumber::base`] is the primary: the number
-/// without its lowest 8 bits). No name maps to one of them. A node
-/// refuses a code row and a row of code entries of such a number where
-/// either is written, so no state holds one; [`Leaf::of_rows`] gives such
-/// a number no leaf whatever rows it is handed, and bytes under the
-/// leaf's key of one are no leaf's row ([`Leaf::of_row`]).
+/// with its lowest 8 bits made zero). No name's spelling is one of them;
+/// 1 to 255 have a text all the same, the sub-numbers of the null primary
+/// (`#aaaaaaaaaaaaa+1` to `#aaaaaaaaaaaaa+255`). A node refuses a code row
+/// and a row of code entries of such a number where either is written, so
+/// no state holds one; [`Leaf::of_rows`] gives such a number no leaf
+/// whatever rows it is handed, and bytes under the leaf's key of one are
+/// no leaf's row ([`Leaf::of_row`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Leaf {
     pub account: u64,

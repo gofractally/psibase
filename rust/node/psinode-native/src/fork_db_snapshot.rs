@@ -966,8 +966,9 @@ impl ForkDb {
         // header of the head's id, and the state's root row names that
         // root. Two rows are read, before any signature is verified and
         // before the state is hashed: a peer cannot have this node do
-        // that work for a snapshot one row refuses. The state is
-        // another's bytes, so it is a plain refusal.
+        // that work for a snapshot one row refuses. The state is this
+        // node's own rows with the snapshot's put on top of them, so it
+        // is a plain refusal, laid to what came.
         //
         // ONE CHECK. From here to where this state is written as the
         // state of its block (`write_revision`, below) nothing writes a

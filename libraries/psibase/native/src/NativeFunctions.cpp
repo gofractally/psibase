@@ -386,9 +386,11 @@ namespace psibase
       }
 
       // An account whose primary is 0 is no account (gofractally/psibase#3374): the
-      // numbers 0 to 255, which no name maps to (the primary is the number without its
-      // lowest 8 bits, AccountNumber::base). No code row is of one: a put of one in a
-      // block is refused (verifyCodeRow), and so is a row of one in a state delta
+      // numbers 0 to 255. The primary is the number with its lowest 8 bits made zero
+      // (AccountNumber::base). No name's spelling is one of these numbers; 1 to 255 have
+      // a text all the same, the sub-numbers of the null primary (#aaaaaaaaaaaaa+1 to
+      // #aaaaaaaaaaaaa+255). No code row is of one: a put of one in a block is refused
+      // (verifyCodeRow), and so is a row of one in a state delta
       // (verifyNativeRowOfDelta), each after the row's key is held to its account.
       // `value` is a CodeRow whose format was checked.
       //

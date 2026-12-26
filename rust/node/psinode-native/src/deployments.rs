@@ -444,9 +444,13 @@ pub fn proof(db: &Database, account: AccountNumber) -> Result<Proved> {
 
 /// The leaf the rows of a state give an account: of its code row and its
 /// row of code entries, two reads of the `native` database. Each row was
-/// held to its form where it was written (a service's put, the first
-/// block, a state delta), so a row here that is not of its form is damage
-/// to this node's state and not something a block did.
+/// held to its form where a block wrote it (a service's put, the first
+/// block) and where a state delta brought it. A snapshot's rows are NOT
+/// held to their form one by one: the hash of the whole state, which the
+/// producers signed, stands for them (gofractally/psibase#3379). So a row
+/// here that is not of its form is damage to this node's state, or came
+/// in a snapshot the producers signed: either way it is not something the
+/// block did.
 fn leaf_of_rows(db: &Database, account: u64) -> Result<Option<Leaf>> {
     let id = AccountNumber::new(account);
     let code = db
@@ -477,10 +481,11 @@ fn apply(db: &Database, previous: Hash, accounts: &BTreeSet<u64>) -> Result<Hash
     )?;
     let mut candidates = 0;
     // An account whose primary is 0 is no account (the numbers 0 to 255:
-    // no name maps to one) and has no leaf. Such a number is not looked
-    // at: its rows are not read. The write checks refuse a code row and a
-    // row of code entries of one, so what notes one here is the removal
-    // of a row that is not there.
+    // no name's spelling is one, and 1 to 255 have a text all the same)
+    // and has no leaf. Such a number is not looked at: its rows are not
+    // read. The write checks refuse a code row and a row of code entries
+    // of one, so what notes one here is the removal of a row that is not
+    // there.
     let is_account = |account: &u64| AccountNumber::new(*account).base().value != 0;
     for account in accounts.iter().copied().filter(is_account) {
         candidates += 1;
@@ -499,15 +504,19 @@ fn apply(db: &Database, previous: Hash, accounts: &BTreeSet<u64>) -> Result<Hash
 }
 
 /// THE END OF A BLOCK DOES NOT FAIL FROM WHAT A BLOCK HOLDS. Every row it
-/// reads was held to its form where it was written, and the tree's rows
-/// are written by nobody but this function. So whatever stops it (a row
-/// of the tree that does not decode, a fork that is not there, a tree
-/// that is not the one the header before names, a code row or a row of
-/// code entries that is not of its form, the store itself) is this node's
-/// own state or store, and says nothing of the block: it leaves here as
-/// the store's failure ([`Error::Storage`]), which a node that produces
-/// and one that follows both stop on, with the block neither produced nor
-/// marked. A store with no room keeps its own kind.
+/// reads was held to its form where a block wrote it, and no block writes
+/// a row of the tree but through this function: a service's put of one
+/// is refused. (The tree's rows also come with a state delta, each held
+/// to its form by [`validate`], and with a snapshot, whose rows are not
+/// held one by one: the signed hash of the whole state stands for them,
+/// gofractally/psibase#3379.) So whatever stops it (a row of the tree
+/// that does not decode, a fork that is not there, a tree that is not the
+/// one the header before names, a code row or a row of code entries that
+/// is not of its form, the store itself) is this node's own state or
+/// store, and says nothing of the block: it leaves here as the store's
+/// failure ([`Error::Storage`]), which a node that produces and one that
+/// follows both stop on, with the block neither produced nor marked. A
+/// store with no room keeps its own kind.
 ///
 /// The fork database gives the same class to a state of this node's own
 /// store that is not the state of its head

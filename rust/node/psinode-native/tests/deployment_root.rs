@@ -423,9 +423,9 @@ fn made() -> Value {
             "table 33 under key, hashed is 40, the account number least significant byte first, and",
             "the row, and hash is the SHA-256 of hashed.",
             "An account whose primary is 0 is no account: the numbers 0 to 255 (the primary is the",
-            "number without its lowest 8 bits). The cases account 0, account 1 and account 255 are",
-            "given a code row and have no leaf. No state holds such a row: a node refuses it where",
-            "it is written.",
+            "number with its lowest 8 bits made zero). The cases account 0, account 1 and account",
+            "255 are given a code row and have no leaf. No state holds such a row: a node refuses",
+            "it where it is written.",
             "trees: the tree of the leaves of the cases named: the root a block header carries and",
             "every row of native table 33, in key order.",
         ],
@@ -485,7 +485,7 @@ fn the_vectors_are_what_the_rule_gives() {
         let entries = case["entries"].as_array().unwrap();
         let hash_of_code = case["codeRow"]["codeHash"].as_str().map(unhex);
         let has_rows = hash_of_code.is_some_and(|hash| hash != [0; 32]) || !entries.is_empty();
-        // (the primary: the number without its lowest 8 bits)
+        // (the primary: the number with its lowest 8 bits made zero)
         let has_leaf = account >> 8 != 0 && has_rows;
         assert_eq!(case["hasLeaf"].as_bool().unwrap(), has_leaf, "{name}");
         if account >> 8 == 0 {
@@ -1216,9 +1216,30 @@ fn every_form_of_code_row_and_entries_row_ends_its_block_with_the_root_of_the_ve
 /// the next block produces none and stops the same way. With the row
 /// mended each node goes on: it was the damage, not the block.
 ///
-/// (Damage that does not show is not told from a block's fault, here or
-/// anywhere: a code row with another hash that still decodes gives its
-/// account another leaf.)
+/// WHAT A NODE DOES NOT TELL FROM ANOTHER'S FAULT TODAY, here or anywhere
+/// (each is read in the code; no test holds one):
+///
+/// - Damage that does not show. A code row with another hash that still
+///   decodes gives its account another leaf. A status row whose members
+///   still decode is believed: with its producers changed, a peer's
+///   signature of the state is refused as "not a producer" and laid to
+///   the peer.
+/// - A stored head with no status row, or with a status row that has no
+///   head, met at START: the store is taken for one with no chain. (Under
+///   a running node the same damage is the store's failure:
+///   `a_damaged_stored_state_met_while_running_is_the_stores_failure`.)
+/// - The root row damaged in the state that a node which follows by state
+///   deltas is at, under a delta whose block changes no leaf: the delta
+///   brings no root row, the state it makes fails the check of its root
+///   in plain words (`state_deltas.rs`), and that delta and every later
+///   one is refused as the peer's.
+/// - A stored state older than the irreversible block is not asked at
+///   start. A node with damage in one stops when a peer sends a signature
+///   of that state, and again each time it is started. No peer can cause
+///   the damage.
+/// - Where the node answers a peer it does not tell the class of the
+///   error (psinode `Node::recv` and `take_held`): what follows from that
+///   is said at `fork_db::check_own_deployment_head`.
 #[test]
 fn a_damaged_row_of_the_tree_stops_the_node_and_judges_no_block() {
     let mut a = Node::new("damage-producer");
@@ -1436,8 +1457,11 @@ fn a_damaged_root_row_keeps_the_node_from_starting_as_its_own_damage() {
 ///
 /// (A store that is opened is asked this twice, where the head is read
 /// and where its state is taken: `ForkDb::new` and
-/// `check_deployment_head` of `fork_db.rs`. Either alone refuses, so this
-/// test can fail only with both gone.)
+/// `check_deployment_head` of `fork_db.rs`. Either alone refuses in these
+/// words, so the words can fail this test only with both gone; the node
+/// still does not start then, because the id of such a head is not its
+/// header's. The class is the first place's: with its `.map_err(own)`
+/// alone gone the refusal is a plain one, and this test fails for that.)
 #[test]
 fn a_stored_head_without_the_root_keeps_the_node_from_starting() {
     let mut node = Node::new("stored-head");
@@ -1587,8 +1611,14 @@ fn a_state_checksum() -> StateChecksum {
 /// with no head, or cut short so that it does not decode. A peer's
 /// signature of that block's state, and the checksum of it that a commit
 /// has the node sign, each end with the store's error and are named as
-/// what the store failed under, which is what a node stops on. The fork
-/// database rejects nothing for it.
+/// what the store failed under, which is what a node stops on (the stop
+/// itself: psinode `tests/store_failure_stop.rs`). The fork database
+/// rejects nothing for it.
+///
+/// What the node above the fork database does with the sender is not
+/// held here. Today it disconnects the peer that sent the signature and
+/// counts the error as that peer's, in the turn in which it then stops
+/// (psinode `Node::recv`).
 #[test]
 fn a_damaged_stored_state_met_while_running_is_the_stores_failure() {
     let cases = damaged(&at_third_block("running")).len();
@@ -1641,12 +1671,15 @@ fn a_damaged_stored_state_met_while_running_is_the_stores_failure() {
 /// header a light validator needs (`get_next_light_header_num`). On each
 /// kind of damage both end with the store's error, in the same words as
 /// where a signature or a commit meets it. They hold the fork database to
-/// read only, so nothing is named as what the store failed under.
+/// read only, so nothing is named as what the store failed under: today
+/// the node disconnects the peer that asked, counts the error as that
+/// peer's, and runs on (`fork_db::check_own_deployment_head`).
 ///
 /// The third reader of the same function, `delta_attest_changes_at_head`,
 /// reads the state of the head that the node holds in memory. Damage done
 /// to the store under a running node does not reach that state, so it
-/// answers as it did before the damage.
+/// answers as it did before the damage. Nothing of the node calls it: its
+/// callers are tests of the consensus simulator.
 #[test]
 fn what_reads_a_damaged_stored_state_for_a_peer_gives_the_stores_error() {
     let cases = damaged(&at_third_block("readers")).len();
@@ -2097,12 +2130,15 @@ const CODE_ENTRIES_OF_NO_ACCOUNT: &str =
 const NO_ACCOUNT: &str = "an account whose primary is 0 is no account";
 
 /// AN ACCOUNT WHOSE PRIMARY IS 0 IS NO ACCOUNT, AND A CODE ROW OF ONE IS
-/// REFUSED WHERE IT IS WRITTEN. The primary of a number is the number
-/// without its lowest 8 bits, so these are the numbers 0 to 255: no name
-/// is one of them. A transaction that puts a code row of 0, of 1 or of 255
-/// fails with the node's word for it and is not in its block; the block
-/// has the root of the block before and no row is left. The same row for
-/// 256, the first number that is an account, is taken and has its leaf.
+/// REFUSED WHERE IT IS WRITTEN. The primary of a number is the number with
+/// its lowest 8 bits made zero, so these are the numbers 0 to 255: no
+/// name's spelling is one of them (1 to 255 have a text all the same, the
+/// sub-numbers of the null primary: `#aaaaaaaaaaaaa+1` to
+/// `#aaaaaaaaaaaaa+255`). A transaction that puts a code row of 0, of 1 or
+/// of 255 fails with the node's word for it and is not in its block; the
+/// block has the root of the block before and no row is left. The same
+/// row for 256, the first number that is an account, is taken and has its
+/// leaf.
 #[test]
 fn a_code_row_of_no_account_is_refused_at_the_write() {
     let mut node = Node::new("no-account-code");

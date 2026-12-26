@@ -30,7 +30,12 @@
 //! signature that arrives, the signatures of blocks taken on their hash
 //! links, a block that is finished, a block that is started) is held by a
 //! test of the node as a process: `live/delta_join_live.py`, phase `s`,
-//! which needs a node built with `crash-points` and the packages.
+//! which needs a node built with `crash-points` and the packages. It is
+//! not among the cargo tests, and it has no place on the road of this
+//! test: a stored state that is damaged, met by the checksum of it. (A
+//! peer's signature of such a state names the failure through the same
+//! function, `ForkDb::status_of_stored`; that road is not run through the
+//! loop here.)
 
 use psibase::{
     AccountNumber, Action, BlockTime, Checksum256, CodeRow, GenesisActionData, GenesisService,

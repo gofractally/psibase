@@ -9,9 +9,9 @@
     "table 33 under key, hashed is 40, the account number least significant byte first, and",
     "the row, and hash is the SHA-256 of hashed.",
     "An account whose primary is 0 is no account: the numbers 0 to 255 (the primary is the",
-    "number without its lowest 8 bits). The cases account 0, account 1 and account 255 are",
-    "given a code row and have no leaf. No state holds such a row: a node refuses it where",
-    "it is written.",
+    "number with its lowest 8 bits made zero). The cases account 0, account 1 and account",
+    "255 are given a code row and have no leaf. No state holds such a row: a node refuses",
+    "it where it is written.",
     "trees: the tree of the leaves of the cases named: the root a block header carries and",
     "every row of native table 33, in key order."
   ],

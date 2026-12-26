@@ -182,10 +182,15 @@ impl std::fmt::Display for ProducerSet {
 /// root. The root row is all that is compared: the tree's other rows are
 /// not walked here.
 ///
-/// WHOSE FAULT A FAILURE IS depends on whose bytes the state is. Here it
-/// is a plain refusal, which is right for a state made of another's bytes:
-/// a snapshot that is loaded, from a peer or from a file. A state of this
-/// node's own store is asked through [`check_own_deployment_head`].
+/// WHOSE FAULT A FAILURE IS depends on who put the rows there. Here it is
+/// a plain refusal, which is right for a snapshot that is loaded, from a
+/// peer or from a file: the state that is asked is this node's own rows
+/// with the snapshot's put on top of them (a loader starts from the state
+/// of the block the node had committed, `LightHeaderState::revision`), and
+/// the refusal is laid to what came. A state that state deltas make is
+/// the same kind, and is held to the same three conditions in plain words
+/// by `state_deltas.rs`. A state of this node's own store, which nobody
+/// else wrote, is asked through [`check_own_deployment_head`].
 pub fn check_deployment_head(db: &Database, head: &BlockInfo) -> Result<()> {
     let root = crate::header_validation::deployment_root(&head.header)?;
     check(
@@ -198,10 +203,23 @@ pub fn check_deployment_head(db: &Database, head: &BlockInfo) -> Result<()> {
 /// [`check_deployment_head`] of a state of this node's own store: what the
 /// store has for a block it executed or took. Nobody else wrote that
 /// state, so one that fails the check is damage to this node's own state,
-/// whoever made the node look at it (a peer's signature of the state, a
-/// commit a peer's message began, a peer that asks for a snapshot): it is
-/// the store's failure ([`Error::Storage`]). A node does not start with
-/// such a head, and stops on one it meets while it runs.
+/// whoever made the node look at it: it is the store's failure
+/// ([`Error::Storage`]). What a node then does is not the same on every
+/// road:
+///
+/// - At start it does not start.
+/// - Met by a peer's signature of the state, or by the checksum a commit
+///   has the node sign, the block is named as what the store failed under
+///   ([`ForkDb::status_of_stored`]) and the node leaves its loop in that
+///   turn (psinode `tests/store_failure_stop.rs` runs the loop on the
+///   checksum). The node does not tell the class where it answers a peer
+///   (psinode `Node::recv`): before it stops, the sender of the signature
+///   is disconnected and the error is counted as that peer's.
+/// - Met where a peer that asks to be brought up by a snapshot is
+///   answered (`get_last_snapshot_id`, `get_next_light_header_num`),
+///   nothing is named and the node does NOT stop: the peer that asked is
+///   disconnected, the error is counted as its own, and so is the next
+///   peer that asks.
 fn check_own_deployment_head(db: &Database, head: &BlockInfo) -> Result<()> {
     check_deployment_head(db, head).map_err(crate::deployments::own)
 }
@@ -4310,9 +4328,10 @@ impl ForkDb {
             .map_err(own_state)
     }
 
-    /// The status row of a state made of another's bytes (a snapshot's
-    /// loader), with the state held to the head the row names. A state
-    /// that fails that is refused ([`check_deployment_head`]).
+    /// The status row of the state of a snapshot's loader (this node's own
+    /// rows with the snapshot's put on top of them), with the state held
+    /// to the head the row names. A state that fails that is refused, in
+    /// plain words ([`check_deployment_head`]).
     fn taken_status(&self, revision: ConstRevisionPtr) -> Result<StatusRow> {
         self.status_held(revision, check_deployment_head)
     }

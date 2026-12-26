@@ -383,7 +383,7 @@ first-block record refuses one that differs (`the genesis records differ in debu
 action names each service with its flags, `vmType`, `vmVersion`, `inflatedSize` and `code`
 (`GenesisService`: `inflatedSize` is the member after `vmVersion`). For each, in order: the
 account's primary is not 0 (`an account whose primary is 0 is no account`: the numbers 0 to
-255, the primary being the number without its lowest 8 bits) and the account has no
+255, the primary being the number with its lowest 8 bits made zero) and the account has no
 row yet (`account already created`); its row is written; the code is held to checks 5 and 6
 and, where `vmType` is 0, to check 7 by the chain's rule; then the account's row is given
 the code's hash, with `vmType` and `vmVersion` AS THEY WERE GIVEN (0 is not turned into the

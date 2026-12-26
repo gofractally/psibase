@@ -1228,7 +1228,7 @@ fn a_snapshot_cannot_invent_a_deployment_root_or_come_without_one() {
 }
 
 /// A SNAPSHOT WHOSE STATE IS NOT THE STATE OF ITS HEAD IS REFUSED FOR
-/// THAT, FIRST, AND AS ANOTHER'S BYTES. The head of the state that came
+/// THAT, FIRST, AND AS WHAT A PEER SENT. The head of the state that came
 /// names a root the state's tree does not have, and the one signature
 /// that came with it is of an account that is no producer.
 ///
