@@ -137,6 +137,28 @@ RUST_ONLY = {
     ("XSignup-test.wasm", "x-signup: a list is written only where the code the key's checker holds accepts the signature"): CALL_VERIFY,
     ("XKeys-test.wasm", "x-keys asks the code the key's checker holds now, and goes on only where it answers true"): CALL_VERIFY,
     ("XKeys-test.wasm", "x-keys asks only under a claim that names the code a checker of the key's type holds now"): CALL_VERIFY,
+    # By reading, not by a run (the first comparison run corrects it): every
+    # other case that signs in by key, opens a guest session, writes a list
+    # under a key, or has x-keys ask as an account (`askAs`; a funded
+    # x-signup fixture does when it reads what the inviting account holds).
+    ("XSignup-test.wasm", "x-signup: the node makes the invite of a ticket, and the account it makes is the inviter's to stand by"): CALL_VERIFY,
+    ("XSignup-test.wasm", "x-signup: the operator's limits, in words a page can show"): CALL_VERIFY,
+    ("XSignup-test.wasm", "x-signup: what an invite gives is the operator's setting"): CALL_VERIFY,
+    ("XSignup-test.wasm", "x-signup: an invite nobody used gives back what it held, and a used one is deleted"): CALL_VERIFY,
+    ("XSignup-test.wasm", "x-signup: encrypted account lists"): CALL_VERIFY,
+    ("XSignup-test.wasm", "x-signup: a list is not written where the key's checker account holds code without the verify flag"): CALL_VERIFY,
+    ("XSignup-test.wasm", "x-signup: one passkey identity keeps few account lists and writes them slowly"): CALL_VERIFY,
+    ("XSignup-test.wasm", "x-signup: the inviting account acts as recovery partner for a user who signs in again"): CALL_VERIFY,
+    ("XSignup-test.wasm", "x-signup: the service's own pages"): CALL_VERIFY,
+    ("XSignup-test.wasm", "x-signup: the inviting account's key is the vault's, and a locked vault closes sign-up in words"): CALL_VERIFY,
+    ("XSignup-test.wasm", "x-signup: the ticket rides the provider's round trip"): CALL_VERIFY,
+    ("XSignup-test.wasm", "x-signup: a ticket counts only in the browser it was issued to"): CALL_VERIFY,
+    ("XSignup-test.wasm", "x-signup: where the visitor was going is carried from the first request to the arrival"): CALL_VERIFY,
+    ("XSignup-test.wasm", "x-signup: a destination's fragment is cut off and the rest is carried"): CALL_VERIFY,
+    ("XSignup-test.wasm", "x-signup: the operator is told what the inviting account holds and how many invites that funds"): CALL_VERIFY,
+    ("XKeys-test.wasm", "x-keys asks as an account only for a service that proves it holds the account's key"): CALL_VERIFY,
+    ("Transact-test.wasm", "Test login"): CALL_VERIFY,
+    ("Transact-test.wasm", "A guest sign-in is refused where the key's checker account holds code without the verify flag"): CALL_VERIFY,
     ("XAdmin-test.wasm", "x-admin: where a request comes from makes it an admin's only on a test node's socket"): PASSKEY_VAULT,
     ("XAdmin-test.wasm", 'x-admin login: a node that listens on TCP starts only with a passkey or the means to enrol one'): PASSKEY_VAULT,
     ("XAdmin-test.wasm", 'x-admin login: whether visitors must sign in is set by the admin page and nobody else'): PASSKEY_VAULT,
