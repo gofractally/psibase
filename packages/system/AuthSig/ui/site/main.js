@@ -192,20 +192,29 @@ const ANSWER = {
 };
 
 let securityRead; // what the tab last drew, as text: a re-read that changed nothing redraws nothing
+/** What a read came to, APART from every other read: `{ value }`, or `{ failed }` with what it threw. */
+const apart = (reading) => reading.then((value) => ({ value }), (failed) => ({ failed }));
 const drawSecurity = async ({ quiet = false } = {}) => {
     const who = me;
     let r, partnerOf, help;
     try {
         r = await security.record(who);
-        // Whose recovery partner the person is, is told to them alone; a network that does not answer it leaves the section out.
-        [partnerOf, help] = r ? await Promise.all([security.partnerOf(who), security.helping(who)]) : [[], []];
+        // WHOSE RECOVERY PARTNER THE PERSON IS, AND WHAT WAITS FOR THEM: two lists, each told to them alone, and each
+        // read APART from the record and from the other. A list that cannot be read is said in ITS OWN place (below,
+        // "People you can help"); it never takes the record's cards with it, nor the other list.
+        [partnerOf, help] = r ? await Promise.all([apart(security.partnerOf(who)), apart(security.helping(who))]) : [{ value: [] }, { value: [] }];
     } catch (e) {
         if (quiet) return;
         securityRead = undefined;
         return shell(h("div", { class: "alert", data: { card: "unread" } }, h("span", { text: "⚠" }), h("div", {}, h("b", { text: "This account could not be read. " }), why(e))), false);
     }
     if (who !== me || tabNow().tab !== "security") return;
-    const read = JSON.stringify([who, r, partnerOf, help]);
+    /** The lists that could not be read, each with its reason in plain words. */
+    const unread = [["accounts", partnerOf], ["requests", help]].filter(([, list]) => "failed" in list).map(([list, { failed }]) => ({ list, reason: why(failed) }));
+    // (A re-read nobody asked for that could not read a list changes nothing, as one that could not read the record:
+    // what is drawn stays.)
+    if (quiet && unread.length) return;
+    const read = JSON.stringify([who, r, partnerOf.value, help.value, unread]);
     if (quiet && read === securityRead) return;
     securityRead = read;
     if (!r)
@@ -262,11 +271,37 @@ const drawSecurity = async ({ quiet = false } = {}) => {
         ),
     ];
 
-    if (partnerOf.length) {
+    // PEOPLE YOU CAN HELP: whose recovery partner the person is, and what waits for them. The section is there for a
+    // person who is somebody's partner, and where that could not be read. A LIST THAT COULD NOT BE READ is said by one
+    // card, in plain words, with "Try again"; why is behind Details. Nothing is said of what such a list would have
+    // told: never "Nothing is waiting for you" where what waits was not read, and no account is named as the
+    // person's to help where that was not read.
+    const accounts = partnerOf.value ?? [], waits = help.value ?? [];
+    const noAccounts = unread.some((u) => u.list === "accounts"), noWaits = unread.some((u) => u.list === "requests");
+    const partnerOfWords = `You are the recovery partner of ${accounts.map((a) => `@${a}`).join(", ")}.`;
+    if (noAccounts || accounts.length) {
         body.push(h("h2", { text: "People you can help" }));
-        if (!help.length)
-            body.push(h("div", { class: "pcard", data: { card: "help-none", accounts: partnerOf.join(" ") } }, head(h("span", { class: "pc-ico ok", text: "✓" }), "Nothing is waiting for you", `You are the recovery partner of ${partnerOf.map((a) => `@${a}`).join(", ")}. What they ask of you shows here.`)));
-        for (const x of help) {
+        if (unread.length) {
+            const [title, under] =
+                noAccounts && noWaits
+                    ? ["The people you can help could not be read just now", "Until they are, this page cannot say whether anything is waiting for you."]
+                    : noAccounts
+                      ? ["Whose recovery partner you are could not be read just now", waits.length ? "What is waiting for you is shown below." : "Nothing is waiting for you."]
+                      : ["What is waiting for you could not be read just now", partnerOfWords];
+            // (Why, once: the two lists mostly fail for one reason.)
+            const reasons = [...new Set(unread.map((u) => u.reason))].join(" ");
+            body.push(
+                h(
+                    "div",
+                    { class: "pcard", data: { card: "help-unread", unread: unread.map((u) => u.list).join(" ") } },
+                    head(h("span", { class: "pc-ico warn", text: "⚠" }), title, under),
+                    h("div", { class: "pc-acts" }, go("Try again", "quiet", { data: { do: "read-again" }, onclick: () => void drawSecurity() })),
+                    details("help-unread", [["Reason", reasons]]),
+                ),
+            );
+        } else if (!waits.length)
+            body.push(h("div", { class: "pcard", data: { card: "help-none", accounts: accounts.join(" ") } }, head(h("span", { class: "pc-ico ok", text: "✓" }), "Nothing is waiting for you", `${partnerOfWords} What they ask of you shows here.`)));
+        for (const x of waits) {
             const sub =
                 x.what === "paused"
                     ? `It stays paused until ${when(x.takesEffect)}. End the pause only if @${x.account} asked you to.`
