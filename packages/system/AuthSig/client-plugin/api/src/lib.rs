@@ -4,7 +4,16 @@
 //! Its client side reads: an account's record as of the current block
 //! (state, the two keys, the recovery partner, the two waits, a change
 //! that is pending), and what a recovery partner is told about the
-//! accounts it stands for. Every read is of the chain; nothing is kept.
+//! accounts it stands for.
+//!
+//! TWO WAYS TO ASK (gofractally/psibase#2712).
+//! - `live(query)`: a LIVE QUERY (the module [`live`]), answered from what
+//!   the plugin holds of the signed-in account, and again whenever the
+//!   service's event says that something the query selects changed. This
+//!   is the way that stays.
+//! - `status`, `partner_of`, `waiting`: one read of the chain a call,
+//!   nothing kept. Each GOES WHEN THE TERMINAL VIEW READS THE LIVE QUERY;
+//!   until then they are as they were.
 //!
 //! WHO IS ANSWERED: auth-sig's own view (its page, its view in a terminal),
 //! and nobody else. Another app's plugin that asks is told so in words and
@@ -16,6 +25,8 @@
 //! done where that key is (the sign-in page's "Account & keys"); what a
 //! recovery partner answers is still sent by the older plugin
 //! (`/plugin.wasm`, interface `partner`).
+
+pub mod live;
 
 use psibase_client_plugin::interface;
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
@@ -88,12 +99,27 @@ interface! {
     pub trait Api = "auth-sig" {
         fn login(user: String, service: String, chain: String);
         /// The record of `account`; of the signed-in account when it is empty.
+        /// One read of the chain. It goes when the terminal view reads the
+        /// live query (`status` there).
         fn status(account: String) -> Status;
         /// The accounts the signed-in account is the recovery partner of.
         /// The chain answers it to that account alone.
+        /// One read of the chain. It goes when the terminal view reads the
+        /// live query (`partnerOf` there).
         fn partner_of() -> Vec<String>;
         /// Those of them that wait on it: paused (with what is pending) or frozen (with how
         /// many sets of new keys wait). Answered to that account alone, as `partner_of`.
+        /// One read of the chain. It goes when the terminal view reads the
+        /// live query (`waiting` there).
         fn waiting() -> Vec<Status>;
+
+        /// A LIVE QUERY (the module [`live`]): `query` is a prepared
+        /// request against this plugin's published schema; each item's
+        /// `answer` is the pql answer to it (read with the query's own
+        /// generated reader). The first comes when what the query selects
+        /// has been read; the next whenever it changed. Each item says the
+        /// block it is as of and whether changes made elsewhere arrive by
+        /// themselves (`followed`). For auth-sig's own view only.
+        fn live(query: Vec<u8>) -> psibase_client_plugin::live::Live;
     }
 }
