@@ -115,21 +115,11 @@ def verify(fixture, manifest):
 
 def app_view(fixture, summary_key):
     """Compare exact service effects after checking both native headers in Rust."""
-    # Steps refer to the native head from their own run. Its last four bytes
-    # appear in the corresponding slot in the Transact summary and TAPOS.
-    summary = next(bytes.fromhex(v) for db, k, v in fixture["seed"]
-                   if (db, k) == (0, summary_key))
-    index = (fixture['block'] - 1) & 127
-    expected = summary[2 + 4 * index:6 + 4 * index]
-    stripped = []
-    for step in fixture["steps"]:
-        packed = bytes.fromhex(step["transaction"])
-        if packed[12:16] != expected:
-            raise ValueError("Wrong transaction reference at " + step["name"])
-        stripped.append({**step, "transaction": (packed[:12] + packed[16:]).hex()})
+    # The header now carries only the reference index. Its full signing
+    # block id is outside the packed transaction. Compare every byte.
     rows = [row for row in fixture["seed"] if tuple(row[:2]) not in
             {(2, "000100"), (0, summary_key)}]
-    return {**fixture, "steps": stripped, "seed": rows}
+    return {**fixture, "seed": rows}
 
 
 def main():

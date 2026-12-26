@@ -40,6 +40,7 @@ fn send(
         actions,
         claims,
     };
+    tx.tapos.claimBudget = chain.signature_budget(tx.claims.len());
     chain.fill_tapos(&mut tx, 2);
     chain.push(&SignedTransaction {
         transaction: psio::pssz::Nested::new(&tx).unwrap(),

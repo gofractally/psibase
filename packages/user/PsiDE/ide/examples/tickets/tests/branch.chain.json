@@ -13,9 +13,9 @@
             "title": "Winter market",
             "venue": "Clocktower",
             "zone": "UTC",
-            "starts": 1700000043,
-            "ends": 1700086443,
-            "sale": 1700000042,
+            "starts": 1700000035,
+            "ends": 1700086435,
+            "sale": 1700000034,
             "capacity": 1,
             "prices": [
               {

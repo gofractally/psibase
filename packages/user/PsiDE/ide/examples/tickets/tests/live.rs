@@ -227,6 +227,7 @@ fn answer(method: &str, result: Vec<u8>) -> Envelope {
 fn applied() -> Vec<u8> {
     to_pssz(&host::Applied {
         id: "1234".into(),
+        answers: None,
         block: Some(psibase_client_plugin::stamp::Stamp {
             number: 8,
             id: "head".into(),

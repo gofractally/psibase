@@ -391,9 +391,13 @@ impl Session {
         let head = status.head.as_ref().ok_or("Missing local head")?;
         let tapos = Tapos {
             expiration: psibase::TimePointSec::from_ticks(i64::from(fork.clock) + 2),
-            refBlockSuffix: u32::from_le_bytes(head.blockId[28..].try_into().unwrap()),
             flags: 0,
-            refBlockIndex: (head.header.blockNum & 127) as u8,
+            refBlockIndex: psibase::recent_block_slots(head.header.blockNum).0,
+            claimBudget: psibase::claim_gas::budget(
+                psibase::claim_gas::DEFAULT_PAIR,
+                &vec![psibase::claim_gas::SIGNATURE_CHECK; evidence.len()],
+            )
+            .ok_or("Admission proofs exceed the test chain claim limit")?,
         };
         let mut claims = vec![];
         let mut proofs = vec![];
@@ -409,7 +413,7 @@ impl Session {
             claims,
             tapos,
         };
-        let (id, calls) = transaction(&tx, &proofs)?;
+        let (id, calls) = transaction(&tx, &proofs, head)?;
         let exec = self.vm.transact(&mut fork, &calls)?;
         if let Some(reason) = exec.rejected {
             return Ok(

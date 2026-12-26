@@ -22,8 +22,12 @@ async function file(key, path = join(folder, key)) {
   insert(key, new Uint8Array(await readFile(path)));
 }
 async function tree(path, prefix) {
-  for (const [key, bytes] of await readTree(path))
+  for (const [key, bytes] of await readTree(path)) {
+    // A native package build may already have staged the compiled plugin
+    // here. Only the independent project's sources belong in its snapshot.
+    if (prefix === "client-plugin" && key.startsWith("dist/")) continue;
     insert(prefix + "/" + key, bytes);
+  }
 }
 const manifest = {
   name: app === "appstore" ? "App Store" : name, entry: app === "appstore" ? "ui/src/main.tsx" : app === "pside" ? "ui/desk.mts" : "ui/app.js",
@@ -68,6 +72,22 @@ if (app === "appstore") {
   await tree(join(folder,"listing/appstore"), "release/appstore");
   await file("STORE.md");
 } else if (app === "pside") {
+  // The strict editor sources import all three clients before the local
+  // plugin has been compiled. Ship the pinned type contracts with the source.
+  // The compiler checks PsiDE's own contract against its emitted plugin,
+  // whose method comments come from Rust, not the curated catalog.
+  const { comments } = await import("./client-schema.mjs");
+  const docs = comments([...files.keys()]
+    .filter(path => /^client-plugin\/(?:api\/)?src\/.+\.rs$/.test(path))
+    .sort().map(path => new TextDecoder().decode(files.get(path))));
+  const { accounts } = JSON.parse(await readFile(join(home,"sdk/client-api.json"), "utf8"));
+  for (const account of ["git", "github", app]) {
+    const { methods, types } = accounts[account];
+    if (account === app)
+      for (const method of methods)
+        method.description = docs.get(method.interface + "/" + method.name) || "";
+    insert("deps/" + account + "/client-api.json", json({ methods, types }));
+  }
   for (const dir of ["cli-view","templates"]) await tree(join(folder,dir),dir);
   await file("starter_names.rs");
   await file("test-chain/Cargo.toml");

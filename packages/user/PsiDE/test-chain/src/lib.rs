@@ -166,17 +166,33 @@ fn check_size(state: &Chain) -> R<()> {
 
 // Verify each proof in the same isolated execution as the transaction.
 // This also keeps sender and proof checks identical on both test paths.
-fn transaction(tx: &Transaction, proofs: &[Vec<u8>]) -> R<([u8; 32], Vec<Action>)> {
+fn transaction(
+    tx: &Transaction,
+    proofs: &[Vec<u8>],
+    head: &psibase::BlockInfo,
+) -> R<([u8; 32], Vec<Action>)> {
     if tx.claims.len() != proofs.len() {
         return Err("Missing proof".into());
     }
+    // Both the native scenario and the worker always reference the current
+    // head. Its full id is part of the signed hash, but not the transaction id.
+    if tx.tapos.refBlockIndex != psibase::recent_block_slots(head.header.blockNum).0 {
+        return Err("Transaction does not name the local head".into());
+    }
+    psibase::claim_gas::run_limit(
+        psibase::claim_gas::DEFAULT_PAIR,
+        tx.tapos.claimBudget,
+        proofs.len(),
+    )
+    .map_err(err)?;
     let digest = sha256(&to_pssz(tx));
+    let signed = psibase::signed_hash(&head.blockId, &digest);
     let mut actions = Vec::with_capacity(proofs.len() + 1);
     for (claim, proof) in tx.claims.iter().zip(proofs) {
         if claim.service != account!("verify-tkt") {
             return Err("Unrecognized proof verifier".into());
         }
-        actions.push(psibase::make_verify(&digest, claim, proof));
+        actions.push(psibase::make_verify(&signed, claim, proof));
     }
     let body = ProcessTransactionArgs {
         transaction: psio::pssz::Nested::new(tx).map_err(err)?,
@@ -213,6 +229,10 @@ pub fn run(script: &str) -> R<Value> {
         return Err("Use the tickets suite with 1 to 64 steps.".into());
     }
     let (reference, mut manifest, mut state) = baseline()?;
+    let status: psibase::StatusRow = psio::from_pssz(
+        state.rows.get(&(2, psio::to_key(&psibase::status_key()))).ok_or("Missing native status")?,
+    ).map_err(err)?;
+    let head = status.head.as_ref().ok_or("Missing native head")?;
     let kit = kit_hash();
     if script.kit.as_ref().is_some_and(|k| k != &kit) {
         return Err("Scenario requires a different network kit.".into());
@@ -340,7 +360,7 @@ pub fn run(script: &str) -> R<Value> {
                 return Err("The 72-byte pass did not produce the native evidence".into());
             }
         }
-        let (_, actions) = transaction(&tx, &proofs)?;
+        let (_, actions) = transaction(&tx, &proofs, head)?;
         let before = state.rows.clone();
         let mut exec = vm
             .transact(&mut state, &actions)

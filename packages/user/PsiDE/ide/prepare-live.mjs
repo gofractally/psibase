@@ -21,7 +21,7 @@ await esbuild.build({
   target: "es2022",
   absWorkingDir: repo,
 });
-const pkgs = join(repo, "build/share/psibase/packages");
+const pkgs = process.env.PSIBASE_PACKAGE_DIR || join(repo, "build/share/psibase/packages");
 const manifest = JSON.parse(readFileSync(join(pkgs, "index.json")));
 const lock = {};
 const hash = (a) => createHash("sha256").update(a).digest("hex");
@@ -40,17 +40,11 @@ for (const name of ["Supervisor", "Tickets", "Tokens", "Nft"]) {
     execFileSync("/usr/bin/unzip", ["-p", file, path + ".br"]),
   );
   if (app === "tickets") {
-    if (
-      hash(
-        readFileSync(
-          join(
-            dir,
-            "test/native-ticket-reference/release/client/client-plugin.wasm",
-          ),
-        ),
-      ) !== hash(wasm)
-    )
-      throw Error("Tickets plugin differs from the package");
+    // The archived native release is a migration fixture. The installed
+    // plugin must instead match the reviewed client API for this SDK.
+    const catalog = JSON.parse(readFileSync(join(dir, "sdk/client-api.json")));
+    if (catalog.accounts?.tickets?.sha256 !== hash(wasm))
+      throw Error("Tickets plugin differs from the reviewed client");
   } else writeFileSync(join(dir, "sdk", app + ".wasm"), wasm);
   lock[app] = {
     pkg: name,
@@ -62,6 +56,7 @@ for (const name of ["Supervisor", "Tickets", "Tokens", "Nft"]) {
 }
 writeFileSync(join(dir, "sdk/live.lock"), JSON.stringify(lock, null, 2) + "\n");
 await esbuild.build({
+  absWorkingDir: repo,
   stdin: {
     contents: `
 export {observePlugin} from "./wasm-module";

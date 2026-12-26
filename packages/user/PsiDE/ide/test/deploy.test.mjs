@@ -22,7 +22,12 @@ const folder = "/headcount-stage-v1";
 
 test("Files deployment hashes match every uncompressed Brotli consensus vector", async () => {
   const vectors = new URL("../../../../../doc/consensus/vectors/stored-code.json", import.meta.url);
-  const { notCompressed } = JSON.parse(await readFile(vectors, "utf8"));
+  // The standalone SDK includes the same repository vector under its root.
+  const input = await readFile(vectors, "utf8").catch((error) => {
+    if (error.code !== "ENOENT") throw error;
+    return readFile(new URL("../../doc/consensus/vectors/stored-code.json", import.meta.url), "utf8");
+  });
+  const { notCompressed } = JSON.parse(input);
   assert.ok(notCompressed.cases.length);
   for (const { length, codeHash } of notCompressed.cases)
     assert.equal(deployedCodeHash(new Uint8Array(length).fill(7)), codeHash, "length " + length);

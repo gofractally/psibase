@@ -69,9 +69,9 @@ const live = {};
 for (const [id, c] of Object.entries(clients)) {
   if (!c.liveSha256 || !packages.has(c.package)) continue;
   const pkg = packages.get(c.package);
-  const path = "site/" + id + "/client/client-plugin.wasm";
-  const raw = pkg.file(path),
-    br = pkg.file(path + ".br");
+  const path = id + "/client/client-plugin.wasm";
+  const raw = pkg.file("site/" + path) ?? pkg.file("data/" + path),
+    br = pkg.file("site/" + path + ".br") ?? pkg.file("data/" + path + ".br");
   if (!raw && !br) continue;
   const stored = await (raw ?? br).async("nodebuffer");
   if (digest(raw ? stored : brotliDecompressSync(stored)) !== c.sha256)

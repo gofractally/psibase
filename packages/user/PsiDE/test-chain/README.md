@@ -62,7 +62,7 @@ cargo build --locked --manifest-path packages/user/Cargo.toml --release --target
 cp "$CARGO_TARGET_DIR/wasm32-wasip1/release/pside_test_chain.wasm" "$PSIDE_DIR/sdk/test-chain.wasm"
 cp "$CARGO_TARGET_DIR/wasm32-wasip1/release/pside_client_plugin.wasm" "$PSIDE_DIR/client/client-plugin.wasm"
 cp "$CARGO_TARGET_DIR/wasm32-wasip1/release/pside_cli_view.wasm" "$PSIDE_DIR/cli/cli.wasm"
-cp packages/user/PsiDE/test-chain/kit/chain.json "$PSIDE_DIR/examples/tickets/test/"
+cp packages/user/PsiDE/test-chain/kit/chain.json "$PSIDE_DIR/examples/tickets/tests/"
 node "$PSIDE_DIR/examples.mjs"
 sh "$PSIDE_DIR/test-chain.sh"
 ```

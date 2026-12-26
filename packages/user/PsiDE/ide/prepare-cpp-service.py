@@ -53,7 +53,7 @@ def prepare(tmp):
         "libpsibase-service-verbose-abort.a": [service / "verbose_abort_message.cpp"],
         "libpsibase-service-wasi-polyfill.a": [
             *sorted((service / "wasi-polyfill").glob("*.cpp")), service / "time.c", service / "ossl.c"],
-        "libpsibase.a": [common / "src" / (f + ".cpp") for f in ("codecAbort", "api", "db", "crypto")],
+        "libpsibase.a": [common / "src" / (f + ".cpp") for f in ("codecAbort", "api", "db", "crypto", "TransactionTree", "block")],
         "libc-simple-malloc.a": [service / "simple_malloc.cpp"],
         "libc++abi-replacements.a": [service / "abort_message.cpp"],
     }

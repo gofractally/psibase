@@ -27,7 +27,7 @@ export async function liveFiles(schema, query, react) {
   }
   return files;
 }
-export async function liveArtifacts(wasm, query, react=true) {
+export async function compiledLiveSchema(wasm) {
   const plugin=await reflectPlugin(wasm);
   if(typeof plugin.pside_live_schema!=="function")throw Error("Missing live query schema export");
   function part(index) {
@@ -37,9 +37,14 @@ export async function liveArtifacts(wasm, query, react=true) {
       throw Error("Invalid live query schema range");
     return new Uint8Array(plugin.memory.buffer,ptr,n).slice();
   }
-  const files=await liveFiles(part(0),query,react);
+  const binary=part(0);
   const sdl=part(1);
   if(!/\btype Query\s*\{/.test(decode(sdl)))throw Error("Missing live query root");
+  return {binary,sdl};
+}
+export async function liveArtifacts(wasm, query, react=true) {
+  const {binary,sdl}=await compiledLiveSchema(wasm);
+  const files=await liveFiles(binary,query,react);
   files.set("schema/live.graphql",sdl);
   return files;
 }

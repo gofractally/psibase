@@ -5,33 +5,33 @@
       "account": "accounts+1",
       "package": "AccountsService",
       "version": "0.29.0",
-      "archive": "33bac9c494c01bbe0d4072068fef5b727b23629f01eda98cdfecdaed1f3a90a3",
-      "sha256": "0f3ee9a9c3d6c48c59af0a54629f1165e50fecb7e7ad4ba4e3d89d0841567c39",
-      "size": 366306
+      "archive": "9d06d660a95aac3edb9bd0f105710d165b58afcea52d7091dadfb1aa637aa3be",
+      "sha256": "8b4abe87b36a3ed190b772f482578a9d39ee91637bfd3c9504075595e0063c9b",
+      "size": 527083
     },
     {
       "account": "http",
       "package": "HttpServer",
       "version": "0.29.0",
-      "archive": "881dad960ab9213f5431a98f8b12c5ba6076cc5e6d16cce59a14d8de36f4b173",
-      "sha256": "d0a04399a2896aa78d71925f1efc10ab0905a90ae1e739b0118d3c1efb840c8e",
-      "size": 422261
+      "archive": "85ecac8da928383b49598b157143f163765c8952d8400d883a3847307e225f35",
+      "sha256": "cc9bafbb00cd62af4e7aa85a1ee1154b346fcda869928beba366a4bd36ea18a0",
+      "size": 422675
     },
     {
       "account": "nft+1",
       "package": "Nft",
       "version": "0.29.0",
-      "archive": "2c7be26549e3fb0ebcac64cf17630bad1459781f5987b527ca35c60a0ba8d0a4",
-      "sha256": "33558da876923595429210c3557d56b11bf0d2d66875b8294bf91b34a4c37ad8",
+      "archive": "4fae4af2da503f282735930f2aaad2525280b483f85a5db72f3ec1d502c8db7a",
+      "sha256": "139f1bb32ef4d49099d68e0c09e104639b25d7837b25113ec296cc9b1ac1c385",
       "size": 491442
     },
     {
       "account": "tokens+1",
       "package": "Tokens",
       "version": "0.29.0",
-      "archive": "534e3db620effe074ae881885e0d09e9d79a3cdce39a1896e4c71306888cfc2e",
-      "sha256": "32989ccc4df628519fb849607b28c016829c57a055fd355d82d64091ed82efbc",
-      "size": 642685
+      "archive": "c53570601656bc113fc9de37c7688f451b1392f28b138345296db0aedbc75785",
+      "sha256": "21dba118a60cb0c2b25c3e782df78c14d30f83d2ee54c7bc0695273e05d4418b",
+      "size": 642702
     }
   ]
 }

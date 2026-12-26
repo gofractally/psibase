@@ -22,7 +22,7 @@ import {
 
 const root = fileURLToPath(new URL(".", import.meta.url));
 const repo = resolve(process.argv[2] || "../psibase");
-const packages = join(repo, "build/share/psibase/packages");
+const packages = process.env.PSIBASE_PACKAGE_DIR || join(repo, "build/share/psibase/packages");
 const gitRelease = process.env.PSIDE_GIT_CLIENTS;
 const index = gitRelease ? [] : JSON.parse(read(join(packages, "index.json")));
 const trusted = JSON.parse(read(join(root, "prepare-client-api.lock.json")));
@@ -194,13 +194,20 @@ function gql(t) {
   if (t.kind === "NonNull") return gql(t.type) + "!";
   throw Error("Unknown field type " + t.kind);
 }
-function liveQuery(dir, methods) {
+import { compiledLiveSchema } from "./app-live.mjs";
+async function liveQuery(dir, methods, wasm) {
   if (!methods.some((f) => f.name === "live")) return { live: [], sdl: "" };
-  // Each SDK client publishes a schema.bin paired with the text gated by
-  // its Rust schema test. Render the compiled fields, adding descriptions.
-  const binary = read(join(dir, "schema.bin"));
+  // Use the schema exported by a reviewed client when available. Older
+  // clients publish sidecars checked by the Rust schema test.
+  const exports = WebAssembly.Module.exports(await WebAssembly.compile(wasm));
+  const embedded = exports.some((e) => e.name === "pside_live_schema")
+    ? await compiledLiveSchema(wasm)
+    : undefined;
+  const binary = embedded?.binary ?? read(join(dir, "schema.bin"));
   const schema = loadSchema(binary);
-  const source = read(join(dir, "schema.graphql"), "utf8");
+  const source = embedded
+    ? new TextDecoder("utf-8", { fatal: true }).decode(embedded.sdl)
+    : read(join(dir, "schema.graphql"), "utf8");
   describeSchema(schema, source);
   const sdl = toSdl(schema);
   match(sdl.trim() === source.trim(), "Stale live schema: " + dir);
@@ -287,7 +294,7 @@ for (const [account, [name, sha256]] of Object.entries(trusted)) {
     kind,
     sha256,
     ...exported,
-    ...liveQuery(api, exported.methods),
+    ...await liveQuery(api, exported.methods, wasm),
   };
 }
 writeFileSync(
