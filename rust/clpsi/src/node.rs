@@ -465,7 +465,11 @@ impl Node {
             .send()
             .await?
             .error_for_status()?;
-        Ok(reply.json::<String>().await?.to_ascii_lowercase())
+        let id = reply.json::<String>().await?.to_ascii_lowercase();
+        if crate::light::chain_id().is_some_and(|trusted| trusted != id) {
+            bail!("The advertised chain differs from the enrolled network");
+        }
+        Ok(id)
     }
 
     /// What a signer reads from the node just before it signs
@@ -481,12 +485,21 @@ impl Node {
     /// there: that is an outcome of its own ([`NO_HEAD_YET`]), said as
     /// that with the node's words, not as a reply that could not be read.
     pub async fn signing_head(&self) -> Result<psibase::SigningHead> {
-        psibase::get_signing_head(&self.url("transact", "/")?, self.client.clone())
-            .await
-            .map_err(|error| match not_found_words(&format!("{error:#}")) {
-                Some(said) => anyhow!("{NO_HEAD_YET} (the node: {said})"),
-                None => error,
-            })
+        let endpoint = self.url("transact", "/")?;
+        // The signing-head and deployment endpoints can straddle a block.
+        // Refuse after bounded retries, never sign on an unverified fallback.
+        for _ in 0..3 {
+            let head = psibase::get_signing_head(&endpoint, self.client.clone())
+                .await
+                .map_err(|error| match not_found_words(&format!("{error:#}")) {
+                    Some(said) => anyhow!("{NO_HEAD_YET} (the node: {said})"),
+                    None => error,
+                })?;
+            if !crate::light::active() || crate::light::confirm_signing_head(self, &head)? {
+                return Ok(head);
+            }
+        }
+        bail!("The transaction reference block does not match the signed checkpoint")
     }
 
     /// A GraphQL query of a service, as the signed-in user. The answer's text.
@@ -859,10 +872,7 @@ impl Node {
             }
         }
         if !status.is_success() {
-            let (code, words) = (
-                status.as_u16(),
-                query_refused_words(status.as_u16(), &body),
-            );
+            let (code, words) = (status.as_u16(), query_refused_words(status.as_u16(), &body));
             return Err(unread(format!("{code}: {words}")));
         }
         StoredKeys::read(account, &body)
@@ -965,6 +975,9 @@ impl Node {
     /// node ended the wait itself (`ended_by_the_node`), refused in some
     /// other way, or could not be heard.
     pub async fn push(&self, signed: Vec<u8>, after: Option<u32>) -> Result<PushAnswer> {
+        if crate::light::active() {
+            crate::light::confirm(self)?;
+        }
         let request = self
             .client
             // `wait_for=block`: answered at once with the failure of the
@@ -1382,11 +1395,7 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
 
     /// The node's reply to a push, `outcome` at `level`, naming block 70,
     /// whose trace has `roots` as its top-level action traces.
-    fn a_reply_with(
-        level: &str,
-        outcome: &str,
-        roots: Vec<psibase::ActionTrace>,
-    ) -> PushReply {
+    fn a_reply_with(level: &str, outcome: &str, roots: Vec<psibase::ActionTrace>) -> PushReply {
         PushReply {
             level: level.to_string(),
             outcome: outcome.to_string(),

@@ -274,6 +274,15 @@ async function objectsAt(git) {
 export async function loadLocalGit(dir) {
   const git = join(dir, ".git");
   if (!(await directory(git))) return null;
+  // Git's shallow file names actual commits. Validate the original commit
+  // bytes and tree as usual. Only traversal stops at a declared boundary.
+  const shallow = new Set();
+  const text = (await read(join(git, "shallow"), 2 * MiB))?.toString() ?? "";
+  if (text) for (const line of text.replace(/\n$/, "").split("\n")) {
+    if (!/^[0-9a-f]{40}$/.test(line) || shallow.size >= 30000)
+      throw Error("Invalid local Git shallow boundary.");
+    shallow.add(line);
+  }
   const names = await localRefs(git);
   if (!names) return null;
   const { branch, refs } = names,
@@ -296,18 +305,19 @@ export async function loadLocalGit(dir) {
         epoch: Number(fields.authorLine.split(" ").at(-2)),
       });
       pending.add(fields.tree);
-      for (const id of fields.parents) pending.add(id);
+      if (!shallow.has(oid)) for (const id of fields.parents) pending.add(id);
     } else if (kind === "tree") {
       for (const row of entries(bytes)) pending.add(row.oid);
     }
     natural(pending.size <= 30000);
   }
+  const boundary = new Set([...shallow].filter(oid => commits.has(oid)));
   const repo = await importGit(null, {
     branch,
     head: refs.get(branch),
     objects,
     commits,
-  });
+  }, boundary);
   return normalizeRepo({ ...repo, branches: refs });
 }
 
@@ -337,6 +347,8 @@ export async function saveLocalGit(dir, repo) {
   }
   for (const [name, oid] of repo.branches)
     await put("refs/heads/" + branchName(name), id(oid) + "\n");
+  if (repo.shallow?.size)
+    await put("shallow", [...repo.shallow].map(id).join("\n") + "\n");
   await put("HEAD", "ref: refs/heads/" + branchName(repo.branch) + "\n");
   const { files, modes } = await checkoutGit(repo);
   const header = Buffer.alloc(12);

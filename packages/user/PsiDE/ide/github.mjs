@@ -3,7 +3,7 @@
 import { safePath } from "./files.mjs";
 
 const MiB = 1024 * 1024;
-const limits = { entries: 4096, files: 500, each: 8 * MiB, total: 32 * MiB };
+const limits = { entries: 4096, files: 2048, each: 8 * MiB, total: 32 * MiB };
 const encode = new TextEncoder();
 const decode = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const check = (ok, message) => {
@@ -20,7 +20,7 @@ const conflict =
   "The GitHub branch changed or rejected the update. Fetch it and review the differences.";
 const invalid = "Incomplete or invalid GitHub response. Fetch again.";
 const large =
-  "Choose a smaller project (500 files, 8 MiB each, 32 MiB in total).";
+  "Choose a smaller project (2048 files, 8 MiB each, 32 MiB in total).";
 const keyFile = /\.(?:p12|pem|key|pfx)$/i;
 
 function repoName(value) {

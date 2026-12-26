@@ -247,7 +247,10 @@ fn git_snapshot(project: &Path, source: &Path) -> Result<()> {
             let key = format!("{prefix}{name}");
             let kind = item.file_type()?;
             let allowed = match prefix {
-                "" => matches!(name, "HEAD" | "packed-refs" | "refs" | "objects"),
+                "" => matches!(
+                    name,
+                    "HEAD" | "packed-refs" | "refs" | "objects" | "shallow"
+                ),
                 "refs/" => name == "heads",
                 "objects/" => hex(name, 2) || name == "pack",
                 "objects/pack/" => name
@@ -613,6 +616,7 @@ mod tests {
         for file in [
             "HEAD",
             "refs/heads/feature/test",
+            "shallow",
             "refs/remotes/origin/main",
             "config",
             "hooks/post-checkout",
@@ -625,6 +629,7 @@ mod tests {
         }
         git_snapshot(&src, &out).unwrap();
         assert!(out.join(".git/HEAD").is_file());
+        assert!(out.join(".git/shallow").is_file());
         assert!(out.join(".git/refs/heads/feature/test").is_file());
         assert!(out
             .join(".git/objects/ab/12345678901234567890123456789012345678")

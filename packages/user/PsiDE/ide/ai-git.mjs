@@ -72,9 +72,9 @@ export function gitAction(tool) {
 // on the original workspace. A reviewed copy is an independent local repo.
 function localRepo(original) {
   if (!original) return null;
-  const { branch, branches, head, tree, objects, history, commits, anchors } =
+  const { branch, branches, head, tree, objects, history, commits, anchors, shallow } =
     normalizeRepo(original);
-  return { branch, branches, head, tree, objects, history, commits, anchors };
+  return { branch, branches, head, tree, objects, history, commits, anchors, shallow };
 }
 function requireSafeSource(files) {
   for (const [path, bytes] of files)
@@ -121,7 +121,7 @@ export function agentGit(source, original, readText) {
       if (seen.has(id)) continue;
       seen.add(id);
       if (id.startsWith(ref)) ids.add(id);
-      for (const parent of repo.commits.get(id).parents) remaining.push(parent);
+      if (!repo.shallow?.has(id)) for (const parent of repo.commits.get(id).parents) remaining.push(parent);
     }
     if (ids.size !== 1) throw Error("Unknown or ambiguous local revision.");
     return [...ids][0];
@@ -172,12 +172,16 @@ export function agentGit(source, original, readText) {
       const log = [...ancestors(repo, resolve(a.ref))];
       return log
         .slice(start, start + 20)
-        .map((id) => header(repo.commits.get(id)));
+        .map((id) => repo.shallow?.has(id)
+          ? { ...header(repo.commits.get(id)), shallow: true }
+          : header(repo.commits.get(id)));
     }
     if (name === "git show") {
       const id = resolve(a.ref),
         entry = repo.commits.get(id);
       if (a.path === undefined) {
+        if (repo.shallow?.has(id)) return { ...header(entry), shallow: true,
+          changes: null, reason: "Parent history was not cloned." };
         const prior = await snapshot(entry.parents[0]),
           files = await snapshot(id);
         return {

@@ -43,6 +43,95 @@ network's resource service; empty: nobody is asked). For tests,
 `$CLPSI_BREAK_QUERY=<service>:<n>` sends that service's next `n`
 subscriptions with a query it does not answer.
 
+## Verified deployments and authenticated plugins
+
+Use a signed network with the format 2 deployment directory and a dedicated
+single CFT producer with a verify-r1 key. Obtain the enrollment from the
+operator through an independent trusted channel. The operator can create it
+with `rust/node/psibrowser/pside/verified/enroll.mjs` using a synchronized
+node's private Unix socket. Never bootstrap from a file supplied by the
+public endpoint being checked. Keep the enrollment in a regular file
+without group or world write permission.
+
+On a profile with an imported account key, use the actual origin, account
+and enrollment in place of the examples. Add `--ca /path/to/ca.pem` to both
+commands with `-a` if the network uses its own trusted CA.
+
+```sh
+clpsi -a https://example.net --light /trusted/network.json light --remember
+clpsi -a https://example.net login alice
+clpsi light
+clpsi light github
+clpsi light pside --view
+```
+
+The first command verifies the head and saves the profile for this authority.
+Later sessions use it automatically. Without `--remember`, supply `--light FILE`
+before the app name on every network invocation. Other authorities retain
+their previous behavior. A damaged remembered enrollment blocks execution.
+Use a separate `CLPSI_HOME` for development. Local SDK tasks such as
+`clpsi pside test .` work offline.
+
+The terminal compiles PsiBrowser's Rust verifier directly. On demand, it
+checks recent signed headers, the persisted high-water mark, deployment
+membership at one root, content links, the exact plugin and terminal Wasm,
+and deployed code hashes for packaged service modules. It checks the
+transaction reference block against the signed head before signing. A live
+deployment change requires restarting the command. Use a private terminal
+and a direct connection. Local module overrides, shared brokers and network
+switches are unavailable in this mode. Keep the local clock accurate and
+use one session at a time per verification profile.
+
+This verifies deployment identity under the enrolled producer assumption.
+The CLI reads proofs on demand, without the Mac app's continuous stream
+or native release approval UI. It does not authenticate arbitrary RPC or
+PQL data, claim gas parameters, transaction execution or final outcomes.
+Producer changes require independent re-enrollment. Multi-producer BFT
+and unsigned chains are unsupported. Reviewed `--wasm-pins FILE` are an
+explicit development option that establishes only local module digests.
+
+### Use GitHub and AI
+
+Sign in on an enrolled network that has the corresponding client plugins.
+Connect from a terminal with Vault unlocked. For GitHub, select a
+fine-grained token with read-only Contents access limited to the required
+repositories. Enter a token only at the hidden Vault prompt. The examples
+below use a single repository and an already running local model.
+
+```sh
+clpsi github connect gofractally/pside
+clpsi github repo gofractally/pside
+clpsi github branches gofractally/pside
+clpsi github read gofractally/pside README.md main
+clpsi github disconnect gofractally/pside
+
+clpsi ai connect local MODEL_ID http://127.0.0.1:1234
+clpsi ai models
+clpsi ai share MODEL_ID
+clpsi ai ask MODEL_ID 'Which planet is largest?'
+clpsi ai unshare MODEL_ID
+clpsi ai disconnect local
+clpsi vault lock
+```
+
+GitHub commands run through the GitHub client plugin and are read-only.
+For a single metadata lookup, `clpsi github repo OWNER/REPO --gh-once /absolute/path/to/gh`
+uses an existing login from a trusted GitHub CLI installation. Its credential
+may have broader privileges. The native host limits this special grant to
+one exact repository metadata GET within 60 seconds. It cannot be reused for
+a file, branch list, account lookup or another repository.
+
+AI prompts go through PsiDE and the AI client plugin. Sharing a model
+and authorizing one inference are separate steps. Supply `-` for prompt input
+on stdin. Only use `--approve-once` when the individual request and potential
+provider fee are intended. Use `clpsi ai help` and `clpsi github help` offline.
+
+The native host supplies HTTP authorization. Tokens stay out of the plugin
+and project files. Ordinary grants are scoped to the login, chain, app
+digest and allowed routes for up to 100 calls or one hour. Locking or
+stopping Vault clears them. Use the same executable for the Vault process
+and commands. Provider calls require peers with verifiable executable identity.
+
 ## Signing in
 
 `clpsi` with nobody signed in shows the network's landing page; "Sign in" there is clpsi's own

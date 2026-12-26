@@ -327,6 +327,7 @@ function reachable(repo, head, seen = new Set()) {
       continue;
     }
     path.add(oid);
+    if (repo.shallow?.has(oid)) continue;
     for (const parent of entry.parents) {
       if (path.has(parent)) throw Error("Cycle in Git history.");
       if (!seen.has(parent)) stack.push(parent);
@@ -389,6 +390,7 @@ export function normalizeRepo(repo) {
     commits,
     objects: new Map(repo.objects),
     anchors: new Set(repo.anchors),
+    shallow: new Set(repo.shallow),
   };
   const records = repo.commits ?? repo.history.map((entry) => [entry.oid, entry]);
   for (const [oid, entry] of records) {
@@ -397,6 +399,7 @@ export function normalizeRepo(repo) {
     if (next.objects.has(oid)) next.anchors.delete(oid);
   }
   for (const oid of next.anchors) revision(next, oid);
+  for (const oid of next.shallow) revision(next, oid);
   checkRefs(branches, commits);
   const current = select(next, branch);
   if (repo.head !== current.head || repo.tree !== current.tree)
@@ -490,8 +493,8 @@ async function walk(repo, tree, visit, imported = false) {
             throw Error("Keep key material outside the project.");
           visible++;
         }
-        if (size > max || (imported && (bytes.length > 8 * 1024 * 1024 || visible > 500)))
-          throw Error("Git checkout exceeds workspace limits.");
+        if (size > max || (imported && (bytes.length > 8 * 1024 * 1024 || visible > 2048)))
+          throw Error("Git checkout exceeds 2048 editable files, 8 MiB per file or 32 MiB in total.");
         visit?.(path, entry.mode, bytes);
       }
     }
@@ -499,7 +502,7 @@ async function walk(repo, tree, visit, imported = false) {
   await descend(tree, "", 0);
 }
 
-export async function importGit(previous, incoming) {
+export async function importGit(previous, incoming, localShallow = new Set()) {
   const existing = normalizeRepo(previous);
   const { commits, objects, head } = incoming;
   const branch = branchName(incoming.branch);
@@ -513,6 +516,7 @@ export async function importGit(previous, incoming) {
     objects: new Map(),
     commits: new Map(),
     anchors: new Set(),
+    shallow: localShallow,
   };
   const added = new Map();
   let total = 0;
@@ -696,6 +700,8 @@ export async function bundle(previous) {
       if (seen.get(oid).kind !== kind) throw Error("Conflicting Git object types.");
       return;
     }
+    if (kind === "commit" && repo.shallow?.has(oid))
+      throw Error("Fetch complete history before exporting a Git bundle.");
     if (kind === "commit" && repo.anchors.has(oid))
       throw Error(
         "Cannot export a complete Git bundle. The original commit bytes for " +

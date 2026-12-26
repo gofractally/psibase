@@ -31,11 +31,14 @@ mod git_sync;
 mod gitsign;
 mod handoff;
 mod keep;
+mod light;
+mod light_cli;
 mod lock;
 mod networks;
 mod node;
 mod outside;
 mod pql;
+mod provider_cli;
 mod pside_agent;
 mod pside_build;
 mod pside_deploy;
@@ -83,7 +86,7 @@ pub fn dev_log(line: &str) {
     name = "clpsi",
     version,
     about = "The interactive terminal client for psibase",
-    after_help = "PsiDE project commands: clpsi pside --help"
+    after_help = "Use clpsi --light FILE light --remember to enroll. App commands include clpsi ai help, clpsi github help and clpsi pside --help."
 )]
 struct Cli {
     #[command(flatten)]
@@ -124,6 +127,9 @@ struct NodeOptions {
     /// Place before the app name. Forces private terminals. No chain verification.
     #[arg(long, global = true, value_name = "FILE")]
     wasm_pins: Option<PathBuf>,
+    /// Verify signed deployments and all client Wasm with a trusted PsiBrowser enrollment.
+    #[arg(long, global = true, value_name = "FILE")]
+    light: Option<PathBuf>,
     /// Signing in through the browser: show the link, do not open a browser
     #[arg(long, global = true)]
     no_browser: bool,
@@ -139,6 +145,16 @@ struct NodeOptions {
 // one there.
 #[derive(Subcommand)]
 enum Command {
+    /// Show the signed checkpoint and optionally verify a client plugin or view
+    Light {
+        service: Option<String>,
+        /// Verify the app's terminal view
+        #[arg(long, requires = "service")]
+        view: bool,
+        /// Apply this independently obtained enrollment on later runs for this authority
+        #[arg(long)]
+        remember: bool,
+    },
     /// Sign in as an account whose key is in the vault
     Login {
         account: String,
@@ -727,6 +743,7 @@ async fn run(cli: Cli) -> Result<()> {
                 Command::Open(_)
                     | Command::App(_)
                     | Command::Apps
+                    | Command::Light { .. }
                     | Command::Call { .. }
                     | Command::Describe { .. }
                     | Command::Session { .. }
@@ -735,6 +752,10 @@ async fn run(cli: Cli) -> Result<()> {
             bail!("Use --wasm-pins with an app, open, call, describe, session or apps, never a shared broker");
         }
         wasm_pins::install(path)?;
+    }
+    light_cli::start(&cli).await?;
+    if let Some(Command::Light { service, view, .. }) = &cli.command {
+        return light_cli::status(&cli, service.as_deref(), *view);
     }
     let Some(command) = cli.command else {
         let args = OpenArgs {
@@ -748,6 +769,7 @@ async fn run(cli: Cli) -> Result<()> {
         return open(&cli.node, args).await;
     };
     match command {
+        Command::Light { .. } => unreachable!(),
         Command::Key { command } => {
             let home = Home::locate()?;
             let vault = VaultClient::new(&home);
@@ -1245,6 +1267,9 @@ async fn run(cli: Cli) -> Result<()> {
         }
         Command::Open(args) => open(&cli.node, args).await,
         Command::App(mut words) => {
+            if provider_cli::dispatch(&words, &cli.node).await? {
+                return Ok(());
+            }
             if words == ["git"] {
                 words.push("help".into());
             }
@@ -1650,8 +1675,10 @@ async fn open(options: &NodeOptions, args: OpenArgs) -> Result<()> {
         let mut lent: Option<String> = None;
         // (`$CLPSI_PRIVATE`: `--private` for every clpsi of a script or a test run.)
         // A detached broker might already have started an unpinned module.
-        let private =
-            wasm_pins::active() || args.private || std::env::var_os("CLPSI_PRIVATE").is_some();
+        let private = light::active()
+            || wasm_pins::active()
+            || args.private
+            || std::env::var_os("CLPSI_PRIVATE").is_some();
         if !private && context.session.user.is_some() {
             let dir = context.home.user_dir(
                 &chain_of(&context).await?,

@@ -3,7 +3,7 @@
 //! reconstruct the UnixFS links, including compression and Tsize, locally.
 //! Normal files stay lazy. Their reader must check the returned bytes against
 //! the CID before serving them, as it does for a checkpoint's directory.
-use crate::verified_site::Directory;
+use super::verified_site::Directory;
 use psibase::files_format::{self as files, Cid};
 use serde::Deserialize;
 use std::{collections::HashMap, rc::Rc};

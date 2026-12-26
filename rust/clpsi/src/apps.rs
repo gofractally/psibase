@@ -83,6 +83,19 @@ impl Apps {
         etag: Option<String>,
     ) -> Result<Option<(Vec<u8>, Option<String>)>> {
         let pin = crate::wasm_pins::expected(service, file)?;
+        if crate::light::active() {
+            anyhow::ensure!(
+                self.dev.is_empty(),
+                "Local modules cannot override signed deployments"
+            );
+            let bytes = crate::light::fetch(&self.node.node()?, service, file)?;
+            anyhow::ensure!(
+                bytes.starts_with(b"\0asm"),
+                "Deployment does not contain Wasm"
+            );
+            crate::wasm_pins::checked_hash(service, file, &bytes, pin)?;
+            return Ok(Some((bytes, None)));
+        }
         if let Some(dir) = self.dev.get(service) {
             let path = dir.join(file);
             let bytes =
@@ -154,6 +167,19 @@ impl Apps {
             .iter()
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
+        // One fresh, signed summary covers the complete set. Do not pull
+        // every multi-megabyte Wasm file again during an idle poll.
+        if crate::light::active() {
+            if self
+                .node
+                .node()
+                .and_then(|node| crate::light::confirm(&node))
+                .is_ok()
+            {
+                return Vec::new();
+            }
+            return running.into_iter().map(|(key, _)| key).collect();
+        }
         let mut changed = Vec::new();
         for ((service, file), was) in running {
             match self.fetch(&service, &file, was.etag.clone()) {
@@ -189,7 +215,7 @@ impl Apps {
 
     // Pinned runs compile from the checked bytes, never from cached native code.
     fn compiled_cache(&self) -> Option<PathBuf> {
-        (!crate::wasm_pins::active()).then(|| self.home.path("cache"))
+        (!crate::light::active() && !crate::wasm_pins::active()).then(|| self.home.path("cache"))
     }
 
     pub fn plugin(&self, service: &str) -> Result<Code> {

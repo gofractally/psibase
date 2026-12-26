@@ -241,6 +241,7 @@ pub(crate) mod tests {
     use super::*;
     use p256::{
         ecdsa::{signature::Signer, SigningKey},
+        elliptic_curve::rand_core,
         pkcs8::EncodePublicKey,
     };
     use psibase::{

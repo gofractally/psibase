@@ -33,6 +33,8 @@ mod upgrade_dialog;
 mod verified;
 #[path = "../verified_common.rs"]
 mod verified_common;
+#[path = "../verified_deployment.rs"]
+mod verified_deployment;
 #[path = "../verified_fetch.rs"]
 mod verified_fetch;
 #[path = "../verified_folder.rs"]

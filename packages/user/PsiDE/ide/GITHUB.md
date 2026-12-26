@@ -48,7 +48,9 @@ History browsing uses pages of up to 100 branches and 30 commits, pinned to a se
 
 GitHub can omit original Git metadata, such as the time zone in an unsigned commit. In that case PsiDE retains the original ID, parents, metadata and file tree. It verifies the original commit exists on the destination before publishing descendants. It cannot export a native bundle containing that commit or copy it to a destination that lacks it. A push stops before moving the branch if GitHub produces a different object ID.
 
-Full transfer supports up to 512 reachable commits, 12,000 objects, 96 MiB and 4,500 requests per operation. File limits include 500 visible files, 8 MiB per file, 32 MiB per checkout, 4,096 tree entries and 12 path levels. Symlinks, submodules, special file types and truncated trees stop the transfer. API rate limits may be smaller. A failed fetch never installs partial history.
+Full transfer supports up to 512 reachable commits, 12,000 objects, 96 MiB and 4,500 requests per operation. File limits include 2,048 visible files, 8 MiB per file, 32 MiB per checkout, 4,096 tree entries and 12 path levels. Symlinks, submodules, special file types and truncated trees stop the transfer. API rate limits may be smaller. A failed fetch never installs partial history.
+
+For local shallow clones, the agent reads Git’s declared shallow boundary. It keeps the original commit IDs and parents and labels the boundary in the log. Fetch the missing history before comparing a boundary commit to an absent parent or exporting a complete bundle. A missing parent without a declared boundary still fails validation.
 
 ## Optional snapshot sync
 

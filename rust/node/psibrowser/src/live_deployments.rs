@@ -6,11 +6,12 @@ use crate::{
     deployments::{Check, Site},
     signed_deployments::{self as signed, Checkpoint, Pin},
     verified::Pages,
+    verified_deployment::{self as evidence, account, now, Trust},
     verified_fetch::{Fetch, Subscription},
     verified_folder,
 };
-use psibase::{deployments::Deployment, files_format as files, AccountNumber, Checksum256 as Hash};
-use serde::Deserialize;
+use psibase::{deployments::Deployment, files_format as files, Checksum256 as Hash};
+
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, HashMap},
@@ -20,45 +21,8 @@ use std::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex,
     },
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Enrollment {
-    format: u32,
-    authority: String,
-    chain: String,
-    consensus: String,
-    #[serde(default)]
-    linkage: BTreeMap<String, Value>,
-    header: String,
-    signature: String,
-}
-
-fn now() -> Check<u64> {
-    Ok(SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|_| "Incorrect clock")?
-        .as_secs())
-}
-fn bytes(s: &str) -> Check<Vec<u8>> {
-    files::unhex(s).ok_or_else(|| "Invalid evidence encoding".into())
-}
-fn digest(s: &str) -> Check<Hash> {
-    files::digest_of_hex(s).ok_or_else(|| "Invalid chain ID".into())
-}
-fn account(s: &str) -> Check<AccountNumber> {
-    if s.len() > 28
-        || !s.starts_with(|c: char| c.is_ascii_lowercase())
-        || !s
-            .bytes()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'-' | b'+'))
-    {
-        return Err("Invalid deployment account".into());
-    }
-    AccountNumber::from_exact(s).map_err(|_| "Invalid deployment account".into())
-}
 
 // Only independent GETs run in parallel. The verifier applies their results
 // in signed block order and requires all claims under a single final root.
@@ -194,72 +158,24 @@ impl Pages for Page<'_> {
 }
 impl Live {
     pub fn open(authority: &str, dir: &Path, data: &[u8]) -> Check<Self> {
-        if data.len() > 1024 * 1024 {
-            return Err("Oversized producer enrollment".into());
-        }
-        let p: Enrollment =
-            serde_json::from_slice(data).map_err(|_| "Invalid producer enrollment")?;
-        if p.format != 2 || p.authority != authority {
-            return Err("Wrong deployment enrollment".into());
-        }
-        let chain = digest(&p.chain)?;
-        let consensus = psibase::exact_pssz::<psibase::JointConsensus>(&bytes(&p.consensus)?)
-            .map_err(|_| "Invalid consensus pin")?;
-        let pin = Pin::from_consensus(chain, &consensus)?;
-        let fingerprint = files::hex(&files::sha256(
-            format!("signed/{authority}/{}/{}", p.chain, p.consensus).as_bytes(),
-        ));
+        let Trust {
+            fingerprint,
+            chain,
+            pin,
+            store,
+            guard,
+            head,
+            linkage,
+        } = evidence::open(authority, dir, data)?;
         let root = format!("v{}.pside.test", &fingerprint[..22]);
-        let store = dir.join(format!("signed-{fingerprint}.json"));
-        let header = bytes(&p.header)?;
-        let block =
-            psibase::BlockInfo::from_packed(&header).map_err(|_| "Malformed enrollment header")?;
-        // An installer may be old. Verify its signature at the block's time,
-        // then require a live signed head against wall time before any use.
-        let anchor = signed::verify(
-            &pin,
-            &chain,
-            &header,
-            &bytes(&p.signature)?,
-            None,
-            u64::from(block.header.time.ticks()),
-        )?;
-        // The high-water mark is monotonic even when the same profile is
-        // opened from separate processes. Only one writer can own it.
-        let guard = fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(store.with_extension("lock"))
-            .map_err(|e| e.to_string())?;
-        guard
-            .try_lock()
-            .map_err(|_| "Network verification profile is already open")?;
-        let head = match fs::read(&store) {
-            Ok(data) => {
-                let h: Checkpoint =
-                    serde_json::from_slice(&data).map_err(|_| "Corrupt deployment checkpoint")?;
-                if h.chain != chain || h.number == anchor.number && h != anchor {
-                    return Err("Conflicting enrollment".into());
-                }
-                if h.number > anchor.number {
-                    h
-                } else {
-                    anchor
-                }
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => anchor,
-            Err(e) => return Err(e.to_string()),
-        };
         Ok(Self {
-            chain: p.chain,
+            chain,
             pin,
             root,
             fingerprint,
             store,
             _guard: guard,
-            linkage: p.linkage,
+            linkage,
             state: Mutex::new(State {
                 head,
                 monitor: Monitor::Initial,
@@ -284,44 +200,10 @@ impl Live {
         Ok(())
     }
     fn persist(&self, s: &mut State, next: Checkpoint) -> Check<()> {
-        if s.head == next {
-            return Ok(());
-        }
-        let temp = self
-            .store
-            .with_extension(format!("{}.tmp", std::process::id()));
-        fs::write(
-            &temp,
-            serde_json::to_vec(&next).map_err(|_| "Cannot encode checkpoint")?,
-        )
-        .and_then(|_| fs::rename(temp, &self.store))
-        .map_err(|e| e.to_string())?;
-        s.head = next;
-        Ok(())
+        evidence::persist(&self.store, &mut s.head, next)
     }
     fn accept(&self, s: &mut State, name: Option<&str>, raw: &[u8]) -> Check<()> {
-        let r =
-            psibase::exact_pssz::<Envelope>(raw).map_err(|_| "Malformed deployment response")?;
-        if r.proof.is_some() != name.is_some() {
-            return Err("Unexpected deployment response".into());
-        }
-        let next = signed::verify_current(
-            &self.pin,
-            &r.chain,
-            &r.header,
-            &r.signature,
-            Some(&s.head),
-            now()?,
-        )?;
-        let verified = if let Some(a) = name {
-            let proof = r.proof.ok_or("Missing deployment proof")?.into_proof();
-            if !proof.verify(account(a)?.value, &next.root) {
-                return Err(format!("Invalid deployment proof for {a}"));
-            }
-            Some((a, proof.deployment))
-        } else {
-            None
-        };
+        let (next, verified) = evidence::receipt(&self.pin, &s.head, name, raw)?;
         // A first-use lookup may race the socket. If it jumps over a change
         // there is no verified path from our last root: reconcile active apps.
         let reset = s.head.root != next.root;
@@ -833,6 +715,7 @@ impl Live {
 mod tests {
     use super::*;
     use crate::deployments::CORE;
+    use crate::verified_deployment::{bytes, Enrollment};
 
     #[test]
     #[ignore = "requires an enrolled signed chain, served from its matching HTTPS authority"]

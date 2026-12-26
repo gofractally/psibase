@@ -14,6 +14,9 @@ use std::{
     sync::Mutex,
 };
 
+pub use crate::verified_deployment::blob;
+pub(crate) use crate::verified_deployment::service_owner;
+
 pub type Check<T> = Result<T, String>;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -51,16 +54,7 @@ impl Site {
         bytes: &[u8],
         hash: impl Fn(&str) -> Option<[u8; 32]>,
     ) -> Check<()> {
-        let deployed = std::cell::LazyCell::new(|| psibase::app_deploy::deployed_code_hash(bytes));
-        for (account, cid) in &self.binaries {
-            if cid == id {
-                check(
-                    hash(account) == Some(*deployed),
-                    "Unsigned or mismatched service code",
-                )?;
-            }
-        }
-        Ok(())
+        crate::verified_deployment::verify_service(&self.binaries, id, bytes, hash)
     }
 }
 pub const CORE: [&str; 4] = ["home", "supervisor", "vault", "common-api"];
@@ -105,20 +99,6 @@ fn receipt(r: &Receipt, chain: &str, height: u32, account: &str, emitter: &str) 
     )?;
     Ok(v[8..40].try_into().unwrap())
 }
-pub fn blob(id: &str, bytes: &[u8]) -> Check<()> {
-    let chunks = if bytes.is_empty() {
-        vec![(files::sha256(&[]), 0)]
-    } else {
-        bytes
-            .chunks(files::CHUNK)
-            .map(|s| (files::sha256(s), s.len() as u32))
-            .collect()
-    };
-    check(
-        files::file_link(&chunks).0.to_string() == id,
-        "File does not match its verified content ID",
-    )
-}
 fn site(account: &str, s: RawSite, chain: &str, height: u32) -> Check<Site> {
     let digest = receipt(&s.receipt, chain, height, account, "ipfs")?;
     let mut links = Vec::new();
@@ -158,23 +138,6 @@ fn site(account: &str, s: RawSite, chain: &str, height: u32) -> Check<Site> {
         receipt: Some(s.receipt),
         binaries,
     })
-}
-/// Use the same numbered accounts as the network's app installer. Historical
-/// packages can also have a named service. Node-local code is never deployed.
-pub(crate) fn service_owner(account: &str, path: &str) -> Option<String> {
-    let file = path.strip_prefix('/')?;
-    if file == psibase::app_folder::NODE_LOCAL_FILE {
-        return None;
-    }
-    match psibase::app_folder::code_sub(file) {
-        Some(0) => Some(account.to_owned()),
-        Some(n) => Some(format!("{account}+{n}")),
-        None => Some(
-            file.strip_prefix("server/")?
-                .strip_suffix(".wasm")?
-                .to_owned(),
-        ),
-    }
 }
 #[test]
 fn matches_deployment_targets() {

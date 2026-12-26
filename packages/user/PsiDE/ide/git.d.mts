@@ -22,6 +22,7 @@ export interface History {
 export function checkout(repo: Repository, oid?: string): Promise<Tree>;
 export function workingTreeId(repo: Repository, files: Tree): Promise<string>;
 export interface Repository extends History {
+  shallow?: Set<string>;
   userAuthor?: string;
   tree: string;
   branches: Map<string, string>;
@@ -36,7 +37,7 @@ export function switchBranch(repo: Repository, name: string): Repository;
 export function createBranch(repo: Repository, name: string, oid?: string): Repository;
 export function pointBranch(repo: Repository, name: string, oid: string): Repository;
 export function isAncestor(repo: Repository, ancestor: string, descendant?: string): boolean;
-export function importGit(previous: Snapshot, incoming: History): Promise<Repository>;
+export function importGit(previous: Snapshot, incoming: History, localShallow?: Set<string>): Promise<Repository>;
 export function checkoutGit(repo: Repository, oid?: string): Promise<{
   files: Tree;
   modes: Map<string, string>;
