@@ -2170,6 +2170,170 @@ fn setcode_its_rows_checks_and_texts() {
     assert_eq!(counted_under(&chain, 2), Some((size_tail, 1)));
     assert!(counted_under(&chain, 1).is_none());
     assert_eq!(chain.call("alice", "bob", "anything", Vec::new()), nothing);
+
+    // The other actions that name a version: 2 is one, 3 is none. (Every
+    // line is looked at; those that differ are named together.)
+    let unsupported: Result<Vec<u8>, String> = Err("unsupported type or version".into());
+    let no_match: Result<Vec<u8>, String> = Err("staged code does not match".into());
+    let consent = |version: u8| psio::to_pssz(&(account("bob"), ht, 0u8, version));
+    let stage_as = |service: &str, id: u64, version: u8| {
+        psio::to_pssz(&(account(service), id, 0u8, version, size_tail, tail.clone()))
+    };
+    let take =
+        |from: &str, id: u64, version: u8| psio::to_pssz(&(account(from), id, 0u8, version, ht));
+    let staged_row = |chain: &Chain, id: u64, service: &str| {
+        setcode_row(
+            chain,
+            1,
+            &psio::to_key(&(account("carolina"), id, account(service))),
+        )
+    };
+    let staged_as = |id: u64, service: &str, version: u8| {
+        Some(psio::to_pssz(&(
+            account("carolina"),
+            account(service),
+            id,
+            ht,
+            0u8,
+            version,
+        )))
+    };
+    let version_of =
+        |chain: &Chain, name: &str| code_of(chain, name).map(|row| (row.codeHash, row.vmVersion));
+    let mut differing = Vec::new();
+    let mut hold = |what: &str, holds: bool| {
+        if !holds {
+            differing.push(what.to_string());
+        }
+    };
+    // authCode: consent for code under version 2
+    hold(
+        "authCode naming 2",
+        sc(&mut chain, "bob", "authCode", consent(2)) == nothing,
+    );
+    hold(
+        "authCode naming 3",
+        sc(&mut chain, "bob", "authCode", consent(3)) == unsupported,
+    );
+    // stageCode: staged under the version it names; under 1, named or the
+    // default, the node refuses this code as it does for setCode
+    hold(
+        "stageCode naming 3",
+        sc(
+            &mut chain,
+            "carolina",
+            "stageCode",
+            stage_as("davidson", 21, 3),
+        ) == unsupported,
+    );
+    hold(
+        "stageCode naming 1",
+        sc(
+            &mut chain,
+            "carolina",
+            "stageCode",
+            stage_as("davidson", 21, 1),
+        ) == not_enabled,
+    );
+    hold(
+        "stageCode naming none",
+        sc(
+            &mut chain,
+            "carolina",
+            "stageCode",
+            stage_as("davidson", 21, 0),
+        ) == not_enabled,
+    );
+    hold(
+        "nothing staged yet",
+        staged_row(&chain, 21, "davidson").is_none(),
+    );
+    hold(
+        "stageCode naming 2",
+        sc(
+            &mut chain,
+            "carolina",
+            "stageCode",
+            stage_as("davidson", 21, 2),
+        ) == nothing,
+    );
+    hold(
+        "staged under 2",
+        staged_row(&chain, 21, "davidson") == staged_as(21, "davidson", 2),
+    );
+    hold(
+        "counted under 2: bob's and the staged row's",
+        counted_under(&chain, 2) == Some((size_tail, 2)),
+    );
+    // setCodeStaged: the version is the one the code was staged under; a
+    // named 3 or 1 does not name it
+    hold(
+        "setCodeStaged naming 3",
+        sc(
+            &mut chain,
+            "davidson",
+            "setCodeStaged",
+            take("carolina", 21, 3),
+        ) == no_match,
+    );
+    hold(
+        "setCodeStaged naming 1",
+        sc(
+            &mut chain,
+            "davidson",
+            "setCodeStaged",
+            take("carolina", 21, 1),
+        ) == no_match,
+    );
+    hold(
+        "the staged row stays",
+        staged_row(&chain, 21, "davidson") == staged_as(21, "davidson", 2),
+    );
+    hold(
+        "setCodeStaged naming 2",
+        sc(
+            &mut chain,
+            "davidson",
+            "setCodeStaged",
+            take("carolina", 21, 2),
+        ) == nothing,
+    );
+    hold(
+        "davidson runs it under 2",
+        version_of(&chain, "davidson") == Some((ht, 2))
+            && chain.call("alice", "davidson", "anything", Vec::new()) == nothing,
+    );
+    // (a named 0 takes the staged version as well)
+    hold(
+        "staged for fiona",
+        sc(
+            &mut chain,
+            "carolina",
+            "stageCode",
+            stage_as("fiona", 22, 2),
+        ) == nothing,
+    );
+    hold(
+        "setCodeStaged naming none",
+        sc(
+            &mut chain,
+            "fiona",
+            "setCodeStaged",
+            take("carolina", 22, 0),
+        ) == nothing,
+    );
+    hold(
+        "fiona runs it under 2",
+        version_of(&chain, "fiona") == Some((ht, 2)),
+    );
+    hold(
+        "counted under 2: bob, davidson, fiona",
+        counted_under(&chain, 2) == Some((size_tail, 3))
+            && staged_row(&chain, 21, "davidson").is_none()
+            && staged_row(&chain, 22, "fiona").is_none(),
+    );
+    assert!(differing.is_empty(), "{differing:?}");
+
     // with 2 the default, code that names no version is stored under 2
     assert_eq!(
         sc(
@@ -2190,7 +2354,7 @@ fn setcode_its_rows_checks_and_texts() {
         nothing
     );
     assert_eq!(code_of(&chain, "erin").map(|row| row.vmVersion), Some(2));
-    assert_eq!(counted_under(&chain, 2), Some((size_tail, 2)));
+    assert_eq!(counted_under(&chain, 2), Some((size_tail, 4)));
     assert_eq!(chain.call("alice", "erin", "anything", Vec::new()), nothing);
 }
 
