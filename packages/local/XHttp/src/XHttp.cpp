@@ -348,22 +348,30 @@ namespace
    }
 
    // Whether a comma-separated list (Cache-Control's directives, the names
-   // in Access-Control-Expose-Headers) holds `item`, whatever its case
+   // in Access-Control-Expose-Headers) holds `item`, whatever its case.
+   // The members are parted by the commas that stand OUTSIDE quoted
+   // strings: a member may carry a quoted string with commas of its own
+   // (`ext="a, no-store, b"`), and what stands inside one is that
+   // member's text and no member. A quoted string that is not closed runs
+   // to the end of the list.
    bool listHolds(std::string_view list, std::string_view item)
    {
+      std::size_t start = 0;
       while (true)
       {
-         auto comma = list.find(',');
-         auto entry = list.substr(0, comma);
+         auto end = start;
+         while (end < list.size() && list[end] != ',')
+            end = list[end] == '"' ? pastQuoted(list, end) : end + 1;
+         auto entry = list.substr(start, end - start);
          while (!entry.empty() && (entry.front() == ' ' || entry.front() == '\t'))
             entry.remove_prefix(1);
          while (!entry.empty() && (entry.back() == ' ' || entry.back() == '\t'))
             entry.remove_suffix(1);
          if (iequal(entry, item))
             return true;
-         if (comma == std::string_view::npos)
+         if (end >= list.size())
             return false;
-         list.remove_prefix(comma + 1);
+         start = end + 1;
       }
    }
 
