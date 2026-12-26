@@ -252,16 +252,37 @@ namespace SystemService
          /// Who is signed in to auth-sig's own host; nobody otherwise.
          std::optional<AccountNumber> user;
 
+         // What a list of accounts answers: a page of it or, where the list
+         // is not answered, the words it is refused in. The field is then
+         // null in the answer, and the answer's errors name it with those
+         // words (`psio::graphql::result`).
+         using Accounts = psio::graphql::result<psio::graphql::connection<view::AccountStatus>>;
+
          // WHICH ACCOUNTS A PARTNER STANDS FOR is the partner's to know
          // (gofractally/psibase#2532): an account an invite made has the
          // invite's maker as its partner, and who invited whom is told to
          // the inviter alone. Anybody else, and a request with no session,
          // is refused.
-         void partnerOnly(AccountNumber partner) const
+         //
+         // THE REFUSAL IS AN ANSWER, NOT AN ABORT (gofractally/psibase#3275).
+         // This returns nothing where `partner` is who asks, and otherwise
+         // the refusal, which the list's field answers as its failure: the
+         // request is answered, with the field null and named in the
+         // answer's errors in these words, at both doors. Were the request
+         // aborted instead, no reader would be handed an answer: each would
+         // be handed its own host's sentence about a request that failed,
+         // worded as that host words it, and to tell "you may not be told"
+         // from "the node could not answer" it would have to read a
+         // sentence for its meaning. A reader of the answer is handed the
+         // field and the words (packages/system/AuthSig/record,
+         // `NotRecord::Failed`), and the words begin `permission denied`.
+         std::optional<psio::graphql::field_error> partnerOnly(AccountNumber partner) const
          {
-            check(user.has_value() && *user == partner,
-                  "permission denied: the accounts of the recovery partner '" + partner.str() +
-                      "' are answered to '" + partner.str() + "' only, signed in to auth-sig");
+            if (user.has_value() && *user == partner)
+               return std::nullopt;
+            return psio::graphql::fail("permission denied: the accounts of the recovery partner '" +
+                                       partner.str() + "' are answered to '" + partner.str() +
+                                       "' only, signed in to auth-sig");
          }
 
          /// The accounts whose active key is this key
@@ -293,12 +314,14 @@ namespace SystemService
          }
 
          /// The accounts whose recovery partner is `partner`: for the
-         /// partner's own session.
+         /// partner's own session. Anybody else is answered no list: the
+         /// field fails with a message that begins `permission denied`.
          auto accountsByPartner(AccountNumber                           partner,
                                 psio::graphql::key_range<AccountNumber> range,
-                                psio::graphql::page_args                page) const
+                                psio::graphql::page_args                page) const -> Accounts
          {
-            partnerOnly(partner);
+            if (auto refused = partnerOnly(partner))
+               return std::move(*refused);
             return accounts(authTable().getIndex<2>().subindex<AccountNumber>(partner), range,
                             page);
          }
@@ -313,14 +336,15 @@ namespace SystemService
          /// normal state, until its record is written again (`auth-sig::refresh`).
          ///
          /// For the partner's own session, as `accountsByPartner`: these are some of
-         /// the same accounts.
+         /// the same accounts, and anybody else is refused in the same way.
          auto requestsForPartner(AccountNumber                           partner,
                                  psio::graphql::key_range<AccountNumber> range,
-                                 psio::graphql::page_args                page) const
+                                 psio::graphql::page_args                page) const -> Accounts
          {
             // The null account is where the accounts that wait for nobody are indexed.
             check(partner != AccountNumber{}, "partner required");
-            partnerOnly(partner);
+            if (auto refused = partnerOnly(partner))
+               return std::move(*refused);
             return accounts(authTable().getIndex<3>().subindex<AccountNumber>(partner), range,
                             page);
          }

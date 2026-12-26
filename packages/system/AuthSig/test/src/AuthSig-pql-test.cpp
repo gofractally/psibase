@@ -1303,6 +1303,11 @@ TEST_CASE("auth-sig's /graphql over HTTP answers a text as the service's own tex
 // http-server names a user of its choosing and is believed), when the
 // partner's own session is refused at the pql door, or when a request with
 // no session is told a partner's accounts there.
+//
+// WHO IS NOT TOLD IS ANSWERED SO, at both doors: the request is not aborted.
+// Its answer has the list's field null and names that one field as failed,
+// in the service's words. Fails too when such a request is aborted, when it
+// is answered in other words, or when the list is in the answer.
 TEST_CASE("auth-sig applies one rule of who is asking in front of both doors")
 {
    Fixture f;
@@ -1311,6 +1316,23 @@ TEST_CASE("auth-sig applies one rule of who is asking in front of both doors")
        "query { accountsByPartner(partner: \"bob\", first: 10) { edges { node { account } } } }";
    pql::compiled_query compiled;
    auto                body = f.request(schema, query, compiled);
+   const std::string   refusal =
+       "permission denied: the accounts of the recovery partner 'bob' are answered to 'bob' only, "
+       "signed in to auth-sig";
+
+   // What an answer, read as the JSON of a GraphQL response, says where the
+   // list was refused: the list's field is null, and one field is named as
+   // failed, in the service's words.
+   const auto refusedIn = [&](const psio::json_value& response)
+   {
+      CHECK(at(response, {"data", "accountsByPartner"}).is_null());
+      auto errors = at(response, {"errors"}).as_array();
+      REQUIRE(errors != nullptr);
+      REQUIRE(errors->size() == 1);
+      auto message = at((*errors)[0], {"message"}).as_string();
+      REQUIRE(message != nullptr);
+      CHECK(*message == refusal);
+   };
 
    SECTION("a caller that is not http-server is nobody, whoever it says it is")
    {
@@ -1327,9 +1349,21 @@ TEST_CASE("auth-sig applies one rule of who is asking in front of both doors")
       for (const auto& request : {packed, asText})
       {
          INFO(request.target);
+         // It says it is bob, the partner, and is not believed: the call
+         // is answered, and the answer is the refusal.
          auto result = f.t.from(f.asker).to<RAuthSig>().serveSys(
              request, std::optional<std::int32_t>{}, std::optional<AccountNumber>{f.bob});
-         CHECK(result.failed("permission denied"));
+         REQUIRE(result.succeeded());
+         auto reply = result.returnVal();
+         REQUIRE(reply.has_value());
+         if (request.target == "/pql")
+         {
+            REQUIRE(!reply->body.empty());
+            CHECK(reply->body[0] == 0);
+            refusedIn(f.read(schema, compiled, reply->body));
+         }
+         else
+            refusedIn(parse(text(*reply)));
       }
    }
    SECTION("the partner's own session is answered at the pql door")
@@ -1343,12 +1377,15 @@ TEST_CASE("auth-sig applies one rule of who is asking in front of both doors")
       CHECK(!hasErrors(response));
       CHECK(at(response, {"data", "accountsByPartner", "edges"}).as_array() != nullptr);
    }
-   SECTION("a request with no session is refused at the pql door")
+   SECTION("a request with no session is refused at the pql door, in an answer")
    {
       auto reply = f.t.post(AuthService::service, "/pql", OctetBody{body});
       INFO(text(reply));
-      CHECK(!(reply.status == HttpStatus::ok && !reply.body.empty() && reply.body[0] == 0));
-      CHECK(text(reply).find("permission denied") != std::string::npos);
+      REQUIRE(reply.status == HttpStatus::ok);
+      REQUIRE(reply.contentType == "application/octet-stream");
+      REQUIRE(!reply.body.empty());
+      CHECK(reply.body[0] == 0);
+      refusedIn(f.read(schema, compiled, reply.body));
    }
 }
 

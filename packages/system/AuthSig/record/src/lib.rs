@@ -306,7 +306,10 @@ impl NotRecord {
 
     /// The service said that whoever asks may not be told: its reason
     /// begins `permission denied` (what it answers a session that is not
-    /// the one a field is answered to).
+    /// the one a field is answered to: a partner's list, asked by anybody
+    /// else, is answered with the list's field failed in such words). The
+    /// reason is the service's own, read out of its answer; no host's
+    /// sentence is looked at here.
     pub fn permission_denied(&self) -> bool {
         self.reason()
             .is_some_and(|why| why.starts_with("permission denied"))

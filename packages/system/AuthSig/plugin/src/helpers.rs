@@ -110,7 +110,15 @@ pub enum Asked<'a> {
 /// crate says which page to ask next and when the list is whole, and a
 /// list is handed on whole or not at all. Each account of a list comes
 /// with its sets of new keys as they were read: a list, empty where no set
-/// waits. The service answers a list to the partner's own session alone.
+/// waits.
+///
+/// THE SERVICE ANSWERS A LIST TO THE PARTNER'S OWN SESSION ALONE, and it
+/// refuses anybody else IN ITS ANSWER: the list's field is null there and
+/// is named as the field that failed, in the service's words, which begin
+/// `permission denied`. The crate reads that as what it is
+/// (`NotRecord::Failed`), and here it is `NotSignedIn` with those words
+/// (`not_read`). The request is not aborted, so no host's sentence about
+/// a failed request has to be read for what it means.
 ///
 /// What is no record fails the read, in words (`not_read`): a key whose
 /// stored id is 8 zero bytes (they name no code), a request the service
@@ -172,6 +180,12 @@ fn records_through(
 /// (the service's reason begins `permission denied`) is `NotSignedIn`, with
 /// the service's own words; every other refusal is `RecordNotRead`, in the
 /// reader's words, an account written as a person reads one.
+///
+/// WHAT IS LOOKED AT IS THE SERVICE'S REASON INSIDE ITS ANSWER, as the
+/// crate read it: the reason of a request it refused, or of a field that
+/// failed (how a list is refused to who is not its partner). This is never
+/// handed a host's sentence: a call the host could not make does not come
+/// here (`records_through` hands its failure on as it is).
 fn not_read(why: auth_sig_record::NotRecord) -> CommonTypes::Error {
     match why.reason() {
         Some(reason) if why.permission_denied() => NotSignedIn(reason.to_string()).into(),
@@ -793,7 +807,10 @@ mod tests {
                 )
             );
             // The host's failure is handed on as the host said it,
-            // whatever its words are: nothing here reads them.
+            // whatever its words are: nothing here reads them, not even
+            // where they carry a service's `permission denied`. (So a host
+            // worded a list refused by ABORTING the request, which the
+            // service did once; it answers the refusal now.)
             let hosts = "Http request error: permission denied: the accounts of the recovery \
                          partner 'pat' are answered to 'pat' only, signed in to auth-sig";
             assert_eq!(said(&[Service::Fails(hosts)]), (hosts.to_string(), 1));

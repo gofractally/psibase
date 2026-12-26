@@ -131,7 +131,15 @@ pub enum Asked<'a> {
 /// page: the crate says which page to ask next and when the list is whole,
 /// and a list is handed on whole or not at all. Each account of a list
 /// comes with the sets of new keys that wait for it, as they were read.
-/// The service answers a list to the partner's own session alone.
+///
+/// THE SERVICE ANSWERS A LIST TO THE PARTNER'S OWN SESSION ALONE, and it
+/// refuses anybody else IN ITS ANSWER: the list's field is null there and
+/// is named as the field that failed, in the service's words, which begin
+/// `permission denied`. The crate reads that as what it is
+/// (`NotRecord::Failed`), and here it is the failure
+/// [`kind::NOT_SIGNED_IN`] with those words ([`not_read`]). The request
+/// is not aborted, so no host's sentence about a failed request has to be
+/// read for what it means.
 ///
 /// What is no record fails the read, in words ([`not_read`]): a key whose
 /// stored id is 8 zero bytes (they name no code), a request the service
@@ -183,6 +191,12 @@ async fn read_records(asked: Asked<'_>) -> Result<Vec<Record>> {
 /// [`kind::NOT_SIGNED_IN`], in the service's own words; every other
 /// refusal is said in the reader's words, an account written as a person
 /// reads one.
+///
+/// WHAT IS LOOKED AT IS THE SERVICE'S REASON INSIDE ITS ANSWER, as the
+/// crate read it: the reason of a request it refused, or of a field that
+/// failed (how a list is refused to who is not its partner). This is never
+/// handed a host's sentence: a call the host could not make does not come
+/// here ([`read_records`] hands its failure on as it is, with its kind).
 fn not_read(why: auth_sig_record::NotRecord) -> Error {
     match why.reason() {
         Some(reason) if why.permission_denied() => Error::of(kind::NOT_SIGNED_IN, reason),

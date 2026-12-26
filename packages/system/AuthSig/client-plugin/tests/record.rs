@@ -759,8 +759,10 @@ fn a_list_that_is_not_read_whole_is_not_told() {
             "{method}"
         );
         // A host's failure is handed on as the host said it, under the
-        // host's kind, whatever its words are: nothing here reads them.
-        // (These are the words of a node that refused the request itself.)
+        // host's kind, whatever its words are: nothing here reads them,
+        // not even where they carry a service's `permission denied`. (So a
+        // host worded a list refused by ABORTING the request, which the
+        // service did once; it answers the refusal now.)
         let hosts = "the node refused the query (500): permission denied: the accounts of the \
                      recovery partner 'pat' are answered to 'pat' only, signed in to auth-sig";
         assert_eq!(
