@@ -66,8 +66,10 @@ struct Args {
     /// An account whose key a --sign key is, beside --funder: the account
     /// whose key authorizes `root`, which creates the accounts (the
     /// producer's). Repeatable. For a key it holds its record decides,
-    /// before --funder's. Records of auth-multi (a shared account's member
-    /// keys) are not read, and this option does not reach them.
+    /// before --funder's: if --funder holds the same key under another
+    /// checker, the setup is taken and the transfers are refused. Records
+    /// of auth-multi (a shared account's member keys) are not read, and
+    /// this option does not reach them.
     #[clap(long, value_name = "ACCOUNT", value_parser = psibase::AccountNumber::from_exact)]
     key_of: Vec<psibase::AccountNumber>,
 

@@ -24,6 +24,19 @@
 //! records are not looked at; two accounts of one group that hold one key
 //! under different ids stop the signing.
 //!
+//! WHAT FOLLOWS FROM "THE NAMED ACCOUNT'S RECORD DECIDES":
+//!
+//! - where a named account holds a key under one id and a sender holds it
+//!   under another, the claim names the named account's id and the node
+//!   refuses that sender's own actions. One claim names one id, so no id
+//!   passes both, and nothing here stops that signing;
+//! - a tool that signs for two senders with one set of keys meets it as a
+//!   half: `burst-transfer` signs `root`'s setup and the funder's
+//!   transfers with the same keys, so there the setup is taken and the
+//!   transfers are refused;
+//! - so an account named without need can fail a transaction that passes
+//!   without the option.
+//!
 //! WHAT IS NOT READ, and what is read though it no longer counts:
 //!
 //! - only `auth-sig`'s records. The records of `auth-multi` (the member
@@ -205,8 +218,20 @@ pub struct StoredKeys {
 /// `auth-sig` counts it only for the pairs (id, key) of the record that
 /// carry that id: under the id of its role as the active key the claim is
 /// the active key's and no more; under the id of its role as a replaced
-/// owner key it is a replaced owner's and no more. `auth-sig` itself looks
-/// at the roles in the order owner key, replaced owner keys, active key.
+/// owner key it is a replaced owner's and no more.
+///
+/// The order is this library's choice between two ids, not the service's.
+/// `auth-sig` has no order of roles: a claim holds EVERY role the record
+/// stores under its id and key, so a key stored twice under ONE id needs
+/// no choice and never meets this. Only a key under two DIFFERENT ids
+/// does: its one claim holds the roles of the one id it names.
+///
+/// What no order can do: a transaction that mixes an action an active key
+/// may send with one of `pause`, `freeze` and `proposeRecovery` has, for
+/// such a key, no single id that passes both. It takes [`ActiveFirst`]
+/// and the node refuses it; the two go in transactions of their own.
+///
+/// [`ActiveFirst`]: RoleOrder::ActiveFirst
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum RoleOrder {
     /// Owner key, active key, replaced owner keys: for a transaction with
@@ -214,11 +239,13 @@ pub enum RoleOrder {
     /// of those, so the id of the active role is the one that counts.
     #[default]
     ActiveFirst,
-    /// Owner key, replaced owner keys, active key (the service's own
-    /// order): for a transaction whose actions are ONLY `auth-sig`'s
-    /// `pause`, `freeze` and `proposeRecovery`. An active key may send
-    /// none of the three and a replaced owner key may, so the id of the
-    /// replaced owner's role is the one that counts.
+    /// Owner key, replaced owner keys, active key: for a transaction whose
+    /// actions are ONLY `auth-sig`'s `pause`, `freeze` and
+    /// `proposeRecovery`. An active key may send none of the three and a
+    /// replaced owner key may, so the id of the replaced owner's role is
+    /// the one that counts. A key that is in the replaced owner keys twice
+    /// under two ids is taken at its first entry, also where that entry
+    /// has used its one `pause` and the second has not.
     ReplacedFirst,
 }
 
