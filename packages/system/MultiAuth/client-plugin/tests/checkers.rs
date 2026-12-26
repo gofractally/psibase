@@ -5,13 +5,16 @@
 //!
 //! WHAT A PAGE IS ANSWERED (`record`). A page is also given a NAME to show
 //! for a checker: the account of the node's list of checkers that holds
-//! that code now. The list is read only where a record has a key. Where it
-//! cannot be read, the record is not answered at all: a key is never shown
-//! under a missing name as if no account held its code, and never under a
-//! guessed one. The read of the list is one function of the plugin
-//! (`current_checkers`) and is NOT BUILT: it answers that the list could
-//! not be read. The second test here is of exactly that, and is the one to
-//! change when it is built.
+//! that code now. The list is read only where a record has a key: the
+//! plugin asks the host for the bytes of the node's answer
+//! (`host::key_checkers`) and reads them through their one reader (the
+//! crate `psibase_checker_list`, by the library's wrapper). The host here
+//! answers what the file every reader is held to says a node may answer
+//! (doc/consensus/vectors/checkers.json: the file itself, no copy of its
+//! cases), a failure, and "no such method". Where the list cannot be read
+//! the record is not answered at all: a key is never shown under a
+//! missing name as if no account held its code, and never under a guessed
+//! one.
 //!
 //! WHAT A PAGE HANDS IN (`propose_set_record`). The name goes one way
 //! only. A page leaves it out, and the host reads the member all the same;
@@ -20,7 +23,8 @@
 use auth_multi_client_plugin::__dispatcher as plugin;
 use auth_multi_client_plugin::api::{Member, Record};
 use auth_multi_client_plugin::{set_record_args, PackedMember};
-use psibase_client_plugin::envelope::{Envelope, HOST, OK};
+use psibase_client_plugin::envelope::{Envelope, ERROR, HOST, OK};
+use psibase_client_plugin::host::api::args;
 use psibase_client_plugin::rt::{self, testing as broker};
 
 const APP: &str = "auth-multi";
@@ -28,13 +32,37 @@ const APP: &str = "auth-multi";
 /// A record of two accounts and no key, as `auth-multi+1` answers one.
 const ACCOUNTS_ONLY: &str = r#"{"data":{"record":{"account":"acme-llc","status":"ok","members":[{"account":"alice","checker":null,"key":null,"level":"approve","label":""},{"account":"bob","checker":null,"key":null,"level":"view","label":""}],"membersHidden":false,"invited":[],"definedBy":null,"approvalsNeeded":1,"approvers":1,"public":false,"controlNeeded":1,"lifetime":604800,"changes":1,"changed":"2026-12-14T02:15:00Z","yourLevel":"approve"}}}"#;
 
-/// The same record with a key beside the accounts: its checker as 8 bytes.
-const WITH_A_KEY: &str = r#"{"data":{"record":{"account":"acme-llc","status":"ok","members":[{"account":"alice","checker":null,"key":null,"level":"approve","label":""},{"account":null,"checker":[143,17,192,0,255,1,122,61],"key":"0aff10","level":"approve","label":"safe"}],"membersHidden":false,"invited":[],"definedBy":null,"approvalsNeeded":1,"approvers":2,"public":false,"controlNeeded":1,"lifetime":604800,"changes":2,"changed":"2026-12-14T02:15:00Z","yourLevel":"approve"}}}"#;
+/// The id of code that no case of the vector file lists: no checker
+/// account holds it.
+const HELD_BY_NOBODY: [u8; 8] = [0x8f, 0x11, 0xc0, 0x00, 0xff, 0x01, 0x7a, 0x3d];
 
-/// `record("acme-llc")` asked by the app's own view, the service's
-/// answer being `answer`: what the view is answered, and what the plugin
-/// asked of the host for it.
-fn record(request: u64, answer: &str) -> (Result<Option<Record>, String>, Vec<String>) {
+/// The same record with a key beside the accounts: its checker as the 8
+/// bytes `checker`.
+fn with_a_key(checker: &[u8; 8]) -> String {
+    let checker: Vec<String> = checker.iter().map(|byte| byte.to_string()).collect();
+    format!(
+        r#"{{"data":{{"record":{{"account":"acme-llc","status":"ok","members":[{{"account":"alice","checker":null,"key":null,"level":"approve","label":""}},{{"account":null,"checker":[{}],"key":"0aff10","level":"approve","label":"safe"}}],"membersHidden":false,"invited":[],"definedBy":null,"approvalsNeeded":1,"approvers":2,"public":false,"controlNeeded":1,"lifetime":604800,"changes":2,"changed":"2026-12-14T02:15:00Z","yourLevel":"approve"}}}}}}"#,
+        checker.join(",")
+    )
+}
+
+/// What the played host says to `key_checkers`.
+#[derive(Clone, Copy)]
+enum List<'a> {
+    /// The node's answer, as the host hands it over.
+    Bytes(&'a [u8]),
+    /// The call fails, in these words.
+    Fails(&'a str),
+}
+
+/// `record("acme-llc")` asked by the app's own view, the service's answer
+/// being `answer` and the host's to `key_checkers` being `list`: what the
+/// view is answered, and what the plugin asked of the host for it.
+fn record(answer: &str, list: List) -> (Result<Option<Record>, String>, Vec<String>) {
+    broker::reset();
+    broker::login(plugin, "alice", APP, "c0ffee");
+    broker::sent();
+    let request = 11;
     let mut asked = Vec::new();
     rt::deliver(
         Envelope {
@@ -71,6 +99,25 @@ fn record(request: u64, answer: &str) -> (Result<Option<Record>, String>, Vec<St
                         psio::to_pssz(&answer.as_bytes().to_vec()),
                     );
                 }
+                (HOST, "key_checkers") => {
+                    asked.push("key_checkers".to_string());
+                    // Asked with nothing: the call's record is empty.
+                    assert_eq!(envelope.body, psio::to_pssz(&args::key_checkers {}));
+                    match list {
+                        List::Bytes(bytes) => broker::reply(
+                            plugin,
+                            envelope.request,
+                            OK,
+                            psio::to_pssz(&bytes.to_vec()),
+                        ),
+                        List::Fails(words) => broker::reply(
+                            plugin,
+                            envelope.request,
+                            ERROR,
+                            psio::to_pssz(&words.to_string()),
+                        ),
+                    }
+                }
                 // (The service's events, followed from the login on.)
                 (HOST, "subscribe") | (HOST, "sleep") => {}
                 (to, method) => panic!("the plugin asked {to} for {method}"),
@@ -80,18 +127,86 @@ fn record(request: u64, answer: &str) -> (Result<Option<Record>, String>, Vec<St
     panic!("no answer to record");
 }
 
-fn signed_in() {
-    broker::reset();
-    broker::login(plugin, "alice", APP, "c0ffee");
-    broker::sent();
+/// The cases of doc/consensus/vectors/checkers.json: each one's name, the
+/// bytes of the answer, whether a reader takes it, and what it says (an
+/// account's number and the id of its code, in the answer's order).
+fn cases() -> Vec<(String, Vec<u8>, bool, Vec<(u64, [u8; 8])>)> {
+    let unhex = |text: &str| -> Vec<u8> {
+        (0..text.len())
+            .step_by(2)
+            .map(|at| u8::from_str_radix(&text[at..at + 2], 16).unwrap())
+            .collect()
+    };
+    let file: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../doc/consensus/vectors/checkers.json"
+    ))
+    .expect("the vector file");
+    file["cases"]
+        .as_array()
+        .expect("cases")
+        .iter()
+        .map(|case| {
+            let text = |member: &str| case[member].as_str().expect(member).to_string();
+            let taken = match text("outcome").as_str() {
+                "accepted" => true,
+                "refused" => false,
+                outcome => panic!("outcome `{outcome}`"),
+            };
+            let entries = case["entries"]
+                .as_array()
+                .map(|entries| {
+                    entries
+                        .iter()
+                        .map(|entry| {
+                            (
+                                entry["account"].as_str().unwrap().parse().unwrap(),
+                                unhex(entry["codeId"].as_str().unwrap()).try_into().unwrap(),
+                            )
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            (text("name"), unhex(&text("packed")), taken, entries)
+        })
+        .collect()
 }
 
-/// A record with no key needs no checker's name: it is answered from the
-/// service's answer alone, whether or not the list of checkers can be read.
+/// The bytes of the case of the file whose name is `name`.
+fn packed_case(name: &str) -> Vec<u8> {
+    cases()
+        .into_iter()
+        .find(|case| case.0 == name)
+        .unwrap_or_else(|| panic!("the vector has no case `{name}`"))
+        .1
+}
+
+/// The name the record's key is shown under, where the record was answered.
+fn shown(answered: Result<Option<Record>, String>) -> Result<String, String> {
+    let record = answered?.expect("a record");
+    // (The name to show is always there in what a page is answered: empty for an account.)
+    assert_eq!(record.members[0].checker_account.as_deref(), Some(""));
+    Ok(record.members[1]
+        .checker_account
+        .clone()
+        .expect("a name, or an empty one"))
+}
+
+/// What a host says where the node did not answer the list: the hosts'
+/// own words, the same in every host, each a failure of the kind `host`.
+const NOT_SAID: [&str; 3] = [
+    "host: the node did not say which code checks a key (503): service unavailable",
+    "host: the node did not say which code checks a key: its answer is not bytes (text/html)",
+    "host: the node did not say which code checks a key: it was not reached (connection refused)",
+];
+
+/// THE FAULT THIS CATCHES: the list of checkers asked of the host for a
+/// record that has no key to name a checker for (a request to the node
+/// for nothing, and a record of accounts that cannot be read while the
+/// list cannot). It is answered from the service's answer alone; the host
+/// here would fail the call, and is not asked.
 #[test]
 fn a_record_with_no_key_is_answered_without_the_list_of_checkers() {
-    signed_in();
-    let (answered, asked) = record(11, ACCOUNTS_ONLY);
+    let (answered, asked) = record(ACCOUNTS_ONLY, List::Fails(NOT_SAID[2]));
     let record = answered.unwrap().expect("a record");
     assert_eq!(asked, ["query"]);
     // (The name to show is always there in what a page is answered: empty for an account.)
@@ -109,20 +224,117 @@ fn a_record_with_no_key_is_answered_without_the_list_of_checkers() {
     assert_eq!(members, [("alice", 0, Some("")), ("bob", 0, Some(""))]);
 }
 
+/// THE FAULT THIS CATCHES: a key shown under a name the node's list does
+/// not give for its checker's id (the first account of the list that
+/// holds that code; no name where none does), a list the file says is
+/// refused taken all the same (as a shorter list or as none: the key
+/// would be shown as if no account held its code), or a list the file
+/// says is accepted refused. Each case of the file is the host's answer
+/// once for every id the file lists and once for an id it does not.
+#[test]
+fn a_key_is_shown_under_the_account_the_nodes_list_gives_for_its_checker() {
+    let cases = cases();
+    let mut ids: Vec<[u8; 8]> = cases
+        .iter()
+        .flat_map(|case| case.3.iter().map(|entry| entry.1))
+        .collect();
+    ids.sort();
+    ids.dedup();
+    assert!(ids.len() >= 3 && !ids.contains(&HELD_BY_NOBODY), "{ids:?}");
+    ids.push(HELD_BY_NOBODY);
+
+    let (mut named, mut unnamed, mut refused) = (0, 0, 0);
+    for (name, packed, taken, entries) in &cases {
+        for id in &ids {
+            let (answered, asked) = record(&with_a_key(id), List::Bytes(packed));
+            // The service once, then the host once for the list.
+            assert_eq!(asked, ["query", "key_checkers"], "{name}");
+            if !*taken {
+                let reader = psibase::Checkers::of_bytes(packed).unwrap_err();
+                assert_eq!(
+                    shown(answered),
+                    Err(format!(
+                        "the node's list of this chain's checkers cannot be read: {reader}"
+                    )),
+                    "{name}"
+                );
+                refused += 1;
+                continue;
+            }
+            let holder = entries.iter().find(|entry| entry.1 == *id);
+            let expected = holder.map_or_else(String::new, |entry| {
+                psibase::AccountNumber::new(entry.0).to_string()
+            });
+            assert_eq!(shown(answered), Ok(expected), "{name}, {id:02x?}");
+            match holder {
+                Some(_) => named += 1,
+                None => unnamed += 1,
+            }
+        }
+    }
+    // All three were there: the file was read, and not an empty one.
+    assert!(
+        named >= 8 && unnamed >= 5 && refused >= 6,
+        "{named} named, {unnamed} unnamed, {refused} refused"
+    );
+}
+
+/// THE FAULT THIS CATCHES: a refusal said in other words than the
+/// reader's, or with the account written otherwise than a person reads an
+/// account. One case of the file for each of the three refusals, by the
+/// case's name.
+#[test]
+fn a_list_the_reader_refuses_is_said_in_the_readers_words() {
+    let said = |case: &str| {
+        record(
+            &with_a_key(&HELD_BY_NOBODY),
+            List::Bytes(&packed_case(case)),
+        )
+        .0
+        .err()
+    };
+    assert_eq!(
+        said("one byte short").as_deref(),
+        Some(
+            "the node's list of this chain's checkers cannot be read: \
+             its 47 bytes are no whole number of 16-byte entries"
+        )
+    );
+    assert_eq!(
+        said("an id of 8 zero bytes").as_deref(),
+        Some(
+            "the node's list of this chain's checkers cannot be read: \
+             the id it gives `verify-r1` is 8 zero bytes, which name no code"
+        )
+    );
+    assert_eq!(
+        said("the same account twice").as_deref(),
+        Some(
+            "the node's list of this chain's checkers cannot be read: \
+             it lists `verify-r1` twice"
+        )
+    );
+}
+
 /// THE FAULT THIS CATCHES: a record with a key answered while the list of
 /// checkers could not be read, the key under an empty name. An empty name
 /// says "no checker account holds this key's code any more", which nobody
-/// read. The record is refused instead, in the read's own words.
+/// read: the empty list is a NODE's answer (no bytes: this chain has no
+/// checker of keys; the record is answered, the key under no name), and a
+/// failed call is none. The record is refused instead, in the call's own
+/// words; and a host without the call is said as that.
 #[test]
-fn a_record_with_a_key_is_not_answered_where_the_list_of_checkers_cannot_be_read() {
-    signed_in();
-    let (answered, asked) = record(12, WITH_A_KEY);
-    assert_eq!(
-        answered.err().as_deref(),
-        Some("the list of this chain's checkers could not be read")
-    );
-    // The service was asked once; nothing else was asked of the host.
-    assert_eq!(asked, ["query"]);
+fn a_record_with_a_key_is_not_answered_where_the_host_does_not_hand_over_the_list() {
+    // (The node's own empty list, for the difference.)
+    let (answered, _) = record(&with_a_key(&HELD_BY_NOBODY), List::Bytes(&[]));
+    assert_eq!(shown(answered), Ok(String::new()));
+
+    for words in NOT_SAID.into_iter().chain(["no such method: key_checkers"]) {
+        let (answered, asked) = record(&with_a_key(&HELD_BY_NOBODY), List::Fails(words));
+        assert_eq!(shown(answered), Err(words.to_string()));
+        // The service once, the host once: a list that was not read is not asked for again.
+        assert_eq!(asked, ["query", "key_checkers"]);
+    }
 }
 
 /// THE FAULT THIS CATCHES: the name a page was shown for a key's checker

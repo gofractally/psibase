@@ -463,22 +463,25 @@ pub fn name_checkers(members: &mut [Member], checkers: &psibase::Checkers) {
 
 /// THE ONE READ OF THE NODE'S LIST OF CHECKERS (`GET /common/checkers`).
 ///
-/// NOT BUILT, for want of one thing: a way to ask. A client plugin reaches
-/// the network through the host's doors of its own service and no other
-/// (`psibase_client_plugin::host::door`: `/graphql`, `/pql`,
-/// `/pql-schema`); the list is the node's answer at another path, and no
-/// call of the host hands a plugin its bytes. The bytes have ONE reader,
-/// the library's (`psibase::Checkers::of_bytes`), which this plugin
-/// links: once a host hands them over, this is that call on them and
-/// nothing beside it. No second reader is written here.
+/// The host hands over the bytes of the node's answer and reads nothing
+/// of them (`host::key_checkers`: one request a call, as nobody, nothing
+/// kept). They have ONE reader, the crate `psibase_checker_list`; the
+/// library's `psibase::Checkers::of_bytes`, which this plugin links, is
+/// that reader with the library's types. It is called here, and nothing
+/// else in this plugin reads those bytes.
 ///
-/// Until then the list cannot be read and this says so: a record with a
-/// key is not answered, and no key's checker is shown under a guessed
-/// name, or as if no account held its code.
+/// A call that fails (the node could not be read; a host without the
+/// call) fails this in the call's own words, and an answer the reader
+/// refuses fails it in the reader's: then a record with a key is not
+/// answered, and no key's checker is shown under a guessed name, or as if
+/// no account held its code.
 async fn current_checkers() -> Result<psibase::Checkers> {
-    Err(Error::new(
-        "the list of this chain's checkers could not be read",
-    ))
+    let answer = host::key_checkers().await?;
+    psibase::Checkers::of_bytes(&answer).map_err(|why| {
+        Error::new(format!(
+            "the node's list of this chain's checkers cannot be read: {why}"
+        ))
+    })
 }
 
 /// THE RULE OF A NEW SHARED ACCOUNT'S NAME, as the services enforce it on

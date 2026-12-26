@@ -450,6 +450,11 @@ crate::interface! {
         /// The number of the account registered under exactly `spelling`;
         /// none if there is none. Use [`account_of`].
         fn account_of(spelling: String) -> Option<u64>;
+        // ---- which code checks the chain's keys (see [`key_checkers`]);
+        // a host without it answers "no such method" ----
+        /// The body of the node's `GET /common/checkers`, as the node gave
+        /// it. Use [`key_checkers`].
+        fn key_checkers() -> Vec<u8>;
     }
 }
 
@@ -1190,6 +1195,45 @@ pub fn account_of(spelling: &str) -> Call<Option<AccountNumber>> {
 
 fn account_of_result(bytes: &[u8]) -> psio::pssz::PsszResult<Option<AccountNumber>> {
     psio::from_pssz::<Option<u64>>(bytes).map(|number| number.map(AccountNumber::new))
+}
+
+/// WHICH CODE CHECKS THE KEYS OF THIS CHAIN NOW: the body of the node's
+/// `GET /common/checkers`, exactly as the node gave it. A key is kept with
+/// the id of the code that checks it, 8 bytes, and never with an account;
+/// this is the one way from such an id to the checker account that holds
+/// the code now, for a name a person reads.
+///
+/// The answer is BYTES, packed as [`read_file`]'s are, and the host does
+/// not read them: 16 for each entry (the account's number, least
+/// significant byte first, then the id). The one reader of them is the
+/// crate `psibase_checker_list` (`of_bytes`), which the plugin links; it
+/// takes the answer whole or refuses it whole. This runtime does not link
+/// it: a plugin that asks nothing of the kind does not carry it.
+///
+/// The host makes one request to the node for each call, as nobody, and
+/// keeps nothing: asked again, it reads again. The call FAILS where the
+/// node did not answer with status 200 and the content type
+/// `application/octet-stream`. Every failure of this call is of the kind
+/// [`crate::kind::HOST`], in the host's words, which are the same in
+/// every host:
+///
+/// - `the node did not say which code checks a key (<status>): <the
+///   node's words>`;
+/// - `the node did not say which code checks a key: its answer is not
+///   bytes (<content type>)`;
+/// - `the node did not say which code checks a key: it was not reached
+///   (<why>)`.
+///
+/// "Could not be read" is never answered as an empty list. No bytes with
+/// status 200 and that content type ARE an answer, the node's own: the
+/// empty list, which says the chain has no checker of keys. The reader
+/// takes it as that.
+///
+/// A host without the call answers "no such method"
+/// ([`crate::Error::is_unknown_method`]): then which account holds an id
+/// cannot be said, and whoever needs it fails in those words.
+pub fn key_checkers() -> Call<Vec<u8>> {
+    proxy().key_checkers()
 }
 
 /// A GraphQL query of the plugin's own service: the answer's text (JSON).

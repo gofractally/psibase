@@ -496,6 +496,7 @@ name = "auth-sig-client-plugin"
 version = "0.29.0"
 dependencies = [
  "auth-sig-client-api",
+ "psibase_checker_list",
  "psibase_client_plugin",
  "psio",
 ]
@@ -4462,6 +4463,7 @@ dependencies = [
  "percent-encoding",
  "pkcs8",
  "psibase-rust-workspace-hack",
+ "psibase_checker_list",
  "psibase_code",
  "psibase_macros",
  "psibase_names",
@@ -4648,6 +4650,10 @@ dependencies = [
  "psibase_client_plugin",
  "psio",
 ]
+
+[[package]]
+name = "psibase_checker_list"
+version = "0.29.0"
 
 [[package]]
 name = "psibase_client_plugin"

@@ -127,9 +127,10 @@ async fn read_records(asked: Asked<'_>) -> Result<Vec<Record>> {
 
 // ------------------------------------------------ a key's checker, by name
 
-/// One entry of the node's list of checkers (`GET /common/checkers`): an
-/// account's number, and the id of the code that account holds now.
-pub type Checker = (u64, [u8; 8]);
+/// One entry of the node's list of checkers (`GET /common/checkers`), as
+/// the list's one reader gives it: an account's number, and the id of the
+/// code that account holds now.
+pub use psibase_checker_list::Entry as Checker;
 
 /// The account of `checkers` that holds the code of the id `checker` now:
 /// the first entry with that id, in the list's order (two accounts may
@@ -138,38 +139,34 @@ pub type Checker = (u64, [u8; 8]);
 pub fn checker_account(checkers: &[Checker], checker: &[u8; 8]) -> Option<u64> {
     checkers
         .iter()
-        .find(|(_, id)| id == checker)
-        .map(|(account, _)| *account)
+        .find(|entry| &entry.code_id == checker)
+        .map(|entry| entry.account)
 }
 
 /// THE ONE READ OF THE NODE'S LIST OF CHECKERS (`GET /common/checkers`).
 ///
-/// NOT BUILT, and what stops it is the way to the bytes, not their
-/// reader. A client plugin is handed its own service's query doors and
-/// nothing else (`psibase_client_plugin::host`): no call of the runtime
-/// gets `/common/checkers` from the node, so the bytes never arrive
-/// here. That answer has ONE reader, the library's
-/// (`psibase::Checkers::of_bytes`, rust/psibase/src/checkers.rs), and a
-/// second one is not written here: when the runtime has a call that hands
-/// those bytes over, this function gives them to that reader and returns
-/// its entries. Until then the list cannot be read and this says so: a
-/// record with a key is not answered, and no key's checker is shown under
-/// a guessed name.
+/// The host hands over the bytes of the node's answer and reads nothing
+/// of them (`host::key_checkers`: one request a call, as nobody, nothing
+/// kept). They have ONE reader, the crate `psibase_checker_list`, which
+/// the library wraps for its own types (`psibase::Checkers::of_bytes`)
+/// and which this module links as it is: the crate has no dependencies,
+/// so the module stays built for wasm32-unknown-unknown with no chain
+/// crate in it. The reader is called here, and nothing else in this
+/// plugin reads those bytes.
 ///
-/// HOW THE READER IS REACHED THEN. This module is built for
-/// wasm32-unknown-unknown with no chain crate in it, and imports `psi`
-/// alone. With the library linked in for that target it builds, but
-/// imports four functions of the JavaScript binding layer as well
-/// (`__wbindgen_placeholder__`, `__wbindgen_externref_xform__`: the
-/// library's random numbers and clock on that target), which no host of
-/// a client plugin supplies. So either this plugin is built for
-/// wasm32-wasip1 with the library in it, as the client plugins that pack
-/// actions are, or the reader moves into a crate with no dependencies
-/// that the library and this plugin both use. It is not copied here.
-async fn current_checkers() -> Result<Vec<Checker>> {
-    Err(Error::new(
-        "the list of this chain's checkers could not be read",
-    ))
+/// A call that fails (the node could not be read; a host without the
+/// call) fails this in the call's own words, and an answer the reader
+/// refuses fails it in the reader's: then a record with a key is not
+/// answered, and no key's checker is shown under a guessed name, or as if
+/// no account held its code.
+pub async fn current_checkers() -> Result<Vec<Checker>> {
+    let answer = host::key_checkers().await?;
+    psibase_checker_list::of_bytes(&answer).map_err(|why| {
+        Error::new(format!(
+            "the node's list of this chain's checkers cannot be read: {}",
+            why.words(AccountNumber::new)
+        ))
+    })
 }
 
 // --------------------------------------------- what a screen is told of it

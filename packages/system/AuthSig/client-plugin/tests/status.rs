@@ -4,8 +4,9 @@
 //! account holds which code now) to `Status`.
 //!
 //! Nothing here asks anything. The read of the record and the read of the
-//! list are each one function of the plugin, and neither is built yet
-//! (`src/lib.rs`: `read_records`, `current_checkers`).
+//! list are each one function of the plugin (`src/lib.rs`): the first is
+//! not built yet (`read_records`); the second (`current_checkers`) is
+//! played against a host in `tests/checkers.rs`.
 
 use auth_sig_client_plugin::{
     checker_account, ending, is_account, key_info, status_about, status_of, Checker,
@@ -28,11 +29,17 @@ const HELD_BY_NOBODY: [u8; 8] = [0x8f, 0x11, 0xc0, 0x00, 0xff, 0x01, 0x7a, 0x3d]
 /// The node's list of checkers, as the library's reader hands it on: each an account's number and the
 /// id of the code it holds now.
 fn checkers() -> Vec<Checker> {
-    vec![
-        (number("verify-k1"), K1_NOW),
-        (number("verify-r1"), R1_NOW),
-        (number("verify-br1"), R1_NOW),
+    [
+        ("verify-k1", K1_NOW),
+        ("verify-r1", R1_NOW),
+        ("verify-br1", R1_NOW),
     ]
+    .into_iter()
+    .map(|(account, code_id)| Checker {
+        account: number(account),
+        code_id,
+    })
+    .collect()
 }
 
 const OWNER_PEM: &str = "-----BEGIN PUBLIC KEY-----\nMFYwEAYHKoZIzj0CAQYFK4EEAAoDQgAEHfCglbuqz6n+ysTLRhqIf3+BziueBbJ+\nN42UDhwqRzhXtm4RoiQRfRUA9brlNtpV29V53XxiR3VVikX0Ii0D2g==\n-----END PUBLIC KEY-----\n";
