@@ -27,7 +27,8 @@ namespace psibase
       /// keeps it and does nothing else; the socket is closed as it ever
       /// is (x-http: `send` with this flag does both).
       ///
-      /// The node refuses, and the call aborts, in these words:
+      /// The node refuses, and the call aborts, in these words. The checks
+      /// are made in this order and the first that fails is the one said:
       /// - a payload of fewer than 2 bytes: `closePayloadHasNoCode`;
       /// - a code outside 4000 to 4999, the range a protocol leaves to
       ///   those who use it: `closeCodeIsNotAServices`;
@@ -35,10 +36,20 @@ namespace psibase
       ///   `closeReasonIsNotText`.
       ///
       /// What the client is sent:
-      /// - If the node closes the socket for a reason of its own first (a
-      ///   subscriber that is too slow, 1008; one too many, 1013), the
-      ///   node's code and reason are what is written.
+      /// - the node's own code and reason where the node has set them by
+      ///   the time the frame is written (a subscriber that is too slow,
+      ///   1008; one too many, 1013), whether before the service gave its
+      ///   payload or after;
+      /// - else what the service gave, also when it is the node that asks
+      ///   for the close and has no code of its own;
+      /// - else 1000 and no reason.
       /// - A second payload replaces the first.
+      /// - A payload given after the socket's close was asked (the node
+      ///   has told the socket to close: the run that closed it has ended,
+      ///   or the node closes it for its own reasons) is checked like any
+      ///   other and NOT KEPT. A service's own close is asked when its run
+      ///   ends, so within the run that closes a socket the last payload
+      ///   is the one written.
       /// - Every message the socket had accepted is written before the
       ///   close frame, as for any close.
       static constexpr std::uint32_t close = 8;

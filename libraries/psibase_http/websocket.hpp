@@ -125,6 +125,14 @@ namespace psibase::http
 
       void onClose(const std::optional<std::string>& message) noexcept override
       {
+         {
+            // The socket's close is asked here, once, however it comes
+            // about. What a service gives for the close frame from now on
+            // is not kept (keepClosePayload). The state does not say this:
+            // it stays normal until the job posted below has run.
+            std::lock_guard l{mutex};
+            closeAsked = true;
+         }
          impl->close(shared_from_this());
       }
       void onLock(CloseLock&& l) override { impl->onLock(std::move(l), shared_from_this()); }
@@ -137,6 +145,15 @@ namespace psibase::http
       // accepted. A second payload replaces the first. The node's own code
       // and reason (uiTooSlow) are written in place of the service's
       // whenever the node has set them by then.
+      //
+      // The three checks are made in this order, length, code, reason, and
+      // the first that fails is the one said. They are made for every
+      // payload, also for one that is not kept.
+      //
+      // A payload given after the socket's close was asked (onClose), or
+      // when the socket has failed, is checked and NOT KEPT: what the
+      // frame carries is settled when the close is asked, and does not
+      // depend on how far the close has come when a late payload arrives.
       void keepClosePayload(std::span<const char> payload)
       {
          if (payload.size() < 2)
@@ -150,6 +167,8 @@ namespace psibase::http
          if (reason.size() > maxCloseReason || !psio::utf8_spec::validate(reason).ok())
             abortMessage(closeReasonIsNotText);
          std::lock_guard l{mutex};
+         if (closeAsked || state != StateType::normal)
+            return;
          serviceClose = ServiceClose{code, std::string{reason.begin(), reason.end()}};
       }
       void send(Writer&, std::span<const char> data, std::uint32_t flags) override
@@ -602,6 +621,9 @@ namespace psibase::http
          std::string   reason;
       };
       std::optional<ServiceClose> serviceClose;
+      // The socket's close has been asked (onClose): nothing is kept for
+      // the close frame any more. Guarded by the mutex.
+      bool closeAsked = false;
       //
       std::function<void(const std::error_code&, std::vector<char>&&)> readCallback;
    };
@@ -740,14 +762,20 @@ namespace psibase::http
          boost::beast::websocket::close_reason reason{code};
          {
             std::lock_guard l{self->mutex};
-            // What the socket's service gave for this frame
+            // What the frame carries: the node's own code and reason where
+            // the node has set them; else what the socket's service gave
+            // for this frame; else `code` (1000) and no reason. A close
+            // the node asks for itself without a code of its own carries
+            // what the service gave.
             if (self->serviceClose)
             {
                reason.code   = self->serviceClose->code;
                reason.reason = self->serviceClose->reason;
             }
-            // ... unless the node closes the socket for a reason of its
-            // own: then the node's is what the client is told
+            // The node's own. uiTooSlow is the one place that sets them,
+            // and it sets the two together (1008 "too slow", 1013 "too
+            // many subscribers"): the frame never carries the node's code
+            // with the service's reason, or the other way about.
             if (!self->closeReason.empty())
                reason.reason = self->closeReason;
             if (self->uiCloseCode)
