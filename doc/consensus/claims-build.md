@@ -699,7 +699,7 @@ a key in an `auth-multi` record that this build of the service wrote (nothing ma
 before it is carried over: this set starts on a new chain), not of these two (nor of a
 key in a definer's answer to `auth-multi`, below).
 
-**`auth-multi`: THE SERVICE IS BUILT AND RUN BY THE NODE'S TESTS (8 to 14 below); ITS
+**`auth-multi`: THE SERVICE IS BUILT AND RUN BY THE NODE'S TESTS (8 to 15 below); ITS
 CLIENTS HAVE NOT MOVED.** A member that is a key is stored as a whole claim
 (`Member.key`), and a transaction's claim counts for it where the two are equal. Before
 this part `setRecord` checked only the length of the key's bytes, and the clients form
@@ -745,6 +745,15 @@ could be made for on purpose ("Before it joins"). The rule, as the service has i
   those of its other members (`claims_meet`: the answer is no, not an abort, so an
   account that has this one as a member is still decided by its other members). The
   approvals of a proposal are of members that are accounts and are counted as before.
+- A CLAIM A TRANSACTION CARRIES TWICE IS ONE CLAIM. FOUND while that mend was built, and
+  by reading there before this set (seen by a run against the module of that mend):
+  nothing refuses a transaction that lists one claim twice (the node checks each claim
+  with its proof, and the one proof serves both), and the service paired the claims
+  with the members as they were listed. So where two members that are accounts answer
+  to one key (or one member is the key and another an account with that key), its one
+  holder listed the claim twice and was two approvals, for a send and for the control
+  rule. `claims_meet` now takes each claim once. (The same key under two ids is two
+  claims still: next.)
 - ONE KEY, TWO IDS, WHERE THE MEMBERS ARE ACCOUNTS: FOUND by reading while that mend was
   built; NOT SETTLED, not built, shown by no test. The service counts each claim for one
   member, and counts two members' approvals of a proposal once where one key brought
@@ -884,7 +893,7 @@ services).
    `a_proof_is_checked_against_the_block_the_transaction_names`,
    `auth_sig_keys_and_the_states_of_an_account`, signed the same way.
 
-`auth-multi` (8 to 14), on a chain with the Rust `transact`, `accounts`, `setcode` and
+`auth-multi` (8 to 15), on a chain with the Rust `transact`, `accounts`, `setcode` and
 verify services. What the service calls beside those has no stored module and is stood
 in by a module that answers one packed value: `roles`, the registry it tells an
 account's members to (it answers who was told before: nobody), and a definer (it answers
@@ -942,6 +951,11 @@ one set of members to every `authSet`).
     that answers the same without the second of the two, the key approves. Then
     `verify-k1` is given other code, and the stored key named again under the id of
     that code, beside itself, is refused. Nothing of it is stored or held.
+15. `auth_multi_counts_a_claim_a_transaction_carries_twice_once`. Three accounts under
+    the service are the members of a team that needs two of them; the first two have the
+    same key. That key's claim is one approval, also where the transaction lists it
+    twice (the node takes both proofs), for an ordinary action and for a change of the
+    record. With the third member's key it is two, also where it is listed twice.
 
 How each of 8 to 13 was seen to fail (14 and the fourth key of 12: after them). Run
 against the module built from the service as
@@ -960,7 +974,8 @@ answer that holds it twice approved by the key it holds once, and became the rec
 stored key was taken a second time under the id of the code held now. The fourth key of
 12 did NOT fail there: the id was asked for the key's own type from the start. It fails
 where a fault is put into the service that asks whether the id is that of ANY checker's
-code, of whatever type of key.
+code, of whatever type of key. 15 was run against the module before its mend (the one of
+14): the claim listed twice approved as two members.
 
 How each was seen to fail. 1, 2 and 7 failed on the services as they were before this
 part (a checker that returned nothing: `the claim's code did not accept the proof`; a key
@@ -1021,7 +1036,8 @@ The stored modules were rebuilt in the commits that changed their sources (each
 machine that built it. With `auth-multi`'s part: `auth-multi` 305,811 bytes (299,827
 built from the service as it was), new among the stored modules
 (`packages/system/MultiAuth/service/build.sh`); no folder path either. With the second
-reading's mend of it (one key, one member): 306,074.
+reading's mend of it (one key, one member): 306,074. With a claim listed twice taken
+once: 306,327.
 
 ### 3.4 The signers (the browser's and the terminal's hosts)
 

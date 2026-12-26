@@ -7169,3 +7169,126 @@ fn auth_multi_refuses_one_key_as_two_members_whatever_code_each_names() {
     assert_eq!(members_of(&chain, DEFINED), Some((Vec::new(), Some(account("def-once")))));
     assert!(!held(&chain, "auth-multi", &r1_hash) && !held(&chain, "auth-multi", &second_hash));
 }
+
+/// `auth-multi`'s `Invite`: one person an account invites
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
+struct MultiInvite {
+    person: AccountNumber,
+    /// 3: may approve
+    level: u8,
+    label: String,
+}
+
+// EACH CLAIM COUNTS FOR ONE MEMBER, AND A CLAIM A TRANSACTION CARRIES TWICE
+// IS ONE CLAIM: a key two members share is one approval, however often the
+// transaction carries its claim. FAULT (found by reading while the mend
+// above was built; before this change): the claims were paired with the
+// members as the transaction listed them, and nothing refuses a
+// transaction that lists one claim twice (the proof is the same bytes
+// twice). So where two members that are accounts answered to one key, its
+// one holder sent that key's claim twice and was two approvals.
+#[test]
+fn auth_multi_counts_a_claim_a_transaction_carries_twice_once() {
+    let (first, shared, other) = (k1_key(66), k1_key(67), k1_key(68));
+    let (mut chain, mut now) = multi_chain("auth-multi-claim-twice", Vec::new());
+    let mut nonce = 0u32;
+    const TEAM: &str = "team";
+    const ONE: &str = "memberone";
+    const TWO: &str = "membertwo";
+    const THREE: &str = "memberthree";
+    let k1 = genesis_id(VERIFY_K1_WASM);
+    let by_k1 = id_number(k1);
+    let account_member = |name: &str| MultiMember {
+        account: Some(account(name)),
+        key: None,
+        level: 3,
+        label: String::new(),
+    };
+
+    // Three accounts under the service, each with one key: the first two
+    // with THE SAME key
+    for (name, key) in [(ONE, &shared), (TWO, &shared), (THREE, &other)] {
+        multi_team(&mut chain, &mut now, name, &[key_member(k1, &key.spki)], 1);
+    }
+    // A team of the three, two of them needed. (An account becomes a
+    // member by an invite it accepts; the team's first key leaves.)
+    multi_team(&mut chain, &mut now, TEAM, &[key_member(k1, &first.spki)], 1);
+    let invites: Vec<MultiInvite> = [ONE, TWO, THREE]
+        .iter()
+        .map(|name| MultiInvite {
+            person: account(name),
+            level: 3,
+            label: String::new(),
+        })
+        .collect();
+    assert_eq!(
+        run_naming(
+            &mut chain,
+            &mut now,
+            &mut nonce,
+            by_k1,
+            action(TEAM, "auth-multi", "inviteMembers", psio::to_pssz(&(account(TEAM), invites))),
+            &[&first]
+        ),
+        (Ok(()), Ok(Vec::new()))
+    );
+    for name in [ONE, TWO, THREE] {
+        let accepted = by_itself(
+            &mut chain,
+            &mut now,
+            action(name, "auth-multi", "acceptInvite", psio::to_pssz(&(account(TEAM),))),
+        );
+        assert_eq!(accepted, Ok(Vec::new()));
+    }
+    let three = vec![account_member(ONE), account_member(TWO), account_member(THREE)];
+    assert_eq!(
+        run_naming(&mut chain, &mut now, &mut nonce, by_k1, set_record(TEAM, &three, 2), &[&first]),
+        (Ok(()), Ok(Vec::new()))
+    );
+    assert_eq!(
+        multi_record(&chain, TEAM).map(|record| (record.members, record.needed, record.control)),
+        Some((three, 2, 2))
+    );
+
+    let no = not_approved(TEAM, "accounts", "getAuthOf");
+    // The shared key is the first member's and the second's, and is one
+    // approval
+    assert_eq!(
+        run_naming(&mut chain, &mut now, &mut nonce, by_k1, asks_its_auth(TEAM), &[&shared]),
+        (Ok(()), no.clone())
+    );
+    // THE FAULT: its claim carried twice. The node takes both proofs (they
+    // are the same bytes); it is still one key and one approval.
+    assert_eq!(
+        run_naming(&mut chain, &mut now, &mut nonce, by_k1, asks_its_auth(TEAM), &[&shared, &shared]),
+        (Ok(()), no.clone())
+    );
+    // The same for the control rule
+    assert_eq!(
+        run_naming(
+            &mut chain,
+            &mut now,
+            &mut nonce,
+            by_k1,
+            set_record(TEAM, &[account_member(ONE)], 1),
+            &[&shared, &shared]
+        ),
+        (Ok(()), not_approved(TEAM, "auth-multi", "setRecord"))
+    );
+    // Two keys are two approvals, also where one of them is carried twice
+    assert_eq!(
+        run_naming(&mut chain, &mut now, &mut nonce, by_k1, asks_its_auth(TEAM), &[&shared, &other]),
+        (Ok(()), taken_as_multi())
+    );
+    assert_eq!(
+        run_naming(
+            &mut chain,
+            &mut now,
+            &mut nonce,
+            by_k1,
+            asks_its_auth(TEAM),
+            &[&shared, &shared, &other]
+        ),
+        (Ok(()), taken_as_multi())
+    );
+}

@@ -59,7 +59,8 @@
 //!   that satisfy enough Approve members. A key member is satisfied by
 //!   its own claim. An account member is satisfied by one claim its own
 //!   auth service accepts for it. EACH CLAIM COUNTS FOR ONE MEMBER: a key
-//!   two members share does not count twice.
+//!   two members share does not count twice. (A claim the transaction
+//!   carries twice is one claim.)
 //!
 //! `checkAuthSys` says yes in exactly those two cases. A View or Propose
 //! member gets no. A transaction with no sufficient claims is accepted
@@ -1224,7 +1225,17 @@ pub mod service {
         if stack.is_empty() {
             unsafe { QUESTIONS = 0 }
         }
-        let claims = &claims[..claims.len().min(MAX_CLAIMS)];
+        // A CLAIM THE TRANSACTION CARRIES TWICE IS ONE CLAIM. (Nothing
+        // refuses a transaction that lists a claim twice, and the one
+        // proof serves both. Paired as they are listed, the two would
+        // each meet another of two members that answer to one key.)
+        let mut once: Vec<&Claim> = Vec::new();
+        for claim in &claims[..claims.len().min(MAX_CLAIMS)] {
+            if !once.contains(&claim) {
+                once.push(claim);
+            }
+        }
+        let claims = once;
         let approvers: Vec<&Member> = set
             .members
             .iter()
@@ -1245,7 +1256,7 @@ pub mod service {
             claims.len(),
             needed,
             &mut |member, claim| {
-                let (member, claim) = (approvers[member], &claims[claim]);
+                let (member, claim) = (approvers[member], claims[claim]);
                 if let Some(key) = &member.key {
                     // The claim is the member's where the two are equal:
                     // the same 8 bytes and the same key. A stored key was
