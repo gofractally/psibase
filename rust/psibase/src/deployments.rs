@@ -44,10 +44,11 @@ impl Deployment {
 /// with its lowest 8 bits made zero). No name's spelling is one of them;
 /// 1 to 255 have a text all the same, the sub-numbers of the null primary
 /// (`#aaaaaaaaaaaaa+1` to `#aaaaaaaaaaaaa+255`). A node refuses a code row
-/// and a row of code entries of such a number where either is written, so
-/// no state holds one; [`Leaf::of_rows`] gives such a number no leaf
-/// whatever rows it is handed, and bytes under the leaf's key of one are
-/// no leaf's row ([`Leaf::of_row`]).
+/// and a row of code entries of such a number where a block or a state
+/// delta writes either, so neither leaves one; a snapshot's rows are held
+/// only by the signed hash of the whole state. [`Leaf::of_rows`] gives
+/// such a number no leaf whatever rows it is handed, and bytes under the
+/// leaf's key of one are no leaf's row ([`Leaf::of_row`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Leaf {
     pub account: u64,

@@ -266,8 +266,10 @@ fn named(account: &str) -> u64 {
 /// the highest, and in between (256 is the first number that is an
 /// account, 257 and 511 its sub-numbers 1 and 255); and the numbers 0, 1
 /// and 255, whose primary is 0: no account. Each of those three is given
-/// a code row here and has no leaf (no state holds such a row: the write
-/// checks refuse it, `a_code_row_of_no_account_is_refused_at_the_write`).
+/// a code row here and has no leaf. (No block and no state delta leaves
+/// such a row: the write checks refuse it,
+/// `a_code_row_of_no_account_is_refused_at_the_write`. A snapshot's rows
+/// are held only by the signed hash of the whole state.)
 fn forms() -> Vec<Form> {
     let code = |fill: u8, vm_type: u8, vm_version: u8| Some(([fill; 32], vm_type, vm_version));
     let form = |name, account: &'static str, code, entries: &[(u8, u8)]| Form {
@@ -425,8 +427,9 @@ fn made() -> Value {
             "the row, and hash is the SHA-256 of hashed.",
             "An account whose primary is 0 is no account: the numbers 0 to 255 (the primary is the",
             "number with its lowest 8 bits made zero). The cases account 0, account 1 and account",
-            "255 are given a code row and have no leaf. No state holds such a row: a node refuses",
-            "it where it is written.",
+            "255 are given a code row and have no leaf. No block and no state delta leaves such a",
+            "row: a node refuses it where either writes it. A snapshot's rows are held only by the",
+            "signed hash of the whole state.",
             "trees: the tree of the leaves of the cases named: the root a block header carries and",
             "every row of native table 33, in key order.",
         ],

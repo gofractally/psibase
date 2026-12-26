@@ -232,11 +232,13 @@ mod tx_cache;
 ///   there. A LEAF EXISTS ONLY WHILE A ROW OF ITS ACCOUNT DOES: an account
 ///   has a leaf exactly while it has a code row with a hash (table 2) or a
 ///   row of code entries (table 34). (A number whose primary is 0 is no
-///   account and has neither row: the node refuses both where they are
-///   written.) A service's action writes both rows through the counted
-///   write; the code rows of the first block's own services are written by
-///   the node and are in the prealloc, as every row of genesis is. For each
-///   such account the tree holds at most two rows, each of a fixed largest
+///   account and has no leaf whatever rows it has; the node refuses both
+///   rows of one where a block or a state delta writes them, and a
+///   snapshot's rows are held only by the signed hash of the whole state.)
+///   A service's action writes both rows through the counted write; the
+///   code rows of the first block's own services are written by the node
+///   and are in the prealloc, as every row of genesis is. For each account
+///   that has a leaf the tree holds at most two rows, each of a fixed largest
 ///   size: the leaf's row (a key of 12 bytes; a value of 66 bytes and 33
 ///   more for each entry of a kind above 1, so at most 66 + 254 * 33 =
 ///   8,448) and a fork (a key of 12 bytes, a value of 82): N leaves have
