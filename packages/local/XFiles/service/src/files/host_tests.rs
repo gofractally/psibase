@@ -7,10 +7,11 @@
 //! file by name, and refuse when a test tells them to. As on the node
 //! (`rust/node/psinode-native/src/file_store.rs`), an append that fails
 //! may have written a part, and a commit that fails leaves the pending
-//! file where it is.
+//! file where it is; and a name the node does not take (`valid_name`
+//! there) is refused.
 #![allow(non_snake_case)]
 
-use super::{name, read, store};
+use super::{name, read, store, Pending};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
@@ -32,12 +33,24 @@ unsafe fn text(pointer: *const u8, length: u32) -> String {
     String::from_utf8(std::slice::from_raw_parts(pointer, length as usize).to_vec()).unwrap()
 }
 
+/// The node's rule for a file's name: 1 to 128 lower-case letters or digits.
+fn valid(name: &str) -> bool {
+    (1..=128).contains(&name.len())
+        && name
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+}
+
 #[no_mangle]
 unsafe extern "C" fn fileAppend(n: *const u8, n_len: u32, data: *const u8, len: u32) -> i32 {
     let data = std::slice::from_raw_parts(data, len as usize);
+    let name = text(n, n_len);
+    if !valid(&name) {
+        return -1;
+    }
     NODE.with_borrow_mut(|node| {
         let fails_after = node.append_fails_after.take();
-        let file = node.pending.entry(text(n, n_len)).or_default();
+        let file = node.pending.entry(name).or_default();
         match fails_after {
             Some(written) => {
                 file.extend_from_slice(&data[..written.min(data.len())]);
@@ -54,6 +67,9 @@ unsafe extern "C" fn fileAppend(n: *const u8, n_len: u32, data: *const u8, len: 
 #[no_mangle]
 unsafe extern "C" fn fileCommit(p: *const u8, p_len: u32, n: *const u8, n_len: u32) -> i32 {
     let (pending, name) = (text(p, p_len), text(n, n_len));
+    if !valid(&pending) || !valid(&name) {
+        return -1;
+    }
     NODE.with_borrow_mut(|node| {
         if node.commit_fails || !node.pending.contains_key(&pending) {
             return -1;
@@ -68,6 +84,9 @@ unsafe extern "C" fn fileCommit(p: *const u8, p_len: u32, n: *const u8, n_len: u
 #[no_mangle]
 unsafe extern "C" fn fileRemove(n: *const u8, n_len: u32, pending: u32) -> i32 {
     let name = text(n, n_len);
+    if !valid(&name) {
+        return -1;
+    }
     NODE.with_borrow_mut(|node| {
         let from = if pending != 0 {
             &mut node.pending
@@ -85,6 +104,9 @@ unsafe extern "C" fn fileRemove(n: *const u8, n_len: u32, pending: u32) -> i32 {
 #[no_mangle]
 unsafe extern "C" fn fileSize(n: *const u8, n_len: u32, pending: u32) -> i64 {
     let name = text(n, n_len);
+    if !valid(&name) {
+        return -1;
+    }
     NODE.with_borrow(|node| {
         let from = if pending != 0 {
             &node.pending
@@ -98,6 +120,9 @@ unsafe extern "C" fn fileSize(n: *const u8, n_len: u32, pending: u32) -> i64 {
 #[no_mangle]
 unsafe extern "C" fn fileRead(n: *const u8, n_len: u32, at: u64, dest: *mut u8, room: i32) -> i64 {
     let name = text(n, n_len);
+    if !valid(&name) {
+        return -1;
+    }
     NODE.with_borrow(|node| {
         let Some(data) = node.files.get(&name) else {
             return -1;
@@ -163,4 +188,58 @@ fn a_block_is_stored_once_and_a_left_over_attempt_is_not_continued() {
     assert!(store(&id, b"other bytes under the same name"));
     assert_eq!(read(&id), Some(block));
     assert_eq!(pending(), NONE);
+}
+
+// gofractally/psibase#3353: the node runs requests on several threads, and
+// two of them store one block at the same time. Here the steps of the two
+// stores are taken by hand, in the order that put two copies of the block
+// under the block's name.
+#[test]
+fn two_stores_of_one_block_at_once_store_exactly_the_block() {
+    let (id, block) = ([4u8; 32], b"a block".to_vec());
+    let final_name = name('b', &id);
+    let mut a = Pending::new(&id);
+    let mut b = Pending::new(&id);
+    assert!(a.append(&block));
+    assert!(b.append(&block));
+    let first = a.commit(&final_name);
+    // (the block is there by now: the node drops the second file, and says yes)
+    let second = b.commit(&final_name);
+    assert_eq!(read(&id), Some(block), "the file under the block's name");
+    assert!(first && second, "both stores of the block");
+    assert_eq!(pending(), NONE);
+}
+
+/// One store's append writes a part of the block and is refused, while
+/// another store of the same block is under way. The one that failed
+/// ends (its pending file is dropped) before the other commits, or after.
+fn one_of_two_stores_fails_part_way(id: [u8; 32], ends_first: bool) {
+    let block = b"a block".to_vec();
+    let final_name = name('b', &id);
+    let mut a = Pending::new(&id);
+    let mut b = Pending::new(&id);
+    NODE.with_borrow_mut(|node| node.append_fails_after = Some(3));
+    assert!(!a.append(&block));
+    assert!(b.append(&block));
+    let committed = if ends_first {
+        drop(a);
+        b.commit(&final_name)
+    } else {
+        let committed = b.commit(&final_name);
+        drop(a);
+        committed
+    };
+    assert_eq!(read(&id), Some(block), "the file under the block's name");
+    assert!(committed, "the store that nothing refused");
+    assert_eq!(pending(), NONE);
+}
+
+#[test]
+fn a_store_that_failed_part_way_and_ended_does_not_take_the_file_of_another() {
+    one_of_two_stores_fails_part_way([5u8; 32], true);
+}
+
+#[test]
+fn a_store_that_failed_part_way_leaves_no_part_in_the_block_of_another() {
+    one_of_two_stores_fails_part_way([6u8; 32], false);
 }

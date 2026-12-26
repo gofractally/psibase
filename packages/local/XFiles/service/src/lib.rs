@@ -668,8 +668,10 @@ mod files {
     }
 
     impl Pending {
-        /// What an interrupted attempt left under the name is not continued.
-        fn new(name: String) -> Pending {
+        /// The pending file of a store of the block `digest`. What an
+        /// interrupted attempt left under the name is not continued.
+        fn new(digest: &[u8; 32]) -> Pending {
+            let name = name('p', digest);
             unsafe { fileRemove(name.as_ptr(), name.len() as u32, 1) };
             Pending {
                 name,
@@ -718,7 +720,7 @@ mod files {
         if size(&final_name).is_some() {
             return true;
         }
-        let mut pending = Pending::new(name('p', digest));
+        let mut pending = Pending::new(digest);
         pending.append(data) && pending.commit(&final_name)
     }
 
