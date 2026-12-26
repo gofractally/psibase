@@ -273,6 +273,34 @@ namespace SystemService
       };
       PSIO_REFLECT(RecoveryRequest, account, id, owner, active, signedBy, time)
 
+      /// THE UI EVENT OF THE SERVICE (gofractally/psibase#2712): what is stored of
+      /// `account` changed, its record or the sets of new keys that wait for its
+      /// partner while it is frozen. Emitted once by an action that changed it, and by
+      /// none that is refused. Not public: sent to the account, and to its recovery
+      /// partner where the action changes what the partner's two lists hold or what
+      /// the partner may act on (the table at `changed`, AuthSig.cpp).
+      ///
+      /// IT NAMES THE ACCOUNT AND CARRIES NOTHING OF THE RECORD, on purpose. An
+      /// event's data is at most 2048 bytes (`psibase::maxUiEventData`), and a record
+      /// with its 8 sets of new keys (three keys each), a pending change and the
+      /// replaced owner keys does not fit. So a reader that holds the account reads it
+      /// again, by the one prepared request, at the event's block. Do not "complete"
+      /// this event with members of the record: what fits today stops fitting with the
+      /// next key type.
+      ///
+      /// NOTHING IS SAID AS TIME PASSES. A pause that runs out, the change that takes
+      /// effect with it and a replaced owner key that expires are no action, so no
+      /// event says them: an answer carries the times, and a view shows them. The
+      /// first action that then writes the record says it.
+      struct Changed
+      {
+         /// The event bit of this event among the service's (bit 0)
+         static constexpr std::uint64_t eventBit = 1;
+
+         psibase::AccountNumber account;
+         PSIO_REFLECT(Changed, account)
+      };
+
       /// The `auth-sig` service authenticates the actions of accounts that are
       /// controlled by keys. See the top of this file.
       ///
