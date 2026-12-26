@@ -305,7 +305,11 @@ mod service {
         let mut from: Vec<u8> = Vec::new();
         while let Some((key, value_size)) = kv_first_size(&handle, &from, &[]) {
             if counted(&key) {
-                total += storage_cost(key.len() as u64, value_size as u64);
+                total = crate::math_utils::add_or_fail(
+                    total,
+                    storage_cost(key.len() as u64, value_size as u64),
+                    "disk accounting",
+                );
             }
             from = key;
             from.push(0); // the next search starts past this row
@@ -327,7 +331,7 @@ mod service {
     fn get_prealloc() -> u64 {
         let native = db_used_bytes(DbId::Native, |key| !crate::is_node_own_row(key));
         let service = db_used_bytes(DbId::Service, |_| true);
-        native + service
+        crate::math_utils::add_or_fail(native, service, "disk accounting")
     }
 
     /// What a single fixed-width table row is billed as. (Fixed width
@@ -747,6 +751,8 @@ mod service {
     /// Sets the size of the billable unit of network bandwidth.
     ///
     /// This unit is also the minimum amount billed for bandwidth in a single transaction.
+    /// 0 is refused (`Billable unit must be greater than 0`): use is
+    /// divided by the unit. The service itself sends this.
     #[action]
     fn net_min_unit(bits: u64) {
         assert_eq!(get_sender(), get_service(), "Unauthorized");
@@ -819,6 +825,8 @@ mod service {
     /// Sets the size of the billable unit of CPU time.
     ///
     /// This unit is also the minimum amount billed for CPU in a single transaction.
+    /// 0 is refused (`Billable unit must be greater than 0`): use is
+    /// divided by the unit. The service itself sends this.
     #[action]
     fn cpu_min_unit(ns: u64) {
         assert_eq!(get_sender(), get_service(), "Unauthorized");
@@ -1006,11 +1014,17 @@ mod service {
     /// row is read or written and no call made that a transaction with no
     /// claim does not cause.
     ///
-    /// A sum above 2^63 - 1 ns is NOT billed at a cap: this action fails
-    /// (`Consumed CPU overflow`; `CPU usage overflow` where the price of
-    /// that many billable units does not fit 64 bits), and the transaction
-    /// with it. Only a chain's own settings reach that: no stated gas does
-    /// at the default rate.
+    /// NOTHING IS BILLED AT A CAP AND NO SUM WRAPS. This action fails, and
+    /// the transaction with it:
+    /// * with `Consumed CPU overflow` for a sum above 2^63 - 1 ns: the
+    ///   service refuses a time that does not fit a signed 64-bit number;
+    /// * with `CPU usage overflow` where the price of the sum does not fit
+    ///   64 bits: its billable units, rounded up, times the price of now;
+    /// * with `CPU usage of the block overflow` where the sum would take
+    ///   the time billed in the block past 2^64 - 1 ns.
+    ///
+    /// Only a chain's own settings reach any of the three: no stated gas
+    /// does at the default rate.
     ///
     /// If billing is enabled, the user will be billed for the consumption of
     /// this resource.
@@ -1248,6 +1262,8 @@ mod service {
         let res_balance = balance_cache::get_available(&payer);
         let affordable_units = res_balance / price_per_unit;
         let limit_units = min(full_block_units, affordable_units);
+        // (At most `block_cpu_ns`: no more units than a block holds, each
+        // of `ns_per_unit`.)
         let mut limit_ns = limit_units * ns_per_unit;
 
         // The purpose of adding "leeway" is to allow for some additional cpu time in which the

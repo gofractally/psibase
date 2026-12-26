@@ -45,6 +45,7 @@
 //! `Transact` read the transaction's storage and is nobody's either.
 
 use crate::fuel;
+use crate::math_utils::{add_or_fail, narrow_or_fail};
 use crate::resource_type::ResourceType;
 use crate::tables::credit::{BILLING_HISTORY, BILLING_QUIET};
 use crate::tables::tables::{BillingConfig, Credit, UserSettings};
@@ -217,6 +218,9 @@ pub fn take_escrow(token: TID, payer: &Payer) -> u64 {
         // rounded down, is for the inviter's own inviter, where it has
         // one, and the rest for the inviter. It goes no further.
         let rate = BillingConfig::get().map_or(0, |config| config.commission_ppm);
+        // (Nothing is dropped and the difference is not below zero: the
+        // rate is at most 1,000,000, `BillingConfig::set_commission`, so
+        // `second` is at most `commission`.)
         let second = if inviter2.value != 0 {
             (commission as u128 * rate as u128 / 1_000_000) as u64
         } else {
@@ -274,10 +278,13 @@ pub fn charge_rate(
     let payer = (account, sub);
     with(|m| {
         let bal = m.entry(payer.clone()).or_default();
+        // (`delta` is the true sum, in 128 bits. The two costs are what
+        // the payer's billing event says, in 64: one that passes them
+        // fails the transaction.)
         bal.delta -= cost as i128;
         match resource {
-            ResourceType::Net => bal.net_cost += cost,
-            ResourceType::Cpu => bal.cpu_cost += cost,
+            ResourceType::Net => bal.net_cost = add_or_fail(bal.net_cost, cost, "billed cost"),
+            ResourceType::Cpu => bal.cpu_cost = add_or_fail(bal.cpu_cost, cost, "billed cost"),
             ResourceType::Disk => abort_message("disk is charged at settlement"),
         }
     });
@@ -344,7 +351,8 @@ pub fn has_pending(account: AccountNumber, sub: Option<String>) -> bool {
 /// what the transaction has cost so far.
 pub fn get_available(payer: &Payer) -> u64 {
     load(payer);
-    with(|m| m[payer].spendable().max(0) as u64)
+    // (A refund can take it past the 64 bits fuel is kept in.)
+    with(|m| narrow_or_fail(m[payer].spendable().max(0) as u128, "fuel"))
 }
 
 /// Empties the account's reserve named `sub` into its main fuel: what
@@ -435,12 +443,15 @@ pub struct Closed {
 #[derive(Default)]
 pub struct Settled {
     pub closed: Vec<Closed>,
+    // (The three sums are over the transaction's payers, of 64-bit
+    // figures: in 128 bits they cannot wrap. `billing::reconcile` narrows
+    // what they come to.)
     /// Charged for records in the history: the fee receiver's.
-    pub history_fees: u64,
+    pub history_fees: u128,
     /// Taken off bandwidth and CPU charges: not the fee receiver's.
-    pub discounts: u64,
+    pub discounts: u128,
     /// Added to what payers owe their inviters: not the fee receiver's.
-    pub commissions: u64,
+    pub commissions: u128,
 }
 
 /// Closes the transaction's accounts: every payer's row is written once,
@@ -472,18 +483,24 @@ pub fn settle(config: Option<&BillingConfig>) -> Settled {
         let (mut record, mut off) = (0u64, 0u64);
         if events & BILLING_HISTORY != 0 && config.history_price > 0 {
             with(|m| m.get_mut(payer).unwrap().delta -= config.history_price as i128);
-            settled.history_fees += config.history_price;
+            settled.history_fees += config.history_price as u128;
             record = config.history_price;
         }
         if events & BILLING_QUIET != 0 && config.quiet_discount_ppm > 0 {
             off = with(|m| {
                 let bal = m.get_mut(payer).unwrap();
                 let rate = bal.net_cost as u128 + bal.cpu_cost as u128;
-                let off = (rate * config.quiet_discount_ppm as u128 / 1_000_000) as u64;
+                // (At most `rate`, the discount's rate being at most
+                // 1,000,000, `BillingConfig::set_params`; and `rate`, a
+                // sum of two 64-bit costs, can pass 64 bits.)
+                let off = narrow_or_fail(
+                    rate * config.quiet_discount_ppm as u128 / 1_000_000,
+                    "billed cost",
+                );
                 bal.delta += off as i128;
                 off
             });
-            settled.discounts += off;
+            settled.discounts += off as u128;
         }
         events_of.push((events, record, off));
     }
@@ -507,7 +524,10 @@ pub fn settle(config: Option<&BillingConfig>) -> Settled {
     let mut balances = drain_cache(&BALANCES);
     for (payer, (events, record, off)) in payers.into_iter().zip(events_of) {
         let bal = balances.remove(&payer).unwrap();
-        let credit = bal.spendable() as u64;
+        // (Not below zero: step 2 refused a payer that is not covered.
+        // Past 64 bits, after a refund: the fuel is not written short.)
+        let credit =
+            u64::try_from(bal.spendable()).unwrap_or_else(|_| abort_message("fuel overflow"));
         // (Told once for the account, with the first of its payers.)
         let moved = account::take_moved(payer.0);
         // THE COMMISSION, for a payer whose account has an inviter: the
@@ -519,10 +539,17 @@ pub fn settle(config: Option<&BillingConfig>) -> Settled {
         // a figure in the account's own row, the row this transaction
         // read at its start and writes below: no row more, no token.
         if config.commission_ppm > 0 && account::get(payer.0).inviter.value != 0 {
+            // (`off` is a part of the two costs it is taken from, see
+            // step 1. The sum of four 64-bit figures can pass 64 bits, and
+            // the commission is at most that sum, its rate being at most
+            // 1,000,000.)
             let fees = bal.net_cost as u128 + bal.cpu_cost as u128 - off as u128
                 + record as u128
                 + moved.surge as u128;
-            let commission = (fees * config.commission_ppm as u128 / 1_000_000) as u64;
+            let commission = narrow_or_fail(
+                fees * config.commission_ppm as u128 / 1_000_000,
+                "commission",
+            );
             if commission > 0 {
                 account::update(payer.0, |row| {
                     row.commission = row
@@ -530,7 +557,7 @@ pub fn settle(config: Option<&BillingConfig>) -> Settled {
                         .checked_add(commission)
                         .unwrap_or_else(|| abort_message("commission overflow"))
                 });
-                settled.commissions += commission;
+                settled.commissions += commission as u128;
             }
         }
         match &payer.1 {

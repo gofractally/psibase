@@ -10,8 +10,8 @@
 //! (`stated_proof_gas_is_billed_as_time_rounded_up_and_clamped`). These
 //! tests hold what THIS SERVICE does with it: which rate it bills at, who
 //! sets the rate, that the time is priced as the rest of the
-//! transaction's time is, and that a time too large for the service to
-//! keep fails the transaction.
+//! transaction's time is, and that a time the service refuses for its
+//! size fails the transaction.
 //!
 //! WHAT THEY SHOW AND WHAT THEY DO NOT. A chain booted from the packages
 //! runs the C++ build of `Transact`, which hands `useCpuSys` 0 for the
@@ -195,13 +195,12 @@ fn the_rate_of_proof_gas_is_the_services_to_set_and_0_bills_nothing(
 }
 
 // A TIME THAT DOES NOT FIT IS NOT BILLED AT A CAP: THE TRANSACTION FAILS.
-// The service keeps a transaction's time as a signed 64-bit number of
-// nanoseconds (it is what the payer's billing event says): the largest is
-// 2^63 - 1, some 292 years. The library's `billed_time` holds a sum that
-// passes 64 bits at 2^64 - 1; the service bills neither that nor anything
-// else above 2^63 - 1: `useCpuSys` fails with `Consumed CPU overflow`, and
-// the transaction with it, at its end
-// (doc/consensus/claims-build.md, 4.7).
+// The service refuses a time that does not fit a signed 64-bit number of
+// nanoseconds: the largest it takes is 2^63 - 1, some 292 years. The
+// library's `billed_time` holds a sum that passes 64 bits at 2^64 - 1;
+// the service bills neither that nor anything else above 2^63 - 1:
+// `useCpuSys` fails with `Consumed CPU overflow`, and the transaction
+// with it, at its end (doc/consensus/claims-build.md, 4.7).
 // THE REACH IS A CHAIN'S OWN SETTINGS. At the default rate no stated gas
 // comes near it, whatever the chain's limit, and the whole default limit
 // is 343,597,384 ns. A chain whose limit is 2^64 - 1 reaches it at a rate

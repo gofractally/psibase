@@ -78,6 +78,10 @@ fn update_average_usage(
     //   avg = α * sample + (1 − α) * avg_prev
     // Setting α = 1/N and multiplying through by N to keep everything in integer arithmetic:
     //   avg = (sample + (N − 1) * avg_prev) / N
+    // (In 128 bits, and nothing is dropped where it is narrowed: `n` is at
+    // least 1, the setters and `init` giving no 0, and at most 255, so the
+    // sum is under 2^72 and the quotient is at most the larger of the two
+    // 64-bit figures it is the mean of.)
     *avg_usage = ((*last_block_usage as u128 + (n - 1) * *avg_usage as u128) / n) as u64;
 
     let ppm = ratio_to_ppm(*avg_usage, capacity);
@@ -169,10 +173,20 @@ impl RateLimitPricing {
         self.save();
     }
 
+    /// `amount` joins the block's use, and its price is returned: the
+    /// amount in billable units, rounded up, at the price of now.
+    ///
+    /// THE BLOCK'S USE IS A SUM THAT NEVER WRAPS: an amount that would
+    /// take it past 64 bits fails the transaction (`CPU usage of the
+    /// block overflow`, `Net usage of the block overflow`), as a price
+    /// that does not fit 64 bits does (`CPU usage overflow`, `Net usage
+    /// overflow`).
     pub fn consume(&mut self, amount: u64) -> u64 {
         let resource = self.resource();
 
-        self.current_usage += amount;
+        self.current_usage = self.current_usage.checked_add(amount).unwrap_or_else(|| {
+            abort_message(&format!("{} usage of the block overflow", resource.name()))
+        });
         let price = self.price();
         let billable_unit = self.billable_unit;
         self.save();
@@ -238,7 +252,11 @@ impl RateLimitPricing {
         );
     }
 
+    /// The unit use is rounded up to and priced in. NEVER 0: it divides
+    /// (`consume`, `get_cpu_cost`, `get_net_cost`, `cpu_limit`, the units
+    /// a query says are available), and `init` writes none that is 0.
     pub fn set_billable_unit(&mut self, unit: u64) {
+        assert!(unit > 0, "Billable unit must be greater than 0");
         self.billable_unit = unit;
         self.save();
     }

@@ -23,7 +23,7 @@
 //! The first part of this file is arithmetic alone, with no state, so that
 //! it is tested as it is; the second is the rows.
 
-use crate::math_utils::PPM;
+use crate::math_utils::{add_or_fail, sub_or_fail, PPM};
 use crate::resource_type::ResourceType;
 use crate::tables::capacity_limit_pricing::mul_div;
 use crate::tables::rate_limit_pricing::time_to_rate_ppm;
@@ -69,6 +69,10 @@ pub fn decay(average: u64, blocks: u32, window: u32) -> u64 {
 
 /// The share of a reservation's cost basis that `bytes` of its `reserved`
 /// bytes stand for, rounded up (all of it for all of them).
+///
+/// AT MOST `cost_basis`: fewer bytes than all stand for no more than all
+/// of it, rounded up. So nothing is dropped where it is narrowed, and
+/// taking it off the basis does not go below zero.
 pub fn basis_share(bytes: u64, reserved: u64, cost_basis: u64) -> u64 {
     if bytes >= reserved {
         return cost_basis;
@@ -79,6 +83,8 @@ pub fn basis_share(bytes: u64, reserved: u64, cost_basis: u64) -> u64 {
 /// The share of an account's cost in use that `bytes` of its `paid` bytes
 /// paid for stand for, rounded down (all of it for all of them): what a
 /// free or a redemption moves from the cost in use to the cost basis.
+///
+/// AT MOST `cost_in_use`, as `basis_share` is at most the basis.
 pub fn in_use_share(bytes: u64, paid: u64, cost_in_use: u64) -> u64 {
     if bytes >= paid {
         return cost_in_use;
@@ -140,6 +146,10 @@ pub fn account_surge_ppm(average: u64, allowance: u64, factor_ppm: u32) -> u64 {
 /// account gets the lesser of the bytes' share of the cost basis less the
 /// fee and what the curve released; the fee receiver the rest of what the
 /// curve released.
+///
+/// (The fee is at most `share` and nothing is dropped where it is
+/// narrowed: the rate is at most 1,000,000, `set_params`. `paid` is at
+/// most `released`.)
 pub fn give_back_split(share: u64, released: u64, fee_ppm: u32) -> (u64, u64) {
     let fee = (share as u128 * fee_ppm as u128).div_ceil(PPM) as u64;
     let paid = (share - fee.min(share)).min(released);
@@ -559,6 +569,17 @@ pub struct Disk {
     in_action: bool,
 }
 
+/// What the sums of the disk accounts that have no bound of their own are
+/// refused as (`disk accounting overflow`, `disk accounting underflow`):
+/// none of them wraps. The lines that cannot pass their type say why.
+const WHAT: &str = "disk accounting";
+
+/// `more` joins one of the figures a transaction's payer is told
+/// (`Moved`): a sum over the transaction's root actions.
+fn tally(sum: &mut u64, more: u64) {
+    *sum = add_or_fail(*sum, more, WHAT);
+}
+
 impl Disk {
     pub fn open(pricing: CapacityPricing, in_action: bool) -> Self {
         Disk {
@@ -635,13 +656,14 @@ impl Disk {
             return 0;
         }
         row.accrue(&pool);
+        // (`x` is at most the accrued bytes, just brought up to date.)
         row.accrued -= x;
         self.pool().take(x);
         let share = self.credit(account, x);
         // (The pool's bytes are counted with the reserved ones in the
         // pricing row: allocated and not stored. Nothing changes there.)
         let _ = share;
-        account::moved(account, |m| m.redeemed += x);
+        account::moved(account, |m| tally(&mut m.redeemed, x));
         x
     }
 
@@ -705,14 +727,14 @@ impl Disk {
     /// RESERVE.
     pub fn reserve(&mut self, account: AccountNumber, bytes: u64) -> Price {
         let price = self.take(account, bytes);
-        self.pricing.reserved += bytes;
+        self.pricing.reserved = add_or_fail(self.pricing.reserved, bytes, WHAT);
         let row = self.account(account);
-        row.reserved += bytes;
+        row.reserved = add_or_fail(row.reserved, bytes, WHAT);
         row.cost_basis = row.cost_basis.saturating_add(price.curve);
         account::moved(account, |m| {
-            m.bought += bytes;
-            m.curve += price.curve;
-            m.surge += price.surge();
+            tally(&mut m.bought, bytes);
+            tally(&mut m.curve, price.curve);
+            tally(&mut m.surge, price.surge());
         });
         price
     }
@@ -727,15 +749,17 @@ impl Disk {
         let share = basis_share(bytes, row.reserved, row.cost_basis);
         let (returned, released) = self.pricing.give_back(bytes);
         debug_assert_eq!(returned, bytes);
-        self.pricing.reserved -= bytes;
+        self.pricing.reserved = sub_or_fail(self.pricing.reserved, bytes, WHAT);
         let (paid, fee) = give_back_split(share, released, fee_ppm);
         let row = self.account(account);
+        // (`bytes` is at most the account's reserved bytes, seen above,
+        // and `share` at most its cost basis, `basis_share`.)
         row.reserved -= bytes;
         row.cost_basis -= share;
         let surge = self.surge();
         surge.taken = surge.taken.saturating_sub(bytes as i64);
         add_fee(fee);
-        account::moved(account, |m| m.sold += bytes);
+        account::moved(account, |m| tally(&mut m.sold, bytes));
         paid
     }
 
@@ -808,7 +832,7 @@ impl Disk {
         pool.bytes = pool.bytes.saturating_add(bytes);
         let among = pool.sum_paid;
         pool.divide(bytes, among);
-        account::moved(payer, |m| m.pooled += bytes);
+        account::moved(payer, |m| tally(&mut m.pooled, bytes));
     }
 
     /// Bytes that are no account's, with no account to divide them among.
@@ -833,15 +857,18 @@ impl Disk {
         let from_reservation = bytes.min(row.reserved);
         if from_reservation > 0 {
             let share = basis_share(from_reservation, row.reserved, row.cost_basis);
-            self.pricing.reserved -= from_reservation;
+            self.pricing.reserved = sub_or_fail(self.pricing.reserved, from_reservation, WHAT);
             self.paid_changes(payer, from_reservation as i128);
             let row = self.account(payer);
+            // (`from_reservation` is at most the account's reserved
+            // bytes, and `share` at most its cost basis, `basis_share`.)
             row.reserved -= from_reservation;
             row.cost_basis -= share;
             // Cost follows the bytes into use.
             row.cost_in_use = row.cost_in_use.saturating_add(share);
-            account::moved(payer, |m| m.from_reserve += from_reservation);
+            account::moved(payer, |m| tally(&mut m.from_reserve, from_reservation));
         }
+        // (`from_reservation` is at most `bytes`.)
         let from_market = bytes - from_reservation;
         if from_market == 0 {
             return 0;
@@ -852,9 +879,9 @@ impl Disk {
         let row = self.account(payer);
         row.cost_in_use = row.cost_in_use.saturating_add(price.curve);
         account::moved(payer, |m| {
-            m.from_market += from_market;
-            m.curve += price.curve;
-            m.surge += price.surge();
+            tally(&mut m.from_market, from_market);
+            tally(&mut m.curve, price.curve);
+            tally(&mut m.surge, price.surge());
         });
         price.total()
     }
@@ -872,6 +899,7 @@ impl Disk {
         self.paid_changes(account, -(bytes as i128));
         let row = self.account(account);
         row.reserved = row.reserved.saturating_add(bytes);
+        // (`share` is at most the cost in use, `in_use_share`.)
         row.cost_in_use -= share;
         row.cost_basis = row.cost_basis.saturating_add(share);
         share
@@ -880,7 +908,7 @@ impl Disk {
     fn free(&mut self, account: AccountNumber, bytes: u64) {
         self.pricing.reserved = self.pricing.reserved.saturating_add(bytes);
         self.credit(account, bytes);
-        account::moved(account, |m| m.freed += bytes);
+        account::moved(account, |m| tally(&mut m.freed, bytes));
     }
 
     /// Writes what changed: each row once.

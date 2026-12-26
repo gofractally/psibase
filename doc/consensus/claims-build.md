@@ -4529,13 +4529,50 @@ which `useCpuSys` read and wrote already. The arithmetic is ONE function of the 
 `claim_gas::billed_time`: the product in 128 bits, a sum that does not fit 64 bits held at
 the largest 64-bit number.
 
-THAT CAP IS THE FUNCTION'S; THE SERVICE BILLS NOTHING AT IT. The service keeps a
-transaction's time as a signed 64-bit number of nanoseconds, so a sum above 2^63 - 1 ns
-(some 292 years) makes `useCpuSys` fail, and the transaction with it, at its end:
-`Consumed CPU overflow`, or before that `CPU usage overflow` where the price of that many
-billable units does not fit 64 bits. ONLY A CHAIN'S OWN SETTINGS REACH IT: under the
-default pair the most a transaction can state is billed as 343,597,384 ns, at the default
-rate no limit reaches it, and a limit of 2^64 - 1 does at a rate of 500 ps a unit or more.
+THAT CAP IS THE FUNCTION'S; THE SERVICE BILLS NOTHING AT IT. The service refuses a time
+that does not fit a signed 64-bit number of nanoseconds: a sum above 2^63 - 1 ns (some 292
+years) makes `useCpuSys` fail, and the transaction with it, at its end, with `Consumed CPU
+overflow`. ONLY A CHAIN'S OWN SETTINGS REACH IT: under the default pair the most a
+transaction can state is billed as 343,597,384 ns, at the default rate no limit reaches
+it, and a limit of 2^64 - 1 does at a rate of 500 ps a unit or more.
+
+TWO MORE REFUSALS OF `useCpuSys` HAVE BOUNDS OF THEIR OWN, and each is met before that one.
+`CPU usage overflow`: the price of the sum does not fit 64 bits, the price being the sum in
+billable units, rounded up, times the price of a unit now; a sum of any size meets it where
+a unit's price is high enough. `CPU usage of the block overflow`: the sum would take the
+time billed in its block past 2^64 - 1 ns. The block's time is a sum that never wraps.
+
+NO BILLED QUANTITY OF THE SERVICE WRAPS OR DROPS BITS SILENTLY. The packages' release
+build does not check arithmetic, so the rule is in the service's code, line by line: a
+sum, a product, a difference or a narrowing of billed quantities either cannot pass its
+type, and the line says by what bound, or it fails the transaction in words. No build
+profile is changed for it. The words it added, and the words that were there and now have
+more cases:
+
+- `CPU usage of the block overflow`, above, and `Net usage of the block overflow`, the same
+  for the bandwidth billed in a block (NEW);
+- `billed cost overflow`: as before, what a transaction cost a payer in all, or its disk
+  cost, does not fit a signed 64-bit number; now also what one payer is charged for
+  bandwidth, or for processor time, in one transaction passes 64 bits, or the discount on
+  the two does;
+- `commission overflow`: as before, what a payer owes its inviter passes 64 bits; now also
+  a commission that does not fit them before it is added;
+- `fees owed overflow`: as before, what the fee receiver is owed passes 64 bits; now also
+  what one transaction adds to it, added up in 128 bits and narrowed once;
+- `fuel overflow`: as before, fuel taken from an escrow passes 64 bits; now also what a
+  payer can spend, or the fuel written back at settlement, after a refund;
+- `buffer capacity overflow` (NEW): a price so high that what a simple action costs, or a
+  buffer capacity counted from it, does not fit 64 bits;
+- `disk accounting overflow` and `disk accounting underflow` (NEW): a figure of the disk
+  accounts that has no bound of its own (the bytes reserved, in all and for an account;
+  what a transaction's payer is told it moved; the count of what is stored when billing
+  starts) would pass 64 bits, or go below zero;
+- `Billable unit must be greater than 0` (NEW): `cpu_min_unit` and `net_min_unit`, which
+  the service's own account sends as it sends its other prices, refuse 0. Use is divided
+  by the unit. Before the refusal a unit of 0 for bandwidth was taken, and every
+  transaction after it failed at its start, by a division by zero, the one that could set
+  the unit back among them; for processor time the transaction that set it failed at its
+  own end, by the same division and in no words of the service.
 
 The rate is set as that service's other prices are, by the service's own account: the
 action `cpu_proof_rate(ps_per_unit)`. 0 is allowed and bills nothing for proofs. Until it
@@ -4574,10 +4611,13 @@ BUILT, and what holds it:
    `stated_proof_gas_is_billed_as_cpu_time_at_the_rate_kept`,
    `the_rate_of_proof_gas_is_the_services_to_set_and_0_bills_nothing` and
    `a_time_over_the_largest_the_service_bills_fails_the_transaction` (2^64 - 1 units: at
-   499 ps a unit the charge reaches the payer, at 500 it fails for its size). THESE THREE
-   HAVE NOT RUN. They were compiled with the service for the wasm target where they were
-   written, and not run there: the package's tests need a set of packages built from this
-   tree. They call `useCpuSys` AS `transact` THEMSELVES, with a third argument that is not
+   499 ps a unit the charge reaches the payer, at 500 it fails for its size); and, of the
+   arithmetic the billed time goes through, with no proof gas in them,
+   `the_time_billed_in_a_block_never_wraps` and `a_billable_unit_of_0_is_refused`. THESE
+   FIVE HAVE NOT RUN. They were compiled with the service for the wasm target where they
+   were written, and not run there: the package's tests need a set of packages built from
+   this tree. The other refusals of the list above have no test of their own. The first
+   three call `useCpuSys` AS `transact` THEMSELVES, with a third argument that is not
    0, for the reason below; so they do not show that a real transaction with a claim is
    billed on a packaged chain. The library's own `services::virtual_server::verify_schema`
    holds the view to the packaged service, and fails against any set built before this

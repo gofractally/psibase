@@ -307,6 +307,11 @@ impl CapacityPricing {
     /// not fit.
     pub(crate) fn take(&mut self, amount: u64) -> u64 {
         let cost = self.cost_of(amount);
+        // (Neither line can pass its type. `cost_of` aborted unless
+        // `amount` is at most the bytes left. And the curve's price is at
+        // most the room under the budget, `max_reserve - collateral`,
+        // nothing where the collateral is at the budget or over it
+        // (`Curve::cost_of`): the sum is at most the larger of the two.)
         self.remaining_capacity -= amount;
         self.collateral += cost;
         cost
@@ -319,6 +324,11 @@ impl CapacityPricing {
     pub(crate) fn give_back(&mut self, amount: u64) -> (u64, u64) {
         let amount = amount.min(self.max_capacity - self.remaining_capacity);
         let released = self.curve().release_of(amount);
+        // (Neither line can pass its type. `amount` is at most the bytes
+        // that are out, so the bytes left come to at most the capacity:
+        // they are never more than it, here, in `account` and in
+        // `set_capacity`. And the curve releases at most the collateral
+        // it holds, `Curve::release_of`.)
         self.remaining_capacity += amount;
         self.collateral -= released;
         (amount, released)
@@ -352,6 +362,8 @@ impl CapacityPricing {
         let delta = new_max_capacity - self.max_capacity;
         if delta > 0 {
             // New capacity is bytes left. What is held does not change.
+            // (The first sum is `new_max_capacity` itself; the second is
+            // at most that, the bytes left being at most the capacity.)
             self.max_capacity += delta;
             self.remaining_capacity += delta;
             self.put();
