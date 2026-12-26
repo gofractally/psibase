@@ -341,10 +341,12 @@ add_test(
 )
 
 # What auth-multi's plugin says an action would do, against the record as it is now (the one decoder the
-# account page draws: packages/system/MultiAuth/plugin/src/logic.rs `describe`), run natively.
+# account page draws: packages/system/MultiAuth/plugin/src/logic.rs `describe`), run natively. And the test
+# beside the plugin's glue (`--lib`: the account's own keys as the host's claims, src/lib.rs), which no entry
+# ran while only `--test logic` was named.
 add_test(
     NAME plugin-auth-multi-tests
-    COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/plugin-tests -p auth-multi --test logic
+    COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/plugin-tests -p auth-multi --lib --test logic
 )
 
 # auth-delg's client plugin with a played host (packages/system/AuthDelegate/client-plugin): the one action
@@ -704,6 +706,17 @@ if(SIGNER_HOST_TRIPLE)
     )
     # (The folder is also where the system suites' build step works: not beside it.)
     set_tests_properties(SystemCores-tests PROPERTIES TIMEOUT 1800 RESOURCE_LOCK cargo-psibase-system-target)
+
+    # The plugins of that workspace that are built as components, their own tests linked for the host: what a
+    # claim for a key names as its checker, in the credentials plugin and in the recovery plugin. Each plugin's
+    # `tests/claim.rs` includes its `src/claim.rs` and links nothing of the component's bindings, so the one test
+    # target is named (`--test claim`: both crates have it) and the crates' libraries are not built for the host.
+    # No entry ran them before.
+    add_test(
+        NAME SystemPlugins-tests
+        COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/system/Cargo.toml --target-dir ${CMAKE_BINARY_DIR}/packages/system/target --target ${SIGNER_HOST_TRIPLE} --no-fail-fast -p credentials-plugin -p auth-recover-plugin --test claim
+    )
+    set_tests_properties(SystemPlugins-tests PROPERTIES TIMEOUT 1800 RESOURCE_LOCK cargo-psibase-system-target)
 endif()
 
 # The plugins built as components (workspace packages), their own tests linked for the host, in the target
