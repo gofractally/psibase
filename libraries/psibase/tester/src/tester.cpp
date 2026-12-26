@@ -1005,6 +1005,17 @@ std::uint32_t psibase::inflatedSizeOfHeaderCode(std::span<const std::uint8_t> co
    return static_cast<std::uint32_t>(size);
 }
 
+// The same, with nothing where the code is not code: the tester's -1.
+std::optional<std::uint32_t> psibase::inflatedSizeOfHeaderCodeOrNone(
+    std::span<const std::uint8_t> code)
+{
+   const auto size = tester::raw::testerCodeInflatedSize(reinterpret_cast<const char*>(code.data()),
+                                                   code.size());
+   if (size < 0)
+      return std::nullopt;
+   return static_cast<std::uint32_t>(size);
+}
+
 std::optional<std::vector<char>> psibase::TestChain::kvGreaterEqualRaw(DbId               db,
                                                                        std::span<const char> key,
                                                                        uint32_t matchKeySize)
