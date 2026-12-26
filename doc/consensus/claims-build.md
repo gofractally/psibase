@@ -866,6 +866,29 @@ signature rule with it and calls nothing. To be decided and written with step 5,
 the relay's four places are built. Until then the relay's proofs are refused on a chain
 of this branch (its claim names an account).
 
+SO TWO ENTRIES OF THE FULL TEST RUN ARE RED ON THIS BRANCH, by this plan and not by a
+fault, until the relay's four places are built. Neither is skipped or marked as ignored:
+they stay in every run and stay red. Each ends at its first test that sends a relay
+proof: in `register` of the relay's test library (`packages/user/Relay/testing`), whose
+transaction carries the claim of place 1, with the node's words for V2, `the claim names
+code this chain does not hold`:
+
+- `rs-test-Relay`, at `tests::a_block_is_proven_by_the_commits_of_a_later_block`;
+- `rs-test-Bridge`, at
+  `real_tests::a_lock_that_expires_is_voided_by_the_real_relay_and_refunded_from_the_vault_once`.
+
+What else would end the same way, BY READING and not by a run (an entry ends at its
+first red test). Of the 33 tests of `rs-test-Relay`, the 30 that call `register`, which
+sends a Descent proof itself, before their Checkpoint and Block proofs: every test but
+`a_range_root_is_made_only_for_a_range_with_an_event`,
+`the_producers_authority_follows_the_producers_account` and
+`the_producers_account_key_acts_for_root_and_for_every_account_root_owns`. Of
+`rs-test-Bridge`, the four tests of `real_tests.rs`, each of which begins with
+`register`; its eight other tests have a stand-in for the relay and send no relay proof.
+No other entry sends one. `rs-test-Ipfs` takes a chain and its keys from the relay's
+test library (`TestChain::boot`, `push_signed`, whose claims name ids) and sends no
+relay proof.
+
 Tests (Rust; the node's `system_services` and `consensus_sim`, which run the built
 services).
 
