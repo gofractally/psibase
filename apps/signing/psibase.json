@@ -11,6 +11,9 @@
         "http": {
             "reason": "passes a provider's daemon's requests to the query service"
         },
+        "merkle": {
+            "reason": "says each signing request as a provable event: a leaf under its block's header, so a request can be proven and not only read from a node"
+        },
         "ipfs": {
             "reason": "keeps the app's folder"
         },

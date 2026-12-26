@@ -213,7 +213,7 @@ pub mod service {
             "Only key owner may request signatures"
         );
         assert!(!k.public_root.is_empty(), "Public key is not ready");
-        must(signing_core::valid_hash(&hash));
+        let digest = must(signing_core::valid_hash(&hash));
         let public_key = must(signing_core::child_public(&k.public_root, &path));
         let mut c = config();
         let id = c.next_request;
@@ -221,6 +221,26 @@ pub mod service {
             .next_request
             .checked_add(1)
             .expect("Signing request IDs exhausted");
+        // THE REQUEST, SAID PROVABLY: a merkle event under this block's
+        // header, kept as long as the merkle service keeps one. A
+        // provider's daemon signs only what it is shown this event's proof
+        // for, in a block the producers made final: so a node that invents
+        // a request gets nothing signed. (A key request gets no event:
+        // what answers it is a public key, the same whoever asks.)
+        psibase::services::merkle::Wrapper::call().emit(
+            0,
+            signing_core::request_key(id).to_vec(),
+            signing_core::Requested {
+                id,
+                key,
+                provider: k.provider.value,
+                path: psio::pssz::BoundedList(path.clone()),
+                digest,
+                public_key: must(signing_core::public_bytes(&public_key)),
+            }
+            .packed(),
+            signing_core::REQUEST_DAYS,
+        );
         HashRequestTable::read_write()
             .put(&HashRequest {
                 id,
