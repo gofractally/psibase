@@ -22,6 +22,7 @@ import { carried, packUnsigned, whyNotAccepted } from "./roles-push";
 import { chainId } from "../utils";
 import { REFUSED_PUSH, RecoverableErrorPayload, isPush } from "./errors";
 import { BLOCK_STAMP, keptServes, readAtLeast } from "../host/read-at-least";
+import { CHECKERS_PATH } from "../../../../CommonApi/common/packages/common-lib/src/checkers";
 import { HEAD_PATH, Signing, askNode, whyNoHead } from "../host/signing-head";
 
 /** The block an answer says it is of (0: it does not say). */
@@ -90,13 +91,30 @@ const queryCacheKey = (req: HttpRequest, uri: string): string | undefined => {
     return [method, uri, auth, body].join("\n");
 };
 
-/** Whether a request is a GET of the chain's head at an address of this network (any service's: every one answers it). */
-const asksForHead = (req: HttpRequest): boolean => {
-    if (req.method.toString().toUpperCase() !== "GET" || !isNetworkUrl(req.uri)) return false;
+/**
+ * THE READINGS A TRANSACTION IS FORMED FROM (doc/consensus/claims.md, section 8; gofractally/psibase#3275): a GET of
+ * one of these paths at an address of this network (any service's: every one answers them) is NEVER looked for in
+ * the two memories of a plugin's queries (what the same request was answered a moment ago; the round before of a
+ * call made again), and its answer enters neither. ONE LIST: each path with what answers it in their place.
+ *   - THE CHAIN'S HEAD: the signing's own reading where a signing is in hand (Supervisor.headForSigning), once for
+ *     the signing. With no signing in hand it is the ordinary query it was (a plugin may read the head to show a time).
+ *   - WHICH CODE CHECKS A KEY: the node, now, every time. An id is read when the transaction is formed and never
+ *     kept, by whoever forms it: a plugin's reading is held to that here, as the pages' is (common-lib checkers.ts).
+ */
+type OutsideMemory = HttpResponse | "the node" | undefined;
+const OUTSIDE_MEMORY: readonly { path: string; answered(supervisor: Supervisor): OutsideMemory }[] = [
+    // (`?.`: a supervisor that signs nothing.)
+    { path: HEAD_PATH, answered: (supervisor) => supervisor.headForSigning?.() },
+    { path: CHECKERS_PATH, answered: () => "the node" },
+];
+/** The entry of that list a request is a GET of, at an address of this network; undefined: none. */
+const outsideMemory = (req: HttpRequest) => {
+    if (req.method.toString().toUpperCase() !== "GET" || !isNetworkUrl(req.uri)) return undefined;
     try {
-        return new URL(req.uri, window.location.href).pathname === HEAD_PATH;
+        const { pathname } = new URL(req.uri, window.location.href);
+        return OUTSIDE_MEMORY.find((one) => one.path === pathname);
     } catch {
-        return false;
+        return undefined;
     }
 };
 
@@ -165,6 +183,15 @@ export const abandonRoundWrites = () => {
 
 const copyOf = (response: HttpResponse): HttpResponse => ({ ...response, headers: [...response.headers] });
 
+/** What an answer's body is handed to a plugin as, by the answer's Content-Type; undefined: a type no plugin is handed. */
+const bodyTagOf = (contentType: string): "json" | "text" | "bytes" | undefined => {
+    const ct = contentType.toLowerCase();
+    if (ct.includes("application/json")) return "json";
+    if (ct.startsWith("text/")) return "text";
+    if (ct.includes("application/octet-stream") || ct.includes("application/zip") || ct.includes("application/wasm")) return "bytes";
+    return undefined;
+};
+
 const forgetAnswers = () => {
     answers.clear();
     pausedUntil = Date.now() + PAUSE_AFTER_WRITE_MS;
@@ -209,22 +236,11 @@ export class PluginHost implements HostInterface {
     private getBodyTagFromContentType(
         contentType: string,
     ): "json" | "text" | "bytes" {
-        const ct = contentType.toLowerCase();
-        if (ct.includes("application/json")) {
-            return "json";
-        } else if (ct.startsWith("text/")) {
-            return "text";
-        } else if (
-            ct.includes("application/octet-stream") ||
-            ct.includes("application/zip") ||
-            ct.includes("application/wasm")
-        ) {
-            return "bytes";
-        } else {
-            throw this.recoverableError(
-                `Unsupported content type in response: ${contentType}`,
-            );
-        }
+        const tag = bodyTagOf(contentType);
+        if (tag) return tag;
+        throw this.recoverableError(
+            `Unsupported content type in response: ${contentType}`,
+        );
     }
 
     // Where host:db's records are (persistent: localStorage) and how a value is
@@ -254,15 +270,13 @@ export class PluginHost implements HostInterface {
     ): HttpResponse {
         // A client plugin's transaction is being signed: what leaves is what was checked, or nothing (Supervisor.hostSubmit).
         this.supervisor.checkOutgoing(req);
-        // THE CHAIN'S HEAD, ASKED FOR WITH A SIGNING IN HAND (Supervisor.headForSigning; doc/consensus/claims.md,
-        // section 8): answered by the signing's own reading and by NOTHING ELSE. It is not looked for in either
-        // memory below (what the same request was answered a moment ago; the round before of a call made again)
-        // and it enters neither: a transaction is built for the head its signing read, once. With no signing in
-        // hand (`undefined`) the request is the ordinary query it was. (`?.`: a supervisor that signs nothing.)
-        if (asksForHead(req)) {
-            const forSigning = this.supervisor.headForSigning?.();
-            if (forSigning) return forSigning;
-        }
+        // A READING A TRANSACTION IS FORMED FROM (`OUTSIDE_MEMORY`: the chain's head with a signing in hand, which
+        // code checks a key): answered by what the list says and by NOTHING ELSE. It is not looked for in either
+        // memory below and it enters neither. Any other request, and the head with no signing in hand
+        // (`undefined`), is the ordinary query it was.
+        const outside = outsideMemory(req)?.answered(this.supervisor);
+        if (outside === "the node") return this.sendRequestNow(req, withCredentials);
+        if (outside) return outside;
         const cacheKey = queryCacheKey(req, req.uri);
         if (cacheKey && thisRound) {
             // The same question at the same place in a call made again.
@@ -394,10 +408,19 @@ export class PluginHost implements HostInterface {
                     headers.push([key, value]);
                 });
             if (!bytes) {
+                // AN ANSWER OF NO BYTES IS AN ANSWER: a 2xx whose content type says bytes and whose body is empty
+                // is handed as ZERO BYTES, not as no body (a packed list with no entry is no bytes at all, and a
+                // reader of bytes that is handed no body takes it for a failure). Any other empty body is no body,
+                // as it was: of text or JSON, of a type no plugin is handed or of no type (never an error here:
+                // there is nothing of that type to hand on), and of any status that is not 2xx (the node said nothing).
+                const answeredBytes =
+                    xhr.status >= 200 &&
+                    xhr.status < 300 &&
+                    bodyTagOf(xhr.getResponseHeader("content-type") || "") === "bytes";
                 return {
                     status: xhr.status,
                     headers: convertBack(headers),
-                    body: null,
+                    body: answeredBytes ? { tag: "bytes", val: new Uint8Array(0) } : null,
                 };
             }
 

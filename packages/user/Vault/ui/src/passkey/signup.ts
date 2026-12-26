@@ -9,8 +9,8 @@
 import { methodToNumber } from "../../../../../../external/psio/js/src/compress-name";
 import { DO_NOT_BROADCAST_FLAG, packLoginData, packSignedTransaction, packTransaction, whatAKeySigns } from "../../../../CommonApi/common/packages/common-lib/src/transaction-bytes";
 import { toB64Url } from "../enter/transport";
-import { VERIFIER, hexToBytes, signDigest } from "./account-keys";
-import { type AskHead, accountOf, oneSignatureBudget, verifierOf } from "./signing";
+import { hexToBytes, signDigest } from "./account-keys";
+import { ACCOUNT_KEY, type AskCheckers, type AskHead, accountOf, claimChecker, oneSignatureBudget } from "./signing";
 
 export type FinaliseCode =
     | "name-taken"
@@ -23,10 +23,21 @@ export type FinaliseCode =
     | "not-confirmed"
     | "other-browser"
     | "unreachable"
+    // (The list of the code that checks a key could not be had, the invite's page says: this network cannot check the
+    // key at all, or the network did not answer as it should. Invite ui create.ts `NETWORK_CANNOT`, `NO_ANSWER`.)
+    | "network-cannot"
+    | "no-answer"
     | "refused";
 
 /** `detail`: with `refused` only, the chain's own words as the invite's page kept them (invite.ts `readOutcome`): shown behind "Details". */
 export type Outcome = { created: true } | { created: false; code: FinaliseCode; detail?: string };
+
+/**
+ * Whether the visitor is offered ANOTHER TRY with the same keys for a creation that ended in `code`: only where
+ * another try can be answered (the network did not confirm in time, the connection was lost, the list of checkers
+ * was not answered). Anything else another request would not change, and "try again" is not said of it.
+ */
+export const asksAgain = (code: FinaliseCode): boolean => code === "not-confirmed" || code === "unreachable" || code === "no-answer";
 
 /**
  * HAS THE ACCOUNT MADE, AND ASKS AGAIN ONCE (gofractally/psibase#2512).
@@ -83,20 +94,30 @@ const LOGIN_SYS = methodToNumber("loginSys");
  * is called. Its five minutes are this computer's clock's, and the
  * millisecond it is made in is the number in its data: no two sign-ins are
  * the same bytes.
+ *
+ * THE CLAIM'S CHECKER (gofractally/psibase#3275). The active key of an
+ * account that does not exist yet is a key no auth service has stored: its
+ * claim names the id of the code that the default checker account of its
+ * type holds NOW, which this page's host answers (`checkers`: signing.ts),
+ * read with the head, for this sign-in and no other. A host whose list has
+ * no entry for it: this chain cannot check that type of key, and nothing
+ * is signed.
  */
-export const signedLogin = async (account: string, app: string, activePublicHex: string, activeSecret: Uint8Array, head: AskHead): Promise<string> => {
+export const signedLogin = async (account: string, app: string, activePublicHex: string, activeSecret: Uint8Array, head: AskHead, checkers: AskCheckers): Promise<string> => {
     const sender = accountOf(account);
     const service = accountOf(app);
     // The network's root host as the node names it (no port): what a sign-in is checked against.
     const named = await fetch("/common/rootdomain", { cache: "no-store" }).then((r) => (r.ok ? r.json() : undefined));
     if (typeof named !== "string" || !named) throw new Error("the network did not say its name");
     const rootHost = named;
+    // (The head, then which code checks the key: each once, after everything else that is asked.)
     const claimBudget = oneSignatureBudget(await head());
+    const verifier = claimChecker(await checkers(), ACCOUNT_KEY);
     const now = Date.now();
     const packed = packTransaction({
         tapos: { expiration: BigInt(Math.floor(now / 1000) + LOGIN_SECONDS), flags: DO_NOT_BROADCAST_FLAG, refBlockIndex: 0, claimBudget },
         actions: [{ sender, service, method: LOGIN_SYS, rawData: packLoginData(rootHost, now % 0x1_0000_0000) }],
-        claims: [{ verifier: verifierOf(VERIFIER.k1), rawData: hexToBytes(activePublicHex) }],
+        claims: [{ verifier, rawData: hexToBytes(activePublicHex) }],
     });
     // (No head is handed to the signing: that is what makes it a sign-in's, signed for no block.)
     const { signedHash } = await whatAKeySigns(packed, null);

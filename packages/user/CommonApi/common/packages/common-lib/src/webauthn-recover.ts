@@ -19,8 +19,8 @@
 //
 // Low-S is not required. WebAuthn does not ask authenticators for it, and
 // about half of real signatures have s > n/2; they are accepted here, both
-// for recovery and for verification. (This is unlike verify-sig on chain,
-// which takes only low-S: see signatureToBin in key-conversions.ts.)
+// for recovery and for verification. (This is unlike a key's checker on
+// chain, which takes only low-S: see signatureToBin in key-conversions.ts.)
 //
 // Works for ES256 (COSE algorithm -7) only. RSA and EdDSA passkeys do not
 // allow recovery.

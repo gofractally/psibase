@@ -74,9 +74,9 @@ import { forgetAccountKey, keepsAccountKey } from "../keystore";
 import { ownPageStarts } from "../own-page";
 import { put, putFor, putOwnLogin, waitingOtk } from "../transit";
 import { sealedGrantFor } from "../enter/make-grant";
-import { LOGIN_SECONDS, type FinaliseCode, type Outcome, createAccount, signedLogin } from "./signup";
+import { LOGIN_SECONDS, type FinaliseCode, type Outcome, asksAgain, createAccount, signedLogin } from "./signup";
 import { type Channel, inviteAddress, inviteOrigin, openChannel, readClaim, readOutcome, signedClaim } from "./invite";
-import { askHead } from "./signing";
+import { askCheckers, askHead, cannotSignHere, noNewPasskey } from "./signing";
 import { appOnTheWay } from "./app";
 import { carried } from "./held";
 import { activeKeyOf, holdAndDescribe, keepActiveKey, openVaultWith, publicKeys } from "./ops";
@@ -280,8 +280,9 @@ const inviter: Channel | undefined = what === "invite" && back ? openChannel(inv
 const endInvite = (code: string) => {
     inviter?.tell("failed", { code });
     window.close();
-    // (A browser that does not close it: the visitor is told where to go on.)
-    screen("You can close this window", "Go back to the invitation to try again.");
+    // (A browser that does not close it: the visitor is told where to go on. One sentence for every code: what can
+    // be done is the invitation's page to say, by the failure's kind.)
+    screen("You can close this window", "Go back to the invitation.");
 };
 
 const leave = (extra: Record<string, string>, fragment = "") => {
@@ -450,6 +451,10 @@ const heldHere = async (): Promise<boolean> => {
 const create = async () => {
     // (Only on the sign-in page's word for this very address: `start`.)
     const isNew = query.get("new") === "1";
+    // A NEW ACCOUNT'S PASSKEY ONLY WHERE THIS NETWORK CAN CHECK ITS KEY AT ALL (signing.ts `noNewPasskey`): where it
+    // cannot, no passkey and no vault is made, and the sign-in page says why, by the code. A check only.
+    const stop = await noNewPasskey(isNew, askCheckers);
+    if (stop) return leave(stop);
     const creating = () => screen("Creating your passkey", "Follow the prompt from your device.", true);
     creating();
     $("who").textContent = `For ${account} on ${rootName}`;
@@ -556,6 +561,9 @@ const WORDS: Record<FinaliseCode, (name: string) => string> = {
     "not-confirmed": (name) => `The network did not confirm ${name} in time. Nothing was lost: try again, or choose another name.`,
     "other-browser": () => "This sign-up was started in another browser; start again here.",
     unreachable: () => "The sign-up service could not be reached. Check your connection and try again.",
+    // (The list of the code that checks a key could not be had, the invite's page says. "Try again" only where it can help.)
+    "network-cannot": () => "This network cannot create accounts from invitations yet.",
+    "no-answer": () => "The network did not answer. Nothing was lost: try again.",
     // (The invite's page says the same: pressing again there is what works. The same name, the same invitation.)
     refused: () => "Go back and press Create passkey again.",
 };
@@ -618,6 +626,12 @@ const signUp = async (via: Channel) => {
     const standing = await finaliseWith({});
     // (The invite's page says whether the invite is open and the name free; anything else is its to show.)
     if (standing.created || standing.code !== "not-confirmed") return endInvite(standing.created ? "refused" : standing.code);
+    // AND THIS NETWORK MUST BE ABLE TO CHECK THE ACCOUNT'S KEY AT ALL (signing.ts `cannotSignHere`): where this host's
+    // list of the code that checks a key cannot be read, or has no entry for the key's type, no passkey and no vault
+    // is made, and the invite's page says why. A check only: nothing it read is kept, and each signing below reads
+    // the list again by itself.
+    const cannot = await cannotSignHere(askCheckers);
+    if (cannot) return endInvite(cannot);
 
     // The one-time key of the vault's frame under the app's page: where
     // that frame left it (it stays there until the account exists), or, in
@@ -673,7 +687,7 @@ const signUp = async (via: Channel) => {
         }
         const active = activeKeyOf(unlocked, account, 0n, 0n);
         try {
-            login = await signedLogin(account, app, keys.active.key, active, askHead);
+            login = await signedLogin(account, app, keys.active.key, active, askHead, askCheckers);
             firstKey = active.slice();
         } finally {
             active.fill(0);
@@ -700,7 +714,7 @@ const signUp = async (via: Channel) => {
     for (;;) {
         if (outcome.created) break;
         const code = outcome.code;
-        const again = code === "not-confirmed" || code === "unreachable";
+        const again = asksAgain(code);
         if (!again) {
             firstKey?.fill(0);
             // The passkey and the vault made for this name open nothing and never will: the password manager is
@@ -738,7 +752,7 @@ const signUp = async (via: Channel) => {
     if (firstKey) {
         try {
             const claim = readClaim(await via.ask("claim", {}, 20_000));
-            if (claim) await via.ask("send", { transaction: await signedClaim(account, claim, keys.active.key, firstKey, askHead) }, 30_000);
+            if (claim) await via.ask("send", { transaction: await signedClaim(account, claim, keys.active.key, firstKey, askHead, askCheckers) }, 30_000);
         } catch (e) {
             console.warn("The gift was not taken:", e);
         } finally {

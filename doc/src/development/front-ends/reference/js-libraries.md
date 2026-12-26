@@ -36,66 +36,24 @@ Currently psibase hosts multiple JavaScript modules in the `/common/` service ta
 
 ## Transactions
 
-`/common/common-lib.js` exports these functions for packing and pushing transactions.
+`/common/common-lib.js` exports this function for pushing a transaction that is already packed and signed. It has no function that packs a transaction through the node.
 
 | Function                                       |       | Description                                                                                                                                                                                                                            |
 |------------------------------------------------|-------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `packAction(baseUrl, action)`                  | async | Packs an action if needed. Returns a new action. An action is an object with fields `sender`, `service`, `method`, and either `data` or `rawData`. If `rawData` is present then it's already packed.                                   |
-| `packActions(baseUrl, actions)`                | async | Packs an array of actions.                                                                                                                                                                                                             |
-| `packTransaction(baseUrl, trx)`                | async | Packs a transaction. Also packs any actions within it, if needed. Returns ArrayBuffer if ok or throws `RPCError`.                                                                                                                      |
-| `packSignedTransaction(baseUrl, trx)`          | async | Packs a signed transaction. Returns ArrayBuffer if ok or throws `RPCError`.                                                                                                                                                            |
 | `pushPackedSignedTransactionToBlock(baseUrl, packed)` | async | Pushes a packed signed transaction and waits until a block containing it is published. Returns the reply: `block` is the block it is in, `trace` its trace. If it is not in a block, throws `RPCError`, including the trace if available. See [Push transaction](../../../default-apps/transact.md#push-transaction). |
-| `packAndPushSignedTransactionToBlock(baseUrl, trx)`   | async | Packs then pushes a signed transaction, as `pushPackedSignedTransactionToBlock`.                                                                         |
 
 ## Signing
 
-`/common/common-lib.js` exports these functions for signing and pushing transactions
+`/common/common-lib.js` has no function that signs a transaction. It exports these for the header of a transaction that is about to be signed:
 
 | Function                                                    |       | Description                                                                                                               |
 | ----------------------------------------------------------- | ----- | ------------------------------------------------------------------------------------------------------------------------- |
 | `fetchHead(baseUrl)`                                        | async | Reads the node's signing head: the block a signer names, the head block's time, and what the budget for proofs is counted in. Throws if the chain has no head block yet. |
-| `signTransaction(baseUrl, transaction, privateKeys, head)`  | async | Sign transaction for that head. Returns a new object suitable for passing to `packSignedTransaction` or `packAndPushSignedTransactionToBlock`. |
-| `signAndPushTransactionToBlock(baseUrl, transaction, privateKeys, head)` | async | Sign, pack, and push transaction; waits for its block.                                                                                        |
 
-`signTransaction` signs a transaction; it also packs any actions if needed.
 `baseUrl` must point to within the root domain, one of the service domains, or be empty or null; see [rootdomain and siblingUrl (js)](#rootdomain-and-siblingurl-js).
 `head` is what `fetchHead(baseUrl)` returned, read once when the transaction is about to be signed. The node answers it as one packed record, not as JSON; `fetchHead` reads it.
-`transaction` must have the following form:
 
-```
-{
-    tapos: {
-        expiration: "...",    // When transaction expires (UTC), in whole seconds
-                              // Example value: "2022-05-31T21:32:23Z"
-        flags: 0,             // Required; 2 for a sequenced transaction
-        refBlockIndex: ...,   // Names a block; from the head
-        claimBudget: ...      // The budget for checking the signatures; from the head
-    },
-    actions: [],        // See below
-}
-```
-
-`hashTapos(head, signatures)` gives the whole `tapos` of a transaction that is signed and sent at once: the block the head names, an expiration 8 seconds after the head block's time (the chain accepts at most 10 seconds after the block that takes it), and the budget for that many signatures (one for each private key). For a transaction a person confirms, `sequencedTapos(head, account, signatures)` gives a sequenced header, good for 120 blocks; `account` is the sender of the first action. Both throw if the chain's limit for proofs does not cover the signatures.
-
-`signTransaction` writes the header's `refBlockIndex` and `claimBudget` from `head`, and each key signs a hash of the id of the block the head names and the transaction's id, so a signature is good only on a chain that has that block. A transaction whose header does not name the head's block is not signed. See [Tapos](../../../default-apps/common-api.md#tapos).
-
-`Action` has these fields:
-
-```
-{
-  sender: "...",    // The account name authorizing the action
-  service: "...",   // The service name to receive the action
-  method: "...",    // The method name of the action
-
-  data: {...},      // Method's arguments. Not needed if `rawData` is present.
-  rawData: "...",   // Hex string containing packed arguments. Not needed if `data` is present.
-}
-```
-
-`privateKeys` is an array which may contain a mix of:
-
-- Private keys in text form: a secp256k1 key in WIF, e.g. `"KwdMAjGmerYanj..."`, or the older `"PVT_K1_2bfGi9r..."`
-- `{keyType, keyPair}`. See [Key Conversions (js)](#key-conversions-js).
+`hashTapos(head, signatures)` gives the whole `tapos` of a transaction that is signed and sent at once: the block the head names, an expiration 8 seconds after the head block's time (the chain accepts at most 10 seconds after the block that takes it), and the budget for that many signatures (one for each key that signs). For a transaction a person confirms, `sequencedTapos(head, account, signatures)` gives a sequenced header, good for 120 blocks; `account` is the sender of the first action. Both throw if the chain's limit for proofs does not cover the signatures. See [Tapos](../../../default-apps/common-api.md#tapos).
 
 ## Service utilities
 

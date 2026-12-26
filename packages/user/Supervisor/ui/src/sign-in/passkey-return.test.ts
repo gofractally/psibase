@@ -64,6 +64,34 @@ describe("a handle in the sign-in page's address", () => {
         expect(window.sessionStorage.getItem(HOP_KEY)).toBeNull();
     });
 
+    // THE VAULT'S PAGE MADE NO PASSKEY because this network cannot check a new account's key (Vault ui passkey/signing.ts
+    // `noNewPasskey`): it comes back with the code alone, and the sentence is this page's own, by the code.
+    for (const [code, sentence] of [
+        ["network-cannot", "This network cannot create accounts yet. No passkey was made."],
+        ["no-answer", "The network did not answer. No passkey was made: try again."],
+    ])
+        it(`back with pk_error=${code}: what was begun carries on with that code's own sentence, whatever message the address carries beside it`, async () => {
+            const { takeReturn } = await import("./passkey");
+            const said: (string | undefined)[] = [];
+            for (const beside of ["", "&pk_message=anything+else"]) {
+                window.sessionStorage.setItem(HOP_KEY, JSON.stringify({ state: "s1", resume: { kind: "signin", name: "alice" } }));
+                at(`${PAGE}?app=tokens&pk_error=${code}${beside}&pk_state=s1`);
+                said.push((await takeReturn())?.error?.message);
+            }
+            expect(said).toEqual([sentence, sentence]);
+        });
+
+    it("a code this page has no sentence for is said in the vault's page's words, or in the general ones; a member every object has is no code", async () => {
+        const { takeReturn } = await import("./passkey");
+        const said: (string | undefined)[] = [];
+        for (const marks of ["pk_error=failed&pk_message=The+passkey+was+not+made.", "pk_error=failed", "pk_error=constructor"]) {
+            window.sessionStorage.setItem(HOP_KEY, JSON.stringify({ state: "s1", resume: { kind: "signin", name: "alice" } }));
+            at(`${PAGE}?app=tokens&${marks}&pk_state=s1`);
+            said.push((await takeReturn())?.error?.message);
+        }
+        expect(said).toEqual(["The passkey was not made.", "Something went wrong. Try again.", "Something went wrong. Try again."]);
+    });
+
     it("an address with none of it is left as it is", async () => {
         const { takeReturn } = await import("./passkey");
         at(`${PAGE}?app=tokens&path=%2F`);

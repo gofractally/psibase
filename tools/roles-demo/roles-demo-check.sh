@@ -18,10 +18,12 @@
 #                  checks talk to.
 #
 # Environment:
-#   ROLES_DEMO_PACKAGES  where Roles.psi, MultiAuth.psi, roles-index.json and
-#                        auth-multi-index.json are (roles-demo.sh's third
-#                        argument). Default:
-#                        <build-dir>/packages/system/target/wasm32-wasip1/release/packages
+#   ROLES_DEMO_PACKAGES  roles-demo.sh's third argument. Off unless set: the
+#                        demo then installs nothing and uses the chain's own
+#                        Roles and MultiAuth, as it was booted. Set: the
+#                        folder that holds Roles.psi, MultiAuth.psi,
+#                        roles-index.json and auth-multi-index.json, which the
+#                        demo installs over the chain's own.
 #   ROLES_DEMO_TIMEOUT   the whole run's time limit in seconds (default 900;
 #                        a run takes about three minutes on a quiet machine,
 #                        one of them the demo's own wait). Past it the run
@@ -92,10 +94,13 @@ CLI=$BUILD/rust/release/psibase
 [ -x "$CLI" ] || refuse "no psibase command at $CLI"
 [ -n "${PSINODE_BIN:-}" ] || [ -x "$BUILD/rust/rust-node-target/release/psinode-rs" ] || refuse "no node at $BUILD/rust/rust-node-target/release/psinode-rs"
 [ -d "$BUILD/share/psibase/packages" ] || refuse "no packages at $BUILD/share/psibase/packages"
-PKGS=${ROLES_DEMO_PACKAGES:-$BUILD/packages/system/target/wasm32-wasip1/release/packages}
-for f in Roles.psi MultiAuth.psi roles-index.json auth-multi-index.json; do
-    [ -f "$PKGS/$f" ] || refuse "no $f in $PKGS (ROLES_DEMO_PACKAGES names where the demo's packages are)"
-done
+# (Empty unless ROLES_DEMO_PACKAGES is set: then the demo installs nothing, and no file is looked for.)
+PKGS=${ROLES_DEMO_PACKAGES:-}
+if [ -n "$PKGS" ]; then
+    for f in Roles.psi MultiAuth.psi roles-index.json auth-multi-index.json; do
+        [ -f "$PKGS/$f" ] || refuse "no $f in $PKGS (ROLES_DEMO_PACKAGES names where the demo's packages are)"
+    done
+fi
 DEMO=${ROLES_DEMO_SCRIPT:-$HERE/roles-demo.sh}
 [ -f "$DEMO" ] || refuse "no demo script at $DEMO"
 BOOT=$HERE/../page-load/boot-chain.sh
@@ -305,7 +310,7 @@ say "boot: $((SECONDS - T)) s (node $NODE)"
 
 # ---------------------------------------------------------------- the demo
 T=$SECONDS
-run demo "$LOGS/demo.out" bash "$DEMO" "$BUILD" "$CHAIN" "$PKGS"
+run demo "$LOGS/demo.out" bash "$DEMO" "$BUILD" "$CHAIN" ${PKGS:+"$PKGS"}
 RC=$?
 grep '^== ' "$LOGS/demo.out" | show
 if [ "$RC" -ne 0 ]; then
@@ -463,7 +468,8 @@ what = f"{ACCOUNT}'s record: no key member is left"
 if unreadable:
     bad(what, unreadable, "no member that is a key")
 else:
-    # (A key's checker is the id of the code that checks it: 8 bytes, a list of 8 numbers in the answer.)
+    # (A key's checker is the id of the code that checks it: 8 bytes, a list of 8 numbers in the answer, null for
+    # an account. It is shown in hex: an id is no account's name.)
     keys = [m for m in members if m["account"] is None or m["key"] is not None or m["checker"] is not None]
     if not keys:
         ok(what)
@@ -474,7 +480,7 @@ else:
                 return "no checker"
             digits = "".join(f"{byte:02x}" for byte in checker)
             return "code " + " ".join(digits[at:at + 4] for at in range(0, len(digits), 4))
-        told = ", ".join(f'{code(m["checker"])} {str(m["key"])[:16]}... ({m["level"]})' for m in keys)
+        told = ", ".join(f'key {str(m["key"])[:16]}... checked by {code(m["checker"])} ({m["level"]})' for m in keys)
         bad(what, f"{len(keys)} member that is a key: {told}", "no member that is a key")
 
 # ------------------------------------------------------------ the four proposals

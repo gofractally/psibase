@@ -7,6 +7,8 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 import * as psio from "../../../../../external/psio/js/src/index";
+import { accountNumber } from "../../../../shared-ui/lib/account-codec.ts";
+import type { Checker } from "../../../CommonApi/common/packages/common-lib/src/checkers";
 import type { SigningHead } from "../../../CommonApi/common/packages/common-lib/src/transaction-bytes";
 
 const { record, list, optional, nested, bytes, fixedBytes, u8, u16, u64, i64 } = psio;
@@ -80,3 +82,27 @@ export const FILE_HEAD: SigningHead = headOfCase(FILE_HEADS[0]);
  */
 export const preimageOf = (transaction: Uint8Array, blockId: Uint8Array): Uint8Array<ArrayBuffer> =>
     Uint8Array.from(Buffer.concat([Buffer.from("psibase:transaction:v1", "ascii"), blockId, createHash("sha256").update(transaction).digest()]));
+
+// ---- which code checks a key now (`GET /common/checkers`; gofractally/psibase#3275) ----
+
+/**
+ * An id as the chain makes one (the first 8 bytes of the hash of code), for code this test only NAMES: so no id
+ * here is an account's number, and none is copied from anywhere.
+ */
+export const idOfCode = (named: string): Uint8Array<ArrayBuffer> => Uint8Array.from(createHash("sha256").update(named, "utf8").digest().subarray(0, 8));
+
+const Checkers = list(record("Checker", { account: u64, codeId: fixedBytes(8) }, { fixed: true }));
+
+/** A host's answer to `GET /common/checkers` for `checkers`, packed with psio's records: ANOTHER packer than the reader the page reads it with. */
+export const packCheckers = (checkers: Checker[]): Uint8Array<ArrayBuffer> => Uint8Array.from(Checkers.encodeChecked(checkers.map(({ account, codeId }) => ({ account, codeId }))));
+
+/**
+ * What a host answers where each of these checker accounts holds code, with an account no page knows among them:
+ * the list of these tests unless one says otherwise. `verify-r1` (the checker of the invite's key) is neither its
+ * first entry nor its last.
+ */
+export const HOST_CHECKERS: Checker[] = [
+    { account: accountNumber("verify-k1"), codeId: idOfCode("the code verify-k1 holds") },
+    { account: accountNumber("verify-r1"), codeId: idOfCode("the code verify-r1 holds") },
+    { account: accountNumber("another-checker"), codeId: idOfCode("the code of an account no page knows") },
+];

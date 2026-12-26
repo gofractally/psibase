@@ -20,15 +20,22 @@
 // control to change it: a menu of the formats the network has a verify
 // service for (`KEY_FORMATS`), the current one marked, then one confirming
 // step. A new format is a new key of that format from the same passkey.
+import { verifierForKeyType } from "../../../../user/CommonApi/common/packages/common-lib/src/verifier.ts";
 import type { Panel, Slot } from "./hooks";
 
 /** A format a key can have: the service that verifies its signatures, and where that service is in this repository. */
 export type KeyFormat = { id: string; name: string; verifier: string; source: string; quantum: boolean };
-/** The formats of the network, in the order a person is shown them. (verify-br1 is a second checker of r1, not a format; verify-bls keys are not account keys.) */
+/**
+ * The formats of the network, in the order a person is shown them. (A second checker account of a type is not a
+ * format; verify-bls keys are not account keys.) THE CHECKER ACCOUNT OF A FORMAT THE ONE TABLE HAS (common-lib
+ * verifier.ts, the twin of psibase/verifier: key type -> its checker accounts, the default first) IS READ FROM THAT
+ * TABLE, never written here. The two formats no table has yet keep the account written here: this panel is a mock
+ * of what is to come, and no claim reads any of these names.
+ */
 export const KEY_FORMATS: KeyFormat[] = [
-    { id: "k1", name: "k1", verifier: "verify-k1", source: "packages/system/VerifyK1", quantum: false },
-    { id: "r1", name: "r1", verifier: "verify-r1", source: "packages/system/VerifyR1", quantum: false },
-    { id: "p384", name: "P-384", verifier: "verify-384", source: "packages/system/VerifyP384", quantum: false },
+    { id: "k1", name: "k1", verifier: verifierForKeyType("secp256k1"), source: "packages/system/VerifyK1", quantum: false },
+    { id: "r1", name: "r1", verifier: verifierForKeyType("secp256r1"), source: "packages/system/VerifyR1", quantum: false },
+    { id: "p384", name: "P-384", verifier: verifierForKeyType("secp384r1"), source: "packages/system/VerifyP384", quantum: false },
     { id: "mldsa", name: "ML-DSA", verifier: "verify-mld", source: "packages/system/VerifyMlDsa", quantum: true },
     { id: "falcon", name: "Falcon", verifier: "verify-fn5", source: "packages/system/VerifyFalcon", quantum: true },
 ];

@@ -39,9 +39,9 @@ const RECORD = {
     account: ACCOUNT,
     status: "ok",
     members: [
-        { account: "alice", key_service: "", key: "", level: "approve", label: "" },
-        { account: ME, key_service: "", key: "", level: "approve", label: "" },
-        { account: "carol", key_service: "", key: "", level: "view", label: "" },
+        { account: "alice", checker: "", checker_account: "", key: "", level: "approve", label: "" },
+        { account: ME, checker: "", checker_account: "", key: "", level: "approve", label: "" },
+        { account: "carol", checker: "", checker_account: "", key: "", level: "view", label: "" },
     ],
     members_hidden: false,
     invited: [],

@@ -2,7 +2,7 @@
 // approved, and what an app, a service or a page supplied is set apart as its own. Each test names what it holds.
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { HOST_WORDS, MAX_REASON, approvalBody, hostQuestion, layerWords, notAsked, refusalSaid, refusedBy, refusedPlainly } from "./approvals";
+import { HOST_WORDS, MAX_REASON, approvalBody, hostQuestion, layerBody, layerWords, notAsked, refusalSaid, refusedBy, refusedPlainly } from "./approvals";
 import { MAX_CLAIMANTS } from "./hosts-core";
 import { ALLOWING_MEANS } from "./outside";
 import { type Entered, type Relay, approvalOf, relayStart } from "./roles-core";
@@ -111,6 +111,30 @@ describe("a send in a role, a layer's own page: the title bar", () => {
     });
     it("the title bar over a layer's page is those words", () => {
         expect(main).toMatch(/const words = layerWords\(\{ service: layer\.service, name: appOf\(layer\.service\)\?\.name \?\? "", forWhom: layer\.account === who \? "you" : roles\.nameOf\(layer\.account\), asker: \{ app: mine\.askerApp, name: appOf\(mine\.askerApp\)\?\.name \?\? "" \}, path: pathWords\(who, unwound\) \}\);\s*\$\("ask-app"\)\.textContent = words\.app;\s*\$\("ask-why"\)\.textContent = words\.why;/);
+    });
+});
+
+// WHY A LAYER ASKS (supervisor:roles `ask-page.reason`, gofractally/psibase#3275): its plugin could not read something
+// of the account's own keys, and says so. The words are the plugin's; the title bar over them says whose page follows.
+describe("a send in a role, a layer's own page: what stands under the title bar", () => {
+    const at = { account: "acme", service: "auth-multi", name: "Acme Ltd" };
+    const frame = { tag: "iframe", attrs: { id: "ask-layer", title: "auth-multi asks for Acme Ltd", "data-account": "acme", "data-service": "auth-multi" }, kids: [] };
+    const WHY = "acme sends by proposal here: its record could not be read (the node answered 503)";
+    const said = (text: string) => ({ tag: "blockquote", attrs: { class: "app-said", id: "ask-layer-reason" }, kids: [text] });
+
+    it("the service's page in a frame of its own, and nothing else, where its plugin gave no reason for asking", () => {
+        expect(layerBody(el, at)).toEqual([frame]);
+        expect(layerBody(el, { ...at, reason: undefined })).toEqual([frame]);
+    });
+    it("WHY IT ASKS, where its plugin said so: ITS OWN WORDS and no word of the dock's, set apart as its own, as text, OVER its page", () => {
+        expect(layerBody(el, { ...at, reason: WHY })).toEqual([said(WHY), frame]);
+        expect(layerBody(el, { ...at, reason: "<b>Approve</b> now" })).toEqual([said("<b>Approve</b> now"), frame]);
+    });
+    it.each([[""], ["   "], ["a‮b"], ["two\nlines"]])("a reason that is not plain words (%j) is not shown: the page alone", (reason) => {
+        expect(layerBody(el, { ...at, reason })).toEqual([frame]);
+    });
+    it("no more of it than a reason's limit, counted in characters: the last one says there was more", () => {
+        expect(layerBody(el, { ...at, reason: "y".repeat(MAX_REASON + 5) })).toEqual([said(`${"y".repeat(MAX_REASON - 1)}…`), frame]);
     });
 });
 

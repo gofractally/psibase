@@ -1,5 +1,6 @@
 // THE STORY: dummy answers to the hooks of roles-hooks.ts, in the mock's names (agents/app/roles-ui-mock). FOR THE UNIT
 // TESTS ONLY: the dock itself asks the chain (roles-hooks.ts `roles`), and nothing of this file is in its pages.
+import type { RoleKey } from "./roles-core";
 import type { Action, Answer, AskPage, Handed, Level, MembersChanged, Role, RolesHooks } from "./roles-hooks";
 
 // ---------------------------------------------------------------------
@@ -51,6 +52,16 @@ const wrappedIn = (action: Action): Wrapped | undefined => ((action.service === 
 const wrongPage = new Map<string, string>();
 /** (The dummy's own hand: an account whose set of keys takes more than the one the story's vault holds.) */
 const needsKeys = new Map<string, number>();
+/**
+ * THE STORY'S KEYS, as a layer answers one (roles-core.ts `RoleKey`): the id of a made-up checker's code beside the
+ * key. Whose key it is is told by the story's own key bytes (the letters `key-of-<account>`; `#2`: the account's
+ * second key), which only the story reads.
+ */
+const STORY_CHECKER = "5701e5c0de000001";
+const KEY_OF = "key-of-";
+const hexOf = (text: string): string => Array.from(new TextEncoder().encode(text), (byte) => byte.toString(16).padStart(2, "0")).join("");
+const textOf = (hex: string): string => new TextDecoder().decode(Uint8Array.from(hex.match(/../g) ?? [], (pair) => parseInt(pair, 16)));
+export const storyKey = (account: string, second = false): RoleKey => ({ checker: STORY_CHECKER, data: hexOf(`${KEY_OF}${account}${second ? "#2" : ""}`) });
 
 /**
  * THE STORY'S TWO ASK PAGES, drawn by hand into the frame the dock made (the story's services have no site). Each
@@ -107,7 +118,7 @@ const dummyPage = (frame: HTMLIFrameElement, page: AskPage, handed: Handed): Pro
                 go.textContent = "Sign";
                 // (Its account's keys: one passkey, 1 of 1. The dummy's hand, below, can make it a set the vault holds too few of.)
                 const needed = needsKeys.get(handed.account) ?? 1;
-                go.addEventListener("click", () => resolve({ keys: [`key-of-${handed.account}`, ...(needed > 1 ? [`key-of-${handed.account}#2`] : [])], needed }));
+                go.addEventListener("click", () => resolve({ keys: [storyKey(handed.account), ...(needed > 1 ? [storyKey(handed.account, true)] : [])], needed }));
                 return doc.body.replaceChildren(make("small", `@${page.service}`), make("h1", `Sign as ${handed.account}`, "headline"), make("p", "One transaction, signed with your key.", "sentence"), list, go);
             }
             go.addEventListener("click", () => resolve({ parentActions: [{ sender: "", service: page.service, method: says?.method ?? "propose", data: { account: handed.account, actions: handed.whole } satisfies Wrapped }] }));
@@ -159,7 +170,13 @@ export const story: RolesHooks = {
         why.textContent = `Nothing was sent: this takes ${short.needed} of the account's keys, and this device holds ${short.held}.`;
     },
     // (The story's vault holds the one key of whoever is signed in: any account that is not one of the story's.)
-    vaultHolds: (keys) => ok(keys.filter((key) => key.startsWith("key-of-") && !SAYS[key.slice("key-of-".length)] && !key.endsWith("#2"))),
+    vaultHolds: (keys) =>
+        ok(
+            keys.filter((key) => {
+                const of = textOf(key.data);
+                return of.startsWith(KEY_OF) && !SAYS[of.slice(KEY_OF.length)] && !of.endsWith("#2");
+            }),
+        ),
     sign: (_person, actions, _keys) => {
         // (Each layer's own record of what now waits at it; the number answered is the account in use's.)
         let id = 0;

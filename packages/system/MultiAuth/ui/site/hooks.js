@@ -34,7 +34,11 @@ const record = (r) =>
     r && {
         account: r.account,
         status: r.status,
-        members: r.members.map((m) => ({ account: or(m.account), keyService: or(m.key_service), key: m.key_service ? bytes(m.key) : undefined, level: m.level, label: m.label })),
+        // A KEY'S CHECKER IS 8 BYTES, NEVER A NAME: the id of the code that checks the key's signatures, as the record
+        // holds it (hex text from the client plugin; empty for an account). The name the plugin answers beside it
+        // (`checker_account`: for showing only) is not carried into the page: nothing here shows it, so nothing can
+        // hand it back.
+        members: r.members.map((m) => ({ account: or(m.account), checker: m.checker ? bytes(m.checker) : undefined, key: m.checker ? bytes(m.key) : undefined, level: m.level, label: m.label })),
         membersHidden: r.members_hidden,
         invited: (r.invited ?? []).map((i) => ({ account: i.account, level: i.level, by: i.by })),
         definedBy: or(r.defined_by),
@@ -179,7 +183,10 @@ export const hooks = {
     },
     proposeSetRecord: async (account, next, reason) => {
         const before = new Set((await hooks.proposedBy(person)).map((p) => p.id));
-        const members = next.members.map((m) => ({ account: m.account, keyService: m.key?.service, "key-service": m.key?.service, key: m.key?.rawData, level: m.level, label: m.label }));
+        // (A key that stays goes back with the 8 bytes it was read with: auth-multi:plugin/api `member`. A NEW key
+        // goes in with none: the plugin takes a key with no checker for a new one and gives it the id of the code
+        // the chain holds now. No id is worked out or put in its place here.)
+        const members = next.members.map((m) => ({ account: m.account, checker: m.key?.checker, key: m.key?.rawData, level: m.level, label: m.label }));
         await command("api", "proposeSetRecord", [account, members, next.needed, next.control, next.public, next.lifetime, reason]);
         const mine = await until(() => hooks.proposedBy(person), (list) => list.some((p) => !before.has(p.id) && p.account === account));
         const made = mine.filter((p) => !before.has(p.id) && p.account === account).map((p) => p.id);
