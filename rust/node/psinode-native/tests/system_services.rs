@@ -9,7 +9,10 @@
 //! it: a `transact` that does nothing, the conformance service (which
 //! calls `db` and uses the handle it is given), and the Rust services.
 //! `tests/data/*-service.wasm` are the built services (each crate's
-//! `build.sh` rebuilds its own; `db`'s stores it too).
+//! `build.sh` rebuilds its own; `db`'s stores it too). These tests run the
+//! stored modules: a change of a service's source shows here only after
+//! its script (for `db`, `packages/system/Db/service-rs/build.sh`) is run
+//! again.
 
 mod common;
 use common::Scratch;
