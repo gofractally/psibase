@@ -261,6 +261,10 @@ body[data-width="narrow"] .store-about { min-height: 64px; }
 body[data-width="narrow"] #store-all { min-height: 44px; display: inline-grid; place-items: center; }
 body[data-width="narrow"] #find-row, body[data-width="narrow"] #store-find-row { min-height: 44px; }
 body[data-width="narrow"] #find, body[data-width="narrow"] #store-find { height: 44px; font-size: 17px; }
+/* A touch screen wider than the narrow rule (a phone on its side): a phone's browser zooms the whole page in when a
+   field whose text is under 16 px takes the caret, so the two fields have the narrow rule's size there too. A desk
+   with a mouse keeps the body's size. */
+@media (pointer: coarse) { #find, #store-find { font-size: 17px; } }
 body[data-width="narrow"] .app-row { min-height: 64px; }
 body[data-width="narrow"] .app-words small { font-size: 14px; }
 /* (The whole row is the link, 64 pt high. Its "Open" marks where to press, itself 44 pt.) */
