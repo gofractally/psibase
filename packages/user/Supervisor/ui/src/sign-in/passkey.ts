@@ -96,10 +96,13 @@ export const terminalNote = (account: string): Promise<TerminalNote> =>
     ask<TerminalNote>({ op: "pk/terminal", account }).catch(() => ({}));
 
 /**
- * Whether the vault keeps a signing key for the account at all. (When a
- * transaction found no key the network takes and the vault does keep one,
- * the one it keeps is from before the account's key was replaced.)
- * Undefined if the vault could not be asked.
+ * Whether the vault's frame in this page keeps a signing key for the account
+ * THAT STILL STANDS: one kept since the account last left this browser, by
+ * the account's epoch as the frame reads it now (Vault ui keystore.ts
+ * `keepsAccountKey`). A key from before that signs nothing, and is not said
+ * to be kept. (When a transaction found no key the network takes and the
+ * vault does keep one, the one it keeps is from before the account's key was
+ * replaced.) Undefined if the vault could not be asked.
  */
 export const vaultKeepsKey = (account: string): Promise<boolean | undefined> =>
     ask<{ kept?: boolean }>({ op: "pk/keeps-account-key", account }).then(
