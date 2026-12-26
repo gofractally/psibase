@@ -14,6 +14,7 @@
 import { type SignupProvider, type StatusAnswer, answerOf, newHereOf } from "./new-here";
 import { RELOGIN_STATE, noteTakeover, reloginParams, takeRelogin, takeTakeover } from "./switch-sent";
 import { type Arrival, arrivedAt, forgetArrivals, settleArrivals } from "../arrived-list";
+import { signInOrRefuse } from "../host/one-host";
 import { SUPERVISOR_APP } from "../host/origin";
 import { dropHostSession } from "../host/sign-out";
 import { endLeft, endOwn, takeUpLeft } from "../left-list";
@@ -1960,6 +1961,24 @@ const start = async () => {
         await keysOpened;
         document.body.dataset.layout = "dock";
     }
+    $("network").textContent = rootName;
+    // The network's name is the way home from any step of this page.
+    $<HTMLAnchorElement>("network").href = `${window.location.protocol}//${root}/`;
+    // A BROWSER THAT CANNOT GIVE A PERSON'S TABS ONE HOST (no SharedWorker: ../host/one-host.ts; gofractally/psibase#3352)
+    // IS TOLD SO HERE, on the screen this page has for a browser it cannot sign in, AND NOTHING ELSE OF THE PAGE RUNS
+    // (`begin`): no account is taken up, no round goes on, no passkey is asked for. The supervisor's frame under an
+    // app's page asks the same function, and makes no host there for an account (host/frame.ts `makeHost`).
+    await signInOrRefuse(globalThis, {
+        refuse: (words) => {
+            $("unsupported-detail").textContent = words;
+            show("unsupported");
+        },
+        goOn: begin,
+    });
+};
+
+/** The page's start proper: everything of it that takes up an account, goes on with a round or leads to a passkey. */
+const begin = async () => {
     // An account made on the vault's own page, which came by none of these pages: taken up, and the passkey's guest login exchanged here (arrived-list.ts).
     // (Which network this browser's records are about is settled first: an arrival is not among what that forgets.)
     if (window.top === window) arrivedNow = await settleArrivals(`${siblingOrigin("transact")}/guest-login`, forgetOtherNetwork);
@@ -1974,9 +1993,6 @@ const start = async () => {
     const leftElsewhere = window.top === window ? takeUpLeft({ entered: appsEnteredAs, leave: (app) => rememberChoice(app, undefined), mark: (account) => markSignedOut(account, true) }) : [];
     // (Noted now: the round may leave this page before anything asks. See `isQuiet`.)
     isQuiet();
-    $("network").textContent = rootName;
-    // The network's name is the way home from any step of this page.
-    $<HTMLAnchorElement>("network").href = `${window.location.protocol}//${root}/`;
     // Sent round once more by the app's entering page (the vault's frame
     // there had no key and nothing that opened): that is not the app
     // refusing a sign-in, which the marks below would take it for.
