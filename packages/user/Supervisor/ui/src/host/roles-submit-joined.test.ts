@@ -89,6 +89,12 @@ describe("a transaction several apps' plugins built, in a role: what the dock is
     it("the app under whose own permission it was built is on the list, as one whose choice was kept", () => {
         expect(handed({ actions: [act("tokens", "credit", 5)], fuel: 0, under: "tokens" }, "wallet").joined).toEqual([{ service: "tokens", how: "standing" }]);
     });
+    // `under` NAMING THE PAGE'S OWN APP is the shape of a send no page asked for (a background send). While a role is in
+    // use it does not come here: the frame refuses it before the door, and without its mark the door refuses it (below).
+    // THE FAULT: it is taken for the app's own send and handed to the dock, and what nobody asked for is unwound in a role.
+    it("a send under the page's own app's kept permission is not handed, whatever the door is said to have answered", () => {
+        expect(sent({ actions: [act("ex", "cancel", 1)], fuel: 0, under: "ex" }, "ex")).toEqual({ no: NOT_THE_CHECKED });
+    });
     // THE FAULT: an app's own send, which no other app added to, is given a list.
     it("an app's own send names no app that added", () => {
         expect(handed({ actions: [act("files", "publish", 1)], fuel: 0 }).joined).toEqual([]);
@@ -158,6 +164,14 @@ describe("what the door itself passed is handed in a role, whichever way it pass
     };
     it.each(Object.entries(roads))("%s", async (_name, [page, t]) => {
         expect(forDock(t, page, "alice", "team", await checkSubmit(t, page, "alice", stores)).no).toBeUndefined();
+    });
+    // THE ONE ROAD THAT IS NOT ONE: `under` naming the page's own app (the broker says it for a plugin's own send that
+    // its own view did not ask for). The door passes that shape as a background send only, which the frame refuses
+    // while a role is in use (frame-background.test.ts). As a page's send the door refuses it, role or none.
+    // THE FAULT: the door takes the page's own app for the keeper of a standing permission, and there is an answer to hand such a send over by.
+    it("under the page's own app's kept permission: the door does not pass it as a page's send", async () => {
+        const [page, t] = road("ex", [act("ex", "cancel", 1)], { under: "ex" });
+        await expect(checkSubmit(t, page, "alice", stores)).rejects.toThrow("a standing permission is another app's");
     });
 });
 
