@@ -20,6 +20,7 @@ import { SessionContext } from "@/hooks/use-session";
 import type { AskHosts } from "@/lib/ask-home";
 import type { EthCall, EthPlugin, LiveItem, Methods, MoveInReview, Quote, TokenSaid } from "@/lib/plugin";
 import { vaultPages } from "@/lib/vault-pages";
+import { timeText } from "@/lib/words";
 
 import { routes } from "./routes";
 
@@ -501,6 +502,13 @@ describe("Move in", () => {
         await press(button("Move in"));
         const sheet = id("move-in")!;
         expect(text(id("in-get", sheet))).toBe("eth, one for one, less 0.1%");
+        // ANOTHER FEE IS ANNOUNCED: said under what she gets, with when it begins; and gone when it is not.
+        expect(id("in-fee-ahead", sheet)).toBeNull();
+        await say("public", "public.announced.answer");
+        expect(text(id("in-get", sheet))).toBe("eth, one for one, less 0.1%");
+        expect(text(id("in-fee-ahead", sheet))).toBe(`From ${timeText(1700090000n)} the bridge keeps 1% of what is brought over from then on.`);
+        await say("public", "public.answer");
+        expect(id("in-fee-ahead", sheet)).toBeNull();
         expect(id("call", sheet)).toBeNull();
         await type(id("in-amount", sheet), "0.01");
         await press(id("in-ask", sheet));
@@ -892,6 +900,14 @@ describe("the About screen", () => {
         await draw("/about");
         await say("public", "public.answer");
         expect(text(id("term-in"))).toBe("0.1% of the amount; 50% of that goes to whoever publishes the proof");
+        // (No other fee is announced: none is said.)
+        expect([id("term-in-from"), id("term-in-next")]).toEqual([null, null]);
+        // ANOTHER FEE IS ANNOUNCED: the fee as it is, and the announced one with when it begins.
+        await say("public", "public.announced.answer");
+        expect(text(id("term-in"))).toBe("0.1% of the amount; 50% of that goes to whoever publishes the proof");
+        expect(text(id("term-in-from"))).toBe(`Brought over from ${timeText(1700090000n)} on, it costs`);
+        expect(text(id("term-in-next"))).toBe("1% of the amount; 0% of that goes to whoever publishes the proof");
+        await say("public", "public.answer");
         expect(text(id("term-out"))).toBe("0.00001 eth");
         expect(text(id("term-batch"))).toBe("when 1 move out waits, or after five minutes");
         expect(text(id("term-network"))).toBe("Ethereum chain 1337");
@@ -1910,6 +1926,8 @@ describe("Move in, from the Wallet", () => {
         bridge_fee: 2500,
         publisher_part: 1250,
         credited: 2497500,
+        next_fee_at: 0,
+        next_credited: 2497500,
         server: "node.example",
     };
     const opened = async () => {
@@ -1962,6 +1980,8 @@ describe("Move in, from the Wallet", () => {
             "2.4975 eth.usdt",
             "node.example",
         ]);
+        // (No other fee is announced: one figure for what she gets.)
+        expect([id("movein-next-from", sheet), id("movein-next-credited", sheet)]).toEqual([null, null]);
         expect(id("movein-review-press", sheet)).toBeNull();
         await press(id("movein-go", sheet));
         expect(plugin.calls.slice(before + 1)).toEqual([{ account: "alicesmith", method: "movein_send", args }]);
@@ -1970,6 +1990,21 @@ describe("Move in, from the Wallet", () => {
         // Sent: the sheet is gone, the row is the plugin's to say, and nothing was read because of it.
         expect(id("move-in-wallet")).toBeNull();
         expect(plugin.calls.length).toBe(before + 2);
+    });
+
+    // THE FAULT THIS CATCHES: a review that promises today's figure for a deposit that will be charged the announced fee.
+    it("another fee is announced: the review says what she gets at the fee as it is, and what she gets if it is brought over once the announced fee applies", async () => {
+        const sheet = await opened();
+        await choose(id("movein-coin", sheet), "9");
+        await type(id("movein-amount", sheet), "2.5");
+        await press(id("movein-review-press", sheet));
+        await act(async () => plugin.answer("movein_quote", { ...REVIEW, next_fee_at: "1700090000", next_credited: 2475000 }));
+        await settle();
+        expect([text(id("movein-credited", sheet)), text(id("movein-next-from", sheet)), text(id("movein-next-credited", sheet))]).toEqual([
+            "2.4975 eth.usdt",
+            `If it is brought over from ${timeText(1700090000n)} on, you get`,
+            "2.475 eth.usdt",
+        ]);
     });
 
     it("what is typed after a review drops it; a refusal is the plugin's words and keeps what was typed; what is not an amount of the coin is not sent on; a send that is refused is reviewed again", async () => {

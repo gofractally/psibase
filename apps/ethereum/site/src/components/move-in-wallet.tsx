@@ -3,6 +3,7 @@ import { type FormEvent, useId, useRef, useState } from "react";
 import { useSession } from "@/hooks/use-session";
 import { bridgeUnits, coinText, unitsOfHex } from "@/lib/coin-amount";
 import { type MoveInReview, moveInQuote, moveInSend, refusalOf } from "@/lib/plugin";
+import { timeText } from "@/lib/words";
 
 import type { BridgeCoin } from "@/components/ui";
 
@@ -142,6 +143,14 @@ export const MoveInWallet = ({
                             {units(reviewed.review.credited)} {coin.label}
                         </b>
                     </div>
+                    {BigInt(reviewed.review.next_fee_at) > 0n && (
+                        <div className="kv">
+                            <span data-testid="movein-next-from">If it is brought over from {timeText(BigInt(reviewed.review.next_fee_at))} on, you get</span>
+                            <b data-testid="movein-next-credited">
+                                {units(reviewed.review.next_credited)} {coin.label}
+                            </b>
+                        </div>
+                    )}
                     <div className="kv">
                         <span>As said by</span>
                         <b data-testid="movein-server">{reviewed.review.server}</b>

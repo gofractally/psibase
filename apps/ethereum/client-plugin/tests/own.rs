@@ -430,6 +430,9 @@ struct Model {
     /// The bridge's fee and the part of it that is the publisher's, in
     /// hundredths of a percent, as its query service says them.
     terms: (u32, u32),
+    /// A fee that was announced, and from when (seconds since 1970), as
+    /// its query service says them: none is, so the fee's own two, and 0.
+    next_fee: (u32, u32, u64),
     /// The relay is said not to be set up: by the bridge's query service
     /// (which asks the relay's service), and by the relay's own plugin.
     no_relay: (bool, bool),
@@ -474,6 +477,7 @@ impl Model {
             garbled: "",
             listed: None,
             terms: (10, 5000),
+            next_fee: (10, 5000, 0),
             no_relay: (false, false),
             chain: 1337,
         }
@@ -707,11 +711,14 @@ impl Model {
             })
             .collect();
         format!(
-            r#""bridge":{{"chainId":{chain},"vault":"{vault}","paused":false,"feeBps":{fee},"publisherBps":{publisher},"withdrawalFee":1000,"batchSize":3,"treasury":"treasury","signers":[{{"index":0,"provider":"sigone","address":"{a}"}},{{"index":1,"provider":"sigtwo","address":"{b}"}},{{"index":2,"provider":"sigtri","address":"{c}"}}],"batch":null}},"coins":[{coins}],"batches":[]"#,
+            r#""bridge":{{"chainId":{chain},"vault":"{vault}","paused":false,"feeBps":{fee},"publisherBps":{publisher},"nextFeeBps":{next_fee},"nextPublisherBps":{next_publisher},"nextFeeAt":{next_at},"withdrawalFee":1000,"batchSize":3,"treasury":"treasury","signers":[{{"index":0,"provider":"sigone","address":"{a}"}},{{"index":1,"provider":"sigtwo","address":"{b}"}},{{"index":2,"provider":"sigtri","address":"{c}"}}],"batch":null}},"coins":[{coins}],"batches":[]"#,
             chain = self.chain,
             vault = self.vault,
             fee = self.terms.0,
             publisher = self.terms.1,
+            next_fee = self.next_fee.0,
+            next_publisher = self.next_fee.1,
+            next_at = self.next_fee.2,
             a = "11".repeat(20),
             b = "22".repeat(20),
             c = "33".repeat(20),
@@ -4357,6 +4364,10 @@ fn allowance(rig: &Rig, coin: &str) -> Word {
 #[test]
 fn a_move_in_from_the_wallet_is_one_review_and_one_press_and_then_her_own_proof() {
     let mut rig = Rig::start(&[1]);
+    // (The bridge has announced another fee: 1%, none of it the
+    // publisher's. The plugin reads the terms once, here, and from then on
+    // is told of a change by the bridge's event: `tests/live.rs`.)
+    rig.model.borrow_mut().next_fee = (100, 0, 1_700_090_000);
     rig.host.open_wallet("", 1).unwrap();
     let me = rig.host.vault.address("ethereum", &path(0));
     let from = format!("0x{me}");
@@ -4378,10 +4389,16 @@ fn a_move_in_from_the_wallet_is_one_review_and_one_press_and_then_her_own_proof(
         Some(20_000_000_000_000_000)
     );
     assert_eq!(quoted.server, NODE);
-    // The bridge's fee: 0.1%, half of it the publisher's.
+    // The bridge's fee: 0.1%, half of it the publisher's; and what she is
+    // credited if her proof is brought over once the announced fee
+    // applies, with when that is.
     assert_eq!(
         (quoted.bridge_fee, quoted.publisher_part, quoted.credited),
         (2_000, 1_000, 1_998_000)
+    );
+    assert_eq!(
+        (quoted.next_fee_at, quoted.next_credited),
+        (1_700_090_000, 1_980_000)
     );
     assert_eq!(quoted.fee_most, quoted.txs[0].fee_most);
     assert!(evm::word(&quoted.fee_most).unwrap() > evm::ZERO);
@@ -4471,9 +4488,15 @@ fn a_move_in_from_the_wallet_is_one_review_and_one_press_and_then_her_own_proof(
         evm::add(&sum, &evm::word(&tx.fee_most).unwrap()).unwrap()
     });
     assert_eq!(evm::word(&quoted.fee_most).unwrap(), total);
+    // The fee as it is now, and what she is credited if her proof is
+    // brought over once the announced fee applies.
     assert_eq!(
         (quoted.bridge_fee, quoted.publisher_part, quoted.credited),
         (250_000, 125_000, 249_750_000)
+    );
+    assert_eq!(
+        (quoted.next_fee_at, quoted.next_credited),
+        (1_700_090_000, 247_500_000)
     );
     assert_eq!(rig.node.head(), before);
     rig.asked();
@@ -5001,6 +5024,40 @@ fn what_her_node_or_the_bridge_does_not_say_plainly_is_no_review() {
         rig.node.give(&["give-eth", &from, "1000000000000000000"]);
         let why = review(&mut rig.host, &from, ETH_TOKEN, 1_000_000).unwrap_err();
         assert_eq!(why, "the bridge's fee cannot be read", "{terms:?}");
+    }
+    // (And a fee it announced.)
+    for next in [(101, 5000, 1_700_090_000), (10, 10_001, 1_700_090_000)] {
+        let mut rig = Rig::start(&[1]);
+        rig.model.borrow_mut().next_fee = next;
+        rig.host.open_wallet("", 1).unwrap();
+        rig.node.give(&["give-eth", &from, "1000000000000000000"]);
+        let why = review(&mut rig.host, &from, ETH_TOKEN, 1_000_000).unwrap_err();
+        assert_eq!(why, "the bridge's fee cannot be read", "{next:?}");
+    }
+    // (No fee announced; a fee it announced under which she is credited
+    // the same, only the publisher's part being another, or an amount so
+    // small that both fees round to the same: the review says no time.
+    // Where she is credited another amount, it says the time.)
+    for (next, units, said) in [
+        ((10, 5000, 0), 1_000_000, (0, 999_000, 999_000)),
+        ((10, 0, 1_700_090_000), 1_000_000, (0, 999_000, 999_000)),
+        ((11, 5000, 1_700_090_000), 900, (0, 900, 900)),
+        (
+            (11, 5000, 1_700_090_000),
+            1_000_000,
+            (1_700_090_000, 998_900, 999_000),
+        ),
+    ] {
+        let mut rig = Rig::start(&[1]);
+        rig.model.borrow_mut().next_fee = next;
+        rig.host.open_wallet("", 1).unwrap();
+        rig.node.give(&["give-eth", &from, "1000000000000000000"]);
+        let quoted = review(&mut rig.host, &from, ETH_TOKEN, units).unwrap();
+        assert_eq!(
+            (quoted.next_fee_at, quoted.next_credited, quoted.credited),
+            said,
+            "{next:?}"
+        );
     }
 }
 

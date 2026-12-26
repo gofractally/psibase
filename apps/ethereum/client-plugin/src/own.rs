@@ -2040,15 +2040,23 @@ pub async fn quote(from: String, token: u32, units: u64) -> Result<api::MoveIn> 
             false => "this address holds the amount, and not Ethereum's fee on top of it",
         }));
     }
-    let policy = (
-        u16::try_from(bridge.fee_bps).ok(),
-        u16::try_from(bridge.publisher_bps).ok(),
-    );
-    let (credited, _, bounty) = match policy {
-        (Some(fee), Some(publisher)) => ethbridge_core::split(units, fee, publisher).ok(),
-        _ => None,
-    }
-    .ok_or_else(|| Error::new("the bridge's fee cannot be read"))?;
+    let split = |fee: u32, publisher: u32| {
+        match (u16::try_from(fee).ok(), u16::try_from(publisher).ok()) {
+            (Some(fee), Some(publisher)) => ethbridge_core::split(units, fee, publisher).ok(),
+            _ => None,
+        }
+        .ok_or_else(|| Error::new("the bridge's fee cannot be read"))
+    };
+    let (credited, _, bounty) = split(bridge.fee_bps, bridge.publisher_bps)?;
+    // (A fee that was announced: what the deposit is credited if its proof
+    // is brought over from then on. None announced: the bridge says the
+    // fee's own two shares again. The review says the time only where the
+    // account would be credited another amount.)
+    let (next_credited, _, _) = split(bridge.next_fee_bps, bridge.next_publisher_bps)?;
+    let next_fee_at = match next_credited == credited {
+        true => 0,
+        false => bridge.next_fee_at,
+    };
     let review = api::MoveIn {
         from: wanted.from.clone(),
         token,
@@ -2060,6 +2068,8 @@ pub async fn quote(from: String, token: u32, units: u64) -> Result<api::MoveIn> 
         bridge_fee: units - credited,
         publisher_part: bounty,
         credited,
+        next_fee_at,
+        next_credited,
         server: node.address.clone(),
     };
     state(|s| {

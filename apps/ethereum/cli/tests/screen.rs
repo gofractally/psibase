@@ -37,7 +37,7 @@ const WALLET_STATE: u64 = 104;
 
 fn public_says(reserve: u64, locked: u64, batch: &str, batches: &[String]) -> String {
     format!(
-        r#""bridge":{{"chainId":1337,"vault":"{VAULT}","paused":false,"feeBps":10,"publisherBps":5000,"withdrawalFee":1000,"batchSize":2,"treasury":"treasury","signers":[{{"index":0,"provider":"sigone","address":"{a}"}},{{"index":1,"provider":"sigtwo","address":"{b}"}},{{"index":2,"provider":"sigtri","address":"{c}"}}],"batch":{batch}}},"coins":[{{"token":{TOKEN},"contract":"{eth}","decimals":18,"places":8,"reserve":{reserve},"locked":{locked}}},{{"token":{COIN},"contract":"{COIN_CONTRACT}","decimals":6,"places":6,"reserve":77000000,"locked":5000000}}],"batches":[{}]"#,
+        r#""bridge":{{"chainId":1337,"vault":"{VAULT}","paused":false,"feeBps":10,"publisherBps":5000,"nextFeeBps":10,"nextPublisherBps":5000,"nextFeeAt":0,"withdrawalFee":1000,"batchSize":2,"treasury":"treasury","signers":[{{"index":0,"provider":"sigone","address":"{a}"}},{{"index":1,"provider":"sigtwo","address":"{b}"}},{{"index":2,"provider":"sigtri","address":"{c}"}}],"batch":{batch}}},"coins":[{{"token":{TOKEN},"contract":"{eth}","decimals":18,"places":8,"reserve":{reserve},"locked":{locked}}},{{"token":{COIN},"contract":"{COIN_CONTRACT}","decimals":6,"places":6,"reserve":77000000,"locked":5000000}}],"batches":[{}]"#,
         batches.join(","),
         a = "11".repeat(20),
         b = "22".repeat(20),
@@ -507,6 +507,69 @@ fn the_bridge_screen_says_whether_it_follows_the_chain_and_as_of_which_block() {
     let text = view.text();
     assert!(text.contains("the node is not answering"), "{text}");
     assert!(!text.contains("not set up"), "{text}");
+}
+
+/// ANOTHER FEE THE BRIDGE HAS ANNOUNCED is said under the fee, with its
+/// two shares and when it begins, in UTC (a terminal's own clock and zone
+/// are not asked); where none is announced, nothing is said of one.
+///
+/// The faults this catches: an announced fee not shown, or shown where
+/// none is; its time written wrong (a leap day, the end of a year).
+#[test]
+fn a_fee_that_is_announced_is_said_under_the_fee_with_when_it_begins() {
+    use ethereum_cli_view::model::utc;
+    assert_eq!(
+        [
+            0,
+            951_782_399,
+            951_782_400,
+            1_700_090_000,
+            1_709_251_199,
+            1_735_689_600
+        ]
+        .map(utc),
+        [
+            "1970-01-01 00:00:00 UTC",
+            "2000-02-28 23:59:59 UTC",
+            "2000-02-29 00:00:00 UTC",
+            "2023-11-15 23:13:20 UTC",
+            "2024-02-29 23:59:59 UTC",
+            "2025-01-01 00:00:00 UTC",
+        ]
+    );
+    // None announced: the fee, and nothing of another.
+    start("");
+    let mut view = Open::new();
+    serve_with(&node);
+    view.pushed();
+    let text = view.text();
+    assert!(
+        text.contains("Deposit fee       0.1%   (50% of it") && !text.contains("Announced fee"),
+        "{text}"
+    );
+    // Announced: 1%, none of it the publisher's.
+    let announced = |query: &str| {
+        node(query).map(|said| {
+            assert!(!said.contains("\"bridge\"") || said.contains("\"nextFeeAt\":0,"));
+            said.replace(
+                r#""nextFeeBps":10,"nextPublisherBps":5000,"nextFeeAt":0,"#,
+                r#""nextFeeBps":100,"nextPublisherBps":0,"nextFeeAt":1700090000,"#,
+            )
+        })
+    };
+    start("");
+    let mut view = Open::new();
+    serve_with(&announced);
+    view.pushed();
+    let text = view.text();
+    assert!(
+        text.contains("Deposit fee       0.1%   (50% of it to whoever publishes the proof first)")
+            && text
+                .contains("Announced fee     1%   (0% of it to whoever publishes the proof first)")
+            && text.contains("for deposits proven from 2023-11-15 23:13:20 UTC on"),
+        "{text}"
+    );
+    fits(&view);
 }
 
 /// A TERMINAL HAS NO VAULT. The view asks the plugin once, as it opens, to

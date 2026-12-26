@@ -63,8 +63,8 @@
 //     query service answers "this is the account's own: only that account
 //     may read it". The walk holds THAT at the first point (the rule, seen
 //     from a real browser), and at the three points it holds the page's
-//     own figures to the same numbers: what is held (999000, then 198000
-//     units), the deposit (1000000, 999000 credited), the withdrawal (its
+//     own figures to the same numbers: what is held (990000, then 189000
+//     units), the deposit (1000000, 990000 credited), the withdrawal (its
 //     address, 800000, the fee of 1000, in batch 0, then paid). AT THE
 //     WALK'S END the browser does hold her session at the app's host (the
 //     step before: the app's own address typed as a tab, where the network
@@ -743,12 +743,12 @@ await look("WITH NOTHING PRESSED the Relay screen follows it: the final slot mov
 
 await chain("publisher proves the deposit's receipt; the bridge issues the tokens and holds them for alicesmith", "deposit");
 
-await look("WITH NOTHING PRESSED the Bridge screen shows the deposit: 0.00999 eth held for alicesmith, the deposit under way as credited (0.01, and 0.00999 after the fee), 0.01 in the vault and nothing locked", async () => {
+await look("WITH NOTHING PRESSED the Bridge screen shows the deposit: 0.0099 eth held for alicesmith, the deposit under way as credited (0.01, and 0.0099 after the fee), 0.01 in the vault and nothing locked", async () => {
     // FAULT CAUGHT: the bridge's word of the credit does not reach the page (no event followed, or applied to
     // another account's rows); what is held is not the wallet's word of it; an amount written at another scale.
-    await shows("what the bridge holds for her", () => said("held-amount"), "0.00999");
+    await shows("what the bridge holds for her", () => said("held-amount"), "0.0099");
     await rowsAre("the deposit under way", ["Move in 0.01 eth | credited"]);
-    await shows("what was credited", () => text(eth.locator('[data-testid="deposit"] small')), "0.00999 after the fee");
+    await shows("what was credited", () => text(eth.locator('[data-testid="deposit"] small')), "0.0099 after the fee");
     await shows("the vault's totals", totals, "0.01 | 0 | none");
     check((await eth.getByTestId("stopped").count()) === 0, "the page says the bridge is stopped");
     untouched();
@@ -773,14 +773,14 @@ await look("the bridge's query service (eth+1) answers this browser, at the app'
     return `of what is hers it says: "${said.errors[0].message}"`;
 });
 
-await look("About, reached from Settings (it is not one of the page's places), says the bridge's terms as the chain has them: 0.1% to move in, 0.00001 eth to move out, a batch of 3, Ethereum chain 1337, the vault's address whole, the treasury and the three signers by name", async () => {
+await look("About, reached from Settings (it is not one of the page's places), says the bridge's terms as the chain has them: 1% to move in, 0.00001 eth to move out, a batch of 3, Ethereum chain 1337, the vault's address whole, the treasury and the three signers by name", async () => {
     await press(eth.getByTestId("tab-settings"));
     await press(eth.getByTestId("open-about"));
     const terms = {};
     for (const term of ["in", "out", "batch", "network", "vault", "treasury", "signers"]) terms[term] = await shows(`the term ${term}`, () => said(`term-${term}`), (have) => have.length > 0);
     // FAULT CAUGHT: terms written into the page (they are the chain's, and another network's differ), a fee at
     // another scale, an address cut short, an account's name without its @.
-    check(terms.in.includes("0.1%"), `to move in: ${terms.in}`);
+    check(terms.in.startsWith("1% of the amount; 50% of that"), `to move in: ${terms.in}`);
     check(terms.out.includes("0.00001 eth"), `to move out: ${terms.out}`);
     check(/\b3\b/.test(terms.batch), `the batch: ${terms.batch}`);
     check(terms.network.includes("1337"), `the network: ${terms.network}`);
@@ -789,7 +789,7 @@ await look("About, reached from Settings (it is not one of the page's places), s
     check(["@sigone", "@sigtwo", "@sigtri"].every((name) => terms.signers.includes(name)), `the signers: ${terms.signers}`);
     await shot("06-about");
     await press(eth.getByTestId("tab-bridge"));
-    await shows("what the bridge holds for her", () => said("held-amount"), "0.00999");
+    await shows("what the bridge holds for her", () => said("held-amount"), "0.0099");
 });
 
 await chain("an account cannot withdraw more than the bridge holds for it after the fee (asked of the chain as publisher, for whom the bridge holds the proof's bounty: alicesmith is a person now, and the command line cannot sign for her)", "too-much");
@@ -797,7 +797,7 @@ await chain("an account cannot withdraw more than the bridge holds for it after 
 await look("Move in shows the call that deposits 0.01 for alicesmith, for an Ethereum wallet of her own: the network, the vault's address, the ETH to send and the data, each whole; and says that nothing was sent", async () => {
     await press(eth.getByTestId("open-in"));
     await eth.getByTestId("in-amount").fill("0.01");
-    await shows("what she gets", () => said("in-get"), "eth, one for one, less 0.1%");
+    await shows("what she gets", () => said("in-get"), "eth, one for one, less 1%");
     await press(eth.getByTestId("in-ask"));
     // FAULT CAUGHT: the plugin's answer read with other names than it gives (an empty address, "undefined"), the
     // amount handed over at another scale (the ETH to send is not what was typed), the vault's address cut short.
@@ -809,10 +809,42 @@ await look("Move in shows the call that deposits 0.01 for alicesmith, for an Eth
     const data = await said("call-data");
     check(/^0x[0-9a-f]{8,}$/.test(data), `the call's data is ${data}`);
     await shows("what happens next", () => said("in-next"), "Nothing was sent. Send this from an Ethereum wallet of your own; then give the deposit's transaction hash below.");
+    check((await eth.getByTestId("in-fee-ahead").count()) === 0, `Move in says another fee is ahead, and none is announced: ${await said("in-fee-ahead")}`);
     await shot("07-move-in");
     await press(eth.locator('[data-testid="move-in"] button[type="button"]').last());
     check((await eth.getByTestId("move-in").count()) === 0, "the Move in form did not close");
     return `to ${to}, data ${data.slice(0, 18)}…`;
+});
+
+await look("THE BRIDGE'S ACCOUNT ANNOUNCES ANOTHER FEE on what is moved in: 0.5%, all of it for whoever publishes the proof, from a day later (nobody else may: publisher is refused). About, which is open, says it with nothing pressed, under what moving in costs today; and Move in says from when the bridge keeps 0.5%", async () => {
+    await press(eth.getByTestId("tab-settings"));
+    await press(eth.getByTestId("open-about"));
+    await shows("what moving in costs", () => said("term-in"), (have) => have.startsWith("1% of the amount; 50% of that"));
+    check((await eth.getByTestId("term-in-next").count()) === 0, `About says an announced fee, and none is announced: ${await said("term-in-next")}`);
+    side("announce", "50", "10000");
+    // FAULT CAUGHT: an announced fee that reaches a page only when it is loaded anew (the terms are said to
+    // everybody when they change), the announced fee shown as the fee of today, a time that is not the chain's.
+    const next = await shows("what moving in costs from the announced time", () => said("term-in-next"), (have) => have.length > 0);
+    untouched();
+    check(next === "0.5% of the amount; 100% of that goes to whoever publishes the proof", `the announced cost: ${next}`);
+    const today = await said("term-in");
+    check(today.startsWith("1% of the amount; 50% of that"), `what moving in costs today, after the announcement: ${today}`);
+    // (The time is the chain's: what the query service answers anybody, written as this browser writes a time.)
+    const got = await asked("query { bridge { feeBps publisherBps nextFeeBps nextPublisherBps nextFeeAt } }");
+    const terms = JSON.parse(got.body).data.bridge;
+    check(terms.feeBps === 100 && terms.publisherBps === 5000 && terms.nextFeeBps === 50 && terms.nextPublisherBps === 10000 && Number(terms.nextFeeAt) > 0, `the chain's terms after the announcement: ${got.body.replace(/\s+/g, " ").slice(0, 300)}`);
+    const from = (await view().evaluate((seconds) => new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "medium" }).format(new Date(seconds * 1000)), Number(terms.nextFeeAt))).replace(/\s+/g, " ");
+    await shows("from when", () => said("term-in-from"), `Brought over from ${from} on, it costs`);
+    await shot("07b-about-fee-announced");
+    await press(eth.getByTestId("tab-bridge"));
+    await press(eth.getByTestId("open-in"));
+    await eth.getByTestId("in-amount").fill("0.01");
+    await shows("what she gets today", () => said("in-get"), "eth, one for one, less 1%");
+    await shows("what Move in says is ahead", () => said("in-fee-ahead"), `From ${from} the bridge keeps 0.5% of what is brought over from then on.`);
+    await shot("07c-move-in-fee-announced");
+    await press(eth.locator('[data-testid="move-in"] button[type="button"]').last());
+    check((await eth.getByTestId("move-in").count()) === 0, "the Move in form did not close");
+    return `from ${from}: ${next}`;
 });
 
 /** A move out asked on the page, of ETH or of the coin the page shows by `label`: the form, the coin's own fee and what will be taken before the press, the press. */
@@ -843,13 +875,13 @@ let C2;
  * flow leaves them, until then); and the newest block the Relay screen lists (none: the last the publisher's
  * finality proof named).
  */
-const OWN = { rows: [], deposits: [], held: "0.00046", vault: "0.0005", held2: "49.75", vault2: "50", newest: undefined };
+const OWN = { rows: [], deposits: [], held: "0.00037", vault: "0.0005", held2: "47.5", vault2: "50", newest: undefined };
 const deposited = () => [...OWN.rows, `Move in 250 ${C2} | credited`, `Move in 5 ${C1} | credited`, "Move in 0.01 eth | credited"];
 /** The row of "Under way" at that place (0: the newest), by its mark. */
 const withdrawal = (at) => eth.locator('[data-testid="withdrawal"]').nth(at);
 
 let request;
-await look("ON THE PAGE alicesmith asks to move out 0.008 to the fixture's address. What is not an address is refused in the plugin's words. Then: the fee and what will be taken before the press; her row AT ONCE, marked as not yet said by the chain; then, by the chain's word, waiting for a batch with Cancel, 0.00198 held and 0.00801 locked", async () => {
+await look("ON THE PAGE alicesmith asks to move out 0.008 to the fixture's address. What is not an address is refused in the plugin's words. Then: the fee and what will be taken before the press; her row AT ONCE, marked as not yet said by the chain; then, by the chain's word, waiting for a batch with Cancel, 0.00189 held and 0.00801 locked", async () => {
     await moveOut("0.008", "0.00801", "0x1234");
     // FAULT CAUGHT: the page judging an address itself, in words of its own; or a refusal of the plugin's lost.
     const notAnAddress = await shows("why not", () => said("out-refused"), (have) => have.includes("an Ethereum address is 0x and 40 hex digits"));
@@ -865,7 +897,7 @@ await look("ON THE PAGE alicesmith asks to move out 0.008 to the fixture's addre
     // FAULT CAUGHT: the row shown only once the chain has said it (nothing for the person to see meanwhile), or
     // shown from the first as if the chain had.
     await drewInOrder(before, "Move out 0.008 eth | waiting for a batch | Pending", "Move out 0.008 eth | waiting for a batch | Cancel");
-    await shows("what the bridge holds for her", () => said("held-amount"), "0.00198");
+    await shows("what the bridge holds for her", () => said("held-amount"), "0.00189");
     await shows("the vault's totals", totals, "0.01 | 0.00801 | none");
     await shows("where it goes and its fee", () => text(withdrawal(0).locator("small").first()), `to ${TO_SHOWN} · fee 0.00001`);
     // (The row carries the request's number as the chain gave it: the first request of a new bridge is 1.)
@@ -879,23 +911,23 @@ await look("ON THE PAGE alicesmith asks to move out 0.008 to the fixture's addre
 
 await chain('a batch is of three requests here, and hers is one: asked now, the chain makes no batch ("ETH batch waits five minutes or request threshold")', "batch-early");
 
-await look("ON THE PAGE alicesmith asks to move out 0.0005 more: her row at once, marked as not yet said by the chain; then waiting for a batch with Cancel, 0.00147 held and 0.00852 locked", async () => {
+await look("ON THE PAGE alicesmith asks to move out 0.0005 more: her row at once, marked as not yet said by the chain; then waiting for a batch with Cancel, 0.00138 held and 0.00852 locked", async () => {
     const before = await drawnSoFar();
     await moveOut("0.0005", "0.00051", TO_SHOWN);
     await rowsAre("her second request, by the chain's word", ["Move out 0.0005 eth | waiting for a batch | Cancel", "Move out 0.008 eth | waiting for a batch | Cancel", "Move in 0.01 eth | credited"], 90000);
     await drewInOrder(before, "Move out 0.0005 eth | waiting for a batch | Pending", "Move out 0.0005 eth | waiting for a batch | Cancel");
-    await shows("what the bridge holds for her", () => said("held-amount"), "0.00147");
+    await shows("what the bridge holds for her", () => said("held-amount"), "0.00138");
     await shows("the vault's totals", totals, "0.01 | 0.00852 | none");
 });
 
-await look("ON THE PAGE she presses its Cancel: the row says cancelled at once, marked as not yet said by the chain; then cancelled by the chain's word, with no Cancel; 0.00198 is held for her again and 0.00801 is locked, on the page and on the chain", async () => {
+await look("ON THE PAGE she presses its Cancel: the row says cancelled at once, marked as not yet said by the chain; then cancelled by the chain's word, with no Cancel; 0.00189 is held for her again and 0.00801 is locked, on the page and on the chain", async () => {
     const before = await drawnSoFar();
     await press(withdrawal(0).getByTestId("cancel"));
     // FAULT CAUGHT: Cancel sends another request's number (the chain refuses, or cancels the wrong one); the
     // chain's word of it not reaching the page (the mark stays, or what is held stays short).
     await rowsAre("her second request, cancelled", ["Move out 0.0005 eth | cancelled", "Move out 0.008 eth | waiting for a batch | Cancel", "Move in 0.01 eth | credited"], 90000);
     await drewInOrder(before, "Move out 0.0005 eth | cancelled | Pending", "Move out 0.0005 eth | cancelled");
-    await shows("what the bridge holds for her again", () => said("held-amount"), "0.00198");
+    await shows("what the bridge holds for her again", () => said("held-amount"), "0.00189");
     await shows("the vault's totals", totals, "0.01 | 0.00801 | none");
     check((await eth.getByTestId("not-cancelled").count()) === 0, `the page says: ${await said("not-cancelled")}`);
     const state = side("state");
@@ -928,17 +960,17 @@ await look("publisher proves the vault's registration of the Tether-like coin: W
     return `token ${registered.token}: ${C2}`;
 });
 
-await look("publisher proves the two coins' deposits (5 of the first, 250 of the Tether-like one, both for alicesmith, in the block of her ETH deposit). WITH NOTHING PRESSED: 4.995 and 249.75 are held for her (each less 0.1%, each written with its coin's own places: eight and six), 5 and 250 are in the vault, both deposits are under way as credited, and ETH's figures are as they were", async () => {
+await look("publisher proves the two coins' deposits (5 of the first, 250 of the Tether-like one, both for alicesmith, in the block of her ETH deposit). WITH NOTHING PRESSED: 4.95 and 247.5 are held for her (each less 1%, each written with its coin's own places: eight and six), 5 and 250 are in the vault, both deposits are under way as credited, and ETH's figures are as they were", async () => {
     side("deposit", "coin");
     side("deposit", "tether");
-    // FAULT CAUGHT: a coin's amount written with ETH's places (249.75 of a coin of six places would read 2.4975);
+    // FAULT CAUGHT: a coin's amount written with ETH's places (247.5 of a coin of six places would read 2.475);
     // a coin's credit added to what is held of ETH; what is held of a coin not following the wallet's word.
-    await shows(`what is held of ${C1}`, () => heldOf(C1), "4.995", 90000);
-    await shows(`what is held of ${C2}`, () => heldOf(C2), "249.75", 90000);
+    await shows(`what is held of ${C1}`, () => heldOf(C1), "4.95", 90000);
+    await shows(`what is held of ${C2}`, () => heldOf(C2), "247.5", 90000);
     await rowsAre("under way, with the two deposits", ["Move out 0.0005 eth | cancelled", "Move out 0.008 eth | waiting for a batch | Cancel", ...deposited()]);
     await shows(`what is in the vault of ${C1}`, () => vaultOf(C1), "5 | 0");
     await shows(`what is in the vault of ${C2}`, () => vaultOf(C2), "250 | 0");
-    check((await heldOf("eth")) === "0.00198" && (await totals()) === "0.01 | 0.00801 | none", `ETH's figures moved: ${await heldOf("eth")} held, ${await totals()}`);
+    check((await heldOf("eth")) === "0.00189" && (await totals()) === "0.01 | 0.00801 | none", `ETH's figures moved: ${await heldOf("eth")} held, ${await totals()}`);
     untouched();
     await shot("12b-two-coins-credited", { whole: true });
 });
@@ -952,7 +984,7 @@ await look("the bridge's account names the Tether-like coin's token usdt, with t
     // FAULT CAUGHT: the name taken once and never again (the coin stays eth.#N until a reload); a name from
     // anywhere but the token service (this coin's contract calls itself USDT whoever names its token).
     await shows("the coins the page lists", async () => JSON.stringify(await labels()), JSON.stringify(["eth", C1, C2]), 90000);
-    await shows("what is held of it", () => heldOf(C2), "249.75");
+    await shows("what is held of it", () => heldOf(C2), "247.5");
     await shows("what is in the vault of it", () => vaultOf(C2), "250 | 0");
     await rowsAre("under way, with the coin's name", ["Move out 0.0005 eth | cancelled", "Move out 0.008 eth | waiting for a batch | Cancel", ...deposited()]);
     await shows("its contract, with no mark", () => text(heldRow(C2).getByTestId("coin-contract")), checksummed(COINS.tether));
@@ -972,7 +1004,7 @@ await look("Move in for eth.usdt shows TWO calls, in their order, each in the pl
     presses++;
     await eth.getByTestId("in-coin").selectOption({ label: C2 });
     await eth.getByTestId("in-amount").fill("2.5");
-    await shows("what she gets", () => said("in-get"), "eth.usdt, one for one, less 0.1%");
+    await shows("what she gets", () => said("in-get"), "eth.usdt, one for one, less 1%");
     await press(eth.getByTestId("in-ask"));
     const sheet = eth.getByTestId("move-in");
     await shows("the two steps", async () => (await callParts(sheet, "in-step")).join(" | "), "1. Allow the vault | 2. Deposit");
@@ -1036,12 +1068,12 @@ await look("WITH NOTHING PRESSED her row says it is in batch 0, signed 0 of 3; C
 
 await chain("two providers' daemons sign the digest once it is final, and the two signatures are gathered and checked against the vault's signers", "gather", "0");
 
-await look("WITH NOTHING PRESSED her row says signed 2 of 3; 0.00198 is held for her, 0.01 is in the vault, 0.00801 is locked and the open batch is 0", async () => {
+await look("WITH NOTHING PRESSED her row says signed 2 of 3; 0.00189 is held for her, 0.01 is in the vault, 0.00801 is locked and the open batch is 0", async () => {
     // FAULT CAUGHT: the count is of something else than the gathered signatures (the signing requests, which are
     // three from the first), or the bridge's word of each gathering does not reach the page.
     await rowsAre("her request, signed", ["Move out 0.0005 eth | cancelled", "Move out 0.008 eth | in batch 0, signed 2 of 3", ...deposited()]);
     await shows("the vault's totals", totals, "0.01 | 0.00801 | 0");
-    check((await said("held-amount")) === "0.00198", `what is held is ${await said("held-amount")}`);
+    check((await said("held-amount")) === "0.00189", `what is held is ${await said("held-amount")}`);
     await shows("where it goes and its fee", () => text(withdrawal(1).locator("small").first()), `to ${TO_SHOWN} · fee 0.00001`);
     untouched();
     await shot("09-signed");
@@ -1081,7 +1113,7 @@ await look("her row opens the batch, in place: it pays 0.008 eth to that address
 await chain("Ethereum's finality moves on to the block in which the vault executed the batch", "update", "completed");
 await chain("publisher proves the vault's BatchExecuted event: the paid tokens are retired", "complete");
 
-await look("WITH NOTHING PRESSED her row says paid; the open batch says it is settled, and in which Ethereum block; 0.00198 is still held for her, 0.002 is in the vault, nothing is locked and no batch is open", async () => {
+await look("WITH NOTHING PRESSED her row says paid; the open batch says it is settled, and in which Ethereum block; 0.00189 is still held for her, 0.002 is in the vault, nothing is locked and no batch is open", async () => {
     // FAULT CAUGHT: the settlement's word not reaching the page; the call still offered for a batch that is
     // paid (sending it again would fail on Ethereum).
     await rowsAre("her request, paid", ["Move out 0.0005 eth | cancelled", "Move out 0.008 eth | paid", ...deposited()]);
@@ -1091,7 +1123,7 @@ await look("WITH NOTHING PRESSED her row says paid; the open batch says it is se
     await shows("where its execution is proven", () => text(sheet.getByTestId("batch-settled")), `Its execution is proven in the Ethereum block ${BLOCK("completed").hash}`);
     check((await sheet.getByTestId("call").count()) === 0, "the call is still offered for a settled batch");
     await shows("the vault's totals", totals, "0.002 | 0 | none");
-    check((await said("held-amount")) === "0.00198", `what is held is ${await said("held-amount")}`);
+    check((await said("held-amount")) === "0.00189", `what is held is ${await said("held-amount")}`);
     untouched();
     await shot("11-paid");
 });
@@ -1107,26 +1139,26 @@ const REFUSER_SHOWN = checksummed(REFUSER);
 let BATCH_1_PAYS;
 let BATCH_1_CALL;
 
-await look("ON THE PAGE she asks to move out 0.001 eth (the batch's part is closed first): her row, waiting for a batch; 0.00097 held and 0.00101 locked", async () => {
+await look("ON THE PAGE she asks to move out 0.001 eth (the batch's part is closed first): her row, waiting for a batch; 0.00088 held and 0.00101 locked", async () => {
     await press(eth.locator('[data-testid="batch"] button', { hasText: "Close" }));
     check((await eth.getByTestId("batch").count()) === 0, "the batch's part did not close");
     await moveOut("0.001", "0.00101", TO_SHOWN);
     await rowsAre("her third request", ["Move out 0.001 eth | waiting for a batch | Cancel", "Move out 0.0005 eth | cancelled", "Move out 0.008 eth | paid", ...deposited()], 90000);
-    await shows("what the bridge holds for her", () => said("held-amount"), "0.00097");
+    await shows("what the bridge holds for her", () => said("held-amount"), "0.00088");
     await shows("the vault's totals", totals, "0.002 | 0.00101 | none");
 });
 
-await look("ON THE PAGE she asks to move out 3 of the coin nobody named, to the same address: the form shows the coin's own fee (none) and that exactly 3 will be taken; her row AT ONCE, of that coin, marked as not yet said by the chain; then waiting for a batch with Cancel, 1.995 of it held and 3 of the 5 in the vault locked. What is held of ETH does not move", async () => {
+await look("ON THE PAGE she asks to move out 3 of the coin nobody named, to the same address: the form shows the coin's own fee (none) and that exactly 3 will be taken; her row AT ONCE, of that coin, marked as not yet said by the chain; then waiting for a batch with Cancel, 1.95 of it held and 3 of the 5 in the vault locked. What is held of ETH does not move", async () => {
     const before = await drawnSoFar();
     await moveOut("3", "3", TO_SHOWN, C1);
     // FAULT CAUGHT: a coin's withdrawal sent with ETH's token, or listed under ETH; ETH's fee taken for it; the
     // pending row left of ETH, or left there once the chain has said the request.
     await rowsAre("her request of the coin, by the chain's word", [`Move out 3 ${C1} | waiting for a batch | Cancel`, "Move out 0.001 eth | waiting for a batch | Cancel", "Move out 0.0005 eth | cancelled", "Move out 0.008 eth | paid", ...deposited()], 90000);
     await drewInOrder(before, `Move out 3 ${C1} | waiting for a batch | Pending`, `Move out 3 ${C1} | waiting for a batch | Cancel`);
-    await shows(`what is held of ${C1}`, () => heldOf(C1), "1.995");
+    await shows(`what is held of ${C1}`, () => heldOf(C1), "1.95");
     await shows(`what is in the vault of ${C1}`, () => vaultOf(C1), "5 | 3");
     await shows("where it goes and its fee", () => text(withdrawal(0).locator("small").first()), `to ${TO_SHOWN} · fee 0`);
-    check((await heldOf("eth")) === "0.00097" && (await totals()) === "0.002 | 0.00101 | none", `ETH's figures moved: ${await heldOf("eth")} held, ${await totals()}`);
+    check((await heldOf("eth")) === "0.00088" && (await totals()) === "0.002 | 0.00101 | none", `ETH's figures moved: ${await heldOf("eth")} held, ${await totals()}`);
     await shows("the Move out form, closed once the request is made", async () => String(await eth.getByTestId("move-out").count()), "0");
     await shot("12f-a-coin-moved-out", { whole: true });
 });
@@ -1137,8 +1169,8 @@ if (term) {
         term,
         { a, step, check, name: ME, unreloaded },
         [
-            { label: C1, held: "1.99500000", reserve: "5.00000000", locked: "3.00000000" },
-            { label: C2, held: "249.750000", reserve: "250.000000", locked: "0.000000" },
+            { label: C1, held: "1.95000000", reserve: "5.00000000", locked: "3.00000000" },
+            { label: C2, held: "247.500000", reserve: "250.000000", locked: "0.000000" },
         ],
         `3.00000000 ${C1}`,
     );
@@ -1152,8 +1184,8 @@ if (term) {
     });
 }
 
-await look("of the request of 200 eth.usdt the page shows: 49.75 held, 200 of the 250 in the vault locked, and where it goes, the second address, with no fee", async () => {
-    await shows(`what is held of ${C2}`, () => heldOf(C2), "49.75", 90000);
+await look("of the request of 200 eth.usdt the page shows: 47.5 held, 200 of the 250 in the vault locked, and where it goes, the second address, with no fee", async () => {
+    await shows(`what is held of ${C2}`, () => heldOf(C2), "47.5", 90000);
     await shows(`what is in the vault of ${C2}`, () => vaultOf(C2), "250 | 200");
     await shows("where it goes and its fee", () => text(withdrawal(0).locator("small").first()), `to ${TO_2_SHOWN} · fee 0`);
 });
@@ -1192,11 +1224,11 @@ await look("a row of batch 1 opens it, in place: what it pays in all, coin by co
 // ------------------------------------------------ a row in each state, and a narrow window
 
 const EVERY_STATE = () => ["Move out 0.0005 eth | waiting for a batch | Cancel", ...IN_BATCH_1(), "Move out 0.0005 eth | cancelled", "Move out 0.008 eth | paid", ...deposited()];
-await look("ON THE PAGE she asks to move out 0.0005 eth to an address that refuses ETH (a contract of the evidence's), which waits: a row in each state there is (waiting, in a batch, cancelled, paid, and the deposits credited), of three coins; 0.00046 held, 0.00152 locked, the open batch 1", async () => {
+await look("ON THE PAGE she asks to move out 0.0005 eth to an address that refuses ETH (a contract of the evidence's), which waits: a row in each state there is (waiting, in a batch, cancelled, paid, and the deposits credited), of three coins; 0.00037 held, 0.00152 locked, the open batch 1", async () => {
     await moveOut("0.0005", "0.00051", REFUSER_SHOWN);
     await rowsAre("a row in each state", EVERY_STATE(), 90000);
     asked6 = Date.now();
-    await shows("what the bridge holds for her", () => said("held-amount"), "0.00046");
+    await shows("what the bridge holds for her", () => said("held-amount"), "0.00037");
     await shows("the vault's totals", totals, "0.002 | 0.00152 | 1");
     await shows("where it goes and its fee", () => text(withdrawal(0).locator("small").first()), `to ${REFUSER_SHOWN} · fee 0.00001`);
     await shows("the Move out form, closed once the request is made", async () => String(await eth.getByTestId("move-out").count()), "0");
@@ -1300,15 +1332,15 @@ await look("WITH NOTHING PRESSED her three requests of batch 1 say paid, each of
     await shows("the vault's totals", totals, "0.001 | 0.00051 | none");
     await shows(`what is in the vault of ${C1}`, () => vaultOf(C1), "2 | 0");
     await shows(`what is in the vault of ${C2}`, () => vaultOf(C2), "50 | 0");
-    check((await heldOf("eth")) === "0.00046" && (await heldOf(C1)) === "1.995" && (await heldOf(C2)) === "49.75", `what is held moved: ${await heldOf("eth")}, ${await heldOf(C1)}, ${await heldOf(C2)}`);
+    check((await heldOf("eth")) === "0.00037" && (await heldOf(C1)) === "1.95" && (await heldOf(C2)) === "47.5", `what is held moved: ${await heldOf("eth")}, ${await heldOf(C1)}, ${await heldOf(C2)}`);
     untouched();
     await shot("19b-batch-of-three-coins-paid", { whole: true });
 });
 
-await look("ON THE PAGE she asks to move out 1 more of the coin nobody named: it waits beside her request to the address that refuses ETH (the two are the evidence's batch 2, which is made when the first has waited five minutes); 0.995 held, 1 of the 2 in the vault locked", async () => {
+await look("ON THE PAGE she asks to move out 1 more of the coin nobody named: it waits beside her request to the address that refuses ETH (the two are the evidence's batch 2, which is made when the first has waited five minutes); 0.95 held, 1 of the 2 in the vault locked", async () => {
     await moveOut("1", "1", TO_SHOWN, C1);
     await shows("her two requests that wait", async () => (await rows()).slice(0, 2).join(" ; "), `Move out 1 ${C1} | waiting for a batch | Cancel ; Move out 0.0005 eth | waiting for a batch | Cancel`, 90000);
-    await shows(`what is held of ${C1}`, () => heldOf(C1), "0.995");
+    await shows(`what is held of ${C1}`, () => heldOf(C1), "0.95");
     await shows(`what is in the vault of ${C1}`, () => vaultOf(C1), "2 | 1");
 });
 
@@ -1607,7 +1639,7 @@ await look("the Bridge screen: both requests of batch 2 say paid (to the bridge 
     await shows("the vault's totals", totals, "0.0005 | 0 | none");
     await shows(`what is in the vault of ${C1}`, () => vaultOf(C1), "1 | 0");
     await shows(`what is in the vault of ${C2}`, () => vaultOf(C2), "50 | 0");
-    check((await heldOf("eth")) === "0.00046" && (await heldOf(C1)) === "0.995" && (await heldOf(C2)) === "49.75", `what is held: ${await heldOf("eth")}, ${await heldOf(C1)}, ${await heldOf(C2)}`);
+    check((await heldOf("eth")) === "0.00037" && (await heldOf(C1)) === "0.95" && (await heldOf(C2)) === "47.5", `what is held: ${await heldOf("eth")}, ${await heldOf(C1)}, ${await heldOf(C2)}`);
     // FAULT CAUGHT: a node asked because the bridge said something (nobody pressed for a read of Ethereum).
     await page.waitForTimeout(3000);
     check((await eth.getByTestId("kept-list").count()) === 0, `the Bridge screen shows as kept: ${await text(eth.getByTestId("kept-list"))}`);
@@ -1722,7 +1754,7 @@ const WAIT_WORDS = "Ethereum makes this final about 15 minutes after it is in a 
  * transactions sent, each once, and nothing read; the row "sent" at once. `texts`: a test of each transaction's
  * words. Answers the deposit's transaction hash, its block on the node, and what her vault asked of her.
  */
-const moveIn = async ({ label, amount, row, texts, fee, part, get, picture }) => {
+const moveIn = async ({ label, amount, row, texts, fee, part, get, then, picture }) => {
     const listed = await movesShown();
     const held = JSON.stringify(await coinsShown());
     const promptsBefore = prompted;
@@ -1746,6 +1778,10 @@ const moveIn = async ({ label, amount, row, texts, fee, part, get, picture }) =>
     check(/^0\.\d+ ETH$/.test(most) && Math.abs(Number(most.split(" ")[0]) - sum) < 1e-12, `Ethereum's fees are at most ${most}; the transactions' come to ${sum}`);
     // FAULT CAUGHT: the bridge's fee at another scale or of another coin; the publisher's part not said.
     check((await said("movein-bridge-fee")) === fee && (await said("movein-publisher")) === part && (await said("movein-credited")) === get, `the review says the bridge's fee is ${await said("movein-bridge-fee")}, of which ${await said("movein-publisher")} to whoever brings it over, and that she gets ${await said("movein-credited")}`);
+    // FAULT CAUGHT: an announced fee the review does not say (she is credited at the fee of the moment her deposit
+    // is brought over, which may be after that fee begins), or what she gets today said for then as well.
+    const from = await said("movein-next-from");
+    check(/^If it is brought over from .+ on, you get$/.test(from) && (await said("movein-next-credited")) === then, `of the announced fee the review says: ${from} ${await said("movein-next-credited")}`);
     await shows("which node said so", () => said("movein-server"), front.host);
     const quoted = front.askedSince(atReview);
     check(quoted.includes("eth_estimateGas") && !quoted.includes("eth_sendRawTransaction"), `for the review the front saw: ${quoted.join(", ")}`);
@@ -1844,13 +1880,13 @@ await look(`Settings lists THE BEACON NODES beside the Ethereum nodes: none is b
 
 /** Her first deposit of this part: 0.02 ETH, moved in from the Wallet. */
 let first;
-await look(`MOVE IN FROM THE WALLET, 0.02 ETH. Review asks her node and lists THE ONE Ethereum transaction it will send, in the plugin's words (the vault's deposit, for ${ME}), with the most its fee can be, the bridge's fee (0.00002 eth, of which 0.00001 goes to whoever brings the deposit over) and what she gets (0.01998 eth), BEFORE anything is sent. Move in signs with her vault and sends exactly that one transaction; its row says "sent" at once, with no read, and says when to come back`, async () => {
+await look(`MOVE IN FROM THE WALLET, 0.02 ETH. Review asks her node and lists THE ONE Ethereum transaction it will send, in the plugin's words (the vault's deposit, for ${ME}), with the most its fee can be, the bridge's fee (0.0002 eth, of which 0.0001 goes to whoever brings the deposit over) and what she gets (0.0198 eth), BEFORE anything is sent. Move in signs with her vault and sends exactly that one transaction; its row says "sent" at once, with no read, and says when to come back`, async () => {
     await press(eth.getByTestId("tab-wallet"));
     await shows("the Wallet, read", async () => `${await eth.getByTestId("read-said").count()} ${(await said("as-of")).startsWith("as of ")} ${(await coinsShown()).length}`, "0 true 3", 90000);
     check((await eth.getByTestId("own-deposits").count()) === 0, `the Wallet lists deposits she never made: ${JSON.stringify(await movesShown())}`);
     await page.waitForTimeout(1500);
     const vaultHeld = await ethAt(`0x${FIXTURE.vault}`);
-    first = await moveIn({ label: "eth", amount: "0.02", row: "Move in 0.02 eth", texts: [(one) => one === `Deposit 0.02000000 ETH into the vault, to be credited to ${ME}`], fee: "0.00002 eth", part: "0.00001 eth", get: "0.01998 eth", picture: "38-move-in-from-the-wallet-reviewed" });
+    first = await moveIn({ label: "eth", amount: "0.02", row: "Move in 0.02 eth", texts: [(one) => one === `Deposit 0.02000000 ETH into the vault, to be credited to ${ME}`], fee: "0.0002 eth", part: "0.0001 eth", get: "0.0198 eth", then: "0.0199 eth", picture: "38-move-in-from-the-wallet-reviewed" });
     // FAULT CAUGHT: another amount sent than was reviewed (a scale: the bridge's eight places for Ethereum's eighteen).
     check((await ethAt(`0x${FIXTURE.vault}`)) - vaultHeld === 2n * 10n ** 16n, `on the node the vault held ${decimal(vaultHeld, 18)} ETH and holds ${decimal(await ethAt(`0x${FIXTURE.vault}`), 18)}`);
     await shot("39-wallet-a-deposit-sent", { whole: true });
@@ -1933,7 +1969,7 @@ const broughtOver = async (hash, ms = 180000) => {
 
 /** Her second: 50 of the Tether-like coin (an allowance, then the deposit). */
 let second;
-await look(`MOVE IN A COIN FROM THE WALLET, 50 eth.usdt (the Tether-like one), while her first deposit's proof waits. Review reads what the vault may already take of it (nothing) and lists TWO Ethereum transactions, in order, in the plugin's words: the coin's own approve, which allows the vault to take exactly 50; then the vault's deposit of 50 for ${ME}; each with the most its fee can be; the bridge's fee 0.05 eth.usdt, of which 0.025 for whoever brings it over; she gets 49.95. ONE press: her vault signs both, and exactly those two are sent, in that order. She presses Read again at once: the coin's row says the block it is in, and when to come back; her first deposit's proof is ready as before`, async () => {
+await look(`MOVE IN A COIN FROM THE WALLET, 50 eth.usdt (the Tether-like one), while her first deposit's proof waits. Review reads what the vault may already take of it (nothing) and lists TWO Ethereum transactions, in order, in the plugin's words: the coin's own approve, which allows the vault to take exactly 50; then the vault's deposit of 50 for ${ME}; each with the most its fee can be; the bridge's fee 0.5 eth.usdt, of which 0.25 for whoever brings it over; she gets 49.5. ONE press: her vault signs both, and exactly those two are sent, in that order. She presses Read again at once: the coin's row says the block it is in, and when to come back; her first deposit's proof is ready as before`, async () => {
     // (She is on the Wallet, and the read her coming back made is over.)
     await readsOver();
     await movesAre("her first deposit, still listed", ["Move in 0.02 eth | proof ready"]);
@@ -1946,9 +1982,10 @@ await look(`MOVE IN A COIN FROM THE WALLET, 50 eth.usdt (the Tether-like one), w
             (one) => one.toLowerCase() === `allow the vault (0x${FIXTURE.vault}) to take 50.000000 eth.usdt from you: a call to the coin at 0x${COINS.tether}`,
             (one) => one.toLowerCase().startsWith(`deposit 50.000000 eth.usdt (the coin at 0x${COINS.tether}) into the vault, to be credited to ${ME}`),
         ],
-        fee: "0.05 eth.usdt",
-        part: "0.025 eth.usdt",
-        get: "49.95 eth.usdt",
+        fee: "0.5 eth.usdt",
+        part: "0.25 eth.usdt",
+        get: "49.5 eth.usdt",
+        then: "49.75 eth.usdt",
         picture: "41-move-in-a-coin-reviewed",
     });
     // FAULT CAUGHT: another amount taken than was reviewed; the allowance left open (the vault could take more later).
@@ -2064,11 +2101,11 @@ await look(`A DEPOSIT NAMED BY ITS HASH, on the Bridge screen's Move in: what is
 let third;
 // (The terminal's part is Chromium's: tests/terminal.mjs says why. Where it is not run, she brings over two.)
 if (term) {
-    await look(`she moves in 0.03 ETH from the Wallet (reviewed: one transaction; the bridge's fee 0.00003 eth, of which 0.000015 for whoever brings it over; she gets 0.02997) and opens the Bridge screen at once, which reads: its row says the block it is in, and her other two are ready as before`, async () => {
+    await look(`she moves in 0.03 ETH from the Wallet (reviewed: one transaction; the bridge's fee 0.0003 eth, of which 0.00015 for whoever brings it over; she gets 0.0297) and opens the Bridge screen at once, which reads: its row says the block it is in, and her other two are ready as before`, async () => {
         await press(eth.getByTestId("tab-wallet"));
         await shows("the Wallet, read", async () => `${await eth.getByTestId("read-said").count()} ${(await said("as-of")).startsWith("as of ")} ${(await coinsShown()).length}`, "0 true 3", 90000);
         await readsOver();
-        third = await moveIn({ label: "eth", amount: "0.03", row: "Move in 0.03 eth", texts: [(one) => one === `Deposit 0.03000000 ETH into the vault, to be credited to ${ME}`], fee: "0.00003 eth", part: "0.000015 eth", get: "0.02997 eth" });
+        third = await moveIn({ label: "eth", amount: "0.03", row: "Move in 0.03 eth", texts: [(one) => one === `Deposit 0.03000000 ETH into the vault, to be credited to ${ME}`], fee: "0.0003 eth", part: "0.00015 eth", get: "0.0297 eth", then: "0.02985 eth" });
         await press(eth.getByTestId("tab-bridge"));
         await movesAre("her deposits, on the Bridge screen", [`Move in 0.03 eth | in block ${third.block}`, "Move in 50 eth.usdt | proof ready", "Move in 0.02 eth | proof ready"], 60000);
         await readsOver();
@@ -2084,7 +2121,7 @@ if (term) {
 // credits. (The first of these is where a client stops whose host takes no evidence for an app's own validator:
 // `broughtOver` says so in words.)
 
-await look(`BRING IT OVER, pressed on the Bridge screen for her first deposit: one press publishes its proof in one transaction of this network, as ${ME} (Ethereum's finality as the test beacon chain signed it, the headers back to her deposit's block, and her deposit's receipt), and asks no node: the proof was made by a read. WITH NOTHING ELSE PRESSED the row says credited, and every other row is as it was. The Bridge screen then: 0.02045 eth held for her (0.01998 credited, and the 0.00001 for whoever brings a deposit over, which is her), 0.0205 in the vault, and her deposit under way as credited`, async () => {
+await look(`BRING IT OVER, pressed on the Bridge screen for her first deposit: one press publishes its proof in one transaction of this network, as ${ME} (Ethereum's finality as the test beacon chain signed it, the headers back to her deposit's block, and her deposit's receipt), and asks no node: the proof was made by a read. WITH NOTHING ELSE PRESSED the row says credited, and every other row is as it was. The Bridge screen then: 0.02027 eth held for her (0.0198 credited, and the 0.0001 for whoever brings a deposit over, which is her), 0.0205 in the vault, and her deposit under way as credited`, async () => {
     await readsOver();
     const before = await movesShown();
     const steps = await readySteps(first.hash);
@@ -2104,8 +2141,8 @@ await look(`BRING IT OVER, pressed on the Bridge screen for her first deposit: o
     const want = before.map((row) => (row === "Move in 0.02 eth | proof ready" ? "Move in 0.02 eth | credited" : row));
     check(JSON.stringify(await movesShown()) === JSON.stringify(want), `her deposits were ${JSON.stringify(before)} and are ${JSON.stringify(await movesShown())}`);
     OWN.rows.unshift("Move in 0.02 eth | credited");
-    OWN.deposits.unshift({ coin: "eth", amount: 2000000, credited: 1998000, fee: 2000, bounty: 1000 });
-    Object.assign(OWN, { held: "0.02045", vault: "0.0205" });
+    OWN.deposits.unshift({ coin: "eth", amount: 2000000, credited: 1980000, fee: 20000, bounty: 10000 });
+    Object.assign(OWN, { held: "0.02027", vault: "0.0205" });
     await shot("45-bridge-credited", { whole: true });
     await rowsAre("every row under way, with her own deposit", SETTLED(), 90000);
     await shows("what the bridge holds for her", () => said("held-amount"), OWN.held);
@@ -2115,7 +2152,7 @@ await look(`BRING IT OVER, pressed on the Bridge screen for her first deposit: o
     return `${steps} proof steps; credited ${took} ms after the press; the relay's newest block is ${number}, the node's own; ${prompted - promptsBefore} passkey prompts`;
 });
 
-await look(`SHE COMES BACK to the Bridge screen. The relay has moved on since the coin's proof was made (her own first proof moved it), and her coming back reads again: the coin's proof is made anew for the relay as it is now. BRING IT OVER, pressed for the coin: credited with nothing else pressed, and no node is asked; 99.725 eth.usdt is held for her (49.75, and 49.95, and the 0.025 for bringing it over), 100 is in the vault; and on her node she holds 100.25 of the coin`, async () => {
+await look(`SHE COMES BACK to the Bridge screen. The relay has moved on since the coin's proof was made (her own first proof moved it), and her coming back reads again: the coin's proof is made anew for the relay as it is now. BRING IT OVER, pressed for the coin: credited with nothing else pressed, and no node is asked; 97.25 eth.usdt is held for her (47.5, and 49.5, and the 0.25 for bringing it over), 100 is in the vault; and on her node she holds 100.25 of the coin`, async () => {
     const sawAtReturn = front.saw.length;
     await press(eth.getByTestId("tab-bridge"));
     await shows("the coin's deposit, on the Bridge screen", () => stateOf(second.hash), "proof ready", 90000);
@@ -2134,8 +2171,8 @@ await look(`SHE COMES BACK to the Bridge screen. The relay has moved on since th
     check(presses === pressesAfter && front.saw.length === atPress, `before the row said credited, ${presses - pressesAfter} more presses were made and the front saw ${front.saw.length - atPress} requests`);
     check((await eth.getByTestId("moves-refused").count()) === 0, `the page says: ${await said("moves-refused")}`);
     OWN.rows.unshift(`Move in 50 ${C2} | credited`);
-    OWN.deposits.unshift({ coin: "tether", amount: 50000000, credited: 49950000, fee: 50000, bounty: 25000 });
-    Object.assign(OWN, { held2: "99.725", vault2: "100" });
+    OWN.deposits.unshift({ coin: "tether", amount: 50000000, credited: 49500000, fee: 500000, bounty: 250000 });
+    Object.assign(OWN, { held2: "97.25", vault2: "100" });
     await rowsAre("every row under way, with her two deposits", SETTLED(), 90000);
     await shows(`what is held of ${C2}`, () => heldOf(C2), OWN.held2);
     await shows(`what is in the vault of ${C2}`, () => vaultOf(C2), `${OWN.vault2} | 0`);
@@ -2146,10 +2183,10 @@ await look(`SHE COMES BACK to the Bridge screen. The relay has moved on since th
 });
 
 if (term) {
-    Object.assign(OWN, { held: "0.050435", vault: "0.0505" });
+    Object.assign(OWN, { held: "0.05012", vault: "0.0505" });
     await broughtOverInTheTerminal(term, { a, step, check, name: ME, rows, said, presses: () => presses, unreloaded }, { hash: third.hash, row: "Move in 0.03 eth | credited", held: OWN.held });
     OWN.rows.unshift("Move in 0.03 eth | credited");
-    OWN.deposits.unshift({ coin: "eth", amount: 3000000, credited: 2997000, fee: 3000, bounty: 1500 });
+    OWN.deposits.unshift({ coin: "eth", amount: 3000000, credited: 2970000, fee: 30000, bounty: 15000 });
     await look(`ON THE PAGE, her row of that deposit says credited BY ITSELF, with nothing pressed and no node asked: this device had proven that deposit's receipt (its row said proof ready), and the bridge says to her account that it credited it. Nothing is offered to be brought over. She presses Read again: it says credited still`, async () => {
         await rowsAre("every row under way, with her three deposits", SETTLED(), 90000);
         await shows("the vault's totals", totals, `${OWN.vault} | 0 | none`);
@@ -2282,7 +2319,7 @@ await look("the Bridge screen again: every row under way, what the bridge holds 
     await rowsAre("every request, settled", SETTLED(), 90000);
     await shows("what the bridge holds for her", () => said("held-amount"), OWN.held);
     await shows("the vault's totals", totals, `${OWN.vault} | 0 | none`);
-    check((await heldOf(C1)) === "0.995" && (await heldOf(C2)) === OWN.held2, `what is held: ${await heldOf(C1)}, ${await heldOf(C2)}`);
+    check((await heldOf(C1)) === "0.95" && (await heldOf(C2)) === OWN.held2, `what is held: ${await heldOf(C1)}, ${await heldOf(C2)}`);
     await shows("what the vault keeps", () => text(eth.locator('[data-testid="kept"] [data-testid="kept-amount"]')), "0.0005 eth");
     // FAULT CAUGHT: a contract's own symbol shown as the coin's name (the list would then say TEST and USDT, and
     // any contract may say USDT); or shown with no mark of whose word it is.
@@ -2341,8 +2378,8 @@ await step(a, `opened at its own address (a typed address, a bookmark, a link), 
 
 const made = term ? 8 : 7;
 /** What the bridge holds for her of ETH at the end, in units: what its flow left, and of each deposit of ETH she brought over herself what was credited and the part for whoever brings it over. */
-const heldAtEnd = 46000 + OWN.deposits.filter((one) => one.coin === "eth").reduce((sum, one) => sum + one.credited + one.bounty, 0);
-await step(a, `the bridge's query service answers ${ME} what is her own, asked by this browser now that it holds her session at the app's own host (she continued to eth as herself there): ${heldAtEnd} units of ETH held (46000 as the bridge's flow left it, and what her own deposits of ETH credited her, with their publisher's parts); the ${OWN.deposits.length} deposits SHE BROUGHT OVER HERSELF, the newest first (${OWN.deposits.map((one) => `${one.amount} units of ${one.coin === "eth" ? "ETH" : "the Tether-like coin"}: ${one.credited} credited, a fee of ${one.fee}, a bounty of ${one.bounty} to ${ME}`).join("; ")}); then the three the publisher proved, of three coins (ETH's: 1000000 units, 999000 credited, a fee of 1000, a bounty of 500 to publisher, in the proven block); her ${made} withdrawals as the walk left them, each with its coin's token (800000 of ETH paid in batch 0; 50000 cancelled; 100000 of ETH, 300000000 of the first coin and 200000000 of the Tether-like one paid in batch 1; 50000 of ETH and 100000000 of the first coin paid in batch 2${term ? "; 20000 of ETH cancelled" : ""}), ETH's with a fee of 1000 and a coin's with none`, async () => {
+const heldAtEnd = 37000 + OWN.deposits.filter((one) => one.coin === "eth").reduce((sum, one) => sum + one.credited + one.bounty, 0);
+await step(a, `the bridge's query service answers ${ME} what is her own, asked by this browser now that it holds her session at the app's own host (she continued to eth as herself there): ${heldAtEnd} units of ETH held (37000 as the bridge's flow left it, and what her own deposits of ETH credited her, with their publisher's parts); the ${OWN.deposits.length} deposits SHE BROUGHT OVER HERSELF, the newest first (${OWN.deposits.map((one) => `${one.amount} units of ${one.coin === "eth" ? "ETH" : "the Tether-like coin"}: ${one.credited} credited, a fee of ${one.fee}, a bounty of ${one.bounty} to ${ME}`).join("; ")}); then the three the publisher proved, of three coins (ETH's: 1000000 units, 990000 credited, a fee of 10000, a bounty of 5000 to publisher, in the proven block); her ${made} withdrawals as the walk left them, each with its coin's token (800000 of ETH paid in batch 0; 50000 cancelled; 100000 of ETH, 300000000 of the first coin and 200000000 of the Tether-like one paid in batch 1; 50000 of ETH and 100000000 of the first coin paid in batch 2${term ? "; 20000 of ETH cancelled" : ""}), ETH's with a fee of 1000 and a coin's with none`, async () => {
     const own = await asked(QUERIES.mine);
     check(own.status === 200, `the query service answered ${own.status}: ${own.body.replace(/\s+/g, " ").slice(0, 300)}`);
     fs.writeFileSync(path.join(DIR, "read-own-mine.json"), own.body);

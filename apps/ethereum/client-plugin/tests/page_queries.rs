@@ -76,7 +76,7 @@ fn node(detail: &str) -> impl Fn(&str) -> Result<String, String> + '_ {
     move |query| {
         Ok(if query.contains("bridge {") {
             format!(
-                r#""bridge":{{"chainId":1337,"vault":"{VAULT}","paused":false,"feeBps":10,"publisherBps":5000,"withdrawalFee":1000,"batchSize":1,"treasury":"treasury","signers":[{{"index":0,"provider":"sigone","address":"{a}"}},{{"index":1,"provider":"sigtwo","address":"{b}"}},{{"index":2,"provider":"sigtri","address":"{c}"}}],"batch":null}},"coins":[{{"token":{TOKEN},"contract":"{eth}","decimals":18,"places":8,"reserve":0,"locked":0}},{{"token":{COIN},"contract":"{coin}","decimals":6,"places":6,"reserve":0,"locked":0}}],"batches":[]"#,
+                r#""bridge":{{"chainId":1337,"vault":"{VAULT}","paused":false,"feeBps":10,"publisherBps":5000,"nextFeeBps":10,"nextPublisherBps":5000,"nextFeeAt":0,"withdrawalFee":1000,"batchSize":1,"treasury":"treasury","signers":[{{"index":0,"provider":"sigone","address":"{a}"}},{{"index":1,"provider":"sigtwo","address":"{b}"}},{{"index":2,"provider":"sigtri","address":"{c}"}}],"batch":null}},"coins":[{{"token":{TOKEN},"contract":"{eth}","decimals":18,"places":8,"reserve":0,"locked":0}},{{"token":{COIN},"contract":"{coin}","decimals":6,"places":6,"reserve":0,"locked":0}}],"batches":[]"#,
                 a = "11".repeat(20),
                 b = "22".repeat(20),
                 c = "33".repeat(20),
@@ -121,12 +121,20 @@ fn detail(published: &str, call: &str) -> String {
 }
 
 fn terms(paused: bool) -> Vec<u8> {
+    terms_announced(paused, (10, 5000, 0))
+}
+
+/// The bridge's terms with a fee announced: its two shares, and from when.
+fn terms_announced(paused: bool, next: (u16, u16, u64)) -> Vec<u8> {
     event(BridgeUi::Terms {
         chain_id: 1337,
         vault: bytes(VAULT),
         paused,
         fee_bps: 10,
         publisher_bps: 5000,
+        next_fee_bps: next.0,
+        next_publisher_bps: next.1,
+        next_fee_at: next.2,
         withdrawal_fee: 1000,
         batch_size: 1,
         treasury: account("treasury"),
@@ -811,6 +819,26 @@ fn the_pages_queries_and_what_the_plugin_answers_them() {
         .collect();
     assert_eq!(of_batch_1, vec![4, 3], "{read}");
 
+    // ANOTHER FEE IS ANNOUNCED: 1%, none of it the publisher's, from a
+    // time the terms say.
+    items(p);
+    block(
+        subscription,
+        54,
+        vec![terms_announced(false, (100, 0, 1_700_090_000))],
+    );
+    let read = said(&public, p, "public.announced.answer");
+    assert_eq!(
+        (
+            n(&read["bridge"]["feeBps"]),
+            n(&read["bridge"]["nextFeeBps"]),
+            n(&read["bridge"]["nextPublisherBps"]),
+            n(&read["bridge"]["nextFeeAt"])
+        ),
+        (10, 100, 0, 1_700_090_000),
+        "{read}"
+    );
+
     // THE BRIDGE IS STOPPED.
     items(p);
     block(subscription, 55, vec![terms(true)]);
@@ -1301,7 +1329,7 @@ fn what_a_coins_contract_says_and_what_the_vault_keeps_are_the_wallets_to_know()
     fn node(query: &str) -> Result<String, String> {
         Ok(if query.contains("bridge {") {
             format!(
-                r#""bridge":{{"chainId":1337,"vault":"{VAULT_ADDRESS}","paused":false,"feeBps":10,"publisherBps":5000,"withdrawalFee":1000,"batchSize":3,"treasury":"treasury","signers":[{{"index":0,"provider":"sigone","address":"{a}"}},{{"index":1,"provider":"sigtwo","address":"{b}"}},{{"index":2,"provider":"sigtri","address":"{c}"}}],"batch":null}},"coins":[{{"token":7,"contract":"{ETH_COIN}","decimals":18,"places":8,"reserve":46000,"locked":0}},{{"token":9,"contract":"{TEST}","decimals":18,"places":8,"reserve":99500000,"locked":0}},{{"token":12,"contract":"{ODD}","decimals":0,"places":0,"reserve":0,"locked":0}}],"batches":[]"#,
+                r#""bridge":{{"chainId":1337,"vault":"{VAULT_ADDRESS}","paused":false,"feeBps":10,"publisherBps":5000,"nextFeeBps":10,"nextPublisherBps":5000,"nextFeeAt":0,"withdrawalFee":1000,"batchSize":3,"treasury":"treasury","signers":[{{"index":0,"provider":"sigone","address":"{a}"}},{{"index":1,"provider":"sigtwo","address":"{b}"}},{{"index":2,"provider":"sigtri","address":"{c}"}}],"batch":null}},"coins":[{{"token":7,"contract":"{ETH_COIN}","decimals":18,"places":8,"reserve":46000,"locked":0}},{{"token":9,"contract":"{TEST}","decimals":18,"places":8,"reserve":99500000,"locked":0}},{{"token":12,"contract":"{ODD}","decimals":0,"places":0,"reserve":0,"locked":0}}],"batches":[]"#,
                 a = "11".repeat(20),
                 b = "22".repeat(20),
                 c = "33".repeat(20),
@@ -1533,7 +1561,7 @@ fn the_largest_answers_the_pages_queries_are_given_are_bounded() {
                 .collect();
             let batches: Vec<String> = (0..20).rev().map(batch).collect();
             format!(
-                r#""bridge":{{"chainId":1337,"vault":"{VAULT}","paused":false,"feeBps":10,"publisherBps":5000,"withdrawalFee":1000,"batchSize":32,"treasury":"treasury","signers":[{{"index":0,"provider":"sigone","address":"{a}"}},{{"index":1,"provider":"sigtwo","address":"{b}"}},{{"index":2,"provider":"sigtri","address":"{c}"}}],"batch":19}},"coins":[{}],"batches":[{}]"#,
+                r#""bridge":{{"chainId":1337,"vault":"{VAULT}","paused":false,"feeBps":10,"publisherBps":5000,"nextFeeBps":10,"nextPublisherBps":5000,"nextFeeAt":0,"withdrawalFee":1000,"batchSize":32,"treasury":"treasury","signers":[{{"index":0,"provider":"sigone","address":"{a}"}},{{"index":1,"provider":"sigtwo","address":"{b}"}},{{"index":2,"provider":"sigtri","address":"{c}"}}],"batch":19}},"coins":[{}],"batches":[{}]"#,
                 coins.join(","),
                 batches.join(","),
                 a = "11".repeat(20),

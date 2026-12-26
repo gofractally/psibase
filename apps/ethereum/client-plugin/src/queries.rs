@@ -40,7 +40,7 @@ const SETTLED: u8 = 1;
 
 /// What is everybody's: the bridge (null before it is set up), the coins
 /// (the first 50, by their tokens) and the newest batches.
-pub const PUBLIC_QUERY: &str = "query { bridge { chainId vault paused feeBps publisherBps withdrawalFee batchSize treasury signers { index provider address } batch } coins { token contract decimals places reserve locked } batches { nonce status gathered made settled block digest payments { token receiver units } signatures } }";
+pub const PUBLIC_QUERY: &str = "query { bridge { chainId vault paused feeBps publisherBps nextFeeBps nextPublisherBps nextFeeAt withdrawalFee batchSize treasury signers { index provider address } batch } coins { token contract decimals places reserve locked } batches { nonce status gathered made settled block digest payments { token receiver units } signatures } }";
 /// The fields of what is one account's own (`mine(owner: ...)`).
 pub const MINE_FIELDS: &str = "{ held deposits { id token amount credited fee bounty publisher block time } withdrawals { id token receiver amount fee created finished status batch } }";
 /// The fields of one batch's detail (`batch(nonce: ...)`).
@@ -184,6 +184,11 @@ pub struct Bridge {
     pub paused: bool,
     pub fee_bps: u32,
     pub publisher_bps: u32,
+    /// A fee that was announced, and from when (0: none is).
+    pub next_fee_bps: u32,
+    pub next_publisher_bps: u32,
+    #[serde(deserialize_with = "u64_said")]
+    pub next_fee_at: u64,
     #[serde(deserialize_with = "u64_said")]
     pub withdrawal_fee: u64,
     pub batch_size: u32,
@@ -467,6 +472,9 @@ impl Public {
                 paused,
                 fee_bps,
                 publisher_bps,
+                next_fee_bps,
+                next_publisher_bps,
+                next_fee_at,
                 withdrawal_fee,
                 batch_size,
                 treasury,
@@ -491,6 +499,9 @@ impl Public {
                     paused: *paused,
                     fee_bps: *fee_bps as u32,
                     publisher_bps: *publisher_bps as u32,
+                    next_fee_bps: *next_fee_bps as u32,
+                    next_publisher_bps: *next_publisher_bps as u32,
+                    next_fee_at: *next_fee_at,
                     withdrawal_fee: *withdrawal_fee,
                     batch_size: *batch_size,
                     treasury: treasury.to_string(),

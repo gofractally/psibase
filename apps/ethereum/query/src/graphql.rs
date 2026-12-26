@@ -143,6 +143,12 @@ pub struct Bridge {
     /// The share of that fee paid to whoever published the deposit's
     /// proof, in hundredths of a percent; the rest is the treasury's.
     pub publisher_bps: u32,
+    /// A fee that was announced: the two shares for every deposit proven
+    /// from `next_fee_at` on (this chain's time, seconds since 1970).
+    /// None announced: the two shares above, and 0.
+    pub next_fee_bps: u32,
+    pub next_publisher_bps: u32,
+    pub next_fee_at: u64,
     /// What a withdrawal of ETH costs, in units of ETH. A withdrawal of
     /// another coin costs nothing here.
     pub withdrawal_fee: u64,
@@ -375,6 +381,9 @@ impl Query {
             paused: config.paused,
             fee_bps: config.fee_bps as u32,
             publisher_bps: config.publisher_bps as u32,
+            next_fee_bps: config.next_fee_bps as u32,
+            next_publisher_bps: config.next_publisher_bps as u32,
+            next_fee_at: config.next_fee_at,
             withdrawal_fee: config.withdrawal_fee,
             batch_size: config.batch_size,
             treasury: config.treasury.to_string(),

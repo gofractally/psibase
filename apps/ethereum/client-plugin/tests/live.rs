@@ -21,7 +21,7 @@ use psibase_client_plugin::host::api::args;
 use psibase_client_plugin::live::Live;
 use serde_json::{json, Value};
 
-const PUBLIC: &str = "{ bridge { token chainId vault paused feeBps publisherBps withdrawalFee batchSize treasury signers { index provider address } reserve locked batch } batches { nonce status gathered ready count sums { coin { token } count total } block } }";
+const PUBLIC: &str = "{ bridge { token chainId vault paused feeBps publisherBps nextFeeBps nextPublisherBps nextFeeAt withdrawalFee batchSize treasury signers { index provider address } reserve locked batch } batches { nonce status gathered ready count sums { coin { token } count total } block } }";
 const MINE: &str = "{ user mine { held { coin { token } amount } deposits { id coin { token } amount credited fee bounty publisher block } withdrawals { id coin { token } address amount fee created status batch canCancel pending } } }";
 const HELD: &str = "{ user mine { held { coin { token } amount } } }";
 const BATCH: &str = "query($nonce: UInt64!) { batch(nonce: $nonce) { nonce payments { coin { token label places } address amount } digest published call } }";
@@ -46,7 +46,7 @@ const TO: &str = "ffcf8fdee72ac11b5c542428b35eef5769c409f0";
 /// with these counts of ETH, its other coin, and these batches.
 fn public_says(reserve: u64, locked: u64, batch: &str, batches: &[String]) -> String {
     format!(
-        r#""bridge":{{"chainId":1337,"vault":"{VAULT}","paused":false,"feeBps":10,"publisherBps":5000,"withdrawalFee":1000,"batchSize":2,"treasury":"treasury","signers":[{{"index":0,"provider":"sigone","address":"{a}"}},{{"index":1,"provider":"sigtwo","address":"{b}"}},{{"index":2,"provider":"sigtri","address":"{c}"}}],"batch":{batch}}},"coins":[{{"token":{TOKEN},"contract":"{eth}","decimals":18,"places":8,"reserve":{reserve},"locked":{locked}}},{{"token":{COIN},"contract":"{COIN_CONTRACT}","decimals":6,"places":6,"reserve":77000000,"locked":5000000}}],"batches":[{}]"#,
+        r#""bridge":{{"chainId":1337,"vault":"{VAULT}","paused":false,"feeBps":10,"publisherBps":5000,"nextFeeBps":10,"nextPublisherBps":5000,"nextFeeAt":0,"withdrawalFee":1000,"batchSize":2,"treasury":"treasury","signers":[{{"index":0,"provider":"sigone","address":"{a}"}},{{"index":1,"provider":"sigtwo","address":"{b}"}},{{"index":2,"provider":"sigtri","address":"{c}"}}],"batch":{batch}}},"coins":[{{"token":{TOKEN},"contract":"{eth}","decimals":18,"places":8,"reserve":{reserve},"locked":{locked}}},{{"token":{COIN},"contract":"{COIN_CONTRACT}","decimals":6,"places":6,"reserve":77000000,"locked":5000000}}],"batches":[{}]"#,
         batches.join(","),
         a = "11".repeat(20),
         b = "22".repeat(20),
@@ -212,13 +212,17 @@ fn totals(reserve: u64, locked: u64) -> Vec<u8> {
     })
 }
 
-fn terms(withdrawal_fee: u64) -> Vec<u8> {
+/// The bridge's terms with a fee announced: its two shares, and from when.
+fn terms_announced(withdrawal_fee: u64, next: (u16, u16, u64)) -> Vec<u8> {
     event(BridgeUi::Terms {
         chain_id: 1337,
         vault: bytes(VAULT),
         paused: false,
         fee_bps: 10,
         publisher_bps: 5000,
+        next_fee_bps: next.0,
+        next_publisher_bps: next.1,
+        next_fee_at: next.2,
         withdrawal_fee,
         batch_size: 2,
         treasury: account("treasury"),
@@ -452,8 +456,24 @@ fn the_bridge_is_read_once_and_then_follows_the_services_word_with_no_read() {
     );
     assert!(items(m).is_empty(), "the totals are not the account's rows");
 
-    // Terms: the bridge's terms, and the totals stay as they were said.
-    block(subscription, 43, vec![terms(2500)]);
+    // Terms: the bridge's terms, with another fee announced (as read, none
+    // was), and the totals stay as they were said.
+    let fees = |said: &Value| {
+        [
+            "feeBps",
+            "publisherBps",
+            "nextFeeBps",
+            "nextPublisherBps",
+            "nextFeeAt",
+        ]
+        .map(|name| n(&said[name]))
+    };
+    assert_eq!(fees(&said), [10, 5000, 10, 5000, 0], "{said}");
+    block(
+        subscription,
+        43,
+        vec![terms_announced(2500, (100, 0, 1_700_090_000))],
+    );
     let said = bridge_now(&last(p).expect("the terms"));
     assert_eq!(
         (
@@ -464,6 +484,7 @@ fn the_bridge_is_read_once_and_then_follows_the_services_word_with_no_read() {
         (2500, 3_000_000, 501_000),
         "{said}"
     );
+    assert_eq!(fees(&said), [10, 5000, 100, 0, 1_700_090_000], "{said}");
 
     // Credited: another account's is nobody's here; alicesmith's is put first.
     block(subscription, 44, vec![credited_of("bob", 2)]);
@@ -1799,7 +1820,7 @@ fn every_coin_is_shown_as_itself_and_a_coins_rows_are_never_another_coins() {
     let node = |query: &str| -> Result<String, String> {
         Ok(if query.contains("bridge {") {
             format!(
-                r#""bridge":{{"chainId":1337,"vault":"{VAULT}","paused":false,"feeBps":10,"publisherBps":5000,"withdrawalFee":1000,"batchSize":2,"treasury":"treasury","signers":[{{"index":0,"provider":"sigone","address":"{a}"}},{{"index":1,"provider":"sigtwo","address":"{b}"}},{{"index":2,"provider":"sigtri","address":"{c}"}}],"batch":4}},"coins":[{{"token":{OTHER},"contract":"{other}","decimals":6,"places":6,"reserve":9000000000,"locked":4000000000}},{{"token":{TOKEN},"contract":"{eth}","decimals":18,"places":8,"reserve":1000000,"locked":801000}}],"batches":[{batch_4}]"#,
+                r#""bridge":{{"chainId":1337,"vault":"{VAULT}","paused":false,"feeBps":10,"publisherBps":5000,"nextFeeBps":10,"nextPublisherBps":5000,"nextFeeAt":0,"withdrawalFee":1000,"batchSize":2,"treasury":"treasury","signers":[{{"index":0,"provider":"sigone","address":"{a}"}},{{"index":1,"provider":"sigtwo","address":"{b}"}},{{"index":2,"provider":"sigtri","address":"{c}"}}],"batch":4}},"coins":[{{"token":{OTHER},"contract":"{other}","decimals":6,"places":6,"reserve":9000000000,"locked":4000000000}},{{"token":{TOKEN},"contract":"{eth}","decimals":18,"places":8,"reserve":1000000,"locked":801000}}],"batches":[{batch_4}]"#,
                 a = "11".repeat(20),
                 b = "22".repeat(20),
                 c = "33".repeat(20),

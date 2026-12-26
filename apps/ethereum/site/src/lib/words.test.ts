@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { addressText, hexText } from "./address";
-import { countText, percentText, signedCount, signedText, timeText, withdrawalState } from "./words";
+import { countText, feeAhead, feeText, percentText, signedCount, signedText, timeText, withdrawalState } from "./words";
 
 describe("a withdrawal's state, in a few words", () => {
     const batches = [
@@ -33,6 +33,15 @@ describe("a withdrawal's state, in a few words", () => {
 describe("figures", () => {
     it("writes a share in hundredths of a percent as a percentage", () => {
         expect([10, 5000, 25, 100, 1, 0, 10000, 150].map(percentText)).toEqual(["0.1%", "50%", "0.25%", "1%", "0.01%", "0%", "100%", "1.5%"]);
+    });
+    // THE FAULT THIS CATCHES: an announced fee said where none is, or where the share kept stays the same; one not said.
+    it("says what moving in costs, and a fee that is announced where the share kept will differ", () => {
+        expect(feeText(100, 5000)).toBe("1% of the amount; 50% of that goes to whoever publishes the proof");
+        expect(feeText(25, 0)).toBe("0.25% of the amount; 0% of that goes to whoever publishes the proof");
+        const utc = new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "medium", timeZone: "UTC" });
+        expect(feeAhead({ feeBps: 100, nextFeeBps: 25, nextFeeAt: 1700090000n }, utc)).toBe("From 15 Nov 2023, 23:13:20 the bridge keeps 0.25% of what is brought over from then on.");
+        expect(feeAhead({ feeBps: 100, nextFeeBps: 100, nextFeeAt: 1700090000n }, utc)).toBe("");
+        expect(feeAhead({ feeBps: 100, nextFeeBps: 25, nextFeeAt: 0n }, utc)).toBe("");
     });
     it("writes a count with its thousands", () => {
         expect(countText(26673412n)).toBe("26,673,412");

@@ -192,6 +192,23 @@ type Bridge {
   """
   publisherBps: Int!
   """
+  A FEE THAT WAS ANNOUNCED: the share of a deposit kept as its fee
+  when the deposit is proven at `next_fee_at` or later. None
+  announced: the share above.
+  """
+  nextFeeBps: Int!
+  """
+  The share of the announced fee paid to whoever published the
+  deposit's proof. None announced: the share above.
+  """
+  nextPublisherBps: Int!
+  """
+  From when the announced fee applies, by this chain's time (seconds
+  since 1970); 0: no fee is announced. It stays as it is until the
+  first deposit proven from that time on, which makes it the fee.
+  """
+  nextFeeAt: UInt64!
+  """
   What a withdrawal of ETH costs, in units of ETH. A withdrawal of
   another coin costs nothing here.
   """

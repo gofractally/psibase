@@ -180,7 +180,7 @@ export const BridgeScreen = () => {
                             </button>
                         </div>
                     )}
-                    {!bridge.paused && open === "in" && <MoveIn account={account} feeBps={bridge.feeBps} coins={coins} onClose={() => setOpen(undefined)} />}
+                    {!bridge.paused && open === "in" && <MoveIn account={account} fees={bridge} coins={coins} onClose={() => setOpen(undefined)} />}
                     {!bridge.paused && open === "out" && (
                         <MoveOut coins={coins} signers={bridge.signers.length} busy={asked.busy} refusal={asked.refusal} onAsk={ask} onClose={() => setOpen(undefined)} />
                     )}

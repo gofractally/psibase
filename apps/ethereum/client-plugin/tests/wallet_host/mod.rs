@@ -435,7 +435,7 @@ pub fn bridge_says(chain_id: u64) -> String {
     // (As the query service answers since the bridge has coins: its terms,
     // and ETH's coin with the token and the counts.)
     format!(
-        r#""bridge":{{"chainId":{chain_id},"vault":"{VAULT_ADDRESS}","paused":false,"feeBps":10,"publisherBps":5000,"withdrawalFee":1000,"batchSize":2,"treasury":"treasury","signers":[{{"index":0,"provider":"sigone","address":"{a}"}},{{"index":1,"provider":"sigtwo","address":"{b}"}},{{"index":2,"provider":"sigtri","address":"{c}"}}],"batch":null}},"coins":[{{"token":{TOKEN},"contract":"{eth}","decimals":18,"places":8,"reserve":1000000,"locked":0}}],"batches":[]"#,
+        r#""bridge":{{"chainId":{chain_id},"vault":"{VAULT_ADDRESS}","paused":false,"feeBps":10,"publisherBps":5000,"nextFeeBps":10,"nextPublisherBps":5000,"nextFeeAt":0,"withdrawalFee":1000,"batchSize":2,"treasury":"treasury","signers":[{{"index":0,"provider":"sigone","address":"{a}"}},{{"index":1,"provider":"sigtwo","address":"{b}"}},{{"index":2,"provider":"sigtri","address":"{c}"}}],"batch":null}},"coins":[{{"token":{TOKEN},"contract":"{eth}","decimals":18,"places":8,"reserve":1000000,"locked":0}}],"batches":[]"#,
         a = "11".repeat(20),
         b = "22".repeat(20),
         c = "33".repeat(20),
