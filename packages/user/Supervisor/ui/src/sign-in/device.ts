@@ -17,6 +17,7 @@ import { secp256k1 } from "@noble/curves/secp256k1";
 
 import { adopting, loggingIn } from "./adopt-tries";
 import { bytesToHex, hexToBytes } from "./key-format";
+import { type RemoveDoors } from "./remove-here";
 import {
     type ListedAccount,
     type ListStore,
@@ -707,6 +708,19 @@ export const enteredHereAs = async (): Promise<string | undefined> => {
 };
 export const forgetAccount = (account: string) =>
     callPlugin(loginAdmin("forgetAccount", account));
+/**
+ * What "Remove from this browser" and "Sign out of this browser" ask of this browser (remove-here.ts): the plugins
+ * forget the account; where they did not, they are asked where a sign-in of it is still kept; and only an account
+ * that was forgotten leaves this browser's list.
+ */
+export const removeDoors: RemoveDoors = {
+    forget: forgetAccount,
+    // (This host's own beside the apps of the record: a page here brought the account to this browser as it.)
+    entered: (account) => [...appsEnteredAs(account), SUPERVISOR_APP],
+    kept: tokenFor,
+    drop: dropFromDevice,
+    warn: (...said) => console.warn(...said),
+};
 
 // ----------------------------------------------------- chain records
 
