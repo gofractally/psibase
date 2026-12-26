@@ -38,14 +38,12 @@ add_page_unit_tests(XProxy-ui-tests        local/XProxy/ui)
 add_page_unit_tests(VirtualServer-ui-tests system/VirtualServer/ui)
 add_page_unit_tests(AppStore-ui-tests      user/AppStore/ui)
 add_page_unit_tests(Bridge-ui-tests        user/Bridge/ui)
-add_page_unit_tests(Chat-ui-tests          user/Chat/ui)
 add_page_unit_tests(Cli-ui-tests           user/Cli/ui)
 add_page_unit_tests(Config-ui-tests        user/Config/ui)
 add_page_unit_tests(Escrow-ui-tests        user/Escrow/ui)
 add_page_unit_tests(Forum-ui-tests         user/Forum/ui)
 add_page_unit_tests(Invite-ui-tests        user/Invite/ui)
 add_page_unit_tests(Ipfs-ui-tests          user/Ipfs/ui)
-add_page_unit_tests(Mail-ui-tests          user/Mail/ui)
 add_page_unit_tests(Mining-ui-tests        user/Mining/ui)
 add_page_unit_tests(Relay-ui-tests         user/Relay/ui)
 add_page_unit_tests(Tokens-ui-tests        user/Tokens/ui)
@@ -58,9 +56,8 @@ add_page_node_tests(Explorer-ui-tests user/Explorer/ui --test test/quiet-fields.
 add_page_node_tests(XSignup-ui-tests  local/XSignup/ui --test test/words.test.mjs)
 add_page_node_tests(Favor-ui-tests    user/Favor/ui    test/run.mjs)
 
-# Teams' and Activity's pages are plain files (packages/user/<App>/site: no
-# bundler, no yarn project). Their tests are node's own, in the package's
+# Activity's page is plain files (packages/user/Activity/site: no
+# bundler, no yarn project). Its tests are node's own, in the package's
 # `tests` folder, and need no build: every file there named *.test.* (the
 # pattern is node's to read, 21 or later; an older node fails on it).
-add_page_node_tests(Teams-ui-tests    user/Teams    --test "tests/*.test.*")
 add_page_node_tests(Activity-ui-tests user/Activity --test "tests/*.test.*")

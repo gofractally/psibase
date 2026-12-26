@@ -716,7 +716,7 @@ ExternalProject_Add(VerifyP384Signer
 # Each app's `/client/client-plugin.wasm`: built for wasm32-wasip1 (the `psibase`
 # crate needs it) and put where the app's package takes its site's files
 # from, `<App>/client-plugin/dist/client/client-plugin.wasm`.
-set(CLIENT_PLUGIN_APPS Tokens:tokens Nft:nft Sites:sites Profiles:profiles Ipfs:ipfs AppStore:appstore Contacts:contacts Relay:relay Bridge:bridge Forum:forum Invite:invite Favor:favor Home:home Mining:mining Hosts:hosts Mailbox:mailbox Chat:chat Teams:teams Mail:mail KeyRoots:key-roots KeyNotes/notes-x:notes-x KeyNotes/notes-y:notes-y PowerPlay:powerplay ../system/Accounts:accounts)
+set(CLIENT_PLUGIN_APPS Tokens:tokens Nft:nft Sites:sites Profiles:profiles Ipfs:ipfs AppStore:appstore Contacts:contacts Relay:relay Bridge:bridge Forum:forum Invite:invite Favor:favor Home:home Mining:mining Hosts:hosts Mailbox:mailbox KeyRoots:key-roots KeyNotes/notes-x:notes-x KeyNotes/notes-y:notes-y PowerPlay:powerplay ../system/Accounts:accounts)
 set(CLIENT_PLUGIN_BUILD cargo build -r --target wasm32-wasip1 --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET})
 set(CLIENT_PLUGIN_COPIES "")
 set(CLIENT_PLUGIN_FILES "")
@@ -754,7 +754,7 @@ set(IPFS_CLI_VIEW_FILE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Ipfs/client-plu
 # each app's site, and what the web terminal (`cli`, below) runs, the same
 # file. Each goes beside its app's client plugin
 # (gofractally/psibase#2439).
-set(CLI_VIEW_APPS Tokens:tokens Profiles:profiles Bridge:bridge Forum:forum Invite:invite Favor:favor Hosts:hosts Mailbox:mailbox Chat:chat Teams:teams Mail:mail ../system/Accounts:accounts)
+set(CLI_VIEW_APPS Tokens:tokens Profiles:profiles Bridge:bridge Forum:forum Invite:invite Favor:favor Hosts:hosts Mailbox:mailbox ../system/Accounts:accounts)
 set(CLI_VIEW_BUILD cargo build -r --target wasm32-unknown-unknown --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET})
 set(CLI_VIEW_COPIES "")
 set(CLI_VIEW_FILES "")
@@ -1260,36 +1260,6 @@ cargo_psibase_package(
     PATH packages/user/KeyNotes
     TARGET_DIR ${USER_WORKSPACE_TARGET}
     DEPENDS ClientPlugins
-)
-
-# Chat: the `chat` service and its query service, with its page
-# (packages/user/Chat/ui), client plugin and terminal view as its site's
-# files. In the Production and Development sets.
-cargo_psibase_package(
-    OUTPUT ${SERVICE_DIR}/Chat.psi
-    PATH packages/user/Chat
-    TARGET_DIR ${USER_WORKSPACE_TARGET}
-    DEPENDS ${Chat_js_DEP} ClientPlugins
-)
-
-# Teams: the `teams` account, which serves the app's site and keeps nothing:
-# its pages (packages/user/Teams/site: plain files, no bundler), client
-# plugin and terminal view. In the Production and Development sets.
-cargo_psibase_package(
-    OUTPUT ${SERVICE_DIR}/Teams.psi
-    PATH packages/user/Teams
-    TARGET_DIR ${USER_WORKSPACE_TARGET}
-    DEPENDS ClientPlugins
-)
-
-# Mail: the `mail` service (one notice for a pair of accounts) and its
-# query service, with its page (packages/user/Mail/ui), client plugin and
-# terminal view as its site's files. In the Production and Development sets.
-cargo_psibase_package(
-    OUTPUT ${SERVICE_DIR}/Mail.psi
-    PATH packages/user/Mail
-    TARGET_DIR ${USER_WORKSPACE_TARGET}
-    DEPENDS ${Mail_js_DEP} ClientPlugins
 )
 
 # The app store (gofractally/psibase#2485): the `appstore` service, its query
@@ -2678,12 +2648,12 @@ psibase_package(
     # HttpServer Ipfs Profiles Transact) is in this set already.
     # Roles, MultiAuth, UnionVote (shared accounts, gofractally/psibase#2536):
     # a development chain has them from its boot, as the roles demo does.
-    # Chat, Teams, Mail, Forum: as in ProdDefault (this set contains that one).
+    # Forum: as in ProdDefault (this set contains that one).
     # VerifyP384 and VerifyP384Listing: as in ProdDefault.
     PACKAGE_DEPENDS Accounts Aes AuthAny AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliCodec BrotliSvc ClientData CommonApi Config Contacts CpuLimit Credentials Db Merkle Relay
                     Docs DiffAdjust Evaluations Events Explorer Favor Host HostLoginPrompt HttpServer Identity Invite Ipfs Kdf KeyRoots Nft Packages Permissions Producers Profiles Registry ReservedNames
                     Sites SetCode StagedTx Subgroups Supervisor Vault Tokens Transact VirtualServer WebCrypto WsAuth Www Cli Home Genesis AppStore Mining Roles MultiAuth UnionVote
-                    Chat Teams Mail Forum VerifyP384 VerifyP384Listing
+                    Forum VerifyP384 VerifyP384Listing
 )
 
 psibase_package(
@@ -2703,12 +2673,10 @@ psibase_package(
     # (packages/user/Favor/service/src/invite_tests.rs).
     # Roles and MultiAuth (shared accounts, gofractally/psibase#2536) are
     # here. UnionVote, a demonstration, is not.
-    # Chat, Teams, Mail (packages/user/Mail, not the older Mailbox) and Forum
-    # (gofractally/psibase#2387): a network made by Create has the four apps
-    # from its boot, each listed in the store by its own postboot. Everything
-    # the four declare (Accounts AppStore CommonApi Contacts Home Host
-    # HttpServer Ipfs KeyRoots Profiles Supervisor Transact) is in this set
-    # already.
+    # Forum (gofractally/psibase#2387): a network made by Create has the app
+    # from its boot, listed in the store by its own postboot. Everything it
+    # declares (Accounts AppStore Host HttpServer Ipfs Profiles Transact) is
+    # in this set already.
     # VerifyP384 (P-384 account keys, gofractally/psibase#2554) is named here
     # and in DevDefault and by no package: it shows how a chain takes one
     # more key type. A chain without it (Minimal, PrivDefault) has no
@@ -2720,7 +2688,7 @@ psibase_package(
     PACKAGE_DEPENDS Accounts Aes AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliCodec BrotliSvc ClientData CommonApi Config Contacts CpuLimit Credentials Db
                     Docs DiffAdjust Evaluations Events Explorer Favor Host HostLoginPrompt HttpServer Invite Ipfs Kdf KeyRoots Nft Packages Permissions Producers Profiles Registry ReservedNames
                     Sites SetCode StagedTx Subgroups Supervisor Vault Tokens Transact VirtualServer WebCrypto WsAuth Www Cli Home Genesis AppStore Mining Roles MultiAuth
-                    Chat Teams Mail Forum VerifyP384 VerifyP384Listing
+                    Forum VerifyP384 VerifyP384Listing
 )
 
 psibase_package(
@@ -2804,7 +2772,7 @@ endfunction()
 
 write_package_index(package-index ${SERVICE_DIR} 1
     Accounts AccountsService Aes AuthAny AuthNone AuthDyn AuthDelegate AuthDelegateService AuthRecover AuthSig AuthSigService Base64 Branding BrotliCodec BrotliSvc ClientData CommonApi Contacts CpuLimit Credentials Db DevDefault ProdDefault PrivDefault
-    Docs DiffAdjust DynLd Events EventsService Evaluations Favor Forum Chat Teams Mail KeyRoots KeyNotes Genesis Explorer Host HostLoginPrompt Identity Invite InviteService Ipfs Kdf Kvtests Merkle MultiAuth Nft Nop Minimal Packages Permissions PowerPlay Producers Profiles Hosts Mailbox Relay RelayTest SingleProd TestDefault HttpServer Registry Roles
+    Docs DiffAdjust DynLd Events EventsService Evaluations Favor Forum KeyRoots KeyNotes Genesis Explorer Host HostLoginPrompt Identity Invite InviteService Ipfs Kdf Kvtests Merkle MultiAuth Nft Nop Minimal Packages Permissions PowerPlay Producers Profiles Hosts Mailbox Relay RelayTest SingleProd TestDefault HttpServer Registry Roles
     Sites SetCode StagedTx Subgroups Supervisor TestUsers Tokens TestIssuers TestStorage TestDefiner UnionVote Escrow AppStore Mining Bridge Transact TransactService VerifyBls VerifyBr1 VerifyK1 VerifyP384 VerifyP384Listing VerifyR1 VirtualServer WebCrypto Home WsAuth Www Cli Activity Vault Config
     XAdmin XCommonApi XDb XDefault XEvents XIndex XIntro XHttp XIpfs XKeys XPackages XPeers XProxy XRun XSignup XSites XTimer XTransact XUsage)
 
@@ -2873,9 +2841,6 @@ install(
           ${SERVICE_DIR}/Profiles.psi
           ${SERVICE_DIR}/PowerPlay.psi
           ${SERVICE_DIR}/Forum.psi
-          ${SERVICE_DIR}/Chat.psi
-          ${SERVICE_DIR}/Teams.psi
-          ${SERVICE_DIR}/Mail.psi
           ${SERVICE_DIR}/KeyRoots.psi
           ${SERVICE_DIR}/KeyNotes.psi
           ${SERVICE_DIR}/Contacts.psi

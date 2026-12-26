@@ -654,13 +654,11 @@ add_client_plugin_tests(AppStore appstore-client-plugin)
 # both of auth-sig's plugins link, held to packages/system/AuthSig/test/vectors/record-pql.json.)
 add_client_plugin_tests(AuthSig auth-sig-client-plugin auth-sig-record)
 add_client_plugin_tests(Bridge bridge-client-plugin)
-add_client_plugin_tests(Chat chat-client-plugin)
 add_client_plugin_tests(Favor favor-client-plugin)
 add_client_plugin_tests(Forum forum-client-plugin)
 add_client_plugin_tests(Hosts hosts-client-plugin)
 add_client_plugin_tests(Home home-client-plugin)
 add_client_plugin_tests(Invite invite-client-plugin)
-add_client_plugin_tests(Mail mail-client-plugin)
 add_client_plugin_tests(Mailbox mailbox-client-plugin)
 add_client_plugin_tests(Mining mining-client-plugin)
 add_client_plugin_tests(Nft nft-client-plugin)
@@ -669,7 +667,6 @@ add_client_plugin_tests(Nft nft-client-plugin)
 # against the rules.
 add_client_plugin_tests(PowerPlay powerplay-core powerplay-generator powerplay-client-plugin powerplay-client-api powerplay-miner)
 add_client_plugin_tests(Relay relay-client-plugin)
-add_client_plugin_tests(Teams teams-client-plugin teams-client-api)
 add_client_plugin_tests(UnionVote union-vote-client-plugin)
 if(RUST_HOST_TRIPLE)
     add_own_workspace_client_plugin_tests(VirtualServer system/VirtualServer/client-plugin)
@@ -691,10 +688,10 @@ endif()
 # NOT bridge-cli-view: one red test, gofractally/psibase#2733 (tests/screen.rs:757, the address of the bridge's page).
 add_user_workspace_tests(TerminalViews-tests
     auth-multi-cli-view auth-sig-cli-view favor-cli-view forum-cli-view hosts-cli-view invite-cli-view
-    key-notes-cli-view mail-cli-view mailbox-cli-view teams-cli-view union-vote-cli-view www-cli-view)
+    key-notes-cli-view mailbox-cli-view union-vote-cli-view www-cli-view)
 # The crates that hold an app's rules apart from its service and its plugin, and the wire formats.
 add_user_workspace_tests(UserCores-tests
-    bridge-core chat-core chat-wire cli-host escrow-core event-wire favor-core forum-core merkle-core mining-core
+    bridge-core cli-host escrow-core event-wire favor-core forum-core merkle-core mining-core
     relay-core tokens-core tokens-terms xfiles-client xfiles-wire xnotify-wire)
 # The query services' tests that need no chain (their chain tests are the service's rs-test-<Package>).
 add_user_workspace_tests(QueryServices-host-tests r-appstore r-escrow r-favor r-forum r-invite-pql r-nft r-tokens)

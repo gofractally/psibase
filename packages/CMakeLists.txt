@@ -172,15 +172,11 @@ if(DEFINED IS_WASM)
     # The key roots directory: who writes an account's row, its versions,
     # what it refuses, and its queries.
     add_usr_cargo_psibase_test(KeyRoots)
-    # Chat's mailbox on chain: key rows, sealed mail, acknowledgements.
-    add_usr_cargo_psibase_test(Chat)
     # The registry of hosts (who is one, its listing, domains and key, an
     # account's own list, deposits and notices) and the mailbox's entries
     # at a host. These ran by hand only.
     add_usr_cargo_psibase_test(Hosts)
     add_usr_cargo_psibase_test(Mailbox)
-    # Mail's notices on chain: one for a pair, who clears, who is told.
-    add_usr_cargo_psibase_test(Mail)
     # Union Vote, the auth service whose members vote by weight
     # (gofractally/psibase#2536) and the second service that writes to the
     # registry of roles: a motion passes by votes held, only members propose
@@ -221,12 +217,11 @@ if(DEFINED IS_WASM)
     # SKIPPED without FAVOR_TEST_OLD_DIR.) The tests are compiled by the
     # user workspace's build step, so the two are in ITS environment, below.
     add_usr_cargo_psibase_test(Favor)
-    # Four services whose chain tests had no entry (found by a count of the
+    # Three services whose chain tests had no entry (found by a count of the
     # crates with tests and no ctest entry; they pass under the tester).
     add_usr_cargo_psibase_test(Contacts)
     add_usr_cargo_psibase_test(Forum)
     add_usr_cargo_psibase_test(SingleProd)
-    add_usr_cargo_psibase_test(Teams)
 
     add_cargo_psibase_test_build(system)
     add_cargo_psibase_test_build(user

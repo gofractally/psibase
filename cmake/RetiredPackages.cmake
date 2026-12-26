@@ -15,6 +15,9 @@ set(PSIBASE_RETIRED_PACKAGES
     Ex
     Psi
     Workshop
+    Chat
+    Mail
+    Teams
 )
 
 if(NOT DEFINED SERVICE_DIR OR SERVICE_DIR STREQUAL "")

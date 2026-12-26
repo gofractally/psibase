@@ -74,42 +74,6 @@
   "max": 80
  },
  {
-  "service": "chat",
-  "what": "the emit site: the readers are the caller's argument",
-  "path": "packages/user/Chat/service/src/lib.rs",
-  "line": 376,
-  "symbol": "fn emit(event: &Event, to: &[AccountNumber])",
-  "calls": "\\bemit\\(&"
- },
- {
-  "service": "chat",
-  "what": "the number of each event",
-  "path": "packages/user/Chat/wire/src/lib.rs",
-  "line": 122,
-  "symbol": "pub mod index {"
- },
- {
-  "service": "chat",
-  "what": "the events",
-  "path": "packages/user/Chat/wire/src/lib.rs",
-  "line": 232,
-  "symbol": "pub enum Event {"
- },
- {
-  "service": "chat",
-  "what": "the bytes of each event, as the packer writes them",
-  "path": "packages/user/Chat/wire/src/lib.rs",
-  "line": 258,
-  "symbol": "pub fn data(&self) -> Vec<u8>"
- },
- {
-  "service": "chat",
-  "what": "the record given to the node",
-  "path": "packages/user/Chat/wire/src/lib.rs",
-  "line": 295,
-  "symbol": "pub fn pack(&self, to: &[Account]) -> Option<Vec<u8>>"
- },
- {
   "service": "forum",
   "what": "the emit site: every event an action of the rules reports",
   "path": "packages/user/Forum/service/src/lib.rs",

@@ -63,3 +63,20 @@ packages/user/Ex/
 # the script that installs and starts it on a test chain.
 packages/user/Psi/
 tools/landing/psi-setup.sh
+
+## own repository: the three apps a new network had from its boot
+# Chat: sealed messages and small groups (services, client plugin, terminal view, page).
+packages/user/Chat/
+# Mail: sealed letters, one notice for a pair of accounts (services, client plugin,
+# terminal view, page).
+packages/user/Mail/
+# Teams: channels and threads for a team, kept in its members' own files (an account that
+# serves a site of plain files, a client plugin, a terminal view).
+packages/user/Teams/
+# A check names Chat's folder in its list of folders it does not look at. Not looking at
+# a folder that is not there breaks nothing, and the check is left as it is.
+#~ tools/check-no-home-paths.py packages/user/Chat/
+# Walks against a running chain that open these apps stay as they are; each runs where the
+# app is installed from its own repository: packages/user/Home/ui/e2e/peer.mjs (Chat),
+# packages/user/Config/ui/e2e/install-package.mjs (its PRESENT_APPS setting),
+# packages/local/XAdmin/ui/e2e/production-walk.mjs (its STORE_WITHOUT setting).
