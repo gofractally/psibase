@@ -978,7 +978,10 @@ fn the_vectors_file_is_what_the_cases_say() {
 
 /// Versions 0 and 1 refuse a tail call with the text they had; version 2
 /// admits it, with the costs the rule gives, or refuses it with the text of
-/// the first check that fails.
+/// the first check that fails. A refusal says of itself whether it is of a
+/// tail-call instruction under a version that has none
+/// (`Refusal::is_for_a_tail_call`, which a node asks where code is named by
+/// its id): the refusals with that text in the vectors, and no other.
 #[test]
 fn admission_follows_the_vectors() {
     let vectors = read_vectors();
@@ -1004,6 +1007,14 @@ fn admission_follows_the_vectors() {
             "refuse" => format!("refused: {}", text_of(entry, "text")),
             other => panic!("{name}: verdict {other}"),
         };
+        let of_a_tail_call = outcome
+            .as_ref()
+            .is_err_and(|refusal| refusal.is_for_a_tail_call());
+        if of_a_tail_call != (stated == format!("refused: {NOT_ENABLED}")) {
+            differing.push(format!(
+                "{name}: of a tail call: {of_a_tail_call}; the vectors say: {stated}"
+            ));
+        }
         let found = match outcome {
             Ok(admitted) => format!("costs {:?}", admitted.costs),
             Err(refusal) => format!("refused: {}", refusal.reason),

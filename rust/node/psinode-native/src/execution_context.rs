@@ -50,6 +50,11 @@ pub const CLAIM_NAMES_NO_CODE: &str = "a transaction's claim names no code";
 pub const CLAIM_CODE_NOT_HELD: &str = "the claim names code this chain does not hold";
 pub const CLAIM_NOT_ACCEPTED: &str = "the claim's code did not accept the proof";
 pub const VERIFY_CALLS_NOT_HELD: &str = "verify code calls code this chain does not hold";
+/// The text of doc/consensus/tail-calls.md, section 1: code that is named
+/// by its id (the code a claim names, code that such code calls, the code
+/// a service asks to check a claim) has a tail-call instruction in it.
+pub const CODE_BY_ID_HAS_TAIL_CALL: &str = "code named by its id has a tail call: \
+    it is run by the rules of code version 0, which have none";
 
 /// The id of code as the 8 bytes it is, where a claim or a call gives it
 /// as a number: the bytes in order are the number's, lowest first.
@@ -103,7 +108,10 @@ pub fn check_claimed_code(database: &Database, named: AccountNumber) -> Result<(
 /// In verify mode by id (claims-build.md, 3.2) `service` is no account
 /// but the id of code, as a number: the code is what the id names, it has
 /// no flag, and it runs under the strict profile (`vmVersion` 0) whatever
-/// version its row was stored under.
+/// version its row was stored under. It is judged by the rules of that
+/// version too, where it is loaded ([`ExecutionContext::new`]): bytes
+/// with a tail call in them are refused, though a row of version 2 holds
+/// them (doc/consensus/tail-calls.md, section 1).
 fn get_code(tc: &TransactionContext, service: AccountNumber) -> Result<(CodeRow, DbId, u8)> {
     let database = &tc.block_context.db;
     if tc.db_mode.get().verify_by_id() {
@@ -221,6 +229,7 @@ impl ExecutionContext {
         )?;
 
         let vm_options = vm_options(options);
+        let by_id = tc.db_mode.get().verify_by_id();
         let key = CodeKey::new(code.codeHash, &vm_options, code.vmVersion);
         let cache = &tc.block_context.system_context.wasm_cache;
         let compiled = match cache.get(&key) {
@@ -264,6 +273,17 @@ impl ExecutionContext {
                     })
                     .map_err(|e| match e {
                         ObtainError::Code(error) => error,
+                        // Code named by its id is judged by the rules of
+                        // version 0: that is the version of `key`, whatever
+                        // version the row is stored under. The judging is
+                        // admission's, made before a compiler is given the
+                        // bytes, and its refusal of a tail call is said in
+                        // the rule's own words (doc/consensus/tail-calls.md,
+                        // section 1). A module compiled for version 2 is
+                        // under another key and is never what is found here.
+                        ObtainError::Refused(refusal) if by_id && refusal.is_for_a_tail_call() => {
+                            Error::caused(Cause::Code, CODE_BY_ID_HAS_TAIL_CALL)
+                        }
                         other => Error::caused(Cause::Code, other.to_string()),
                     })?;
                 cache.add(&key, &compiled);

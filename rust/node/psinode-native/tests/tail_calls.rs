@@ -834,8 +834,11 @@ fn asker() -> Vec<u8> {
 }
 
 /// What code that is named by its id is refused with where it has a tail
-/// call in it: the words the admission of version 0 has for a tail call.
-const BY_ID_TAIL_CALL: &str = NOT_ENABLED;
+/// call in it (tail-calls.md, section 1). It is what the admission of
+/// version 0 refuses with `tail calls not enabled`, said in the rule's own
+/// words where the code was named by its id.
+const BY_ID_TAIL_CALL: &str = "code named by its id has a tail call: \
+    it is run by the rules of code version 0, which have none";
 
 /// VERIFY MODE MAKES NO TAIL CALL (tail-calls.md, section 1), by either of
 /// the two ways code comes to run in it.
@@ -856,7 +859,8 @@ const BY_ID_TAIL_CALL: &str = NOT_ENABLED;
 /// is stored under.
 /// (a) Bytes with a tail call in them are refused by each of the three
 ///     ways in, before anything of them runs, though the chain stores
-///     them under version 2 and runs them as a service.
+///     them under version 2 and runs them as a service. The words are the
+///     rule's, and they are of code named by its id alone.
 /// (b) Bytes with no tail call that are stored under version 2 alone are
 ///     run, and by the rules of version 0: code that accepts only where a
 ///     relaxed multiply-add is computed in two steps accepts by its id,
@@ -925,6 +929,31 @@ fn verify_mode_makes_no_tail_call_by_account_or_by_id() {
     let entered = chain.act("starts", 0, Vec::new(), transaction).unwrap_err();
     assert!(entered.contains("started"), "{entered}");
     assert_eq!(chain.claim(&starts), refused);
+    // The words are of code named by its id. A row of version 1 that
+    // holds such bytes ends the run of a service with the words of
+    // admission. No block stores such a row (a put of it is refused, as
+    // the first block is), so it is written into the database here, as
+    // only a test can.
+    let under_one = CodeByHashRow::of_module(&accepting(true, 1), 0, 1);
+    assert_eq!(under_one.codeHash, tail.codeHash);
+    assert_eq!(
+        chain.store(&accepting(true, 1), 1).err().as_deref(),
+        Some(NOT_ENABLED)
+    );
+    let by_hand = chain.run_after("byhand", 0, transaction, |bc| {
+        bc.db
+            .kv_put(CodeByHashRow::DB, &under_one.key(), &under_one)
+            .unwrap();
+        let row = CodeRow {
+            codeNum: account("byhand"),
+            flags: 0,
+            codeHash: under_one.codeHash,
+            vmType: 0,
+            vmVersion: 1,
+        };
+        bc.db.kv_put(CodeRow::DB, &row.key(), &row).unwrap();
+    });
+    assert_eq!(by_hand, Err(NOT_ENABLED.to_string()));
 
     // BY ID, (b): no tail call in the bytes, stored under version 2 alone.
     let plain = chain.store(&accepting(false, 3), 2).unwrap();
