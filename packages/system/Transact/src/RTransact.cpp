@@ -3,6 +3,7 @@
 #include <services/local/XTimer.hpp>
 #include <services/local/XTransact.hpp>
 #include <services/system/Accounts.hpp>
+#include <services/system/BlockProofRow.hpp>
 #include <services/system/HttpServer.hpp>
 #include <services/system/RTransact.hpp>
 #include <services/system/SetCode.hpp>
@@ -15,6 +16,7 @@
 #include <psibase/HttpHeaders.hpp>
 #include <psibase/Rpc.hpp>
 #include <psibase/dispatch.hpp>
+#include <psibase/exactPssz.hpp>
 #include <psibase/jwt.hpp>
 #include <psibase/serveGraphQL.hpp>
 #include <psibase/verifier.hpp>
@@ -694,6 +696,7 @@ namespace
       std::vector<std::pair<psibase::BlockNum, psibase::Checksum256>> ids;
 
       std::optional<PushBlock> block(psibase::BlockNum num) const;
+      std::optional<psibase::Checksum256> id(psibase::BlockNum num) const;
    };
 
    std::string hexId(const psibase::Checksum256& id)
@@ -715,6 +718,14 @@ namespace
       for (const auto& [n, id] : ids)
          if (n == num)
             return PushBlock{n, hexId(id)};
+      return {};
+   }
+
+   std::optional<psibase::Checksum256> FinalizedBlocks::id(psibase::BlockNum num) const
+   {
+      for (const auto& [n, id] : ids)
+         if (n == num)
+            return id;
       return {};
    }
 
@@ -856,6 +867,9 @@ namespace
       // A failed trial: the action of the transaction that failed, where
       // the trace and the transaction said which (failedPushAction)
       std::optional<PushRefusalAction> action = {};
+      // block, final, ok: the proof that the transaction is in `block`,
+      // where the node could make it
+      const InclusionProof* proof = nullptr;
    };
 
    // PushReply over a pruned trace: the same on the wire
@@ -869,8 +883,9 @@ namespace
       std::optional<TransactionTraceRef> trace;
       std::optional<std::string_view>    error;
       std::optional<PushRefusal>         refusal;
+      std::optional<InclusionProof>      proof;
    };
-   PSIO_REFLECT(PushReplyRef, level, outcome, id, head, block, trace, error, refusal)
+   PSIO_REFLECT(PushReplyRef, level, outcome, id, head, block, trace, error, refusal, proof)
 
    PushReplyRef makeReply(const psibase::Checksum256& id, const Answer& answer)
    {
@@ -898,6 +913,8 @@ namespace
          if (answer.outcome == outcomeTrialFailed)
             reply.refusal = makePushRefusal(id, answer.trace, *reply.error, answer.action);
       }
+      else if (answer.proof)
+         reply.proof = *answer.proof;
       return reply;
    }
 
@@ -1124,19 +1141,158 @@ namespace
                            .error   = duplicateWords});
    }
 
+   // THE PROOF THAT A TRANSACTION IS IN ITS BLOCK (gofractally/psibase#3278;
+   // InclusionProof.hpp, BlockProofRow.hpp). The service makes it from the
+   // block's row of the block log, which the node has written before the
+   // block's callbacks run. This service may open the log (it is
+   // privileged), outside a transaction: in a block callback and in a
+   // query.
+   //
+   // NOTHING ON THIS PATH MAY TRAP: a trap in onBlock rolls the callback
+   // back and repeats at every block. Whatever cannot be read or does not
+   // check gives no proof, and the answer goes out without one.
+   //
+   // The row is megabytes for a large block. Only what a proof needs is
+   // copied out of it (kvGet with an offset): never the signatures.
+   struct BlockLogRead
+   {
+      UniqueKvHandle       handle{psibase::kvOpen(DbId::blockLog, {}, KvMode::read)};
+      std::array<char, 4>  key;
+
+      explicit BlockLogRead(BlockNum blockNum)
+          : key{static_cast<char>(blockNum >> 24), static_cast<char>(blockNum >> 16),
+                static_cast<char>(blockNum >> 8), static_cast<char>(blockNum)}
+      {
+      }
+      // (the reader of BlockProofRow.hpp)
+      std::uint32_t operator()(std::uint32_t offset, std::span<char> dest) const
+      {
+         auto size = raw::kvGet(handle, key.data(), key.size(), dest.data(),
+                                static_cast<std::int32_t>(dest.size()), offset);
+         return size < 0 ? noBlockLogRow : static_cast<std::uint32_t>(size);
+      }
+   };
+
+   // What the proofs of block `blockNum` are made from, built once for
+   // the block, if the block the log holds there is `blockId`
+   std::optional<BlockProofs> blockProofsOf(BlockNum blockNum, const Checksum256& blockId)
+   {
+      BlockLogRead read{blockNum};
+      auto         proofs = blockLogRowProofs(read);
+      if (proofs && proofs->blockId() != blockId)
+         proofs.reset();
+      return proofs;
+   }
+
+   // The proof of one transaction of that block. It is checked here as
+   // whoever is handed it will check it, before it is sent.
+   std::optional<InclusionProof> proofOf(const std::optional<BlockProofs>& proofs,
+                                         const Checksum256&                id)
+   {
+      if (!proofs)
+         return {};
+      auto place = proofs->placeOf(id);
+      if (!place)
+         return {};
+      auto proof = proofs->proof(*place);
+      if (!checkInclusionProof(id, proof, proofs->blockId()))
+         return {};
+      return proof;
+   }
+
+   const InclusionProof* orNone(const std::optional<InclusionProof>& proof)
+   {
+      return proof ? &*proof : nullptr;
+   }
+
+   // The accounts the top-level actions of a transaction were sent as:
+   // at most maxKeptSenders, each once. They are read from the
+   // transaction itself, which the trace holds: the top of a trace is
+   // not the transaction's actions but the one call of this chain's
+   // processTransaction, sent as nobody, whose arguments are the
+   // transaction (the verification of each signature is beside it, with
+   // other arguments). A trace that was reduced holds no transaction and
+   // gives no accounts: its senders are answered when they name the block.
+   std::vector<AccountNumber> sendersOf(psio::pssz_view<psibase::TransactionTrace> trace)
+   {
+      std::vector<AccountNumber> result;
+      for (const auto& at : trace.actionTraces())
+      {
+         const auto action = at.action();
+         if (action.sender().unpack() != AccountNumber{} ||
+             action.service().unpack() != Transact::service ||
+             action.method().unpack() != MethodNumber{})
+            continue;
+         const auto                  raw = action.rawData();
+         const std::span<const char> args{raw.data(), raw.size()};
+         if (!psio::validate_pssz<ProcessTransactionArgs>(args).ok())
+            continue;
+         const auto transaction = psio::pssz_view<ProcessTransactionArgs>{args}.transaction();
+         const std::span<const char> bytes = psio::bytes(transaction);
+         if (!psio::validate_pssz<psibase::Transaction>(bytes).ok())
+            continue;
+         for (const auto& sent : psio::pssz_view<psibase::Transaction>{bytes}.actions())
+         {
+            const AccountNumber sender = sent.sender();
+            if (std::ranges::find(result, sender) != result.end())
+               continue;
+            if (result.size() == maxKeptSenders)
+               return result;
+            result.push_back(sender);
+         }
+      }
+      return result;
+   }
+
+   // Until when the node keeps which block a transaction is in: for
+   // twice the time the transaction had to live when this node took the
+   // push, counted from then. `expiration` as this node keeps it
+   // (TrxLifetime); `accepted` the time of the head when the first push
+   // somebody waits for was taken (TraceClientRow). So one that is
+   // applied in its last second is still kept for its whole life after
+   // it expires. THE ONE PLACE that says how long.
+   TimePointSec keepUntilOf(TimePointSec expiration, TimePointSec accepted)
+   {
+      return expiration > accepted ? expiration + (expiration - accepted) : expiration;
+   }
+
+   // The most rows whose time has passed that one block removes
+   constexpr std::size_t maxKeptForgotten = 256;
+
+   // Run at the end of every block: the kept records whose time has
+   // passed are removed, oldest first, by their place in the order of
+   // their times. Nothing else is read.
+   void forgetKept(BlockTime now)
+   {
+      auto                      kept = RTransact::WriteOnly{}.open<TxKeptTable>();
+      const auto                at   = std::chrono::floor<Seconds>(now);
+      std::vector<TxKeptRecord> past;
+      for (auto row : kept.getIndex<1>())
+      {
+         if (row.keepUntil >= at || past.size() == maxKeptForgotten)
+            break;
+         past.push_back(std::move(row));
+      }
+      for (const auto& row : past)
+         kept.remove(row);
+   }
+
    // The transaction is applied in a block. Everyone who still waits is
    // told at the level they asked for and no higher: `final` only when
    // `isFinal`.
    void sendApplied(const psibase::Checksum256&                 id,
                     const std::optional<PushBlock>&             block,
                     psio::pssz_view<psibase::TransactionTrace> trace,
-                    bool                                        isFinal)
+                    bool                                        isFinal,
+                    const InclusionProof*                       proof = nullptr)
    {
-      sendReply(id, Answer{.level = PushLevel::block, .block = block, .trace = trace},
+      sendReply(id,
+                Answer{.level = PushLevel::block, .block = block, .trace = trace, .proof = proof},
                 atLevel(PushLevel::block));
       if (isFinal)
       {
-         sendReply(id, Answer{.level = PushLevel::final, .block = block, .trace = trace},
+         sendReply(id,
+                   Answer{.level = PushLevel::final, .block = block, .trace = trace, .proof = proof},
                    atLevel(PushLevel::final));
          // Nobody is left waiting for `speculative` by now (it is answered
          // when the transaction is queued). One that is, is told what it
@@ -1152,6 +1308,11 @@ namespace
       auto failedTxs     = RTransact::Session{}.open<TxFailedTable>();
 
       TxStatsRecord stats{};
+
+      // What the proofs of one block are made from: made once for a
+      // block, for the transactions of it that follow one another here
+      std::optional<BlockNum>    proofsBlock;
+      std::optional<BlockProofs> proofs;
 
       for (auto id : txids)
       {
@@ -1171,8 +1332,19 @@ namespace
                failedTxs.erase(id);
             }
             ++stats.succeeded;
-            sendApplied(id, finalized.block((*successStorage)->blockNum()),
-                        (*successStorage)->trace(), true);
+            const BlockNum                blockNum = (*successStorage)->blockNum();
+            std::optional<InclusionProof> proof;
+            if (auto blockId = finalized.id(blockNum))
+            {
+               if (proofsBlock != blockNum)
+               {
+                  proofs      = blockProofsOf(blockNum, *blockId);
+                  proofsBlock = blockNum;
+               }
+               proof = proofOf(proofs, id);
+            }
+            sendApplied(id, finalized.block(blockNum), (*successStorage)->trace(), true,
+                        orNone(proof));
          }
          else
          {
@@ -1495,11 +1667,18 @@ namespace
          if (auto row = clients.get(tx.id); row && anyAtLevel(*row, PushLevel::block))
             waited.push_back(tx.id);
       }
+      if (waited.empty())
+         return;
       const PushBlock block{head.header.blockNum, hexId(head.blockId)};
+      // Once for the block, and only for a block somebody waits in
+      const auto proofs = blockProofsOf(head.header.blockNum, head.blockId);
       for (const auto& id : waited)
       {
          if (auto tx = success.getView(id))
-            sendApplied(id, block, (*tx)->trace(), false);
+         {
+            const auto proof = proofOf(proofs, id);
+            sendApplied(id, block, (*tx)->trace(), false, orNone(proof));
+         }
       }
    }
 
@@ -1631,13 +1810,18 @@ void RTransact::onTrx(const Checksum256& id, psio::pssz_view<TransactionTrace> t
    {
       if (!trace.error().has_value())
       {
-         auto table    = WriteOnly{}.open<TxSuccessTable>();
-         auto blockNum = to<Transact>().currentBlock().blockNum;
+         auto       table     = WriteOnly{}.open<TxSuccessTable>();
+         const auto current   = to<Transact>().currentBlock();
+         auto       blockNum  = current.blockNum;
+         const auto keepUntil = keepUntilOf(row->expiration, row->accepted);
          if (isWhole(trace))
-            table.put(TxSuccessView{.id = id, .blockNum = blockNum, .trace = trace});
+            table.put(TxSuccessView{
+                .id = id, .blockNum = blockNum, .trace = trace, .keepUntil = keepUntil});
          else
-            table.put(
-                TxSuccessRecord{.id = id, .blockNum = blockNum, .trace = reducedTrace(trace)});
+            table.put(TxSuccessRecord{.id        = id,
+                                      .blockNum  = blockNum,
+                                      .trace     = reducedTrace(trace),
+                                      .keepUntil = keepUntil});
       }
       else if (isApplied(Transact::Tables{Transact::service}.open<AppliedTrxTable>(),
                          row->expiration, id) ||
@@ -1688,6 +1872,7 @@ void RTransact::onBlock()
    answerLate();
    answerSuperseded();
    wakeHeld();
+   forgetKept(stat->head->header.time);
 
    if (!isResMonitoring())
    {
@@ -1729,6 +1914,27 @@ void RTransact::onBlock()
    }
 
    const auto nSuccessful = txids.size();
+
+   // The record of each is dropped below, or when whoever waits has been
+   // answered. What is left of it (TxKeptRecord) is written here, for the
+   // time the record says: which block, and who may ask.
+   {
+      auto       kept = WriteOnly{}.open<TxKeptTable>();
+      const auto now  = std::chrono::floor<Seconds>(stat->head->header.time);
+      for (const auto& id : txids)
+      {
+         auto tx = successfulTxTable.getView(id);
+         if (!tx)
+            continue;
+         const std::optional<TimePointSec> until = (*tx)->keepUntil().unpack();
+         if (!until || *until <= now)
+            continue;
+         kept.put(TxKeptRecord{.id        = id,
+                               .blockNum  = (*tx)->blockNum(),
+                               .keepUntil = *until,
+                               .senders   = sendersOf((*tx)->trace())});
+      }
+   }
 
    // Get all expired transactions. Reading only, so no section; the rows
    // need not be read as of one moment, each id is looked up again below.
@@ -2014,6 +2220,9 @@ namespace
    // Measured, 6 MiB is handed on and 6.5 MiB is not
    // (doc/migrations/2026-11-fracpack-to-pssz/pssz-conversion.md 7.11).
    constexpr std::size_t maxPushedTransactionSize = 5 * 1024 * 1024;
+   // A block of one pushed transaction is given its proof (BlockProofRow.hpp)
+   static_assert(maxPushedTransactionSize <= maxProofRowPushed,
+                 "the proofs of a block are read up to a smaller transaction than can be pushed");
 
    std::uint64_t scheduleSpeculative(const Checksum256& id, psio::pssz_view<SignedTransaction> trx)
    {
@@ -2078,6 +2287,15 @@ namespace
       }
    }
 
+   // The time of the head this run reads; the start of time if there is
+   // none
+   TimePointSec headTime()
+   {
+      if (auto stat = getOptionalStatus(); stat && stat->head)
+         return std::chrono::floor<Seconds>(stat->head->header.time);
+      return {};
+   }
+
    // Must be run in a subjective transaction
    void addClient(const Checksum256&                 id,
                   psio::pssz_view<SignedTransaction> trx,
@@ -2085,7 +2303,9 @@ namespace
    {
       auto clients = RTransact{}.open<TraceClientTable>();
       auto row     = clients.get(id).value_or(
-          TraceClientRow{.id = id, .expiration = lifetimeOf(*trx.transaction()).expiration});
+          TraceClientRow{.id         = id,
+                         .expiration = lifetimeOf(*trx.transaction()).expiration,
+                         .accepted   = headTime()});
       row.clients.push_back(client);
       clients.put(row);
       to<HttpServer>().deferReply(client.socket);
@@ -2121,8 +2341,10 @@ namespace
             {
                addClient(id, trx, *client);
             }
+            const auto proofs = blockProofsOf(block->blockNum, block->id);
+            const auto proof  = proofOf(proofs, id);
             sendApplied(id, PushBlock{block->blockNum, hexId(block->id)}, (*applied)->trace(),
-                        false);
+                        false, orNone(proof));
             return false;
          }
       }
@@ -3023,6 +3245,117 @@ void RTransact::retireToken(HttpRequest request)
    }
 }
 
+namespace
+{
+   constexpr std::string_view proofGiven     = "proof";
+   constexpr std::string_view proofUnchanged = "unchanged";
+   constexpr std::string_view proofNone      = "no_proof";
+   constexpr std::string_view proofOverLimit = "over_limit";
+   constexpr std::string_view proofUnknown   = "unknown";
+   constexpr std::string_view proofNotHeld   = "not_held";
+
+   // The id of a block from its header as the log has it, if those bytes
+   // are a header
+   std::optional<Checksum256> idOfHeader(std::span<const char> header)
+   {
+      if (!psio::validate_pssz<BlockHeader>(header).ok() || !isExactPssz<BlockHeader>(header))
+         return {};
+      return packedHeaderBlockId(header);
+   }
+
+   // THE ANSWER TO /tx_proof (PUSH-LEVELS.md, "Asking for the proof").
+   //
+   // WHO IS ANSWERED: `user`, the account of the session, where it is
+   // one of the accounts the transaction's top-level actions were sent
+   // as. For any other account everything below goes as if this node had
+   // no record of the id and the transaction were in no block: the block
+   // a record names is never looked in for it, and what it is told of a
+   // block it named itself is what anyone is told who names that block
+   // with an id that does not exist.
+   //
+   // Nothing is stored for a query and nothing is read but the record of
+   // the id, the head, and the one block's row.
+   TxProofAnswer txProof(const TxProofQuery& query, AccountNumber user)
+   {
+      const auto   stat = getOptionalStatus();
+      TimePointSec now{};
+      BlockNum     commitNum = 0;
+      if (stat && stat->head)
+      {
+         now       = std::chrono::floor<Seconds>(stat->head->header.time);
+         commitNum = stat->head->header.commitNum;
+      }
+      // The block the record of the id names, for one of its senders
+      std::optional<BlockNum> recorded;
+      {
+         auto state = RTransact::WriteOnly{RTransact::service, KvMode::read};
+         if (auto applied = state.open<TxSuccessTable>().getView(query.id))
+         {
+            if (std::ranges::contains(sendersOf((*applied)->trace()), user))
+               recorded = (*applied)->blockNum();
+         }
+         else if (auto kept = state.open<TxKeptTable>().get(query.id))
+         {
+            if (kept->keepUntil > now && std::ranges::contains(kept->senders, user))
+               recorded = kept->blockNum;
+         }
+      }
+      if (!recorded && !query.block)
+         return {.outcome = std::string{proofUnknown}};
+      const BlockNum blockNum = recorded ? *recorded : *query.block;
+      // The block is named in an answer that has no proof only to one who
+      // named it
+      const bool named = query.block && *query.block == blockNum;
+
+      BlockLogRead read{blockNum};
+      if (!blockLogRowHeld(read))
+         return {.outcome = std::string{proofNotHeld}};
+      std::optional<Checksum256> blockId;
+      if (auto header = blockLogRowHeader(read))
+         blockId = idOfHeader(*header);
+      if (!blockId)
+         return {.outcome = std::string{proofNone}};
+      const TxProofBlock block{blockNum, *blockId};
+      const bool         final = blockNum <= commitNum;
+
+      // The record says the transaction is in this block, and the asker
+      // has its proof of this very block: a record and a header were
+      // read, and nothing of the block is hashed
+      if (recorded && query.have && *query.have == *blockId)
+         return {.outcome = std::string{proofUnchanged}, .block = block, .final = final};
+
+      std::optional<InclusionProof> proof;
+      bool                          overLimit = false;
+      if (auto proofs = blockLogRowProofs(read, &overLimit);
+          proofs && proofs->blockId() == *blockId)
+      {
+         if (auto place = proofs->placeOf(query.id); place && proofs->sentAs(*place, user))
+         {
+            proof = proofs->proof(*place);
+            if (!checkInclusionProof(query.id, *proof, *blockId))
+               proof.reset();
+         }
+      }
+      if (!proof)
+      {
+         // A block with a part over the limit is whole and held, and this
+         // service proves nothing of it: that is said of the block, the
+         // same to whoever asks of it, whatever the id. It is named to
+         // one who named it, and to one the record names it for.
+         TxProofAnswer answer{.outcome = std::string{overLimit ? proofOverLimit : proofNone}};
+         if (named || (overLimit && recorded))
+            answer.block = block;
+         return answer;
+      }
+      if (query.have && *query.have == *blockId)
+         return {.outcome = std::string{proofUnchanged}, .block = block, .final = final};
+      return {.outcome = std::string{proofGiven},
+              .block   = block,
+              .final   = final,
+              .proof   = std::move(proof)};
+   }
+}  // namespace
+
 std::optional<AccountNumber> RTransact::getUser(HttpRequest request)
 {
    // A guest is not a user: apps see no account for a guest session.
@@ -3395,6 +3728,47 @@ std::optional<HttpReply> RTransact::serveSys(psio::pssz_view<psibase::HttpReques
       {
          return make400("Login data contians invalid root host");
       }
+   }
+   else if (target == "/tx_proof")
+   {
+      // The proof that a transaction is in a block, for one of the
+      // accounts it was sent as (PUSH-LEVELS.md, "Asking for the proof")
+      if (request.method == "OPTIONS")
+         return HttpReply{.headers = allowCorsSubdomains(request)};
+      auto text = [&](HttpStatus status, std::string_view message)
+      {
+         return HttpReply{.status      = status,
+                          .contentType = "text/html",
+                          .body{message.begin(), message.end()},
+                          .headers = allowCorsSubdomains(request)};
+      };
+      if (request.method != "POST")
+      {
+         auto reply = text(HttpStatus::methodNotAllowed,
+                           std::format("The resouce '{}' does not accept the method {}.",
+                                       request.target, request.method));
+         reply.headers.push_back({"Allow", "POST, OPTIONS"});
+         return reply;
+      }
+      if (request.contentType != "application/octet-stream")
+         return text(HttpStatus::unsupportedMediaType,
+                     "Expected a PSSZ encoded TxProofQuery (application/octet-stream)");
+      // Only an account that is signed in is answered. No session, a
+      // guest's, or one that has expired is none of the answers below:
+      // it is refused, so that it never reads as a missing transaction.
+      if (!user)
+         return text(HttpStatus::unauthorized, "Not authorized");
+      if (!psio::validate_pssz<TxProofQuery>(body).ok())
+         return text(HttpStatus::badRequest, "The body is not a packed TxProofQuery");
+      const auto answer = txProof(psio::from_pssz<TxProofQuery>(psio::trusted{body}), *user);
+      const bool json   = acceptJson(request.headers);
+      HttpReply  reply{.contentType = json ? "application/json" : "application/octet-stream",
+                       .headers     = allowCorsSubdomains(request)};
+      if (json)
+         psio::to_ijson(answer, reply.body);
+      else
+         reply.body = psio::to_pssz(answer);
+      return reply;
    }
    else if (target == "/jwt_key" && request.method == "GET")
    {

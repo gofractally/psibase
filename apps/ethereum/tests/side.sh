@@ -19,8 +19,10 @@
 #   side.sh deposit-again       CHECK: the same deposit proven again is refused
 #   side.sh held NAME           CHECK: the query service's two answers browser.mjs left (read-NAME-{public,batch}.json):
 #                               NAME is deposit | coins | batch | settled | mixed
-#   side.sh own N               CHECK: what the query service answered the account of her own rows at the walk's end
-#                               (read-own-mine.json): her deposit, her N withdrawals, what is held
+#   side.sh own N NAME OWN      CHECK: what the query service answered the account of her own rows at the walk's end
+#                               (read-own-mine.json): her deposits (the ones NAME brought over herself, which OWN
+#                               lists as JSON, the newest first, and the three the publisher proved), her N
+#                               withdrawals, what is held
 #   side.sh too-much            CHECK: an account cannot withdraw more than the bridge holds for it after the fee
 #   side.sh batch-early         CHECK: a batch of fewer than three requests is not made before the oldest waited five minutes
 #   side.sh batch N             anyone makes the batch due: it is batch N
@@ -146,23 +148,37 @@ PY
 own)
     # What the query service answered the account herself of her own rows, at
     # the walk's end (read-own-mine.json, left by browser.mjs): ARG is how
-    # many withdrawals the walk asked for (7; 8 with the terminal's last).
-    python3 - "$W/read-own-mine.json" "$FIXTURE" "$TO" "${2:?}" >&2 <<'PY' || exit 1
+    # many withdrawals the walk asked for (7; 8 with the terminal's last);
+    # then her name, and the deposits SHE BROUGHT OVER HERSELF (no relayer:
+    # her own proofs), the newest first, as browser.mjs kept them: each its
+    # coin (eth | tether), amount, what was credited, the fee, and the part
+    # of the fee for whoever brings a deposit over, which is hers.
+    python3 - "$W/read-own-mine.json" "$FIXTURE" "$TO" "${2:?}" "${3:?}" "${4:?}" >&2 <<'PY' || exit 1
 import json, sys
 read, f, to, made = json.load(open(sys.argv[1])), json.load(open(sys.argv[2])), sys.argv[3], int(sys.argv[4])
+name, brought = sys.argv[5], json.loads(sys.argv[6])
 print(json.dumps(read))
 assert not read.get("errors"), read
 def hx(v):
     return v.lower() if isinstance(v, str) else bytes(v).hex()
 own = read["data"]["mine"]
-# What is held of ETH: 999000 credited, less 800000, 100000 and 50000 paid out with a fee of 1000 each.
-assert int(own["held"]) == 46000, own
-# Her three deposits, the newest first: 250 of the Tether-like coin, 5 of the standard one, 0.01 ETH; each credited less 0.1%.
-t, c, d = own["deposits"]
+# What is held of ETH: 999000 credited, less 800000, 100000 and 50000 paid out with a fee of 1000 each; and of each
+# deposit of ETH she brought over herself, what it credited and the publisher's part of its fee.
+assert int(own["held"]) == 46000 + sum(b["credited"] + b["bounty"] for b in brought if b["coin"] == "eth"), own
+# Her deposits, the newest first: the ones she brought over herself; then the three the publisher proved: 250 of the
+# Tether-like coin, 5 of the standard one, 0.01 ETH; each credited less 0.1%.
+assert len(own["deposits"]) == len(brought) + 3, own
+*hers, t, c, d = own["deposits"]
 assert (int(d["id"]), int(d["amount"]), int(d["credited"]), int(d["fee"]), int(d["bounty"]), d["publisher"], hx(d["block"])) == (1, 1000000, 999000, 1000, 500, "publisher", f["evm"]["deposit"]["block"]["hash"]), d
 assert (int(c["amount"]), int(c["credited"]), int(t["amount"]), int(t["credited"])) == (500000000, 499500000, 250000000, 249750000), (c, t)
 E, C, T = d["token"], c["token"], t["token"]
 assert len({E, C, T}) == 3, own
+# FAULT CAUGHT: a deposit credited twice (one row more), or to another account; the publisher's part paid to anybody
+# but the account that published the proof; a fee other than 0.1%, of which half is the publisher's.
+for got, want in zip(hers, brought):
+    assert (got["token"], int(got["amount"]), int(got["credited"]), int(got["fee"]), int(got["bounty"]), got["publisher"]) == ({"eth": E, "tether": T}[want["coin"]], want["amount"], want["credited"], want["fee"], want["bounty"], name), (got, want)
+    assert int(got["credited"]) + int(got["fee"]) == int(got["amount"]) and set(hx(got["block"])) != {"0"}, got
+assert len({int(x["id"]) for x in own["deposits"]}) == len(own["deposits"]) and [int(x["id"]) for x in own["deposits"]] == sorted((int(x["id"]) for x in own["deposits"]), reverse=True), own
 refuser, to_2 = f["evm"]["refuser"], f["evm"]["mixed"]["payments"][2]["address"]
 # (id, coin, to, amount, fee, state, batch): paid in batch 0; cancelled; batch 1's three, of three coins; batch 2's
 # two, of which the vault kept the first for the address that refused it (PAID all the same: the bridge's part is

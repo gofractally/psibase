@@ -31,6 +31,7 @@
             "packages/user/Contacts/ui",
             "packages/user/Invite/ui",
             "packages/user/Mining/ui",
+            "packages/user/PowerPlay/ui",
             "packages/user/Profiles/ui",
             "packages/user/Psi/ui",
             "packages/user/Forum/ui",

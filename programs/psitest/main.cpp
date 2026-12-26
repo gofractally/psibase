@@ -226,6 +226,7 @@ inline constexpr wasi_errno_t wasi_errno_fault    = 21;
 inline constexpr wasi_errno_t wasi_errno_inval    = 28;
 inline constexpr wasi_errno_t wasi_errno_io       = 29;
 inline constexpr wasi_errno_t wasi_errno_noent    = 44;
+inline constexpr wasi_errno_t wasi_errno_nosys    = 52;
 inline constexpr wasi_errno_t wasi_errno_overflow = 61;
 
 inline constexpr uint8_t wasi_filetype_unknown          = 0;
@@ -1633,6 +1634,21 @@ struct callbacks
       return 0;
    }
 
+   // Removing a file or a directory is NOT SUPPORTED: both refuse and touch
+   // nothing. They are here only so that a test module loads: Catch2 links
+   // std::remove into every test module since v3.11.0 (its session's exit
+   // guard file, which no test of ours asks for), and wasi's remove() imports
+   // these two.
+   uint32_t wasi_path_unlink_file(wasi_fd_t, span<const char>)
+   {
+      return wasi_errno_nosys;
+   }
+
+   uint32_t wasi_path_remove_directory(wasi_fd_t, span<const char>)
+   {
+      return wasi_errno_nosys;
+   }
+
    uint32_t wasi_path_open(wasi_fd_t          fd,
                            wasi_lookupflags_t dirflags,
                            span<const char>   path,
@@ -2548,6 +2564,9 @@ void register_callbacks(wt::runtime<callbacks>& rt)
    rt.add<&callbacks::wasi_fd_write>("wasi_snapshot_preview1", "fd_write");
    rt.add<&callbacks::wasi_path_filestat_get>("wasi_snapshot_preview1", "path_filestat_get");
    rt.add<&callbacks::wasi_path_open>("wasi_snapshot_preview1", "path_open");
+   rt.add<&callbacks::wasi_path_remove_directory>("wasi_snapshot_preview1",
+                                                      "path_remove_directory");
+   rt.add<&callbacks::wasi_path_unlink_file>("wasi_snapshot_preview1", "path_unlink_file");
    rt.add<&callbacks::wasi_proc_exit>("wasi_snapshot_preview1", "proc_exit");
    rt.add<&callbacks::wasi_random_get>("wasi_snapshot_preview1", "random_get");
    rt.add<&callbacks::wasi_sched_yield>("wasi_snapshot_preview1", "sched_yield");

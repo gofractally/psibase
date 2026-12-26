@@ -317,7 +317,7 @@ namespace psibase
       Checksum256                              makeEventMerkleRoot();
       // The hashes of the block's body, fed as transactions join it or
       // are replayed (doc/consensus/block-sections.md, section 2)
-      BlockHashes hashes;
+      BlockHashes hashes{Checksum256{}};
       // The sections are a block's that was given whole (start(Block&&)):
       // whether it has a proofs section is as it came
       bool receivedBody = false;

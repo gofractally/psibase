@@ -38,6 +38,8 @@ rust rust/node/psizam/src/
 # Blocks, transactions, ids, merkle roots, snapshot and checksum formats
 cpp  libraries/psibase/common/include/psibase/block.hpp
 cpp  libraries/psibase/common/src/block.cpp
+cpp  libraries/psibase/common/include/psibase/TransactionTree.hpp
+cpp  libraries/psibase/common/src/TransactionTree.cpp
 cpp  libraries/psibase/common/include/psibase/crypto.hpp
 cpp  libraries/psibase/common/include/psibase/nativeTables.hpp
 cpp  libraries/psibase/common/include/psibase/SnapshotHeader.hpp
@@ -46,6 +48,7 @@ cpp  libraries/psibase/common/include/psibase/KvMerkle.hpp
 cpp  programs/snapshot/
 rust rust/psibase/src/block.rs
 rust rust/psibase/src/block_id.rs
+rust rust/psibase/src/transaction_tree.rs
 rust rust/psibase/src/merkle.rs
 rust rust/psibase/src/kv_merkle.rs
 rust rust/psibase/src/snapshot.rs

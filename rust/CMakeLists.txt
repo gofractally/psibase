@@ -134,6 +134,23 @@ add_test(
 # Exit 3 is "not a git checkout": shown as skipped, never as passed.
 set_tests_properties(no-home-paths no-home-paths-unit PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 3)
 
+# No Rust source outside the library and the node names the node's calls
+# that give or close a database handle, or the library's ways to a bare one,
+# as code or as a link_name: a handle is opened through the library's
+# KvHandle, which closes it when it is dropped (gofractally/psibase#2725;
+# the names and the folders left out are in the script). Reads the tracked
+# sources, so it needs no build. -unit is the reader's own cases.
+add_test(
+    NAME service-handles-close
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/check-service-handles.py ${CMAKE_SOURCE_DIR}
+)
+add_test(
+    NAME service-handles-close-unit
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/check-service-handles.py --self-test
+)
+# Exit 3 is "not a git checkout": shown as skipped, never as passed.
+set_tests_properties(service-handles-close service-handles-close-unit PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 3)
+
 # The entering page's script (`/common/enter.js`, a string in
 # packages/user/CommonApi/src/CommonApi.cpp), run as it is served in a
 # stand-in for the browser: an app's own fragment survives the round by the
@@ -452,6 +469,17 @@ add_test(
 )
 set_tests_properties(Psi-ui-tests PROPERTIES TIMEOUT 600)
 
+# PowerPlay's page (packages/user/PowerPlay/ui): its unit tests. They read the page's prepared queries
+# (ui/src/generated), which the page's build writes, and the page's miner as built (client-plugin/dist/miner.wasm:
+# the tries of a run are compared with the round's program run by itself): build `PowerPlay_js` and
+# `ClientPlugins` first.
+add_test(
+    NAME PowerPlay-ui-tests
+    COMMAND ${CMAKE_COMMAND} -E env YARN_ENABLE_NETWORK=0 yarn vitest run
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../packages/user/PowerPlay/ui
+)
+set_tests_properties(PowerPlay-ui-tests PROPERTIES TIMEOUT 600)
+
 # The Supervisor's page (packages/user/Supervisor/ui): its whole unit-test suite, in the same form. The two
 # files that need built modules (live-wasm, live-node) skip themselves here; Supervisor-live-wasm-test below
 # runs the first with its modules given by name.
@@ -601,6 +629,10 @@ add_client_plugin_tests(Nft nft-client-plugin)
 # declarations the service shares with it (core: the calendar, the shares, a bond's name, what rolls over), and
 # its terminal view as text, its prepared queries answered by the plugin itself behind the same played host.
 add_client_plugin_tests(Psi psi-core psi-client-plugin psi-client-api psi-cli-view)
+# PowerPlay's (packages/user/PowerPlay): the plugin's live query and intents with a played host, the rules the
+# service shares with it (core), the round's program against its reference (generator), and the page's miner
+# against the rules.
+add_client_plugin_tests(PowerPlay powerplay-core powerplay-generator powerplay-client-plugin powerplay-client-api powerplay-miner)
 add_client_plugin_tests(Relay relay-client-plugin)
 add_client_plugin_tests(Teams teams-client-plugin teams-client-api)
 add_client_plugin_tests(UnionVote union-vote-client-plugin)
@@ -635,6 +667,9 @@ add_user_workspace_tests(UserCores-tests
     relay-core tokens-core tokens-terms xfiles-client xfiles-wire xnotify-wire)
 # The query services' tests that need no chain (their chain tests are the service's rs-test-<Package>).
 add_user_workspace_tests(QueryServices-host-tests r-appstore r-escrow r-favor r-forum r-invite-pql r-nft r-tokens)
+# x-files and the node's file store, against stand-ins for the node's calls that can refuse (its chain tests are
+# rs-test-XFiles; a chain test cannot make a node's file store refuse).
+add_user_workspace_tests(XFiles-host-tests x-files)
 # The plugins of the older kind and the miner: their tests that need no host.
 add_user_workspace_tests(OlderPlugins-host-tests escrow-plugin evaluations-plugin mining-miner tokens-plugin)
 
@@ -1015,7 +1050,9 @@ endif()
 # Explorer's "pages of large blocks are cut short" is there and makes the
 # case equal; without it the case is different; two C++ runs that differ
 # make it varying. (On a chain the rule is consulted only when the two
-# C++ runs of the case agree.)
+# C++ runs of the case agree.) The same for the cases named as passed by
+# the Rust tester only, and for the cases that print a value made anew in
+# every run (RUN_DEPENDENT_LINES), each with its own lines.
 add_test(
     NAME rust-node-psitest-compare-selftest
     COMMAND ${Python_EXECUTABLE} ${rust_node_dir}/psitest/compare_selftest.py

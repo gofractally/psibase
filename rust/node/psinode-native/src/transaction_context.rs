@@ -315,6 +315,28 @@ impl TransactionContext {
         Ok(())
     }
 
+    /// Takes what the context knows of aborts out of it, for a run whose
+    /// aborts are not the transaction's: `service_abort`, `abort_error`,
+    /// `aborting` and `first_abort` are left as in a context that has seen
+    /// no abort. [`Self::put_back_abort_marks`] ends the run.
+    fn take_abort_marks(&self) -> AbortMarks {
+        AbortMarks {
+            service_abort: self.service_abort.replace(false),
+            abort_error: self.abort_error.take(),
+            aborting: self.aborting.replace(false),
+            first_abort: self.first_abort.take(),
+        }
+    }
+
+    /// The four are again what they were when `marks` was taken: nothing
+    /// is left of an abort made since.
+    fn put_back_abort_marks(&self, marks: AbortMarks) {
+        self.service_abort.set(marks.service_abort);
+        *self.abort_error.borrow_mut() = marks.abort_error;
+        self.aborting.set(marks.aborting);
+        *self.first_abort.borrow_mut() = marks.first_abort;
+    }
+
     /// One more call is open until what this returns is dropped. Fails, in
     /// the caller, if that is deeper than the chain allows: before the call
     /// has a trace, so that no trace is deeper than the limit. (C++
@@ -788,8 +810,30 @@ impl TransactionContext {
         } else {
             atrace = crate::action_context::empty_action_trace();
             if flags == call_flags::RUN_MODE_CALLBACK {
+                // What this node's run of the call does is the node's own
+                // business: it may run code of its own in place of the
+                // chain's, and the transaction is answered what the block
+                // recorded. So the run leaves no mark of an abort on the
+                // transaction (gofractally/psibase#3326): what the context
+                // knows of aborts is set aside for the run and put back
+                // when the run has ended, however it ended. Left in place,
+                // a dropped abort of which a callee had been told kept the
+                // transaction aborting; and any dropped abort made the
+                // node's next failure pass for a service's own, so that
+                // its caller was told of an abort, with the dropped one's
+                // bytes, and a later abort was named by the dropped one.
+                let marks = self.take_abort_marks();
                 let (trace, result) = in_changed_mode(action);
                 atrace = trace;
+                // A service that was told of an abort inside the run and
+                // returned went on: the run's failure, dropped like the
+                // others. (Seen here, while the run's marks are still in
+                // place: the caller's `call` looks only after this.)
+                let result = result.and_then(|()| self.fail_if_told());
+                if let (Err(e), None) = (&result, &atrace.error) {
+                    atrace.error = Some(e.what().into());
+                }
+                self.put_back_abort_marks(marks);
                 if result.is_err() {
                     // These can be cleared safely, because none of them are
                     // currently running. (C++ `catch (...)`: every failure
@@ -1154,6 +1198,16 @@ impl Drop for TransactionContext {
             self.owned_sockets.sockets.borrow_mut().clear();
         }
     }
+}
+
+/// What a context knows of aborts, as it was at one moment
+/// (`TransactionContext::take_abort_marks`): the four fields of the same
+/// names.
+struct AbortMarks {
+    service_abort: bool,
+    abort_error: Vec<u8>,
+    aborting: bool,
+    first_abort: Option<String>,
 }
 
 /// An open call (`TransactionContext::enter_call`): closed when dropped.

@@ -1,106 +1,107 @@
 # block ids as the nodes logged them: number, id, where
-2 000000022DE6C2F6BF6B04FE241D2DCB533B8627A7048CBA152C59DA8CE233D6 a:Produced block,b:Accepted block,b:New head block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
-3 00000003074FCEC5090CAEB549A6FE7DDCAA368A6992D23D9367A3215C2A6EA4 a:Produced block,b:Accepted block,c:Accepted block,d:Accepted block
-4 000000047EA01D58C16D9756290B4203A45E465E8FE295676A4376A0D26A66E0 a:Produced block,b:Accepted block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
-5 0000000528E4BACE23A054D06BBBEB9331AF9EB987A400C38C9B49BE2F18C34E a:Produced block,b:Accepted block,c:Accepted block,d:Accepted block
-6 00000006CC8A289E7478A16894F5ACAE135FA74F98CDA3C2820A79822B9E1283 a:Produced block,b:Accepted block,c:Accepted block,d:Accepted block
-7 00000007E43DFD83FF3ABF22486DE838192AFD26C199F2E6437293139513B6BB a:Produced block,b:Accepted block,b:New head block,c:Accepted block,d:Accepted block
-8 000000088A1AD2D97D0D0BC9548BAF0F5D27497E83AB52DE7674D6C5B0E49133 a:Produced block,b:Accepted block,c:Accepted block,d:Accepted block,d:New head block
-9 00000009E54E01248FCB611B7CEFC1D5541A96B2101008122B4CD212C43A8F41 a:Produced block,b:Accepted block,c:Accepted block,d:Accepted block
-10 0000000AEE4E792B2673BB2132B1679F5ED13122C27C1A39C720E9A37830E45F a:Produced block,b:Accepted block,c:Accepted block,d:Accepted block,d:New head block
-11 0000000B1EF6229C1AE504E659AEDE489B844AC9D6002485165A1714F4548192 a:Produced block,b:Accepted block,c:Accepted block,d:Accepted block
-12 0000000CA4118CD341D16B9E16288363B67BA7C7AC188DCEFCB6C976A79F1852 a:Produced block,b:Accepted block,c:Accepted block,d:Accepted block
-13 0000000D58FBF4E743E310430DFCAD5A269807F0489784C680D3675CD2BF7206 a:Produced block,b:Accepted block,c:Accepted block,c:New head block,d:Accepted block
-14 0000000E1EF9CAD795255456A67454F2C41FEB86F2D746C6D6367A696EF167AE a:Produced block,b:Accepted block,c:Accepted block,d:Accepted block
-15 0000000FD1FFC4778D9207FA21AD0C1D926A767905A4B717596646FF905E96CD a:Produced block,b:Accepted block,c:Accepted block,c:New head block,d:Accepted block
-16 00000010E81F4E7A71B592B63DC4AC71095BD58E64D8B3B86269E0D1D398D9E5 a:Produced block,b:Accepted block,c:Accepted block,d:Accepted block
-17 0000001129EBBFA11BD370BD3D241268502340B7420593B5F05CCE85E30D9131 a:Produced block,b:Accepted block,c:Accepted block,d:Accepted block
-18 00000012D7AE8808DCDDC349892DDC0F8313E812FA7647394DA189BED2D54872 a:Produced block,b:Accepted block,c:Accepted block,d:Accepted block
-19 00000013D7F748F06E026FA2777D87F79C230F8BABE871D3F6DD4B248F5966D3 a:Produced block,b:Accepted block,c:Accepted block,d:Accepted block
-20 00000014849984019881344BAEA9AC62488B6D98ABB2872FCB927CC000DF4EDD a:Produced block,b:Accepted block,c:Accepted block,d:Accepted block
-21 00000015BA461B5AE948C314D3F11B42EF8FB166A0618EE70EA8518876E1EC8B a:Produced block,b:Accepted block,c:Accepted block,d:Accepted block
-22 00000016172E63959B235D018C93A457FD4F1ACB1320296E3012DD466E33232E a:Produced block,b:Accepted block,c:Accepted block,d:Accepted block
-23 00000017D467D086F6C8D513657B803D1D01819FB4F24426E1E6A0D788103BDD a:Produced block,b:Accepted block,b:New head block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
-24 000000183DA6E946EC7A0FEDDF6B38BF7C101E24A917AC8BAD51AE2103206551 a:Produced block,b:Accepted block,c:Accepted block,d:Accepted block
-25 0000001910473ED26DA7B6C8E74B85C46BB9E2EC8FEE2E344DC95972F389EA4E a:Produced block,b:Accepted block,c:Accepted block,d:Accepted block
-26 0000001AE127152AD8DF8D6E3E7249A4C5755F9974783156B0CF51FD0AEAA2B2 a:Produced block,b:Accepted block,c:Accepted block,d:Accepted block
-27 0000001B3668804AFC714604580CEEEFAA93EF6FE7A060EC09284494B5C060D8 a:Produced block,b:Accepted block,c:Accepted block,d:Accepted block
-28 0000001C4A1E1B1884D528ABC64701D3560CF6EEA25D0B319660A8A9B3F525CE a:Produced block,b:Accepted block,b:New head block,c:Accepted block,d:Accepted block
-29 0000001DBB29360A09AF40F34F426885FFFF31EA56DDA2C78F85DC5DAB7235FC a:Produced block,b:Accepted block,c:Accepted block,d:Accepted block
-30 0000001EE059AE8B9E0C2E3B87AF61B479604FCEBF971B432EABD7217DCE7AC1 a:Produced block,b:Accepted block,b:New head block,c:Accepted block,c:New head block,d:Accepted block
-31 0000001FCD391E7BEC6BA743D6B03D68D3FB6A2F0EF58EE0B015C5D792EE7772 a:Produced block,b:Accepted block,b:New head block,c:Accepted block,c:New head block,d:Accepted block
-32 000000204189AA3BFC230AD0CD947550D790194846B03CE3E20747578FD6A1AF a:Produced block,b:Accepted block,b:New head block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
-33 000000217B4E32350F6464F6AB6434708A819E41D2BCDD82CFD99C73889A89AE a:Produced block,b:Accepted block,b:New head block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
-34 0000002288460BE8C41EF32052BB35A019D46CC950E28BE3BADA238291A826D2 a:Produced block,b:Accepted block,b:New head block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
-35 000000239D87DF329219DBB95D3D4E04B165DA15D15A29CDEE44F7D567AC7D15 a:Produced block,b:Accepted block,b:New head block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
-36 000000247D017853D1C0824577E2D3A49D653C02AEEF9205DAB71AE1873F728B a:Produced block,b:Accepted block,b:New head block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
-37 00000025D62845F88300F207A99FFB32E1B8295C3FBC24F38E7AA8E0D50E7742 a:Produced block,b:Accepted block,b:New head block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
-38 000000263110D838003A950FF4D3F211B38FF1892A86B0A49BC90EEE65397319 a:Produced block,b:Accepted block,b:New head block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
-39 00000027D34FF82D04C3F171CCA7D889E081747F65309819D3A9697492C4557F a:Produced block,b:Accepted block,b:New head block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
-40 0000002834340B865A4335D7AC53C737673087465F84953FD52052D085E8A76F a:Produced block,b:Accepted block,b:New head block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
-41 000000293EE2292E8F48624966C71295392DEF9DE0766306A6B391AE6A05C9F4 a:Produced block,b:Accepted block,b:New head block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
-42 0000002AB9C9D52E5BC661D6D58D21896A062783F4605EC0BE83358F415D6E73 a:Produced block,b:Accepted block,b:New head block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
-43 0000002B2653DBC7095A61FB7110462130E67DFE0A0D559136DFFD6084B40850 a:Produced block,b:Accepted block,b:New head block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
-44 0000002CE89640EC832816D213538EBD44B45C21895402C7BD9CA0CD40A7B549 a:Produced block,b:Accepted block,b:New head block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
-45 0000002DA9E4CAD36FB5904C0169E42F3EECFAC5F3A740D657EA371FFA9FD002 a:Produced block,b:Accepted block,b:New head block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
-46 0000002E4DB4A8664C19C15926D290F2E4859D0D3D0370492D7BD7C1D97045ED a:Produced block,b:Accepted block,b:New head block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
-47 0000002FEF806404CF8CA78ED609FACD91A5AB6ED38F4739C311D2DB6E0856FD a:Produced block,b:Accepted block,b:New head block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
-48 00000030BB06BE385F6152BC6F1E82F2F4D498DBAC7B0B8935881CFA143E12E6 a:Produced block,b:Accepted block,b:New head block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
-49 00000031873936F283060D7FDBD262E6B7686D4A0EA8ADAB29B00B3FF9C41FBC a:Produced block,b:Accepted block,b:New head block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
-50 0000003250CD91363A5E7622BF90C40E8F98B0CAB9559E600102A24612B9FD2B a:Produced block,b:Accepted block,b:New head block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
-51 00000033FBB2DB03F1AC63AE6E1CFCA18ACEF77077BF00D2CC74AEFEFC0891E5 a:Produced block,b:Accepted block,b:New head block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
-52 0000003489B06BC3883AE644173DB1029739C903562C9207FAB494213FAB24ED a:Produced block,b:Accepted block,b:New head block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
-53 000000355CA1DDDF17EAED61AB7BD3B39812F2C73E356897394C60D49D02F987 a:Produced block,b:Accepted block,b:New head block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
-54 0000003606BAD64617BECD13C040172059EF7439E2E9C20E83A7D0FC65E61E71 a:Produced block,b:Accepted block,b:New head block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
-55 00000037C205CEE5665999F181C2F1CCAEC561177175CC5DD0AC712C8374A059 a:Produced block,b:Accepted block,b:New head block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
-56 00000038D7F11F0848BC0FD2D2FFFCCD9D2C8DAAD39DAC8ACEA5E5026C53B36A a:Produced block,b:Accepted block,b:New head block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
-57 000000396DE2E01251F3029B29FCA2CEB3B9C23B41B877E4BD388F2228A9B881 a:Produced block,b:Accepted block,b:New head block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
-58 0000003AC2E802EA571EA48C6746FCF645ED0ABEB5FB238CC95AF1FF0C10938E a:Produced block,b:Accepted block,b:New head block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
-59 0000003BABF08E03F20947A26D19456A6AFC9E9AC2DCE27FB82C648ADE1F072A a:Produced block,b:Accepted block,b:New head block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
-60 0000003C17BB332FC77D8A62B101F026FBC6B5F3B4DC1D004D8C3F5248525ACE a:Produced block,b:Accepted block,b:New head block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
-61 0000003D414F560AB6C811160EC0F6E4C10A6D13A4C33545D5871BF19AB91A52 a:Produced block,b:Accepted block,b:New head block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
-62 0000003E35BD319207F1088F8EF168D006C09F1A33B3B9EE2FD8FC7BAF73B119 a:Produced block,b:Accepted block,b:New head block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
-63 0000003FB5CD892CE0B9F192C6F2E9677EDADCE661F72FB0949841BC22F18F58 a:Produced block,b:Accepted block,b:New head block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
-64 00000040C7DFBC8FD201FC0FEB57255BA4F018B85CB35FD9F890674CF06A4E83 a:Produced block,b:Accepted block,b:New head block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
-65 0000004131B36845884CFBE2C7991A3500E5171FC565EE63AB1E3CE60F038096 a:Produced block,b:Accepted block,b:New head block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
-66 000000422B1C875D72DCBC394332B3681D13EDC8DFF59CA3DF7E11A93922694E a:Accepted block,a:New head block,b:Produced block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
-67 00000043CD936C65C10988775964C70FF3B2D29645BF9329065EA3A593359788 a:Accepted block,a:New head block,b:Produced block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
-68 000000446D037F008C4E0AAD32042B4507D397D6E43487957AEA96945AFA8501 a:Accepted block,a:New head block,b:Produced block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
-69 000000454400C6681EA1BA74AC8C0920FF0D512FD3BDE00C729CB9EC336BC3BB a:Accepted block,a:New head block,b:Produced block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
-70 000000468E2CC3E570E53C91C13E7E2081D2376D347B24B626337831E6140972 a:Accepted block,a:New head block,b:Produced block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
-71 00000047E726D3E8B1727D4F091BEC9F156FEA98EE6532078D38D379286EFBE1 a:Accepted block,a:New head block,b:Produced block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
-72 00000048FF110112B19097F8D9F4736A60059BFF94DDC85409D090C491FFDAD0 a:Accepted block,a:New head block,b:Produced block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
-73 00000049894A9462551E259156793AAF9B97FE8972B3E2805863A5C4C02599E9 a:Accepted block,a:New head block,b:Produced block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
-74 0000004A9955827C7177A1287189879FDD231B4EA87B65E8C1810A9F5D2338BE a:Accepted block,a:New head block,b:Produced block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
-75 0000004BFB249D504B433CD0598BCB2979E65FE95777CB17733FB0C6FE2FD1F6 a:Accepted block,a:New head block,b:Produced block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
-76 0000004CB39ADBA52D7387AF5729F3155BC10C47954C428D2ED815CEAB930F8C a:Accepted block,a:New head block,b:Produced block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
-77 0000004D96C6F5E6AE5BB62A7061F2F18ABEF1E12FF9D6D26818C26761EB192F a:Accepted block,a:New head block,b:Produced block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
-78 0000004E7E396EA6EE78C3E3C46641E30649CF197376BC7846168A109523CBE5 a:Accepted block,a:New head block,b:Produced block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
-79 0000004F8203DA5EC826CF4F47EF9C85F64EE9243EF87295F771D3F1AD3DA0C2 a:Accepted block,a:New head block,b:Produced block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
-80 0000005030D7FFDD9FE773672F15B47F3AD9E983017FBA68E03A7257118D4B8B a:Accepted block,a:New head block,b:Produced block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
-81 00000051F068CB8545DC5DBDB2B8330DF3C8152148E7935011EE3F02A8516F25 a:Accepted block,a:New head block,b:Produced block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
-82 0000005296415CCDFCA27ABF1FEBCEAE2E19EAA71A7274F265D985879AD7AD19 a:Accepted block,a:New head block,b:Produced block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
-83 0000005327DF7BCAFFA2D5AAA75431D26B230E4BF8B773FAD5008633C4F85A12 a:Accepted block,a:New head block,b:Produced block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
-84 000000545E8B83988444EF4E81CCA43E2E26D7673840078446FABA2124486A87 a:Accepted block,a:New head block,b:Produced block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
-85 00000055B46B5D2A6946B6B93480E452426A22955962BD188799F0F342ABF598 a:Accepted block,a:New head block,b:Produced block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
-86 00000056FB69C2E8C9830CDB8C41F47F79CDC1D3F2EE9F7914519EFD8ADDF574 a:Accepted block,a:New head block,b:Produced block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
-87 0000005776BCA2B150BC60C61952EBA136535514FFD2C6D9A46B6D8CC5BD427D a:Accepted block,a:New head block,b:Produced block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
-88 00000058BB5C972E90F283B09E0E566AF233931D551C9401EBADB233835B4C73 a:Accepted block,a:New head block,b:Produced block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
-89 00000059463FA439F8CBF0C1CFC7F5D30448570E0AB75F10E995AAFBF9DE6A1E a:Accepted block,a:New head block,b:Produced block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
-90 0000005AA2EA24A16C69FBF0F9242DF8CAFD11817607BA97D77B6D0445B01FA9 a:Accepted block,a:New head block,b:Produced block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
-91 0000005B587F3B48FA0BA0A2904468FD5D23163D8585D4D26CD4172E965457A6 a:Accepted block,a:New head block,b:Produced block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
-92 0000005CAE599B87D0AE25D5DD125DD7DC2E2395EC5585129A93DA52BED684B0 a:Accepted block,a:New head block,b:Produced block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
-93 0000005DB7BA7E3DE1E8A944E65775FEBA74D08FCB9BE5F8679EC761D858E49A a:Accepted block,a:New head block,b:Produced block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
-94 0000005E2DC9E37145ADBBC707BF363687F138DC548F7978792FD6282F740AA5 a:Accepted block,a:New head block,b:Produced block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
-95 0000005F3ABAA7ADB73B00E47A406CED9DCF0A4B4AD60CC6AE0B64F431CA54A7 a:Accepted block,a:New head block,c:Produced block,d:Accepted block,d:New head block
-96 00000060C184CCBD247597F826C62010DD5EEA4C4C07FAD8C25453ADC323E125 a:Accepted block,a:New head block,c:Produced block,d:Accepted block,d:New head block
-97 00000061B7DD978E6F15C098FA44B84B96290D49732458AB63B21AAC403AC382 a:Accepted block,a:New head block,c:Produced block,d:Accepted block,d:New head block
-98 00000062F1699BD2B25FD017EFED2C4B25D8A40355F178EDBA9C5024ADAE7016 a:Accepted block,a:New head block,c:Produced block,d:Accepted block,d:New head block
-99 000000632A77433609CAB1BFFF9C3F6310C1C5F4267060CD59C31EAD3C100D44 1:New head block,a:Accepted block,a:New head block,c:Produced block,d:Accepted block,d:New head block
-100 00000064011BB7B1EE51308D81B38E16A04FD535EA9869CAF1E5166596011603 a:Accepted block,a:New head block,c:Produced block,d:Accepted block,d:New head block
-101 00000065DE9A4197AE2E70C84AF28C83BA05F115C3973624CC7B1C8DFD84ADB9 a:Accepted block,a:New head block,c:Produced block,d:Accepted block,d:New head block
-102 000000665907CC88E049A395AC669CA8B20E82C9E023B5790B5F280BB9F2735B a:Accepted block,a:New head block,c:Produced block,d:Accepted block,d:New head block
-103 0000006726BA5FE1199963608F94EF784D6AFB4A28E933E59ED745151828E6B9 a:Accepted block,a:New head block,c:Produced block,d:Accepted block,d:New head block
-104 000000689F85CC2DE7900373E33DB87809E37EE82121F64A2BA8DAA82A216FFB a:Accepted block,a:New head block,c:Produced block,d:Accepted block,d:New head block
-105 00000069C8FEF4BF9D2AE16C4AD94E523B6BCDB0B2B536455B81E8894A9AA9F7 a:Accepted block,a:New head block,c:Produced block,d:Accepted block,d:New head block
-106 0000006A2E6393BE79732D2DF7B128A051F76257E8783DB9E48FE2C143BA329C c:Produced block,d:Accepted block,d:New head block
+2 00000002196F54F231C414BDC66A9F00FC9A21C93A93F264A9D4C3381C9DB362 a:Produced block,b:Accepted block,b:New head block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
+3 00000003CF425627ACBF7F67DCECAB309E15A13ACD8BE83C2BA1C4E1DDAD8C14 a:Produced block,b:Accepted block,c:Accepted block,d:Accepted block,d:New head block
+4 00000004966339A59A6F16ADE590B92D13395C5000BBE2F0CA7555AE2470B559 a:Produced block,b:Accepted block,c:Accepted block,d:Accepted block
+5 000000052B6257058C4E1BD5084CC24E40690A645D81A0F0A8A2556E6AC7EF54 a:Produced block,b:Accepted block,c:Accepted block,c:New head block,d:Accepted block
+6 00000006D50929858143370AF95E0E7FD45571ED915112B2C5345A0164BF05A1 a:Produced block,b:Accepted block,c:Accepted block,c:New head block,d:Accepted block
+7 00000007E96E003E730449D1135075D7BEBBB8F53208166A2A120F34AEB99610 a:Produced block,b:Accepted block,b:New head block,c:Accepted block,d:Accepted block
+8 000000083EE470A5FD789AD2C9660E34B1E4DDC7EEA76B336B639464C9D1A928 a:Produced block,b:Accepted block,c:Accepted block,d:Accepted block,d:New head block
+9 0000000954B766D68CD56D97FD993D7A863616F6EBD8AA4B6294D8949F93DDC0 a:Produced block,b:Accepted block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
+10 0000000A4853E9C8191C19497CA6D19FE83B3C1B10431A0767F9428BBE438C47 a:Produced block,b:Accepted block,c:Accepted block,d:Accepted block
+11 0000000BD76D5B12CA982FBCEDDBD66A710D289C5DD9D4888F9F6F10E3B6C7AD a:Produced block,b:Accepted block,c:Accepted block,d:Accepted block
+12 0000000CE9A1DFF40C01DCF6AB55C7C44E0E99E8AB382661F3742B11A8594146 a:Produced block,b:Accepted block,c:Accepted block,d:Accepted block
+13 0000000DED34368636876E745F506DEBB688E3F59B03E7BA9CA710BAF4D635C1 a:Produced block,b:Accepted block,c:Accepted block,d:Accepted block
+14 0000000EAC4486B98DDECC3C3F34AF0959D7F64FD62174505C8748F0C87F2F0A a:Produced block,b:Accepted block,c:Accepted block,d:Accepted block
+15 0000000FCDB604DA09DBD20A8A1FD212D6C0E0F9E45E94C2A28712E6CCBC47B9 a:Produced block,b:Accepted block,c:Accepted block,d:Accepted block
+16 00000010BB0F28FABE6510F9FA001D8D7A73F8855B6C02170C38B44ADA381107 a:Produced block,b:Accepted block,c:Accepted block,d:Accepted block
+17 00000011727F6FB664E7EBDE241CEA1D71E588F9FEA1973B6DEBF6A98785AEFF a:Produced block,b:Accepted block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
+18 0000001218E0A2A3F025EF65B7CC6FDCA018C8D36F080455112F6C459FCCDD25 a:Produced block,b:Accepted block,c:Accepted block,d:Accepted block,d:New head block
+19 00000013DE96942F22A9C50752FA60ADC56CED5FF8994E866CB2786269DB9EF9 a:Produced block,b:Accepted block,b:New head block,c:Accepted block,d:Accepted block
+20 00000014BA96A1057A38211FD8C1ABFEFF5479BC4DA3F4F5584CD20742001134 a:Produced block,b:Accepted block,c:Accepted block,d:Accepted block
+21 00000015CCC870B79949D9C32D17EE611CFFFFF9C50582B3BCC3EFCA72D19D78 a:Produced block,b:Accepted block,c:Accepted block,d:Accepted block,d:New head block
+22 000000165C9AB6526E798F79DBE63259A58BDE8FF6571414E9D2B08E2C5E57F3 a:Produced block,b:Accepted block,c:Accepted block,d:Accepted block
+23 0000001742DCF2BF2634AB4D029947BF1949295960425D2EE2E057FB13C82760 a:Produced block,b:Accepted block,b:New head block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
+24 000000187EFDE658A763F320BA94D35D7D7E21DA0E5519D7A33A8C428DF32E4F a:Produced block,b:Accepted block,c:Accepted block,d:Accepted block
+25 00000019E94BA4653F724191B8457537B53BF93CA3DDA1E7E5CC3CD72A014ADA a:Produced block,b:Accepted block,c:Accepted block,d:Accepted block
+26 0000001A4A44B4C2D1085AABF50BE71B56A9BCD508E61FD3CFD9EFD675238969 a:Produced block,b:Accepted block,c:Accepted block,d:Accepted block
+27 0000001B29B8153D33B4E8215F6BED1B48CAD0FDA481B281087A10A200526EE7 a:Produced block,b:Accepted block,c:Accepted block,d:Accepted block
+28 0000001C1C3640DDF8E22EA8F7C5C0E39EB677BF2459EFF91E8F530C914BF223 a:Produced block,b:Accepted block,b:New head block,c:Accepted block,d:Accepted block,d:New head block
+29 0000001D2A33DB21B10178D4DED4232CAE567C4299B46C24143CA941E22A4876 a:Produced block,b:Accepted block,c:Accepted block,d:Accepted block
+30 0000001E8CB63BC5C8B57282B56F59AC6B043A333787FCAD905A97F711749713 a:Produced block,b:Accepted block,b:New head block,c:Accepted block,c:New head block,d:Accepted block
+31 0000001F67E43A42FA5970DD101845FCD48A6031D49E4FF2C6A09849FADB2033 a:Produced block,b:Accepted block,b:New head block,c:Accepted block,d:Accepted block
+32 00000020912C7C04F421FEF21FCA41DFB1E42EB96FFA2688AD7EC65EC49E36A3 a:Produced block,b:Accepted block,b:New head block,c:Accepted block,c:New head block,d:Accepted block
+33 00000021680C9FFC3999974558BD8E820E69176C913B19B6B74FF88D31B4BE7E a:Produced block,b:Accepted block,b:New head block,c:Accepted block,c:New head block,d:Accepted block
+34 00000022866D587F13D84942A0368D3C5858CE68CB0CE302B628E1DC2699792A a:Produced block,b:Accepted block,b:New head block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
+35 000000233C58010B6FBE40116DB47E6391C447EA4D0BA4B76B07289F05A524A1 a:Produced block,b:Accepted block,b:New head block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
+36 00000024F1D4DB7D6AC7B83B0E8193A243E55EB717709E7F422DD63EA1F9E54D a:Produced block,b:Accepted block,b:New head block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
+37 00000025CFED6215BE80A41700822A5F4D7F3DA93CFC041A8E0162BD1F39B6EE a:Produced block,b:Accepted block,b:New head block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
+38 0000002668B832EFC2D3EEE800D50CAE9550BF759E878F1A29C4835A37375ADF a:Produced block,b:Accepted block,b:New head block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
+39 0000002748069D2AB40D7287D3D6B0326334131179899D4FFE35B9B06FD7C112 a:Produced block,b:Accepted block,b:New head block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
+40 000000284A5B94A9FCDEDBE6C6E89155DACF422677FBD9EB7AA83B4D65527CF2 a:Produced block,b:Accepted block,b:New head block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
+41 00000029714ABF23201D783009190D8DECBAD695177E977CA684F8A6EBA8585C a:Produced block,b:Accepted block,b:New head block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
+42 0000002A48D5DD80545F908FE892F085F8F2FC983702CB688E08F32634731D28 a:Produced block,b:Accepted block,b:New head block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
+43 0000002BEBE3AE1204A527B780C5B1469F9A6A49F35A3B111F87688748C85574 a:Produced block,b:Accepted block,b:New head block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
+44 0000002C096EC260C98F1633C19DA984EAC54B207C9C44E29224307D01FD4C7A a:Produced block,b:Accepted block,b:New head block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
+45 0000002DA2999F11CD94E216AE7030EC6733EC38BD5F07307C3A516D3BF05110 a:Produced block,b:Accepted block,b:New head block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
+46 0000002EA07DE081162B8CB13D5A283A5A1C52658782BF392624B33B64629D14 a:Produced block,b:Accepted block,b:New head block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
+47 0000002FE274967B2E53E5F6A98B617DAB2A3C8EC06AD5B05BF29EDF32B103ED a:Produced block,b:Accepted block,b:New head block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
+48 000000302887EA13A9E571D55EC41A49C0DB2B4A2D0D5BC3546EC5C8FB121801 a:Produced block,b:Accepted block,b:New head block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
+49 000000318305F21F401B73177471D3C05FBE64545B46AD08FFF6BA39860A01A2 a:Produced block,b:Accepted block,b:New head block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
+50 00000032469ADE0D669ACC0843434C947EDA384B43DE82A54F23402952141880 a:Produced block,b:Accepted block,b:New head block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
+51 000000333EAD47CA203B0B964158081583AE9BF713CE3D65E39C5F4FA846FCE0 a:Produced block,b:Accepted block,b:New head block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
+52 000000349D44C17B2B25FF5A756DE95768103BA9C3EA25C2916E1D3BA2AB4726 a:Produced block,b:Accepted block,b:New head block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
+53 00000035CAAA3337CD6058606CC5BF5B26D56AAB01EF834FBA18B4B780616174 a:Produced block,b:Accepted block,b:New head block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
+54 00000036C67D182DC6DFF3790BA50ED6DF1568220CA7B6DDEB26C78220ABD74F a:Produced block,b:Accepted block,b:New head block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
+55 00000037A5E5EA367CB4F7370B1719DA3D5122EB3F7AA0A30387F29C76A3F20A a:Produced block,b:Accepted block,b:New head block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
+56 0000003839539D3E7606613E56DB2D584D04D2044C3335532C4997BE1B64B8EB a:Produced block,b:Accepted block,b:New head block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
+57 00000039CE5FF0A29B323FF712422DDBE7C6D2587BC0C59A42C6A5EF39D53779 a:Produced block,b:Accepted block,b:New head block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
+58 0000003A9EBE9DCC088AA9FCFA97E92D6981E0951D16C6044E0A2847B9B96FF3 a:Produced block,b:Accepted block,b:New head block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
+59 0000003B1148588A16ECE0BE0B1AAC34D7F7069E50E9B81C1FA188BDCA0F74E5 a:Produced block,b:Accepted block,b:New head block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
+60 0000003C2EC88F268C85738B252B753AC83545F9260D909DE7FDA5780773C524 a:Produced block,b:Accepted block,b:New head block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
+61 0000003D0BB6878F43290055157DD67143A925A305EA83C6F170FA32E87F8F1C a:Produced block,b:Accepted block,b:New head block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
+62 0000003EBA29B7A9E450C7CE47F7A986A999288100901F80BE1A674D814A37E1 a:Produced block,b:Accepted block,b:New head block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
+63 0000003FC62656D64A3AD8DD6E9A37D0EB84FE15115DC7B37551B4121478F361 a:Produced block,b:Accepted block,b:New head block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
+64 000000405F86A420CEA1D80169B93B4F8E33AFD98482CBC4A0DD9E32A661A4FB a:Produced block,b:Accepted block,b:New head block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
+65 000000410424B8388CA1584B5C8A0629FE3DB93CCCD6A6D0741FFB380109B5B0 a:Produced block,b:Accepted block,b:New head block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
+66 00000042DE7143DAEC0ADE1CC53E9535615BE38AA28C56C44261D9E8170E3F39 a:Accepted block,a:New head block,b:Produced block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
+67 00000043E39C3583E9BDAE460BC6B20E495DB45D01E1CB2DCD13D28D26D2F412 a:Accepted block,a:New head block,b:Produced block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
+68 0000004434A693AEC9C5E3B0D1A5C54CDEABDA30198BC486A69C7093127EC84C a:Accepted block,a:New head block,b:Produced block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
+69 00000045749682852250316BAB248C712C445C8C5ADF399234AF32F9B2B3012E a:Accepted block,a:New head block,b:Produced block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
+70 0000004621DA9B791911B8968E05A651265D148B94DE6A2D3D0D8AE51E91D7EB a:Accepted block,a:New head block,b:Produced block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
+71 00000047EE562E0AD4C2260DB5D7492E2BE374AA4066CB556A14ED51BE09AE86 a:Accepted block,a:New head block,b:Produced block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
+72 00000048CCAD2994DF3ED44E58003730F1C391384306561F676365D6FDD61203 a:Accepted block,a:New head block,b:Produced block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
+73 00000049D18C4524CAD7D5A6FFF0335C58D1F5C9B5897AF9738A84A47E6508F3 a:Accepted block,a:New head block,b:Produced block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
+74 0000004AAAAA2841BD808583A100DC119BFCFC1CB3C9A70F40B2D281E062B8EC a:Accepted block,a:New head block,b:Produced block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
+75 0000004B08813849B3D1A736AFD199DC265D162F065C8842BF66C6287A4155F3 a:Accepted block,a:New head block,b:Produced block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
+76 0000004C16B7BA8BF76B8242344C047272FE4FCD646127F4400CA9FF9A32C870 a:Accepted block,a:New head block,b:Produced block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
+77 0000004D8ED85D24D749630B1CF29E794A7E632D575A5322FE261F06B3F7C57E a:Accepted block,a:New head block,b:Produced block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
+78 0000004EF5F9B0B9557DF63B04666B463444FBAAEE2CF02C1D203E9FA3AEADF7 a:Accepted block,a:New head block,b:Produced block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
+79 0000004F00A3BD8A89885905D022D7A465482CF39090597E2B860E39F85EDF4C a:Accepted block,a:New head block,b:Produced block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
+80 00000050A91DC0AF93ABE70408F91ED213206FADE1A0E4C6D85C05A072575BDB a:Accepted block,a:New head block,b:Produced block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
+81 000000511B752A36B3DE70A0ADFC3B468D7ED7FC9234D8E2E9F77ABDAB85C506 a:Accepted block,a:New head block,b:Produced block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
+82 0000005285F70DC2C7B49056C4C1B7910C9F44D5175763E0BF30F3907A9C316B a:Accepted block,a:New head block,b:Produced block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
+83 000000533DA9F0DDB0A54513F73EDD0A4D8C8545FE427CE4FEC397C8969B7F20 a:Accepted block,a:New head block,b:Produced block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
+84 0000005461C452379A15B279AC6A6333E8695350D1E788CEFEDA52DC306C197B a:Accepted block,a:New head block,b:Produced block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
+85 00000055BF686F555D45181090F9A2038AD72C4F054B8EE83ADAA02C83A81AC7 a:Accepted block,a:New head block,b:Produced block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
+86 000000562FE6F71226DCC26B8D1F6D775991942B20D6C2405A1F349224637E1E a:Accepted block,a:New head block,b:Produced block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
+87 00000057A6BF06B2BC921A7425F3402E8E763B1928EDBC3338E3FD8E4C80BEA5 a:Accepted block,a:New head block,b:Produced block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
+88 000000583A12BD232B56005A036FEDE3E2139530F461922766F0D82395E6B3E0 a:Accepted block,a:New head block,b:Produced block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
+89 00000059F1EDF615A2B3E08518B2A4F7F0466A4B056BE64590CAA45617A50D74 a:Accepted block,a:New head block,b:Produced block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
+90 0000005ADBD4AAC79C63552471BF60972DE20E046A242807B14508DB0EBF4636 a:Accepted block,a:New head block,b:Produced block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
+91 0000005BB0DBC427CE7FAD0BD3F20B323BE9645115D45D727F52E4FF6FC5665B a:Accepted block,a:New head block,b:Produced block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
+92 0000005C46DFF36AE0D1C5A7E22645E07D9BC05275FA1A2FED78AF945C52B104 a:Accepted block,a:New head block,b:Produced block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
+93 0000005D0FFBE9AD0932A4FC7B5AFF180F24EACDC54D5DB50344733F806F7E65 a:Accepted block,a:New head block,b:Produced block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
+94 0000005ED214043F9E8DFD401D839E73482845D5ABB686BA5FA0EFD693593920 a:Accepted block,a:New head block,b:Produced block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
+95 0000005F5EFAA1E14E8CFA4B044CF4554FD2DE4DE6CED1E251115F44DB310266 a:Accepted block,a:New head block,b:Produced block,c:Accepted block,c:New head block,d:Accepted block,d:New head block
+96 000000606619A1D6351B4ED8F871F17561ACD6A8DC8AAE5670B088C9E719BD3F a:Accepted block,a:New head block,c:Produced block,d:Accepted block,d:New head block
+97 000000614AE362F39BDA3A6EA0F45AAE7ECCBD04D125FD572F32B411E259B27C a:Accepted block,a:New head block,c:Produced block,d:Accepted block,d:New head block
+98 00000062583F150DCBAE962C7FB33B9B72E53A3F267CCA9B4594A7AEDEED634B a:Accepted block,a:New head block,c:Produced block,d:Accepted block,d:New head block
+99 00000063A5F58415A6F2F4655489723CD858425FEA4A16001CA68EE016690A50 a:Accepted block,a:New head block,c:Produced block,d:Accepted block,d:New head block
+100 000000646B682CF828B6536C054103499546B9071DD979DD1CE1FF4D6BA9B955 1:New head block,a:Accepted block,a:New head block,c:Produced block,d:Accepted block,d:New head block
+101 00000065305CAE95C54E167C17A4533A597580E661FBA8B6EEDAEF63854FE6B2 a:Accepted block,a:New head block,c:Produced block,d:Accepted block,d:New head block
+102 00000066172AD5D92C2E6F2B65B79BA2871C871C04E27138DCC3B8F54D0DC925 a:Accepted block,a:New head block,c:Produced block,d:Accepted block,d:New head block
+103 00000067A06428D905D3A3AC8F762BACCDA69EBC663A4C8C039361F974439754 a:Accepted block,a:New head block,c:Produced block,d:Accepted block,d:New head block
+104 00000068CE14C6FD81C3F73CC83FED1FC84528CA182ADA67424719ED96ECF879 a:Accepted block,a:New head block,c:Produced block,d:Accepted block,d:New head block
+105 00000069D60DFD6E34B2B9990EB8AFBEEC26964CFD1A4479BFF322B4F045A795 a:Accepted block,a:New head block,c:Produced block,d:Accepted block,d:New head block
+106 0000006A33F7994568B4ED67F898E75FE0E27B6ED0DC60F3FFBE0EC11233F10E a:Accepted block,a:New head block,c:Produced block,d:Accepted block,d:New head block
+107 0000006BBD5FDD803FD646BC0939A564AF6EDEA0588C1AD559776EFF02EAB78F c:Produced block,d:Accepted block,d:New head block

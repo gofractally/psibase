@@ -183,6 +183,33 @@ pub fn approve_call(bridge: &queries::Bridge, coin: &api::Coin, units: u64) -> R
     })
 }
 
+/// BEFORE A NEW ALLOWANCE, WHERE ONE OF ANOTHER AMOUNT IS UNSPENT: the
+/// coin's `approve(vault, 0)`. Some coins (Tether among them) refuse to
+/// change an allowance that is not nothing, so it is set to nothing first.
+pub fn revoke_call(bridge: &queries::Bridge, coin: &api::Coin) -> Result<EthCall> {
+    open(bridge)?;
+    if coin.contract.is_empty() {
+        return Err(Error::new(
+            "ETH is deposited with the deposit itself: nothing is allowed first",
+        ));
+    }
+    let mut data = APPROVE_SELECTOR.to_vec();
+    data.extend_from_slice(&padded(&address_of(&bridge.vault)?));
+    data.extend_from_slice(&[0; 32]);
+    Ok(EthCall {
+        chain_id: bridge.chain_id,
+        to: queries::hex(&coin.contract),
+        value_wei: "0".to_string(),
+        data,
+        text: format!(
+            "Set what the vault (0x{}) may take of {} back to nothing: the coin at 0x{} may refuse a new amount otherwise",
+            bridge.vault,
+            coin.label,
+            queries::hex(&coin.contract)
+        ),
+    })
+}
+
 /// BRINGING A COIN OVER: `vault.register(address coin)` for the contract a
 /// person gave. `coins`: the bridge's coins as they are held, none of
 /// which is registered again.
@@ -455,7 +482,7 @@ pub fn may_register(text: &str) -> bool {
 /// the very rule the service reads it by (`ethbridge_core::registered`):
 /// the same event of any other contract is refused here, and nothing is
 /// sent for it.
-fn proof(step: serde_json::Value, vault: Option<&[u8; 20]>) -> Result<Proof> {
+pub(crate) fn proof(step: serde_json::Value, vault: Option<&[u8; 20]>) -> Result<Proof> {
     use ethrelay_core::Fact;
     // The witness is carried, not read: only its kind is looked at (its
     // content is the relay's validator (`ethrelay+255`)'s to read, and a typed copy of every

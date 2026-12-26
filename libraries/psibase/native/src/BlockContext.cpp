@@ -363,7 +363,8 @@ namespace psibase
             indexRecordCount.reset();
             indexRecordFailed.clear();
          }
-         hashes          = {};
+         // (under this block's `previous`, which is set above)
+         hashes          = BlockHashes{current.header.previous};
          receivedBody    = false;
          uiEvents.reset();
          if (keepUiEvents && systemContext.uiEvents)
@@ -373,6 +374,7 @@ namespace psibase
             if (uiEvents)
             {
                uiEvents->blockNum = current.header.blockNum;
+               uiEvents->time     = current.header.time.time_since_epoch().count();
                uiEvents->previous = current.header.previous;
                // Said once for each limit the chain sets
                if (auto need = streamTo->ringShortOf(std::uint64_t{maxEvents[0]} + maxEvents[1] + 1))
@@ -1231,7 +1233,7 @@ namespace psibase
          // The record of failed events is a section of the block
          // (Block::failedEvents; doc/consensus/header-v2.md, section 10),
          // written here by the node that produces the block and covered
-         // by the execution hash. Present exactly when an index request
+         // by the transaction tree. Present exactly when an index request
          // of the block failed.
          if (isProducing)
          {
@@ -1326,7 +1328,7 @@ namespace psibase
          if (current.proofs)
             current.proofHash = Block::proofHashOf(*current.proofs);
          status->current.trxHash = current.header.trxHash =
-             BlockHashes::trxHashOf(current.executionHash(), current.proofHash);
+             BlockHashes::trxHashOf(current.executionRoot(), current.proofHash);
       }
       else
       {
@@ -1728,6 +1730,7 @@ namespace psibase
       if (uiEvents && streamTo)
       {
          uiEvents->blockNum = current.header.blockNum;
+         uiEvents->time     = current.header.time.time_since_epoch().count();
          uiEvents->previous = current.header.previous;
          streamTo->stream(*uiEvents);
       }
@@ -1943,6 +1946,7 @@ namespace psibase
       if (uiEvents)
       {
          uiEvents->blockNum = current.header.blockNum;
+         uiEvents->time     = current.header.time.time_since_epoch().count();
          uiEvents->blockId  = blockId;
          uiEvents->previous = current.header.previous;
       }

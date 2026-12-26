@@ -30,12 +30,19 @@
 //! - [`rpc`]: the JSON-RPC methods, single and in a batch.
 //! - [`http`]: the server, and the small client the two commands use.
 //! - [`give`]: the two commands: give an address ETH, give it coins.
+//! - [`beacon`]: with `serve --beacon`, A TEST BEACON CHAIN around the
+//!   node's blocks, answered on a light client's two routes: a known test
+//!   key signs as the whole sync committee. It proves nothing of any
+//!   network (see its first page).
 //!
 //! What it does not do, so that nobody reads more into a test than is
 //! there: there is no pool (a transaction is in a block of its own at once,
 //! or refused), no state but the latest, no filter but `eth_getLogs`, no
 //! access list, no transaction type but 2, no account but the one funded at
-//! the start, and no consensus: nothing here is final in any sense.
+//! the start, and no consensus: nothing here is final in any sense (the
+//! test beacon chain calls a block final half a minute after its date, by
+//! its own clock and a key anybody has).
+pub mod beacon;
 pub mod give;
 pub mod http;
 pub mod node;

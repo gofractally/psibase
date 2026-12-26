@@ -22,25 +22,11 @@ import { account, clientPlugin, dock } from "@psibase/common-lib";
 
 import { extending, read, written } from "./goodwill.mjs";
 import { invitedBy } from "./invited";
-import type { Done, Events } from "./plugin";
+import type { FavorEvents, FavorMethods } from "./plugin";
 
-/** A whole number of a unit's smallest steps (the plugin's `u64`): a number, or decimal text where a number would not be exact. */
-type Steps = number | string;
-/** What this page reads of a tie as the plugin's `tie` gives it. */
-type Tie = { shown_to_you: Steps; you_extend: Steps; your_fee_ppm: number; your_forwarding: boolean };
-/**
- * THE CALLS THIS PAGE MAKES, as Favor's plugin declares them (client-plugin/api/src/lib.rs). They are written
- * here, and not taken from plugin.ts, until Favor's own page is brought over to units by code and whole-step
- * amounts too (gofractally/psibase#3147): plugin.ts still has the calls of before.
- */
-type Calls = {
-    made_by_invite: { args: { id: number }; result: boolean };
-    units: { args: Record<string, never>; result: { code: number; letters: string; name: string; places: number }[] };
-    tie: { args: { peer: string; unit: number }; result: Tie | null };
-    extend: { args: { peer: string; unit: number; amount: string; fee_ppm: number; forwarding: boolean }; result: Done };
-};
-
-const plugin = clientPlugin<Calls, Events>();
+// THE CALLS THIS PAGE MAKES ARE TYPED BY THE PLUGIN'S OWN MAPS (plugin.ts), as Favor's page's are: a call the plugin
+// does not have, or an argument it does not take, stops the build. Nothing is handed on untyped.
+const plugin = clientPlugin<FavorMethods, FavorEvents>();
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const why = (e: unknown) => (e as Error)?.message ?? String(e);
 /** Who invited this account and by which invite, as the address says: a claim, until the invite's own record bears it out (invited.ts). */
@@ -89,7 +75,7 @@ const begin = async (user: string | null | undefined) => {
     const inviter = (await invitedBy(asked.get("inviter"), asked.get("invite"), user, (id) => plugin.call("made_by_invite", { id })))?.inviter;
     if (!inviter) return pass("Nobody was named to offer it to.");
     // The two accounts' tie in PSI, as the chain has it now (null where there is none), and PSI as the plugin has it.
-    const { unit, tie, shown, offer, back, already } = await read((method: "units" | "tie", args: never) => plugin.call(method, args), inviter);
+    const { unit, tie, shown, offer, back, already } = await read((method, args) => plugin.call(method, args), inviter);
     const amount = (steps: bigint) => `${written(steps, unit.places)} ${unit.letters}`;
     if (already) return only(`You already extend @${inviter} ${amount(already)} of good will.`);
     // NO FAVOR OF THE INVITER'S IS ON RECORD: there is no "the same" to offer in return, and no figure is made up.

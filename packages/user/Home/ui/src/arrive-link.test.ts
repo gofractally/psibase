@@ -153,7 +153,7 @@ describe("where the new account was going (the arrival's `next`)", () => {
     it("Home opens it INSTEAD OF the welcome, with the kept fragment, and the welcome waits for the dock's own page", () => {
         expect(main).toContain("const next = asked && !wanted ? (nextAsked(location.search) ?? nextKept(keptPlaceOf(tabKeeper(), Date.now()))) : undefined;");
         expect(main).toContain('const nextPath = next ? `${next.path}${next.key === undefined ? "" : takeFragment(tabKeeper(), next.key, Date.now())}` : "";');
-        expect(main).toMatch(/if \(next\) show\(next\.app, nextPath, true\);\s*else if \(desk\.welcome && !wanted && location\.pathname === "\/"\) stepWelcome\(\);/);
+        expect(main).toMatch(/if \(next\) show\(next\.app, nextPath, true\);\s*else if \(!wanted && location\.pathname === "\/" && \(welcomeUnderWay\(desk\.welcome\) \|\| waitingWelcomeFires\(desk\.welcome, \{ settings: !!settingsAt\(location\.pathname, location\.hash\) \}\)\)\) stepWelcome\(\);/);
         expect(main).toContain("desk.welcome = next ? welcomeLater(asked) : asked;");
         expect(main).toContain("desk.welcome = welcomeLater(welcomeBorneOut(asked, invited.fromHost));");
         // (The address is cleaned of it either way: what `next` said is not left in the bar.)
@@ -166,7 +166,7 @@ describe("where the new account was going (the arrival's `next`)", () => {
         expect(stored.desks.carol.welcome).toEqual({ inviter: "", at: 0 });
         expect(main).toContain("if (!desk.welcome || desk.welcome.later) return;");
         expect(main).toContain("const welcomeStep = () => (desk.welcome && !desk.welcome.later ? welcomeSteps(");
-        expect(main).toMatch(/draw\(\);\s*\/\/[^\n]*\n\s*if \(who && desk\.welcome\?\.later\) stepWelcome\(\);\n\};/);
+        expect(main).toMatch(/draw\(\);\s*(?:\/\/[^\n]*\n\s*)+if \(who && waitingWelcomeFires\(desk\.welcome, \{ settings: !!settingsAt\(location\.pathname, location\.hash\) \}\)\) stepWelcome\(\);\n\};/);
         expect(main).toMatch(/if \(desk\.welcome\.later\) \{\s*delete desk\.welcome\.later;\s*save\(\);/);
     });
 });

@@ -4,9 +4,11 @@
 #include <cstring>
 #include <set>
 #include <psibase/DefaultTestChain.hpp>
+#include <psibase/blockStore.hpp>
 #include <psibase/nativeTables.hpp>
 #include <psibase/testerApi.hpp>
 #include <psibase/verifier.hpp>
+#include <services/system/BlockProofRow.hpp>
 #include <services/system/AuthAny.hpp>
 #include <services/system/AuthNone.hpp>
 #include <services/system/AuthSig.hpp>
@@ -281,6 +283,97 @@ TEST_CASE("Test login")
       auto client = t.http(getUser).auth_bearer(token);
       auto user   = client.get<std::optional<AccountNumber>>("/");
       CHECK(user == std::optional{alice});
+   }
+}
+
+// A SIGN-IN IS NOT HAD WITHOUT THE KEY BY NAMING OTHER CODE. The door (POST
+// /login) has each claim's proof accepted by whatever account the claim
+// names, and that by itself tells nothing: any account may hold code that
+// accepts every proof. What makes a claim the ACCOUNT's is its auth
+// service: auth-sig takes a claim only where it names the verifier stored
+// with the key (AuthSig.cpp, `claimed`). So a claim of alice's key that
+// names an ordinary account whose code accepts every proof, with a proof
+// that is no signature, signs nobody in as alice: "Login failed".
+//
+// The control: the same claim and proof for an account that asks for no
+// key (auth-any) IS taken. So the code that the claim names did accept
+// the proof at this door, and the refusal for alice is her auth service's.
+// The fault this case fails on: an auth service that goes by the key alone
+// and not by the service the claim names.
+TEST_CASE("A sign-in whose claim names code that is not the key's verifier is not the account's")
+{
+   DefaultTestChain t;
+
+   auto alice   = t.addAccount("alice"_a);
+   auto bob     = t.addAccount("bob"_a);
+   auto getUser = t.addService("get-user", "GetUser.wasm");
+   t.from(getUser).to<HttpServer>().registerServer(getUser);
+   t.setAuth<AuthSig::AuthSig>(alice, aliceKeys.first);
+   // An ordinary account: no verify flag, in no table of verifiers. Its
+   // `verifySys` returns for this proof, which is how a claim's service
+   // accepts one (VerifyFlagsService.cpp: the proof is a number, here one
+   // without the flag that code looks for).
+   auto anyProof = t.addService(AccountNumber{"any-proof"}, "VerifyFlagsService.wasm");
+   REQUIRE(anyProof != verifysig);
+   const std::vector<char> noSignature = psio::to_pssz(std::uint64_t{0});
+   const Claim             claim{
+       .service = anyProof,
+       .rawData = {aliceKeys.first.data.begin(), aliceKeys.first.data.end()},
+   };
+
+   const Tapos tapos{.expiration = std::chrono::time_point_cast<std::chrono::seconds>(
+                                       std::chrono::system_clock::now()) +
+                                   std::chrono::seconds(10),
+                     .flags = Tapos::do_not_broadcast_flag};
+   // A sign-in as `who` under that claim, with the proof that is no
+   // signature
+   auto signIn = [&](AccountNumber who)
+   {
+      transactor<LoginInterface> login{who, getUser};
+      Transaction trx{.tapos = tapos, .actions = {login.loginSys("psibase.io")}, .claims = {claim}};
+      SignedTransaction strx{psio::shared_pssz<Transaction>{trx}, {noSignature}};
+      return t.post(Transact::service, "/login", PsszBody{std::move(strx)});
+   };
+   auto textOf = [](const HttpReply& reply)
+   {
+      return std::string{reply.body.begin(), reply.body.end()};
+   };
+   auto signedInAs = [&](HttpReply reply)
+   {
+      auto token  = unpackReply<LoginReply>(std::move(reply)).access_token;
+      auto client = t.http(getUser).auth_bearer(token);
+      return client.get<std::optional<AccountNumber>>("/");
+   };
+
+   // The control: bob asks for no key, and the claim's code accepts
+   {
+      auto reply = signIn(bob);
+      INFO("the reply: " << static_cast<int>(reply.status) << " " << textOf(reply));
+      REQUIRE(static_cast<int>(reply.status) == 200);
+      CHECK(signedInAs(std::move(reply)) == std::optional{bob});
+   }
+   // alice's key is with auth-sig: the claim is not hers
+   {
+      auto reply = signIn(alice);
+      INFO("the reply: " << static_cast<int>(reply.status) << " " << textOf(reply));
+      if (static_cast<int>(reply.status) == 200)
+      {
+         const auto who = signedInAs(std::move(reply));
+         FAIL("SIGNED IN WITHOUT THE KEY, as " << (who ? who->str() : std::string{"nobody"}));
+      }
+      CHECK(static_cast<int>(reply.status) == 400);
+      CHECK(textOf(reply) == "Login failed");
+   }
+   // (and under the claim every signer forms, the key's verifier and the
+   // key, with the key's signature, she is signed in)
+   {
+      transactor<LoginInterface> login{alice, getUser};
+      Transaction       trx{.tapos = tapos, .actions = {login.loginSys("psibase.io")}};
+      SignedTransaction strx{t.signTransaction(trx, {aliceKeys})};
+      auto reply = t.post(Transact::service, "/login", PsszBody{std::move(strx)});
+      INFO("the reply: " << static_cast<int>(reply.status) << " " << textOf(reply));
+      REQUIRE(static_cast<int>(reply.status) == 200);
+      CHECK(signedInAs(std::move(reply)) == std::optional{alice});
    }
 }
 
@@ -1709,6 +1802,529 @@ TEST_CASE("push_transaction at `final`: names the block the transaction is in")
    CHECK(!answer->trace->error);
 }
 
+// ---------------------------------------------------------------------
+// The proof that a transaction is in its block (gofractally/psibase#3278;
+// PUSH-LEVELS.md, "The proof"). What a reply's proof is held to here is
+// not the service's own word: the block's id and its header come from
+// the chain's block log, the transaction's place and what it was billed
+// from the block read out of that row, and the check is the one a reader
+// makes (checkInclusionProof, which libraries/psibase/common/tests/
+// inclusion_proof.cpp holds to values made by hand).
+// ---------------------------------------------------------------------
+namespace
+{
+   std::vector<char> blockLogKey(BlockNum num)
+   {
+      return psio::encode(psio::key{}, num);
+   }
+
+   // The row of block `num` in the chain's block log
+   std::vector<char> loggedRow(TestChain& t, BlockNum num)
+   {
+      auto row = t.kvGetRaw(DbId::blockLog, blockLogKey(num));
+      REQUIRE(row.has_value());
+      return std::move(*row);
+   }
+
+   // The header of block `num`, from the chain's block log
+   BlockHeader headerOf(TestChain& t, BlockNum num)
+   {
+      return fromStored(loggedRow(t, num)).header;
+   }
+
+   Checksum256 idBytesOf(const SignedTransaction& trx)
+   {
+      return sha256(trx.transaction.data(), trx.transaction.size());
+   }
+
+   // `proof` is the proof that `trx` is in the block the reply names, as
+   // the chain's block log has that block
+   void requireProves(TestChain&               t,
+                      const SignedTransaction& trx,
+                      const PushBlock&         named,
+                      const InclusionProof&    proof)
+   {
+      const auto row     = loggedRow(t, named.number);
+      const auto blockId = storedBlockId(row);
+      // The block the reply names is the one the log has there
+      CHECK(named.id == hexOf(blockId));
+      CHECK(checkInclusionProof(idBytesOf(trx), proof, blockId));
+      // Its place, and what it was billed, are the block's own
+      const auto block = fromStored(row);
+      REQUIRE(proof.place < block.transactions.size());
+      const auto& at = block.transactions[proof.place];
+      CHECK(std::ranges::equal(std::span{at.data(), at.size()},
+                               std::span{trx.transaction.data(), trx.transaction.size()}));
+      CHECK(proof.subjective == block.subjectiveData[proof.place]);
+      CHECK(proof.leaves == block.transactions.size() + (block.failedEvents ? 1 : 0) +
+                                (block.deltaCommits ? 1 : 0));
+      CHECK(proof.proofHash == block.proofHash);
+      // The header is the block's, as it is hashed: a reader unpacks it
+      auto bare = block.header;
+      bare.authCode.reset();
+      CHECK(proof.header == psio::to_pssz(bare));
+      CHECK(psio::from_pssz<BlockHeader>(proof.header).blockNum == named.number);
+   }
+
+   // `count` transactions, each of which makes an account
+   std::vector<SignedTransaction> accountMakers(TestChain& t, int count)
+   {
+      auto accounts = transactor<Accounts>{Accounts::service, Accounts::service};
+      std::vector<SignedTransaction> result;
+      for (int i = 0; i < count; ++i)
+      {
+         const AccountNumber name{"proven" + std::string(1, static_cast<char>('a' + i))};
+         result.push_back(t.signTransaction(t.makeTransaction(
+             {accounts.newAccount(name, AuthAny::service, NewAccountMode::requireNew)}, 10)));
+      }
+      return result;
+   }
+}  // namespace
+
+TEST_CASE("push_transaction at `block`: the reply carries the proof that the transaction is in "
+          "that block")
+{
+   // One, two, three, five and nine transactions somebody waits for in
+   // one block: a lone leaf, a pair, an odd one out, and paths of
+   // different lengths in one tree
+   const int        count = GENERATE(1, 2, 3, 5, 9);
+   DefaultTestChain t;
+   const auto       trxs = accountMakers(t, count);
+   // One block for all of them: left to itself the tester ends the open
+   // block at every request, which would give each transaction its own
+   t.setAutoBlockStart(false);
+   t.startBlock();
+   std::vector<AsyncHttpReply> replies;
+   for (const auto& trx : trxs)
+      replies.push_back(pushAt(t, "block", PsszBody{trx}));
+   // The first is waited for until it is final too
+   auto finalReply = pushAt(t, "final", PsszBody{trxs[0]});
+   t.finishBlock();
+   const auto in = headOf(t);
+
+   std::vector<InclusionProof> proofs;
+   for (int i = 0; i < count; ++i)
+   {
+      INFO("transaction " << i << " of " << count);
+      auto answer = replies[i].get<PushReply>();
+      CHECK(answer.level == "block");
+      CHECK(answer.outcome == "ok");
+      REQUIRE(!!answer.block);
+      CHECK(*answer.block == in);
+      REQUIRE(!!answer.proof);
+      requireProves(t, trxs[i], *answer.block, *answer.proof);
+      proofs.push_back(*answer.proof);
+   }
+   // They are in one block, each at its own place
+   for (int i = 0; i < count; ++i)
+      for (int j = i + 1; j < count; ++j)
+         CHECK(proofs[i].place != proofs[j].place);
+
+   // A proof that is changed anywhere proves nothing, and neither does
+   // one transaction's proof for another transaction
+   {
+      const auto blockId = storedBlockId(loggedRow(t, in.number));
+      const auto id      = idBytesOf(trxs[0]);
+      const auto& proof  = proofs[0];
+      REQUIRE(checkInclusionProof(id, proof, blockId));
+      auto changed = [&](auto change)
+      {
+         auto other = proof;
+         change(other);
+         return checkInclusionProof(id, other, blockId);
+      };
+      CHECK(!changed([](InclusionProof& p) { p.place ^= 1; }));
+      // (The number of leaves is proven only where it changes the form
+      // of the path, PUSH-LEVELS.md: with 6 leaves or 7 the path from
+      // place 1 is the same. The place is proven under any number.)
+      for (std::uint32_t leaves = 0; leaves < 2 * proof.leaves + 3; ++leaves)
+         CHECK(!changed(
+             [leaves](InclusionProof& p)
+             {
+                p.leaves = leaves;
+                p.place ^= 1;
+             }));
+      CHECK(!changed([](InclusionProof& p) { p.proofHash[7] ^= 1; }));
+      CHECK(!changed([](InclusionProof& p) { p.header[p.header.size() / 2] ^= 1; }));
+      if (!proof.siblings.empty())
+         CHECK(!changed([](InclusionProof& p) { p.siblings[p.siblings.size() / 2] ^= 1; }));
+      if (!proof.subjective.empty() && !proof.subjective[0].empty())
+         CHECK(!changed([](InclusionProof& p) { p.subjective[0][0] ^= 1; }));
+      CHECK(!changed([](InclusionProof& p) { p.subjective.push_back({}); }));
+      auto otherId = id;
+      otherId[0] ^= 1;
+      CHECK(!checkInclusionProof(otherId, proof, blockId));
+      if (count > 1)
+         CHECK(!checkInclusionProof(idBytesOf(trxs[1]), proof, blockId));
+      auto otherBlock = blockId;
+      otherBlock[31] ^= 1;
+      CHECK(!checkInclusionProof(id, proof, otherBlock));
+   }
+
+   SECTION("pushed again while it is not final: the same proof, from the record")
+   {
+      auto again = pushAt(t, "block", PsszBody{trxs[count - 1]}).get<PushReply>();
+      CHECK(again.outcome == "ok");
+      REQUIRE(!!again.block);
+      CHECK(*again.block == in);
+      REQUIRE(!!again.proof);
+      CHECK(*again.proof == proofs[count - 1]);
+   }
+   SECTION("`final` carries the same proof of the same block")
+   {
+      std::optional<PushReply> answer;
+      for (int i = 0; i < 8 && !answer; ++i)
+      {
+         t.startBlock();
+         t.finishBlock();
+         answer = finalReply.poll<PushReply>();
+      }
+      REQUIRE(!!answer);
+      CHECK(answer->level == "final");
+      CHECK(answer->outcome == "ok");
+      REQUIRE(!!answer->block);
+      CHECK(*answer->block == in);
+      REQUIRE(!!answer->proof);
+      CHECK(*answer->proof == proofs[0]);
+      requireProves(t, trxs[0], *answer->block, *answer->proof);
+   }
+   SECTION("the packed reply has it too, the same")
+   {
+      HttpRequestBuilder request;
+      request.header(HttpHeader{"Accept", "application/octet-stream"});
+      auto reply = t.asyncHttp(std::move(request).post(Transact::service,
+                                                       "/push_transaction?wait_for=block",
+                                                       PsszBody{trxs[0]}))
+                       .get();
+      REQUIRE(reply.status == HttpStatus::ok);
+      REQUIRE(reply.contentType == "application/octet-stream");
+      auto again = psio::from_pssz<PushReply>(reply.body);
+      REQUIRE(!!again.proof);
+      CHECK(*again.proof == proofs[0]);
+   }
+}
+
+TEST_CASE("push_transaction: no proof where there is none to give")
+{
+   DefaultTestChain t;
+   auto             accounts = transactor<Accounts>{Accounts::service, Accounts::service};
+   SECTION("none, speculative, and a failed trial carry none")
+   {
+      auto trx = accountMakers(t, 1)[0];
+      CHECK(!pushAt(t, "speculative", PsszBody{trx}).get<PushReply>().proof);
+      t.finishBlock();
+      t.startBlock();
+      // (in the chain now: the trial refuses the duplicate)
+      auto again = pushAt(t, "block", PsszBody{trx});
+      t.finishBlock();
+      for (int i = 0; i < 4; ++i)
+      {
+         t.startBlock();
+         t.finishBlock();
+      }
+      auto answer = again.get<PushReply>();
+      CHECK(answer.outcome != "ok");
+      CHECK(!answer.proof);
+   }
+   SECTION("a block's row that is not a stored block: the answer without the proof, and no trap")
+   {
+      const auto trxs       = accountMakers(t, 2);
+      auto       blockReply = pushAt(t, "block", PsszBody{trxs[0]});
+      auto       finalReply = pushAt(t, "final", PsszBody{trxs[0]});
+      t.finishBlock();
+      const auto in = headOf(t);
+      REQUIRE(!!blockReply.get<PushReply>().proof);
+      // A row the test writes is in the test's own session until it is
+      // committed: without that the service's next request reads the row
+      // as the node wrote it (and this section passed nothing spoiled)
+      auto put = [&](const std::vector<char>& row)
+      {
+         t.kvPutRaw(DbId::blockLog, blockLogKey(in.number), row);
+         tester::raw::commitState(t.nativeHandle());
+         REQUIRE(loggedRow(t, in.number) == row);
+      };
+      // The row is spoiled where its parts lie (after the header): the
+      // tree made from it is not the header's
+      auto row = loggedRow(t, in.number);
+      row[row.size() - 40] ^= 0x55;
+      put(row);
+      // Answered from the record: the block, the trace, no proof
+      auto again = pushAt(t, "block", PsszBody{trxs[0]}).get<PushReply>();
+      CHECK(again.outcome == "ok");
+      REQUIRE(!!again.block);
+      CHECK(*again.block == in);
+      CHECK(!!again.trace);
+      CHECK(!again.proof);
+      // Cut short: the same
+      row.resize(row.size() / 2);
+      put(row);
+      CHECK(!pushAt(t, "block", PsszBody{trxs[0]}).get<PushReply>().proof);
+      // The blocks after it end as blocks do (onBlock reads the row for
+      // the answer at `final`), and that answer comes, without a proof
+      std::optional<PushReply> answer;
+      for (int i = 0; i < 8 && !answer; ++i)
+      {
+         t.startBlock();
+         t.finishBlock();
+         answer = finalReply.poll<PushReply>();
+      }
+      REQUIRE(!!answer);
+      CHECK(answer->level == "final");
+      CHECK(answer->outcome == "ok");
+      CHECK(!answer->proof);
+      // And the chain goes on: another transaction is applied and proven
+      auto later = pushAt(t, "block", PsszBody{trxs[1]});
+      t.finishBlock();
+      auto laterAnswer = later.get<PushReply>();
+      CHECK(laterAnswer.outcome == "ok");
+      REQUIRE(!!laterAnswer.block);
+      REQUIRE(!!laterAnswer.proof);
+      requireProves(t, trxs[1], *laterAnswer.block, *laterAnswer.proof);
+   }
+}
+
+// ---------------------------------------------------------------------
+// /tx_proof (PUSH-LEVELS.md, "Asking for the proof")
+// ---------------------------------------------------------------------
+namespace
+{
+   // A session of `account`: the token of a login
+   std::string sessionOf(TestChain& t, AccountNumber account, AccountNumber anyService)
+   {
+      transactor<LoginInterface> login{account, anyService};
+      Tapos       tapos{.expiration = std::chrono::time_point_cast<std::chrono::seconds>(
+                                    std::chrono::system_clock::now()) +
+                                std::chrono::seconds(10),
+                        .flags = Tapos::do_not_broadcast_flag};
+      Transaction trx{.tapos = tapos, .actions = {login.loginSys("psibase.io")}};
+      SignedTransaction strx{psio::shared_pssz<Transaction>{trx}};
+      return t.post<LoginReply>(Transact::service, "/login", PsszBody{std::move(strx)})
+          .access_token;
+   }
+
+   HttpReply askProofRaw(TestChain&                        t,
+                         const std::optional<std::string>& token,
+                         const TxProofQuery&               query,
+                         bool                              packed = true)
+   {
+      HttpRequestBuilder request;
+      if (packed)
+         request.header(HttpHeader{"Accept", "application/octet-stream"});
+      if (token)
+         request.auth_bearer(*token);
+      return t.asyncHttp(std::move(request).post(Transact::service, "/tx_proof", PsszBody{query}))
+          .get();
+   }
+
+   TxProofAnswer askProof(TestChain& t, const std::string& token, const TxProofQuery& query)
+   {
+      auto reply = askProofRaw(t, token, query);
+      REQUIRE(reply.status == HttpStatus::ok);
+      REQUIRE(reply.contentType == "application/octet-stream");
+      return psio::from_pssz<TxProofAnswer>(reply.body);
+   }
+
+   Checksum256 idFromHex(const std::string& hex)
+   {
+      Checksum256 result{};
+      REQUIRE(hex.size() == 64);
+      auto digit = [](char c) { return c <= '9' ? c - '0' : c - 'a' + 10; };
+      for (std::size_t i = 0; i < 32; ++i)
+         result[i] = static_cast<std::uint8_t>(digit(hex[2 * i]) * 16 + digit(hex[2 * i + 1]));
+      return result;
+   }
+}  // namespace
+
+TEST_CASE("/tx_proof: a sender is given the proof; anyone else learns nothing")
+{
+   DefaultTestChain t;
+   auto             getUser = t.addService("get-user", "GetUser.wasm");
+   t.from(getUser).to<HttpServer>().registerServer(getUser);
+   auto alice = t.addAccount("alice"_a);
+   auto bob   = t.addAccount("bob"_a);
+   const auto aliceSession = sessionOf(t, alice, getUser);
+   const auto bobSession   = sessionOf(t, bob, getUser);
+
+   // alice's transaction, which she waits for; and one nobody sent
+   auto nop = transactor<Nop>{alice, Nop::service};
+   auto trx = t.signTransaction(t.makeTransaction({nop.nop()}, 10));
+   const auto id = idBytesOf(trx);
+   auto absent   = id;
+   absent[5] ^= 0xff;
+
+   auto pushed = pushAt(t, "block", PsszBody{trx});
+   t.finishBlock();
+   auto answer = pushed.get<PushReply>();
+   REQUIRE(answer.outcome == "ok");
+   REQUIRE(!!answer.block);
+   REQUIRE(!!answer.proof);
+   const BlockNum    in      = answer.block->number;
+   const Checksum256 blockId = idFromHex(answer.block->id);
+   const TxProofBlock block{in, blockId};
+
+   // What a non-sender, and a sender who asks of an id that does not
+   // exist, are held to: the same bytes, in each way of asking
+   auto sameAsAbsent = [&](std::optional<BlockNum> named, std::optional<Checksum256> have)
+   {
+      auto stranger = askProofRaw(t, bobSession, TxProofQuery{id, named, have});
+      auto nothing  = askProofRaw(t, bobSession, TxProofQuery{absent, named, have});
+      auto ownNone  = askProofRaw(t, aliceSession, TxProofQuery{absent, named, have});
+      REQUIRE(stranger.status == HttpStatus::ok);
+      CHECK(stranger.body == nothing.body);
+      CHECK(stranger.body == ownNone.body);
+      CHECK(stranger.contentType == nothing.contentType);
+      return psio::from_pssz<TxProofAnswer>(stranger.body);
+   };
+
+   SECTION("not final yet: by the id alone, from the record")
+   {
+      auto got = askProof(t, aliceSession, TxProofQuery{.id = id});
+      CHECK(got.outcome == "proof");
+      CHECK(got.block == std::optional{block});
+      // (The record is still there: it is dropped a block after the
+      // block is final. And the block IS final by the chain's rule, its
+      // number is not above the head's commitNum: the tester's chain has
+      // one producer and every block commits itself, as its header says.
+      // The answer `final: false` is not shown by this test.)
+      REQUIRE(headerOf(t, in).commitNum == in);
+      CHECK(got.final == std::optional{true});
+      REQUIRE(!!got.proof);
+      CHECK(*got.proof == *answer.proof);
+      requireProves(t, trx, *answer.block, *got.proof);
+
+      // With the id of the block her proof is of: nothing new
+      auto same = askProof(t, aliceSession, TxProofQuery{.id = id, .have = blockId});
+      CHECK(same.outcome == "unchanged");
+      CHECK(same.block == std::optional{block});
+      CHECK(same.final == std::optional{true});
+      CHECK(!same.proof);
+      // With the id of another block (hers was undone): the proof
+      auto other = blockId;
+      other[9] ^= 1;
+      auto moved = askProof(t, aliceSession, TxProofQuery{.id = id, .have = other});
+      CHECK(moved.outcome == "proof");
+      CHECK(moved.block == std::optional{block});
+      REQUIRE(!!moved.proof);
+
+      // Naming the block: the same proof
+      auto named = askProof(t, aliceSession, TxProofQuery{.id = id, .block = in});
+      CHECK(named.outcome == "proof");
+      CHECK(named.proof == got.proof);
+
+      // bob is not a sender. By the id alone he is told what anyone is
+      // told of an id that does not exist; and naming the block, what
+      // anyone is told of that block: its id, which a header says
+      auto byId = sameAsAbsent(std::nullopt, std::nullopt);
+      CHECK(byId.outcome == "unknown");
+      CHECK(!byId.block);
+      CHECK(!byId.final);
+      CHECK(!byId.proof);
+      auto byBlock = sameAsAbsent(in, std::nullopt);
+      CHECK(byBlock.outcome == "no_proof");
+      CHECK(byBlock.block == std::optional{block});
+      CHECK(!byBlock.final);
+      CHECK(!byBlock.proof);
+      // (`have` of the right block tells him nothing either)
+      CHECK(sameAsAbsent(std::nullopt, blockId).outcome == "unknown");
+      CHECK(sameAsAbsent(in, blockId).outcome == "no_proof");
+
+      // A block this node does not hold
+      auto ahead = askProof(t, aliceSession, TxProofQuery{.id = absent, .block = in + 1000});
+      CHECK(ahead.outcome == "not_held");
+      CHECK(!ahead.block);
+      // The same id with a block named that is not the record's. alice
+      // is a sender: the record knows where it is, and she is given the
+      // proof of that block. bob is not: he is told of the block HE
+      // named, as of an id that does not exist.
+      auto elsewhere = askProof(t, aliceSession, TxProofQuery{.id = id, .block = in - 1});
+      CHECK(elsewhere.outcome == "proof");
+      CHECK(elsewhere.block == std::optional{block});
+      auto strangerElsewhere = sameAsAbsent(in - 1, std::nullopt);
+      CHECK(strangerElsewhere.outcome == "no_proof");
+      CHECK(strangerElsewhere.block ==
+            std::optional{TxProofBlock{in - 1, storedBlockId(loggedRow(t, in - 1))}});
+   }
+   SECTION("final: the record is kept for a time, then the block must be named")
+   {
+      // Final and the record of the application forgotten (a push of the
+      // same bytes is refused as a duplicate by now)
+      for (int i = 0; i < 3; ++i)
+      {
+         t.startBlock();
+         t.finishBlock();
+      }
+      REQUIRE(pushAt(t, "block", PsszBody{trx}).get<PushReply>().outcome == "trial_failed");
+      auto got = askProof(t, aliceSession, TxProofQuery{.id = id});
+      CHECK(got.outcome == "proof");
+      CHECK(got.block == std::optional{block});
+      CHECK(got.final == std::optional{true});
+      REQUIRE(!!got.proof);
+      CHECK(*got.proof == *answer.proof);
+      auto same = askProof(t, aliceSession, TxProofQuery{.id = id, .have = blockId});
+      CHECK(same.outcome == "unchanged");
+      CHECK(same.final == std::optional{true});
+      CHECK(sameAsAbsent(std::nullopt, std::nullopt).outcome == "unknown");
+      CHECK(sameAsAbsent(in, std::nullopt).outcome == "no_proof");
+
+      // The transaction had at most 10 seconds to live when it was
+      // applied: 20 seconds after that the record is gone
+      for (int i = 0; i < 24; ++i)
+      {
+         t.startBlock();
+         t.finishBlock();
+      }
+      auto late = askProof(t, aliceSession, TxProofQuery{.id = id});
+      CHECK(late.outcome == "unknown");
+      CHECK(!late.block);
+      CHECK(!late.proof);
+      // (the same bytes as for an id that never was)
+      CHECK(askProofRaw(t, aliceSession, TxProofQuery{.id = id}).body ==
+            askProofRaw(t, aliceSession, TxProofQuery{.id = absent}).body);
+      // Naming the block she is still given it: it is recomputed
+      auto named = askProof(t, aliceSession, TxProofQuery{.id = id, .block = in});
+      CHECK(named.outcome == "proof");
+      CHECK(named.block == std::optional{block});
+      CHECK(named.final == std::optional{true});
+      REQUIRE(!!named.proof);
+      CHECK(*named.proof == *answer.proof);
+      auto unchanged = askProof(t, aliceSession, TxProofQuery{.id = id, .block = in, .have = blockId});
+      CHECK(unchanged.outcome == "unchanged");
+      CHECK(sameAsAbsent(in, std::nullopt).outcome == "no_proof");
+   }
+   SECTION("no session is refused, and is none of the answers")
+   {
+      auto reply = askProofRaw(t, std::nullopt, TxProofQuery{.id = id, .block = in});
+      CHECK(reply.status == HttpStatus::unauthorized);
+      CHECK(!textOf(reply).contains("outcome"));
+      // A token that is no session's
+      auto forged = askProofRaw(t, std::string{"not.a.token"}, TxProofQuery{.id = id});
+      CHECK(forged.status == HttpStatus::unauthorized);
+   }
+   SECTION("the answer as JSON, and what is not a query")
+   {
+      auto reply = askProofRaw(t, aliceSession, TxProofQuery{.id = id}, false);
+      REQUIRE(reply.status == HttpStatus::ok);
+      REQUIRE(reply.contentType == "application/json");
+      INFO(textOf(reply));
+      // (the form the node writes is psio::ijson: a hash is a hex string,
+      // which the plain reader does not take)
+      const auto    json = textOf(reply);
+      TxProofAnswer got;
+      REQUIRE(psio::decode_json_checked(psio::ijson{}, std::span<const char>{json}, got).ok());
+      CHECK(got.outcome == "proof");
+      CHECK(got.block == std::optional{block});
+      REQUIRE(!!got.proof);
+      CHECK(*got.proof == *answer.proof);
+
+      HttpRequestBuilder request;
+      request.auth_bearer(aliceSession);
+      auto bad = t.asyncHttp(std::move(request).post(Transact::service, "/tx_proof",
+                                                     RawBody{"application/octet-stream", {1, 2, 3}}))
+                     .get();
+      CHECK(bad.status == HttpStatus::badRequest);
+   }
+}
+
 TEST_CASE("push_transaction: a failed trial ends a wait for `block` or `final` at once")
 {
    DefaultTestChain t;
@@ -1787,7 +2403,7 @@ TEST_CASE("push_transaction: a failed trial's reply says who refused it and with
          CHECK(json.ends_with(
              ",\"refusal\":{\"cause\":\"service\",\"error\":{\"trxId\":\"" + idOf(trx) +
              "\",\"actionIndex\":1,\"service\":\"accounts\",\"method\":\"newaccount\",\"bytes\":\"" +
-             hexOfBytes(*answer.error) + "\"},\"text\":\"" + *answer.error + "\"}}"));
+             hexOfBytes(*answer.error) + "\"},\"text\":\"" + *answer.error + "\"},\"proof\":null}"));
       }
    }
    SECTION("the node's cause: the code, and the node's text")
@@ -1824,7 +2440,7 @@ TEST_CASE("push_transaction: a failed trial's reply says who refused it and with
          CHECK(json.ends_with(
              ",\"refusal\":{\"cause\":\"node\",\"error\":{\"trxId\":\"" + idOf(trx) +
              "\",\"actionIndex\":1,\"service\":\"alice\",\"method\":\"nop\",\"bytes\":\"" +
-             hexOfBytes({packed, 4}) + "\"},\"text\":\"" + *answer.error + "\"}}"));
+             hexOfBytes({packed, 4}) + "\"},\"text\":\"" + *answer.error + "\"},\"proof\":null}"));
       }
    }
    SECTION("a trial that passed has none")
@@ -1838,7 +2454,7 @@ TEST_CASE("push_transaction: a failed trial's reply says who refused it and with
       if (!binary)
       {
          INFO(json);
-         CHECK(json.ends_with(",\"error\":null,\"refusal\":null}"));
+         CHECK(json.ends_with(",\"error\":null,\"refusal\":null,\"proof\":null}"));
       }
    }
 }
@@ -2026,6 +2642,32 @@ TEST_CASE("push_transaction: the largest transactions a chain accepts")
       REQUIRE(answer.trace->actionTraces.size() == 1);
       CHECK(answer.trace->actionTraces[0].action.service == RTransact::service);
       CHECK(!answer.trace->error);
+   }
+   SECTION("a body of exactly the most that can be pushed, waiting for `block`: its proof")
+   {
+      // The proofs of a block are made in the service's 32 MiB, from the
+      // block's row; the limits of BlockProofRow.hpp cover a block of one
+      // transaction as long as can be pushed. This is that block: the
+      // service makes the proof and does not run out.
+      auto       trx  = makeLargeTransaction(t, alice, 5 * MiB - 1024);
+      const auto rest = psio::to_pssz(trx).size() - (5 * MiB - 1024);  // all that is not the data
+      trx             = makeLargeTransaction(t, alice, 5 * MiB - rest);
+      REQUIRE(psio::to_pssz(trx).size() == SystemService::maxProofRowPushed);
+      auto reply = pushAt(t, "block", PsszBody{trx});
+      CHECK(!reply.poll());
+      t.finishBlock();
+      auto answer = reply.get<PushReply>();
+      CHECK(answer.level == "block");
+      CHECK(answer.outcome == "ok");
+      REQUIRE(!!answer.block);
+      CHECK(*answer.block == headOf(t));
+      REQUIRE(!!answer.proof);
+      requireProves(t, trx, *answer.block, *answer.proof);
+      // The block holds the node's own first transaction before it, and
+      // its transactions are longer than the most that can be pushed
+      const auto block = fromStored(loggedRow(t, answer.block->number));
+      CHECK(block.transactions.size() == 2);
+      CHECK(psio::to_pssz(block.transactions).size() > SystemService::maxProofRowPushed);
    }
    SECTION("large, passes its trial and fails in the block: `failed` at once, with the error")
    {

@@ -659,6 +659,10 @@ psibase::net::BlockConfirm makeBlockConfirm(const BlockArg&                     
 // Another block of the same producer, view and height as `block`, with a
 // greater id (the block that fork choice prefers of the two)
 TestBlock makeSibling(const TestBlock& block);
+// Another block of the same producer, view and height as `block`, dated
+// `secondsLater` after it. Its id is another; which of the two is greater
+// is not said.
+TestBlock makeOtherBlock(const TestBlock& block, int secondsLater = 1);
 
 SignedMessage<PrepareMessage> makePrepare(const BlockMessage& block, std::string_view producer);
 SignedMessage<CommitMessage>  makeCommit(const BlockMessage& block, std::string_view producer);

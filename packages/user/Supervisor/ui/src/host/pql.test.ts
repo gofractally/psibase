@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { accountName, accountNumber } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
 import type { HostCall } from "./broker";
+import { BLOCK_EVENT_BIT, KIND_UI, eventOf } from "./codec";
 import { type Environment, makeDeps } from "./deps";
 import { PQL } from "./door";
 import { type Channel, ClientHost, type HostDeps, type Stamped, fromHex, toHex } from "./host";
@@ -421,6 +422,12 @@ describe("whose account names an answer is read with, over HTTP (deps.ts)", () =
     });
 });
 
+/** The time of block 0 in the tests below that tell the host of a head. */
+const HEAD_TIME = 1766102400;
+/** The block's own event as the node packs it (psibase/UiEvent.hpp `UiEventBody`), of the service the test's host numbers 1. */
+const blockEventBody = (block: number) =>
+    psio.record("UiEventBody", { service: psio.u64, type: psio.u64, data: psio.field(psio.bytes, { max: 2048 }) }).encodeChecked({ service: 1n, type: (BigInt(KIND_UI) << 56n) | BLOCK_EVENT_BIT, data: new Uint8Array([0xb1, block]) }) as Uint8Array;
+
 describe("a plugin's subscription in GraphQL text (host.ts)", () => {
     /** A host over the fixture's service, whose event socket keeps what it is sent and is told what arrives. */
     const made = (publishes: "root" | undefined, answers: Case["answeredBy"] = "root") => {
@@ -438,7 +445,16 @@ describe("a plugin's subscription in GraphQL text (host.ts)", () => {
                 throw new Error("nothing is read in this test");
             },
             socket: {
-                codec: { pack: (request: unknown) => request, unpack: () => arriving.shift(), blockEvent: () => undefined },
+                // (An event of the transaction service with the block event's bit, whose data is [0xb1, n], stands
+                // for the block's own event of block n, whose time is HEAD_TIME + n.)
+                codec: {
+                    pack: (request: unknown) => request,
+                    unpack: () => arriving.shift(),
+                    blockEvent: (body: Uint8Array) => {
+                        const data = eventOf(body)?.data;
+                        return data && data[0] === 0xb1 ? { block: data[1], time: HEAD_TIME + data[1] } : undefined;
+                    },
+                },
                 accountNumber: () => 1n,
                 connect: () => {
                     const socket = { binaryType: "", onopen: null, onmessage: null, onclose: null, onerror: null, sent: [] as any[], send: (data: unknown) => void socket.sent.push(data), close: () => undefined };
@@ -472,10 +488,27 @@ describe("a plugin's subscription in GraphQL text (host.ts)", () => {
         const h = made("root");
         expect(await h.subscribe(query)).toEqual([{ sub: 1, service: 1n, target: "/pql", body: fromHex(mine.request), contentType: "application/octet-stream" }]);
         h.arrives({ type: "result", sub: 1, block: 44, status: 200, body: fromHex(mine.answer) });
-        expect(h.replies.map((r) => [r.method, JSON.parse(r.json)])).toEqual([["next", { block: 44, answer: toHex(bytes('{"data":{"mine":"alice"}}')), events: [] }]]);
-        // Events after it are the service's own bytes, as ever.
-        h.arrives({ type: "events", sub: 1, block: 45, bodies: [new Uint8Array([1, 2])] });
-        expect(JSON.parse(h.replies[1].json)).toEqual({ block: 45, answer: null, events: ["0102"] });
+        // (An answer says its block and not when that was: with no head known, it has no time.)
+        expect(h.replies.map((r) => [r.method, JSON.parse(r.json)])).toEqual([["next", { block: 44, answer: toHex(bytes('{"data":{"mine":"alice"}}')), events: [], time: null }]]);
+        // Events after it are the service's own bytes, as ever, with their block's time as the node said it.
+        h.arrives({ type: "events", sub: 1, block: 45, time: 1766102445, bodies: [new Uint8Array([1, 2])] });
+        expect(JSON.parse(h.replies[1].json)).toEqual({ block: 45, answer: null, events: ["0102"], time: 1766102445 });
+    });
+    it("an update says its block's time where the host knows it: of the head from the block's own event, and none for a block it was told nothing else of", async () => {
+        const h = made(undefined);
+        await h.subscribe(query);
+        const head = (block: number) => h.arrives({ type: "events", sub: 0, block, time: HEAD_TIME + block, bodies: [blockEventBody(block)] });
+        // The head is block 44 when block 44's answer comes: the answer's update has the head's time.
+        head(44);
+        h.arrives({ type: "result", sub: 1, block: 44, status: 200, body: bytes("{}") });
+        expect(JSON.parse(h.replies[0].json)).toEqual({ block: 44, answer: toHex(bytes("{}")), events: [], time: HEAD_TIME + 44 });
+        // The block moves on with nothing for this subscription: the notice has the new block's time.
+        head(45);
+        expect(JSON.parse(h.replies[1].json)).toEqual({ block: 45, answer: null, events: [], time: HEAD_TIME + 45 });
+        // An answer again, of a block that is not the head (the node answered at 46 before the host heard of
+        // it): the host does not know when that was, and gives no time, not the head's.
+        h.arrives({ type: "result", sub: 1, block: 46, status: 200, body: bytes("{}") });
+        expect(JSON.parse(h.replies[2].json)).toEqual({ block: 46, answer: toHex(bytes("{}")), events: [], time: null });
     });
     it("keeps events behind an answer waiting for a tagged account name", async () => {
         const owner = fixture.cases.find((c) => c.text.includes("owner(account:"))!;
@@ -484,12 +517,12 @@ describe("a plugin's subscription in GraphQL text (host.ts)", () => {
         const answer = fromHex(owner.answer);
         new DataView(answer.buffer).setBigUint64(answer.length - 8, accountNumber("abcdefghijklmnopqrstuvwx"), true);
         h.arrives({ type: "result", sub: 1, block: 44, status: 200, body: answer });
-        h.arrives({ type: "events", sub: 1, block: 45, bodies: [new Uint8Array([1, 2])] });
+        h.arrives({ type: "events", sub: 1, block: 45, time: 1766102445, bodies: [new Uint8Array([1, 2])] });
         expect(h.replies).toHaveLength(0);
         await vi.waitFor(() => expect(h.replies).toHaveLength(2));
         expect(h.replies.map((r) => JSON.parse(r.json))).toEqual([
-            { block: 44, answer: toHex(bytes('{"data":{"owner":"abcdefghijklmnopqrstuvwx"}}')), events: [] },
-            { block: 45, answer: null, events: ["0102"] },
+            { block: 44, answer: toHex(bytes('{"data":{"owner":"abcdefghijklmnopqrstuvwx"}}')), events: [], time: null },
+            { block: 45, answer: null, events: ["0102"], time: 1766102445 },
         ]);
     });
     it("for a text service: the text, to `/graphql`, as it always was", async () => {

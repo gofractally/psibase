@@ -9,7 +9,10 @@
 //! it: a `transact` that does nothing, the conformance service (which
 //! calls `db` and uses the handle it is given), and the Rust services.
 //! `tests/data/*-service.wasm` are the built services (each crate's
-//! `build.sh` rebuilds its own; `db`'s stores it too).
+//! `build.sh` rebuilds its own; `db`'s stores it too). These tests run the
+//! stored modules: a change of a service's source shows here only after
+//! its script (for `db`, `packages/system/Db/service-rs/build.sh`) is run
+//! again.
 
 mod common;
 use common::Scratch;
@@ -85,12 +88,21 @@ impl Chain {
         boot: impl FnOnce(&Rc<BlockContext>),
     ) -> Chain {
         let scratch = Scratch::new(name);
-        let shared = SharedDatabase::open(
-            &scratch.join("node"),
-            &DatabaseConfig::with_sizes(1 << 27),
-            OpenMode::CreateNew,
-        )
-        .unwrap();
+        // `max_bytes`: a store reserves address space for the largest size
+        // its file may reach, and with no limit given that is tens of TiB
+        // of the 128 TiB a process has. With this file's tests side by
+        // side, a chain each, the space was used up (127.1 TiB reserved
+        // when it was measured), and the next large allocation ended the
+        // process in a trap inside the system's allocator, in whichever
+        // test came then: two runs of eleven on eighteen threads. A chain
+        // here is a few MB. (As `open_node` of
+        // psinode/tests/consensus_sim/harness.rs does, for the same.)
+        let config = DatabaseConfig {
+            max_bytes: 1 << 30,
+            ..DatabaseConfig::with_sizes(1 << 27)
+        };
+        let shared =
+            SharedDatabase::open(&scratch.join("node"), &config, OpenMode::CreateNew).unwrap();
         let mut system_context =
             SystemContext::new(shared.clone(), WasmCache::new(16, None).unwrap());
         // (the events of a block stay in its context, for the tests that
@@ -499,6 +511,15 @@ fn the_rules_of_open_and_their_texts() {
             &format!("root cannot open db {db}"),
         );
     }
+    // a number that is no mode goes to the node as the caller gave it, and
+    // the node refuses it in its own words
+    for mode in [0u8, 4, 255] {
+        refused_by(
+            "the node",
+            chain.open("alice", DbId::Service, &alice, mode),
+            "invalid mode",
+        );
+    }
 }
 
 /// A script of the conformance service
@@ -596,6 +617,44 @@ fn a_handle_it_granted_is_the_callers_to_use() {
         bc.db.kv_get_raw(DbId::Service, &at).unwrap().as_deref(),
         Some(&b"value"[..])
     );
+}
+
+// A HANDLE IT GRANTED IS THE CALLER'S ALONE (gofractally/psibase#2725). What
+// `open` exports is a copy for the caller to take; `db` keeps no handle of
+// its own after the call. A service has 64 handles in a transaction
+// (`WasmConfigRow::MAX_HANDLES`), and `db` is one instance for all its
+// callers there, so a handle it kept for each call would bound the opens of
+// a whole transaction at 64, whoever asked and whatever they closed.
+#[test]
+fn db_keeps_no_handle_of_a_table_it_opened_for_a_caller() {
+    let mut chain = Chain::new("db-opens");
+    let prefix = key("conformcap");
+    // One open: the handle taken (the caller's first, 0) and closed
+    let open_and_close = |script: Script| script.open(&prefix).u32(13).u32(0);
+    let run = |chain: &mut Chain, script: Script| {
+        chain.act(
+            DbMode::transaction(),
+            Action {
+                sender: account("conformcap"),
+                service: account("conformcap"),
+                method: MethodNumber::from("run"),
+                rawData: script.0.into(),
+            },
+        )
+    };
+    let one = run(&mut chain, open_and_close(Script::new())).unwrap();
+    assert_eq!(one[..12], [4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], "{one:?}");
+    // This many opens in one action, so in one transaction: each handle but
+    // the last is closed before the next open, so the caller never holds
+    // more than one, and every open is answered as the first was (closing
+    // adds nothing to the output)
+    for opens in [64usize, 65, 201] {
+        let script = (1..opens)
+            .fold(Script::new(), |script, _| open_and_close(script))
+            .open(&prefix);
+        let out = run(&mut chain, script).unwrap_or_else(|e| panic!("{opens} opens: {e}"));
+        assert!(out == one.repeat(opens), "{opens} opens: {out:?}");
+    }
 }
 
 #[test]
@@ -1356,6 +1415,53 @@ fn accounts_its_rows_checks_and_texts() {
         get_account(&mut chain, "longname1"),
         Some((account("longname1"), account("auth-any"), 2, 0))
     );
+}
+
+// ONE ACTION THAT ASKS ABOUT MANY ACCOUNTS (gofractally/psibase#2725): a
+// service that asks `exists` and `getAuthOf` about each member of a list
+// (a shared account does, about every member, and again when its record
+// changes) asks far more than 64 times in a transaction. Each call opens
+// the account table for itself, through `db`; none of them leaves a handle
+// open anywhere, so the count of the calls has no bound in the handles.
+#[test]
+fn accounts_answers_many_questions_in_one_transaction() {
+    const QUESTIONS: u32 = 70;
+    let mut chain = Chain::new("accounts-asked");
+    assert_eq!(acc(&mut chain, "alice", "init", Vec::new()), Ok(Vec::new()));
+    // The next call, this many times: conformcap asks accounts about `db`
+    let ask = |script: Script, method: &str, answer_size: u32| {
+        script
+            .u32(34)
+            .u32(QUESTIONS)
+            .u32(9)
+            .u64(account("conformcap").value)
+            .u64(account("accounts").value)
+            .u64(MethodNumber::from(method).value)
+            .bytes(&psio::to_pssz(&(account("db"),)))
+            .u64(0)
+            .u32(answer_size)
+    };
+    let out = chain
+        .act(
+            DbMode::transaction(),
+            Action {
+                sender: account("conformcap"),
+                service: account("conformcap"),
+                method: MethodNumber::from("run"),
+                rawData: ask(ask(Script::new(), "exists", 1), "getAuthOf", 8)
+                    .0
+                    .into(),
+            },
+        )
+        .unwrap_or_else(|e| panic!("{QUESTIONS} of exists and of getAuthOf: {e}"));
+    // Each answer: its size, and the value (true; the auth service)
+    let mut exists = 1u64.to_le_bytes().to_vec();
+    exists.push(1);
+    let mut auth_of = 8u64.to_le_bytes().to_vec();
+    auth_of.extend_from_slice(&psio::to_pssz(&account("auth-delg")));
+    let mut expected = exists.repeat(QUESTIONS as usize);
+    expected.extend(auth_of.repeat(QUESTIONS as usize));
+    assert!(out == expected, "{out:?}");
 }
 
 #[test]
@@ -2801,6 +2907,24 @@ fn sender_name(i: usize) -> String {
     )
 }
 
+/// `newAccount` of these senders ([`sender_name`]), each under auth-any
+fn new_senders(which: std::ops::Range<usize>) -> Vec<Action> {
+    which
+        .map(|i| {
+            action(
+                "accounts",
+                "accounts",
+                "newAccount",
+                psio::to_pssz(&(
+                    account(&sender_name(i)),
+                    account("auth-any"),
+                    NewAccountMode::RequireNew,
+                )),
+            )
+        })
+        .collect()
+}
+
 #[test]
 fn transact_tells_every_account_a_transaction_was_applied_as() {
     // One action as each of the first `count` accounts, in their order
@@ -2816,35 +2940,27 @@ fn transact_tells_every_account_a_transaction_was_applied_as() {
         (0..count).map(|i| account(&sender_name(i))).collect()
     };
     let id_of = |trx: &SignedTransaction| psibase::sha256(trx.transaction.bytes());
-    // IN THE BOOT, before finishBoot: no authority is checked there, so
-    // the transactions are transact's alone. (After it, a transaction of
-    // some 62 actions is refused on this chain for another reason: the
-    // Rust `accounts` keeps a database handle open for every call of
-    // getAuthOf, and a transaction has 64, "Too many database handles".)
-    let boot = Tapos {
-        expiration: TimePointSec::from_ticks(3),
-        ..Default::default()
-    };
-    let mut chain = Chain::with_transact("applied", TRANSACT_WASM.to_vec(), true, |bc| {
+    // Transactions of 3, 64, 65 and 130 senders, applied in this block
+    let every_sender_is_told = |bc: &Rc<BlockContext>, tapos: &Tapos, place: &str| {
         let mut told_so_far = applied_events(bc).len();
         for count in [3usize, 64, 65, 130] {
             let mut actions: Vec<Action> = (0..count).map(nothing).collect();
             // (one of them twice: it is told once)
             actions.push(nothing(0));
-            let trx = signed(boot.clone(), actions);
+            let trx = signed(tapos.clone(), actions);
             let id = id_of(&trx);
             let (_, result) = bc.push_transaction(trx, true, true);
             if let Err(e) = result {
-                panic!("{count} senders: {}", e.what());
+                panic!("{place}, {count} senders: {}", e.what());
             }
             let applied = applied_events(bc).split_off(told_so_far);
             told_so_far += applied.len();
             let mut told = Vec::new();
             for (event_id, audience) in &applied {
-                assert_eq!(*event_id, id, "{count} senders");
+                assert_eq!(*event_id, id, "{place}, {count} senders");
                 assert!(
                     !audience.is_empty() && audience.len() <= 64,
-                    "{count} senders: an event names {}",
+                    "{place}, {count} senders: an event names {}",
                     audience.len()
                 );
                 told.extend(audience.iter().copied());
@@ -2852,12 +2968,26 @@ fn transact_tells_every_account_a_transaction_was_applied_as() {
             // Every sender in exactly one event, none twice, none left out
             assert!(
                 told == senders(count),
-                "{count} senders: {} were told in {} event(s)",
+                "{place}, {count} senders: {} were told in {} event(s)",
                 told.len(),
                 applied.len()
             );
-            assert_eq!(applied.len(), count.div_ceil(64), "{count} senders");
+            assert_eq!(
+                applied.len(),
+                count.div_ceil(64),
+                "{place}, {count} senders"
+            );
         }
+    };
+    // IN THE BOOT, before finishBoot: no authority is checked there, so
+    // the transactions are transact's alone.
+    let boot = Tapos {
+        expiration: TimePointSec::from_ticks(3),
+        ..Default::default()
+    };
+    let mut chain = Chain::with_transact("applied", TRANSACT_WASM.to_vec(), true, |bc| {
+        every_sender_is_told(bc, &boot, "in the boot");
+        let told_so_far = applied_events(bc).len();
 
         // A transaction that fails is in no block: nobody is told
         let mut actions: Vec<Action> = (0..65).map(nothing).collect();
@@ -2869,20 +2999,9 @@ fn transact_tells_every_account_a_transaction_was_applied_as() {
         ));
         push(bc, boot.clone(), actions).unwrap_err();
         assert_eq!(applied_events(bc).len(), told_so_far);
-        // (three accounts, for the trial below)
+        // (the senders' accounts, for the blocks after the boot)
         let mut actions = vec![action("accounts", "accounts", "init", Vec::new())];
-        for i in 0..3 {
-            actions.push(action(
-                "accounts",
-                "accounts",
-                "newAccount",
-                psio::to_pssz(&(
-                    account(&sender_name(i)),
-                    account("auth-any"),
-                    NewAccountMode::RequireNew,
-                )),
-            ));
-        }
+        actions.extend(new_senders(0..130));
         actions.push(action("transact", "transact", "finishBoot", Vec::new()));
         push(bc, boot.clone(), actions).unwrap();
     });
@@ -2919,6 +3038,57 @@ fn transact_tells_every_account_a_transaction_was_applied_as() {
     let (_, result) = bc.push_transaction(trx, true, true);
     result.map_err(|e| e.what()).unwrap();
     assert_eq!(applied_events(&bc), vec![(id, senders(3))]);
+
+    // IN AN ORDINARY BLOCK, where transact asks every sender's auth
+    // service: the same transactions are announced in the same way
+    every_sender_is_told(&bc, &tapos_of(&chain, 6), "after the boot");
+    chain.finish(bc);
+}
+
+// A TRANSACTION OF MANY ACTIONS IN AN ORDINARY BLOCK
+// (gofractally/psibase#2725). After the boot transact asks `accounts` for
+// the auth service of every action's sender, and each of those calls opens
+// the account table through `db`. The number of actions a transaction may
+// have is not bounded by the 64 handles a service has: the C++ services run
+// 130, and so do these.
+#[test]
+fn a_transaction_of_130_senders_is_applied_in_a_block_after_the_boot() {
+    const SENDERS: usize = 130;
+    let boot = Tapos {
+        expiration: TimePointSec::from_ticks(3),
+        ..Default::default()
+    };
+    let mut chain = Chain::with_transact("many-actions", TRANSACT_WASM.to_vec(), true, |bc| {
+        // The accounts, ten to a transaction
+        let mut actions = vec![action("accounts", "accounts", "init", Vec::new())];
+        for first in (0..SENDERS).step_by(10) {
+            actions.extend(new_senders(first..first + 10));
+            push(bc, boot.clone(), std::mem::take(&mut actions)).unwrap();
+        }
+        let finish = action("transact", "transact", "finishBoot", Vec::new());
+        push(bc, boot.clone(), vec![finish]).unwrap();
+    });
+
+    let bc = chain.block();
+    bc.call_start_block().unwrap();
+    // Each account asks, as itself, for its own auth service
+    let actions: Vec<Action> = (0..SENDERS)
+        .map(|i| {
+            let name = sender_name(i);
+            action(
+                &name,
+                "accounts",
+                "getAuthOf",
+                psio::to_pssz(&(account(&name),)),
+            )
+        })
+        .collect();
+    let answers = push(&bc, tapos_of(&chain, 5), actions)
+        .unwrap_or_else(|e| panic!("{SENDERS} senders after the boot: {e}"));
+    assert!(
+        answers == vec![psio::to_pssz(&account("auth-any")); SENDERS],
+        "{answers:?}"
+    );
     chain.finish(bc);
 }
 

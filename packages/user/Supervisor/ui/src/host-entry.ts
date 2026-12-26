@@ -38,6 +38,7 @@ import { createClientPluginHost } from "./host/frame";
 import { isDockOutsideRequest } from "./host/outside-dock";
 import { isDockBackgroundRequest } from "./host/background-dock";
 import { isDockSignedRequest } from "./host/signed-dock";
+import { ownRows } from "./host/signed-reader";
 import { browserDoors, endSession, endSessionAs, notes, signOutOf, vaultLeft } from "./host/sign-out";
 import { forgetArrival } from "./arrived-list";
 import { forgetLeft, noteLeft, noteSignedOut } from "./left-list";
@@ -257,12 +258,13 @@ const switches = () => (backgroundSends ??= import("./host/background-store").th
 // `signedLog.readers(user)`, `signedLog.setReader(user, app, allowed)` and `signedLog.forgetReader(user, app)` (as
 // if the app never asked) in the browser's console with this frame chosen, or a test's script evaluated in it. No
 // page of an app and no plugin can reach this object. The messages that give an app leave are the dock's top
-// page's (host/signed-dock.ts).
+// page's (host/signed-dock.ts). A ROW IS HANDED OUT HERE AS IT LEAVES FOR A PAGE, with its bytes as the log keeps
+// them (host/signed-reader.ts `ownRows`): what is proven of it, never the node's proof.
 (globalThis as { signedLog?: unknown }).signedLog = {
     rows: async (user: string, options?: { before?: number; limit?: number }) => {
         const rows = await import("./host/signed-rows");
         await rows.foldNoted({ chain: () => chainId, store: rows.browserSigned() }).catch(() => undefined);
-        return rows.browserSigned().list(await chainId, user, options);
+        return ownRows(rows.browserSigned(), await chainId, user, options);
     },
     readers: async (user: string) => (await import("./host/signed-rows")).browserSigned().readers(await chainId, user),
     setReader: async (user: string, app: string, allowed: boolean) => (await import("./host/signed-rows")).browserSigned().setReader(await chainId, user, app, allowed),

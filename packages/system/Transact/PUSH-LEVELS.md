@@ -45,6 +45,8 @@ PushReply {
                              in the block (block, final); pruned as today
   error:   string?           present iff outcome != "ok": plain words
   events:  [UiEventBody]?    the UI events of that same run (#2408)
+  refusal: PushRefusal?      a failed trial: "The refusal object", below
+  proof:   InclusionProof?   block, final, ok: "The proof", below
 }
 Block { number: u32, id: string (64 hex) }
 ```
@@ -231,8 +233,153 @@ What this touches in the rest of this document, and what is not settled:
 * The packed form of `refusal` is the type of section 16 (Rust:
   `PushRefusal` in `rust/psibase/src/rpc.rs`, which clpsi reads it as;
   C++: `PushRefusal.hpp` beside this service).
-* `refusal` is the LAST member of `PushReply`: after `error`, and after
-  `events` where that member is built.
+* `refusal` comes after `error`, and after `events` where that member is
+  built. The one member after it is `proof` ("The proof", below).
+
+### The proof (`proof`, gofractally/psibase#3278)
+
+A reply at `block` or `final` with `outcome: "ok"`, and a push answered again
+from the record, carries `proof`, the LAST member of `PushReply`:
+
+```
+InclusionProof {
+  place:      u32        the place of the transaction's leaf in the block's tree, from 0
+  leaves:     u32        the number of leaves of that tree
+  subjective: [bytes]    the transaction's subjective data, the items as the block
+                         holds them: what it was billed
+  siblings:   bytes      the other sides from the leaf up, one after the other: 32
+                         bytes where the other side is a lone leaf, 16 where a node
+  proofHash:  32 bytes   the hash of the block's signatures section
+  header:     bytes      the block's header, exactly the bytes that are hashed to
+                         the block's id
+}
+```
+
+The type is `SystemService::InclusionProof` in `InclusionProof.hpp` beside this
+service, with the one function that makes it and the one that checks it
+(`checkInclusionProof`). Cases with every value of every step, and records that
+must be refused: `doc/consensus/vectors/inclusion-proof.json`.
+
+**The case of hex in the JSON.** Two writers make the hex of a reply. Text the
+service makes itself is lower-case; a hash or a byte string that psio writes
+is UPPER-case (`A`-`F`). Member by member:
+
+| in the push reply | what it is | case |
+|---|---|---|
+| `id` | text made by the service | lower |
+| `head.id`, `block.id` | text made by the service (`PushBlock`) | lower |
+| `refusal.error.trxId`, `refusal.error.bytes` | text made by the service | lower |
+| `proof.siblings`, `proof.proofHash`, `proof.header`, each entry of `proof.subjective` | bytes and a hash, written by psio | UPPER |
+| byte strings and hashes inside `trace` | written by psio | UPPER |
+
+| in the answer of `/tx_proof` | what it is | case |
+|---|---|---|
+| `block.id` | a hash (`TxProofBlock`), written by psio | UPPER |
+| every member of `proof` | as in the push reply | UPPER |
+
+So the block of a push reply is lower-case and the same block in an answer of
+`/tx_proof` is upper-case. A reader compares bytes, not text, or takes both
+cases. The vector files are lower-case throughout, except where they show the
+node's JSON (`json` in `test/tx-proof-vectors.json`).
+
+**The check a reader makes**, with the transaction's id (the SHA-256 of the
+packed transaction it signed):
+
+1. `header` is unpacked as a `BlockHeader` with psio. It is taken only if it is
+   exactly the packing of the header it holds and has no `authCode`. Nothing in
+   it is read by a fixed place: optional members move what lies after them.
+2. `leaf = SHA-256(00, id, SHA-256(list(subjective)))`, where `list` is the
+   number of items as four bytes, low byte first, then each item as its length,
+   the same way, and its bytes.
+3. The leaf is folded up the tree with `siblings`: for each node from the
+   leaf's own, `node = the first 16 bytes of SHA-256(01, header.previous,
+   le32(level), le32(index), left, right)`. `place` and `leaves` say how many
+   steps there are, which side the reader's value is on at each, and how long
+   each sibling is. A path that is not exactly those bytes is refused.
+4. `SHA-256(root, proofHash)` must be `header.trxHash` (the root is the leaf
+   itself, 32 bytes, in a block of one leaf).
+5. The block's id is `SHA-256(header)` with the block's number, high byte
+   first, in place of its first four bytes. It must be the `block.id` the
+   reply names.
+
+**Which bytes `header` is**: the header as it is hashed to the block's id
+(`psibase::headerWithoutAuthCode`): `authCode` absent, every other member as
+the block has it. A header that HAS `authCode` is refused, even with an empty
+list of code and even though it is exactly packed: those are not the bytes a
+block's id is the hash of. Where `previousDelta` or `deltaSet` is present the place of
+`authCode` stays in the packing and holds nothing. It is a valid packed
+`BlockHeader`, and its SHA-256 is the block's id but for the number in the
+first four bytes.
+
+**The record's packing is exact.** The record will never gain a member: a
+later link, such as the producers' signatures, comes as another member of the
+reply, beside `proof`. It is declared so (`definitionWillNotChange`), and its
+packing has no leading length: a fixed part of 52 bytes (`place`, `leaves`,
+where `subjective` begins, where `siblings` begins, `proofHash`, where `header`
+begins, each counted from the record's first byte), then the three in that
+order with nothing between them. Whoever is handed the packed bytes, and
+whoever stores them, refuses bytes that are not exactly this packing: offsets
+out of order or with bytes between the parts, a list packed another way, the
+older form with a leading length. A byte added after the record is one more
+byte of `header`, which is then not exactly a packed header. The C++ check has
+a form that takes the bytes (`checkInclusionProof(id, packed, blockId)`), and
+`doc/consensus/vectors/inclusion-proof.json` has a refused case for each.
+
+**The caller names the block it expects.** Without an expected id the check
+says only which block a proof is OF. A record with one bit of its header
+changed is not a refused proof but a proof of another block, one that does
+not exist. Every caller compares with a block id it already has from the
+reply (`block.id`) or from the chain.
+
+**Who it is for**: the sender of the transaction, about the sender's own
+transaction. It is not designed to be presented to a third party. The tree's
+inner nodes are 16 bytes; a block's own producer could, with about 2^64 hashes
+within its own unbroken turn of blocks, make one block id stand over two sets
+of transactions, and the only one fooled would be the sender. Nothing that
+pays or releases anything to a third party may rely on this proof. Proofs for
+another party or another chain are the merkle service's events, whose hashes
+are 32 bytes.
+
+**What it proves**: that the block with THIS ID holds the transaction, at this
+place, and what the transaction was billed (`subjective`). The place is proven;
+the number of leaves only where it changes the form of the path.
+
+**What it does not prove**: that the block is the chain's. That stays the
+node's word (`level`), or that of whatever shows the block's id to be final. A
+proof of a block that is later forked out still checks; it is a proof of a
+block that is no longer in the chain. Whoever keeps a proof keeps the block's
+id with it and asks again when the chain at that height has another
+("Asking for the proof", below).
+
+**Where it is absent**: at `none` and `speculative`, at any outcome that is not
+`ok`, and wherever the node could not make it: the block's row is not a stored
+block, the block is past the limits below, or what was made does not check. The reply is otherwise the same. The service makes the proof
+from the block's row of the block log, once for a block that somebody waits in,
+checks it as a reader would before it sends it, and never fails a reply or a
+block over it.
+
+**The limits** (`BlockProofRow.hpp`). They cover every block the chain's rules
+allow, so that a block within the rules is never without proofs:
+
+* the transactions, packed: 5 MiB and 1 KiB. A block's transactions are at
+  most `maxBlockSize` (4 MiB) and 4 bytes more for each; a block of ONE pushed
+  transaction is exempt from that rule, and one pushed transaction is at most
+  5 MiB with its proofs (`maxPushedTransactionSize`). The 1 KiB is for the
+  block's own first transaction (`startBlock`, 64 bytes), which every block
+  has before the pushed ones;
+* the transactions' number: 66,576, which is `maxBlockSize` over the 63 bytes
+  of the shortest transaction a block can hold (one action, no data);
+* the subjective data, packed: 5 MiB and 1 KiB. The chain has no rule for it; this one
+  is the service's own;
+* a part that is stored deflated: 1 MiB as it is inflated. No node deflates a
+  longer one (`storedBlockPlainAbove`).
+
+Past them are the genesis block, a block of a chain whose `maxBlockSize` was
+raised and not this limit with it, and a block made by other means than
+pushes. The record of failed events and the commits have no limit: they are
+hashed a piece at a time and never held. With the limits the service holds at
+most about 17.5 MiB of its 32 while it makes a block's proofs; the count is in
+`BlockProofRow.hpp` and `proof_memory.cpp` holds the code to it.
 
 ### Outcomes from the node (status 503, `application/json`)
 
@@ -249,8 +396,9 @@ so the body is only:
 | `lost` | the service answered `block` or `final` from `onBlock` of block N, and N was never published as this node's head (the leader gave up the block, or another fork won first). The held reply is dropped; the caller is told nothing was confirmed. |
 | `wait_ended` | the node closes the request with the outcome unknown: it is stopping (after its last block is published), or it ends a held request for a reason of its own. |
 
-After either, the transaction may still be applied. There is no lookup by
-id. A caller that must know **pushes the same bytes again**: while the
+After either, the transaction may still be applied. There is no lookup of
+the OUTCOME by id (the proof can be asked for by id: "Asking for the proof",
+below). A caller that must know **pushes the same bytes again**: while the
 transaction is in a block that is not yet final it is answered from the
 record (`block`: ok, with that block), on a node that has the record; if it
 is still queued the caller joins the wait; if it failed in a block on this
@@ -359,6 +507,146 @@ fork). The issue's "Progress on one response" is withdrawn in its body.
   and `final`: the block whose `onBlock` sent the reply, held until it is
   published; so the stamp is at or above `block.number`, and for `block` it
   equals `block`. A query sent on receipt reads `block` or later.
+
+## Asking for the proof: `POST /tx_proof` (gofractally/psibase#3278)
+
+For a sender that was away when the reply came, or whose block was undone.
+On the `transact` host.
+
+```
+body (application/octet-stream, PSSZ):
+TxProofQuery {
+  id:    32 bytes     the transaction
+  block: u32?         the block to look in, where the node has no record of the id
+  have:  32 bytes?    the id of the block the asker's proof is of
+}
+
+answer (status 200; JSON by default, PSSZ with Accept: application/octet-stream):
+TxProofAnswer {
+  outcome: "proof" | "unchanged" | "no_proof" | "over_limit" | "unknown" | "not_held"
+  block:   { number: u32, id: 32 bytes }?
+  final:   bool?
+  proof:   InclusionProof?
+}
+```
+
+**The bytes.** `test/tx-proof-vectors.json` beside this file has the request
+in its four forms and one answer for each outcome (`final` both ways where the
+outcome has it), each with its members, its packing in hex and, for an answer,
+the JSON the node writes for it. The `proof` answers carry a record of
+`doc/consensus/vectors/inclusion-proof.json`. The file says the layout in
+words; `libraries/psibase/common/tests/tx_proof_vectors.cpp` writes it and
+packs each entry a second time by hand.
+
+* The request is 33 bytes (the id alone), 38 (with `block`), 71 (with `block`
+  and `have`) or 67 (with `have` alone). A member that is not there at the end
+  is not written at all.
+* A body that is not exactly such a packing is refused with status 400 and the
+  words `The body is not a packed TxProofQuery`: cut short, a byte after it, a
+  member of another length, a start that is out of order or past the end, a
+  member written as not there at the end. The file has 22 such bodies. One
+  thing more is read: a body with a member after `have` that this service does
+  not know, which is passed over (the record may grow).
+* The answer as JSON has all four members, `null` where one does not apply.
+  Hashes and bytes in it are upper-case hex (above). The reader for it in psio
+  is the one of the I-JSON form (`psio::ijson`); the plain one
+  (`psio::from_json`) does not read a hash written as a hex string.
+
+**Who is answered.** Only a signed-in account, and only where it is one of the
+accounts the transaction's top-level actions were sent as. The account is the
+session's own: a transaction sent as another account the same person owns is
+not answered to that person's main session. That is intended for this step.
+No session, a guest's session, or an expired one is refused with status 401
+(on a node that gates, by the HTTP service before this one is asked): it is
+none of the outcomes, so an expired session never reads as a missing
+transaction.
+
+**How the block is found.** From the node's record of the id, if it has one
+and the asker is one of the senders it lists; otherwise from `block`, if the
+asker names one; otherwise there is nothing to look in.
+
+| `outcome` | when | members |
+|---|---|---|
+| `proof` | the transaction is in `block`, and here is its proof | `block`, `final`, `proof` |
+| `unchanged` | the asker sent `have`, and the block that holds the transaction has exactly that id | `block`, `final` |
+| `no_proof` | the node looked in a block it holds and has no proof for this asker: the transaction is not in it, or the asker is not one of its senders | `block` only when the asker named it |
+| `over_limit` | the node holds the block and proves nothing of it: the block is past the limits below | `block` when the asker named it, or the record did |
+| `unknown` | the node has no record of the id (or its time has run out) and no block was named | none |
+| `not_held` | the node does not hold the block named or recorded | none |
+
+* `final` is true when `block` is irreversible on this node as it answers. A
+  record answered at `block` learns from it that it may stop asking.
+* `unchanged` from the record costs a read of the record and of the block's
+  header; nothing of the block is hashed. That is the check a client makes to
+  notice a fork: it sends the id of the block its proof is of.
+* `no_proof` names the block the chain has at that height NOW, when the asker
+  named the height. A header is public, so nothing is given away, and a client
+  that holds a proof of block N with another id sees that N was replaced.
+* `over_limit` is said of the BLOCK, not of the transaction: the block is whole
+  and held, it is not a fault and not an absence, and this service makes no
+  proof of any transaction of it (a push answered from such a block has no
+  `proof` either). Whoever names that block is told so, the same bytes whatever
+  the id; a sender is told so of the block its record names. A chain's block
+  may hold 4 MiB of transactions and signatures together (`maxBlockSize`), so
+  an honest block of large transactions can be over the limit.
+* **For an asker who is not a sender the answer is made exactly as if the node
+  had no record of the id and the transaction were in no block.** Naming a
+  block it gets `no_proof` with that block's id; naming none it gets `unknown`;
+  in both the bytes are those it would get for an id that does not exist. The
+  block a record names is never named to it. `have` changes nothing for it.
+
+**The record of an id.** While the transaction's block is not final it is the
+record of the application (`TxSuccessTable`), on a node where somebody waited
+for the transaction, and it follows forks: after a fork it is the new fork's,
+or gone. When the block is final that record is dropped, as before, and what
+is left of it is kept (`TxKeptTable`, also state that follows forks): the
+block's number and the accounts the top-level actions were sent as, at most 16
+of them, no trace. It is kept until `keepUntil`:
+
+```
+keepUntil = expiration + (expiration - accepted)
+```
+
+that is, for twice the time the transaction had to live when this node took the
+push, counted from then: `accepted` is the time of the node's head when it took
+the first push of the transaction that somebody waited for. A transaction
+applied in its last second is still kept for that whole time after it expires.
+`expiration` is what the node keeps for the transaction (`TrxLifetime`): for a
+transaction that is not sequenced its own `Tapos::expiration`, which the chain
+allows to be at most 10 seconds after the block that applies it, so the record
+lasts about 10 seconds past the expiration at most; for a sequenced one the
+time its last valid head was expected when it was pushed, at most about 120
+seconds ahead, so about 120 seconds past that. A row whose time has passed is removed at
+the end of a block, oldest first, at most 256 a block. After that the id alone
+is `unknown`; with the block's number the proof is made again from the block,
+for as long as the node holds the block.
+
+A sender beyond the sixteenth of a transaction is not in the record: it is
+answered when it names the block, and `unknown` by the id alone. A node where
+nobody waited for the transaction has no record: there, too, the block must be
+named.
+
+**What a second push of the same bytes learns** (unchanged by this):
+
+* while the transaction is in a block that is not final, on a node with the
+  record: `block`, `ok`, with that block, the trace and now the proof, at once;
+* once the block is final and the record dropped: the trial refuses it as a
+  duplicate (`trial_failed`, level `speculative`, the error ends in `duplicate
+  transaction`). That answer names NO block, and the kept record does not
+  change it;
+* a sequenced transaction: the status 500 of a used sequence, which names no
+  block either.
+
+So after final the block is learned from `/tx_proof` by the id, within the
+record's time, and from nothing else: the chain's own row of an applied
+transaction is its expiration and 64 bits of its id (`AppliedTrx`), with no
+block.
+
+**Cost and limits.** Nothing is stored for a query. One answer reads the record
+of the id, the head, and at most one block's row without its signatures; a
+`proof` hashes that block once. The request is gated as every request to this
+host but the three that must work signed out (`/login`, `/guest-login`,
+`/push_transaction`).
 
 ## What the service needs from the node
 

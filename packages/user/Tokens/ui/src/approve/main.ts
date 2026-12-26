@@ -40,10 +40,11 @@ import {
     headingWords,
     isAcceptAsk,
     isReadAsk,
+    knownHere,
     labelOf,
     mayApprove,
     mayDraw,
-    notOpenAs,
+    notOpenAsScreen,
     meaningWords,
     minutesLeft,
     readDecidedWords,
@@ -467,27 +468,28 @@ const hostAccount = async (): Promise<string | null | undefined> => {
     }
 };
 
+/** The accounts connected to the wallet on this device; none where the plugin cannot say (what is not known is not known). */
+const connectedHere = async (): Promise<string[]> => {
+    const session = await plugin.session();
+    return session.unavailable ? [] : session.accounts;
+};
+
 /**
  * The wallet's host is not entered as the account the request was made
  * as: ONE LINE, and nothing of the request, of a balance or of anybody's
  * figures. At the top of its own window the person may open the wallet
  * as that account; in a frame the library has told the dock already.
+ * The account is named, and offered, only if this device knows it
+ * (ask.ts `notOpenAsScreen`: the words, the label and where the button
+ * leads are its): `connected` are the accounts connected to the wallet here.
  */
-const drawNotOpenAs = (who: string | null | undefined, user: string | undefined) => {
+const drawNotOpenAs = (who: string | null | undefined, user: string | undefined, connected: readonly string[]) => {
     asked = null;
     askedAs = "";
     have = {};
     letGo();
-    other(
-        notOpenAs(who, user),
-        [],
-        framed()
-            ? undefined
-            : {
-                  label: user ? `Open the wallet as @${user}` : "Choose the account",
-                  run: () => void account.switchTo(user),
-              },
-    );
+    const { line, button } = notOpenAsScreen(who, user, state.user || null, connected, framed());
+    other(line, [], button && { label: button.label, run: () => void account.switchTo(button.switchTo) });
 };
 
 /**
@@ -506,13 +508,19 @@ const read = async () => {
     const who = await hostAccount();
     if (mine !== reading) return;
     const expected = hinted ?? (state.user || undefined);
-    if (!mayDraw(who, expected)) return drawNotOpenAs(who, expected);
+    if (!mayDraw(who, expected)) {
+        // Whether that account may be named (`knownHere`): the page's own is known without the list, and with no
+        // account at all there is none to name; only for another is the list of those connected here asked for.
+        const listless = !expected || knownHere(expected, state.user || null, []);
+        const connected = listless ? [] : await connectedHere();
+        if (mine !== reading) return;
+        return drawNotOpenAs(who, expected, connected);
+    }
     // The wallet has to be open as the account the request was made as
     // before anything of it is read.
     if (hinted && hinted !== state.user) {
-        const session = await plugin.session();
+        const connected = await connectedHere();
         if (mine !== reading) return;
-        const connected = session.unavailable ? [] : session.accounts;
         const first = switchFirst(hinted, state.user || null, connected);
         if (first) {
             asked = null;

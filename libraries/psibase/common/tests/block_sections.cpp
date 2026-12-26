@@ -5,6 +5,8 @@
 // (doc/consensus/header-v2.md, section 10): `failedEvents` of the same
 // file.
 
+#include "tree_by_hand.hpp"
+
 #include <psibase/block.hpp>
 #include <psibase/blockStore.hpp>
 
@@ -103,6 +105,23 @@ namespace
    }
 }  // namespace
 
+namespace
+{
+   // `executionRoot` of a case: no bytes, a leaf (32) or a node (16)
+   TreeHash rootOf(const rapidjson::Value& c)
+   {
+      return tree_by_hand::treeHash(unhex(c["executionRoot"]));
+   }
+   // `leaves` of a case: the leaves of its tree, in order
+   std::vector<Checksum256> leavesOf(const rapidjson::Value& c)
+   {
+      std::vector<Checksum256> result;
+      for (const auto& leaf : c["leaves"].GetArray())
+         result.push_back(checksum(leaf));
+      return result;
+   }
+}  // namespace
+
 TEST_CASE("block sections: the vectors", "[block][block-sections]")
 {
    auto        doc    = loadVectors();
@@ -116,22 +135,31 @@ TEST_CASE("block sections: the vectors", "[block][block-sections]")
       const auto packed  = unhex(c["block"]);
       const auto without = unhex(c["blockWithoutProofs"]);
 
-      // The hashes, fed a transaction at a time from what the case lists
-      BlockHashes hashes;
+      // The hashes, fed a transaction at a time from what the case
+      // lists, under the header's `previous`
+      const auto previous =
+          psio::from_pssz<BlockHeader>(std::span<const char>{unhex(c["header"])}).previous;
+      BlockHashes              hashes{previous};
+      std::vector<Checksum256> leaves;
       for (const auto& t : c["transactions"].GetArray())
       {
          auto trx = unhex(t["transaction"]);
          CHECK(sha256(trx.data(), trx.size()) == checksum(t["id"]));
          hashes.pushTransaction(trx, list(t["subjectiveData"]));
          hashes.pushProofs(list(t["proofs"]));
+         leaves.push_back(
+             tree_by_hand::transactionLeaf(checksum(t["id"]), list(t["subjectiveData"])));
       }
-      CHECK(hashes.executionHash() == checksum(c["executionHash"]));
+      CHECK(hashes.executionRoot() == rootOf(c));
       CHECK(hashes.proofHash() == checksum(c["proofHash"]));
       CHECK(hashes.trxHash() == checksum(c["trxHash"]));
       {
-         auto pre = unhex(c["executionPreimage"]);
-         CHECK(sha256(pre.data(), pre.size()) == checksum(c["executionHash"]));
-         pre = unhex(c["proofPreimage"]);
+         // The file's leaves and its root are the rule's, made by hand
+         CHECK(leaves == leavesOf(c));
+         CHECK(tree_by_hand::rootBytes(previous, leaves) == unhex(c["executionRoot"]));
+         CHECK(tree_by_hand::trxHash(unhex(c["executionRoot"]), checksum(c["proofHash"])) ==
+               checksum(c["trxHash"]));
+         auto pre = unhex(c["proofPreimage"]);
          CHECK(sha256(pre.data(), pre.size()) == checksum(c["proofHash"]));
       }
 
@@ -148,7 +176,7 @@ TEST_CASE("block sections: the vectors", "[block][block-sections]")
       CHECK(block.proofs->size() == n);
       CHECK(block.header.trxHash == checksum(c["trxHash"]));
       CHECK(block.proofHash == checksum(c["proofHash"]));
-      CHECK(block.executionHash() == checksum(c["executionHash"]));
+      CHECK(block.executionRoot() == rootOf(c));
       CHECK(Block::proofHashOf(*block.proofs) == checksum(c["proofHash"]));
       CHECK(block.bodyMatchesHeader());
       for (std::size_t i = 0; i < n; ++i)
@@ -500,7 +528,7 @@ TEST_CASE("block sections: a row and the hash of the commits are of the bytes re
                   block.deltaCommits->push_back(commit(static_cast<char>(n)));
                }
                block.header.trxHash =
-                   BlockHashes::trxHashOf(block.executionHash(), block.proofHash);
+                   BlockHashes::trxHashOf(block.executionRoot(), block.proofHash);
                const auto packed = psio::to_pssz(block);
                REQUIRE(isExactPssz<Block>(packed));
                const auto parts = packedBlockParts(packed);
@@ -582,13 +610,13 @@ TEST_CASE("block sections: a row and the hash of the commits are of the bytes re
    }
    // the hash over the bytes that came is not the hash of the commits
    // packed again
-   BlockHashes hashes;
+   BlockHashes hashes{block.header.previous};
    hashes.pushTransaction({block.transactions[0].data(), block.transactions[0].size()},
                           block.subjectiveData[0]);
    hashes.pushDeltaCommits(other);
-   const auto ofReceived = hashes.executionHash();
-   const auto ofRepacked = block.executionHash();
-   CHECK(ofReceived != ofRepacked);
+   const auto ofReceived = hashes.executionRoot();
+   const auto ofRepacked = block.executionRoot();
+   CHECK(!(ofReceived == ofRepacked));
    // The header goes into the received bytes where the header lies (it
    // keeps its length)
    auto putHeader = [&]
@@ -743,13 +771,13 @@ TEST_CASE("block sections: the body check of a packed block is the body check of
          REQUIRE(!!proofs);
          REQUIRE(subjectiveData.size() == transactions.size());
          REQUIRE(proofs->size() == transactions.size());
-         BlockHashes hashes;
+         BlockHashes hashes{view.header().previous().unpack()};
          for (std::size_t i = 0; i < transactions.size(); ++i)
          {
             hashes.pushTransaction(psio::bytes(transactions[i]), subjectiveData[i]);
             hashes.pushProofs((*proofs)[i]);
          }
-         CHECK(hashes.executionHash() == checksum(c["executionHash"]));
+         CHECK(hashes.executionRoot() == rootOf(c));
          CHECK(hashes.proofHash() == checksum(c["proofHash"]));
          CHECK(hashes.trxHash() == checksum(c["trxHash"]));
       }
@@ -784,7 +812,7 @@ TEST_CASE("block sections: the body check of a packed block is the body check of
       commit.producer = AccountNumber{"other"};
       block.deltaCommits->push_back(commit);
       auto seal = [](Block& b)
-      { b.header.trxHash = BlockHashes::trxHashOf(b.executionHash(), b.proofHash); };
+      { b.header.trxHash = BlockHashes::trxHashOf(b.executionRoot(), b.proofHash); };
       seal(block);
       alterations(block);
       block.failedEvents->clear();
@@ -829,31 +857,33 @@ TEST_CASE("block sections: the record of failed events", "[block][block-sections
    REQUIRE(found);
    const auto& of = *found;
 
-   // M3: ff ff ff ff, the record's length and the record, after the last
-   // transaction
+   // M3: the record is a leaf of its own kind, after the last
+   // transaction's
+   const auto previous =
+       psio::from_pssz<BlockHeader>(std::span<const char>{unhex(of["header"])}).previous;
    {
-      auto preimage = unhex(of["executionPreimage"]);
-      preimage.insert(preimage.end(), 4, '\xff');
-      putLe32(preimage, record.size());
-      preimage.insert(preimage.end(), record.begin(), record.end());
-      CHECK(preimage == unhex(section["executionPreimage"]));
-      CHECK(sha256(preimage.data(), preimage.size()) == checksum(section["executionHash"]));
-      CHECK(BlockHashes::trxHashOf(checksum(section["executionHash"]), checksum(of["proofHash"])) ==
+      auto leaves = leavesOf(of);
+      leaves.push_back(tree_by_hand::failedEventsLeaf(record));
+      CHECK(leaves == leavesOf(section));
+      CHECK(tree_by_hand::rootBytes(previous, leaves) == unhex(section["executionRoot"]));
+      CHECK(tree_by_hand::trxHash(unhex(section["executionRoot"]), checksum(of["proofHash"])) ==
             checksum(section["trxHash"]));
+      CHECK(psio::from_pssz<BlockHeader>(std::span<const char>{unhex(section["header"])})
+                .previous == previous);
    }
-   // The hash is fed in order: each transaction as it joins the block,
+   // The tree is fed in order: each transaction as it joins the block,
    // the section once, after the last
    {
-      BlockHashes hashes;
+      BlockHashes hashes{previous};
       for (const auto& t : of["transactions"].GetArray())
       {
          hashes.pushTransaction(unhex(t["transaction"]), list(t["subjectiveData"]));
          hashes.pushProofs(list(t["proofs"]));
       }
-      CHECK(hashes.executionHash() == checksum(of["executionHash"]));
+      CHECK(hashes.executionRoot() == rootOf(of));
       auto withSection = hashes;
       withSection.pushFailedEvents(record);
-      CHECK(withSection.executionHash() == checksum(section["executionHash"]));
+      CHECK(withSection.executionRoot() == rootOf(section));
       CHECK(withSection.proofHash() == checksum(of["proofHash"]));
       CHECK(withSection.trxHash() == checksum(section["trxHash"]));
       // (the copy was fed, not what it was copied from)
@@ -882,8 +912,8 @@ TEST_CASE("block sections: the record of failed events", "[block][block-sections
    CHECK(stripped.failedEvents == with.failedEvents);
    CHECK(psio::to_pssz(with.header) == unhex(section["header"]));
    CHECK(with.header.trxHash == checksum(section["trxHash"]));
-   CHECK(with.executionHash() == checksum(section["executionHash"]));
-   CHECK(stripped.executionHash() == checksum(section["executionHash"]));
+   CHECK(with.executionRoot() == rootOf(section));
+   CHECK(stripped.executionRoot() == rootOf(section));
    CHECK(with.bodyMatchesHeader());
    CHECK(stripped.bodyMatchesHeader());
    CHECK(BlockInfo{with.header}.blockId == checksum(section["blockId"]));

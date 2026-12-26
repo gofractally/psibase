@@ -42,7 +42,6 @@ fn block(previous: &Checksum256, num: u32, n: u8) -> SignedBlock {
         proofs: Some(Vec::new()),
         ..Default::default()
     };
-    let mut hashes = psibase::BlockHashes::default();
     for i in 0..n {
         let trx = SignedTransaction {
             transaction: psio::pssz::Nested::new(&psibase::Transaction {
@@ -62,11 +61,10 @@ fn block(previous: &Checksum256, num: u32, n: u8) -> SignedBlock {
             proofs: vec![vec![0xee; 64]],
             subjectiveData: Some(vec![vec![i; 8], vec![]]),
         };
-        hashes.push(&trx);
         block.push(trx);
     }
-    block.proofHash = hashes.proof_hash();
-    block.header.trxHash = hashes.trx_hash();
+    block.proofHash = psibase::proof_hash(block.proofs.as_ref().unwrap());
+    block.header.trxHash = psibase::trx_hash(&block).unwrap();
     SignedBlock {
         block,
         signature: vec![7; 64],
@@ -447,6 +445,97 @@ fn a_block_whose_body_is_not_the_headers_is_refused_when_it_arrives() {
                 }),
             );
             assert_eq!(node.chain.bodies_checked, 1, "{what}");
+        }
+    }
+}
+
+/// R7 holds the body to the tree under `trxHash`
+/// (`doc/consensus/block-sections.md`, section 2). The hash is worked out
+/// here by the rule, for a block of two transactions: two leaves under
+/// one node, which is mixed with the id of the block before. A block
+/// whose header has that hash gets past the check. One whose header has
+/// the hash of the same body in a row, as it was before the tree, or the
+/// tree's hash for another block before, is refused.
+#[test]
+fn the_body_is_held_to_the_tree_of_its_transactions() {
+    use psibase::sha256;
+    use psinode_native::fork_db::BODY_IS_NOT_THE_HEADERS;
+    common::record_log();
+    let le32 = |n: usize| (n as u32).to_le_bytes();
+    let list = |items: &[Vec<u8>]| {
+        let mut out = le32(items.len()).to_vec();
+        for item in items {
+            out.extend_from_slice(&le32(item.len()));
+            out.extend_from_slice(item);
+        }
+        out
+    };
+    let tree = |block: &Block, previous: &Checksum256| -> Checksum256 {
+        let leaf = |i: usize| {
+            let id = sha256(block.transactions[i].bytes());
+            let subjective = sha256(&list(&block.subjectiveData[i]));
+            sha256(&[&[0x00][..], &id, &subjective].concat())
+        };
+        let node = sha256(
+            &[
+                &[0x01][..],
+                previous,
+                &le32(1),
+                &le32(0),
+                &leaf(0),
+                &leaf(1),
+            ]
+            .concat(),
+        );
+        sha256(&[&node[..16], &block.proofHash].concat())
+    };
+    let row = |block: &Block| -> Checksum256 {
+        let mut rows = Vec::new();
+        for (transaction, subjective) in block.transactions.iter().zip(&block.subjectiveData) {
+            rows.extend_from_slice(&le32(transaction.bytes().len()));
+            rows.extend_from_slice(transaction.bytes());
+            rows.extend_from_slice(&list(subjective));
+        }
+        sha256(&[&sha256(&rows)[..], &block.proofHash].concat())
+    };
+    for (what, taken) in [
+        ("the tree", true),
+        ("the body in a row", false),
+        ("the tree for another block before", false),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (system_context, _shared) = open(dir.path(), OpenMode::CreateNew);
+        let mut node = Node::new(ForkDb::new(system_context).unwrap()).unwrap();
+        node.connect_peer(SOURCE, true).unwrap();
+        let head = node.chain.get_head_state().info.blockId;
+        let mut sent = block(&head, node.chain.get_head().blockNum + 1, 2);
+        assert_eq!(sent.block.header.previous, head);
+        sent.block.header.trxHash = match what {
+            "the tree" => tree(&sent.block, &head),
+            "the body in a row" => row(&sent.block),
+            _ => tree(&sent.block, &sha256(b"another block before")),
+        };
+        let id = block_id(&sent.block.header);
+        let _ = node.recv(
+            SOURCE,
+            Message::Block(BlockMessage {
+                block: psio::pssz::Nested::new(&sent).unwrap(),
+            }),
+        );
+        assert_eq!(node.chain.bodies_checked, u64::from(taken), "{what}");
+        if !taken {
+            assert!(
+                node.chain.get(&id).unwrap().is_none(),
+                "{what}: nothing of the block is kept"
+            );
+            assert!(
+                node.stats
+                    .last_peer_error
+                    .as_deref()
+                    .is_some_and(|e| e.ends_with(BODY_IS_NOT_THE_HEADERS)),
+                "{what}: {:?}",
+                node.stats.last_peer_error
+            );
         }
     }
 }

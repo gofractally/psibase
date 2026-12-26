@@ -24,8 +24,17 @@ revm = { version = "43.0.3", default-features = false, features = ["std"] }
 alloy-rlp = { version = "0.3", default-features = false, features = ["std"] }
 serde_json = "1"
 hex = "0.4"
+# THE TEST BEACON CHAIN (`serve --beacon`): the relay's evidence types
+# with their check, and the curve its test committee signs on. The same
+# version and features as the relay's own crate asks for.
+ethrelay-core = { path = "../../../eth-relay/core", features = ["bls"] }
+blst = { version = "=0.3.17", default-features = false, features = ["portable", "no-threads"] }
 
 [dev-dependencies]
+# A test reads the beacon chain's answers as the relayer does (its own
+# file, `apps/eth-relay/offchain/relayer/src/witness.rs`, whose errors
+# are of this crate).
+anyhow = "1"
 # A test signs one transaction by the general rule, with a fee the chain's
 # own signer never offers. (The curve code the chain itself signs with.)
 k256 = { version = "0.13", features = ["ecdsa"] }

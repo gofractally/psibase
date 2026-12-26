@@ -38,16 +38,32 @@
 #     contracts; three sends, each with its quote first; the node's own
 #     balances held to the page's; a host she never allowed; the node
 #     stopped.
+#     HER OWN DEPOSITS, in that part: she names the same front as her
+#     beacon node (the development node serves a TEST beacon chain on the
+#     relay's own network, started with this walk's network.json), moves
+#     ETH and then a coin in FROM THE WALLET with one review and one press
+#     each, and when the test beacon chain has made each final she brings
+#     it over herself with one press: NO RELAYER RUNS and side.sh proves
+#     nothing there. Nothing is read while the page sits open. A deposit
+#     named by its hash, on the page and (a third deposit) in the terminal
+#     view. Every proof is made before any is published; the presses that
+#     publish come last. (A client whose host takes no evidence for an
+#     app's own validator, one from before gofractally/psibase#2954, stops
+#     at the first of those presses: the step says so.) browser.mjs's
+#     header says each look.
 #   and, in the same browser, tests/terminal.mjs: the app's terminal view
 #     (`clpsi open eth`, a scratch home under /tmp) beside the open page,
 #     as the same account.
 #
-# THE ETHEREUM SIDE IS A TEST: tests/lib.sh says what is played. No proof
-# the BRIDGE checks comes from an Ethereum node (every proof and signature
-# is the evidence file's, really checked on the chain); the WALLET's node
-# is the development node on the evidence's own chain, so that what the
-# vault keeps for an address can be asked of the very vault the bridge is
-# bound to. Nothing the wallet sends there is proven to the bridge.
+# THE ETHEREUM SIDE IS A TEST: tests/lib.sh says what is played. In the
+# bridge's flow no proof comes from an Ethereum node (every proof and
+# signature is the evidence file's, really checked on the chain); the
+# WALLET's node is the development node on the evidence's own chain, so
+# that what the vault keeps for an address can be asked of the very vault
+# the bridge is bound to. THE DEPOSITS SHE BRINGS OVER HERSELF are the one
+# thing proven from that node: her client plugin makes each proof of the
+# node's blocks and of the node's test beacon chain, and the relay's
+# validator, the relay and the bridge really check it.
 #
 # WHAT THE CHAIN HOLDS is checked from the command line at the same points
 # as before the page was there (side.sh: credited, deposit-again, too-much,
@@ -73,6 +89,14 @@
 # locked vault, or none on the device; the vault's own page beyond the tab
 # that is opened for it; a second address, a wallet brought in; a node
 # built in for a network (Ethereum's own servers are never asked).
+# Of a deposit she brings over herself: a real beacon node (the
+# development node's is a test one, final in half a minute); a relay a
+# sync-committee period or more behind, a deposit more than 128 blocks
+# before what is final, a block whose receipts are more than the client
+# takes in one answer, a proof in more than one transaction (each is the
+# plugin's test, client-plugin/tests/own.rs); a beacon node on another
+# host than her Ethereum node, and so the question about it; an allowance
+# of another amount set to nothing first (three transactions).
 #
 # Every step prints "ok" or "FAIL"; the first failure ends the run.
 set -uo pipefail
