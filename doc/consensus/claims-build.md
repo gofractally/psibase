@@ -4398,25 +4398,51 @@ node asks them is below ("What a check costs a node").
        nobody has signed for yet, as far as this node knows. No harm from that gap was
        shown.
     3. THE STATE OF A SNAPSHOT, from a file and from a peer, whose rows are stored as
-       they come. The two rows of limits, those for services and those for proofs, go
-       each as the snapshot's bytes through the check of the write (the form, the key,
-       the limits), by one function for both loaders (`fork_db::verify_state_limits`):
-       after the rows were read against the checksum the snapshot states, and before
-       anything of the snapshot is the node's. A snapshot that fails is refused as
-       `Snapshot holds limits no block could have written: ` and the words of the
-       check.
-       - A FILE (the node program's `load_snapshot`): the database is as it was
-         (`a_file_whose_state_holds_limits_no_block_could_have_written_is_refused`).
+       they come. Two things of it are asked, by one function for both loaders
+       (`fork_db::verify_state_limits`), after the rows were read against the checksum
+       the snapshot states, and before anything of the snapshot is the node's:
+       - THE TWO ROWS OF LIMITS, those for services and those for proofs, each as the
+         snapshot's bytes through the check of the write (the form, the key, the
+         limits);
+       - THE LIMITS FOR PROOFS THAT ITS CONSENSUS ANNOUNCES (the status row's
+         `consensus`), those in office and those of a change that is pending, each by
+         the rule of a header (2) as a change from the all-zero limits.
+
+       A snapshot that fails is refused as `Snapshot holds limits no block could have
+       written: ` and the words of the check.
+       - A FILE (the node program's `load_snapshot`): the database is as it was, the
+         node's own rows of the file not written
+         (`a_file_whose_state_holds_limits_no_block_could_have_written_is_refused`,
+         `a_file_whose_consensus_announces_limits_no_block_could_have_written_is_refused`).
        - A PEER'S (`ForkDb::apply_snapshot`, after the producers' signatures over the
          checksum and the checksum itself): the node is at the head it had, nothing is
-         recorded, and the rows that came go with the loader, as for a snapshot whose
-         checksum is not the signed one
-         (`a_peers_snapshot_whose_state_holds_limits_no_block_could_have_written_is_refused`).
+         recorded, the snapshot's block is not a block the node holds, and the rows
+         that came go with the loader, as for a snapshot whose checksum is not the
+         signed one
+         (`a_peers_snapshot_whose_state_holds_limits_no_block_could_have_written_is_refused`,
+         `a_peers_snapshot_whose_consensus_announces_limits_no_block_could_have_written_is_refused`).
 
        THE PEER'S WAS NOT HELD WHEN THIS LIST WAS FIRST WRITTEN, and the list said
        "three places" all the same. A node that joined from a peer's snapshot took the
        two rows as they came, and for its state B2a to B2d were the only guard, not
        the second. Found by a reader of the commit that built the file's check.
+
+       THE LIMITS OF THE CONSENSUS WERE NOT ASKED OF A SNAPSHOT WHEN ITS ROWS FIRST
+       WERE. The headers that come with a snapshot are asked where a change ENDS (2),
+       so the limits of a change still pending at a file's block were asked by
+       nothing before the store changed; and nothing holds the status row of a peer's
+       snapshot to the headers that came before it, so its limits were asked by
+       nothing before the node took the snapshot's block for its own. What asked
+       them was the node writing the state as its own ("A node reading its own
+       state", below), of the newest consensus alone. Seen by the two tests before
+       the mend: such a file was refused as the node's own failure (`the state holds
+       limits for proofs that no block could have written: `) after three of the
+       node's own rows of the file were written, and such a snapshot of a peer in the
+       same words after the node held its block. And with only the newest consensus
+       asked, a peer's state whose limits IN OFFICE no block could have written,
+       with a change pending that a block could have written, is TAKEN (seen by the
+       same test with the mend made to ask the newest alone). Found by a reader of
+       the commit that built the file's check.
 
     THE STATUS ROW IS NOT A WAY IN. The limits a state's consensus has in office
     (`consensus.current.wasmConfig` of the status row), with the producers and the
@@ -4463,7 +4489,9 @@ node asks them is below ("What a check costs a node").
     (`header_validation::copy_services`: where a node loads a state, and where the
     database finishes a revision and writes the rows that signatures are checked
     with). The rows of a state that blocks made were each held at the put, so this
-    guards rows that came in by a put of the node's own hand: a snapshot's, a test's.
+    guards rows that came in by a put of the node's own hand: a test's, and a
+    snapshot's as the second guard (the first asks them before anything of the
+    snapshot is kept: 3 above).
     There the failure is THE NODE'S OWN (`Error::Storage`, `the state holds limits
     for proofs that no block could have written: ` and the words): it is no verdict
     on a block, and a block being executed is not called invalid for it. So a node

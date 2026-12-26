@@ -2103,10 +2103,11 @@ under CFT, `ceil(n/3)` under BFT); "State checksum does not match" (the
 "Snapshot holds limits no block could have written: " and the words of
 the check (not of the native node program written in C++: the two rows
 of limits of the state, those for services and those for proofs, by the
-check of a service's write of such a row,
-`fork_db::verify_state_limits`); "Invalid status row in snapshot"; "Wrong
-id in snapshot" (the head of the loaded state must be the block the parts
-named).
+check of a service's write of such a row, and the limits for proofs the
+consensus of its status row announces, in office and pending, by the
+rule of a header; `fork_db::verify_state_limits`); "Invalid status row in
+snapshot"; "Wrong id in snapshot" (the head of the loaded state must be
+the block the parts named).
 
 **A file** (`load_snapshot`, in the order of `load-snapshot.cpp`): the
 header ("Not a snapshot file", "Unexpected snapshot version"); the row

@@ -32,11 +32,27 @@ use psibase::StateSignature;
 /// follow.
 pub const LIMITS_NO_BLOCK_WROTE: &str = "Snapshot holds limits no block could have written: ";
 
-/// THE TWO ROWS OF LIMITS OF A SNAPSHOT'S STATE, those for services and
-/// those for proofs, each as the bytes the snapshot has, through the
-/// check of a service's write of such a row: its form, its key, then the
-/// limits (`native_functions::check_limits`). A state with no such row
-/// has the default of that table, which passes that check.
+/// THE LIMITS OF A SNAPSHOT'S STATE, held to what a block could have
+/// written.
+///
+/// 1. THE TWO ROWS OF LIMITS, those for services and those for proofs,
+///    each as the bytes the snapshot has, through the check of a
+///    service's write of such a row: its form, its key, then the limits
+///    (`native_functions::check_limits`). A state with no such row has
+///    the default of that table, which passes that check.
+/// 2. THE LIMITS FOR PROOFS ITS CONSENSUS ANNOUNCES (the status row's
+///    `consensus`), those in office and those of a change that is
+///    pending, each as a change from the limits a chain starts with
+///    (`header_validation::check_announced_limits`). The headers that
+///    come with a snapshot are asked this where a change ends, so the
+///    limits of a change still pending at the snapshot's block were
+///    asked by nothing; and nothing holds the status row of a peer's
+///    snapshot to the headers that came before it. A node that took such
+///    a state failed later, where it wrote the state as its own
+///    (`header_validation::copy_services`, of the newest consensus
+///    alone), as its own failure and with a part of the snapshot already
+///    its own. A state with no status row has nothing to ask here; each
+///    loader refuses it in its own words.
 ///
 /// The rows of a snapshot are stored as they come, with no write of a
 /// service, from a file (the node program's `load_snapshot`) and from a
@@ -59,6 +75,17 @@ pub fn verify_state_limits(database: &Database) -> Result<()> {
         if let Some(value) = database.kv_get_raw(DbId::Native, &key)? {
             crate::native_functions::verify_wasm_config_row(table, &key, &value)
                 .map_err(|e| Error::msg(format!("{LIMITS_NO_BLOCK_WROTE}{e}")))?;
+        }
+    }
+    if let Some(status) = read_status(database)? {
+        let consensus = &status.consensus;
+        let pending = consensus.next.as_ref().map(|next| &next.consensus);
+        for announced in std::iter::once(&consensus.current).chain(pending) {
+            crate::header_validation::check_announced_limits(
+                &BlockHeaderWasmConfig::default(),
+                &announced.wasmConfig,
+            )
+            .map_err(|words| Error::msg(format!("{LIMITS_NO_BLOCK_WROTE}{words}")))?;
         }
     }
     Ok(())
@@ -1001,9 +1028,10 @@ impl ForkDb {
         let actual_hash =
             build_state_checksum(&self.system_context, &revision)?.with_head_delta(hash.headDelta);
         check(actual_hash == *hash, "State checksum does not match")?;
-        // THE LIMITS OF THE STATE: its two rows of limits are held to
-        // what a block could have written, as those of a file's state
-        // are. The rows were stored as they came. The state is the one
+        // THE LIMITS OF THE STATE: its two rows of limits, and the
+        // limits for proofs its consensus announces, are held to what a
+        // block could have written, as those of a file's state are. The
+        // rows were stored as they came. The state is the one
         // the producers signed by now; whether this node runs code under
         // its limits is the node's own to say, and it says so here,
         // before anything of the snapshot is its own.
