@@ -1,8 +1,9 @@
 use crate::{
-    check_inclusion_proof, get_block_num, inclusion_proof_block, next_sequence,
-    services::{packages, transact},
-    transaction_id, AccountNumber, Action, ActionFormatter, Checksum256, InclusionProof,
-    SchemaFetcher, ServiceSchema, SignedTransaction, SigningHead, Tapos, Transaction,
+    check_inclusion_proof, get_block_num, inclusion_proof_block, key_claim, next_sequence,
+    services::{auth_sig, packages, transact},
+    stored_checker, transaction_id, AccountNumber, Action, ActionFormatter, AnyPrivateKey,
+    CheckedKey, Checkers, Checksum256, Claim, ClaimIds, InclusionProof, SchemaFetcher,
+    ServiceSchema, SignedTransaction, SigningHead, StoredKeys, StoredKeysQuery, Tapos, Transaction,
     TransactionTrace,
 };
 use anyhow::Context;
@@ -269,6 +270,165 @@ pub async fn get_signing_head(
     head_of_reply(status, content_type.as_deref(), &body).context(FAILED)
 }
 
+/// The list a reply of `/common/checkers` gives, or why it gives none
+/// (doc/consensus/claims-build.md, 3.4). There is no other source of the
+/// id a claim names for a key that no auth service stored: a node that
+/// does not give the list there is an error, not a reason to name the
+/// checker's account.
+pub fn checkers_of_reply(
+    status: u16,
+    content_type: Option<&str>,
+    body: &[u8],
+) -> Result<Checkers, anyhow::Error> {
+    const NO_LIST: &str =
+        "the node's /common/checkers does not give the checkers of this chain's keys";
+    if status != 200 {
+        anyhow::bail!(
+            "{NO_LIST} (HTTP {status}: {})",
+            refusal_words(String::from_utf8_lossy(body).trim())
+        );
+    }
+    if content_type != Some("application/octet-stream") {
+        anyhow::bail!(
+            "{NO_LIST} (its reply is {}, not application/octet-stream)",
+            content_type.unwrap_or("of no stated type")
+        );
+    }
+    Checkers::of_bytes(body).map_err(|why| anyhow::anyhow!("{NO_LIST} ({why})"))
+}
+
+/// Reads which code checks each type of key on this chain now
+/// (`GET /common/checkers`), from the node a transaction is then sent to.
+/// Read each time a transaction is formed with a key that no auth service
+/// stored; never kept.
+pub async fn get_checkers(
+    base_url: &Url,
+    client: reqwest::Client,
+) -> Result<Checkers, anyhow::Error> {
+    const FAILED: &str = "Failed to read the checkers of this chain's keys";
+    let response = client
+        .get(base_url.join("common/checkers")?)
+        .send()
+        .await
+        .context(FAILED)?;
+    let status = response.status().as_u16();
+    let content_type = response
+        .headers()
+        .get("Content-Type")
+        .and_then(|ty| ty.to_str().ok())
+        .map(str::to_owned);
+    let body = response.bytes().await.context(FAILED)?;
+    checkers_of_reply(status, content_type.as_deref(), &body).context(FAILED)
+}
+
+/// The body of a reply that is bytes; a refusal is the error, in the
+/// node's words.
+async fn as_bytes(builder: reqwest::RequestBuilder) -> Result<Vec<u8>, anyhow::Error> {
+    let response = builder.send().await?;
+    if response.status() == reqwest::StatusCode::UNAUTHORIZED {
+        return Err(unauthorized(response).await);
+    }
+    if !response.status().is_success() {
+        return Err(refused(response).await);
+    }
+    Ok(response.bytes().await?.to_vec())
+}
+
+/// Reads the keys `auth-sig` holds for each of `accounts`, each key with
+/// the id of its checker, from the service's query service by pql
+/// ([`StoredKeysQuery`]). An account `auth-sig` has no record of gives
+/// nothing. No account: nothing is asked.
+pub async fn get_stored_keys(
+    base_url: &Url,
+    client: &reqwest::Client,
+    accounts: &[AccountNumber],
+) -> Result<Vec<StoredKeys>, anyhow::Error> {
+    const FAILED: &str = "Failed to read the keys `auth-sig` holds for the accounts that sign";
+    if accounts.is_empty() {
+        return Ok(vec![]);
+    }
+    let service = auth_sig::SERVICE.url(base_url)?;
+    let schema = as_bytes(client.get(service.join("pql-schema")?))
+        .await
+        .context(FAILED)?;
+    let query = StoredKeysQuery::of_schema(&schema).context(FAILED)?;
+    let mut stored = Vec::new();
+    for account in accounts {
+        let answer = as_bytes(
+            client
+                .post(service.join("pql")?)
+                .header("Content-Type", "application/octet-stream")
+                .body(query.request(*account).context(FAILED)?),
+        )
+        .await
+        .context(FAILED)?;
+        stored.extend(query.read(*account, &answer).context(FAILED)?);
+    }
+    Ok(stored)
+}
+
+/// Reads, from the node a transaction is then sent to, the id each of
+/// `keys` names in its claim, and gives the keys as they sign
+/// ([`crate::sign_transaction`]). `accounts` are the accounts the keys
+/// sign for: a key `auth-sig` holds for one of them takes the id stored
+/// with it; any other takes the id of the code its type's checker account
+/// holds now (`/common/checkers`, asked only if such a key is there).
+/// Called each time a transaction is formed. No key: nothing is read.
+///
+/// A node that does not answer either reading is an error: nothing falls
+/// back to a checker account's number.
+pub async fn get_checked_keys(
+    base_url: &Url,
+    client: &reqwest::Client,
+    keys: &[AnyPrivateKey],
+    accounts: &[AccountNumber],
+) -> Result<Vec<CheckedKey>, anyhow::Error> {
+    let public: Vec<Vec<u8>> = keys.iter().map(|key| key.public_key()).collect();
+    Ok(get_claim_ids(base_url, client, &public, accounts)
+        .await?
+        .keys(keys)?)
+}
+
+/// The same for a program that holds its keys some other way (a
+/// [`crate::Signer`]): the claim of each of `keys`, public keys, in their
+/// order. No key: nothing is read.
+pub async fn get_key_claims(
+    base_url: &Url,
+    client: &reqwest::Client,
+    keys: &[Vec<u8>],
+    accounts: &[AccountNumber],
+) -> Result<Vec<Claim>, anyhow::Error> {
+    let ids = get_claim_ids(base_url, client, keys, accounts).await?;
+    keys.iter()
+        .map(|key| Ok(key_claim(ids.checker_of(key)?, key)))
+        .collect()
+}
+
+/// What the node says of the ids the claims of `keys` (public keys) name,
+/// `accounts` being the accounts they are keys of: the one reading both
+/// functions above are made of.
+async fn get_claim_ids(
+    base_url: &Url,
+    client: &reqwest::Client,
+    keys: &[Vec<u8>],
+    accounts: &[AccountNumber],
+) -> Result<ClaimIds, anyhow::Error> {
+    if keys.is_empty() {
+        return Ok(ClaimIds::new(Checkers::default(), vec![]));
+    }
+    let stored = get_stored_keys(base_url, client, accounts).await?;
+    let mut none_stored = false;
+    for key in keys {
+        none_stored |= stored_checker(key, &stored)?.is_none();
+    }
+    let checkers = if none_stored {
+        get_checkers(base_url, client.clone()).await?
+    } else {
+        Checkers::default()
+    };
+    Ok(ClaimIds::new(checkers, stored))
+}
+
 /// The value of a tool's option that gives the life of its hash-mode
 /// transactions in seconds after the head block's time: 1 to
 /// [`Tapos::HASH_SIGN_AHEAD_SECONDS`]. More is refused, with the limit
@@ -424,17 +584,22 @@ where
     }
 }
 
-/// Reads the node's head, has `make` build and sign a transaction for it,
-/// and pushes it to the same node, waiting until it is final
-/// ([`push_transaction`]) or, with `optimistic`, in a block. Signs again
-/// once if the node says the expiration is outside its window
-/// ([`with_one_resign`]).
+/// Reads the node's head and the ids the claims of `keys` name
+/// ([`get_checked_keys`]; `accounts` are the accounts the keys sign for), has
+/// `make` build and sign a transaction for them, and pushes it to the same
+/// node, waiting until it is final ([`push_transaction`]) or, with
+/// `optimistic`, in a block. Signs again once if the node says the
+/// expiration is outside its window ([`with_one_resign`]). A transaction
+/// refused because the code a claim names is gone or is no longer the
+/// key's checker is refused: nothing signs again for that.
 ///
 /// What an online tool uses: nothing is signed before the moment it is
 /// sent, so a hash-mode transaction's few seconds are not spent waiting.
 pub async fn push_at_head<'a, F, M>(
     base_url: &Url,
     client: &reqwest::Client,
+    keys: &[AnyPrivateKey],
+    accounts: &[AccountNumber],
     make: M,
     optimistic: bool,
     fmt: TraceFormat,
@@ -444,12 +609,14 @@ pub async fn push_at_head<'a, F, M>(
 ) -> Result<(), anyhow::Error>
 where
     F: SchemaFetcher + 'a,
-    M: Fn(&SigningHead) -> Result<SignedTransaction, anyhow::Error>,
+    M: Fn(&SigningHead, &[CheckedKey]) -> Result<SignedTransaction, anyhow::Error>,
 {
     let make = &make;
     with_one_resign(move || async move {
+        // The head last: its few seconds are not spent on the other reading.
+        let keys = get_checked_keys(base_url, client, keys, accounts).await?;
         let head = get_signing_head(base_url, client.clone()).await?;
-        let packed = psio::to_pssz(&make(&head)?);
+        let packed = psio::to_pssz(&make(&head, &keys)?);
         let wait_for = if optimistic {
             PUSH_LEVEL_BLOCK
         } else {

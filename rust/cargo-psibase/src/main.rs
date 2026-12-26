@@ -454,10 +454,35 @@ struct SigArgs {
     #[clap(short = 's', long, value_name = "KEY")]
     sign: Vec<String>,
 
+    /// An account a signing key is a key of, besides the sender
+    /// (`psibase`'s `--key-of`; may be given more than once)
+    #[clap(long, value_name = "ACCOUNT")]
+    #[arg(value_parser = AccountNumber::from_exact)]
+    key_of: Vec<AccountNumber>,
+
     /// Stages transactions instead of executing them immediately
     #[clap(long, value_name = "ACCOUNT")]
     #[arg(value_parser = AccountNumber::from_exact)]
     proposer: Option<AccountNumber>,
+}
+
+impl SigArgs {
+    /// These options as `psibase` takes them. `psibase` forms and signs
+    /// the transactions; this program signs nothing, and gives on what it
+    /// was given.
+    fn for_psibase(&self) -> Vec<String> {
+        let mut options = Vec::new();
+        for key in &self.sign {
+            options.extend(["--sign".to_string(), key.clone()]);
+        }
+        for account in &self.key_of {
+            options.extend(["--key-of".to_string(), account.to_string()]);
+        }
+        if let Some(proposer) = &self.proposer {
+            options.extend(["--proposer".to_string(), proposer.to_string()]);
+        }
+        options
+    }
 }
 
 #[derive(Parser, Debug)]
@@ -2001,12 +2026,7 @@ async fn install(
     let mut command = std::process::Command::new(&args.psibase);
 
     command.arg("install");
-    for key in &opts.sig_args.sign {
-        command.args(["--sign", key]);
-    }
-    if let Some(proposer) = &opts.sig_args.proposer {
-        command.args(["--proposer", &proposer.to_string()]);
-    }
+    command.args(opts.sig_args.for_psibase());
     if let Some(api) = &opts.api {
         command.args(["--api", api.as_str()]);
     }
@@ -2171,6 +2191,54 @@ mod polyfill_build {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_signing_options_are_given_on_to_psibase() {
+        // `psibase` reads the record of each account a key is a key of
+        // for the id of the code that checks the key
+        // (doc/consensus/claims-build.md, 3.4): an account named here
+        // must reach it, or the key is signed for as a key no account
+        // holds.
+        let args = Args::try_parse_from([
+            "cargo-psibase",
+            "install",
+            "--sign",
+            "a.pem",
+            "--key-of",
+            "prod",
+            "--sign",
+            "b.pem",
+            "--key-of",
+            "alice",
+            "--proposer",
+            "bob",
+        ])
+        .unwrap();
+        let Command::Install(install) = args.command else {
+            panic!("not an install");
+        };
+        assert_eq!(
+            install.sig_args.for_psibase(),
+            [
+                "--sign",
+                "a.pem",
+                "--sign",
+                "b.pem",
+                "--key-of",
+                "prod",
+                "--key-of",
+                "alice",
+                "--proposer",
+                "bob"
+            ]
+        );
+
+        let args = Args::try_parse_from(["cargo-psibase", "install"]).unwrap();
+        let Command::Install(install) = args.command else {
+            panic!("not an install");
+        };
+        assert_eq!(install.sig_args.for_psibase(), Vec::<String>::new());
+    }
 
     #[test]
     fn the_polyfill_is_the_same_bytes_from_any_directory() {
