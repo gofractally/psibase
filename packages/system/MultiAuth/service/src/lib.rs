@@ -2019,7 +2019,12 @@ pub mod service {
 
     /// Every approving seat of a set: its Approve members that are
     /// accounts, each once, and its keys (a key is always an approver).
-    /// The seats `validate` counts toward `needed`.
+    /// FOR A STORED RECORD these are the seats `validate` counts toward
+    /// `needed`: it lets no member in twice. A DEFINER'S ANSWER is never
+    /// seen by `validate` (`read::set_of` takes it as it is): an account
+    /// it names twice is one seat here and a key it names twice is two,
+    /// while the direct path (`claims_meet`) counts every Approve entry of
+    /// the answer.
     fn approving_seats(set: &MemberSet) -> usize {
         let keys = set
             .members
@@ -2029,10 +2034,25 @@ pub mod service {
         set.approvers().len() + keys
     }
 
-    /// Whether the accounts a walk found may act for `sender`:
-    /// `authorizers` are those transact's walk of who stands behind whom
-    /// found behind the requester of a `runAs`, or the staged-transaction
-    /// service's walk behind the accounts that accepted.
+    /// Whether the accounts a walk found may act for `sender`.
+    ///
+    /// WHO ASKS, and what `authorizers` are:
+    /// - transact's walk of who stands behind whom (`check_auth`, in both
+    ///   builds of transact): the members of this account behind which the
+    ///   walk found the requester of a `runAs`, or the accounts that an
+    ///   `isAuth` was given. The answers of both change with the rule
+    ///   below.
+    /// - the staged-transaction service's policy, at its four call places:
+    ///   `does_auth` where a staged transaction is accepted and where one
+    ///   is executed, with the accounts it found those who accepted to
+    ///   stand behind (this account too, where it accepted); `does_reject`
+    ///   (it asks `isRejectSys`) where one is proposed, with nobody, and
+    ///   where one is rejected, the same with those who rejected.
+    /// - auth-delg, for an account that this account owns and that stands
+    ///   behind the question itself: with this account alone.
+    /// - `psibase::auth::is_auth`, by which a service asks about an
+    ///   account for one of its own actions (a query, with the one account
+    ///   that signed in: those answers do not change).
     ///
     /// FROM A WALK AT MOST ONE SEAT IS COUNTED. The answer is yes only
     /// where
@@ -2052,19 +2072,39 @@ pub mod service {
     /// The reason: a walk cannot tell two acts of two people from one act
     /// of one person behind two members (an account that a member owns).
     ///
-    /// So an account that needs two or more is acted for only (i) by its
-    /// own transaction with enough keys (`checkAuthSys`: one key, one
-    /// member) or (ii) by its own proposal, which its members approve one
-    /// by one (`propose`, `approve`, `sendPreApproved`).
+    /// So, BY THIS SERVICE'S ANSWERS, an account that needs two or more is
+    /// acted for only (i) by its own transaction with enough keys
+    /// (`checkAuthSys`: one key, one member) or (ii) by its own proposal,
+    /// which its members approve one by one (`propose`, `approve`,
+    /// `sendPreApproved`). (Not every road asks this service: transact
+    /// puts no question to an auth service where the requester of a
+    /// `runAs` is the account itself, the base account of a sub-account or
+    /// the account's auth service, and a service with the privilege calls
+    /// as any sender. Those are the chain's rules.)
     ///
     /// WHAT THIS TAKES AWAY (gofractally/psibase#3339): through the
     /// staged-transaction service the acceptances of several members no
-    /// longer add up for an account that needs two or more (its policy,
-    /// `does_auth` and `does_reject`, puts those it found behind whoever
-    /// responded to this service). The account's own proposals are the
-    /// road: it accepts a staged transaction by a proposal of its own, and
-    /// a change of its control, which its own acceptance is not enough
-    /// for, it makes by a proposal of its own and not by a staged one.
+    /// longer add up for an account that needs two or more (its policy
+    /// puts the accounts it found the responders to stand behind to this
+    /// service, and they are one seat). The account's own proposals are the
+    /// road: it accepts a staged transaction by a proposal of its own. A
+    /// change of its control, which its own acceptance is not enough for,
+    /// is run by no acceptances WHERE `control` IS TWO OR MORE: that one
+    /// it makes by a proposal of its own and not by a staged transaction.
+    /// Where `control` is one, one member's acceptance still runs it.
+    ///
+    /// WHAT IS LOST WITH IT, and nobody is told:
+    /// - a member who accepts gets no word. `accept` returns clean and
+    ///   nothing runs; `execute` aborts with "Authorization for <account>
+    ///   failed", which does not say that the account needs a proposal of
+    ///   its own.
+    /// - an account owned through auth-delg by an account that needs two
+    ///   or more, and an account that has one for a member, lose the same:
+    ///   what that account's members accept does not add up to its word
+    ///   there either.
+    /// - the staged-transaction service's own description still promises
+    ///   "the combined authorization of multiple other accounts" (not
+    ///   changed here; in gofractally/psibase#3339).
     #[action]
     fn isAuthSys(
         sender: AccountNumber,
@@ -2105,8 +2145,8 @@ pub mod service {
     /// - with that one seat taken away, fewer approving seats are left
     ///   than the number asked (`needed_for_method`: the larger of the two
     ///   where no method is named). The seats are EVERY approving seat of
-    ///   the record, its keys included (`approving_seats`): the ones
-    ///   `validate` counts toward `needed`.
+    ///   the record, its keys included (`approving_seats`, which says what
+    ///   they are for a stored record and for a definer's answer).
     ///
     /// (Weighed against the accounts alone, an account of one account and
     /// one key that needs two "rejected" whatever was staged for it with
