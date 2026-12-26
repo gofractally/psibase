@@ -410,21 +410,15 @@ impl ExecutionContext {
         tc: &TransactionContext,
         ac: ActionContext,
         entry: EntryPoint,
-        name: Option<&str>,
     ) -> (ActionContext, Result<()>) {
         let started = tc.tracing.then(std::time::Instant::now);
         let stack = tc.remaining_stack.get();
         // What the entry is given (`doc/consensus/host-api.md`, section 3):
         // an action's three words, and its arguments where the instance's
-        // `psibase_alloc` makes room for them. An export entered by name
-        // is x-http's `recv` or `close`, which take their bytes the same
-        // way.
-        let entry = match name {
-            Some("recv") => EntryPoint::Recv,
-            Some("close") => EntryPoint::Close,
-            _ => entry,
-        };
-        let name = name.filter(|name| !matches!(*name, "recv" | "close"));
+        // `psibase_alloc` makes room for them. x-http's `recv` and
+        // `close` take their bytes the same way. A code is entered by an
+        // entry point and by nothing else: no export is entered by a name
+        // given as text.
         let words = [
             ac.action.sender.value,
             ac.action.service.value,
@@ -444,34 +438,31 @@ impl ExecutionContext {
                 .get()
                 .or_else(|| self.cache.is_for_claims().then_some(0))
         };
-        let enter_instance = |instance: &mut Instance<NativeFunctions>| match name {
-            Some(name) => instance.call_void(name),
-            None => {
-                let ptr = if args.is_empty() {
-                    0
-                } else {
-                    if !instance.has_entry(EntryPoint::Alloc) {
-                        return Err(no_alloc());
+        let enter_instance = |instance: &mut Instance<NativeFunctions>| {
+            let ptr = if args.is_empty() {
+                0
+            } else {
+                if !instance.has_entry(EntryPoint::Alloc) {
+                    return Err(no_alloc());
+                }
+                // An index service pays for the bytes of its action
+                // as it is given them (`index_gas::HOST_BYTE` each),
+                // as it pays for the bytes of any answer.
+                // (a thread that counts no gas has no fuel set)
+                if let (true, Some(left)) =
+                    (index_service && tc.fuel.get().is_some(), instance.fuel())
+                {
+                    let cost = (args.len() as u64).saturating_mul(crate::index_gas::HOST_BYTE);
+                    instance.set_fuel(left.saturating_sub(cost));
+                    if left < cost {
+                        return Err(out_of_gas());
                     }
-                    // An index service pays for the bytes of its action
-                    // as it is given them (`index_gas::HOST_BYTE` each),
-                    // as it pays for the bytes of any answer.
-                    // (a thread that counts no gas has no fuel set)
-                    if let (true, Some(left)) =
-                        (index_service && tc.fuel.get().is_some(), instance.fuel())
-                    {
-                        let cost = (args.len() as u64).saturating_mul(crate::index_gas::HOST_BYTE);
-                        instance.set_fuel(left.saturating_sub(cost));
-                        if left < cost {
-                            return Err(out_of_gas());
-                        }
-                    }
-                    let ptr = instance.alloc(args.len() as u32)?;
-                    placed(instance.memory_mut(), ptr, &args)?;
-                    ptr
-                };
-                instance.enter(entry, &entry_args(entry, words, ptr, args.len()))
-            }
+                }
+                let ptr = instance.alloc(args.len() as u32)?;
+                placed(instance.memory_mut(), ptr, &args)?;
+                ptr
+            };
+            instance.enter(entry, &entry_args(entry, words, ptr, args.len()))
         };
 
         let active = self.active.get();
@@ -506,32 +497,29 @@ impl ExecutionContext {
             if let Some(fuel) = given() {
                 cx.set_fuel(fuel);
             }
-            let outcome = cx.run(stack, |cx| match name {
-                Some(name) => cx.call_void(name),
-                None => {
-                    let ptr = if args.is_empty() {
-                        0
-                    } else {
-                        if !cx.has_entry(EntryPoint::Alloc) {
-                            return Err(no_alloc());
-                        }
-                        // (the stack `run` set is the callee's whole
-                        // budget: the entry's one charge covers this)
-                        let ptr = enter_alloc(cx, args.len() as u32)?;
-                        let mut memory = cx.memory();
-                        memory
-                            .copy_to(
-                                psizam::engine::Span {
-                                    ptr,
-                                    len: args.len() as u32,
-                                },
-                                &args,
-                            )
-                            .map_err(|_| outside_memory())?;
-                        ptr
-                    };
-                    cx.enter(entry, &entry_args(entry, words, ptr, args.len()))
-                }
+            let outcome = cx.run(stack, |cx| {
+                let ptr = if args.is_empty() {
+                    0
+                } else {
+                    if !cx.has_entry(EntryPoint::Alloc) {
+                        return Err(no_alloc());
+                    }
+                    // (the stack `run` set is the callee's whole
+                    // budget: the entry's one charge covers this)
+                    let ptr = enter_alloc(cx, args.len() as u32)?;
+                    let mut memory = cx.memory();
+                    memory
+                        .copy_to(
+                            psizam::engine::Span {
+                                ptr,
+                                len: args.len() as u32,
+                            },
+                            &args,
+                        )
+                        .map_err(|_| outside_memory())?;
+                    ptr
+                };
+                cx.enter(entry, &entry_args(entry, words, ptr, args.len()))
             });
             if tc.fuel.get().is_some() {
                 tc.fuel.set(cx.fuel());
@@ -772,7 +760,7 @@ impl ExecutionContext {
         tc: &TransactionContext,
         ac: ActionContext,
     ) -> (ActionContext, Result<()>) {
-        self.run(tc, ac, EntryPoint::ProcessTransaction, None)
+        self.run(tc, ac, EntryPoint::ProcessTransaction)
     }
 
     pub fn exec_called(
@@ -793,7 +781,7 @@ impl ExecutionContext {
                 )),
             )
         } else {
-            self.run(tc, ac, EntryPoint::Called, None)
+            self.run(tc, ac, EntryPoint::Called)
         };
         self.on_transfer_control(tc);
         result
@@ -804,18 +792,20 @@ impl ExecutionContext {
         tc: &TransactionContext,
         ac: ActionContext,
     ) -> (ActionContext, Result<()>) {
-        self.run(tc, ac, EntryPoint::Serve, None)
+        self.run(tc, ac, EntryPoint::Serve)
     }
 
-    /// A callback named by the caller: like an entry point it takes nothing
-    /// and returns nothing.
-    pub fn exec(
+    /// A socket's message or its end (`TransactionContext::exec_export`,
+    /// which takes no other entry point and is this function's one
+    /// caller: it is the crate's own): entered as every entry point is,
+    /// with the action's bytes where `psibase_alloc` placed them.
+    pub(crate) fn exec_export(
         &self,
         tc: &TransactionContext,
         ac: ActionContext,
-        name: &str,
+        entry: EntryPoint,
     ) -> (ActionContext, Result<()>) {
-        self.run(tc, ac, EntryPoint::Called, Some(name))
+        self.run(tc, ac, entry)
     }
 }
 

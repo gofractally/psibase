@@ -10341,13 +10341,21 @@ fn the_code_a_service_asks_is_held_to_the_budget_of_one_claim() {
 /// entered by anything else. `TransactionContext::exec_export` is the
 /// function a socket's message and its end are run by (`recv`, `close`).
 ///
-/// THE RED FORM (reading-3 T1): today it takes the NAME of an export as
-/// text, and a name that is no entry point is entered as a function that
-/// takes nothing, under the limits for services: an entry the floor was
-/// not taken over. Every export of this module traps where it is entered,
-/// so "entered" is seen.
+/// It took the NAME of an export as text, and a name that is no entry
+/// point was entered as a function that takes nothing, under the limits
+/// for services: an entry the floor was not taken over (this test's first
+/// form gave it the name `other` of the module below, and the code was
+/// entered). IT TAKES AN ENTRY POINT NOW, AS EVERY FUNCTION THAT BEGINS A
+/// RUN DOES, so no name can be given to the node at all, and the export
+/// `other` is one nothing can enter. Of the entry points it enters the two
+/// a socket causes; each of the others has a function of its own and is
+/// refused here, before anything is prepared, as the node's own mistake
+/// (`Error::Engine`: it says nothing of a code or of a block). Every
+/// export of this module traps where it is entered, so "entered" is seen.
 #[test]
 fn a_code_is_entered_by_an_entry_point_and_by_no_other_name() {
+    use psinode_native::transaction_context::NOT_A_SOCKETS_ENTRY;
+    use psizam::engine::EntryPoint;
     const ENTERED: &str = "wasm trap: wasm `unreachable` instruction executed";
     let module = wat::parse_str(
         r#"(module
@@ -10361,29 +10369,38 @@ fn a_code_is_entered_by_an_entry_point_and_by_no_other_name() {
     .unwrap();
     let chain =
         Chain::with("entered-by-name", None, &module).unwrap_or_else(|e| panic!("genesis: {e}"));
-    let enter = |name: &str| -> Option<String> {
+    let enter = |entry: EntryPoint| -> Option<psinode_native::Error> {
         let bc = chain.block();
         let tc = TransactionContext::new(&bc, Rc::new(SignedTransaction::default()), DbMode::rpc());
         let _session = bc.db.start_write(chain.writer.clone()).unwrap();
         tc.exec_export(
-            name,
+            entry,
             Action {
                 sender: AccountNumber::default(),
                 service: conf(),
-                method: MethodNumber::from(name),
+                method: MethodNumber::from(entry.name()),
                 rawData: Vec::new(),
             },
         )
         .err()
-        .map(|e| e.what())
     };
-    // The two entries of a run that a socket causes are entered
-    assert_eq!(enter("recv").as_deref(), Some(ENTERED));
-    assert_eq!(enter("close").as_deref(), Some(ENTERED));
-    // A NAME THAT IS NO ENTRY POINT is not
-    assert_ne!(
-        enter("other").as_deref(),
-        Some(ENTERED),
-        "the code was entered by `other`, which is no entry point of the engine"
-    );
+    for entry in EntryPoint::ALL {
+        let error = enter(entry).expect("every export traps, and the others are refused");
+        if matches!(entry, EntryPoint::Recv | EntryPoint::Close) {
+            // The two entries of a run that a socket causes are entered
+            assert_eq!(error.what(), ENTERED, "{}", entry.name());
+        } else {
+            // EVERY OTHER ENTRY POINT is refused here, and nothing of the
+            // code is entered: `called`, which this module exports, too
+            assert_eq!(
+                error.what(),
+                format!("{}{NOT_A_SOCKETS_ENTRY}", entry.name())
+            );
+            assert!(
+                matches!(error, psinode_native::Error::Engine(_)),
+                "{}: the node's own mistake, of the kind that says nothing of a block: {error:?}",
+                entry.name()
+            );
+        }
+    }
 }

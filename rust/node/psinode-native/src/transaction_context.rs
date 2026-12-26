@@ -105,6 +105,12 @@ pub fn run_over() -> Error {
 /// (`TransactionContext::count_call`, and the node's pool of instances).
 pub const NO_ROOM_FOR_CODE: &str = "exceeded maximum number of running services";
 
+/// What [`TransactionContext::exec_export`] refuses an entry point with
+/// that is not the entry of a run a socket causes, after the entry
+/// point's name. The node's own mistake, and of that class
+/// (`Error::Engine`): no code decides it, and it says nothing of a block.
+pub const NOT_A_SOCKETS_ENTRY: &str = " is not the entry of a run that a socket causes";
+
 /// How many codes one execution under `limits` may enter where the limit
 /// is these limits' own (`ServiceCount::Verify`, `ServiceCount::Node`, a
 /// service's call in the run mode `verify`, the other run modes inside a
@@ -164,18 +170,36 @@ pub fn check_room_for_claimed_code(limits: &WasmConfigRow) -> Result<()> {
 /// the function a module's start section names, its export `start`,
 /// `psibase_alloc` for the entry's arguments. A run that enters them
 /// still has to enter its entry.
-fn entries_under(table: nt::NativeTable) -> &'static [EntryPoint] {
-    if table == nt::PROOF_WASM_CONFIG_TABLE {
-        &[EntryPoint::Called]
-    } else {
-        &[
-            EntryPoint::ProcessTransaction,
-            EntryPoint::Called,
-            EntryPoint::Serve,
-            EntryPoint::Recv,
-            EntryPoint::Close,
-        ]
+///
+/// THE SET IS THE SET OF RUNS BY CONSTRUCTION. A code is entered by an
+/// entry point of the engine and by nothing else: every function of the
+/// node that begins a run names its `EntryPoint`, none takes the name of
+/// an export as text. (The engine has a function that enters an export
+/// by its name, `Instance::call_void`, which its own tests and scenarios
+/// use. This crate calls it nowhere.) And this is asked of every entry
+/// point there is ([`entries_under`] goes over `EntryPoint::ALL`), with
+/// no arm for "the rest": an entry point added to the engine does not
+/// compile here until it is said what it is to the runs of each table.
+fn enters_a_run_under(entry: EntryPoint, table: nt::NativeTable) -> bool {
+    match entry {
+        // entered besides the entry of a run
+        EntryPoint::Start | EntryPoint::Alloc => false,
+        // the check of a claim, a question in the run mode `verify`, an
+        // action outside a transaction, every call of a service
+        EntryPoint::Called => true,
+        // a transaction; a request; a socket's message and its end
+        EntryPoint::ProcessTransaction
+        | EntryPoint::Serve
+        | EntryPoint::Recv
+        | EntryPoint::Close => table != nt::PROOF_WASM_CONFIG_TABLE,
     }
+}
+
+/// The entry points [`enters_a_run_under`] names for `table`.
+fn entries_under(table: nt::NativeTable) -> impl Iterator<Item = EntryPoint> {
+    EntryPoint::ALL
+        .into_iter()
+        .filter(move |entry| enters_a_run_under(*entry, table))
 }
 
 /// THE FLOOR OF `max_stack_bytes` IN THE LIMITS OF A TABLE
@@ -196,7 +220,6 @@ fn entries_under(table: nt::NativeTable) -> &'static [EntryPoint] {
 /// `recv` and `close` share and `called` is above.
 pub fn stack_floor(table: nt::NativeTable) -> u32 {
     entries_under(table)
-        .iter()
         .map(|entry| {
             // (`the_engines_entry_points_are_admissions`, in the engine)
             psizam::admission::least_stack_of_entry(entry.name())
@@ -1370,7 +1393,27 @@ impl TransactionContext {
         self.finish_root(ac, result)
     }
 
-    pub fn exec_export(&self, name: &str, action: Action) -> Result<()> {
+    /// A RUN THAT A SOCKET CAUSES: its message (`recv`) or its end
+    /// (`close`), in the service the action names. The entry is an entry
+    /// point of the engine, not the name of an export: a code is entered
+    /// by nothing else, so the entries the floor of the stack is taken
+    /// over are the entries of every run ([`stack_floor`]). The other
+    /// entry points each have a function of their own and are refused
+    /// here ([`NOT_A_SOCKETS_ENTRY`]), before anything is prepared.
+    pub fn exec_export(&self, entry: EntryPoint, action: Action) -> Result<()> {
+        match entry {
+            EntryPoint::Recv | EntryPoint::Close => {}
+            EntryPoint::Start
+            | EntryPoint::Called
+            | EntryPoint::Serve
+            | EntryPoint::ProcessTransaction
+            | EntryPoint::Alloc => {
+                return Err(Error::Engine(format!(
+                    "{}{NOT_A_SOCKETS_ENTRY}",
+                    entry.name()
+                )));
+            }
+        }
         self.prepare(nt::TRANSACTION_WASM_CONFIG_TABLE, ServiceCount::Node)?;
         let db = &self.block_context.db;
         let service = action.service;
@@ -1380,7 +1423,7 @@ impl TransactionContext {
             .and_then(|()| self.get_execution_context(service))
         {
             Ok(ec) => {
-                let (ac, result) = ec.exec(self, ac, name);
+                let (ac, result) = ec.exec_export(self, ac, entry);
                 (ac, result.and_then(|()| self.fail_if_told()))
             }
             Err(e) => (ac, Err(e)),

@@ -4168,6 +4168,20 @@ node asks them is below ("What a check costs a node").
       of that name is held to: THE ONE DEFINITION. (The engine has the types a second
       time, to enter with; `the_engines_entry_points_are_admissions` holds them to
       admission's, name by name.) No figure of the floor is written in the node.
+    - THE ENTRIES THE FLOOR IS TAKEN OVER ARE THE ENTRIES OF EVERY RUN, BY
+      CONSTRUCTION. A code is entered by an entry point of the engine and by nothing
+      else: every function of the node that begins a run names its entry point, and
+      none takes the name of an export as text. (One did: the function a socket's
+      message and its end are run by, `TransactionContext::exec_export`, entered any
+      name it was given as a function that takes nothing, which costs 16 at the least,
+      under the limits for services. Its four callers gave it `recv` or `close`. It
+      takes an entry point now, and refuses every one but those two as the node's own
+      mistake: `a_code_is_entered_by_an_entry_point_and_by_no_other_name`.) And which
+      entry points begin a run under which table is asked of EVERY entry point there
+      is, with no case for "the rest" (`transaction_context::enters_a_run_under`): an
+      entry point added to the engine does not compile until that is said. (The engine
+      itself still has a function that enters an export by its name, for its own tests
+      and scenarios; the node program calls it nowhere, and nothing but that holds it.)
     - What the node enters BESIDES the entry does not lower the floor: the function a
       module's start section names (16 at the least), its export `start` (24),
       `psibase_alloc` for the entry's arguments (20). A run that enters them still has
