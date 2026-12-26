@@ -165,13 +165,15 @@ namespace LocalService
    /// and described in psibase/UiEvent.hpp. This service runs once per
    /// connection and once per message from the client, never per event.
    ///
-   /// A socket that sends no token (and was not opened with a credential
-   /// in the request) reads as nobody: public events only. That is what an
-   /// app's page gets if it opens one itself, since a page has no token.
-   /// This host's session cookie, an account's or a guest's, is no
-   /// credential on a request that names another host's origin
-   /// (`sessionUser`, HttpServerRequest.hpp): a browser sends it with a
-   /// socket that any page of the network opens.
+   /// WHO A SOCKET IS comes from its `token` messages and from nothing
+   /// else. Nothing of the request that opens the socket is read for it:
+   /// not this host's session cookie, an account's or a guest's, which a
+   /// browser sends with a socket that a page of any host of the network
+   /// opens (gofractally/psibase#3386), and not a token in the
+   /// Authorization header. So a socket that reads as somebody holds that
+   /// somebody's token. A socket that has sent no token reads as nobody:
+   /// public events only. That is what an app's page gets if it opens one
+   /// itself, since a page has no token.
    /// What an app may read of the user's services is decided by the
    /// supervisor, which owns the signed-in socket.
    ///

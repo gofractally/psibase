@@ -4,7 +4,6 @@
 #include <psibase/dispatch.hpp>
 #include <services/local/XDb.hpp>
 #include <services/local/XHttp.hpp>
-#include <services/system/HttpServerRequest.hpp>
 #include <services/system/RTransact.hpp>
 
 using namespace psibase;
@@ -13,15 +12,6 @@ using namespace SystemService;
 
 namespace
 {
-   bool chainIsBooted()
-   {
-      auto mode   = KvMode::read;
-      auto prefix = std::span<const char>();
-      auto native = Native::Tables{to<XDb>().open(DbId::native, prefix, mode), mode};
-      auto row    = native.open<StatusTable>().get({});
-      return row && row->head;
-   }
-
    HttpReply text(HttpStatus status, std::string_view msg)
    {
       return HttpReply{.status = status, .contentType = "text/html", .body{msg.begin(), msg.end()}};
@@ -110,38 +100,25 @@ auto XEvents::serveSys(const HttpRequest& request, std::optional<std::int32_t> s
       result.headers = {{"Upgrade", "websocket"}};
       return result;
    }
-   // A page of another site must not be able to read what the signed-in
-   // account may see: a browser sends the session with any WebSocket.
+   // A page of another site opens no socket here. A page of one of this
+   // network's hosts does, and so does a client that names no origin.
    if (request.getHeader("origin") && allowCorsSubdomains(request).empty())
       return text(HttpStatus::badRequest, "Cross-origin request refused");
 
-   // Who is asking is decided here and nowhere else.
-   AccountNumber user;
-   bool          guest = false;
-   if (chainIsBooted())
-   {
-      // A page of another host of this network passes the check above, and
-      // a browser sends this host's cookie with its socket. That cookie
-      // says nothing at all: not an account (sessionUser), and by the same
-      // judgement (a token in a header, or no other host's origin named)
-      // not a guest the node knows.
-      auto session = to<RTransact>().getSession(request);
-      auto asking  = http_detail::sessionUser(session.user, session.bearer, request);
-      if (asking)
-         user = *asking;
-      else if (session.bearer || !http_detail::crossOrigin(request))
-         guest = !session.guest.empty();
-   }
-
+   // NOTHING OF THIS REQUEST SAYS WHO THE SOCKET IS. No session is read
+   // here: not the host's cookie, which a browser sends with a socket that
+   // a page of any host of the network opens (gofractally/psibase#3386),
+   // and not a token in the Authorization header. Every socket opens as
+   // nobody, and the one road to being somebody is a `token` message
+   // (recv). So a socket that reads as somebody holds that somebody's
+   // token, and the token can be looked at again while the socket is open
+   // (gofractally/psibase#2817): somebody taken from this request would
+   // be kept for as long as the socket lives.
    to<XHttp>().accept(*socket, *reply);
    auto table = open<EventSocketTable>();
    PSIBASE_SUBJECTIVE_TX
    {
-      table.put({.socket  = *socket,
-                 .user    = user,
-                 .host    = request.host,
-                 .filters = {},
-                 .guest   = guest});
+      table.put({.socket = *socket, .host = request.host});
       to<XHttp>().setCallback(*socket, MethodNumber{"recv"}, MethodNumber{"close"});
    }
    return {};
