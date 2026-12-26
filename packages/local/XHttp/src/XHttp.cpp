@@ -21,7 +21,11 @@ namespace
       std::int32_t                              socket;
       psibase::AccountNumber                    owner;
       std::optional<std::vector<AccountNumber>> prevOwners;
-      PSIO_REFLECT(TempPendingRequestRow, socket, owner, prevOwners)
+      // The request carried a sign-in token that was passed over: its
+      // reply says so (signPassedOver). As in HeldRequestRow, which this
+      // row becomes while the reply is kept back.
+      std::optional<bool> tokenPassedOver;
+      PSIO_REFLECT(TempPendingRequestRow, socket, owner, prevOwners, tokenPassedOver)
    };
    using TempPendingRequestTable =
        psibase::Table<TempPendingRequestRow, &TempPendingRequestRow::socket>;
@@ -168,10 +172,190 @@ namespace
       return result;
    }
 
-   void sendNotFound(std::int32_t sock, const HttpRequestRef& req)
+   // THE SIGN THAT A SIGN-IN TOKEN WAS PASSED OVER (gofractally/psibase#2817)
+   //
+   // A sign-in token that is no session is passed over, and the request is
+   // served as one that came without it. On a node that serves everybody
+   // the answer reads like any other, and whoever holds the token would
+   // never learn that it has ended. So this service says it, on the
+   // answer the request gets anyway, with one header:
+   //
+   //    WWW-Authenticate: Bearer error="invalid_token"
+   //
+   // WHO SAYS IT. This service and no other. It asks the transaction
+   // service once, when the request comes (identifyUser), keeps the answer
+   // with the request's socket, and adds the header last, where the reply
+   // is sent: the reply of a chain service (sendReply), of a node-local
+   // service (sendLocalReply, sendReply), of an upgrade (accept), and its
+   // own. A chain service cannot set the header: the chain's HTTP service
+   // refuses a reply that carries it. A node-local service's reply, and
+   // what a proxied origin sent, has every challenge of this form taken
+   // off before the sign is decided: on an answer of this node the header
+   // means one thing.
+   //
+   // NEVER WHERE A CACHE MAY KEEP THE ANSWER. The sign is this request's
+   // alone. It is left off an answer that is not new (304), one that
+   // carries what a kept copy is checked by (ETag, Last-Modified) or an
+   // expiry (Expires), and one whose Cache-Control does not say
+   // `no-store`. Where an answer has no Cache-Control at all the sign
+   // comes with `Cache-Control: no-store`.
+   //
+   // ACROSS ORIGINS. A page of another origin reads only the headers an
+   // answer names in Access-Control-Expose-Headers, so the header's name
+   // is added there, where the sign is added and nowhere else. That lets
+   // nobody read an answer who could not read it before.
+   constexpr std::string_view passedOverHeader = "WWW-Authenticate";
+   constexpr std::string_view passedOverValue  = "Bearer error=\"invalid_token\"";
+
+   // The characters of a token of a header's grammar (RFC 9110, 5.6.2)
+   bool isTokenChar(char ch)
    {
-      auto reply = error(HttpStatus::notFound, "The resource '" + req.target + "' was not found");
+      return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') ||
+             std::string_view{"!#$%&'*+-.^_`|~"}.find(ch) != std::string_view::npos;
+   }
+
+   // Whether a `WWW-Authenticate` value holds a challenge of the scheme
+   // Bearer that carries the parameter `error`: the form of the sign. The
+   // value is a list of challenges, each a scheme and its parameters, so
+   // it is read word by word: `Bearer` standing alone, then `error` before
+   // an equals sign, with no other scheme named between them. What is
+   // inside quotes is no word.
+   bool isBearerError(std::string_view value)
+   {
+      bool        bearer = false;
+      std::size_t i      = 0;
+      while (i < value.size())
+      {
+         if (value[i] == '"')
+         {
+            // A quoted string, with its escapes
+            for (++i; i < value.size() && value[i] != '"'; ++i)
+               if (value[i] == '\\' && i + 1 < value.size())
+                  ++i;
+            if (i < value.size())
+               ++i;
+            continue;
+         }
+         if (!isTokenChar(value[i]))
+         {
+            ++i;
+            continue;
+         }
+         auto start = i;
+         while (i < value.size() && isTokenChar(value[i]))
+            ++i;
+         auto word = value.substr(start, i - start);
+         auto next = i;
+         while (next < value.size() && (value[next] == ' ' || value[next] == '\t'))
+            ++next;
+         // A word before an equals sign is a parameter of the scheme
+         // named last; any other word names a scheme (or is what a scheme
+         // carries in place of parameters).
+         bool parameter = next < value.size() && value[next] == '=';
+         if (!parameter)
+            bearer = iequal(word, "bearer");
+         else if (bearer && iequal(word, "error"))
+            return true;
+      }
+      return false;
+   }
+
+   // Whether a comma-separated list (Cache-Control's directives, the names
+   // in Access-Control-Expose-Headers) holds `item`, whatever its case
+   bool listHolds(std::string_view list, std::string_view item)
+   {
+      while (true)
+      {
+         auto comma = list.find(',');
+         auto entry = list.substr(0, comma);
+         while (!entry.empty() && (entry.front() == ' ' || entry.front() == '\t'))
+            entry.remove_prefix(1);
+         while (!entry.empty() && (entry.back() == ' ' || entry.back() == '\t'))
+            entry.remove_suffix(1);
+         if (iequal(entry, item))
+            return true;
+         if (comma == std::string_view::npos)
+            return false;
+         list.remove_prefix(comma + 1);
+      }
+   }
+
+   bool carriesBearerError(const HttpReply& reply)
+   {
+      return std::ranges::any_of(
+          reply.headers, [](const HttpHeader& header)
+          { return header.matches(passedOverHeader) && isBearerError(header.value); });
+   }
+
+   // Whether the sign may go on this answer: the rule for caches, above
+   bool notKept(const HttpReply& reply)
+   {
+      if (reply.status == HttpStatus::notModified)
+         return false;
+      bool cacheControl = false;
+      bool noStore      = false;
+      for (const HttpHeader& header : reply.headers)
+      {
+         if (header.matches("etag") || header.matches("last-modified") || header.matches("expires"))
+            return false;
+         if (header.matches("cache-control"))
+         {
+            cacheControl = true;
+            noStore      = noStore || listHolds(header.value, "no-store");
+         }
+      }
+      return !cacheControl || noStore;
+   }
+
+   // Takes off a reply whatever has the sign's form, and puts the sign on
+   // it if the request's token was passed over and the answer is one no
+   // cache keeps.
+   void signPassedOver(HttpReply& reply, bool tokenPassedOver)
+   {
+      std::erase_if(reply.headers, [](const HttpHeader& header)
+                    { return header.matches(passedOverHeader) && isBearerError(header.value); });
+      if (!tokenPassedOver || !notKept(reply))
+         return;
+      if (!std::ranges::any_of(reply.headers, [](const HttpHeader& header)
+                               { return header.matches("cache-control"); }))
+         reply.headers.push_back({"Cache-Control", "no-store"});
+      reply.headers.push_back({std::string{passedOverHeader}, std::string{passedOverValue}});
+      auto exposed =
+          std::ranges::find_if(reply.headers, [](const HttpHeader& header)
+                               { return header.matches("access-control-expose-headers"); });
+      if (exposed == reply.headers.end())
+         reply.headers.push_back({"Access-Control-Expose-Headers", std::string{passedOverHeader}});
+      else if (!listHolds(exposed->value, passedOverHeader))
+         exposed->value += ", " + std::string{passedOverHeader};
+   }
+
+   // The reply as it is sent, for a reply that is another service's and
+   // not this one's to change: `reply` itself where nothing is taken off
+   // or added, which is nearly always and costs no copy; else a changed
+   // copy, kept in `changed`.
+   const HttpReply& signedReply(const HttpReply&          reply,
+                                bool                      tokenPassedOver,
+                                std::optional<HttpReply>& changed)
+   {
+      if (!carriesBearerError(reply) && !(tokenPassedOver && notKept(reply)))
+         return reply;
+      changed = reply;
+      signPassedOver(*changed, tokenPassedOver);
+      return *changed;
+   }
+
+   // An answer of this service's own. `tokenPassedOver`: what the lookup
+   // said of the request; false for an answer given before it is made.
+   void sendOwn(std::int32_t sock, HttpReply&& reply, bool tokenPassedOver)
+   {
+      signPassedOver(reply, tokenPassedOver);
       psibase::socketSend(sock, psio::to_pssz(std::move(reply)));
+   }
+
+   void sendNotFound(std::int32_t sock, const HttpRequestRef& req, bool tokenPassedOver)
+   {
+      sendOwn(sock, error(HttpStatus::notFound, "The resource '" + req.target + "' was not found"),
+              tokenPassedOver);
    }
 
    bool chainIsBooted()
@@ -219,7 +403,16 @@ namespace
    // or for x-proxy, which asks a chain server by the same readings (the
    // second reading is theirs; a host any other node-local service answers
    // is not held to it).
-   void identifyUser(std::int32_t          sock,
+   //
+   // WHAT IT ANSWERS: whether the request carried a sign-in token that was
+   // passed over, for the sign on its reply (signPassedOver). The same one
+   // call says it (`lookupSession`), so a request that carries no
+   // credential still costs none. A bearer was attached by the caller and
+   // is spoken of wherever the request comes from. A cookie on a request
+   // that names another origin is not the visitor speaking (the first
+   // reading above), and is not spoken of: the answer would tell the
+   // asking page that this browser was signed in here.
+   bool identifyUser(std::int32_t          sock,
                      const HttpRequestRef& req,
                      std::string_view      rootHost,
                      AccountNumber         host,
@@ -230,6 +423,7 @@ namespace
       // too, which costs the same one call as a session does.
       std::optional<AccountNumber> user;
       std::string                  visitor;
+      bool                         tokenPassedOver = false;
       if ((req.getHeader("authorization") || !req.getCookie("__Host-SESSION").empty() ||
            !req.getCookie("__Secure-ANON").empty()) &&
           chainIsBooted())
@@ -239,9 +433,13 @@ namespace
                                  .target      = req.target,
                                  .contentType = req.contentType,
                                  .headers     = req.headers};
-         auto session = to<RTransact>().getSession(std::move(credentials));
+         auto        found   = to<RTransact>().lookupSession(std::move(credentials));
+         auto&       session = found.session;
          user    = SystemService::http_detail::sessionUser(session.user, session.bearer, req);
          visitor = std::move(session.anon);
+         tokenPassedOver =
+             found.bearerPassedOver ||
+             (found.cookiePassedOver && !SystemService::http_detail::crossOrigin(req));
       }
       if (user && chainHost &&
           SystemService::http_detail::betweenHosts(req, rootHost, host).refused)
@@ -258,6 +456,7 @@ namespace
              .open<SocketIdentityTable>()
              .put(SocketIdentityRow{sock, AccountNumber{}, host, std::move(visitor)});
       }
+      return tokenPassedOver;
    }
 
    // WHETHER VISITORS MUST SIGN IN (the node's identity gate), for every
@@ -496,10 +695,11 @@ void XHttp::autoClose(std::int32_t socket, bool value)
    {
       // A request that closes automatically is in the temporary table, any
       // other in the session table. The temporary row may also hold
-      // prevOwners, which is dropped when the request moves. (The two row
-      // types are read as themselves: a row with known members of fixed
-      // size only cannot be read from the bytes of the wider one.)
-      auto requests = Session{}.open<PendingRequestTable>();
+      // prevOwners, which is dropped when the request moves; what the
+      // lookup said of the request's token goes with it both ways, for
+      // the reply that is sent later. (The two row types are read as
+      // themselves.)
+      auto requests = Session{}.open<HeldRequestTable>();
       auto owned    = Temporary{}.open<TempPendingRequestTable>();
       auto denied   = [&]
       {
@@ -511,7 +711,9 @@ void XHttp::autoClose(std::int32_t socket, bool value)
          if (auto row = requests.get(socket); row && row->owner == sender)
          {
             requests.remove(*row);
-            owned.put({.socket = row->socket, .owner = row->owner});
+            owned.put({.socket          = row->socket,
+                       .owner           = row->owner,
+                       .tokenPassedOver = row->tokenPassedOver});
          }
          else if (auto row = owned.get(socket); !row || row->owner != sender)
             denied();
@@ -521,7 +723,9 @@ void XHttp::autoClose(std::int32_t socket, bool value)
          if (auto row = owned.get(socket); row && row->owner == sender)
          {
             owned.remove(*row);
-            requests.put({.socket = row->socket, .owner = row->owner});
+            requests.put({.socket          = row->socket,
+                          .owner           = row->owner,
+                          .tokenPassedOver = row->tokenPassedOver});
          }
          else if (auto row = requests.get(socket); !row || row->owner != sender)
             denied();
@@ -564,8 +768,14 @@ namespace
    // be read as two stretches or as part of the next, whatever a service
    // calls its files. Whether a file exists, is the service's and is long
    // enough is the node's check, made for every stretch before a byte goes.
-   void sendLocalReply(std::int32_t sock, AccountNumber service, HttpReply&& reply)
+   //
+   // `tokenPassedOver`: what the lookup said of the request (signPassedOver).
+   void sendLocalReply(std::int32_t  sock,
+                       AccountNumber service,
+                       HttpReply&&   reply,
+                       bool          tokenPassedOver)
    {
+      signPassedOver(reply, tokenPassedOver);
       auto pos = std::ranges::find_if(reply.headers,
                                       [](const HttpHeader& h) { return h.matches(sendFileHeader); });
       if (pos == reply.headers.end())
@@ -622,8 +832,9 @@ namespace
 
 void XHttp::sendReply(std::int32_t socket, const HttpReply& result)
 {
-   auto sender = getSender();
-   auto owned  = Temporary{}.open<TempPendingRequestTable>();
+   auto sender          = getSender();
+   auto owned           = Temporary{}.open<TempPendingRequestTable>();
+   bool tokenPassedOver = false;
    if (auto row = owned.get(socket))
    {
       if (row->owner != sender)
@@ -631,13 +842,16 @@ void XHttp::sendReply(std::int32_t socket, const HttpReply& result)
          abortMessage(sender.str() + " cannot send a response on socket " + std::to_string(socket));
       }
       checkResponseHeaders(*row, result);
+      tokenPassedOver = row->tokenPassedOver.value_or(false);
       owned.remove(*row);
    }
    else
    {
       abortMessage("Must set autoClose before sending a response");
    }
-   check(socketSend(socket, psio::to_pssz(result)) == 0, "socketSend failed");
+   std::optional<HttpReply> changed;
+   check(socketSend(socket, psio::to_pssz(signedReply(result, tokenPassedOver, changed))) == 0,
+         "socketSend failed");
    PSIBASE_SUBJECTIVE_TX
    {
       check(socketSetFlags(socket, SocketFlags::lockClose, SocketFlags{}) == 0,
@@ -703,9 +917,10 @@ bool XHttp::takeSocket(std::int32_t socket, bool local)
 
 void XHttp::accept(std::int32_t socket, const psibase::HttpReply& reply)
 {
-   auto sender   = getSender();
-   auto owned    = Temporary{}.open<TempPendingRequestTable>();
-   auto handlers = Temporary{}.open<TempResponseHandlerTable>();
+   auto sender          = getSender();
+   auto owned           = Temporary{}.open<TempPendingRequestTable>();
+   auto handlers        = Temporary{}.open<TempResponseHandlerTable>();
+   bool tokenPassedOver = false;
 
    if (auto row = owned.get(socket))
    {
@@ -714,6 +929,7 @@ void XHttp::accept(std::int32_t socket, const psibase::HttpReply& reply)
          abortMessage(sender.str() + " cannot send a response on socket " + std::to_string(socket));
       }
       checkResponseHeaders(*row, reply);
+      tokenPassedOver = row->tokenPassedOver.value_or(false);
       owned.remove(*row);
    }
    else
@@ -725,7 +941,10 @@ void XHttp::accept(std::int32_t socket, const psibase::HttpReply& reply)
    {
       handlers.put({.socket = socket, .type = SocketType::websocket, .service = sender});
    }
-   socketSend(socket, psio::to_pssz(reply));
+   // (the handshake's reply is an answer like any other: a client that
+   // reads its headers is told there)
+   std::optional<HttpReply> changed;
+   socketSend(socket, psio::to_pssz(signedReply(reply, tokenPassedOver, changed)));
 }
 
 void XHttp::setCallback(std::int32_t          socket,
@@ -826,7 +1045,7 @@ bool XHttp::isSecure(int32_t socket)
    // behalf of its owner, which is the caller.
    auto session = Session{receiver, KvMode::read};
    auto temp    = Temporary{receiver, KvMode::read};
-   if (!ownedBySender(session.open<PendingRequestTable>(), &PendingRequestRow::owner) &&
+   if (!ownedBySender(session.open<HeldRequestTable>(), &HeldRequestRow::owner) &&
        !ownedBySender(temp.open<TempPendingRequestTable>(), &TempPendingRequestRow::owner) &&
        !ownedBySender(session.open<ResponseHandlerTable>(), &ResponseHandlerRow::service) &&
        !ownedBySender(temp.open<TempResponseHandlerTable>(), &TempResponseHandlerRow::service))
@@ -1059,9 +1278,11 @@ extern "C" [[clang::export_name("serve")]] void serve(const char* argsPtr, std::
    auto owned    = Temporary{getReceiver(), KvMode::readWrite}.open<TempPendingRequestTable>();
    auto rootHost = getRootHost(req.host);
 
+   // (the two answers below are given before anybody is asked whose the
+   // request is: they say nothing of a token)
    if (rootHost.empty())
    {
-      sendNotFound(sock, req);
+      sendNotFound(sock, req, false);
       return;
    }
 
@@ -1107,7 +1328,10 @@ extern "C" [[clang::export_name("serve")]] void serve(const char* argsPtr, std::
                     (server ? server->server == AccountNumber{"x-proxy"} && service != server->server
                             : !(code && !(code->flags & CodeRow::isReplacement)));
 
-   identifyUser(sock, req, rootHost, service, chainHost);
+   // (from here on every answer says so if the request's sign-in token
+   // was passed over: signPassedOver)
+   const bool tokenPassedOver           = identifyUser(sock, req, rootHost, service, chainHost);
+   const std::optional<bool> passedOver = tokenPassedOver ? std::optional{true} : std::nullopt;
 
    if (service != AccountNumber{})
    {
@@ -1121,7 +1345,7 @@ extern "C" [[clang::export_name("serve")]] void serve(const char* argsPtr, std::
       {
          auto service =
              (req.target.starts_with(XHttp::commonPrefix) ? XHttp::commonService : server->server);
-         owned.put({.socket = sock, .owner = service});
+         owned.put({.socket = sock, .owner = service, .tokenPassedOver = passedOver});
          replier = service;
          reply = psibase::Actor<ServerInterface>(XHttp::service, service)
                      .serveSys(req, std::optional{sock}, std::nullopt);
@@ -1138,7 +1362,7 @@ extern "C" [[clang::export_name("serve")]] void serve(const char* argsPtr, std::
          code = codeTable.get(XSites::service);
          if (code)
          {
-            owned.put({.socket = sock, .owner = XSites::service});
+            owned.put({.socket = sock, .owner = XSites::service, .tokenPassedOver = passedOver});
             replier = XSites::service;
             reply = psibase::Actor<ServerInterface>(XHttp::service, XSites::service)
                         .serveSys(req, std::optional{sock}, std::nullopt);
@@ -1149,13 +1373,13 @@ extern "C" [[clang::export_name("serve")]] void serve(const char* argsPtr, std::
 
          if (!reply)
          {
-            sendNotFound(sock, req);
+            sendNotFound(sock, req, tokenPassedOver);
             return;
          }
       }
       if (reply)
       {
-         sendLocalReply(sock, replier, std::move(*reply));
+         sendLocalReply(sock, replier, std::move(*reply), tokenPassedOver);
          return;
       }
    }
@@ -1167,18 +1391,18 @@ extern "C" [[clang::export_name("serve")]] void serve(const char* argsPtr, std::
          auto reply = redirect(HttpStatus::found,
                                R"(<html><body>This psibase server is hosted at {}.</body></html>)",
                                location);
-         psibase::socketSend(sock, psio::to_pssz(std::move(reply)));
+         sendOwn(sock, std::move(reply), tokenPassedOver);
       }
       else
       {
-         sendNotFound(sock, req);
+         sendNotFound(sock, req, tokenPassedOver);
       }
       return;
    }
 
    if (std::string_view{req.target}.starts_with("/native/"))
    {
-      sendNotFound(sock, req);
+      sendNotFound(sock, req, tokenPassedOver);
       return;
    }
 
@@ -1241,7 +1465,7 @@ extern "C" [[clang::export_name("serve")]] void serve(const char* argsPtr, std::
    if (requireIdentity)
       req.headers.push_back({XHttp::gateHeader, "1"});
 
-   owned.put({.socket = sock, .owner = HttpServer::service});
+   owned.put({.socket = sock, .owner = HttpServer::service, .tokenPassedOver = passedOver});
    to<HttpServer>().serve(sock, req);
 }  // serve()
 

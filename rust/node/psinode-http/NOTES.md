@@ -776,7 +776,7 @@ what "a request that only reads" means (phase 2).
    subjective context whose mode has sockets, may send to *any* number; the
    result is 0 or `EBADF`. Who owns a socket is not native: `x-http` keeps
    it in its own tables (`TempPendingRequestTable` in `temporary`,
-   `PendingRequestTable` and `ResponseHandlerTable` in `session`) and
+   `HeldRequestTable` and `ResponseHandlerTable` in `session`) and
    checks the sender there (`send`, `sendReply`, `accept`, `setCallback`,
    `autoClose`, `asyncClose`, `giveSocket`, `takeSocket`, `isSecure`).
 4. **`socketSetFlags(fd, mask, value)`**: `notifyClose`, `autoClose`, `recv`
