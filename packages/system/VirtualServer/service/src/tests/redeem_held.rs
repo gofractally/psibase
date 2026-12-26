@@ -34,7 +34,7 @@ use super::disk::{
 };
 use crate::tables::tables::{CapacityPricing, CapacityPricingTable};
 use crate::Wrapper;
-use psibase::{AccountNumber, Chain, DbId, ServiceWrapper, Table};
+use psibase::{AccountNumber, Chain, DbId, Table};
 use serde_json::Value;
 
 /// The number of the service's table of a redemption held back, and the
