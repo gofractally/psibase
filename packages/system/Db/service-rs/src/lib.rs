@@ -8,14 +8,6 @@ pub mod service {
     use psibase::services::db::{BlockHeaderRead, BlockLogRange};
     use psibase::*;
 
-    // kvOpen with the mode as the caller gave it (a number that is no mode
-    // is the node's to refuse, as it is for the C++ service).
-    #[link(wasm_import_module = "env")]
-    extern "C" {
-        #[allow(clashing_extern_declarations)]
-        fn kvOpen(db: u32, prefix: *const u8, len: u32, mode: u32) -> u32;
-    }
-
     fn check(condition: bool, message: &str) {
         if !condition {
             abort_message(message)
@@ -142,11 +134,15 @@ pub mod service {
             }
             _ => db_error(sender, db, "open"),
         }
-        let handle =
-            unsafe { kvOpen(db as u32, prefix.as_ptr(), prefix.len() as u32, mode as u32) };
-        // The answer is the handle's place among the exported ones
-        let exported = psio::to_pssz(&vec![handle]);
-        unsafe { native_raw::exportHandles(exported.as_ptr(), exported.len() as u32) };
+        // The mode goes to the node as the number the caller gave (one that
+        // is no mode is the node's to refuse, as it is for the C++ service).
+        // The handle is this service's own from here to the end of `open`,
+        // where it closes: one instance of this service answers every
+        // caller in a transaction and has 64 handles there.
+        let handle = KvHandle::open_direct_mode_number(db, &prefix, mode);
+        // What is exported is a copy, which the caller takes. The answer is
+        // the handle's place among the exported ones.
+        export_handles(&[&handle]);
         0
     }
 
