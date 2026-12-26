@@ -23,10 +23,13 @@
 //                      request it answered: the host, the target, the status, the bytes and the time. Not set: the
 //                      node's log as it is, which says nothing of a request that was answered.
 //     KEEP=<dir>       where what a failure left is copied before the run folder goes: part 1's picture and text of
-//                      each failed step, the node's log, and the node's health record (the chain folder's
-//                      health.ring: a second-by-second record of the node, which the node's own tools read). Nothing
-//                      is copied over a file that is there. What is copied is for reading where the walk ran: none of
-//                      it is printed. (A log at "Severity >= debug" holds the target of every request, as it came.)
+//                      each failed step, and the node's log. Nothing is copied over a file that is there. What is
+//                      copied is for reading where the walk ran: none of it is printed. (A log at "Severity >= debug"
+//                      holds the target of every request, as it came.)
+//     KEEP_HEALTH=1    KEEP takes the node's health record too (the chain folder's health.ring: a second-by-second
+//                      record of the node, which the node's own tools read). NOT BY DEFAULT: the record is a file of
+//                      its full length from the node's start, 232 MB as the node is set up here, and every failed run
+//                      would leave one.
 //
 // WHAT IT MAKES AND REMOVES: one folder, /tmp/next-walk-XXXXXX, with the chain's database in it. It is made here and
 // removed here, on any end this program can act at (its steps passed or failed, something thrown, a signal), once
@@ -75,7 +78,7 @@ const alive = (pid) => {
         return e.code === "EPERM";
     }
 };
-/** What a failure left, copied to KEEP: never over a file that is there. Once. */
+/** What a failure left, copied to KEEP: never over a file that is there. Once. The node's health record only where KEEP_HEALTH=1 asks for it. */
 const keep = () => {
     const to = process.env.KEEP;
     if (state.kept || !to) return;
@@ -83,7 +86,8 @@ const keep = () => {
     const said = [];
     try {
         fs.mkdirSync(to, { recursive: true });
-        const from = [...fs.readdirSync(run).filter((name) => name.startsWith("chain.failed-")).map((name) => path.join(run, name)), path.join(chainDir, "node.log"), path.join(chainDir, "health.ring")].filter((file) => fs.existsSync(file));
+        const health = process.env.KEEP_HEALTH === "1" ? [path.join(chainDir, "health.ring")] : [];
+        const from = [...fs.readdirSync(run).filter((name) => name.startsWith("chain.failed-")).map((name) => path.join(run, name)), path.join(chainDir, "node.log"), ...health].filter((file) => fs.existsSync(file));
         for (const file of from) {
             try {
                 // (As a clone where the two folders are of one volume that has them: the health record is a file of its full length from the node's start.)

@@ -18,6 +18,14 @@
 // A request that FAILED is not unanswered: it is counted under the browser's own word for the failure, and the last
 // few of a window are listed.
 //
+// A WORKER'S OWN SCRIPT IS NOT UNANSWERED EITHER. The walk is told of the request for the script a worker is started
+// from and of its status line, and never of its end: in the take wn-1 (manage-keys.mjs to its first step, green) the
+// vault's worker had run, and its script stood at the walk's end as "status 200 after 4 ms, body not ended", which
+// reads as a stall and was none. So a request of kind script that has its status line, for the address the tab named
+// as that of a worker it started (`worker`), is said as "status N after M ms; a worker's own script: its end is not
+// told to the walk", is counted apart in its window's line, and is not among the unanswered. One that has NO status
+// is unanswered like any other. (Seen, not explained: why no end is told was not read in the browser library.)
+//
 // THE WALK'S OWN REQUEST. A request that has had NO STATUS for STUCK_MS is one of two things: the node does not
 // answer, or the connection the browser put the request on is stuck. To tell them apart the walk then asks the same
 // host for OWN_PATH itself, ON A NEW CONNECTION (`ask`, which signin-lib.mjs gives: not the page's), and what came of
@@ -29,9 +37,10 @@
 // number. No body.
 //
 // WHO SAYS WHAT. Playwright, by its own object for the request: `asked` (a request), `status` (its response: the status
-// line), `finished`, `failed`. The browser's own network record over a session of the walk's (CDP `Network.*`), by the
-// browser's id for the request: `sent` (requestWillBeSent), `left` (requestWillBeSentExtraInfo: the request was given
-// to a connection), `head` (responseReceived), `data` (dataReceived), `ended` (loadingFinished, loadingFailed).
+// line), `finished`, `failed`; and of the workers a tab starts, each by the address of its script: `worker`. The
+// browser's own network record over a session of the walk's (CDP `Network.*`), by the browser's id for the request:
+// `sent` (requestWillBeSent), `left` (requestWillBeSentExtraInfo: the request was given to a connection), `head`
+// (responseReceived), `data` (dataReceived), `ended` (loadingFinished, loadingFailed).
 // THE TWO ARE MATCHED BY METHOD AND ADDRESS, the oldest unmatched of each first. Two requests for one address at one
 // time may so have each other's lines, which then differ in nothing but the browser's numbers.
 
@@ -47,6 +56,8 @@ export const LISTED_OLDER_MS = 3000;
 export const LISTED_AT_MOST = 12;
 /** and of a window's failed requests, the last so many. */
 export const FAILED_LISTED = 6;
+/** Of a window's workers' own scripts whose end is not told, the last so many are listed. */
+export const WORKERS_LISTED = 3;
 /** How much of an address is printed. */
 const SHOWN = 140;
 
@@ -122,6 +133,11 @@ export const requestRecord = ({ now = Date.now, later = unrefd, ask, ours = () =
         return `${made}: answered with status ${own.answer.status} after ${own.answer.ms} ms (the node answers a new connection)`;
     };
 
+    /** The status line of a request that has one, and when it came. (The browser's record can tell of a status line before Playwright tells of the request: no time before 0.) */
+    const statusSaid = (entry) => `status ${entry.status} after ${Math.max(0, entry.statusAt - entry.at)} ms`;
+    /** A WORKER'S OWN SCRIPT that has its status line (the head of this file): the walk is not told its end, and it is not unanswered. */
+    const ownScript = (w, entry) => entry.kind === "script" && entry.statusAt !== undefined && w.workers.has(entry.url);
+
     /** What is known of an unanswered request, in words. */
     const stateOf = (entry) => {
         const said = [];
@@ -131,8 +147,7 @@ export const requestRecord = ({ now = Date.now, later = unrefd, ask, ours = () =
             said.push("no status");
             said.push(!net ? "the browser's own record of it was not matched" : net.left === undefined ? "the browser has not said that it sent it" : `it left the browser ${Math.max(0, net.left - entry.at)} ms after it was asked`);
         } else {
-            // (The browser's record can tell of a status line before Playwright tells of the request: no time before 0.)
-            said.push(`status ${entry.status} after ${Math.max(0, entry.statusAt - entry.at)} ms, body not ended`);
+            said.push(`${statusSaid(entry)}, body not ended`);
             if (!head) said.push("protocol and connection not known");
             else {
                 said.push(`${head.protocol ?? "protocol not said"}, connection ${head.connectionId ?? "not said"}${head.connectionReused === undefined ? "" : head.connectionReused ? " (used before)" : " (new)"}`);
@@ -154,7 +169,7 @@ export const requestRecord = ({ now = Date.now, later = unrefd, ask, ours = () =
 
     /** One window's record. `name`: what the window is called in a line ("A's window"). */
     const window = (name) => {
-        const w = { name, open: new Map(), count: { asked: 0, whole: 0, failed: 0 }, failedBy: new Map(), failedLast: [], protocols: new Map(), connections: new Set() };
+        const w = { name, open: new Map(), count: { asked: 0, whole: 0, failed: 0 }, failedBy: new Map(), failedLast: [], protocols: new Map(), connections: new Set(), workers: new Set() };
         /** The browser's account of a request, by the browser's id. */
         const ids = new Map();
         /** `left` said of an id before `sent` was (the browser's two events come in either order): when. */
@@ -181,7 +196,7 @@ export const requestRecord = ({ now = Date.now, later = unrefd, ask, ours = () =
         Object.assign(w, {
             /** A request was made. `asker()`: "attached", "moved" or "gone", asked when a line is printed. */
             asked(key, { method, kind, url, asker }) {
-                const entry = { key, at: now(), what: `${method} ${kind} ${String(url).slice(0, SHOWN)}`, url: whole(url), pair: `${method} ${whole(url)}`, asker };
+                const entry = { key, at: now(), kind, what: `${method} ${kind} ${String(url).slice(0, SHOWN)}`, url: whole(url), pair: `${method} ${whole(url)}`, asker };
                 w.open.set(key, entry);
                 w.count.asked += 1;
                 const net = oldest(unmatched.sent, entry.pair);
@@ -206,6 +221,10 @@ export const requestRecord = ({ now = Date.now, later = unrefd, ask, ours = () =
                 w.failedBy.set(error, (w.failedBy.get(error) ?? 0) + 1);
                 w.failedLast.push({ what: entry.what, ms: now() - entry.at, error });
                 if (w.failedLast.length > FAILED_LISTED) w.failedLast.shift();
+            },
+            /** The tab started a worker from the script at `url`. (Said before the request for that script is told of, or after: it is looked for when a line is printed.) */
+            worker(url) {
+                w.workers.add(whole(url));
             },
             /** The browser: the request `id` is to be sent. `stamp`: the browser's own clock then, in seconds. (An id said again is a redirect: what it had stays with the request before.) */
             sent(id, { method, url, stamp }) {
@@ -250,9 +269,13 @@ export const requestRecord = ({ now = Date.now, later = unrefd, ask, ours = () =
                 ids.delete(id);
                 if (!net.entry) drop(unmatched.sent, net.pair, net);
             },
-            /** The requests unanswered for longer than LISTED_OLDER_MS, the oldest first (`open` keeps them in the order they were asked): for how long, which, what is known of each, and the walk's own request where one was due. */
+            /** The requests unanswered for longer than LISTED_OLDER_MS, the oldest first (`open` keeps them in the order they were asked): for how long, which, what is known of each, and the walk's own request where one was due. No worker's own script is among them. */
             held(at = now()) {
-                return [...w.open.values()].filter((entry) => at - entry.at > LISTED_OLDER_MS).map((entry) => ({ ms: at - entry.at, what: entry.what, state: stateOf(entry), own: ownSaid(entry, at) }));
+                return [...w.open.values()].filter((entry) => !ownScript(w, entry) && at - entry.at > LISTED_OLDER_MS).map((entry) => ({ ms: at - entry.at, what: entry.what, state: stateOf(entry), own: ownSaid(entry, at) }));
+            },
+            /** The workers' own scripts whose end the walk was not told, in the order they were asked: for how long, which, and the status line of each. */
+            scripts(at = now()) {
+                return [...w.open.values()].filter((entry) => ownScript(w, entry)).map((entry) => ({ ms: at - entry.at, what: entry.what, status: statusSaid(entry) }));
             },
         });
         windows.push(w);
@@ -261,9 +284,10 @@ export const requestRecord = ({ now = Date.now, later = unrefd, ask, ours = () =
 
     /**
      * THE LIST, as lines: of every window one line of counts, its unanswered requests (`held`, at most LISTED_AT_MOST,
-     * each with the walk's own request under it where one was due) and its last failed ones. `stood`: the window a
-     * failed step stood in, which comes first, and every line then says whether it is of that window. Without it
-     * (a walk's end) no line says so.
+     * each with the walk's own request under it where one was due), the last WORKERS_LISTED of its workers' own
+     * scripts whose end was not told (`scripts`), and its last failed requests. `stood`: the window a failed step
+     * stood in, which comes first, and every line of an unanswered request and of a worker's own script then says
+     * whether it is of that window. Without it (a walk's end) no line says so.
      */
     const said = ({ stood } = {}) => {
         const at = now();
@@ -271,14 +295,18 @@ export const requestRecord = ({ now = Date.now, later = unrefd, ask, ours = () =
         for (const w of new Set([...(stood ? [stood] : []), ...windows])) {
             const where = !stood ? "" : w === stood ? ", where the step stood" : ", NOT where the step stood";
             const waits = w.held(at);
+            const scripts = w.scripts(at);
             const failures = [...w.failedBy].map(([error, count]) => `${error} ${count}`).join(", ");
             const answers = [...w.protocols].map(([protocol, count]) => `${count} over ${protocol}`).join(", ");
-            out.push(`${w.name}: ${w.count.asked} requests asked, ${w.count.whole} ended whole, ${w.count.failed} failed${failures ? ` (${failures})` : ""}, ${w.open.size} unanswered (${waits.length} for more than ${LISTED_OLDER_MS} ms); the browser's record: ${answers || "no status line"}, on ${w.connections.size} connections`);
+            const apart = scripts.length ? `, ${scripts.length} of a worker's own script, whose end is not told` : "";
+            out.push(`${w.name}: ${w.count.asked} requests asked, ${w.count.whole} ended whole, ${w.count.failed} failed${failures ? ` (${failures})` : ""}, ${w.open.size - scripts.length} unanswered (${waits.length} for more than ${LISTED_OLDER_MS} ms)${apart}; the browser's record: ${answers || "no status line"}, on ${w.connections.size} connections`);
             for (const one of waits.slice(0, LISTED_AT_MOST)) {
                 out.push(`unanswered for ${one.ms} ms in ${w.name}${where}: ${one.what} — ${one.state}`);
                 if (one.own) out.push(`     ${one.own}`);
             }
             if (waits.length > LISTED_AT_MOST) out.push(`and ${waits.length - LISTED_AT_MOST} more unanswered in ${w.name}, each asked later than those`);
+            for (const one of scripts.slice(-WORKERS_LISTED)) out.push(`asked ${one.ms} ms ago in ${w.name}${where}: ${one.what} — ${one.status}; a worker's own script: its end is not told to the walk`);
+            if (scripts.length > WORKERS_LISTED) out.push(`and ${scripts.length - WORKERS_LISTED} more of a worker's own script in ${w.name}, each asked earlier than those`);
             for (const one of w.failedLast) out.push(`failed after ${one.ms} ms in ${w.name} (${one.error}): ${one.what}`);
         }
         return out;

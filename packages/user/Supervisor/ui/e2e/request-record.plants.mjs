@@ -41,13 +41,16 @@ const TIMER = "later(() => stuck(w, entry), STUCK_MS);";
 const THROWN = "(e) => answered({ error: String(e?.message ?? e).slice(0, 80) }),";
 const NOT_OURS = "if (!ours(host)) return void (entry.own = { not: `${host} is not the chain's` });";
 const ASKER_SAID = "said.push(ASKER[asker] ?? ";
+const OWN_SCRIPT = 'entry.kind === "script" && entry.statusAt !== undefined && w.workers.has(entry.url);';
+const WORKER_SAID = "w.workers.add(whole(url));";
+const SCRIPT_LINES = "for (const one of scripts.slice(-WORKERS_LISTED)) out.push(";
 
 /** The changes: `what` each is, the text it takes out and what stands there instead (one pair, or several), and the lines of the selftest it turns red. */
 const plants = [
     // ---- A: no status, a status, ended, failed
-    { what: "a status line Playwright tells of is not taken", change: [STATUS_SAID, "if (entry) void status;"], red: ["A2", "A3", "D8", "I11"] },
-    { what: "a request that has a status is said to have none", change: [NO_STATUS, "if (true) {"], red: ["A2", "A3", "D1", "D2", "D3", "D4", "D5", "D7", "D8", "D10", "E9"] },
-    { what: "a request that has no status is said to have one", change: [NO_STATUS, "if (false) {"], red: ["A1", "A4", "C1", "C2", "C3", "C4", "E1", "E2", "E3", "E4", "E5", "E6", "E7", "E8", "E10", "E11", "E12", "F2", "I3", "J1", "J4"] },
+    { what: "a status line Playwright tells of is not taken", change: [STATUS_SAID, "if (entry) void status;"], red: ["A2", "A3", "D8", "I11", "K1", "K2", "K3", "K4", "K5", "K6", "K7", "K9", "K10", "K11", "K12", "K13"] },
+    { what: "a request that has a status is said to have none", change: [NO_STATUS, "if (true) {"], red: ["A2", "A3", "D1", "D2", "D3", "D4", "D5", "D7", "D8", "D10", "E9", "K7", "K9"] },
+    { what: "a request that has no status is said to have one", change: [NO_STATUS, "if (false) {"], red: ["A1", "A4", "C1", "C2", "C3", "C4", "E1", "E2", "E3", "E4", "E5", "E6", "E7", "E8", "E10", "E11", "E12", "F2", "I3", "J1", "J4", "K8"] },
     { what: "a status said a second time takes the place of the first", change: ["if (entry.statusAt !== undefined) return;\n            entry.status = status;", "entry.status = status;"], red: ["A2", "A5"] },
     { what: "a request whose body ended stays unanswered", change: [ENDED, "if (w.open.has(key)) w.count.whole += 1;"], red: ["A6", "A9", "A10", "I13", "J1", "J3"] },
     { what: "the end of a request the record was never told of is counted", change: [ENDED, "void closed(key), (w.count.whole += 1);"], red: ["A10"] },
@@ -87,7 +90,7 @@ const plants = [
     // ---- E: how the two accounts are matched
     { what: "the NEWEST unmatched is matched first", change: ["const one = lists.get(key)?.[0];", "const one = lists.get(key)?.at(-1);"], red: ["E1", "E2"] },
     { what: "matched without the method", changes: [[ASKED_PAIR, "pair: `${whole(url)}`, asker"], [SENT_PAIR, "pair: `${whole(url)}`, stamp"]], red: ["E3"] },
-    { what: "matched with the fragment", change: ['const whole = (address) => String(address).split("#")[0];', "const whole = (address) => String(address);"], red: ["E4"] },
+    { what: "matched with the fragment", change: ['const whole = (address) => String(address).split("#")[0];', "const whole = (address) => String(address);"], red: ["E4", "K3", "K4", "K6", "K10"] },
     { what: "an account of the browser's that is over is still matched to", change: ["if (!net.entry) drop(unmatched.sent, net.pair, net);", "void net.entry;"], red: ["E5"] },
     { what: "a request that is over is still matched to", change: ["if (!entry.net) drop(unmatched.asked, entry.pair, entry);", "void entry.net;"], red: ["E6"] },
     { what: "the word for the request after a redirect, come before the id is said again, is not kept", change: [LEFT_SAID, "if (net) return void (net.left ??= now());"], red: ["E8"] },
@@ -129,7 +132,23 @@ const plants = [
     { what: "a window with nothing unanswered has no line of counts", change: ["out.push(`${w.name}: ${w.count.asked} requests asked", "if (w.open.size) out.push(`${w.name}: ${w.count.asked} requests asked"], red: ["H1", "H2", "J1", "J2"] },
     { what: "the window the step stood in does not come first", change: ["for (const w of new Set([...(stood ? [stood] : []), ...windows])) {", "for (const w of windows) {"], red: ["J2", "J3"] },
     { what: "at a walk's end the lines speak of a step", change: ['const where = !stood ? "" : w === stood ?', "const where = w === stood ?"], red: ["J1"] },
-    { what: "every line is said to be of the window the step stood in", change: ['w === stood ? ", where the step stood" : ", NOT where the step stood"', '", where the step stood"'], red: ["J3"] },
+    { what: "every line is said to be of the window the step stood in", change: ['w === stood ? ", where the step stood" : ", NOT where the step stood"', '", where the step stood"'], red: ["J3", "K13"] },
+    // ---- K: a worker's own script
+    { what: "a worker's own script is listed among the unanswered", change: ["!ownScript(w, entry) && at - entry.at > LISTED_OLDER_MS", "at - entry.at > LISTED_OLDER_MS"], red: ["K2", "K4", "K10"] },
+    { what: "a worker's own script is not counted apart", change: ["const apart = scripts.length ? `, ${scripts.length} of a worker's own script, whose end is not told` : \"\";", 'const apart = "";'], red: ["K3"] },
+    { what: "a worker's own script is counted among the unanswered", change: ["${w.open.size - scripts.length} unanswered", "${w.open.size} unanswered"], red: ["K4"] },
+    { what: 'a worker\'s own script is said with "body not ended"', change: ["${one.status}; a worker's own script: its end is not told to the walk", "${one.status}, body not ended"], red: ["K1", "K2", "K5", "K6"] },
+    { what: "when its status line came is not said of a worker's own script", change: ["what: entry.what, status: statusSaid(entry) }", "what: entry.what, status: `status ${entry.status}` }"], red: ["K1", "K5", "K6"] },
+    { what: "how long ago a worker's own script was asked is counted from its status line", change: ["({ ms: at - entry.at, what: entry.what, status:", "({ ms: at - entry.statusAt, what: entry.what, status:"], red: ["K1"] },
+    { what: "every script that has its status line is taken for a worker's own", change: [OWN_SCRIPT, 'entry.kind === "script" && entry.statusAt !== undefined;'], red: ["K3", "K4", "K7", "K10"] },
+    { what: "a worker's own script that has no status line is taken for one that has", change: [OWN_SCRIPT, 'entry.kind === "script" && w.workers.has(entry.url);'], red: ["K3", "K4", "K8", "K10"] },
+    { what: "a request of any kind for the address of a worker's script is taken for it", change: [OWN_SCRIPT, "entry.statusAt !== undefined && w.workers.has(entry.url);"], red: ["K3", "K4", "K9", "K10"] },
+    { what: "the address the tab names a worker by is kept with its fragment", change: [WORKER_SAID, "w.workers.add(String(url));"], red: ["K3", "K4", "K6", "K10"] },
+    { what: "a worker the tab names after a request was told of is not taken", change: [WORKER_SAID, "if (!w.open.size) w.workers.add(whole(url));"], red: ["K3", "K4", "K5", "K10", "K11", "K12", "K13"] },
+    { what: "all of a window's workers' own scripts are listed", change: [SCRIPT_LINES, "for (const one of scripts) out.push("], red: ["K11", "K13"] },
+    { what: "the FIRST three of a window's workers' own scripts are listed", change: [SCRIPT_LINES, "for (const one of scripts.slice(0, WORKERS_LISTED)) out.push("], red: ["K11", "K13"] },
+    { what: "how many more workers' own scripts there are is not said", change: ["if (scripts.length > WORKERS_LISTED) out.push(", "if (scripts.length > WORKERS_LISTED + 2) out.push("], red: ["K12"] },
+    { what: "the line of a worker's own script does not say whether it is of the window the step stood in", change: ["asked ${one.ms} ms ago in ${w.name}${where}: ", "asked ${one.ms} ms ago in ${w.name}: "], red: ["K13"] },
 ];
 
 /** The selftest run in a folder of its own against `text` as the module: its lines by id, the red ones, and how it ended. */

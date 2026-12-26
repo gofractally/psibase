@@ -16,6 +16,9 @@
 //     the request's.
 // J.  THE LIST AT A WALK'S END, and where a step failed: a line of counts for every window, the window the step stood in
 //     first.
+// K.  A WORKER'S OWN SCRIPT, whose end no walk is told: with its status line it is said as that, counted apart in its
+//     window's line, and not among the unanswered; which request is one (kind script, the address the tab named a
+//     worker for, a status line); the last three of a window listed.
 //
 // EVERY LINE HERE IS SEEN RED by ./request-record.plants.mjs: for each line a change to request-record.mjs that
 // turns it red (and says which lines it turns red, no more and no fewer). A line that no change there turns red
@@ -519,6 +522,74 @@ for (const [id, what, then] of [
     hold("J2", "WHERE A STEP FAILED: the window the step stood in comes first", () => where.filter((line) => !line.startsWith("unanswered ")), is(["B's window", "A's window", "C's window"]));
     hold("J3", "and every unanswered line says whether it is of that window", () => where.filter((line) => line.startsWith("unanswered ")), is(["unanswered for 5000 ms in B's window, where the step stood", "unanswered for 5000 ms in A's window, NOT where the step stood"]));
     hold("J4", "what a step can say of its own window (`held`): for how long, which, and what is known of each", () => a.held(), is([{ ms: 5000, what: `GET fetch ${TAKE}`, state: STATE }]));
+}
+
+// ------------------------------------------------------------------ K: a worker's own script
+/** The lines of workers' own scripts. */
+const scripts = (lines) => lines.filter((line) => line.startsWith("asked "));
+/** The line of the worker's own script at an address that ends in `mark`. */
+const script = (lines, mark) => scripts(lines).find((line) => line.includes(`${mark} — `)) ?? "(no such line)";
+const NOT_TOLD = "; a worker's own script: its end is not told to the walk";
+{
+    const t = played();
+    const a = t.record.window("A's window");
+    const W1 = `${VAULT}/worker-1.js`;
+    const W2 = `${VAULT}/worker-2.js`;
+    const W3 = `${VAULT}/worker-3.js`;
+    const W4 = `${VAULT}/worker-4.js`;
+    // (The tab names three workers before any request is told of: two by their scripts' addresses as they are, one with a fragment.)
+    a.worker(W1);
+    a.worker(W3);
+    a.worker(`${W4}#part`);
+    // FIRST THE THREE THAT ARE NOT ONE (asked first: of a window's workers' own scripts the last three are listed).
+    // (A worker's own script that has no status line.)
+    request(a, W3, { kind: "script" });
+    // (Another kind of request for the address of a worker's script.)
+    const fetched = request(a, W1);
+    await t.pass(2);
+    a.status(fetched, 200);
+    // (A script the tab names no worker for.)
+    const plain = request(a, `${VAULT}/plain.js`, { kind: "script" });
+    await t.pass(1);
+    a.status(plain, 200);
+    // THEN THE THREE THAT ARE.
+    const one = request(a, W1, { kind: "script" });
+    await t.pass(4);
+    a.status(one, 200);
+    // (A worker the tab names AFTER the request for its script was told of, status line and all.)
+    const two = request(a, W2, { kind: "script" });
+    await t.pass(7);
+    a.status(two, 200);
+    a.worker(W2);
+    const four = request(a, W4, { kind: "script" });
+    await t.pass(3);
+    a.status(four, 204);
+    await t.pass(5983);
+    const lines = listOf(t);
+    hold("K1", "a worker's own script that has its status line is said as that: how long ago it was asked, the status, when it came, and that its end is not told to the walk", () => script(lines, "/worker-1.js"), (got) => got.startsWith("asked 5997 ms ago in A's window") && got.endsWith(`: GET script ${W1} — status 200 after 4 ms${NOT_TOLD}`));
+    hold("K2", 'it is not among the unanswered lines, and "body not ended" is not said of it', () => lines.filter((line) => line.includes(`GET script ${W1} — `)).map((line) => [line.startsWith("unanswered "), line.includes("body not ended")]), is([[false, false]]));
+    hold("K3", "it is counted apart in its window's line", () => lines[0], has(", 3 of a worker's own script, whose end is not told; the browser's record: "));
+    hold("K4", "and not among the unanswered, nor among those unanswered for more than three seconds", () => lines[0], has("6 requests asked, 0 ended whole, 0 failed, 3 unanswered (3 for more than 3000 ms)"));
+    hold("K5", "the tab named the worker AFTER the request for its script was told of: its script all the same", () => script(lines, "/worker-2.js"), ends(`— status 200 after 7 ms${NOT_TOLD}`));
+    hold("K6", "the tab named the worker by an address with a fragment: its script is known without it", () => script(lines, "/worker-4.js"), ends(`— status 204 after 3 ms${NOT_TOLD}`));
+    hold("K7", 'a script the tab named no worker for, with its status line: unanswered, "body not ended", as any request', () => of(lines, "/plain.js"), has("GET script https://vault.net.example:8642/plain.js — status 200 after 1 ms, body not ended; "));
+    hold("K8", 'a worker\'s own script that has NO status line: unanswered, "no status"', () => of(lines, "/worker-3.js"), has("GET script https://vault.net.example:8642/worker-3.js — no status; "));
+    hold("K9", "a request of another kind for the address of a worker's script is not its script: unanswered", () => unanswered(lines).find((line) => line.includes(`GET fetch ${W1} — `)) ?? "(no such line)", has("— status 200 after 2 ms, body not ended; "));
+    hold("K10", "what a step can say of its own window (`held`) has no worker's own script", () => a.held().map((one) => one.what), is([`GET script ${W3}`, `GET fetch ${W1}`, `GET script ${VAULT}/plain.js`]));
+}
+{
+    const t = played();
+    const a = t.record.window("A's window");
+    const b = t.record.window("B's window");
+    for (let i = 0; i < 5; i += 1) {
+        a.worker(`${VAULT}/w${i}.js`);
+        a.status(request(a, `${VAULT}/w${i}.js`, { kind: "script" }), 200);
+        await t.pass(100);
+    }
+    const lines = listOf(t, { stood: b });
+    hold("K11", "of a window's workers' own scripts the LAST three are listed, the oldest of them first", () => scripts(lines).map((line) => /^asked (\d+) ms ago .*\/(w\d)\.js — /.exec(line)?.slice(1).join(" ")), is(["300 w2", "200 w3", "100 w4"]));
+    hold("K12", "and how many more there are is said", () => lines.find((line) => line.startsWith("and ")) ?? "(no such line)", is("and 2 more of a worker's own script in A's window, each asked earlier than those"));
+    hold("K13", "where a step failed, the line of a worker's own script says whether it is of the window the step stood in", () => scripts(lines)[0], has("asked 300 ms ago in A's window, NOT where the step stood: GET script "));
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

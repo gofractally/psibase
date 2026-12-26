@@ -8,7 +8,7 @@
 //
 // WHAT EVERY WALK ON THIS PRINTS OF ITS REQUESTS (request-record.mjs, which says what a line holds): where a step
 // fails, and at the walk's end (`done`), for every window a line of counts, the requests that were asked and not
-// answered, and the last that failed.
+// answered, the workers' own scripts (whose end no walk is told: they are counted apart), and the last that failed.
 //
 // WRONG_AT_STEP=<n>: THE WRONG-EXPECTATION LINE. The walk's n-th step is run as it is, and where it held the walk
 // then expects that it did not: the step fails there, and the walk ends as a failure ends it. It shows what a
@@ -155,7 +155,8 @@ export const browser = await chromium.launch({ executablePath: exe, headless: tr
 // THE RECORD (request-record.mjs). Playwright tells it of every request of a window: that it was made, its status
 // line, its end, its failure. A session of the walk's own to each tab tells it what the browser's network record has
 // of the same requests (`browserSays`). A tab's first requests can be over before that session is there: they are
-// listed without the browser's part, and their lines say so.
+// listed without the browser's part, and their lines say so. And each tab tells it of the workers it starts
+// (`workersSaid`): the request for a worker's own script is never said to have ended, and is not a stall.
 //
 // THE WALK'S OWN REQUEST (the record says when one is due, and how many there may be): a GET for OWN_PATH to the host
 // of a request that has had no status for twenty seconds, ON A CONNECTION OF ITS OWN: Node's https with no agent, so
@@ -191,7 +192,9 @@ const fed =
 /**
  * Whether the frame that made the request `r` is still there, to be asked when a line of the request is printed:
  * "attached", "moved" (attached, at another address than it asked from) or "gone". A document's own request moves
- * its frame by being answered: that is not said of it. Nothing where the request has no frame (a worker's).
+ * its frame by being answered: that is not said of it. Nothing where the request has no frame. (A WORKER'S REQUEST
+ * HAS ONE, as the browser library gives it: a frame its worker was started under. So a worker's own script is not
+ * known by having no frame: the tab says which workers it started, `workersSaid`.)
  */
 const askerOf = (r) => {
     let frame;
@@ -210,6 +213,11 @@ const headOf = (response) => {
     const ms = (value) => (typeof value === "number" && value >= 0 ? Math.round(value) : undefined);
     return { status: response.status, protocol: response.protocol, connectionId: response.connectionId, connectionReused: response.connectionReused, length: /^\d+$/.test(String(length ?? "")) ? Number(length) : undefined, began: response.timing?.requestTime, sent: ms(response.timing?.sendEnd), headers: ms(response.timing?.receiveHeadersEnd) };
 };
+/**
+ * `tab` tells the window's record `seen` of every worker it starts, by the address of the worker's own script: the
+ * request for that script is one whose end the walk is never told (request-record.mjs, its head).
+ */
+const workersSaid = (tab, seen) => void tab.on("worker", fed((worker) => seen.worker(worker.url())));
 /** A session of the walk's own to `tab`, over which the browser tells the window's record `seen` of the tab's requests. Where the tab is gone before the session is made, the record goes without. */
 const browserSays = async (context, tab, seen) => {
     try {
@@ -254,7 +262,11 @@ export const person = async (label, hasPrf, { userAgent } = {}) => {
     context.on("response", fed((answer) => unanswered.status(answer.request(), answer.status())));
     context.on("requestfinished", fed((r) => unanswered.finished(r)));
     context.on("requestfailed", fed((r) => unanswered.failed(r, r.failure()?.errorText ?? "no reason given")));
-    context.on("page", (tab) => void browserSays(context, tab, unanswered));
+    context.on("page", (tab) => {
+        workersSaid(tab, unanswered);
+        void browserSays(context, tab, unanswered);
+    });
+    workersSaid(page, unanswered);
     await browserSays(context, page, unanswered);
     const { cdp, authenticatorId } = await equip({ context, log, visited }, page, hasPrf);
     const one = { context, page, log, visited, unanswered, cdp, label, authenticatorId, hasPrf };
