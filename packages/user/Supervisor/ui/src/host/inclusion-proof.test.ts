@@ -9,11 +9,11 @@
 //
 // The files are read from the repository, not copied here: one that is missing fails this whole file.
 //
-// THE PROOFS' FILE WAS WRITTEN WITH HEADERS THAT HAVE NO `deploymentRoot`, which the header of every block has: as
-// the file has them, each of its proofs is refused at "header", and one test below holds exactly that (`filed`).
-// Every other test tries the file's records WITH A ROOT GIVEN TO EACH HEADER BY THE TEST (./inclusion-proof-rooted.ts
-// says how, and what of a case moves: its header, its packed record and its block's id, and nothing else). When
-// the file's own headers carry roots, `rooted` changes nothing and `filed` proves: that one test then turns over.
+// EVERY HEADER OF THE PROOFS' FILE HAS A `deploymentRoot`, as the header of every block has: the tests read the file's
+// records as they are, and nothing here gives a header a root for them. WHAT A HEADER WITHOUT THE ROOT GETS is held
+// from the same records with the root taken off (by the record's own packing in the first tests, and by hand in
+// `headerOf`, further down): such a header is an exact packing with an id of its own, the header of no block a node
+// takes, and the reader refuses every proof over it at "header".
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { sha256 } from "@noble/hashes/sha256";
@@ -23,7 +23,6 @@ import { describe, expect, it } from "vitest";
 import * as psio from "../../../../../../external/psio/js/src/index";
 import { accountName } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
 import { BlockHeaderRecord, type InclusionProven, InclusionProofRecord, type InclusionRefused, type InclusionStep, TREE_LEAF_BYTES, TREE_NODE_BYTES, checkInclusionProof, pathOf, readHashedHeader } from "./inclusion-proof";
-import { TEST_DEPLOYMENT_ROOT, blockIdByHand, headerWithRoot, rooted } from "./inclusion-proof-rooted";
 
 type Fold = { level: number; index: number; side: "left" | "right"; other: string; value: string };
 type Proves = {
@@ -72,10 +71,8 @@ type HeaderCase = HeaderHas & { name: string; use: string; blockNum: number; mem
 type HeaderRefused = { name: string; of: string; bytes: string; aReaderThatSkipsReadsIt: boolean };
 
 const folder = resolve(import.meta.dirname, "../../../../../../doc/consensus/vectors");
-/** The proofs' file AS IT IS: headers with no root. */
-const file = JSON.parse(readFileSync(resolve(folder, "inclusion-proof.json"), "utf8")) as { proves: Proves[]; refused: Refused[] };
-/** Its cases with a root in each header (./inclusion-proof-rooted.ts): what the tests try, but for `filed`. */
-const vectors = rooted(file);
+/** The proofs' file AS IT IS: every header of it has a root. */
+const vectors = JSON.parse(readFileSync(resolve(folder, "inclusion-proof.json"), "utf8")) as { proves: Proves[]; refused: Refused[] };
 const headers = JSON.parse(readFileSync(resolve(folder, "block-header-v2.json"), "utf8")) as { cases: HeaderCase[]; deploymentCases: HeaderCase[]; refused: HeaderRefused[] };
 
 /** A case by its name; a file that has no such case fails the test that asks. */
@@ -84,9 +81,22 @@ const named = <T extends { name: string }>(cases: T[], name: string): T => {
     if (!found) throw new Error(`the vector file has no case "${name}"`);
     return found;
 };
+/** A proof as the file has it: its header has a root. */
 const proves = (name: string) => named(vectors.proves, name);
-/** A proof as the file has it: its header has no root. */
-const filed = (name: string) => named(file.proves, name);
+
+/**
+ * A block's id by the rule's text, with nothing of inclusion-proof.ts: the SHA-256 of the header's bytes, with the
+ * block's number, high byte first, in place of its first four. 64 lower-case hex digits.
+ */
+const blockIdByHand = (header: Uint8Array, blockNum: number): string => {
+    const id = Uint8Array.from(sha256(header));
+    new DataView(id.buffer).setUint32(0, blockNum, false);
+    return hex(id);
+};
+/** A root for the headers that are given one here, and for the forms that must be refused whatever root they have: the hash of these words, and of nothing a chain has. */
+const ROOT = sha256(new TextEncoder().encode("deployment root"));
+/** `header`, an exact packing, with its root taken off by the record's own packing: a member that is absent at the end has no place. */
+const rootless = (header: Uint8Array): Uint8Array => BlockHeaderRecord.encodeChecked({ ...BlockHeaderRecord.decode(header), deploymentRoot: null });
 
 const PROVES = [
     "the only transaction of its block",
@@ -184,31 +194,40 @@ describe("a proof that a block holds a transaction: the worked examples", () => 
         expect({ proves: vectors.proves.map((one) => one.name), refused: vectors.refused.map((one) => one.name) }).toEqual({ proves: PROVES, refused: Object.keys(REFUSED_AT) });
     });
 
-    it("AS THE FILE HAS THEM, each is refused at header for the root it has not: its header is an exact packing, with the id the file gives, of no block a node takes", () => {
-        // (THIS TEST TURNS OVER when the file's headers carry roots: each then proves as the file has it.)
+    it("AS THE FILE HAS THEM, each header has a root of 32 bytes and is an exact packing with the id the file gives, and its proof is proven of that block", () => {
         const got = PROVES.map((name) => {
-            const one = filed(name);
+            const one = proves(name);
             const header = unhex(one.header);
+            const answer = checkInclusionProof(unhex(one.packed), unhex(one.transactionId), one.blockId);
             return {
                 name,
-                // (The record reads the header and packs it back the same, and its id by hand is the file's: nothing is wrong with the bytes.)
+                rootBytes: BlockHeaderRecord.decode(header).deploymentRoot?.length,
+                // (The record reads the header and packs it back the same, and its id by hand is the file's.)
                 packedAgain: hex(BlockHeaderRecord.encodeChecked(BlockHeaderRecord.decode(header))) === one.header,
                 idByHand: blockIdByHand(header, one.headerBlockNum) === one.blockId,
-                answer: checkInclusionProof(unhex(one.packed), unhex(one.transactionId), one.blockId),
+                answer: answer.proven ? { proven: true, blockId: answer.blockId } : answer,
             };
         });
-        expect(got).toEqual(PROVES.map((name) => ({ name, packedAgain: true, idByHand: true, answer: { proven: false, step: "header", why: NO_ROOT } })));
+        expect(got).toEqual(PROVES.map((name) => ({ name, rootBytes: 32, packedAgain: true, idByHand: true, answer: { proven: true, blockId: proves(name).blockId } })));
     });
 
-    it("the root the tests give moves a case's header, its packed record and its block's id, and nothing else of it", () => {
-        for (const name of PROVES) {
-            const { header, packed, blockId, ...kept } = proves(name);
-            const { header: filedHeader, packed: filedPacked, blockId: filedId, ...was } = filed(name);
-            expect(kept, name).toEqual(was);
-            expect({ header: header === filedHeader, packed: packed === filedPacked, blockId: blockId === filedId }, name).toEqual({ header: false, packed: false, blockId: false });
-            expect(hex(BlockHeaderRecord.decode(unhex(header)).deploymentRoot ?? new Uint8Array(0)), name).toBe(hex(TEST_DEPLOYMENT_ROOT));
-            expect(blockId, name).toBe(blockIdByHand(unhex(header), kept.headerBlockNum));
-        }
+    it("WITHOUT ITS ROOT each of those headers is the header of no block a node takes: an exact packing still, with an id of its own, and the proof over it is refused at header for the root it has not, with that id to compare with and with none", () => {
+        const got = PROVES.map((name) => {
+            const one = proves(name);
+            const header = rootless(unhex(one.header));
+            const id = blockIdByHand(header, one.headerBlockNum);
+            return {
+                name,
+                // (Nothing is wrong with the bytes: the record reads them, with no root, and packs them back the same; their id is another block's.)
+                hasRoot: BlockHeaderRecord.decode(header).deploymentRoot !== null,
+                packedAgain: hex(BlockHeaderRecord.encodeChecked(BlockHeaderRecord.decode(header))) === hex(header),
+                idIsTheFiles: id === one.blockId,
+                againstItsOwnId: checkInclusionProof(changed(name, { header }), idOf(name), id),
+                againstNoBlock: checkInclusionProof(changed(name, { header }), idOf(name)),
+            };
+        });
+        const refused = { proven: false, step: "header", why: NO_ROOT };
+        expect(got).toEqual(PROVES.map((name) => ({ name, hasRoot: false, packedAgain: true, idIsTheFiles: false, againstItsOwnId: refused, againstNoBlock: refused })));
     });
 
     for (const name of PROVES) {
@@ -364,9 +383,9 @@ describe("a proof that a block holds a transaction: what is refused, and where",
         // (With two places more on a header of three, both are places the record knows, and no reader reads the
         // bytes: that form is with the fifth place's refusals, below.)
         // THE FORM IS MADE FROM A HEADER HOWEVER MANY PLACES IT HAS: 6 - (its fixed part - 152) / 4 places are added.
-        // The proofs' file's header has three while the file's headers have no root, and five once they have. From a
-        // header with no root, the rule stands behind this refusal (the header read has no root); from one with a
-        // root the comparison is the only refusal, and without it the proof would be proven of a block of another id.
+        // The proofs' file's header has five, and three without its root. From a header with no root, the rule
+        // stands behind this refusal (the header read has no root); from one with a root the comparison is the
+        // only refusal, and without it the proof would be proven of a block of another id.
         const emptyPlacesUpToASixth = (plain: Uint8Array): Uint8Array => {
             const fixed = new DataView(plain.buffer, plain.byteOffset, plain.byteLength).getUint32(0, true);
             const has = (fixed - 152) / 4;
@@ -389,12 +408,13 @@ describe("a proof that a block holds a transaction: what is refused, and where",
             sixthEmptyAfterDeploymentRoot: named(headers.refused, "sixthEmptyAfterDeploymentRoot").bytes,
         });
         const first = "the first of nine (the longest path)";
-        // BOTH FORMS ARE TRIED OVER A PROOF: from its header as the proofs' file has it, and from its header with a root
-        // (while the file's headers have no root those are two forms; once they have, one).
+        // BOTH FORMS ARE TRIED OVER A PROOF: from its header as the proofs' file has it, with its root, and from that
+        // header without its root.
         const from: [string, Uint8Array][] = [
-            ["from the header as the file has it", unhex(filed(first).header)],
-            ["from the header with a root", unhex(proves(first).header)],
+            ["from the header as the file has it", unhex(proves(first).header)],
+            ["from that header without its root", rootless(unhex(proves(first).header))],
         ];
+        expect(from.map(([, plain]) => (new DataView(plain.buffer, plain.byteOffset, plain.byteLength).getUint32(0, true) - 152) / 4)).toEqual([5, 3]);
         const tried = Object.fromEntries(
             from.map(([which, plain]) => {
                 const header = emptyPlacesUpToASixth(plain);
@@ -409,7 +429,7 @@ describe("a proof that a block holds a transaction: what is refused, and where",
             }),
         );
         const refusedSo = { aReaderThatSkipsReadsTheHeaderItWasMadeFrom: true, answer: { proven: false, step: "header", why: NOT_EXACT } };
-        expect(tried).toEqual({ "from the header as the file has it": refusedSo, "from the header with a root": refusedSo });
+        expect(tried).toEqual({ "from the header as the file has it": refusedSo, "from that header without its root": refusedSo });
     });
 
     it("an input that fails when it is touched is refused, not thrown", () => {
@@ -579,7 +599,7 @@ describe("a block's header as it is hashed to the block's id (block-header-v2.js
     it("the shapes of `cases` with a root given here: its number, its id, the block before it and trxHash", () => {
         for (const name of CASES) {
             const one = named(headers.cases, name);
-            const header = headerWithRoot(unhex(one.hashed));
+            const header = BlockHeaderRecord.encodeChecked({ ...BlockHeaderRecord.decode(unhex(one.hashed)), deploymentRoot: ROOT });
             const read = readHashedHeader(header);
             expect("proven" in read ? read : { ...read, trxHash: hex(read.trxHash) }, name).toEqual({
                 blockNum: one.blockNum,
@@ -629,11 +649,10 @@ describe("a block's header with `deploymentRoot`: a fifth place after `deltaSet`
     // a SHA-256, in line. A reader whose record ends at `deltaSet` reads such a header, packs what it read back with
     // four places, and refuses every proof over it at "header".
     //
-    // THE HEADERS HERE ARE MADE BY HAND from the proofs' file's own headers WITHOUT A ROOT (`headerOf`: as the file has
-    // them while its headers have none, and with the root taken off by hand once they have), as the packing's rule
-    // says and with nothing of `BlockHeaderRecord` (`onePlaceMore`): what is held does not hang on what this
-    // reader's record declares. The record's own packing is held to the same bytes, and so is the header the other
-    // tests try for the same proof (the file's own once it has a root; until then ./inclusion-proof-rooted.ts's).
+    // THE HEADERS HERE ARE MADE BY HAND from the proofs' file's own headers WITHOUT THEIR ROOT (`headerOf`: the root
+    // taken off by hand), as the packing's rule says and with nothing of `BlockHeaderRecord` (`onePlaceMore`): what
+    // is held does not hang on what this reader's record declares. The record's own packing is held to the same
+    // bytes, and so is the file's own header of the same proof.
     const FIXED = 152;
     const NOTHING = new Uint8Array(0);
     const places = (header: Uint8Array) => (new DataView(header.buffer, header.byteOffset, header.byteLength).getUint32(0, true) - FIXED) / 4;
@@ -683,20 +702,14 @@ describe("a block's header with `deploymentRoot`: a fifth place after `deltaSet`
         if (places(plain) !== has) throw new Error(`the header of ${of} has ${places(plain)} places without its root, and this form is made from one of ${has}`);
         return plain;
     };
-    /** A root for the forms that must be refused whatever root they have. */
-    const ROOT = TEST_DEPLOYMENT_ROOT;
-    /** THE ROOT IN THE HEADER THE OTHER TESTS TRY for a proof (the file's own once its headers have one; until then the one the tests give): the header's last 32 bytes, by hand. */
+    /** THE ROOT IN THE FILE'S HEADER of a proof: the header's last 32 bytes, by hand. */
     const rootOf = (name: string) => unhex(proves(name).header).subarray(-32);
     /** The file's proofs whose header has four places without its root: `deltaSet` is there, with and without what lies before it. */
     const FOUR = ["header with deltaSet alone", "header with previousDelta and deltaSet", "header with newConsensus, previousDelta and deltaSet"];
     /** One whose header has three: `previousDelta` is its last. */
     const THREE = "the first of nine (the longest path)";
-    /**
-     * The header of a proof of the file WITHOUT A ROOT, which must then have so many places: as the file has it while
-     * its headers have no root, and with the root taken off by hand once they have (`withoutRoot`). So the forms
-     * below are made the same way before and after.
-     */
-    const headerOf = (name: string, has: number): Uint8Array => withoutRoot(unhex(filed(name).header), has, `"${name}"`);
+    /** The header of a proof of the file WITHOUT ITS ROOT, taken off by hand (`withoutRoot`), which must then have so many places. */
+    const headerOf = (name: string, has: number): Uint8Array => withoutRoot(unhex(proves(name).header), has, `"${name}"`);
     /** The proof `name` over `header` in place of its own, with no block to compare with. */
     const over = (name: string, header: Uint8Array) => checkInclusionProof(changed(name, { header }), idOf(name));
 
@@ -725,15 +738,15 @@ describe("a block's header with `deploymentRoot`: a fifth place after `deltaSet`
         expect(Object.fromEntries(oneMore.map((one) => [one.name, hex(onePlaceLess(unhex(one.bytes)))]))).toEqual(Object.fromEntries(oneMore.map((one) => [one.name, one.of])));
         // (`deploymentRoot-previousDelta` is `previousDelta` with a root: five places, the fourth holding nothing.)
         expect(hex(withoutRoot(unhex(named(headers.deploymentCases, "deploymentRoot-previousDelta").hashed), 3, "the case"))).toBe(named(headers.cases, "previousDelta").hashed);
-        // (And the header the other tests try for each proof used below, less its root, is the header these forms are made from.)
-        expect(Object.fromEntries([...FOUR, THREE].map((name) => [name, hex(withoutRoot(unhex(proves(name).header), name === THREE ? 3 : 4, name))]))).toEqual(
-            Object.fromEntries([...FOUR, THREE].map((name) => [name, hex(headerOf(name, name === THREE ? 3 : 4))])),
+        // (And the file's header of each proof used below, its root taken off by hand, is that header packed by the record with no root.)
+        expect(Object.fromEntries([...FOUR, THREE].map((name) => [name, hex(headerOf(name, name === THREE ? 3 : 4))]))).toEqual(
+            Object.fromEntries([...FOUR, THREE].map((name) => [name, hex(rootless(unhex(proves(name).header)))])),
         );
     });
 
     it("is read, its id is the hash of exactly those bytes, and the proof over it is proven", () => {
         for (const name of FOUR) {
-            const one = filed(name);
+            const one = proves(name);
             const header = onePlaceMore(headerOf(name, 4), rootOf(name));
             const blockId = blockIdByHand(header, one.headerBlockNum);
             const read = readHashedHeader(header);
@@ -743,7 +756,7 @@ describe("a block's header with `deploymentRoot`: a fifth place after `deltaSet`
         }
     });
 
-    it("the record's own packing of that header is those bytes, the member it reads is the 32 bytes, and the root the other tests give the file's header is the same", () => {
+    it("the record's own packing of that header is those bytes, the member it reads is the 32 bytes, and the header made so by hand is the file's own", () => {
         for (const name of FOUR) {
             const plain = headerOf(name, 4);
             const root = rootOf(name);
@@ -755,7 +768,7 @@ describe("a block's header with `deploymentRoot`: a fifth place after `deltaSet`
     });
 
     it("with `deltaSet` absent before it: the fourth place holds nothing, the fifth the hash, and the proof over it is proven", () => {
-        const one = filed(THREE);
+        const one = proves(THREE);
         const plain = headerOf(THREE, 3);
         const header = onePlaceMore(onePlaceMore(plain, NOTHING), rootOf(THREE));
         const blockId = blockIdByHand(header, one.headerBlockNum);
