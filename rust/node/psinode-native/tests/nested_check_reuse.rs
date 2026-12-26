@@ -345,17 +345,73 @@ fn a_calling_checkers_remembered_run_is_taken_in_a_block_a_node_is_given() {
     unrelated_code_added_and_removed(Path::Received);
 }
 
+/// The codes of a check whose run is priced, (f): what is over the code
+/// that uses what its proof says (`burner`).
+#[derive(Debug, Clone, Copy)]
+enum Priced {
+    /// The claim's code calls the burner.
+    ThroughOne,
+    /// The claim's code calls a code that calls the burner.
+    ThroughTwo,
+    /// THE CLAIM'S CODE GROWS ITS MEMORY: by two pages, then it calls the
+    /// burner, then it grows by one page more.
+    Grows,
+    /// A CALLED CODE GROWS ITS MEMORY: the claim's code calls the code of
+    /// [`Priced::Grows`].
+    CalledGrows,
+}
+
+impl Priced {
+    /// The codes over the burner `leaf`, the claim's code last; and what a
+    /// run through them is priced with: the codes it called, and the pages
+    /// its instances held (one each, and those it grew by).
+    fn over(self, leaf: u64) -> (Vec<CodeByHashRow>, u64, u64) {
+        let grower = || row_of(&grows(1, 2, Some(leaf), 1));
+        match self {
+            Priced::ThroughOne => (vec![row_of(&calls(1, leaf))], 1, 2),
+            Priced::ThroughTwo => {
+                let one = row_of(&calls(1, leaf));
+                let two = row_of(&calls(2, id_of(&one)));
+                (vec![one, two], 2, 3)
+            }
+            Priced::Grows => (vec![grower()], 1, 5),
+            Priced::CalledGrows => {
+                let top = row_of(&calls(2, id_of(&grower())));
+                (vec![grower(), top], 2, 6)
+            }
+        }
+    }
+}
+
 /// (f) THE REMEMBERED RUN OF A CALLING CHECK IS PRICED EXACTLY AS A FRESH
 /// RUN. The claim's code calls the code that uses what its proof says
-/// (`burner`), directly (`through` 1) or through one more code (2). The
-/// proof is set so that the run's price (what it counted, a setup for each
-/// code it called, a page for each instance) is the whole of what the
-/// transaction's budget leaves, to the unit: accepted by both nodes, and
-/// the check leaves the same on both. With one unit more in the proof the
-/// pre-check still accepts (it has no budget), and at the block both
+/// (`burner`), directly or through one more code ([`Priced`]). The proof is
+/// set so that the run's price (what it counted, a setup for each code it
+/// called, a page for each page its instances held) is the whole of what
+/// the transaction's budget leaves, to the unit: accepted by both nodes,
+/// and the check leaves the same on both. With one unit more in the proof
+/// the pre-check still accepts (it has no budget), and at the block both
 /// refuse, as a run over the budget. The node with the token makes NO run
 /// at the block in either case: the one run was the pre-check's, on a
 /// worker's thread.
+///
+/// A BUDGET ONE UNIT SHORT is made by one unit more in the proof: what a
+/// transaction states is a pattern, and one pattern to the next is 4,096
+/// units under the default pair, so no budget is one unit under another.
+///
+/// AND WHERE A CODE OF THE CHECK GROWS ITS MEMORY (the last two shapes).
+/// A pre-check draws nothing for a page and a run at a block draws the
+/// chain's price, and a run at a block is held to what it has left AT each
+/// grow, which a pre-check is not. So these two ask what the others cannot:
+/// that the pages a pre-check keeps of a run are those a block draws for,
+/// and that what the run counts is the same at both, though one of them
+/// pays for each page and is asked at each grow. The last grow of each
+/// comes after the burner has used the budget up: where the run fits to
+/// the unit it has, at that grow, the price of the one page and what it
+/// counts afterwards, and no more. A node that held a grow to less than
+/// the run has (the pages it paid for before counted against it once
+/// more, say) would refuse there the claim the other node accepts from
+/// what it remembers.
 ///
 /// FAILED UNTIL IT WAS BUILT, in its last assertions: the node with the
 /// token ran each claim again (`(1, 1)` where `(0, 1)` is asked).
@@ -363,19 +419,19 @@ fn a_calling_checkers_remembered_run_is_taken_in_a_block_a_node_is_given() {
 /// WOULD FAIL IF what is remembered of a calling run left out the codes it
 /// called or the pages (priced as a run that called nothing, it is under
 /// the budget by a setup and a page for each called code, and the node
-/// with the token accepts the claim that is one unit over); or if a run
-/// were remembered only where it is within some budget.
-fn priced_as_a_fresh_run(path: Path, through: u64) {
+/// with the token accepts the claim that is one unit over); if a run were
+/// remembered only where it is within some budget; and, by the shapes that
+/// grow, if a pre-check kept the pages an instance was made with and not
+/// those it grew by, or if a grow at a block were held to less than the
+/// run has left.
+fn priced_as_a_fresh_run(path: Path, shape: Priced) {
     let _one = one_at_a_time();
-    let mut pair = Pair::new(&format!("nested-priced-{through}-{path:?}"), path);
+    let mut pair = Pair::new(&format!("nested-priced-{shape:?}-{path:?}"), path);
     let leaf = row_of(&burner());
-    let mut rows = vec![leaf];
-    for mark in 0..through {
-        let callee = id_of(rows.last().expect("the code before"));
-        rows.push(row_of(&calls(mark as u32 + 1, callee)));
-    }
-    let top = id_of(rows.last().expect("the claim's code"));
-    pair.block(rows.iter().map(stores).collect());
+    let (over, called, pages) = shape.over(id_of(&leaf));
+    let top = id_of(over.last().expect("the claim's code"));
+    let rows: Vec<&CodeByHashRow> = std::iter::once(&leaf).chain(&over).collect();
+    pair.block(rows.into_iter().map(stores).collect());
     let budget = claim_gas::budget(DEFAULT_PAIR, &[20_000_000]).unwrap();
     // What the budget leaves the one claim's run after its setup
     let limit = claim_gas::gas(DEFAULT_PAIR.limit, budget) - DEFAULT_PAIR.setup;
@@ -394,7 +450,7 @@ fn priced_as_a_fresh_run(path: Path, through: u64) {
         .result
         .expect("accepted")
         .runs[0];
-    assert_eq!((least.called, least.pages), (through, through + 1));
+    assert_eq!((least.called, least.pages), (called, pages));
     let room = limit - u64::try_from(least.used(DEFAULT_PAIR)).unwrap();
 
     // TO THE UNIT WITHIN THE BUDGET
@@ -439,22 +495,196 @@ fn priced_as_a_fresh_run(path: Path, through: u64) {
 
 #[test]
 fn a_run_through_one_called_code_is_priced_as_a_fresh_run_in_a_block_a_node_makes() {
-    priced_as_a_fresh_run(Path::Produced, 1);
+    priced_as_a_fresh_run(Path::Produced, Priced::ThroughOne);
 }
 
 #[test]
 fn a_run_through_one_called_code_is_priced_as_a_fresh_run_in_a_block_a_node_is_given() {
-    priced_as_a_fresh_run(Path::Received, 1);
+    priced_as_a_fresh_run(Path::Received, Priced::ThroughOne);
 }
 
 #[test]
 fn a_run_through_two_called_codes_is_priced_as_a_fresh_run_in_a_block_a_node_makes() {
-    priced_as_a_fresh_run(Path::Produced, 2);
+    priced_as_a_fresh_run(Path::Produced, Priced::ThroughTwo);
 }
 
 #[test]
 fn a_run_through_two_called_codes_is_priced_as_a_fresh_run_in_a_block_a_node_is_given() {
-    priced_as_a_fresh_run(Path::Received, 2);
+    priced_as_a_fresh_run(Path::Received, Priced::ThroughTwo);
+}
+
+#[test]
+fn a_run_whose_code_grows_its_memory_is_priced_as_a_fresh_run_in_a_block_a_node_makes() {
+    priced_as_a_fresh_run(Path::Produced, Priced::Grows);
+}
+
+#[test]
+fn a_run_whose_code_grows_its_memory_is_priced_as_a_fresh_run_in_a_block_a_node_is_given() {
+    priced_as_a_fresh_run(Path::Received, Priced::Grows);
+}
+
+#[test]
+fn a_run_whose_called_code_grows_its_memory_is_priced_as_a_fresh_run_in_a_block_a_node_makes() {
+    priced_as_a_fresh_run(Path::Produced, Priced::CalledGrows);
+}
+
+#[test]
+fn a_run_whose_called_code_grows_its_memory_is_priced_as_a_fresh_run_in_a_block_a_node_is_given() {
+    priced_as_a_fresh_run(Path::Received, Priced::CalledGrows);
+}
+
+/// Which code of a check grows its memory, where the grow is one the
+/// budget cannot pay.
+#[derive(Debug, Clone, Copy)]
+enum Grower {
+    /// The claim's code, which makes no call.
+    Alone,
+    /// The claim's code, after it has called a code that accepts.
+    AfterItsCall,
+    /// A code the claim's code calls.
+    Called,
+}
+
+impl Grower {
+    /// The codes of the check where the grow is by `pages` pages, the
+    /// claim's code last (`mark` and the mark after it are theirs: the
+    /// checks of two numbers of pages are other codes all through); and
+    /// how many codes the run has entered beyond the claim's when it comes
+    /// to the grow, which is how many it calls.
+    fn codes(self, mark: u32, pages: u32, leaf: u64) -> (Vec<CodeByHashRow>, u64) {
+        match self {
+            Grower::Alone => (vec![row_of(&grows(mark, pages, None, 0))], 0),
+            Grower::AfterItsCall => (vec![row_of(&grows(mark, 0, Some(leaf), pages))], 1),
+            Grower::Called => {
+                let grower = row_of(&grows(mark, pages, None, 0));
+                let top = row_of(&calls(mark + 1, id_of(&grower)));
+                (vec![grower, top], 1)
+            }
+        }
+    }
+}
+
+/// A GROW THE BLOCK'S BUDGET CANNOT PAY. A code of the check grows its
+/// memory by six pages. The pre-check accepts: it has no budget, and draws
+/// nothing for a page. The claim's transaction states the smallest budget
+/// that covers THE SAME CHECK WITH A GROW OF ONE PAGE (its twin, which
+/// both nodes accept under that budget: the budget is not under
+/// everything), and the six pages cost more than a run under it has when
+/// it comes to the grow. At the block the node that holds nothing runs
+/// the claim, and the run ends at the grow, over its budget. The node
+/// with the token takes what the pre-check kept, which has the six pages
+/// in it, and that is priced over the budget. BOTH REFUSE, IN THE SAME
+/// WORDS, the one with no run and the other with one.
+///
+/// In three shapes ([`Grower`]): the claim's code grows and calls nothing;
+/// it grows after its call; a code it calls grows.
+///
+/// WOULD FAIL IF a grow that a run at a block cannot pay for were answered
+/// to the code as a grow that failed (-1) in place of ending the run. This
+/// checker goes on whatever a grow answers, so the node that runs it would
+/// accept, with the pages it has, the claim that the node with the token
+/// refuses for the pages the pre-check's run had. And it would fail if the
+/// pages a run grew by were left out of what a pre-check keeps: the node
+/// with the token would accept what the other refuses.
+fn a_grow_the_budget_cannot_pay(path: Path) {
+    let _one = one_at_a_time();
+    for shape in [Grower::Alone, Grower::AfterItsCall, Grower::Called] {
+        let name = format!("nested-grow-{shape:?}-{path:?}");
+        let mut pair = Pair::new(&name, path);
+        let leaf = row_of(&checker(1, ACCEPT));
+        let (twin, entered) = shape.codes(10, 1, id_of(&leaf));
+        let (grower, _) = shape.codes(20, 6, id_of(&leaf));
+        let rows: Vec<&CodeByHashRow> =
+            std::iter::once(&leaf).chain(&twin).chain(&grower).collect();
+        pair.block(rows.iter().copied().map(stores).collect());
+        let top = |codes: &[CodeByHashRow]| id_of(codes.last().expect("the claim's code"));
+        let claim = |pair: &Pair, top: u64, budget: u16| {
+            claims_trx(pair.slot(), budget, &[(top, b"a proof".to_vec())], None)
+        };
+        // What a run of each leaves where the budget is no matter
+        let fresh = |pair: &Pair, top: u64| {
+            pair.without
+                .check_at(&pair.without.head(), &claim(pair, top, ample()), &[])
+                .result
+                .expect("accepted")
+                .runs[0]
+        };
+        let (small, large) = (fresh(&pair, top(&twin)), fresh(&pair, top(&grower)));
+        assert_eq!((small.called, large.called), (entered, entered), "{name}");
+        assert_eq!(large.pages, small.pages + 5, "{name}");
+
+        // THE BUDGET: the smallest that covers the twin
+        let covers = u64::try_from(small.used(DEFAULT_PAIR)).unwrap();
+        let budget = claim_gas::budget(DEFAULT_PAIR, &[covers]).unwrap();
+        let limit = claim_gas::gas(DEFAULT_PAIR.limit, budget) - DEFAULT_PAIR.setup;
+        // What a run has when it comes to the grow is at the most what it
+        // was given (the limit and one), less the setup of each code it
+        // entered before: under the price of the six pages
+        assert!(
+            limit + 1 - entered * DEFAULT_PAIR.setup < 6 * claim_gas::page(DEFAULT_PAIR.setup),
+            "{name}: the grow itself is what a run under {limit} cannot pay"
+        );
+
+        // THE TWIN, under that budget: accepted by both
+        let trx = claim(&pair, top(&twin), budget);
+        let (token, ended) = pair.pre_check(&trx);
+        assert_eq!(ended, None, "{name}");
+        let [with, without] = pair.claim(&trx, token);
+        assert_eq!(
+            without.checked.as_ref().map(|checked| &checked.runs),
+            Ok(&vec![small]),
+            "{name}"
+        );
+        assert_eq!(with.checked, without.checked, "{name}");
+        assert_eq!((&with.refused, &without.refused), (&None, &None), "{name}");
+        assert_eq!((with.runs, without.runs), (0, 1), "{name}");
+
+        // THE SIX PAGES, under the same budget
+        let trx = claim(&pair, top(&grower), budget);
+        let (token, ended) = pair.pre_check(&trx);
+        assert_eq!(
+            ended, None,
+            "{name}: a pre-check has no budget, and draws nothing for a page"
+        );
+        // (what the pre-check kept is the run with its six pages)
+        let held = |id: psibase::CodeId| {
+            let held = rows
+                .iter()
+                .map(|row| (psibase::code_id(&row.codeHash), row.codeHash))
+                .find(|(held, _)| *held == id);
+            Ok::<_, psinode_native::Error>(held.map(|(_, hash)| hash))
+        };
+        assert_eq!(
+            claim_memory::recall(&token, held)
+                .unwrap()
+                .map(|kept| kept.run),
+            Some(large),
+            "{name}"
+        );
+        let [with, without] = pair.claim(&trx, token);
+        let refused = Err(OVER.to_string());
+        assert_eq!(
+            (&with.checked, &without.checked),
+            (&refused, &refused),
+            "{name}"
+        );
+        assert_eq!(
+            (with.refused.as_deref(), without.refused.as_deref()),
+            (Some(OVER), Some(OVER)),
+            "{name}"
+        );
+        assert_eq!((with.runs, without.runs), (0, 1), "{name}");
+    }
+}
+
+#[test]
+fn a_grow_the_budget_cannot_pay_is_refused_by_both_nodes_in_a_block_they_make() {
+    a_grow_the_budget_cannot_pay(Path::Produced);
+}
+
+#[test]
+fn a_grow_the_budget_cannot_pay_is_refused_by_both_nodes_in_a_block_they_are_given() {
+    a_grow_the_budget_cannot_pay(Path::Received);
 }
 
 /// WHAT A PRE-CHECK REMEMBERS OF A RUN IS WHAT A RUN OF THE SAME CLAIM AT A
@@ -467,11 +697,23 @@ fn a_run_through_two_called_codes_is_priced_as_a_fresh_run_in_a_block_a_node_is_
 /// remembered run is priced in place of a run at the block. This asks the
 /// memory alone: no check takes anything here.
 ///
-/// Five shapes: through one called code; through two, one inside the
+/// Eight shapes: through one called code; through two, one inside the
 /// other; ONE code called three times (the shape of the packaged checker
 /// that calls: one call to a key checker for each signature); a code that
-/// calls only its own id, which made a call and called no code; and a
-/// code that makes no call.
+/// calls only its own id, which made a call and called no code; a code
+/// that makes no call; and three that GROW THEIR MEMORY: the claim's code
+/// grows by two pages before its call and by one after it, a CALLED code
+/// does that, and a code grows by three pages and makes no call.
+///
+/// The three that grow hold two things of the engine and of what a page
+/// costs that the others cannot. A pre-check draws nothing for a page: its
+/// grows are asked the price 0, and are all granted. A run at a block
+/// draws the chain's price for every page, at the instance's next call to
+/// the node or where its entry ends, and each of its grows is held to
+/// what the run has left. The pages kept of the run are the same at both
+/// (those the memory was made with and those it grew by, for every
+/// instance), AND SO IS WHAT THE RUN COUNTED: nothing the engine or the
+/// node counts for a run hangs on what a page or a called code costs.
 ///
 /// FAILED UNTIL IT WAS BUILT: the node remembered nothing of a run that
 /// made a call, where each run is asked for.
@@ -480,8 +722,11 @@ fn a_run_through_two_called_codes_is_priced_as_a_fresh_run_in_a_block_a_node_is_
 /// run at a block leaves (the setups and pages it does not draw taken out
 /// of the count all the same, or a called code entered a second time
 /// counted again); if it left out a called code, or took the claim's own
-/// code for one; or if a run that called only its own id were kept as one
-/// that made no call.
+/// code for one; if a run that called only its own id were kept as one
+/// that made no call; and, by the shapes that grow, if a pre-check kept
+/// of an instance the pages it had when the node first looked and not
+/// those it grew by afterwards, or if what a run counts were more or less
+/// by anything that is drawn for a page.
 #[test]
 fn what_a_pre_check_remembers_of_a_run_is_what_a_run_at_a_block_leaves() {
     let _one = one_at_a_time();
@@ -492,7 +737,20 @@ fn what_a_pre_check_remembers_of_a_run_is_what_a_run_at_a_block_leaves() {
     let thrice = row_of(&calls_often(3, id_of(&leaf), 3));
     let own = row_of(&calls_itself(4, 9));
     let direct = row_of(&checker(5, ACCEPT));
-    let rows = [&leaf, &one, &two, &thrice, &own, &direct];
+    let grower = row_of(&grows(6, 2, Some(id_of(&leaf)), 1));
+    let over_grower = row_of(&calls(7, id_of(&grower)));
+    let grows_alone = row_of(&grows(8, 3, None, 0));
+    let rows = [
+        &leaf,
+        &one,
+        &two,
+        &thrice,
+        &own,
+        &direct,
+        &grower,
+        &over_grower,
+        &grows_alone,
+    ];
     pair.block(rows.map(stores).to_vec());
     // A code as a run is to remember it: its id, and the hash the id names
     let code = |row: &CodeByHashRow| -> Called { (psibase::code_id(&row.codeHash), row.codeHash) };
@@ -518,6 +776,20 @@ fn what_a_pre_check_remembers_of_a_run_is_what_a_run_at_a_block_leaves() {
         ),
         ("its own id only", &own, Some(Vec::new()), 1),
         ("no call", &direct, None, 1),
+        // (its own page and the three it grew by, and the leaf's)
+        (
+            "its code grows before its call and after it",
+            &grower,
+            Some(set(&[&leaf])),
+            5,
+        ),
+        (
+            "a called code grows",
+            &over_grower,
+            Some(set(&[&grower, &leaf])),
+            6,
+        ),
+        ("grows and makes no call", &grows_alone, None, 4),
     ];
     for (shape, row, called, pages) in shapes {
         // (the code at the end of each chain uses what the proof says)

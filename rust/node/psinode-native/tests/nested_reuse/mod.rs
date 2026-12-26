@@ -350,6 +350,26 @@ pub fn calls_itself(mark: u32, depth: u32) -> Vec<u8> {
     )
 }
 
+/// A CHECKER THAT GROWS ITS MEMORY: by `before` pages, then (where
+/// `callee` is one) a call of it with what it was handed, then by `after`
+/// pages, and it accepts. A grow of 0 pages is left out. Its memory is made
+/// with one page. NOTHING IN IT LOOKS AT WHAT A GROW ANSWERED, nor at what
+/// the call answered: on a node that answered a grow with -1 where another
+/// node ended the run, this checker would go on and accept.
+pub fn grows(mark: u32, before: u32, callee: Option<u64>, after: u32) -> Vec<u8> {
+    let grow = |pages: u32| match pages {
+        0 => String::new(),
+        pages => format!("(drop (memory.grow (i32.const {pages})))"),
+    };
+    let call = callee.map_or(String::new(), |callee| {
+        format!("(drop {})", call_of(callee))
+    });
+    checker(
+        mark,
+        &format!("{} {call} {} {ACCEPT}", grow(before), grow(after)),
+    )
+}
+
 /// A CHECKER THAT USES WHAT ITS PROOF SAYS: the last 8 bytes of its
 /// arguments (of a packed `VerifyArgs`, the last 8 bytes of the proof) are
 /// a number `n`, and its run counts exactly `n` more than with the number
