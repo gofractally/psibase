@@ -781,6 +781,7 @@ async fn follow(named: Vec<Part>, sub: Sub) -> Result<()> {
                                 block: update.block,
                                 answer,
                                 events: update.events.clone(),
+                                time: update.time,
                             },
                             service,
                         )

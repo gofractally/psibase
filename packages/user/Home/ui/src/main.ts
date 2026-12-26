@@ -96,6 +96,7 @@ import "./roles.css";
 import { HOST_NO, HOST_YES, type RoleRefusal, approvalBody, hostQuestion, layerBody, layerWords, notAsked, refusalSaid, refusedBy, refusedPlainly } from "./approvals";
 import type { OpenedWindow } from "./opener";
 import { invitedBy } from "./invited";
+import { loadAnewWhenKept } from "./kept-page";
 import { type Outside, outsideAddress } from "./outside";
 import { ENTER_ACCOUNT, enterAsked, enterHeard, listedRow, makeLoadNotes } from "./enter-ask";
 import { allowStep, domainOf, hasLine, hostOf, linesKept, linesOf, ownHosts, pressedNow, questionStep, isHostDomain, underRoot, withApproval, withoutApproval } from "./hosts-core";
@@ -768,6 +769,8 @@ window.addEventListener("pageshow", (event) => {
     forgetSent(tabKeeper());
     draw();
 });
+// (AND IT IS LOADED ANEW, whatever it was doing: a kept document's supervisor frame is on no host. ./kept-page.ts)
+loadAnewWhenKept(window, () => location.reload());
 
 /**
  * "ACCOUNT & KEYS" WHOSE KEYS ARE NOT IN THE DOCK'S FRAME (gofractally/psibase#3338; desk.ts `keysElsewhere`): a

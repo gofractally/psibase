@@ -98,6 +98,21 @@ add_test(
 )
 set_tests_properties(privileged-accounts-coded PROPERTIES TIMEOUT 60)
 
+# The vectors that the tests of every language only READ are what the
+# programs beside them write: nobody edited a vectors file by hand, and
+# nobody changed a program without writing its file again. Each program is
+# hashlib and integers, shares no code with what it tests, and checks itself
+# against published values first. Reads two files; needs no build.
+add_test(
+    NAME secret-text-vectors-current
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/libraries/psibase/common/tests/secret-text-vectors.py --check
+)
+add_test(
+    NAME wif-vectors-current
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/libraries/psibase/common/tests/wif-vectors.py --check
+)
+set_tests_properties(secret-text-vectors-current wif-vectors-current PROPERTIES TIMEOUT 60)
+
 # The client-state compliance audit (tools/client-state/README.md): every
 # client plugin of the build's packages, held to the checks of the pattern.
 # It reads built artefacts only (the .psi files of the packages directory,
@@ -151,6 +166,23 @@ add_test(
 )
 # Exit 3 is "not a git checkout": shown as skipped, never as passed.
 set_tests_properties(no-home-paths no-home-paths-unit PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 3)
+
+# No Rust source outside the library and the node names the node's calls
+# that give or close a database handle, or the library's ways to a bare one,
+# as code or as a link_name: a handle is opened through the library's
+# KvHandle, which closes it when it is dropped (gofractally/psibase#2725;
+# the names and the folders left out are in the script). Reads the tracked
+# sources, so it needs no build. -unit is the reader's own cases.
+add_test(
+    NAME service-handles-close
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/check-service-handles.py ${CMAKE_SOURCE_DIR}
+)
+add_test(
+    NAME service-handles-close-unit
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/check-service-handles.py --self-test
+)
+# Exit 3 is "not a git checkout": shown as skipped, never as passed.
+set_tests_properties(service-handles-close service-handles-close-unit PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 3)
 
 # The entering page's script (`/common/enter.js`, a string in
 # packages/user/CommonApi/src/CommonApi.cpp), run as it is served in a
@@ -672,6 +704,9 @@ add_user_workspace_tests(UserCores-tests
     relay-core tokens-core tokens-terms xfiles-client xfiles-wire xnotify-wire)
 # The query services' tests that need no chain (their chain tests are the service's rs-test-<Package>).
 add_user_workspace_tests(QueryServices-host-tests r-appstore r-escrow r-favor r-forum r-invite-pql r-nft r-tokens)
+# x-files and the node's file store, against stand-ins for the node's calls that can refuse (its chain tests are
+# rs-test-XFiles; a chain test cannot make a node's file store refuse).
+add_user_workspace_tests(XFiles-host-tests x-files)
 # The plugins of the older kind and the miner: their tests that need no host.
 add_user_workspace_tests(OlderPlugins-host-tests escrow-plugin evaluations-plugin mining-miner tokens-plugin)
 

@@ -1047,6 +1047,7 @@ impl Host {
                 block,
                 answer: Some(answer),
                 events: Vec::new(),
+                time: None,
             }),
         );
         if self.follows {
@@ -1562,6 +1563,7 @@ impl Host {
                     block,
                     answer: None,
                     events,
+                    time: None,
                 }),
             );
         }
