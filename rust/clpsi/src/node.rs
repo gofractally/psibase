@@ -35,13 +35,57 @@ impl reqwest::dns::Resolve for LocalhostResolver {
     }
 }
 
+/// THE ONE HOLDER OF A SESSION'S TOKEN. A node gives a token at a sign-in,
+/// and the host may come to hold another for the same session (a quiet
+/// renewal, another terminal's taken at a look: `driver/renewal.rs`).
+/// WHATEVER SENDS THE TOKEN READS IT HERE AT THE MOMENT IT SENDS. A
+/// [`Node`], and the arguments another connection is made from
+/// ([`crate::apps::NodeArgs`]), hold THE SAME holder where one is cloned or
+/// made from the other, so no copy of a token outlives a renewal: not in an
+/// app's file fetched on a thread of its own, not in the event socket's
+/// next hello, not on the home's side of a carry.
+///
+/// Two things take a holder of their own: a request that has to know
+/// afterwards which token it went with (a plugin's read: what the node
+/// refused is that token, whatever is held by then: [`Node::fixed`]), and a
+/// sign-in, which is made as nobody ([`Node::as_nobody`]).
+#[derive(Clone, Default)]
+pub struct Held(Arc<std::sync::Mutex<Option<String>>>);
+
+impl Held {
+    /// A holder of its own, with `token`.
+    pub fn of(token: Option<String>) -> Held {
+        Held(Arc::new(std::sync::Mutex::new(token)))
+    }
+
+    /// The token as it is now.
+    pub fn get(&self) -> Option<String> {
+        self.0.lock().unwrap().clone()
+    }
+
+    /// From now on, for everything that holds this holder.
+    pub fn set(&self, token: Option<String>) {
+        *self.0.lock().unwrap() = token;
+    }
+
+    pub fn is_some(&self) -> bool {
+        self.0.lock().unwrap().is_some()
+    }
+
+    pub fn is_none(&self) -> bool {
+        !self.is_some()
+    }
+}
+
 #[derive(Clone)]
 pub struct Node {
     pub api: Url,
     proxy: Option<Url>,
     authority: Option<Vec<u8>>,
     client: reqwest::Client,
-    pub token: Option<String>,
+    /// The session's token: one holder for every clone of this client
+    /// ([`Held`]).
+    pub token: Held,
     /// Which services take compiled queries, and their schemas: one for
     /// the session, whichever app asks ([`crate::pql`]).
     pub doors: crate::pql::Doors,
@@ -314,6 +358,16 @@ pub fn refused_query(status: u16, words: &str) -> String {
 /// 401 or 403 (the Supervisor's `send`), after the kind `not-signed-in`.
 const SIGN_IN_NOT_TAKEN: &str = "the network no longer takes this sign-in";
 
+/// How a client plugin is told that the network no longer takes the
+/// sign-in its request was made with: `not-signed-in`, in the browser
+/// host's words.
+pub fn sign_in_not_taken() -> String {
+    psibase_client_plugin::failure(
+        psibase_client_plugin::kind::NOT_SIGNED_IN,
+        SIGN_IN_NOT_TAKEN,
+    )
+}
+
 /// A QUERY THE NODE ANSWERED WITH A STATUS THAT IS NO SUCCESS: the service
 /// that was asked, the status, and the answer's plain words
 /// ([`query_refused_words`]). As an error it reads as clpsi's own sentence
@@ -333,16 +387,22 @@ impl QueryRefused {
     /// browser's host tells it: for 401 and 403, and for these two alone,
     /// that the network no longer takes the sign-in (`not-signed-in`);
     /// for every other status the refusal ([`refused_query`]). Nothing
-    /// becomes of the sign-in by this: the token is kept as it is, and no
-    /// new one is asked for.
+    /// becomes of the sign-in by this: whether it is renewed first, and
+    /// the query sent again, is the driver's (`driver/renewal.rs`).
     pub fn told_plugin(&self) -> String {
-        match self.status.as_u16() {
-            401 | 403 => psibase_client_plugin::failure(
-                psibase_client_plugin::kind::NOT_SIGNED_IN,
-                SIGN_IN_NOT_TAKEN,
-            ),
-            status => refused_query(status, &self.words),
+        match self.of_the_sign_in() {
+            true => sign_in_not_taken(),
+            false => refused_query(self.status.as_u16(), &self.words),
         }
+    }
+
+    /// Whether the node refused BECAUSE OF THE SIGN-IN the query went
+    /// with: status 401 or 403, the two the browser's host reads so (the
+    /// Supervisor's `send`), and no other. The one place that names them:
+    /// what the plugin is told ([`QueryRefused::told_plugin`]) and whether
+    /// the host renews the sign-in (`driver/renewal.rs`) both go by it.
+    pub fn of_the_sign_in(&self) -> bool {
+        matches!(self.status.as_u16(), 401 | 403)
     }
 }
 
@@ -485,9 +545,29 @@ impl Node {
             proxy,
             authority,
             client: builder.build()?,
-            token: None,
+            token: Held::default(),
             doors: Default::default(),
         })
+    }
+
+    /// This client with the token it holds NOW, in a holder of its own:
+    /// for one request that has to know afterwards which token it went
+    /// with. What the session comes to hold meanwhile is not this
+    /// request's.
+    pub fn fixed(&self) -> Node {
+        Node {
+            token: Held::of(self.token.get()),
+            ..self.clone()
+        }
+    }
+
+    /// This client as nobody, with an empty holder of its own: a sign-in is
+    /// made without the token the session holds, and takes none away.
+    pub fn as_nobody(&self) -> Node {
+        Node {
+            token: Held::default(),
+            ..self.clone()
+        }
     }
 
     pub fn root_host(&self) -> &str {
@@ -514,7 +594,7 @@ impl Node {
     }
 
     fn authorized(&self, request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
-        match &self.token {
+        match self.token.get() {
             Some(token) => request.bearer_auth(token),
             None => request,
         }
@@ -910,8 +990,9 @@ impl Node {
         use crate::checker::StoredKeys;
         let unread = |why: String| StoredKeys::unread(account, why);
         let query = StoredKeys::query(account)?;
+        let token = self.token.get();
         let (mut status, mut body) = self
-            .record_asked(&query, self.token.as_deref())
+            .record_asked(&query, token.as_deref())
             .await
             .map_err(|error| unread(format!("{error:#}")))?;
         if status == reqwest::StatusCode::UNAUTHORIZED {
@@ -1911,7 +1992,27 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
         std::sync::Arc<std::sync::Mutex<Vec<String>>>,
         std::sync::Arc<std::sync::Mutex<Vec<Vec<u8>>>>,
     ) {
+        node_playing_with_sockets(play, None).await
+    }
+
+    /// The node's end of an event socket a client opened at a test's node.
+    pub(crate) type FarEnd = tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>;
+
+    /// As [`node_playing`], at a node that HAS AN EVENT SOCKET where
+    /// `sockets` is given: a request to make the connection a WebSocket is
+    /// not played. It is taken as a node takes it (the handshake) and the
+    /// node's end of the socket is handed to the test, which says what the
+    /// node does on it: reads, answers, closes, or drops it.
+    pub(crate) async fn node_playing_with_sockets(
+        play: impl Fn(&str, &[u8]) -> (&'static str, String, Vec<u8>) + Send + 'static,
+        sockets: Option<tokio::sync::mpsc::UnboundedSender<FarEnd>>,
+    ) -> (
+        Node,
+        std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        std::sync::Arc<std::sync::Mutex<Vec<Vec<u8>>>>,
+    ) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio_tungstenite::tungstenite::{handshake::derive_accept_key, protocol::Role};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -1949,6 +2050,29 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
                 }
                 let text = String::from_utf8_lossy(&request).to_string();
                 let line = text.lines().next().unwrap_or_default().to_string();
+                // The event socket: the key the client sent is answered as
+                // the protocol says, and the test has the node's end.
+                let key = text.lines().find_map(|l| {
+                    let (name, value) = l.split_once(':')?;
+                    name.eq_ignore_ascii_case("sec-websocket-key")
+                        .then(|| value.trim().to_string())
+                });
+                if let (Some(sockets), Some(key)) = (&sockets, key) {
+                    let accept = derive_accept_key(key.as_bytes());
+                    let reply = format!("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: {accept}\r\n\r\n");
+                    if socket.write_all(reply.as_bytes()).await.is_ok() {
+                        lines.lock().unwrap().push(line);
+                        requests.lock().unwrap().push(request);
+                        let far_end = tokio_tungstenite::WebSocketStream::from_raw_socket(
+                            socket,
+                            Role::Server,
+                            None,
+                        )
+                        .await;
+                        let _ = sockets.send(far_end);
+                    }
+                    continue;
+                }
                 let (status, head, body) = play(&line, &request);
                 lines.lock().unwrap().push(line);
                 requests.lock().unwrap().push(request);
@@ -1995,7 +2119,7 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
             "the answer",
         )
         .await;
-        node.token = Some("the-session".into());
+        node.token = Held::of(Some("the-session".into()));
         // (A service known to take text: how that is found out is the next tests'.)
         node.doors.set("forum", crate::pql::Door::Text);
         let pql = vec![0xffu8, 0x00, 0xc3, 0x28, 0x80];
@@ -2140,7 +2264,7 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
             )
         );
         // Signed in: the same text, as the session's account. (The schema is not asked for again.)
-        node.token = Some("alices-session".into());
+        node.token = Held::of(Some("alices-session".into()));
         let (answer, _) = ask(node.clone(), "{ mine }").await;
         assert_eq!(answer, serde_json::json!({ "data": { "mine": "alice" } }));
         // A text the schema does not have is sent to the text door; this node has none for the
@@ -2771,7 +2895,7 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
         };
         let record = record_holding(&pem(&r1(0x11)), "verify-br1");
         let (mut node, seen, whole) = node_playing(move |_, _| record_answer(record.clone())).await;
-        node.token = Some("alices-session".into());
+        node.token = Held::of(Some("alices-session".into()));
         node.stored_keys(AccountNumber::from_exact("alice").unwrap())
             .await
             .unwrap();
@@ -2990,7 +3114,7 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
         };
         let (mut node, seen, whole) =
             node_playing(|_, _| checkers_answer(&the_standard_checkers())).await;
-        node.token = Some("alices-session".into());
+        node.token = Held::of(Some("alices-session".into()));
         let read = node.checkers().await;
         let whole = whole.lock().unwrap().clone();
         let head = String::from_utf8_lossy(&whole[0]).to_ascii_lowercase();
@@ -3030,7 +3154,7 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
             )
         })
         .await;
-        node.token = Some("alices-session".into());
+        node.token = Held::of(Some("alices-session".into()));
         let read = node.evidence_code(&asked).await;
         let whole = whole.lock().unwrap().clone();
         let head = String::from_utf8_lossy(&whole[0]).to_ascii_lowercase();
