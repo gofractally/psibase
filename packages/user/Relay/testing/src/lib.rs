@@ -78,9 +78,8 @@ impl Key {
         }
     }
 
-    /// The key as a producer's claim: `verify-k1` and the public key's
-    /// DER SubjectPublicKeyInfo (compressed point).
-    pub fn claim(&self) -> Claim {
+    /// The public key: its DER SubjectPublicKeyInfo (compressed point).
+    pub fn public(&self) -> Vec<u8> {
         let mut spki = vec![
             0x30, 0x36, 0x30, 0x10, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06,
             0x05, 0x2b, 0x81, 0x04, 0x00, 0x0a, 0x03, 0x22, 0x00,
@@ -91,9 +90,18 @@ impl Key {
                 .to_encoded_point(true)
                 .as_bytes(),
         );
+        spki
+    }
+
+    /// The key as a PRODUCER's claim (a block key in a consensus, a key a
+    /// producer registers, a key handed to the boot): the account
+    /// `verify-k1` and the public key. A producer's claim names its checker
+    /// by ACCOUNT. NOT A TRANSACTION'S CLAIM: that names the checker's code
+    /// by its id, read from the chain (`push_signed`).
+    pub fn claim(&self) -> Claim {
         Claim {
             service: account!("verify-k1"),
-            rawData: spki.into(),
+            rawData: self.public().into(),
         }
     }
 
@@ -810,12 +818,18 @@ impl TestChain {
     }
 
     /// Pushes a transaction with the signatures of `keys` and no other
-    /// (none: an unsigned one), leaving the block open.
+    /// (none: an unsigned one), leaving the block open. Each claim names
+    /// the code that checks its key by the id of that code, read from the
+    /// chain: never the checker account's number (an account's key is
+    /// stored with that id, and a claim counts for it by that id alone).
     pub fn push_signed(&self, actions: Vec<Action>, keys: &[&Key]) -> TransactionTrace {
         let mut trx = Transaction {
             tapos: Default::default(),
             actions,
-            claims: keys.iter().map(|key| key.claim()).collect(),
+            claims: keys
+                .iter()
+                .map(|key| self.chain.key_claim(&key.public()))
+                .collect(),
         };
         self.chain.fill_tapos(&mut trx, 2);
         trx.tapos.claimBudget = self.chain.signature_budget(keys.len());

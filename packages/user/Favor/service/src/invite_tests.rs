@@ -329,12 +329,12 @@ impl World {
         let mut trx = Transaction {
             tapos: Default::default(),
             actions,
+            // Each claim names the code that checks its key by the id of
+            // that code, read from the chain: never the checker account's
+            // number
             claims: keys
                 .iter()
-                .map(|key| Claim {
-                    service: psibase::verifier_for(&key.public).unwrap(),
-                    rawData: key.public.clone().into(),
-                })
+                .map(|key| self.chain.key_claim(&key.public))
                 .collect(),
         };
         self.chain.fill_tapos(&mut trx, 2);
@@ -1799,12 +1799,10 @@ impl World {
                 claimBudget: self.chain.signature_budget(key.iter().count()),
             },
             actions: vec![psibase::login_action(account, app, "psibase.io", n)],
+            // (a sign-in's claim names its checker's code by id too)
             claims: key
                 .iter()
-                .map(|key| Claim {
-                    service: psibase::verifier_for(&key.public).unwrap(),
-                    rawData: key.public.clone().into(),
-                })
+                .map(|key| self.chain.key_claim(&key.public))
                 .collect(),
         };
         let packed = psio::to_pssz(&trx);
