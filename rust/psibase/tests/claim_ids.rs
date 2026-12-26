@@ -387,13 +387,30 @@ fn a_key_stored_for_an_account_that_signs_takes_the_id_in_its_record() {
         Err(refusal)
     );
     assert_eq!(
-        ClaimIds::new(now, vec![alice, dave]).checker_of(&owner),
+        ClaimIds::new(now.clone(), vec![alice.clone(), dave.clone()]).checker_of(&owner),
         Err(refusal)
     );
     assert!(
         refusal.to_string().contains("`alice` and `dave`"),
         "{refusal}"
     );
+    // The refusal names the way out among senders, and it is one: the
+    // account whose record is to decide is named, alone, and the claim
+    // names the id that account holds the key with.
+    assert!(
+        refusal.to_string().contains("--key-of ACCOUNT"),
+        "{refusal}"
+    );
+    let senders = [account("alice"), account("dave")];
+    for (named, id) in [("alice", OLD), ("dave", K1_CODE)] {
+        let signs_for = SignsFor::of_accounts(&senders, &[account(named)]);
+        let records = vec![alice.clone(), dave.clone()];
+        assert_eq!(
+            ClaimIds::of(&signs_for, records, now.clone()).checker_of(&owner),
+            Ok(id),
+            "{named}"
+        );
+    }
 }
 
 /// An action of `service` named `method`, sent by `sender`.
@@ -663,14 +680,15 @@ fn a_key_that_signs_is_given_alone() {
 
 /// A push that a node refused says which key signed as a key no account
 /// holds, in one line, with the option that names its account. A key
-/// whose id came from a record is not spoken of.
+/// whose id came from a record is not spoken of. Where an account was
+/// named and does not hold the key, the line says that of the account.
 #[test]
 fn a_key_that_signed_as_no_accounts_key_is_named_with_the_option() {
     let now = Checkers::of_bytes(&packed_case("the default checker of each key type")).unwrap();
     let (alices, prods) = (a_key(), a_key());
     let stored_key = stored(&alices.public_key(), OLD);
     let alice = record("alice", stored_key.clone(), stored_key, vec![]);
-    let ids = ClaimIds::new(now, vec![alice]);
+    let ids = ClaimIds::new(now.clone(), vec![alice.clone()]);
 
     // The ending is the end of what `psibase key show KEY` prints
     let ending = key_ending(&prods.public_key());
@@ -695,6 +713,37 @@ fn a_key_that_signed_as_no_accounts_key_is_named_with_the_option() {
     assert_eq!(
         failed_push(&keys),
         format!("Failed to push transaction\n{hint}")
+    );
+
+    // The option reaches the keys `auth-sig` holds, and the line does not
+    // promise more: a shared account's member keys are not read
+    assert!(hint.contains("auth-sig holds"), "{hint}");
+    assert!(hint.contains("auth-multi"), "{hint}");
+
+    // `carol` was named as the holder and does not hold the key (she has
+    // no record; `alice`, named too, holds another key): the line says
+    // that of both, and does not ask for an account to be named.
+    let named = [account("carol"), account("alice")];
+    let signs_for = SignsFor::of_accounts(&[account("root")], &named);
+    let read = ClaimIds::of(&signs_for, vec![alice.clone()], now.clone());
+    let keys = read.keys(&[alices.clone(), prods.clone()]).unwrap();
+    assert_eq!(
+        keys.iter()
+            .map(|key| key.from_the_list())
+            .collect::<Vec<_>>(),
+        [false, true]
+    );
+    let said = key_of_hint(&keys).unwrap();
+    assert!(said.contains(&format!("`...{ending}`")), "{said}");
+    assert!(
+        said.contains("`carol`, `alice`, named with --key-of"),
+        "{said}"
+    );
+    assert!(!said.contains("--key-of ACCOUNT"), "{said}");
+    assert!(!said.contains('\n'), "{said}: more than one line");
+    assert_eq!(
+        failed_push(&keys),
+        format!("Failed to push transaction\n{said}")
     );
 
     // Every key's id came from a record: nothing is added

@@ -1049,8 +1049,17 @@ The readers of the two are held to one vector file.
   role's id and the node refuses the transaction; the two go in transactions of their own.
   A key that is in the replaced owner keys twice under two ids is taken at its first
   entry, also where that entry has used its one `pause` and the second has not.
-- A key in no record that was read takes the list's id. If the push is then refused, the
-  tool names the key and the option `--key-of` in one more line.
+- A key in no record that was read takes the list's id. If the push, or the login of
+  `psibase login`, is then refused, the tool says in one more line which key that was and
+  how to name its account (`--key-of ACCOUNT`); where accounts were named, that none of
+  them holds the key. The line says that the option does not reach a shared account's
+  member keys. `psibase`'s pushes, its login and `burst-transfer` add the line; the other
+  tools and programs do not.
+- Where the list is needed and cannot be read, nothing is signed. The error names the key
+  the list was asked for and says that naming the key's account makes the list unneeded.
+- The stop for two accounts that hold one key under two ids names `--key-of` as the way to
+  say whose record decides (for the other account's own actions see above: no id passes
+  both).
 - Limits: only `auth-sig`'s records are read. Records of `auth-multi` are not, and naming
   an account does not reach them. A record `auth-sig` still holds for an account that has
   since chosen another auth service is read like any other.

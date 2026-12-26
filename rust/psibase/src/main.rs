@@ -3849,13 +3849,6 @@ async fn handle_login(args: &LoginArgs) -> Result<(), anyhow::Error> {
     // transaction with: each claim names the id read for its key, from
     // the account's record first.
     let signs_for = psibase::SignsFor::of_actions(&actions, &args.key_of);
-    let keys =
-        psibase::get_checked_keys(&args.node_args.api, &client, &args.sign, &signs_for).await?;
-    // A login names no block. The chain's current pair, which its budget
-    // is counted in, is read from the node it is sent to.
-    let pair = psibase::get_signing_head(&args.node_args.api, client.clone())
-        .await?
-        .pair();
     let tapos = Tapos {
         expiration: expiration,
         flags: Tapos::DO_NOT_BROADCAST_FLAG,
@@ -3868,12 +3861,25 @@ async fn handle_login(args: &LoginArgs) -> Result<(), anyhow::Error> {
         claims: vec![],
     };
 
-    let reply: LoginReply = as_json(
-        client
-            .post(transact::SERVICE.url(&args.node_args.api)?.join("/login")?)
-            .header("Content-Type", "application/octet-stream")
-            .header("Accept", "application/json")
-            .body(psio::to_pssz(&psibase::sign_login(trx, pair, &keys)?)),
+    // A login names no block. The ids and the chain's current pair, which
+    // its budget is counted in, are read from the node it is sent to. A
+    // refused login names a key that signed as a key no account holds.
+    let login = transact::SERVICE.url(&args.node_args.api)?.join("/login")?;
+    let reply: LoginReply = psibase::login_at_head(
+        &args.node_args.api,
+        &client,
+        &args.sign,
+        &signs_for,
+        trx,
+        |signed| {
+            as_json(
+                client
+                    .post(login)
+                    .header("Content-Type", "application/octet-stream")
+                    .header("Accept", "application/json")
+                    .body(signed),
+            )
+        },
     )
     .await?;
     println!("{} {}", reply.token_type, reply.access_token);

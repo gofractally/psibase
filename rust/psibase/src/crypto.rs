@@ -925,6 +925,9 @@ pub struct CheckedKey {
     key: AnyPrivateKey,
     checker: crate::CodeId,
     from_the_list: bool,
+    /// For a key whose id is the list's: the accounts a person named as
+    /// the holders of the keys. None of them holds this one.
+    named: Vec<AccountNumber>,
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -966,29 +969,52 @@ pub fn key_ending(spki: &[u8]) -> String {
 
 /// One line for a person whose transaction a node refused, where a key
 /// signed as a key no account holds ([`CheckedKey::from_the_list`]): the
-/// key, and how to name the account that holds it. `None` where every
-/// key's id came from a record.
+/// key, and what to do. `None` where every key's id came from a record.
 ///
-/// The usual reason for such a refusal: the key is the key of an account
-/// that is not a sender (the account that owns the sender), and it was
-/// stored with the id of code its checker's account no longer holds.
+/// Where no account was named: how to name the account that holds the
+/// key. The usual reason for such a refusal is that the key is the key of
+/// an account that is not a sender (the account that owns the sender), and
+/// it was stored with the id of code its checker's account no longer
+/// holds. Where accounts were named: that none of them holds the key.
+///
+/// Only `auth-sig`'s records are read, and the line says so: the option
+/// does not reach the key of a member of a shared account (`auth-multi`).
 #[cfg(not(target_family = "wasm"))]
 pub fn key_of_hint(keys: &[CheckedKey]) -> Option<String> {
-    let endings: Vec<String> = keys
+    const NOT_REACHED: &str =
+        "the option does not reach a shared account's member keys, auth-multi";
+    let listed: Vec<&CheckedKey> = keys.iter().filter(|key| key.from_the_list).collect();
+    let endings: Vec<String> = listed
         .iter()
-        .filter(|key| key.from_the_list)
         .map(|key| format!("`...{}`", key_ending(&key.key.public_key())))
         .collect();
-    let (which, each) = match endings.len() {
+    let (which, what, one, all) = match endings.len() {
         0 => return None,
-        1 => ("The key ending in", "it is"),
-        _ => ("The keys ending in", "one is"),
+        1 => ("The key ending in", "a key", "it", "it"),
+        _ => ("The keys ending in", "keys", "one", "them"),
     };
-    Some(format!(
-        "{which} {} signed as a key no account holds: if {each} an account's key, name that \
-         account with --key-of ACCOUNT",
+    let signed = format!(
+        "{which} {} signed as {what} no account holds",
         endings.join(", ")
-    ))
+    );
+    // One reading names the same accounts for every key
+    let named: Vec<String> = listed[0]
+        .named
+        .iter()
+        .map(|account| format!("`{account}`"))
+        .collect();
+    Some(if named.is_empty() {
+        format!(
+            "{signed}: if auth-sig holds {one} for an account, name that account with \
+             --key-of ACCOUNT ({NOT_REACHED})"
+        )
+    } else {
+        format!(
+            "{signed}: auth-sig holds {all} neither for {}, named with --key-of, nor for a \
+             sender ({NOT_REACHED})",
+            named.join(", ")
+        )
+    })
 }
 
 /// What a refused push is called, with [`key_of_hint`]'s line under it
@@ -1029,15 +1055,23 @@ impl AnyPrivateKey {
             key: self.clone(),
             checker,
             from_the_list: false,
+            named: vec![],
         }
     }
 
     /// The same, `checker` being the id the key type's checker account
     /// holds now, taken from the node's list because no record that was
-    /// read holds the key ([`CheckedKey::from_the_list`]).
-    pub fn checked_by_the_list(&self, checker: crate::CodeId) -> CheckedKey {
+    /// read holds the key ([`CheckedKey::from_the_list`]). `named`: the
+    /// accounts a person named as the holders of the keys, none of which
+    /// holds this one.
+    pub fn checked_by_the_list(
+        &self,
+        checker: crate::CodeId,
+        named: &[AccountNumber],
+    ) -> CheckedKey {
         CheckedKey {
             from_the_list: true,
+            named: named.to_vec(),
             ..self.checked_by(checker)
         }
     }
