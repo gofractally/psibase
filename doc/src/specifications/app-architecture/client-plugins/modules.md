@@ -23,8 +23,13 @@ does not need separate WebAssembly Interface Types (WIT) declarations, `cargo co
 or browser transpilation. The [legacy plugin loader](migration.md) uses components.
 
 The runtime entry points are in `rust/psibase_client_plugin/src/rt.rs` and
-`lib.rs`. See [implementation status](status.md#runtime-and-broker) for the extra
-inert imports in some builds.
+`lib.rs`. The client plugins that pack a service's actions are built for `wasm32-wasip1` with
+six inert WASI imports (`fd_write`, `environ_get`, `environ_sizes_get`,
+`clock_time_get`, `proc_exit`, `random_get`) because the `psibase` crate needs them.
+The build puts each app's client plugin where its package takes its site files from,
+`<App>/client-plugin/dist/client/client-plugin.wasm` (`CMakeLists.txt`,
+`CLIENT_PLUGIN_APPS`, and `roles-ui.cmake` for MultiAuth, Roles and AuthSig). See
+[implementation status](status.md#runtime-and-broker).
 
 ## The contract has a version, and grows by adding
 
@@ -62,3 +67,10 @@ for the other. So:
   `EventsOfBlock`, `QueryResult`, `EventQueryRequest` and `EventSocketRequest` are unbounded.
 
 Every host follows the same rule: the browser host checks the same export.
+
+Failures carry a kind (`psibase_client_plugin::kind`): `declined`, `chain`,
+`unknown-outcome`, `instance-ended`, `not-signed-in`, `host`, `needs-user` and
+`refused`. `needs-user: no-terminal: …` is the terminal host's word for "nobody is there
+to be asked", which is not `declined`. A subscription's end carries a kind too:
+`no-place`, `lost`, `too-slow` or `reset`. The wait before a full node is asked again
+is the host's.

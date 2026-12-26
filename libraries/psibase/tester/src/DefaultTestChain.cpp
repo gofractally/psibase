@@ -84,9 +84,17 @@ namespace
       check(psibase::show(false, trace) == "", "Failed to deploy genesis services");
    }
 
+   // Ranges [first, last) of a list of actions that are each ONE
+   // transaction's: the switch of a site kept in Files (its path, the
+   // app's code entry and the file store's follow publish nothing apart:
+   // PackagedService::storeSite).
+   using Whole = std::vector<std::pair<std::size_t, std::size_t>>;
+
+   // `whole`: the ranges of the answer that no transaction may split.
    std::vector<Action> getInitialActions(std::span<PackagedService> service_packages,
                                          std::size_t                priority_count,
-                                         bool                       installUI)
+                                         bool                       installUI,
+                                         Whole&                     whole)
    {
       transactor<Accounts> asys{Accounts::service, Accounts::service};
       transactor<Transact> tsys{Transact::service, Transact::service};
@@ -139,11 +147,13 @@ namespace
       // The sites kept in Files, after every package's code is set and
       // every postinstall has run: a site's need for the file store orders
       // only this step (rust/psibase/src/package.rs, order_services), so a
-      // package the file store itself needs can keep its site there.
+      // package the file store itself needs can keep its site there. The
+      // switch of each site is one transaction's (`whole`), as in the boot
+      // the Rust tools make (rust/psibase/src/boot.rs, get_initial_actions).
       for (auto& s : service_packages)
       {
          if (installUI || s.needsUI())
-            s.storeSite(actions);
+            s.storeSite(actions, whole);
       }
 
       auto producer = "firstprod"_a;
@@ -189,8 +199,11 @@ namespace
       return actions;
    }
 
-   // The actions in groups of about 1 MiB of action data, each to be one transaction
-   std::vector<std::vector<Action>> groupActions(std::vector<Action>&& actions)
+   // The actions in groups of about 1 MiB of action data, each to be one
+   // transaction. A cut falls between two UNITS, never inside one: a unit
+   // is one action, or a whole range of `whole` (the twin of a group
+   // pushed to TransactionBuilder in rust/psibase/src/transaction_builder.rs).
+   std::vector<std::vector<Action>> groupActions(std::vector<Action>&& actions, const Whole& whole)
    {
       std::vector<std::vector<Action>> groups;
       std::vector<Action>              group;
@@ -202,17 +215,26 @@ namespace
          group.clear();
          size = 0;
       };
-      for (auto& act : actions)
+      for (std::size_t i = 0; i < actions.size();)
       {
+         // The unit that begins at i, and the bytes of its actions.
+         std::size_t end = i + 1;
+         for (const auto& [first, last] : whole)
+            if (first == i && last > end)
+               end = last;
+         std::size_t bytes = 0;
+         for (auto j = i; j < end; ++j)
+            bytes += actions[j].rawData.size();
          // A large action (a UI's biggest file is several MiB) goes into a
          // transaction of its own. Added to a group already near the limit
          // it made a transaction of group + action, which with the largest
          // files was just under a block's size and went over it, into a
          // block no node would replay, when a package grew by a few bytes.
-         if (!group.empty() && size + act.rawData.size() > limit)
+         if (!group.empty() && size + bytes > limit)
             flush();
-         size += act.rawData.size();
-         group.push_back(std::move(act));
+         size += bytes;
+         for (; i < end; ++i)
+            group.push_back(std::move(actions[i]));
          if (size >= limit)
             flush();
       }
@@ -221,9 +243,11 @@ namespace
       return groups;
    }
 
-   std::vector<SignedTransaction> makeTransactions(TestChain& chain, std::vector<Action>&& actions)
+   std::vector<SignedTransaction> makeTransactions(TestChain&            chain,
+                                                   std::vector<Action>&& actions,
+                                                   const Whole&          whole)
    {
-      auto groups = groupActions(std::move(actions));
+      auto groups = groupActions(std::move(actions), whole);
       // Boot pushes one of these per block, a second apart: the last one must
       // not have expired when its turn comes.
       auto expireSeconds = static_cast<int>(groups.size()) + 30;
@@ -259,8 +283,9 @@ void TestChain::boot(const std::vector<std::string>& names, bool installUI)
    startBlock();
    auto numEssential = countEssentialPackages(packages);
    pushGenesisTransaction(*this, packages, numEssential);
-   auto transactions =
-       makeTransactions(*this, getInitialActions(packages, numEssential, installUI));
+   Whole                    whole;
+   auto                     actions = getInitialActions(packages, numEssential, installUI, whole);
+   auto                     transactions = makeTransactions(*this, std::move(actions), whole);
    std::vector<Checksum256> transactionIds;
    for (const auto& trx : transactions)
    {
@@ -291,6 +316,10 @@ void TestChain::install(const PackagedService& package, bool installUI)
    AccountNumber root{"root"};
 
    std::vector<Action> actions;
+   // The ranges of `actions` that no transaction may split: the switch of
+   // each of the package's sites (the twin of the groups the test chain of
+   // rust/psibase/src/tester.rs pushes: Chain::install).
+   Whole whole;
 
    transactor<AuthDelegate> auth(root, AuthDelegate::service);
 
@@ -321,7 +350,7 @@ void TestChain::install(const PackagedService& package, bool installUI)
    if (installUI || package.needsUI())
    {
       package.storeData(actions);
-      package.storeSite(actions);
+      package.storeSite(actions, whole);
    }
 
    package.postinstall(actions,
@@ -339,7 +368,7 @@ void TestChain::install(const PackagedService& package, bool installUI)
    // a booted chain a transaction may expire at most Transact's hashWindow
    // after its block's time, and one made that way is refused ("submitted
    // too early").
-   for (auto& group : groupActions(std::move(actions)))
+   for (auto& group : groupActions(std::move(actions), whole))
    {
       startBlock();
       auto trace = pushTransaction(makeTransaction(std::move(group)));

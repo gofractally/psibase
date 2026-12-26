@@ -66,7 +66,7 @@ fn alice() -> Record {
         pause_seconds: 86400,
         freeze_seconds: 604800,
         pending: None,
-        recovery_requests: None,
+        recovery_requests: 0,
     }
 }
 
@@ -101,8 +101,9 @@ fn an_account_is_told_as_its_record_has_it() {
         (&K1_NOW[..], 3, "X0Ii0D2g")
     );
     assert_eq!(s.pending, None);
-    // What the record does not say (the requests were not read) is not told as 0.
-    assert_eq!(s.recovery_requests, None);
+    // How many sets of new keys wait was read with the record: none, which is told as the number 0
+    // and not as nothing.
+    assert_eq!(s.recovery_requests, Some(0));
 }
 
 /// THE FAULT THIS CATCHES: a key's checker shown under a name that the node's list does not give for
@@ -195,7 +196,7 @@ fn carol() -> Record {
             freeze_seconds: None,
             requested: "2026-12-14T01:03:00Z".into(),
         }),
-        recovery_requests: None,
+        recovery_requests: 0,
     }
 }
 

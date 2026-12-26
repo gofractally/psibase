@@ -1253,6 +1253,62 @@ TEST_CASE("Alt context deadlines and errors preserve transaction and cache owner
    }
 }
 
+// What a transaction's context knows of aborts is PUT BACK, not cleared,
+// when the node's own run of a call in the callback mode is over, on a node
+// that applies a block (gofractally/psibase#3326; the guard AbortMarksAside
+// in TransactionContext.cpp). The cases of CallbackAbortMarksTests.cpp
+// cannot tell the two apart: wherever a transaction can make such a call
+// the four have their first values (its caller is not aborting, and
+// callService in NativeFunctions.cpp clears serviceAbort before the call).
+// So they are set by hand here, to values no transaction has at that
+// point, and the call is entered as callService enters it.
+TEST_CASE("A dropped callback run puts back what the transaction knew of aborts")
+{
+   NativeService fixture;
+   fixture.block.isProducing = false;
+   // What the block recorded for the two calls below
+   fixture.signedTransaction.subjectiveData.emplace(2, std::vector<char>(2, 'k'));
+   psibase::TransactionContext transaction{fixture.block, fixture.signedTransaction, fixture.trace,
+                                           psibase::DbMode::transaction()};
+   // (an execution gives the context its limits and its stack)
+   CHECK(NativeService::value(fixture.run(transaction)) == 8);
+   // The peer aborts for sender 7, with "alt fixture failure": the node's
+   // own run of the call fails, the failure is dropped, and the call is
+   // answered what the block recorded
+   auto dropped = [&]
+   {
+      auto request    = fixture.action(7);
+      request.service = fixture.peer;
+      psibase::ActionTrace result;
+      transaction.execCalledAction(0, request, result, psibase::CallFlags::runModeCallback);
+      CHECK(result.error == std::optional<std::string>{"alt fixture failure"});
+      CHECK(result.rawRetval == std::vector<char>(2, 'k'));
+   };
+
+   const std::vector<char> told(4, 't');
+   transaction.serviceAbort = true;
+   transaction.abortError   = told;
+   transaction.aborting     = true;
+   transaction.firstAbort   = "first";
+   dropped();
+   CHECK(transaction.serviceAbort);
+   CHECK(transaction.abortError == told);
+   CHECK(transaction.aborting);
+   CHECK(transaction.firstAbort == std::optional<std::string>{"first"});
+
+   // And with none of the four set, none is set afterwards: what the run
+   // left of its own abort is not the transaction's
+   transaction.serviceAbort = false;
+   transaction.abortError.clear();
+   transaction.aborting = false;
+   transaction.firstAbort.reset();
+   dropped();
+   CHECK_FALSE(transaction.serviceAbort);
+   CHECK(transaction.abortError.empty());
+   CHECK_FALSE(transaction.aborting);
+   CHECK_FALSE(transaction.firstAbort.has_value());
+}
+
 TEST_CASE("A block being produced takes transactions up to the chain's size limit")
 {
    NativeService fixture;

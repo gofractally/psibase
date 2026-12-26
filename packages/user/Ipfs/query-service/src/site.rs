@@ -1,5 +1,5 @@
-//! An account's website, served from a folder of its files
-//! (gofractally/psibase#2431, piece 4; SITES.md).
+//! An account's website, served from the folder its code entry names
+//! (gofractally/psibase#2431, piece 4; gofractally/psibase#3374; SITES.md).
 //!
 //! `serve(account, folder, request)` is what the `serveSite` action of
 //! `ipfs+1` answers. Two callers:
@@ -9,6 +9,17 @@
 //! - an app's own query service, through the SDK's `serve_site(request,
 //!   folder)`, with a folder IT names: the document root is a setting that
 //!   query service holds.
+//!
+//! THE FOLDER `site` IS NOT A PATH. It is the folder the account's code
+//! entry of the kind `psibase::SITE_KIND` names, which the node keeps and
+//! commits to in every block header, and it is served only while the file
+//! store holds that very folder as the account's published one
+//! (`ipfs::store::site_of`, the one place the rule is decided; the
+//! service's `followEntry`). Where the two differ the answer is 404,
+//! `ipfs::NOT_PUBLISHED` and why, and never a folder of the account's
+//! files: what `/site` of the files names is where a folder is kept, and
+//! is not looked at here. Any other folder name is a path of the
+//! account's files, for the app's own query service that names it.
 //!
 //! The reply is for the ACCOUNT'S OWN ORIGIN, so it is not sandboxed (the
 //! replies of `ipfs.<host>` itself are, and stay so: `file_reply` in
@@ -51,8 +62,8 @@
 //!
 //! | | rows |
 //! |---|---|
-//! | the account's top row | 1 |
-//! | the top folder (to find `site`) | 1 |
+//! | the account's code entries (the node's row), to find the folder its entry names | 1 |
+//! | the store's row of the folder it holds as the account's published one | 1 |
 //! | the site folder: the first name of the path, `index.html`, `_spa`, `_csp` are all looked up in this one row | 1 |
 //! | each further folder of the path | 1 each |
 //! | the file, of one chunk: its chunk row (where its bytes are), its bytes | 2 |
@@ -72,8 +83,9 @@ use ipfs::store;
 use ipfs::{FILE, FOLDER};
 use psibase::{AccountNumber, HttpHeader, HttpReply, HttpRequest};
 
-/// The folder of an account's files that is its site when it has no query
-/// service to say otherwise.
+/// The name of an account's site where it has no query service to say
+/// otherwise: the folder its code entry names (this file's head), and no
+/// path of its files.
 pub const SITE_FOLDER: &str = "site";
 /// On every reply from a site folder: the folder's id, which is the hash
 /// of everything in it. A page already open can learn from it that the
@@ -299,9 +311,59 @@ use core::site_policy::{folder_address, names_content, sent_path};
 /// ([`listed_immutable`]).
 pub use core::site_policy::{has_hashed_name, KEEP_FOREVER, REVALIDATE};
 
-/// What `request` gets from `folder` of `account`'s files, as that
-/// account's site. None: the folder is not there, or it has nothing at
-/// that path and no `index.html` of its own (it is not a site): the
+/// The folder `folder` names for `account`, as a site is served from it.
+/// The first name `site` is the folder the account's code entry names,
+/// held by the store as published (this file's head); the names after
+/// it, and every name of any other folder, are looked up as entries: one
+/// row each. `Err`: nothing is published (the entry and the store
+/// differ), and why.
+fn folder_of(account: AccountNumber, folder: &str) -> Result<Option<[u8; 32]>, &'static str> {
+    let Ok(names) = core::split_path(folder) else {
+        return Ok(None);
+    };
+    let (start, below) = match names.split_first() {
+        Some((&SITE_FOLDER, below)) => match store::site_of(IPFS, account) {
+            store::Site::None => return Ok(None),
+            store::Site::Differs(why) => return Err(why),
+            store::Site::Folder(folder) => (Some(folder), below),
+        },
+        _ => (store::root_of(IPFS, account), &names[..]),
+    };
+    let Some(mut at) = start else {
+        return Ok(None);
+    };
+    for name in below {
+        let Some(entry) = Folder::open(&at)
+            .get(name)
+            .filter(|entry| entry.kind == FOLDER)
+        else {
+            return Ok(None);
+        };
+        at = entry.cid.digest;
+    }
+    Ok(Some(at))
+}
+
+/// The answer where nothing is published (`ipfs::NOT_PUBLISHED`): 404, in
+/// plain words, with nothing of any folder in it.
+fn not_published(why: &str) -> HttpReply {
+    HttpReply {
+        status: 404,
+        contentType: "text/plain".into(),
+        body: format!("{}: {why}", ipfs::NOT_PUBLISHED)
+            .into_bytes()
+            .into(),
+        headers: vec![
+            HttpHeader::new("Cache-Control", "no-cache"),
+            HttpHeader::new("X-Content-Type-Options", "nosniff"),
+        ],
+    }
+}
+
+/// What `request` gets from `folder` of `account`, as that account's
+/// site. None: the folder is not there (for `site`: the account has no
+/// entry of pages and the store holds nothing for it), or it has nothing
+/// at that path and no `index.html` of its own (it is not a site): the
 /// caller's own not-found applies.
 pub fn serve(account: AccountNumber, folder: &str, request: &HttpRequest) -> Option<HttpReply> {
     serve_as(account, folder, request, true)
@@ -352,15 +414,13 @@ pub fn serve_as(
     // The path as the site has it: of the names, each once (`sent_path`).
     let norm = sent_path(&names);
 
-    // The folder: the account's top row, then one row for each name of `folder`.
-    let mut at = store::root_of(IPFS, account)?;
-    for name in core::split_path(folder).ok()? {
-        at = Folder::open(&at)
-            .get(name)
-            .filter(|entry| entry.kind == FOLDER)?
-            .cid
-            .digest;
-    }
+    // The folder (`folder_of`): for `site`, the one the account's entry
+    // names and the store holds as published, or the plain answer that
+    // nothing is.
+    let at = match folder_of(account, folder) {
+        Ok(at) => at?,
+        Err(why) => return Some(not_published(why)),
+    };
     let version = Cid::node(at).to_string();
     let top = Folder::open(&at);
     // AN APP FOLDER (it holds `psibase.json`; ../../APP.md): the whole

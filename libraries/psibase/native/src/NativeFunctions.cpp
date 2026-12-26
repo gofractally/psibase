@@ -386,6 +386,27 @@ namespace psibase
                Cause::argument, serviceOfAClaim);
       }
 
+      // An account whose primary is 0 is no account (gofractally/psibase#3374): the
+      // numbers 0 to 255. The primary is the number with its lowest 8 bits made zero
+      // (AccountNumber::base). No name's spelling is one of these numbers; 1 to 255 have
+      // a text all the same, the sub-numbers of the null primary (#aaaaaaaaaaaaa+1 to
+      // #aaaaaaaaaaaaa+255). No block and no state delta leaves a code row of one: a put
+      // of one in a block is refused (verifyCodeRow), and so is a row of one in a state
+      // delta (verifyNativeRowOfDelta), each after the row's key is held to its account.
+      // A snapshot's rows are not held one by one: the signed hash of the whole state
+      // stands for them (gofractally/psibase#3379).
+      // `value` is a CodeRow whose format was checked.
+      //
+      // (A node's own services, verifySubjectiveCodeRow as a put to nativeSubjective
+      // calls it, are not held to this: they are in no block and no rule between nodes
+      // is about them.)
+      void verifyCodeRowAccount(std::span<const char> value)
+      {
+         const AccountNumber account = psio::pssz_view<CodeRow>(value).codeNum();
+         check(account.base().value != 0, Cause::argument,
+               "CodeRow is of no account: the primary of its account is 0");
+      }
+
       void verifyCodeRow(TransactionContext&               ctx,
                          std::span<const char>                key,
                          std::span<const char>                value,
@@ -415,6 +436,7 @@ namespace psibase
          check(key.size() == expected_key.size() &&
                    !std::memcmp(key.data(), expected_key.data(), key.size()),
                Cause::argument, "CodeRow has incorrect key");
+         verifyCodeRowAccount(value);
       }
 
       void verifyRemoveCodeRow(TransactionContext& ctx,
@@ -1049,8 +1071,9 @@ namespace psibase
    // it (NativeFunctions.hpp). The tables are those of
    // verifyWriteConstrained and the three the node alone writes; each is
    // held to the write check of its table, whose text this throws as it
-   // is. Of the code table that is the form and the key (what
-   // verifyCodeRow adds needs the block: which auth services it changed).
+   // is. Of the code table that is the form, the key and that the row is
+   // of an account (what verifyCodeRow adds beside those needs the block:
+   // which auth services it changed).
    void verifyNativeRowOfDelta(std::span<const char> key, std::span<const char> value)
    {
       NativeTableNum table;
@@ -1059,7 +1082,10 @@ namespace psibase
       if (table == statusTable)
          verifyStatusRow(key, value, std::nullopt);
       else if (table == codeTable)
+      {
          verifySubjectiveCodeRow(key, value);
+         verifyCodeRowAccount(value);
+      }
       else if (table == codeByHashTable)
       {
          verifyCodeByHashRow(key, value);

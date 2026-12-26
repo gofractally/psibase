@@ -111,12 +111,11 @@ export const vaultKeepsKey = (account: string): Promise<boolean | undefined> =>
  * The account is signed out of this browser: the vault forgets the signing
  * key it kept for it, whichever key that is (the plugins can only name the
  * key the chain has now, and the one kept may be older).
+ * REJECTS WHERE THE VAULT DID NOT FORGET IT: it refused, or gave no answer within its bound (../vault-client.ts).
+ * The sign-out then says that the key is still in this browser (remove-here.ts). Once this was a warning to the
+ * console, and the page went on to its signed-out screen.
  */
-export const forgetVaultKey = (account: string): Promise<void> =>
-    ask<unknown>({ op: "pk/forget-account", account }).then(
-        () => undefined,
-        (e) => console.warn("The vault did not forget the key:", e),
-    );
+export const forgetVaultKey = (account: string): Promise<void> => ask<unknown>({ op: "pk/forget-account", account }).then(() => undefined);
 
 /**
  * Whether the vault's frame in this page sees the vault's own storage. Where

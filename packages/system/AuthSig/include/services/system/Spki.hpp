@@ -2,7 +2,9 @@
 #include <psibase/Table.hpp>
 #include <psibase/pem.hpp>
 #include <psio/adapter.hpp>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace SystemService
@@ -33,8 +35,26 @@ namespace SystemService
 
       PSIBASE_REFLECT_KEY_TRANSFORM(&SubjectPublicKeyInfo::fingerprint, "sha256-key-fingerprint")
 
+      /// A text that is to be a public key, read WITHOUT ABORTING.
+      struct PublicKeyText
+      {
+         /// The DER encoded SubjectPublicKeyInfo. Nothing: the text is not
+         /// a PEM encoded X.509 SubjectPublicKeyInfo.
+         std::optional<std::vector<unsigned char>> der;
+         /// Then: what the text is not, in words.
+         std::string_view why;
+      };
+
+      /// Reads a public key from a PEM encoded X.509 SubjectPublicKeyInfo.
+      /// A text that is none is answered so, in words, and nothing is
+      /// aborted: for a caller that answers who asked (a query).
+      PublicKeyText readSubjectPublicKeyInfo(std::string_view);
+
       // Takes a public key as a PEM encoded X.509 SubjectPublicKeyInfo
       // Returns a DER encoded SubjectPublicKeyInfo
+      //
+      // ABORTS on a text that is none, in the words `readSubjectPublicKeyInfo`
+      // gives: it is that function, for a caller that cannot go on.
       std::vector<unsigned char> parseSubjectPublicKeyInfo(std::string_view);
       std::string                to_string(const SubjectPublicKeyInfo&);
 

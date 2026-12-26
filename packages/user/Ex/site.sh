@@ -4,7 +4,7 @@
 #
 #   client-plugin/dist/client/client-plugin.wasm   the client plugin   (ex-client-plugin, wasm32-wasip1)
 #   client-plugin/dist/cli/cli.wasm                the terminal view   (ex-cli-view, wasm32-unknown-unknown)
-#   ui/dist                                        the page            (yarn build: Node 22, no network)
+#   ui/dist                                        the page            (yarn build: Node 22, 24 or newer; no network)
 #
 # The cmake build does the same with its own targets (ClientPlugins, Ex_js). This is for a tree that has only
 # the tools of build/env.sh: tests/run.sh calls it before it packs, since a folder that is not there stops the
@@ -14,9 +14,10 @@
 # from. `build/env.sh` of that tree, where there is one, is read first: a machine's own settings for the builds
 # of this package. What it does not say:
 #   EX_TARGET     where cargo builds to. Not set: build/packages/user/target of the tree.
-#   EX_NODE_BIN   the folder of the Node the page is built with (the tree's .nvmrc names its version). Not set:
-#                 the `node` that is found first. No folder is guessed.
-# A tool that is not found, or a Node of another version, is said by name, and nothing is built.
+#   EX_NODE_BIN   the folder of the Node the page is built with: the version the tree's .nvmrc names, or 24 and
+#                 any newer one. Not set: the `node` that is found first. No folder is guessed.
+# A tool that is not found, or a Node that is neither (older than the tree's, or 23), is said by name, and nothing
+# is built.
 # The whole output goes to build/runs/ex-site.log of the tree; this prints the errors and what was built.
 EX=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd) || exit 2
 TREE=$(cd "$EX/../../.." && pwd) || exit 2
@@ -37,7 +38,8 @@ command -v node > /dev/null || missing "node is not found (EX_NODE_BIN names its
 command -v yarn > /dev/null || missing "yarn is not found"
 NODE_WANTED=$(tr -dc '0-9.' < "$TREE/.nvmrc" | cut -d. -f1)
 NODE_FOUND=$(node --version | tr -d v | cut -d. -f1)
-[ "$NODE_FOUND" = "$NODE_WANTED" ] || missing "the page is built with Node $NODE_WANTED, and the node found is $(node --version) at $(command -v node): EX_NODE_BIN names the folder of the right one"
+# (The tree's own version, and 24 and every newer one: the page is to build with the latest Node as well.)
+[ "$NODE_FOUND" = "$NODE_WANTED" ] || [ "$NODE_FOUND" -ge 24 ] 2> /dev/null || missing "the page is built with Node $NODE_WANTED, or with 24 and newer, and the node found is $(node --version) at $(command -v node): EX_NODE_BIN names the folder of the right one"
 
 put() { # put <built file> <where the package takes it from>
     mkdir -p "$(dirname "$2")" || return 1
