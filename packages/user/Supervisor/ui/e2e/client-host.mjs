@@ -1195,6 +1195,20 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
         const grant = () => walletTab.evaluate((shop) => window.plugin.call("allow", { app: shop, token: 1, each: "1.0000", total: "4.0000", days: 1 }), SHOP);
         const charge = (memo) => pushedBy(() => shopTab.evaluate((memo) => window.plugin.call("shop_charge", { token: 1, amount: "0.5000", memo }), memo));
         const said = (result) => String(result.error).replace(/^.*ClientPluginError: /s, "").split("\n")[0];
+        /** THE WALLET'S REFUSAL of a payment by an app that holds no permission in the token, in the wallet's own words (packages/user/Tokens/plugin/src/errors.rs, `NoStanding`: its `pay` answers it before anything is signed). */
+        const NO_STANDING = `${SHOP} has no permission to take payments in this token. It asks for one at the wallet.`;
+        /**
+         * The shop's payment REFUSED FOR WANT OF A PERMISSION: the call failed WITH THE WALLET'S REFUSAL ITSELF, and
+         * nothing was pushed. `pushedBy` hands every throw of the call as `ok: false` (a page with no plugin on it, a
+         * closed page, a timeout), so "it failed" alone is no refusal: the wallet's words are what tells a refusal from
+         * those, and any other failure fails the step with what was thrown.
+         */
+        const refusedForNoStanding = ({ result, sent }) => {
+            expect(!result.ok, `the payment was applied; pushed ${words(sent)}`);
+            expect(String(result.error).includes(NO_STANDING), `the payment failed, but not with the wallet's refusal for want of a permission: ${String(result.error).slice(0, 300)}`);
+            expect(sent.length === 0, `refused, yet a transaction was pushed: ${words(sent)}`);
+            return said(result);
+        };
         /** A tuple (bool, String) as the test plugin's `call` answers it, checked and handed on: [made, the words]. */
         const pair = (value, call) => {
             expect(Array.isArray(value) && value.length === 2 && typeof value[0] === "boolean" && typeof value[1] === "string", `${call} answered ${String(JSON.stringify(value)).slice(0, 200)}`);
@@ -1281,9 +1295,7 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
             });
 
             await step("STANDING: with no permission given the shop's payment is refused, and nothing is pushed", async () => {
-                const { result, sent } = await charge("before any permission");
-                expect(!result.ok && sent.length === 0, `the payment ${result.ok ? "was applied" : "failed"}; pushed ${words(sent)}`);
-                return said(result);
+                return refusedForNoStanding(await charge("before any permission"));
             });
 
             await step("STANDING: the user gives the shop a standing permission ON THE WALLET'S OWN PAGE: the wallet's plugin writes it down, and nothing is signed for that", async () => {
@@ -1327,9 +1339,7 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                 const again = await charge("entered again");
                 expect(again.result.ok && again.sent.length === 1 && payment(again.sent) && applied(again.sent[0]), `the payment ${again.result.ok ? "pushed " + words(again.sent) : "failed: " + said(again.result)}`);
                 await walletTab.evaluate((shop) => window.plugin.call("revoke", { app: shop, token: 1 }), SHOP);
-                const { result, sent } = await charge("after revocation");
-                expect(!result.ok && sent.length === 0, `the payment ${result.ok ? "was applied" : "failed"}; pushed ${words(sent)}`);
-                return said(result);
+                return refusedForNoStanding(await charge("after revocation"));
             });
 
             await step("STANDING: nothing a page of the ASKING app does gives a permission: the shop asks for one from its own page, is answered at once that the user has to decide in the wallet (needs-user with the request's id: nothing is held, though the wallet's page is open), and its payment is still refused", async () => {
@@ -1339,9 +1349,8 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                 const { result: asked, took } = await answered(shopTab, "shop_ask", { token: 1, each: "1.0000", total: "4.0000", days: 1 });
                 expect(!asked.ok && idOf(asked) !== undefined, `shop_ask ${asked.ok ? `answered ${JSON.stringify(asked.value)}` : `failed with: ${said(asked)}`}`);
                 expect(took < AT_ONCE_MS, `shop_ask was answered after ${took} ms`);
-                const { result, sent } = await charge("asked for, not given");
-                expect(!result.ok && sent.length === 0, `the payment ${result.ok ? "was applied" : "failed"}; pushed ${words(sent)}`);
-                return `shop_ask answered in ${took} ms: ${said(asked)}; the payment: ${said(result)}`;
+                const refusal = refusedForNoStanding(await charge("asked for, not given"));
+                return `shop_ask answered in ${took} ms: ${said(asked)}; the payment: ${refusal}`;
             });
 
             await step(`A SIGN-IN RENEWED IS NOT A LOSS: the wallet and the shop have each been logged out and entered again (the node retired each one's token: whichever of them the host holds, nobody told it). A page of a THIRD app (${OTHER}) then opens: its plugin's file is refused once, the frames state a token the node takes, and the page is live; NO page is told \`stale\` or that anything was lost`, async () => {
@@ -1544,9 +1553,7 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                 const paid = await charge("before clearHostState");
                 expect(paid.result.ok && paid.sent.length === 1, `with the permission given the payment ${paid.result.ok ? "pushed " + words(paid.sent) : "failed: " + said(paid.result)}`);
                 await sup.evaluate(() => window.clearHostState());
-                const { result, sent } = await charge("after clearHostState");
-                expect(!result.ok && sent.length === 0, `the payment ${result.ok ? "was applied" : "failed"}; pushed ${words(sent)}`);
-                return said(result);
+                return refusedForNoStanding(await charge("after clearHostState"));
             });
 
             // A REQUEST ANOTHER APP'S PAGE MAKES OF THE WALLET: ONE FLOW, whether or not a page of the wallet is
