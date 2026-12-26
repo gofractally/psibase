@@ -21,6 +21,8 @@ For a release ZIP, compare the editor's clean Chromium rebuild with the terminal
 ```sh
 bin/clpsi pside verify app.zip --sdk "$PWD" --report json > report.json
 node test/verify-release-browser.mjs app.zip report.json
+# To check the standalone editor in an offline browser context
+node test/verify-release-browser.mjs app.zip report.json /path/to/PsiDE-next.html
 ```
 
 The test chain preserves the historical ledger for replay. Staged applications use the branch's Transact module with the captured funded state. See [the test chain](../test-chain/README.md) for the distinction. The offline catalog contains the new C++ Transact schema and retained package metadata from the integration snapshot. Validate dependencies against the intended network before deployment.

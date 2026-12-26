@@ -1,13 +1,14 @@
 // Verify the same release in the editor and clpsi. Requires Playwright Core.
-// node test/verify-release-browser.mjs RELEASE.zip CLPSI_REPORT.json
+// node test/verify-release-browser.mjs RELEASE.zip CLPSI_REPORT.json [PsiDE.html]
 import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { serve } from "../host.mjs";
 
-const [zip, receipt] = process.argv.slice(2);
+const [zip, receipt, standalone] = process.argv.slice(2);
 assert(zip && receipt, "Pass a release ZIP and clpsi verification report");
 const read = async (path) => JSON.parse(await readFile(path, "utf8"));
 const cli = await read(receipt);
@@ -18,14 +19,20 @@ const { chromium } = createRequire(
     : import.meta.url,
 )("playwright-core");
 const dir = await mkdtemp(join(tmpdir(), "pside-browser-"));
-const server = await serve({ port: 0 });
+const server = standalone ? null : await serve({ port: 0 });
 let browser;
 try {
   browser = await chromium.launch({ executablePath: process.env.CHROME });
   const page = await browser.newPage();
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
-  await page.goto("http://127.0.0.1:" + server.address().port + "/");
+  if (standalone) await page.context().setOffline(true);
+  await page.goto(
+    standalone
+      ? pathToFileURL(resolve(standalone)).href
+      : "http://127.0.0.1:" + server.address().port + "/",
+    { timeout: 120000 },
+  );
   await page.waitForSelector("#state.ok", { timeout: 90000 });
   await page.click("#verify");
   await page.selectOption("#verify-mode", "zip");
@@ -47,6 +54,6 @@ try {
   console.log(report.account, report.release, report.summary);
 } finally {
   await browser?.close();
-  server.close();
+  server?.close();
   await rm(dir, { recursive: true, force: true });
 }
