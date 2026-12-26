@@ -643,7 +643,6 @@ add_client_plugin_tests(Teams teams-client-plugin teams-client-api)
 add_client_plugin_tests(UnionVote union-vote-client-plugin)
 if(RUST_HOST_TRIPLE)
     add_own_workspace_client_plugin_tests(VirtualServer system/VirtualServer/client-plugin)
-    add_own_workspace_client_plugin_tests(EthBridge deprecated/EthBridge/client-plugin)
     # Two more crates that are their own workspace: VirtualServer's terminal view (in its client plugin's
     # folder, one at a time there) and the x-admin page's wasm crate.
     add_test(

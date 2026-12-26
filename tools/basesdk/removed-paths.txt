@@ -31,3 +31,12 @@
 #
 # A path is added here in the same change that removes it, with every list entry that
 # named it (cmake, cargo, package sets, test lists, workspaces, document summaries).
+
+## retired: the apps that left the build with the old tokens service
+# In no cmake list, cargo workspace, yarn workspace, package set or package index.
+packages/deprecated/
+# Three checks name the folder as one they do not enter. Not entering a folder that is
+# not there breaks nothing, and the checks are left as they are.
+#~ tools/check-rustfmt.sh packages/deprecated/
+#~ tools/check-wasm-imports.py packages/deprecated/
+#~ tools/schema-docs/test/test_schema_docs.py packages/deprecated/

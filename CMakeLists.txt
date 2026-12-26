@@ -619,7 +619,6 @@ file(GLOB_RECURSE doc-cpp CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/doc/src/
 file(GLOB_RECURSE doc-cmake CONFIGURE_DEPENDS doc/src/development/services/cpp-service/*/CMakeLists.txt)
 file(GLOB doc-headers CONFIGURE_DEPENDS libraries/psibase/common/include/psibase/*.hpp)
 file(GLOB doc-service-headers CONFIGURE_DEPENDS packages/*/*/include/services/*/*.hpp)
-list(FILTER doc-service-headers EXCLUDE REGEX "/packages/deprecated/")
 add_custom_command(
     OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/book/html/index.html
     BYPRODUCTS ${CMAKE_CURRENT_BINARY_DIR}/book/html
