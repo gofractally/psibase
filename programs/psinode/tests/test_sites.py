@@ -843,8 +843,18 @@ class TestSites(unittest.TestCase):
         # reads a host as it is written too: a Host in other letters
         # (X-Events.<network>) names no service, is given to no service, the
         # doors among them, and is answered by x-http itself, which sends
-        # the asker on to the network's own name. (Both node programs hand
-        # x-http the Host as it came; a browser writes it in small letters.)
+        # the asker on to the network's own name.
+        #
+        # What x-http is handed, read on the native side of both node
+        # programs: the Host as it was written, its port taken off and no
+        # letter changed. In the node program written in C++
+        # (libraries/psibase_http/handle_request.cpp): `parse_request_target`
+        # takes the Host field, `split_port` takes the port off, and that is
+        # the request's `data.host`. In the node program written in Rust
+        # (rust/node/psinode-http/src/handle_request.rs): the functions of
+        # the same two names, and that is the `host` of the request it
+        # builds. (A browser writes the name in small letters; these
+        # requests are a program's.)
         #
         # Fails if a request whose Host is in other letters reaches a door
         # (any answer but that redirect), or sets a cookie.

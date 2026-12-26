@@ -62,8 +62,10 @@ class TestConnect(unittest.TestCase):
         # takes as a peer.
         #
         # Fails if the opening request's session is taken as it comes
-        # (`getUser(request)`, not passed through `sessionUser`): the last
-        # socket below then opens.
+        # (`getUser(request)`, not passed through `nodeSessionUser` or
+        # `sessionUser`): the socket of another host's page below then
+        # opens, and the one that names "null" is then refused for its
+        # origin (400) and no longer as nobody (401).
         a = cluster.make_node('a', p2p=False)
         a.boot(packages=['Minimal', 'Explorer'])
         with a.post('/users', service='x-peers', json={"account":"a","accept":True}) as reply:
@@ -91,8 +93,10 @@ class TestConnect(unittest.TestCase):
         # The account by its token in a header, from wherever it is sent
         self.assertTrue(await opens(bearer))
         self.assertTrue(await opens({**bearer, **page}))
-        # The cookie on a request that names no other host is the account
-        # (`sessionUser`, services/system/HttpServerRequest.hpp:406-423)
+        # The cookie on a request that names no page at all (a program that
+        # is no browser, as this test is) is the account: `nodeSessionUser`,
+        # the rule of a host of the node's own services, beside
+        # `sessionUser` in services/system/HttpServerRequest.hpp
         self.assertTrue(await opens(cookie))
         # The cookie with a socket that a page of another host opens: nobody
         self.assertEqual(await refused({**cookie, **page}), 401)
