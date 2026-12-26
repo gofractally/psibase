@@ -67,15 +67,15 @@ impl EntryPoint {
     ];
 
     pub fn name(self) -> &'static str {
-        [
-            "start",
-            "called",
-            "serve",
-            "processTransaction",
-            "recv",
-            "close",
-            "psibase_alloc",
-        ][self as usize]
+        match self {
+            EntryPoint::Start => "start",
+            EntryPoint::Called => "called",
+            EntryPoint::Serve => "serve",
+            EntryPoint::ProcessTransaction => "processTransaction",
+            EntryPoint::Recv => "recv",
+            EntryPoint::Close => "close",
+            EntryPoint::Alloc => "psibase_alloc",
+        }
     }
 
     /// The parameters: `true` an `i64`, `false` an `i32`.
@@ -1574,6 +1574,22 @@ mod tests {
                 crate::admission::least_stack_of_entry(name).is_some(),
                 "{name}"
             );
+        }
+    }
+
+    /// EVERY ENTRY POINT IS IN THE LIST AT ITS OWN NUMBER.
+    /// [`EntryPoint::ALL`] is a list written by hand. What the engine
+    /// keeps of a module for each entry point is filled by going over
+    /// that list and read by the entry's number (`Entries`), and the
+    /// type an export is held to is the one of the list's entry: with
+    /// the list out of step with the numbers, the engine would enter one
+    /// export where another was meant, with the other's type. The node
+    /// goes over the same list for the least stack of each entry.
+    #[test]
+    fn every_entry_point_is_in_the_list_at_its_own_number() {
+        assert_eq!(EntryPoint::ALL.len(), ENTRY_COUNT);
+        for (index, entry) in EntryPoint::ALL.into_iter().enumerate() {
+            assert_eq!(entry as usize, index, "{}", entry.name());
         }
     }
 
