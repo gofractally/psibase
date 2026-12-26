@@ -10,7 +10,7 @@ interface types {
         service: string,
     }
 
-    /// The verify-service specified in the claim is the service that knows how to verify that
+    /// The code the claim names by its id (`checker`) is what verifies that
     /// a proof actually proves the claim.
     record proof {
         signature: list<u8>,
@@ -68,11 +68,21 @@ interface api {
     /// private key.
     ///
     /// May be called any number of times during transaction construction.
+    ///
+    /// `claim.checker` is the id of the code that checks the key's proof:
+    /// 8 bytes, which the caller has read from the chain (see
+    /// `host:types/types.claim`). They go into the transaction as they
+    /// are. Any other length is an error, and nothing is appended.
     add-signature: func(claim: claim) -> result<_, error>;
 
     /// Append a supplied context-free evidence proof, not a keystore signature.
     /// Account authentication remains first and signs the complete claims/actions.
     /// Bounded to 8 evidence entries and 1 MiB total. No changes during publication.
+    ///
+    /// `claim.checker` is the id of the code that checks the proof, as 8
+    /// bytes: this plugin takes it as it is handed in and never makes it
+    /// from an account's name. Any other length is an error, and nothing
+    /// is appended.
     add-evidence: func(claim: claim, proof: list<u8>) -> result<_, error>;
 
 
@@ -146,6 +156,10 @@ world hook-user-auth {
         use types.{proof, action};
 
         /// Gets the claim needed to satisfy the authorization of the logged-in user
+        ///
+        /// Its `checker` is the 8 bytes of the id of the code that checks
+        /// the key, as the auth service has it for that key. A claim whose
+        /// `checker` is not 8 bytes ends the transaction: nothing is signed.
         on-user-auth-claim: func(account-name: string) -> result<option<claim>, error>;
 
         /// Provides proof of the user claim.
