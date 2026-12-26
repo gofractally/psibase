@@ -893,11 +893,13 @@ impl Node {
                 .send()
                 .await?;
             let status = reply.status().as_u16();
+            // (The content type AS IT CAME, whatever its bytes: one that
+            // is not ASCII text is still a content type, read with a mark
+            // where a byte is no text.)
             let content_type = reply
                 .headers()
                 .get("Content-Type")
-                .and_then(|ty| ty.to_str().ok())
-                .map(str::to_owned);
+                .map(|ty| String::from_utf8_lossy(ty.as_bytes()).into_owned());
             Ok::<_, anyhow::Error>((status, content_type, reply.bytes().await?))
         };
         match asked.await {
@@ -2957,6 +2959,72 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
         assert!(
             said.starts_with("the node's /common/checkers does not give the network's key checkers (it was not reached: "),
             "{said}"
+        );
+    }
+
+    /// A node that answers every request with `reply`, byte for byte (a
+    /// whole HTTP reply): for what a text of header lines cannot hold.
+    async fn node_answering_bytes(reply: Vec<u8>) -> Node {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    return;
+                };
+                // (A GET: its head is the whole of it.)
+                let mut request = Vec::new();
+                let mut buffer = [0u8; 4096];
+                while !request.windows(4).any(|end| end == b"\r\n\r\n") {
+                    let n = socket.read(&mut buffer).await.unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    request.extend_from_slice(&buffer[..n]);
+                }
+                let _ = socket.write_all(&reply).await;
+                let _ = socket.shutdown().await;
+            }
+        });
+        Node::new(&format!("http://psibase.localhost:{port}/"), None, None, false).unwrap()
+    }
+
+    /// THE CONTENT TYPE IS READ AS IT CAME, whatever its bytes. A byte that
+    /// is not ASCII in a parameter leaves a list a list (its media type is
+    /// bytes all the same), and a content type that is not bytes is quoted
+    /// with what can be read of it, a byte that is no text shown by the
+    /// mark for one. THE FAULT: a header that is not ASCII text read as no
+    /// header at all (`no content type`), so that this host says "no list"
+    /// where another host hands the list on.
+    #[tokio::test]
+    async fn a_content_type_with_a_byte_that_is_not_ascii_is_read_as_it_came() {
+        use crate::checkers::tests::the_standard_checkers;
+        let list = psio::to_pssz(&the_standard_checkers().to_vec());
+        let reply = |content_type: &[u8]| {
+            let rest = format!(
+                "\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                list.len()
+            );
+            [
+                b"HTTP/1.1 200 OK\r\nContent-Type: ".as_slice(),
+                content_type,
+                rest.as_bytes(),
+                list.as_slice(),
+            ]
+            .concat()
+        };
+        let bytes = node_answering_bytes(reply(b"application/octet-stream; x=\xff")).await;
+        let page = node_answering_bytes(reply(b"text/html; x=\xff")).await;
+        assert_eq!(
+            [
+                bytes.checkers_asked().await.map_err(|none| none.to_a_plugin()),
+                page.checkers_asked().await.map_err(|none| none.to_a_plugin()),
+            ],
+            [
+                Ok(list.clone()),
+                Err("the node did not say which code checks a key: its answer is not bytes (text/html; x=\u{fffd})".to_string()),
+            ]
         );
     }
 

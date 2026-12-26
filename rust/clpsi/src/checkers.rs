@@ -66,8 +66,8 @@ pub enum NoList {
     /// ([`crate::node::query_refused_words`]); none where it gave none.
     Status(u16, String),
     /// Status 200 and a body that is not said to be bytes: the content
-    /// type AS IT CAME, the empty text too; none where the node named
-    /// none.
+    /// type AS IT CAME; none where the node named none, or one that is
+    /// empty or only spaces.
     NotBytes(Option<String>),
     /// The node was not reached, and why.
     NotReached(String),
@@ -121,7 +121,8 @@ fn says_bytes(content_type: &str) -> bool {
 /// AS IT CAME, unread: whether it is a list is its reader's to say
 /// ([`Checkers::of_packed`]; a client plugin reads it itself), and no bytes
 /// are an answer, the empty list. Anything else is which way there is none;
-/// a content type that does not say bytes is kept as it came, to be quoted.
+/// a content type that does not say bytes is kept as it came, to be quoted,
+/// and one that is empty or only spaces counts as none named.
 pub fn list_of_reply<'a>(
     status: u16,
     content_type: Option<&str>,
@@ -134,7 +135,11 @@ pub fn list_of_reply<'a>(
         ));
     }
     if !content_type.is_some_and(says_bytes) {
-        return Err(NoList::NotBytes(content_type.map(str::to_owned)));
+        // (Empty, or only spaces, is none: a host that reads the header
+        // through a browser cannot tell that from a missing one, and every
+        // host says the same words.)
+        let named = content_type.filter(|ty| !ty.trim().is_empty());
+        return Err(NoList::NotBytes(named.map(str::to_owned)));
     }
     Ok(body)
 }
@@ -714,10 +719,10 @@ pub(crate) mod tests {
 
     /// NOTHING ELSE SAYS BYTES, and the plugin is told the content type AS
     /// IT CAME: a longer name that begins with the media type, with and
-    /// without a parameter; another type with a parameter that holds it;
-    /// the empty text. THE FAULT: the media type looked for in the content
-    /// type (`starts_with`, `contains`) in place of compared with its media
-    /// type; the empty text said as no content type.
+    /// without a parameter; another type with a parameter that holds it.
+    /// THE FAULT: the media type looked for in the content type
+    /// (`starts_with`, `contains`) in place of compared with its media
+    /// type.
     #[test]
     fn a_content_type_that_begins_with_or_holds_the_media_type_is_not_bytes_and_is_quoted_as_it_came() {
         let list = psio::to_pssz(&the_standard_checkers().to_vec());
@@ -726,13 +731,28 @@ pub(crate) mod tests {
                 handed(200, Some("application/octet-streamx"), &list),
                 handed(200, Some("application/octet-stream-x; q=1"), &list),
                 handed(200, Some("text/plain; a=application/octet-stream"), &list),
-                handed(200, Some(""), &list),
             ],
             [
                 not_said(": its answer is not bytes (application/octet-streamx)"),
                 not_said(": its answer is not bytes (application/octet-stream-x; q=1)"),
                 not_said(": its answer is not bytes (text/plain; a=application/octet-stream)"),
-                not_said(": its answer is not bytes ()"),
+            ]
+        );
+    }
+
+    /// A CONTENT TYPE THAT IS EMPTY, OR ONLY SPACES, IS NONE: the plugin is
+    /// told `no content type`, as where the node named none. (A host that
+    /// reads the header through a browser cannot tell an empty one from a
+    /// missing one, and every host says the same words.) THE FAULT: the
+    /// empty text quoted as it came, `()`.
+    #[test]
+    fn a_content_type_that_is_empty_or_only_spaces_is_said_as_no_content_type() {
+        let list = psio::to_pssz(&the_standard_checkers().to_vec());
+        assert_eq!(
+            [handed(200, Some(""), &list), handed(200, Some("  "), &list)],
+            [
+                not_said(": its answer is not bytes (no content type)"),
+                not_said(": its answer is not bytes (no content type)"),
             ]
         );
     }
