@@ -180,7 +180,7 @@ const native = tool(
 );
 const chain = tool(
   "chain",
-  "Run the compiled draft on a private disposable test ledger. Use status to inspect broker permissions. Supply args as a JSON object encoded as text.",
+  "Run the compiled draft on a private disposable test ledger. Use status to inspect broker permissions and efficiency to inspect measured action, query, storage and live-update costs. Supply args as a JSON object encoded as text.",
   {
     action: {
       type: "string",
@@ -188,6 +188,7 @@ const chain = tool(
         "start",
         "reset",
         "status",
+        "efficiency",
         "switch",
         "call",
         "query",

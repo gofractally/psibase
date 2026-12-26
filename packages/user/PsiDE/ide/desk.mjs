@@ -1,3 +1,4 @@
+import { renderReport } from "./efficiency.mjs";
 import { attachIntelliSense } from "./intellisense.mjs";
 import { buildThreads, setBuildThreads, threadLimit } from "./build-jobs.mjs";
 import { attachDebugger } from "./debug-panel.mjs";
@@ -1339,8 +1340,9 @@ async function fetchProject(item) {
 }
 function present(result, test = false) {
     stopCheck();
-    const native = files.has("pside.json") &&
-        JSON.parse(text(files.get("pside.json"))).cargo === "service-v1";
+    const profile = files.has("pside.json") && JSON.parse(text(files.get("pside.json"))).cargo;
+    const native = profile === "service-v1" ||
+        (profile === "funding-v1" && files.has("tests/home.json"));
     const home = native || result.account === "tickets";
     const steps = testInput(home ? "home.json" : "ui.json");
     $("ui-test").hidden = !native && !steps;
@@ -1349,6 +1351,8 @@ function present(result, test = false) {
         : "Open interactive testing";
     $("ui-test").disabled = false;
     $("stats").style.color = "";
+    if (!home)
+        renderReport("data-efficiency", result.checkedService?.efficiency);
     if (home) {
         if (test)
             return steps ? lab.test(steps) : lab.expand();
@@ -1488,7 +1492,7 @@ function run(show = true, ready, checked, options = {}) {
     if (checked)
         runner.dispatchEvent(new MessageEvent("message", { data: { seq, result: checked } }));
     else
-        runner.postMessage({ seq, files, ...options, buildThreads: buildThreads() });
+        runner.postMessage({ seq, files, ...options, runServiceChecks: !files.has("tests/home.json"), buildThreads: buildThreads() });
 }
 $("build").onclick = () => run();
 $("rerun").onclick = () => built && present(built);

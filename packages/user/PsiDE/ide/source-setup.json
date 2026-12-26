@@ -3,8 +3,8 @@
   "algorithm": "sha256",
   "files": {
     "bin/clpsi": {
-      "bytes": 21461648,
-      "sha256": "4e510a71ad2d31d370517631f8331427231bc868e4b72588b0cc7fadf7fab07e"
+      "bytes": 21472288,
+      "sha256": "45ad2bdbf4caa18ee651d546db60101613d00e3fdf0759524e5160a967604f86"
     },
     "bin/vault.wasm": {
       "bytes": 710617,
@@ -15,8 +15,8 @@
       "sha256": "8589ea8623b287057d144df54a780ba3fe09ad43c08fb843a7fd81f8f36d2042"
     },
     "client/client-plugin.wasm": {
-      "bytes": 5569176,
-      "sha256": "9c9547c0d801467689c33d54705293d88e4c51e4ab38c76ea3c8d058cb9a12c9"
+      "bytes": 5575120,
+      "sha256": "f7a36e6ec2f97bc53f1e6d826a0ddaf6225034962efebe349eb86d7460f50f9b"
     },
     "sdk/BROTLI-LICENSE.txt": {
       "bytes": 11357,
@@ -1511,8 +1511,8 @@
       "sha256": "33e78bf809e503d5c6352e2608e96ce63450e3583a925ff2c559f232a7db22d9"
     },
     "sdk/debug-service.wasm": {
-      "bytes": 5476414,
-      "sha256": "7796a419fa3d2ff699d33482259980f57f76120887cb4117fa1b4b0156c25586"
+      "bytes": 5510560,
+      "sha256": "032794c7812af26e68acaa9bf70a761b952936871cf720511641d19652923b68"
     },
     "sdk/debug-tools.wasm": {
       "bytes": 1176918,
@@ -1843,8 +1843,8 @@
       "sha256": "49af814342fcceccc80e4dc3e62478dcec54f6aa746e2196e5fda7696d29458f"
     },
     "sdk/test-chain.wasm": {
-      "bytes": 5475334,
-      "sha256": "1c556cd1658c73e532c4a0fff8dfc2cce77a3568251495c642c595a7ad6d169a"
+      "bytes": 5509496,
+      "sha256": "95f9b4f700e5975a4e47b1e8ebc4fc67335d5ceabb76fa2f5b85cb69b46191aa"
     },
     "sdk/tickets-v1.json": {
       "bytes": 9565,

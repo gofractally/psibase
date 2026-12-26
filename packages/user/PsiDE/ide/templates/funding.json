@@ -28,6 +28,7 @@
   "shared/give_read.rs",
   "shared/give_types.rs",
   "tests/adapter.ts",
+  "tests/home.json",
   "tests/preview.mjs",
   "tests/preview.test.mjs",
   "tests/ui.json",
@@ -37,6 +38,9 @@
   "ui/index.html",
   "ui/main.tsx",
   "ui/queries/desk.graphql",
+  "ui/queries/receipts.graphql",
+  "ui/queries/session.graphql",
+  "ui/queries/story.graphql",
   "ui/state.ts",
   "ui/style.css"
 ]

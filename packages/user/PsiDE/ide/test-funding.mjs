@@ -1,3 +1,4 @@
+import { fromScenarios } from "./efficiency.mjs";
 // Exercise a newly built Give service with the pinned Tokens and Transact Wasm.
 // Browser worker and CLI use exactly these bytes and transactions. No RPC.
 import { execute } from "./sdk/test-chain.mjs";
@@ -78,9 +79,13 @@ function queryCase(raw) {
     `{
         desk {
             precision
-            campaigns { id owner title story goal raised closed }
+            campaigns { id owner title goal raised closed }
             receipts { id campaign donor amount }
         }
+        story(id:1)
+        older:desk(before:2) { campaigns { id } receipts { id } }
+        personal:desk(mine:true) { campaigns { id } receipts { id } }
+        single:desk(id:1) { campaigns { id title } }
     }`,
   );
   const fields = [
@@ -138,7 +143,7 @@ function queryCase(raw) {
         books.raised === 0 &&
         garden.id === 1 &&
         garden.title === "Garden" &&
-        garden.story === "Grow vegetables" &&
+        response.data.story === "Grow vegetables" &&
         garden.closed &&
         garden.goal === 5000 &&
         garden.raised === 5000 &&
@@ -157,6 +162,14 @@ function queryCase(raw) {
       ),
       "PQL receipts disagree with the two settled gifts.",
     );
+    const { older, personal, single } = response.data;
+    const onlyFirst = (rows) => rows.length === 1 && rows[0].id === 1;
+    check(onlyFirst(older.campaigns) && onlyFirst(older.receipts),
+          "Older pages must exclude the cursor itself.");
+    check(!personal.campaigns.length && personal.receipts.length === 2,
+          "Bob should see his gifts and no campaigns of his own.");
+    check(onlyFirst(single.campaigns) && single.campaigns[0].title === "Garden",
+          "Receipt links must find older campaigns directly.");
     return desk;
   }
   return { action, verify };
@@ -349,6 +362,7 @@ export async function testFunding(outputs, log = () => {}) {
     refused: refused.length,
     balances: expectedBalances,
     desk,
+    efficiency: fromScenarios(original, report),
     original,
     report,
   };

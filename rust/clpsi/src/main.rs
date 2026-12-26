@@ -1244,7 +1244,10 @@ async fn run(cli: Cli) -> Result<()> {
                 return pside_verify::run(&words[2..]);
             }
             if matches!(&words[..], [app, cmd, ..] if app == "pside" && cmd == "test-ui") {
-                return pside_ui::run(&words[2..]);
+                return pside_ui::run(&words[2..], false);
+            }
+            if matches!(&words[..], [app, cmd, ..] if app == "pside" && cmd == "efficiency") {
+                return pside_ui::run(&words[2..], true);
             }
             let Some(app) = words.first() else {
                 bail!("which app?")

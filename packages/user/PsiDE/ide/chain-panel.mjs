@@ -1,3 +1,4 @@
+import { fromScenarios, renderReport } from "./efficiency.mjs";
 // Rendering is deliberately separate from the runner. Service results, project
 // names, scripts and errors are data, never markup in the editor.
 const $ = (name) => document.getElementById("chain-" + name);
@@ -168,6 +169,7 @@ export function attachChainPanel({
   }
   function reset() {
     report = null;
+    renderReport("chain-efficiency");
     $("steps").replaceChildren();
     $("manifest-data").replaceChildren();
     controls();
@@ -242,6 +244,7 @@ export function attachChainPanel({
         passed ? "passed" : "failed",
       );
       report = result;
+      renderReport("chain-efficiency",fromScenarios(result));
     } catch (err) {
       if (!job.signal.aborted) status(err.message || String(err), "failed");
     } finally {

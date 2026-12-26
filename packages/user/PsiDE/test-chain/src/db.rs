@@ -111,7 +111,10 @@ impl Bucket {
 }
 
 #[derive(Default, Debug, Clone)]
-pub struct Handles(Vec<Option<Bucket>>);
+pub struct Handles(
+    Vec<Option<Bucket>>,
+    pub std::cell::RefCell<crate::meter::Rows>,
+);
 
 impl Handles {
     fn bucket(&self, handle: u32) -> Result<&Bucket, String> {
@@ -186,7 +189,11 @@ impl Handles {
     pub fn get(&self, rows: &Rows, h: u32, key: &[u8]) -> Result<Option<Vec<u8>>, String> {
         let b = self.bucket(h)?;
         b.check(READ)?;
-        Ok(rows.get(&b.key(key)?).cloned())
+        let v = rows.get(&b.key(key)?);
+        let mut m = self.1.borrow_mut();
+        m.gets += 1;
+        m.rows_read += u64::from(v.is_some());
+        Ok(v.cloned())
     }
 
     pub fn put(
@@ -216,7 +223,8 @@ impl Handles {
             rows.get(&key).map_or(-1, |v| v.len() as i64)
         };
         if flags == 0 || (flags == 1 && was < 0) || (flags == 2 && was >= 0) {
-            rows.insert(key, value.to_vec());
+            let old = rows.insert(key, value.to_vec());
+            self.1.borrow_mut().write(old.as_ref(), value);
         }
         Ok(was)
     }
@@ -224,7 +232,7 @@ impl Handles {
     pub fn remove(&self, rows: &mut Rows, h: u32, key: &[u8]) -> Result<(), String> {
         let b = self.bucket(h)?;
         b.check(WRITE)?;
-        rows.remove(&b.key(key)?);
+        self.1.borrow_mut().rows_removed += u64::from(rows.remove(&b.key(key)?).is_some());
         Ok(())
     }
 
@@ -272,6 +280,9 @@ impl Handles {
             scan.more = scan.sizes.len() == limit;
             !scan.more
         })?;
+        let mut m = self.1.borrow_mut();
+        m.scans += 1;
+        m.rows_read += scan.sizes.len() as u64;
         Ok(scan.pack())
     }
 

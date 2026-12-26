@@ -16,7 +16,16 @@ pub mod service {
         }
     }
 
+    fn require_current_layout() {
+        // V1 IDs started at 1 and were never deleted. Never mix layouts.
+        require(
+            LegacyCampaignTable::read().get_index_pk().get(&1).is_none(),
+            "Migrate existing campaigns and receipt indexes before upgrading",
+        );
+    }
+
     fn campaign_row(id: u32) -> Campaign {
+        require_current_layout();
         CampaignTable::read()
             .get_index_pk()
             .get(&id)
@@ -61,6 +70,7 @@ pub mod service {
     /// @auth The sender becomes the permanent beneficiary.
     #[action]
     fn create(title: String, story: String, goal: u64) -> u32 {
+        require_current_layout();
         let owner = get_sender();
         require(owner != GIVE, "The service cannot collect funds");
         require(
@@ -81,21 +91,25 @@ pub mod service {
                 .next_back()
                 .map(|row| row.data.id),
         );
+        let campaign = Campaign {
+            id,
+            owner,
+            title,
+            goal,
+            raised: 0,
+            closed: false,
+        };
         table
             .put(&CampaignRow {
                 id,
-                data: Campaign {
-                    id,
-                    owner,
-                    title,
-                    story,
-                    goal,
-                    raised: 0,
-                    closed: false,
-                },
+                owner,
+                data: campaign.clone(),
             })
             .unwrap();
-        GiveUi::Created { campaign: id }.emit_public();
+        StoryTable::read_write()
+            .put(&StoryRow { id, text: story })
+            .unwrap();
+        GiveUi::Created { campaign }.emit_public();
         id
     }
 
@@ -174,6 +188,7 @@ pub mod service {
         table
             .put(&ReceiptRow {
                 id,
+                donor,
                 data: receipt.clone(),
                 transaction,
             })
@@ -188,6 +203,7 @@ pub mod service {
         CampaignTable::read_write()
             .put(&CampaignRow {
                 id: campaign,
+                owner: row.owner,
                 data: row,
             })
             .unwrap();
@@ -211,6 +227,7 @@ pub mod service {
         CampaignTable::read_write()
             .put(&CampaignRow {
                 id: campaign,
+                owner: row.owner,
                 data: row,
             })
             .unwrap();

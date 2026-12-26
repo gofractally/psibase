@@ -1,3 +1,4 @@
+import { feedback } from "./efficiency.mjs";
 // Browser-safe tools. A project is an in-memory snapshot, never a path on the host.
 import { safePath, textFile, byteCount } from "./files.mjs";
 import { localInput } from "./project.mjs";
@@ -561,7 +562,7 @@ export function agentContext(tree, task, index, history = [], active = "") {
       : "",
     index.chain
       ? 'Test chain available. For apps with shared state, transactions or payments begin with {"tool":"native","action":"init","account":"myapp","title":"My App"} on the EMPTY tree. This installs only pinned Cargo and PsiDE metadata, no starter code. Write the service, query service, plugin and UI yourself following the returned SDK guide. Reread it via {"tool":"native","action":"guide"}. Use example to inspect Tickets. Test the compiled app before finish. Do not substitute browser-only state for a network feature. Native apps use chain to test. Use preview too when available. Omit the web-only checks array. ' +
-        'Use {"tool":"chain","action":"start","user":"alice"} to build and run the draft. Preview shares that ledger. Actions: switch with user (alice, bob, carol, door, other or empty guest), status (inspect trusted balances, pending Home permission or Wallet approval and last receipt), call with method and args (JSON object or JSON text, invokes your compiled plugin), live or query with query (GraphQL selection against plugin or service), approve or decline with exact pending id, reset (empty ledger). Source edits reset the chain. Use status after UI interactions when a preview is available. Inspect the owning app, requester, user, operation, amount, recipient and scope before any decision. Test refusal and success and check the actual account balances and query results. No live funds.'
+        'Compare efficiency before and after changes on the same inputs. Use the chain efficiency action for action arguments, transactions, PQL request and reply bytes, events, repeated live answers and database IO. Keep large fields out of list queries, use indexes, and check owner access beyond one full page. Use {"tool":"chain","action":"start","user":"alice"} to build and run the draft. Preview shares that ledger. Actions: switch with user (alice, bob, carol, door, other or empty guest), status (inspect trusted balances, pending Home permission or Wallet approval and last receipt), call with method and args (JSON object or JSON text, invokes your compiled plugin), live or query with query (GraphQL selection against plugin or service), approve or decline with exact pending id, reset (empty ledger). Source edits reset the chain. Use status after UI interactions when a preview is available. Inspect the owning app, requester, user, operation, amount, recipient and scope before any decision. Test refusal and success and check the actual account balances and query results. No live funds.'
       : "",
     "You can group up to 6 read-only local tools, for example " +
       JSON.stringify({
@@ -1158,6 +1159,7 @@ export async function runAgent({
         events.push({
           tool: a.tool,
           failed: !checked.ok,
+          efficiency: feedback(checked.checkedService?.efficiency ?? checked.efficiency),
           diagnostics: checked.message,
           artifacts: artifacts
             ? [...artifacts.keys()].slice(0, 100)

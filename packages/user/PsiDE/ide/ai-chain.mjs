@@ -1,3 +1,4 @@
+import { feedback } from "./efficiency.mjs";
 import { buildThreads } from "./build-jobs.mjs";
 // One disposable ledger per agent run. The controller is outside the iframe.
 // Tool requests and frame requests never share IDs or authority.
@@ -311,7 +312,7 @@ export function createAgentChain(progress = () => {}, spawn = worker) {
             routes.delete(n);
           }
         }
-      } else if (!["start", "reset", "status"].includes(action))
+      } else if (!["start", "reset", "status", "efficiency"].includes(action))
         throw Error("Unknown test chain action.");
       const {
         account,
@@ -323,9 +324,10 @@ export function createAgentChain(progress = () => {}, spawn = worker) {
         token,
         symbol,
         services,
-        pluginSha256,
+        pluginSha256, efficiency,
       } = await control({ type: "snapshot" }, signal);
       return {
+        efficiency: action==="efficiency" ? efficiency : feedback(efficiency),
         account,
         user,
         accounts,

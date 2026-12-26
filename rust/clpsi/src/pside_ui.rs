@@ -2,7 +2,7 @@
 //! Only the operator can choose this command, its SDK and its input tree.
 //! Unlike verify, this intentionally runs edited app code in a test frame.
 use anyhow::{bail, Context, Result};
-use clap::Parser;
+use clap::{Parser, CommandFactory, FromArgMatches};
 use std::{
     env,
     path::PathBuf,
@@ -96,11 +96,18 @@ fn command(args: Args) -> Result<Command> {
     Ok(cmd)
 }
 
-pub(super) fn run(words: &[String]) -> Result<()> {
-    let args = Args::parse_from(
-        std::iter::once("clpsi pside test-ui").chain(words.iter().map(String::as_str)),
-    );
-    if !command(args)?
+pub(super) fn run(words: &[String], efficiency: bool) -> Result<()> {
+    let mut cli = Args::command();
+    if efficiency {
+        cli = cli.name("clpsi pside efficiency").about("Measure a local app's action, PQL, event, live update and row traffic during its browser tests");
+    }
+    let argv = std::iter::once(cli.get_name()).chain(words.iter().map(String::as_str));
+    let args = Args::from_arg_matches(&cli.clone().get_matches_from(argv))?;
+    let mut cmd = command(args)?;
+    if efficiency {
+        cmd.arg("efficiency");
+    }
+    if !cmd
         .status()
         .context("starting the local browser test")?
         .success()

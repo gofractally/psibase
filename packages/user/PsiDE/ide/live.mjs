@@ -1,3 +1,4 @@
+import { DataMeter } from "./efficiency.mjs";
 // The entire local authority is one worker. No connection, persistent tables,
 // vault or signed network transaction is shared with the surrounding IDE.
 import {
@@ -93,11 +94,26 @@ export async function createLab(
     line:
       "Project " + account + " client plugin · " + pluginSha256.slice(0, 12),
   });
+  const meter = new DataMeter();
+  const efficiency = () => meter.report("Interactive preview");
+  let queued = false;
+  const publishCounts = () => {
+    if (queued) return;
+    queued = true;
+    queueMicrotask(() => {
+      queued = false;
+      post({ type: "efficiency", report: efficiency() });
+    });
+  };
   const rpc = (data) => {
     const reply = run(
       "chain_live",
       JSON.stringify({ ...data, now: Math.floor(Date.now() / 1000) }),
     );
+    if (reply.efficiency && (data.op==="query" || data.op==="submit")) {
+      meter.record(reply.efficiency,!reply.ok);
+      publishCounts();
+    }
     if (!reply.ok) throw Error(reply.error);
     return reply;
   };
@@ -105,7 +121,7 @@ export async function createLab(
   if (services !== undefined) {
     const modules = names.map((name) => services[name]);
     run.stageServices(modules, account);
-    hashes = await Promise.all(modules.map(digest));
+    [hashes] = await Promise.all([Promise.all(modules.map(digest)),meter.measureCode(modules)]);
   }
   const info = rpc({
     op: "boot",
@@ -138,6 +154,7 @@ export async function createLab(
     return {
       account,
       accounts: [...accounts],
+      efficiency: efficiency(),
       block,
       chain: info.chainId,
       services: info.services.map((s) => ({ ...s })),
@@ -155,6 +172,7 @@ export async function createLab(
       throw Error("Expected a fresh test session number.");
     active?.close();
     lastSession = session;
+    meter.forgetAnswers();
     let ended = false;
     const send = (data) => {
       if (!ended) post({ ...data, session });
@@ -284,9 +302,13 @@ export async function createLab(
           const bodies = events
             .filter((e) => e.service === sub.service)
             .map((e) => fromHex(e.bytes));
-          if (bodies.length) sink.events(id, block, bodies);
+          if (bodies.length) {
+            for (const body of bodies) meter.delivery(body);
+            sink.events(id, block, bodies);
+          }
         }
         sink?.head(block);
+        publishCounts();
         return { id: r.id, block, floor: block };
       } catch (e) {
         log("Refused · " + human(e));
@@ -431,8 +453,13 @@ export async function createLab(
                 : JSON.parse(p.json),
             });
           else send({ type: "reply", id: p.id, error: p.message });
-        } else if (p.kind === "live" || p.kind === "live-end")
+        } else if (p.kind === "live" || p.kind === "live-end") {
+          if (!ended && p.kind === "live" && p.answer instanceof Uint8Array) {
+            meter.live(p.id,p.answer);
+            publishCounts();
+          } else if (!ended) meter.stop(p.id);
           send({ type: p.kind, ...p });
+        }
       },
       post(m) {
         if (m.action === "open" && m.view === account) {
@@ -444,7 +471,7 @@ export async function createLab(
         if (m.action === "call")
           host.call(page, m.id, m.method, m.args, m.beside);
         if (m.action === "live") host.live(page, m.id, m.query);
-        if (m.action === "live-stop") host.liveStop(page, m.id);
+        if (m.action === "live-stop") { meter.stop(m.id); host.liveStop(page, m.id); }
         if (m.action === "undecided") host.undecided(page, m.app, m.request);
         if (m.action === "close") host.detach(page);
       },
@@ -461,6 +488,7 @@ export async function createLab(
       close() {
         if (ended) return;
         ended = true;
+        meter.forgetAnswers();
         pending = null;
         route("close");
         host.end();

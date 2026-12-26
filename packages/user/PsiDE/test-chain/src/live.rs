@@ -210,11 +210,12 @@ pub fn run(session: &mut Option<Session>, input: &[u8]) -> R<Value> {
             };
             s.tick(now)?;
             let mut trace = vec![];
+            s.vm.meter.take();
             let data = hex(&body).map_err(err)?;
             let (status, bytes) =
                 query::serve(&s.vm, &s.state, &service, user, &path, data, &mut trace)?;
             Ok(
-                json!({"ok":true,"status":status,"body":hx(bytes),"trace":trace,"block":s.block,"clock":s.state.clock}),
+                json!({"ok":true,"status":status,"efficiency":s.vm.meter.take(),"body":hx(bytes),"trace":trace,"block":s.block,"clock":s.state.clock}),
             )
         }
         Request::Submit {
@@ -413,11 +414,14 @@ impl Session {
             claims,
             tapos,
         };
-        let (id, calls) = transaction(&tx, &proofs, head)?;
+        let (id, calls, packed_size) = transaction(&tx, &proofs, head)?;
+        self.vm.meter.take();
         let exec = self.vm.transact(&mut fork, &calls)?;
+        let mut efficiency = self.vm.meter.take();
+        efficiency.transaction(&tx, &proofs, packed_size);
         if let Some(reason) = exec.rejected {
             return Ok(
-                json!({"ok":false,"block":self.block,"clock":self.state.clock,"error":reason,"trace":exec.trace}),
+                json!({"ok":false,"efficiency":efficiency,"block":self.block,"clock":self.state.clock,"error":reason,"trace":exec.trace}),
             );
         }
         let mut events = Vec::new();
@@ -472,7 +476,7 @@ impl Session {
         self.block = block;
         self.state = fork;
         Ok(
-            json!({"ok":true,"id":hx(id),"block":block,"clock":self.state.clock,"returns":returns,"events":events,"trace":exec.trace}),
+            json!({"ok":true,"efficiency":efficiency,"id":hx(id),"block":block,"clock":self.state.clock,"returns":returns,"events":events,"trace":exec.trace}),
         )
     }
 }

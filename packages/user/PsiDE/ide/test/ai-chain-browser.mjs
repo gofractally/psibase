@@ -178,6 +178,14 @@ try {
     assert.equal(current.data.data.desk.user, "bob");
     assert.equal(current.data.data.desk.campaigns[0].raised, 1000);
     assert.equal(current.data.data.desk.receipts[0].donor, "bob");
+    const measured=(await run("efficiency")).efficiency;
+    assert.equal(measured.source,"Interactive preview");
+    assert(measured.methods.some(m=>m.name===account+".donate" && m.peakBytes===13));
+    assert(measured.totals.transactions >= 2);
+    assert(measured.totals.responseBytes > 0);
+    assert(measured.totals.liveBytes > 0);
+    assert(measured.totals.deliveryBytes > 0);
+    assert.equal(current.efficiency.totals.transactionBytes,measured.totals.transactionBytes);
     const abandoned = await donate();
     assert.ok(abandoned.pending?.id);
     const guest = await run("switch", { user: "" });
@@ -192,6 +200,7 @@ try {
     assert.equal(reset.pending, null);
     assert.equal(reset.user, "alice");
     assert.equal(reset.receipt, undefined);
+    assert.equal(reset.efficiency.totals.transactions,0);
     assert.deepEqual(
       (await run("query", { query })).data.data.desk.campaigns,
       [],

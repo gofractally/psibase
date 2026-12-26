@@ -768,3 +768,20 @@ to be told on: it reads the file when its person next presses a key or the point
 the notice then, before that key goes anywhere. A broker process does the same at a
 terminal's key, for a word that did not reach it. And either reads the file where a
 transaction reaches the key: nothing is signed for a session that is over.
+
+## Measure data efficiency
+
+Run a project in the local Home preview. Open **Data efficiency** to inspect the session and download JSON. The Test chain panel also reports the service operations in a scripted replay. Its bundled Tickets scenario uses a fixed reference build. Use the project preview to measure changes to your own compiled code.
+
+Compare the same user actions on the same starting state. Check the first load separately from a warm subscription. A refused transaction may still perform reads. Transaction bytes include action arguments. Proofs, schema responses, PQL bodies, UI and history events, plugin deliveries and live answers are shown separately. Adding these stages together double-counts data. Row writes count the value bytes sent to the database before compression. Equal offsets are a clue to large rewrites, and identical answers can accompany legitimate pending and confirmed updates. The optional gzip number compares compiled service modules only. Disk usage depends on the node's storage engine.
+
+### Run from clpsi
+
+Use a trusted, prepared IDE directory as the SDK. From that directory run the following commands with Node.js 22.13 or newer, Playwright Core and Chromium installed. For installations outside the project, set `PLAYWRIGHT_CORE` to the package directory and `CHROME` to the browser executable.
+
+```sh
+./bin/clpsi pside efficiency --sdk "$PWD" templates/funding --report json
+./bin/clpsi pside efficiency --sdk "$PWD" examples/tickets
+```
+
+The runner compiles the project and drives the Home scenario in `tests/home.json` on a disposable chain. It fails if no service measurements are available. `clpsi pside test-ui` includes measurements with the test result. For a controlled comparison of both apps, use `node test/efficiency-benchmark.mjs GIVE_RELEASE TICKETS_RELEASE` with two compiled release directories. Pass `--baseline` in place of the second directory with the original Funding release and the pinned Tickets fixture.

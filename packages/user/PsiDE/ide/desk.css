@@ -2804,3 +2804,32 @@ article.show-api > #ts-tools:not([hidden]) {display:none}
   #ai-connect.a-primary-connect {font-size:13px;line-height:1.25;padding:6px 8px}
   .a-model:has(.a-primary-connect:not([hidden])) #ai-privacy {display:none}
 }
+
+/* Measurements stay outside the untrusted preview. */
+.efficiency {
+  color: #d7e4f5;
+  background: #121d29;
+  border-top: 1px solid #2a3d50;
+  font-size: 12px;
+  flex: none;
+}
+.efficiency[hidden] { display:none; }
+.efficiency summary {
+  padding: 8px 13px;
+  cursor: pointer;
+  color: #a7daf6;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.efficiency summary:hover { background: #1c3044; }
+.efficiency > div { overflow: auto; max-height:min(40vh, 430px); padding: 8px 14px 14px; }
+.efficiency dl {
+  display:grid;
+  grid-template-columns:minmax(0,1fr) minmax(0,1.35fr);
+  margin: 7px 0 13px;
+  line-height: 1.45;
+}
+.efficiency dt, .efficiency dd {margin:0; padding: 5px 0; border-bottom:1px solid #263b4e; overflow-wrap:anywhere;}
+.efficiency dt {color:#b3c8da;}
+.efficiency dd {text-align:right; font-variant-numeric: tabular-nums;}
+.efficiency p {color:#b9cce1; line-height:1.5; margin: 6px 0 12px;}

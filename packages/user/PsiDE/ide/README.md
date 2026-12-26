@@ -212,6 +212,23 @@ The harness also supports `node pside.mjs web` for a loopback server and `node p
 
 The platform checkout contains the account modules, Files and App Store changes alongside the IDE source in `packages/user/PsiDE/ide`. SDK maintenance scripts expect a matching prepared Psibase checkout, the pinned Yarn cache and a prepared Psiserve build. pack-browser.mjs emits the offline document from these prepared assets. assemble.mjs with a new folder name and --with-tools creates the hosted app folder.
 
+## Measure data efficiency
+
+Run a project in the local Home preview. Open **Data efficiency** to inspect the session and download JSON. The Test chain panel also reports the service operations in a scripted replay. Its bundled Tickets scenario uses a fixed reference build. Use the project preview to measure changes to your own compiled code.
+
+Compare the same user actions on the same starting state. Check the first load separately from a warm subscription. A refused transaction may still perform reads. Transaction bytes include action arguments. Proofs, schema responses, PQL bodies, UI and history events, plugin deliveries and live answers are shown separately. Adding these stages together double-counts data. Row writes count the value bytes sent to the database before compression. Equal offsets are a clue to large rewrites, and identical answers can accompany legitimate pending and confirmed updates. The optional gzip number compares compiled service modules only. Disk usage depends on the node's storage engine.
+
+### Run from clpsi
+
+Use a trusted, prepared IDE directory as the SDK. From that directory run the following commands with Node.js 22.13 or newer, Playwright Core and Chromium installed. For installations outside the project, set `PLAYWRIGHT_CORE` to the package directory and `CHROME` to the browser executable.
+
+```sh
+./bin/clpsi pside efficiency --sdk "$PWD" templates/funding --report json
+./bin/clpsi pside efficiency --sdk "$PWD" examples/tickets
+```
+
+The runner compiles the project and drives the Home scenario in `tests/home.json` on a disposable chain. It fails if no service measurements are available. `clpsi pside test-ui` includes measurements with the test result. For a controlled comparison of both apps, use `node test/efficiency-benchmark.mjs GIVE_RELEASE TICKETS_RELEASE` with two compiled release directories. Pass `--baseline` in place of the second directory with the original Funding release and the pinned Tickets fixture.
+
 ## Source and tests for the application chain
 
 PsiDE-test-chain.patch is the backend and clpsi delta on top of the earlier PsiDE starter commit cdc4e5a3bf. The node development archive supplies the combined platform patch starting from the Tickets commit f7e5272f37. Apply one matching patch series in a compatible checkout. Read packages/user/PsiDE/test-chain/README.md there for native replay, the supported host ABI and kit regeneration. The application test chain and command plugin are already compiled in this archive.

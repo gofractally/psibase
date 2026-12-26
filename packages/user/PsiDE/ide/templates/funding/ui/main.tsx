@@ -9,14 +9,14 @@ import {
   Plus,
   X,
 } from "lucide-react";
-import { useFunding } from "./adapter";
+import { useFunding, useStory } from "./adapter";
+import type { Page } from "./state";
 import { brand } from "./config";
 import "./style.css";
 
 type Funding = ReturnType<typeof useFunding>;
 type State = NonNullable<Funding["state"]>;
 type Campaign = State["campaigns"][number];
-type Page = "Discover" | "My campaigns" | "Receipts" | "Start" | number;
 type Step = "amount" | "review" | "success" | "close";
 
 function Pine({
@@ -454,11 +454,24 @@ function Editor({
   );
 }
 
-function Workspace({ fund }: { fund: Funding }) {
+function Workspace({
+  fund,
+  page,
+  navigate,
+  cursor,
+  newer,
+  older,
+}: {
+  fund: Funding;
+  page: Page;
+  navigate: (page: Page) => void;
+  cursor: number;
+  newer: () => void;
+  older: (id: number) => void;
+}) {
   const state = fund.state!,
     { user, preview, balance, precision: p, campaigns, receipts } = state;
-  const [page, setPage] = useState<Page>("Discover"),
-    [selection, setSelection] = useState<Campaign | null>(null);
+  const [selection, setSelection] = useState<Campaign | null>(null);
   const [step, setStep] = useState<Step>("amount"),
     [gift, setGift] = useState("5");
   const [busy, setBusy] = useState(false),
@@ -467,13 +480,23 @@ function Workspace({ fund }: { fund: Funding }) {
   const waiting = busy || fund.pending;
   const find = (id: number) => campaigns.find((c) => c.id === id);
   const detail = typeof page === "number" ? find(page) : null;
+  const story = useStory(detail?.id);
+  const selectedStory =
+    detail && "story" in detail && typeof detail.story === "string"
+      ? detail.story
+      : story;
   const campaign = selection && (find(selection.id) ?? selection);
   const value = units(gift, p);
-  const mine = campaigns.filter((c) => c.owner === user);
-  const shown = page === "My campaigns" ? mine : campaigns;
-  const donations = receipts.filter((r) => r.donor === user);
+  const shown =
+    preview && page === "My campaigns"
+      ? campaigns.filter((c) => c.owner === user)
+      : campaigns;
+  const donations = preview
+    ? receipts.filter((r) => r.donor === user)
+    : receipts;
+  const visibleRows = page === "Receipts" ? donations : shown;
   function visit(to: Page) {
-    setPage(to);
+    navigate(to);
     setNotice("");
     setSelection(null);
     window.scrollTo(0, 0);
@@ -598,7 +621,7 @@ function Workspace({ fund }: { fund: Funding }) {
         <div className="copy">
           <p className="kicker">By @{c.owner}</p>
           <h2>{c.title}</h2>
-          {featured && <p className="excerpt">{c.story}</p>}
+
           <Meter c={c} p={p} />
           {actions(c)}
         </div>
@@ -709,7 +732,7 @@ function Workspace({ fund }: { fund: Funding }) {
                 </aside>
                 <div className="story">
                   <h2>The story</h2>
-                  <p>{detail.story}</p>
+                  <p>{selectedStory}</p>
                 </div>
               </article>
             ) : (
@@ -718,7 +741,7 @@ function Workspace({ fund }: { fund: Funding }) {
           </>
         ) : page === "Receipts" ? (
           <>
-            <h1 className="intro">My recent receipts</h1>
+            <h1 className="intro">My receipts</h1>
             {donations.length ? (
               <ul className="rows">
                 {donations.map((r) => (
@@ -729,7 +752,9 @@ function Workspace({ fund }: { fund: Funding }) {
                           Receipt #{r.id} {preview ? "· Test gift" : ""}
                         </small>
                         <h3>
-                          {find(r.campaign)?.title ?? "Campaign #" + r.campaign}
+                          {r.title ??
+                            find(r.campaign)?.title ??
+                            "Campaign #" + r.campaign}
                         </h3>
                       </div>
                       <strong>{money(r.amount, p)}</strong>
@@ -739,19 +764,21 @@ function Workspace({ fund }: { fund: Funding }) {
                 ))}
               </ul>
             ) : (
-              <p className="empty">
-                No donations from this account appear in recent receipts.
-              </p>
+              <p className="empty">No receipts on this page.</p>
             )}
           </>
         ) : (
           <>
-            <h1 className="intro" id="mission">{page === "Discover" ? brand.tagline : "My campaigns"}</h1>
+            <h1 className="intro" id="mission">
+              {page === "Discover" ? brand.tagline : "My campaigns"}
+            </h1>
             {!shown.length ? (
               <p className="empty">
-                {page === "My campaigns"
-                  ? "You haven’t started a campaign yet."
-                  : "No campaigns yet. Start the first one."}
+                {cursor > 0
+                  ? "No older campaigns."
+                  : page === "My campaigns"
+                    ? "You haven’t started a campaign yet."
+                    : "No campaigns yet. Start the first one."}
               </p>
             ) : (
               <>
@@ -772,6 +799,23 @@ function Workspace({ fund }: { fund: Funding }) {
             )}
           </>
         )}
+        {typeof page !== "number" &&
+          page !== "Start" &&
+          !preview &&
+          (cursor > 0 || visibleRows.length === 64) && (
+            <nav className="actions" aria-label="Result pages">
+              {cursor > 0 && (
+                <button className="ghost" id="newer" onClick={newer}>
+                  Newer
+                </button>
+              )}
+              {visibleRows.length === 64 && visibleRows[63].id > 1 && (
+                <button id="older" onClick={() => older(visibleRows[63].id)}>
+                  Older
+                </button>
+              )}
+            </nav>
+          )}
       </main>
       {campaign && (
         <Dialog dismiss={() => setSelection(null)} busy={waiting}>
@@ -901,7 +945,7 @@ function Workspace({ fund }: { fund: Funding }) {
                       {busy
                         ? "Submitting…"
                         : step === "close"
-                          ? "Close campaign"
+                          ? "Confirm closure"
                           : preview
                             ? "Confirm test gift"
                             : "Confirm donation"}
@@ -926,11 +970,44 @@ function Workspace({ fund }: { fund: Funding }) {
 }
 
 function App() {
-  const fund = useFunding();
+  const [page, setPage] = useState<Page>("Discover");
+  const [cursors, setCursors] = useState<number[]>([0]);
+  const cursor = cursors[cursors.length - 1];
+  const fund = useFunding(page, cursor);
+  const previousUser = useRef<string | undefined>(undefined);
+  const user = fund.state?.user;
+  useEffect(() => {
+    if (user === undefined) return;
+    if (previousUser.current !== undefined && previousUser.current !== user) {
+      setPage("Discover");
+      setCursors([0]);
+    }
+    previousUser.current = user;
+  }, [user]);
+  const navigate = (to: Page) => {
+    setPage(to);
+    setCursors([0]);
+  };
+  const newer = () => {
+    setCursors((c) => c.slice(0, -1));
+    window.scrollTo(0, 0);
+  };
+  const older = (id: number) => {
+    setCursors((c) => [...c, id]);
+    window.scrollTo(0, 0);
+  };
   return (
     <div style={{ "--accent": brand.accent } as CSSProperties}>
       {fund.state ? (
-        <Workspace fund={fund} key={fund.state.user} />
+        <Workspace
+          fund={fund}
+          key={fund.state.user}
+          page={page}
+          navigate={navigate}
+          cursor={cursor}
+          newer={newer}
+          older={older}
+        />
       ) : (
         <main className="wrap empty">
           <p role="status">{fund.error || "Loading campaigns…"}</p>

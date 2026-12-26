@@ -123,7 +123,7 @@ onmessage = async (e) => {
         });
         const profile = files.has("pside.json") &&
             JSON.parse(new TextDecoder().decode(files.get("pside.json"))).cargo;
-        if ((e.data.nativePreview || profile === "service-v1") &&
+        if ((e.data.nativePreview || profile === "service-v1" || (profile === "funding-v1" && files.has("tests/home.json"))) &&
             profile &&
             output.account !== "tickets") {
             const { nativeView } = await import("./preview-build.mjs");
@@ -144,8 +144,8 @@ onmessage = async (e) => {
             output.files.has("server/give.wasm") &&
             e.data.runServiceChecks) {
             const { testFunding } = await import("./test-funding.mjs");
-            const { checks, refused, balances } = await testFunding(output.files, (line) => postMessage({ seq, line }));
-            output.checkedService = { checks, refused, balances };
+            const { checks, refused, balances, efficiency } = await testFunding(output.files, (line) => postMessage({ seq, line }));
+            output.checkedService = { checks, refused, balances, efficiency };
         }
         if (!e.data.nativePreview &&
             profile === "funding-v1" &&

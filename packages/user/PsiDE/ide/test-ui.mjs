@@ -1,5 +1,6 @@
 // Host-only command. Build an imported working copy through PsiDE's own editor
 // and run its UI scenario in a disposable browser with no deployment bridge.
+import { lines } from "./efficiency.mjs";
 import { createRequire } from "node:module";
 import { isAbsolute, join, resolve } from "node:path";
 import { lstat, mkdtemp, rm } from "node:fs/promises";
@@ -8,7 +9,7 @@ import { createTree, readTree, serve } from "./host.mjs";
 import { byteCount } from "./files.mjs";
 import { decodeChecks } from "./prompt.mjs";
 
-const [project, browser, format] = process.argv.slice(2);
+const [project, browser, format, mode] = process.argv.slice(2);
 const result = { ok: false, browser, steps: 0, summary: "" };
 async function run() {
   if (
@@ -34,7 +35,8 @@ async function run() {
   const app = input(
     files.has("psibase.json") ? "psibase.json" : "release/psibase.json",
   );
-  const home = app.account === "tickets" || settings.cargo === "service-v1";
+  const home = app.account === "tickets" || settings.cargo === "service-v1" ||
+    (settings.cargo === "funding-v1" && files.has("tests/home.json"));
   const scenario = home ? "home.json" : "ui.json";
   const script = ["tests/", "test/"]
     .map((prefix) => prefix + scenario)
@@ -107,6 +109,12 @@ async function run() {
       });
       if (await page.locator("#state.error").count())
         throw Error("Build failed");
+      const collect = async () => {
+        const encoded = await page.locator("#data-efficiency").getAttribute("data-report", {timeout:2000});
+        if (encoded) result.efficiency = JSON.parse(encoded);
+        if (mode === "efficiency" && !result.efficiency)
+          throw Error("No service traffic measured. Use an app with test-chain services and UI steps.");
+      };
       if (!home) {
         await page.waitForSelector('iframe[title="App preview"]');
         await page.click("#ui-test");
@@ -115,6 +123,7 @@ async function run() {
           .filter({ hasText: /^UI test · / })
           .innerText({ timeout: 12000 });
         if (errors.length) throw Error(errors[0]);
+        await collect();
         result.ok =
           result.summary === "UI test · " + steps.length + " checks passed";
         return;
@@ -141,6 +150,7 @@ async function run() {
       const lines = (await page.innerText("#log")).split("\n");
       result.receipts = lines.filter((line) => /^#\d+ @/.test(line));
       if (errors.length) throw Error(errors[0]);
+      await collect();
       result.ok = new RegExp(
         "^UI test passed · " + steps.length + " steps · #\\d+$",
       ).test(result.summary);
@@ -169,9 +179,14 @@ try {
   result.ok = false;
   result.summary = e.message;
 }
-if (format === "json") console.log(JSON.stringify(result));
+if (format === "json") console.log(JSON.stringify(mode === "efficiency" && result.ok ? result.efficiency : result));
 else
   console.log(
     browser + " · " + result.summary.replace(/[\x00-\x1f\x7f]/g, " "),
   );
+if(format==="text" && result.efficiency) {
+  console.log("Data efficiency · "+result.efficiency.source);
+  for (const [label, value] of lines(result.efficiency)) console.log("  "+label.padEnd(32)+" "+value);
+  for (const note of result.efficiency.notes) console.log("  "+note);
+}
 process.exitCode = result.ok ? 0 : 1;

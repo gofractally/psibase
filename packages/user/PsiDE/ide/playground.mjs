@@ -1,3 +1,4 @@
+import { renderReport } from "./efficiency.mjs";
 import { buildThreads } from "./build-jobs.mjs";
 import { homeShell } from "./home-shell.mjs";
 import { createPassBroker, virtualCamera } from "./pass-broker.mjs";
@@ -391,6 +392,7 @@ export function playground({ say }) {
     active = false;
   }
   function end() {
+    renderReport("data-efficiency");
     scripted = null;
     closePage();
     worker?.terminate();
@@ -664,6 +666,7 @@ export function playground({ say }) {
         (m.session != null && m.session !== session)
       )
         return;
+      if (m.type === "efficiency") return renderReport("data-efficiency",m.report);
       if (m.type === "fault") return fault(m.message);
       if (m.type === "boot") {
         clearTimeout(timer);

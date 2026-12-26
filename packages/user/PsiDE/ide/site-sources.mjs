@@ -62,6 +62,7 @@ export const siteSources = [
   "vim.mjs",
   "chain.mjs",
   "chain-panel.mjs",
+  "efficiency.mjs",
   "engine.mjs",
   "layout.mjs",
   "app-view.mjs",
@@ -106,5 +107,5 @@ export const siteSources = [
 
 // Standalone source archives carry the typed sources. The bootstrap site and
 // installed PWA expose emitted modules at their stable runtime addresses.
-export const editorSources = new Map(["desk","worker","intellisense","intellisense-worker","git-app","ai-client","developer-view","github-open","git-panel","verify-panel"].map(stem=>[stem+".mjs",stem+".mts"]));
+export const editorSources = new Map(["efficiency","desk","worker","intellisense","intellisense-worker","git-app","ai-client","developer-view","github-open","git-panel","verify-panel"].map(stem=>[stem+".mjs",stem+".mts"]));
 export const editorContracts = ["git.d.mts","home-shell.d.mts","typecheck.d.mts","worker-runtime.d.ts","git-runtime.d.ts","git-exchange.d.mts","developer.d.mts","developer-reader.d.mts"];

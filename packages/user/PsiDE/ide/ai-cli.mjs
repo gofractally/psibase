@@ -199,6 +199,7 @@ export async function main(argv) {
             : "") +
           ". Run the UI scenario in PsiDE. " +
           compileScope(tree, built.files),
+        efficiency: service?.efficiency,
         checks: service?.checks,
         refused: service?.refused,
         balances: service?.balances,

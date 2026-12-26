@@ -82,6 +82,31 @@ pub async fn test(suite: String, report: Option<String>) -> Result<Progress> {
         steps.len(),
         result["events"]
     ));
+    if let Some(samples) = result["efficiency"].as_array() {
+        let mut payload = 0;
+        let mut transactions = 0;
+        let (mut requests, mut replies) = (0, 0);
+        let (mut reads, mut writes) = (0, 0);
+        for sample in samples {
+            transactions += sample["transactionBytes"].as_u64().unwrap_or(0);
+            for a in sample["actions"].as_array().into_iter().flatten() {
+                payload += a[1].as_u64().unwrap_or(0);
+            }
+            for q in sample["queries"].as_array().into_iter().flatten() {
+                if !q[0].as_str().unwrap_or("").ends_with(" schema") {
+                    requests += q[1].as_u64().unwrap_or(0);
+                    replies += q[2].as_u64().unwrap_or(0);
+                }
+            }
+            if let Some(table) = sample["rows"].as_object() {
+                for m in table.values() {
+                    reads += m["rowsRead"].as_u64().unwrap_or(0);
+                    writes += m["rowsWritten"].as_u64().unwrap_or(0);
+                }
+            }
+        }
+        lines.push(format!("Data efficiency · {payload} B arguments · {transactions} B transactions · {requests} B requests · {replies} B replies · {reads} rows read · {writes} puts"));
+    }
     lines.push(format!(
         "Digest  {}",
         result["digest"].as_str().unwrap_or("")

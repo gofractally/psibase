@@ -1,3 +1,4 @@
+import { renderReport, type Efficiency } from "./efficiency.mjs";
 import { attachIntelliSense } from "./intellisense.mjs";
 import { buildThreads, setBuildThreads, threadLimit } from "./build-jobs.mjs";
 import { attachDebugger } from "./debug-panel.mjs";
@@ -55,7 +56,7 @@ interface Sync {signal: AbortSignal; revision: number; files: Tree; before?: Rem
 interface Opening {name:string; owner?:string|null; signal?:AbortSignal}
 interface Imported {gitRepo:Repo; link?:Remote}
 interface Stored {files?:Tree; repo?:Repo; version?:string}
-interface Build {account:string; name:string; preview?:Uint8Array; files:Tree; sdk?:string; tree:string; hash:string}
+interface Build {checkedService?:{efficiency?:Efficiency};account:string; name:string; preview?:Uint8Array; files:Tree; sdk?:string; tree:string; hash:string}
 interface Dependency {name:string; methods?:string[]; sources?:string[]; reason?:string}
 interface Example {name:string; folder:string; files:string[]}
 type FileItem = { path:string; name:string; role?:string; generated?:boolean; target?:boolean };
@@ -1425,9 +1426,9 @@ async function fetchProject(item: Example|undefined): Promise<Tree> {
 }
 function present(result: Build, test = false) {
   stopCheck();
-  const native =
-    files.has("pside.json") &&
-    JSON.parse(text(files.get("pside.json"))).cargo === "service-v1";
+  const profile = files.has("pside.json") && JSON.parse(text(files.get("pside.json"))).cargo;
+  const native = profile === "service-v1" ||
+    (profile === "funding-v1" && files.has("tests/home.json"));
   const home = native || result.account === "tickets";
   const steps = testInput(home ? "home.json" : "ui.json");
   $("ui-test").hidden = !native && !steps;
@@ -1436,6 +1437,7 @@ function present(result: Build, test = false) {
     : "Open interactive testing";
   $("ui-test").disabled = false;
   $("stats").style.color = "";
+  if (!home) renderReport("data-efficiency", result.checkedService?.efficiency);
   if (home) {
     if (test) return steps ? lab.test(steps) : lab.expand();
     lab.show(result);
@@ -1576,7 +1578,7 @@ function run(show = true, ready?: ()=>void, checked?: Build, options = {}) {
     ready?.();
   };
   if(checked)runner.dispatchEvent(new MessageEvent("message",{data:{seq,result:checked}}));
-  else runner.postMessage({ seq, files, ...options, buildThreads: buildThreads() });
+  else runner.postMessage({ seq, files, ...options, runServiceChecks: !files.has("tests/home.json"), buildThreads: buildThreads() });
 }
 $("build").onclick = () => run();
 $("rerun").onclick = () => built && present(built);
