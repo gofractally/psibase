@@ -87,7 +87,9 @@ Against a dev chain (`psibase boot` with the dev packages) produced by a
   the same process; the trace's probe read the home page's title and text;
   ended with status 0 on SIGTERM;
 * `--light`: same head block id as the producer;
-  `psinode-native`'s `a_node_that_trusts_the_producers_does_not_verify_transaction_proofs`.
+  `psinode-native`'s
+  `a_node_that_trusts_the_producers_takes_blocks_without_proofs_and_asks_what_needs_none`
+  (then named `a_node_that_trusts_the_producers_does_not_verify_transaction_proofs`).
 
 What the probe says WKWebView gives a page at `http://www.psibase.localhost:<port>`:
 a secure context, `localStorage`, IndexedDB, `crypto.subtle`, cookies,

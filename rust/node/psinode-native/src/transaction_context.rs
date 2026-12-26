@@ -114,10 +114,16 @@ pub enum ProofsOf {
     /// (`BlockContext::verify_proofs`): its budget and what each claim's
     /// run left.
     Checked(Rc<crate::block_context::ProofsChecked>),
-    /// The rule is not this run's to ask. A node that takes the producers'
-    /// word for the proofs of a block it applies takes it for this too; and
-    /// a node's trial run of a transaction decides no block, and has no
-    /// check of its proofs in hand.
+    /// A transaction of a block that a node executes without running the
+    /// code of its claims: a node that takes the producers' word for
+    /// proofs (4.3, "A node that runs no code of a claim"). What it knows
+    /// of the transaction with no run, the budget it states and how many
+    /// claims it has, is held to the two parts of the rule that need no
+    /// more; the two that need what the runs left are the producers' word.
+    NotRun { budget: u16, claims: usize },
+    /// The rule is not this run's to ask: a node's trial run of a
+    /// transaction decides no block, and has no check of its proofs in
+    /// hand.
     NotJudged,
 }
 

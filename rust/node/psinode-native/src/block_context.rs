@@ -1843,8 +1843,11 @@ impl BlockContext {
     /// of a transaction with no claim and no proof; of every other B0,
     /// B0a and B2. They read the transaction and the chain's state and
     /// no proof, so EVERY node asks them of every transaction of a block
-    /// it applies, a node that runs no code of a claim too
-    /// ([`check_before_runs`](Self::check_before_runs)).
+    /// it executes, a node that runs no code of a claim too
+    /// ([`check_before_runs`](Self::check_before_runs)). (For a block
+    /// that came with its proofs section, the count asked by B0a was
+    /// asked at the door before this is entered:
+    /// `fork_db::validate_transaction_signatures`.)
     ///
     /// `proofs`: how many proofs the transaction came with. `None` where
     /// its block came without its proofs section, which only a node that
@@ -1894,16 +1897,40 @@ impl BlockContext {
 
     /// THE CHECK OF A TRANSACTION BY A NODE THAT RUNS NO CODE OF A CLAIM
     /// (4.3, "A node that runs no code of a claim"): a node that takes
-    /// the producers' word for the proofs of the blocks it applies
+    /// the producers' word for the proofs of the blocks it executes
     /// (`SystemContext::trust_producers_for_transaction_proofs`). WHAT
-    /// SUCH A NODE SKIPS IS THE RUNS, AND NOTHING ELSE: this is everything
-    /// [`verify_proofs`](Self::verify_proofs) asks before the first run,
-    /// by the same function, so in the same order and the same words. It
-    /// is made on a context at the state of the start of the block.
+    /// SUCH A NODE SKIPS IS THE RUNS, AND NOTHING ELSE. It asks every rule
+    /// of [`verify_proofs`](Self::verify_proofs) that needs no run, by the
+    /// same functions, so in the same order and the same words:
+    ///
+    /// * everything that is asked before the first run
+    ///   ([`before_runs`](Self::before_runs));
+    /// * then of each claim, in the order of the claims, V1 to V3 (3.2:
+    ///   the claim names code, and code this chain holds), which the full
+    ///   check asks where it comes to the claim, before it counts or
+    ///   loads the code.
+    ///
+    /// A node that checks asks V1 to V3 of a claim after the runs of the
+    /// claims before it, so a block one of those runs refuses is refused
+    /// there in the run's words, and here, where the claim after it fails
+    /// V1 to V3, in theirs: both refuse it. Whether a claim's code is
+    /// admitted (V4) is found where the code is loaded, and is not asked
+    /// here.
+    ///
+    /// It is made on a context at the state of the start of the block.
     /// `proofs` as for [`before_runs`](Self::before_runs).
     pub fn check_before_runs(&self, transaction: &[u8], proofs: Option<usize>) -> Result<()> {
         let id = psibase::sha256(transaction);
-        self.before_runs(transaction, &id, proofs).map(|_| ())
+        if let BeforeRuns::NoClaim = self.before_runs(transaction, &id, proofs)? {
+            return Ok(());
+        }
+        // (decoded by `before_runs` a moment ago)
+        let body = psio::pssz::try_from_pssz_trusted::<psibase::Transaction>(transaction)
+            .map_err(|e| Error::msg(format!("invalid transaction: {e}")))?;
+        for claim in &body.claims {
+            crate::execution_context::check_claimed_code(&self.db, claim.service)?;
+        }
+        Ok(())
     }
 
     /// THE CHECK OF ALL THE PROOFS OF ONE TRANSACTION, UNDER ITS BUDGET
@@ -2147,8 +2174,14 @@ impl BlockContext {
     }
 
     /// What is known of the proofs of the transaction `id`, which this
-    /// context runs next.
-    fn proofs_of(&self, id: &Checksum256) -> crate::transaction_context::ProofsOf {
+    /// context runs next and which states `budget` and has `claims`
+    /// claims.
+    fn proofs_of(
+        &self,
+        id: &Checksum256,
+        budget: u16,
+        claims: usize,
+    ) -> crate::transaction_context::ProofsOf {
         use crate::transaction_context::ProofsOf;
         let mut checked = self.checked_proofs.borrow_mut();
         // (in the order they were given, which is the order they run in)
@@ -2158,8 +2191,9 @@ impl BlockContext {
         }
         if self.received.get() && !self.system_context.verifies_transaction_proofs() {
             // A node that takes the producers' word for the proofs of the
-            // blocks it applies
-            return ProofsOf::NotJudged;
+            // blocks it executes: it made no run, and knows of the
+            // transaction what needs none
+            return ProofsOf::NotRun { budget, claims };
         }
         ProofsOf::Unchecked
     }
@@ -2370,11 +2404,13 @@ impl BlockContext {
 
             // TODO (C++): verify the PSSZ encoding, allow new fields.
             // (The C++ reads the flags through an unchecked view.)
-            let tapos_flags =
-                psio::pssz::try_from_pssz_trusted::<psibase::Transaction>(trx.transaction.bytes())
-                    .map_err(|e| Error::msg(format!("invalid transaction: {e}")))?
-                    .tapos
-                    .flags;
+            let (tapos_flags, budget, claims) = {
+                let body = psio::pssz::try_from_pssz_trusted::<psibase::Transaction>(
+                    trx.transaction.bytes(),
+                )
+                .map_err(|e| Error::msg(format!("invalid transaction: {e}")))?;
+                (body.tapos.flags, body.tapos.claimBudget, body.claims.len())
+            };
             check(
                 !commit || (tapos_flags & Tapos::DO_NOT_BROADCAST_FLAG) == 0,
                 "cannot commit a do_not_broadcast transaction",
@@ -2392,7 +2428,7 @@ impl BlockContext {
 
             let result = {
                 let t = TransactionContext::new(&self.rc(), trx.clone(), DbMode::transaction());
-                *t.proofs.borrow_mut() = self.proofs_of(&id);
+                *t.proofs.borrow_mut() = self.proofs_of(&id, budget, claims);
                 let outcome = (|| -> Result<Vec<Vec<u8>>> {
                     t.exec_transaction()?;
                     // It ran to the end although it was deferred:

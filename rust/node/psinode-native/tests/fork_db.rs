@@ -421,15 +421,24 @@ fn commit_from_the_accept_callback_is_clamped_to_the_old_head() {
 }
 
 /// Rust only (`SystemContext::verify_transaction_proofs`): a node that
-/// takes the producers' word runs no code of a claim of a received block's
-/// transactions; every other node does. What needs no run is checked by
-/// both (doc/consensus/claims-build.md, 4.3): here, on a state that holds
-/// no block, that a transaction with a claim names a block the chain
-/// holds, and that it has as many proofs as claims. (With code a chain
-/// holds, and for the budget: `native_functions.rs`,
-/// `a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_run`.)
+/// takes the producers' word takes a block that comes without its proofs
+/// section, which every other node refuses; and it skips nothing but the
+/// runs of the claims' code. What needs no run is asked by both kinds
+/// (doc/consensus/claims-build.md, 4.3): here, on a state that holds no
+/// block, that a transaction with a claim names a block the chain holds,
+/// and that it has as many proofs as claims.
+///
+/// On this state no claim is come to: every transaction with a claim is
+/// refused for the block it names. What is asked of the claims themselves
+/// (that each names code the chain holds), the budget, and that such a
+/// node runs no code of a claim, are held on chains with blocks, in
+/// `native_functions.rs`:
+/// `a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_run`
+/// and `every_block_a_node_is_given_is_held_to_the_rules_that_need_no_run`,
+/// where a block whose claim names code nobody holds is REFUSED by such a
+/// node, and where the runs it makes are counted: none.
 #[test]
-fn a_node_that_trusts_the_producers_does_not_verify_transaction_proofs() {
+fn a_node_that_trusts_the_producers_takes_blocks_without_proofs_and_asks_what_needs_none() {
     use psibase::{Claim, SignedTransaction, Transaction};
     use psinode_native::block_context::BlockContext;
     use psinode_native::fork_db::validate_transaction_signatures;
@@ -452,7 +461,8 @@ fn a_node_that_trusts_the_producers_does_not_verify_transaction_proofs() {
         transaction: psio::pssz::Nested::new(&Transaction {
             claims: vec![
                 Claim {
-                    // No such service: nothing can verify this claim.
+                    // Code no chain holds. No check comes to it here: the
+                    // block the transaction names is asked first.
                     service: AccountNumber::new(7),
                     rawData: vec![1],
                 };
@@ -490,7 +500,8 @@ fn a_node_that_trusts_the_producers_does_not_verify_transaction_proofs() {
             "the transaction names a block this chain does not hold"
         );
     };
-    // A full node: a claim is checked, and this one cannot be.
+    // A node that checks: a transaction with a claim names a block this
+    // state does not hold, and a claim has its proof.
     assert!(system_context.verifies_transaction_proofs());
     names_no_block(&block_of(signed(1, 1)));
     refuses_a_missing_proof();

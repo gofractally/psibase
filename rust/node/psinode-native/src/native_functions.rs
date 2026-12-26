@@ -849,16 +849,25 @@ pub fn verify_claim_gas_put(
 /// proofs left: the runs are not made again (the library's
 /// `claim_gas::changed_by`). A run that is no transaction whose proofs
 /// were checked changes no pair.
+///
+/// The rule refuses for four things, in this order: the transaction has
+/// no claim; its budget does not cover its setups under the pair written;
+/// one of its runs is over what that leaves; its runs together are. The
+/// first two need no run: A NODE THAT RAN NO CODE OF THE TRANSACTION'S
+/// CLAIMS ASKS THOSE TWO (`ProofsOf::NotRun`), by the same function, with
+/// runs that used nothing; the last two it takes on the producers' word.
 pub fn claim_gas_changed_by(
     put: psibase::claim_gas::Pair,
     proofs: &crate::transaction_context::ProofsOf,
 ) -> Result<()> {
     use crate::transaction_context::ProofsOf;
+    use psibase::claim_gas::{changed_by, NotWritten, Run};
     let answer = match proofs {
         ProofsOf::NotJudged => return Ok(()),
-        ProofsOf::Unchecked => Err(psibase::claim_gas::NotWritten::NoClaim),
-        ProofsOf::Checked(checked) => {
-            psibase::claim_gas::changed_by(put, checked.budget, &checked.runs)
+        ProofsOf::Unchecked => Err(NotWritten::NoClaim),
+        ProofsOf::Checked(checked) => changed_by(put, checked.budget, &checked.runs),
+        ProofsOf::NotRun { budget, claims } => {
+            changed_by(put, *budget, &vec![Run::default(); *claims])
         }
     };
     answer.map_err(|refusal| Error::caused(Cause::Argument, refusal.to_string()))

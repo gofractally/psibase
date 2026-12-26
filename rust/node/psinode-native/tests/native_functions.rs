@@ -297,6 +297,32 @@ impl Chain {
         Ok(())
     }
 
+    /// ONE BLOCK OF THESE TRANSACTIONS BY A PRODUCER THAT CHECKS NONE OF
+    /// THEM AND SAYS IT CHECKED THEM ALL: of each it hands its block what a
+    /// check would have left of a transaction that stated the whole limit
+    /// and whose runs used nothing (of a transaction with no claim, one
+    /// such run). So the block holds whatever its transactions do when
+    /// they run, also a change of the claim gas pair that no check lets
+    /// through: the blocks a node that applies them has to refuse.
+    fn take_block_unchecked(&mut self, transactions: Vec<SignedTransaction>) -> Result<(), String> {
+        use psinode_native::block_context::ProofsChecked;
+        let bc = self.block();
+        for trx in transactions {
+            let claims = psio::from_pssz::<Transaction>(trx.transaction.bytes())
+                .map_or(0, |t| t.claims.len());
+            bc.proofs_checked(ProofsChecked {
+                id: psibase::sha256(trx.transaction.bytes()),
+                gas: 0,
+                budget: 0xffff,
+                runs: vec![psibase::claim_gas::Run::default(); claims.max(1)],
+            });
+            let (_trace, result) = bc.push_transaction(trx, true, true);
+            result.map_err(|e| e.what())?;
+        }
+        self.finish(bc);
+        Ok(())
+    }
+
     /// A BLOCK ANOTHER CHAIN MADE, AS A NODE APPLIES IT on the state this
     /// chain is at (the two chains were built alike): the block is begun;
     /// where the node `checks`, all the proofs of each of its
@@ -8089,21 +8115,24 @@ fn a_claim_taken_by_a_token_is_held_to_its_budget_by_what_its_run_used() {
 /// proofs of the transaction that makes it, by what the check of its
 /// proofs left: its budget, and of each claim's run the count, the codes
 /// it called and the pages it held. A run that is no transaction whose
-/// proofs were checked changes no pair; of a run the rule is not asked of
-/// (a trial run; a block applied by a node that takes the producers' word
-/// for proofs) nothing is asked.
+/// proofs were checked changes no pair; a node that ran no code of the
+/// transaction's claims (one that takes the producers' word for proofs)
+/// asks the two parts of the rule that need no run; of a trial run
+/// nothing is asked.
 #[test]
 fn a_change_of_the_claim_gas_pair_by_a_transaction_is_as_the_vectors_say() {
     use psibase::claim_gas::{Pair, Run};
     use psinode_native::block_context::ProofsChecked;
     use psinode_native::native_functions::claim_gas_changed_by;
     const NO_CLAIM: &str = "a transaction with no claim does not change the claim gas pair";
+    const UNDER_SETUP: &str = ": the budget is under the setup of its claims";
     let file: serde_json::Value = serde_json::from_str(include_str!(
         "../../../../doc/consensus/vectors/claim-gas.json"
     ))
     .unwrap();
     let n64 = |v: &serde_json::Value| v.as_str().unwrap().parse::<u64>().unwrap();
     let mut texts = std::collections::BTreeMap::new();
+    let mut without_a_run = std::collections::BTreeMap::new();
     let cases = file["table"]["changedBy"].as_array().unwrap();
     for case in cases {
         let name = case["name"].as_str().unwrap();
@@ -8122,10 +8151,12 @@ fn a_change_of_the_claim_gas_pair_by_a_transaction_is_as_the_vectors_say() {
                 pages: pages.as_u64().unwrap(),
             })
             .collect();
+        let budget = u16::try_from(case["claimBudget"].as_u64().unwrap()).unwrap();
+        let claims = runs.len();
         let checked = ProofsOf::Checked(Rc::new(ProofsChecked {
             id: [0; 32],
             gas: 0,
-            budget: u16::try_from(case["claimBudget"].as_u64().unwrap()).unwrap(),
+            budget,
             runs,
         }));
         let result = claim_gas_changed_by(written, &checked).map_err(|e| e.what());
@@ -8135,7 +8166,26 @@ fn a_change_of_the_claim_gas_pair_by_a_transaction_is_as_the_vectors_say() {
             other => panic!("{name}: outcome {other}"),
         };
         assert_eq!(result, expected, "{name}");
-        *texts.entry(expected.err().unwrap_or_default()).or_insert(0) += 1;
+        *texts
+            .entry(expected.clone().err().unwrap_or_default())
+            .or_insert(0) += 1;
+        // The same put on a node that ran no code of the transaction's
+        // claims: refused where the rule needs no run (no claim; the
+        // setups not covered under the pair written), in the same words;
+        // where it needs what the runs left, not refused
+        let no_run = match &expected {
+            Err(why) if why == NO_CLAIM || why.ends_with(UNDER_SETUP) => expected.clone(),
+            _ => Ok(()),
+        };
+        assert_eq!(
+            claim_gas_changed_by(written, &ProofsOf::NotRun { budget, claims })
+                .map_err(|e| e.what()),
+            no_run,
+            "{name}"
+        );
+        *without_a_run
+            .entry(no_run.err().unwrap_or_default())
+            .or_insert(0) += 1;
         // The same put by a run that is no transaction whose proofs were
         // checked, and by one the rule is not asked of
         assert_eq!(
@@ -8157,6 +8207,9 @@ fn a_change_of_the_claim_gas_pair_by_a_transaction_is_as_the_vectors_say() {
         5,
         "accepted, no claim and the three refusals of a budget: {texts:?}"
     );
+    // (with no run: the cases a run refuses are among those not refused)
+    assert_eq!(without_a_run.len(), 3, "{without_a_run:?}");
+    assert!(without_a_run[""] > texts[""], "{without_a_run:?}");
 }
 
 /// A chain for [`claims_trx`]'s scripts that holds the code of the
@@ -8494,7 +8547,9 @@ fn a_node_that_applies_a_block_holds_its_transactions_to_their_budgets() {
         Some(NO_CLAIM)
     );
     // A node that takes the producers' word for the proofs of the blocks
-    // it applies takes it for this rule too
+    // it executes made no run, and takes the change too: the transaction
+    // has a claim and its budget covers its setups under the pair
+    // written, which is what the rule asks without a run
     let (mut trusting, _) = twin("claim-budget-apply-trusting");
     trusting
         .chain
@@ -8594,43 +8649,92 @@ fn a_node_that_applies_a_block_holds_its_transactions_to_their_budgets() {
 
 /// A NODE THAT TAKES THE PRODUCERS' WORD FOR THE PROOFS RUNS NO CODE OF A
 /// CLAIM, AND SKIPS NOTHING ELSE (4.3, "A node that runs no code of a
-/// claim"; 4.6). The rules of 4.3 that read only the transaction and the
-/// chain's state hold there as on every node. B1: no claim and no proof
-/// states the budget 0. For every other, B0: the block it names is held;
-/// B0a: as many proofs as claims, where the block came with its proofs
-/// section; B2: the budget covers a setup for each claim. A block that
-/// breaks one is refused by such a node, with its proofs section and
-/// without. What only a run can say it does not ask: a block whose claim's
-/// code never ends, or does not accept, is applied there, and refused by a
-/// node that checks.
+/// claim"; 4.6). EVERY RULE THAT NEEDS NO RUN holds there as on every
+/// node, because it reads only the transaction and the chain's state:
 ///
-/// Each block is made by a producer that did not check its transaction's
-/// proofs, on a chain built like the ones that apply it.
+/// * B1: no claim and no proof states the budget 0;
+/// * for every other, B0: the block it names is held; B0a: as many proofs
+///   as claims, where the block came with its proofs section; B2: the
+///   budget covers a setup for each claim;
+/// * V1 to V3 of each claim, in the order of the claims (3.2): the claim
+///   names code, and code this chain holds;
+/// * of G6 (4.2), the two parts that need no run: a transaction that
+///   changes the claim gas pair has a claim, and its budget covers its
+///   setups under the pair it writes.
+///
+/// A block that breaks one is refused by such a node, with its proofs
+/// section and without, IN THE WORDS OF A NODE THAT CHECKS. What only a
+/// run can say it does not ask: a block whose claim's code never ends, or
+/// does not accept, or whose change of the pair its own runs are over, is
+/// applied there, and refused by a node that checks. So the two kinds
+/// differ in the blocks a run refuses, and in the words for a block that
+/// a run refuses BEFORE the rule the other node stops at is reached (one
+/// case below: the first claim never ends and the second names no code).
+///
+/// Each block is made by a producer that checked none of its transactions
+/// (`Chain::take_block_unchecked`), on a chain built like the ones that
+/// apply it. The fault is also put in the SECOND transaction of a block,
+/// and in the second claim of a transaction.
 #[test]
 fn a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_run() {
-    use psibase::claim_gas::{self, DEFAULT_PAIR};
+    use psibase::claim_gas::{self, Pair, DEFAULT_PAIR};
     const NAMES_NO_BLOCK: &str = "the transaction names a block this chain does not hold";
     const SIZES: &str = "proofs and claims must have same size";
     const NO_CLAIM: &str = "a transaction with no claim states the budget 0";
     const UNDER_SETUP: &str = "the budget is under the setup of its claims";
     const NOT_ACCEPTED: &str = "the claim's code did not accept the proof";
+    const NO_CODE: &str = "a transaction's claim names no code";
+    const NOT_HELD: &str = "the claim names code this chain does not hold";
+    const CHANGE_NO_CLAIM: &str = "a transaction with no claim does not change the claim gas pair";
+    const CHANGE_UNDER_SETUP: &str = "this transaction's proofs are not accepted under the claim \
+        gas pair it writes: the budget is under the setup of its claims";
+    const CHANGE_OVER: &str = "this transaction's proofs are not accepted under the claim gas \
+        pair it writes: a run is over the budget";
     // A slot of the record of recent blocks that holds none
     const UNHELD: u8 = 100;
-    // The chains, alike: each holds the burner, a code that never ends and
-    // one that does not accept
-    let twin = |name: &str| -> (Changing, u64, u64) {
+    // An id no code was ever bound to
+    const UNBOUND: u64 = u64::from_le_bytes([7; 8]);
+    // The chains, alike: each holds the burner, a code that never ends, one
+    // that does not accept, and the id of a code it held and holds no more
+    // (its row removed: the id is bound still)
+    struct Twin {
+        on: Changing,
+        endless: u64,
+        refusing: u64,
+        gone: u64,
+    }
+    let twin = |name: &str| -> Twin {
         let mut on = Changing::new(name);
         let endless = stored_checker(&mut on.chain, "", "(loop $again (br $again))");
         let refusing = stored(
             &mut on.chain,
             &checker("(call $setRetval (i32.const 1) (i32.const 1))"),
         );
-        (on, endless, refusing)
+        let row = store_code(&mut on.chain, &checker("(nop) (nop)"), 0);
+        let removed = on.chain.run(native_remove(&psio::to_key(&row.key())));
+        assert_eq!(removed.error_text(), None);
+        Twin {
+            on,
+            endless,
+            refusing,
+            gone: id_number(&row),
+        }
     };
     let one = claim_gas::budget(DEFAULT_PAIR, &[300_000]).unwrap();
+    let two = claim_gas::budget(DEFAULT_PAIR, &[300_000, 300_000]).unwrap();
+    let proof = || b"a proof".to_vec();
+    // The transaction of one claim of the burner, within its budget
+    let within = |at: &Twin| {
+        claims_trx(
+            at.on.chain.head_slot(),
+            one,
+            &[burns(at.on.burner, BURNER_FIXED)],
+            None,
+        )
+    };
     // The transaction of one claim of the burner with no proof
-    let no_proof = |slot: u8, burner: u64| {
-        let mut trx = claims_trx(slot, one, &[burns(burner, BURNER_FIXED)], None);
+    let no_proof = |slot: u8, id: u64| {
+        let mut trx = claims_trx(slot, one, &[(id, proof())], None);
         trx.proofs.clear();
         trx
     };
@@ -8640,17 +8744,39 @@ fn a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_r
         trx.proofs.push(b"a proof".to_vec());
         trx
     };
-    type Made<'a> = &'a dyn Fn(&Changing, u64, u64) -> SignedTransaction;
-    // What three nodes answer the block of the transaction: one that takes
-    // the producers' word, given the block with its proofs section; the
-    // same, given it without; and a node that checks. (`None`: applied.)
-    let answers = |name: &str, trx: Made| -> [Option<String>; 3] {
-        let (mut producer, endless, refusing) = twin(&format!("claim-budget-norun-{name}-made"));
-        let trx = trx(&producer, endless, refusing);
-        assert_eq!(producer.chain.take_unchecked(trx), Ok(()), "{name}");
-        let block = producer.chain.last.clone().expect("the block");
+    // Pairs a transaction writes: one its budget covers; one whose setup
+    // its budget does not cover; and one under which a run that counted
+    // 1,273 is over by one (the budget states 1,272 there, the setup is 0)
+    let larger = Pair {
+        limit: 2_000_000_000,
+        setup: 60_000,
+    };
+    let dear = Pair {
+        limit: DEFAULT_PAIR.limit,
+        setup: 2_000_000,
+    };
+    let tight = Pair {
+        limit: 4 * 1_048_512,
+        setup: 0,
+    };
+    type Made<'a> = &'a dyn Fn(&Twin) -> Vec<SignedTransaction>;
+    // What three nodes answer the block of these transactions: one that
+    // takes the producers' word, given the block with its proofs section;
+    // the same, given it without; and a node that checks. (`None`:
+    // applied.)
+    let answers = |name: &str, transactions: Made| -> [Option<String>; 3] {
+        let mut producer = twin(&format!("claim-budget-norun-{name}-made"));
+        let transactions = transactions(&producer);
+        let count = transactions.len();
+        assert_eq!(
+            producer.on.chain.take_block_unchecked(transactions),
+            Ok(()),
+            "{name}"
+        );
+        let block = producer.on.chain.last.clone().expect("the block");
+        assert_eq!(block.transactions.len(), count, "{name}");
         let answer = |node: &str, block: &psibase::Block, trusts: bool| {
-            let (mut follower, ..) = twin(&format!("claim-budget-norun-{name}-{node}"));
+            let mut follower = twin(&format!("claim-budget-norun-{name}-{node}")).on;
             if trusts {
                 follower
                     .chain
@@ -8672,100 +8798,286 @@ fn a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_r
             answer("checks", &block, false),
         ]
     };
-    let cases: [(&str, Made, [Option<&str>; 3]); 10] = [
+    let cases: [(&str, Made, [Option<&str>; 3]); 27] = [
         // B1
         (
             "a budget and no claim",
-            &|on, _, _| claims_trx(on.chain.head_slot(), 1, &[], None),
+            &|at| vec![claims_trx(at.on.chain.head_slot(), 1, &[], None)],
             [Some(NO_CLAIM); 3],
         ),
         // (and nothing else is asked of a transaction with no claim: not
         // which block it names)
         (
             "no claim, the budget 0, a block not held",
-            &|_, _, _| claims_trx(UNHELD, 0, &[], None),
+            &|_| vec![claims_trx(UNHELD, 0, &[], None)],
             [None; 3],
         ),
         // B2
         (
             "a claim and the budget 0",
-            &|on, _, _| {
-                claims_trx(
-                    on.chain.head_slot(),
+            &|at| {
+                vec![claims_trx(
+                    at.on.chain.head_slot(),
                     0,
-                    &[burns(on.burner, BURNER_FIXED)],
+                    &[burns(at.on.burner, BURNER_FIXED)],
                     None,
-                )
+                )]
             },
             [Some(UNDER_SETUP); 3],
         ),
         // B0, and B0 before B2
         (
             "a claim and a block not held",
-            &|on, _, _| claims_trx(UNHELD, one, &[burns(on.burner, BURNER_FIXED)], None),
+            &|at| {
+                vec![claims_trx(
+                    UNHELD,
+                    one,
+                    &[burns(at.on.burner, BURNER_FIXED)],
+                    None,
+                )]
+            },
             [Some(NAMES_NO_BLOCK); 3],
         ),
         (
             "a claim, a block not held and the budget 0",
-            &|on, _, _| claims_trx(UNHELD, 0, &[burns(on.burner, BURNER_FIXED)], None),
+            &|at| {
+                vec![claims_trx(
+                    UNHELD,
+                    0,
+                    &[burns(at.on.burner, BURNER_FIXED)],
+                    None,
+                )]
+            },
             [Some(NAMES_NO_BLOCK); 3],
         ),
         // B0a where there is a section to count: without it the claims
         // are all a node has, and the block is the producers' word
         (
             "a claim and no proof",
-            &|on, _, _| no_proof(on.chain.head_slot(), on.burner),
+            &|at| vec![no_proof(at.on.chain.head_slot(), at.on.burner)],
             [Some(SIZES), None, Some(SIZES)],
         ),
         (
             "a proof and no claim",
-            &|on, _, _| stray_proof(on.chain.head_slot()),
+            &|at| vec![stray_proof(at.on.chain.head_slot())],
             [Some(SIZES), None, Some(SIZES)],
+        ),
+        // V1 TO V3: the claim names code, and code this chain holds
+        (
+            "a claim that names no code",
+            &|at| {
+                vec![claims_trx(
+                    at.on.chain.head_slot(),
+                    one,
+                    &[(0, proof())],
+                    None,
+                )]
+            },
+            [Some(NO_CODE); 3],
+        ),
+        (
+            "a claim that names code bound to nothing",
+            &|at| {
+                vec![claims_trx(
+                    at.on.chain.head_slot(),
+                    one,
+                    &[(UNBOUND, proof())],
+                    None,
+                )]
+            },
+            [Some(NOT_HELD); 3],
+        ),
+        (
+            "a claim that names code the chain held and holds no more",
+            &|at| {
+                vec![claims_trx(
+                    at.on.chain.head_slot(),
+                    one,
+                    &[(at.gone, proof())],
+                    None,
+                )]
+            },
+            [Some(NOT_HELD); 3],
+        ),
+        // (of each claim: the second)
+        (
+            "two claims, the second names no code",
+            &|at| {
+                vec![claims_trx(
+                    at.on.chain.head_slot(),
+                    two,
+                    &[burns(at.on.burner, BURNER_FIXED), (0, proof())],
+                    None,
+                )]
+            },
+            [Some(NO_CODE); 3],
+        ),
+        // (asked where the full check asks them: after B0, B0a and B2)
+        (
+            "a claim that names no code and the budget 0",
+            &|at| {
+                vec![claims_trx(
+                    at.on.chain.head_slot(),
+                    0,
+                    &[(0, proof())],
+                    None,
+                )]
+            },
+            [Some(UNDER_SETUP); 3],
+        ),
+        (
+            "a claim that names no code and a block not held",
+            &|_| vec![claims_trx(UNHELD, one, &[(0, proof())], None)],
+            [Some(NAMES_NO_BLOCK); 3],
+        ),
+        (
+            "a claim that names no code and no proof",
+            &|at| vec![no_proof(at.on.chain.head_slot(), 0)],
+            [Some(SIZES), Some(NO_CODE), Some(SIZES)],
         ),
         // WHAT ONLY A RUN CAN SAY is not asked by the node that runs none
         (
             "a claim whose code never ends",
-            &|on, endless, _| {
-                claims_trx(
-                    on.chain.head_slot(),
+            &|at| {
+                vec![claims_trx(
+                    at.on.chain.head_slot(),
                     one,
-                    &[(endless, b"a proof".to_vec())],
+                    &[(at.endless, proof())],
                     None,
-                )
+                )]
             },
             [None, None, Some(OVER)],
         ),
         (
             "a claim whose code does not accept",
-            &|on, _, refusing| {
-                claims_trx(
-                    on.chain.head_slot(),
+            &|at| {
+                vec![claims_trx(
+                    at.on.chain.head_slot(),
                     one,
-                    &[(refusing, b"a proof".to_vec())],
+                    &[(at.refusing, proof())],
                     None,
-                )
+                )]
             },
             [None, None, Some(NOT_ACCEPTED)],
+        ),
+        // THE ONE PLACE THE WORDS DIFFER FOR A BLOCK BOTH REFUSE: a run
+        // refuses it before the node that checks reaches the rule the
+        // other stops at
+        (
+            "two claims: the first never ends, the second names no code",
+            &|at| {
+                vec![claims_trx(
+                    at.on.chain.head_slot(),
+                    two,
+                    &[(at.endless, proof()), (0, proof())],
+                    None,
+                )]
+            },
+            [Some(NO_CODE), Some(NO_CODE), Some(OVER)],
         ),
         // (and a transaction within the rules is applied by all three)
         (
             "a claim within its budget",
-            &|on, _, _| {
-                claims_trx(
-                    on.chain.head_slot(),
-                    one,
-                    &[burns(on.burner, BURNER_FIXED)],
-                    None,
-                )
-            },
+            &|at| vec![within(at)],
             [None, None, None],
+        ),
+        // G6, THE TWO PARTS THAT NEED NO RUN: a transaction that changes
+        // the pair has a claim, and its budget covers its setups under the
+        // pair it writes
+        (
+            "no claim, and it changes the pair",
+            &|at| vec![at.on.changes(larger, &[], &[], 0)],
+            [Some(CHANGE_NO_CLAIM); 3],
+        ),
+        (
+            "a claim, and it changes the pair to one whose setup its budget does not cover",
+            &|at| {
+                vec![at
+                    .on
+                    .changes(dear, &[300_000], &[burns(at.on.burner, BURNER_FIXED)], 0)]
+            },
+            [Some(CHANGE_UNDER_SETUP); 3],
+        ),
+        // (the two parts that need what the runs left are asked by the
+        // node that made the runs, and by no other)
+        (
+            "a claim, and it changes the pair to one its own run is over",
+            &|at| {
+                vec![at
+                    .on
+                    .changes(tight, &[300_000], &[burns(at.on.burner, 1_273)], 0)]
+            },
+            [None, None, Some(CHANGE_OVER)],
+        ),
+        (
+            "a claim, and it changes the pair to one its run is within",
+            &|at| {
+                vec![at
+                    .on
+                    .changes(tight, &[300_000], &[burns(at.on.burner, 1_272)], 0)]
+            },
+            [None; 3],
+        ),
+        // THE SECOND TRANSACTION OF A BLOCK is held as the first is
+        (
+            "two transactions, the second a budget and no claim",
+            &|at| {
+                vec![
+                    within(at),
+                    claims_trx(at.on.chain.head_slot(), 1, &[], None),
+                ]
+            },
+            [Some(NO_CLAIM); 3],
+        ),
+        (
+            "two transactions, the second's claim names no code",
+            &|at| {
+                vec![
+                    within(at),
+                    claims_trx(at.on.chain.head_slot(), one, &[(0, proof())], None),
+                ]
+            },
+            [Some(NO_CODE); 3],
+        ),
+        // (what is known of the first transaction's claims is not the
+        // second's: the second has none, and changes no pair)
+        (
+            "two transactions, the second has no claim and changes the pair",
+            &|at| vec![within(at), at.on.changes(larger, &[], &[], 0)],
+            [Some(CHANGE_NO_CLAIM); 3],
+        ),
+        (
+            "two transactions, the second has a claim and changes the pair",
+            &|at| {
+                vec![
+                    claims_trx(at.on.chain.head_slot(), 0, &[], None),
+                    at.on
+                        .changes(larger, &[300_000], &[burns(at.on.burner, BURNER_FIXED)], 0),
+                ]
+            },
+            [None; 3],
+        ),
+        (
+            "two transactions within the rules",
+            &|at| {
+                vec![
+                    within(at),
+                    claims_trx(
+                        at.on.chain.head_slot(),
+                        one,
+                        &[burns(at.on.burner, BURNER_FIXED + 1)],
+                        None,
+                    ),
+                ]
+            },
+            [None; 3],
         ),
     ];
     // Every case is asked before any is judged, so that a node that skips
     // a rule shows every block it then takes
     let mut differs = Vec::new();
-    for (number, (name, trx, expected)) in cases.iter().enumerate() {
-        let answered = answers(&number.to_string(), *trx);
+    for (number, (name, transactions, expected)) in cases.iter().enumerate() {
+        let answered = answers(&number.to_string(), *transactions);
         let answered = answered.each_ref().map(|answer| answer.as_deref());
         if answered != *expected {
             differs.push(format!("{name}: {answered:?}, expected {expected:?}"));
@@ -8775,6 +9087,408 @@ fn a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_r
         differs.is_empty(),
         "with the proofs section, without it, a node that checks:\n{}",
         differs.join("\n")
+    );
+}
+
+/// A NODE THAT RUNS NO CODE OF A CLAIM HOLDS A BUDGET TO THE PAIR IN FORCE
+/// AT THE BLOCK THE TRANSACTION NAMES, as every node does (4.3, B2; 4.2).
+/// On chains whose pair a block changed, one budget covers a claim's setup
+/// under the pair written and none under the pair before it. The
+/// transaction that names the block of the change is applied by all three
+/// nodes; the same transaction naming the block before it is refused by
+/// all three, by B2.
+#[test]
+fn a_node_that_runs_no_code_of_a_claim_holds_a_budget_to_the_pair_at_the_block_named() {
+    use psibase::claim_gas::{self, Pair, DEFAULT_PAIR};
+    const UNDER_SETUP: &str = "the budget is under the setup of its claims";
+    let written = Pair {
+        limit: 2_000_000_000,
+        setup: 60_000,
+    };
+    // The chains, alike: each one's last block changed the pair. With the
+    // chain, the slot of the block before that one.
+    let twin = |name: &str| -> (Changing, u8) {
+        let mut on = Changing::new(name);
+        let before = on.chain.head_slot();
+        let changing = on.changes(written, &[300_000], &[burns(on.burner, BURNER_FIXED)], 0);
+        assert_eq!(on.chain.take(changing), Ok(()));
+        assert_eq!(claim_gas_read(&on.chain).unwrap().current, written);
+        (on, before)
+    };
+    // What covers one setup and 300,000 more under the pair written states
+    // less than one setup of the pair before
+    let budget = claim_gas::budget(written, &[300_000]).unwrap();
+    assert!(claim_gas::gas(DEFAULT_PAIR.limit, budget) < DEFAULT_PAIR.setup);
+    for (names, expected) in [("the change", None), ("before", Some(UNDER_SETUP))] {
+        let (mut producer, before) = twin(&format!("claim-budget-pair-named-{names}-made"));
+        let slot = match names {
+            "before" => before,
+            _ => producer.chain.head_slot(),
+        };
+        assert_ne!(before, producer.chain.head_slot());
+        let trx = claims_trx(slot, budget, &[burns(producer.burner, BURNER_FIXED)], None);
+        assert_eq!(producer.chain.take_block_unchecked(vec![trx]), Ok(()));
+        let block = producer.chain.last.clone().expect("the block");
+        for (node, trusts, section) in [
+            ("with", true, true),
+            ("without", true, false),
+            ("checks", false, true),
+        ] {
+            let (mut follower, _) = twin(&format!("claim-budget-pair-named-{names}-{node}"));
+            if trusts {
+                follower
+                    .chain
+                    .system_context
+                    .trust_producers_for_transaction_proofs();
+            }
+            let block = if section {
+                block.clone()
+            } else {
+                block.clone().without_proofs()
+            };
+            assert_eq!(
+                follower.chain.apply(&block, true).err().as_deref(),
+                expected,
+                "naming {names}, {node}"
+            );
+        }
+    }
+}
+
+/// A NODE AS IT RUNS: a store and the fork database over it (`ForkDb`),
+/// the path every block a node makes or is given takes. Its chain's first
+/// block has the `transact` that runs the script a transaction holds
+/// ([`runs_transact`]) and the conformance service with the privilege, so
+/// a transaction of [`claims_trx`] does on it what it does on a chain of
+/// [`Chain::running`].
+struct Node {
+    system_context: Rc<SystemContext>,
+    db: psinode_native::fork_db::ForkDb,
+    /// The last field: the folder is removed once the database in it is
+    /// closed.
+    _scratch: Scratch,
+}
+
+impl Node {
+    /// A node with nothing: it makes the chain's first block
+    /// ([`produce`](Self::produce)) or is given it.
+    fn new(name: &str) -> Node {
+        let scratch = Scratch::new(name);
+        let shared = SharedDatabase::open(
+            &scratch.join("node"),
+            &DatabaseConfig::with_sizes(1 << 27),
+            OpenMode::CreateNew,
+        )
+        .unwrap();
+        let system_context = Rc::new(SystemContext::new(
+            shared,
+            WasmCache::new(16, None).unwrap(),
+        ));
+        let mut db = psinode_native::fork_db::ForkDb::new(system_context.clone()).unwrap();
+        db.set_term(1);
+        Node {
+            system_context,
+            db,
+            _scratch: scratch,
+        }
+    }
+
+    /// The `refBlockIndex` that names this node's head.
+    fn head_slot(&self) -> u8 {
+        psibase::recent_block_slots(self.db.get_head_state().block_num()).0
+    }
+
+    /// THE NEXT BLOCK, MADE BY THIS NODE AS ITS PRODUCER (the chain's
+    /// first block where it has none). `queued` are taken as a producer
+    /// takes a transaction from its queue (`ForkDb::push_transaction`: the
+    /// check of all its proofs under its budget, then its run), and one
+    /// the check refuses is not in the block. `unchecked` are then run in
+    /// the block with no check, as a producer that does not hold to the
+    /// rules could (what is said of each: `Chain::take_block_unchecked`).
+    fn produce(
+        &mut self,
+        queued: Vec<SignedTransaction>,
+        unchecked: Vec<SignedTransaction>,
+    ) -> psibase::SignedBlock {
+        use psinode_native::block_context::ProofsChecked;
+        let head = self.db.get_head_state().block_num();
+        let time = psibase::block_time_from_seconds(1_800_000_000 + i64::from(head)).unwrap();
+        self.db
+            .start_block(
+                time,
+                "prod".parse().unwrap(),
+                1,
+                if head < 2 { 0 } else { head },
+            )
+            .unwrap();
+        let bc = self.db.get_block_context().expect("a block").clone();
+        if head < 2 {
+            let run_modes = CodeRow::ALLOW_SUBJECTIVE_MODE | CodeRow::ALLOW_CALLBACK_MODE;
+            let data = GenesisActionData {
+                debug: None,
+                memo: String::new(),
+                services: vec![
+                    GenesisService::of_module(
+                        psibase::TRANSACTION_SERVICE,
+                        CodeRow::IS_PRIVILEGED,
+                        1,
+                        &runs_transact(),
+                    ),
+                    GenesisService::of_module(
+                        conf(),
+                        CodeRow::IS_PRIVILEGED | CodeRow::IS_VERIFY | run_modes,
+                        1,
+                        CONFORMANCE_WASM,
+                    ),
+                ],
+            };
+            let transaction = Transaction {
+                tapos: Default::default(),
+                actions: vec![Action {
+                    rawData: psio::to_pssz(&data),
+                    ..Default::default()
+                }],
+                claims: Vec::new(),
+            };
+            let genesis = SignedTransaction {
+                transaction: psio::pssz::Nested::new(&transaction).unwrap(),
+                proofs: Vec::new(),
+                subjectiveData: None,
+            };
+            let (trace, result) = bc.push_transaction(genesis, true, true);
+            result.unwrap_or_else(|e| panic!("genesis: {e}\n{trace}"));
+        }
+        for trx in queued {
+            self.db.push_transaction(trx).unwrap();
+        }
+        for trx in unchecked {
+            let claims = psio::from_pssz::<Transaction>(trx.transaction.bytes())
+                .map_or(0, |t| t.claims.len());
+            bc.proofs_checked(ProofsChecked {
+                id: psibase::sha256(trx.transaction.bytes()),
+                gas: 0,
+                budget: 0xffff,
+                runs: vec![psibase::claim_gas::Run::default(); claims.max(1)],
+            });
+            let (trace, result) = bc.push_transaction(trx, true, true);
+            result.unwrap_or_else(|e| panic!("a transaction run unchecked: {e}\n{trace}"));
+        }
+        drop(bc);
+        let state = self.db.finish_block().expect("a block");
+        let stored = self.db.get(state.block_id()).unwrap().expect("the block");
+        (*stored.block).clone()
+    }
+
+    /// THIS NODE IS GIVEN A BLOCK ANOTHER NODE MADE, by the way a node
+    /// takes every block (`ForkDb::insert_block`, then the switch to the
+    /// best block it holds, which executes it). With how many runs of a
+    /// claim were begun for it (`claim_work` of this thread): `None`, the
+    /// block is its head. Otherwise the block is not, the head is what it
+    /// was, and this is the text the execution of the block on that head
+    /// ends with (`fork_db::execute_block`, which the switch runs for it).
+    fn given(&mut self, block: &psibase::SignedBlock) -> (Option<String>, u64) {
+        use psinode_native::block_context::claim_work;
+        let head = *self.db.get_head_state().block_id();
+        let id = psibase::block_id(&block.block.header);
+        let before = claim_work().runs;
+        let inserted = self.db.insert_block(block.clone()).map(|_| ());
+        let switched = self.db.async_switch_fork(&mut |_, _| Ok(())).map(|_| ());
+        let runs = claim_work().runs - before;
+        if *self.db.get_head_state().block_id() == id {
+            assert_eq!(inserted.map_err(|e| e.to_string()), Ok(()));
+            assert_eq!(switched.map_err(|e| e.to_string()), Ok(()));
+            return (None, runs);
+        }
+        assert_eq!(*self.db.get_head_state().block_id(), head);
+        let prev = self.db.get_head_state().clone();
+        let failure = psinode_native::fork_db::execute_block(
+            &self.system_context,
+            self.db.writer(),
+            &prev,
+            block,
+        )
+        .err()
+        .expect("a block that did not become the head is refused");
+        (Some(failure.error.to_string()), runs)
+    }
+}
+
+/// THE RULES THAT NEED NO RUN, ON THE PATH A NODE TAKES EVERY BLOCK BY
+/// (4.3, "A node that runs no code of a claim"; `ForkDb`, which runs
+/// `fork_db::validate_transaction_signatures` for a block it is given and
+/// `ForkDb::push_transaction` for one it makes). The test above holds the
+/// rules themselves, by its own copy of that sequence; this holds that the
+/// node's own sequence asks them, of a node that checks and of one that
+/// takes the producers' word, and that the second RUNS NO CODE OF A CLAIM
+/// (`claim_work`, which counts the runs of this thread).
+#[test]
+fn every_block_a_node_is_given_is_held_to_the_rules_that_need_no_run() {
+    use psibase::claim_gas::{self, Pair, DEFAULT_PAIR};
+    use psinode_native::block_context::claim_work;
+    const NO_CLAIM: &str = "a transaction with no claim states the budget 0";
+    const NO_CODE: &str = "a transaction's claim names no code";
+    const NOT_HELD: &str = "the claim names code this chain does not hold";
+    const CHANGE_NO_CLAIM: &str = "a transaction with no claim does not change the claim gas pair";
+    let one = claim_gas::budget(DEFAULT_PAIR, &[300_000]).unwrap();
+    let burner_row = psibase::CodeByHashRow::of_module(&burner(), 0, 0);
+    let endless_row = psibase::CodeByHashRow::of_module(
+        &checker_with(
+            "",
+            "(loop $again (br $again)) (call $setRetval (i32.const 0) (i32.const 1))",
+        ),
+        0,
+        0,
+    );
+    let (burner_id, endless_id) = (id_number(&burner_row), id_number(&endless_row));
+    // The chain so far, as its producer made it: the first block, and one
+    // whose transactions store the code of the two checkers (taken from
+    // the producer's queue: neither has a claim). The first transaction of
+    // every block a producer makes after the first is the node's own, for
+    // the start of the block: what a test gives is the second and on.
+    let stores = |row: &psibase::CodeByHashRow| {
+        claims_trx(
+            0,
+            0,
+            &[],
+            Some(native_put(&psio::to_key(&row.key()), &psio::to_pssz(row))),
+        )
+    };
+    let chain = |name: &str| -> (Node, Vec<psibase::SignedBlock>) {
+        let mut producer = Node::new(name);
+        let first = producer.produce(Vec::new(), Vec::new());
+        let second = producer.produce(vec![stores(&burner_row), stores(&endless_row)], Vec::new());
+        assert_eq!(second.block.transactions.len(), 1 + 2);
+        (producer, vec![first, second])
+    };
+    // A node that is given that chain: one that checks, or one that takes
+    // the producers' word
+    let follower = |name: &str, blocks: &[psibase::SignedBlock], trusts: bool| -> Node {
+        let mut node = Node::new(name);
+        if trusts {
+            node.system_context.trust_producers_for_transaction_proofs();
+        }
+        for block in blocks {
+            assert_eq!(node.given(block), (None, 0), "{name}");
+        }
+        node
+    };
+    type Made<'a> = &'a dyn Fn(&Node) -> Vec<SignedTransaction>;
+    // The next block, of these transactions run unchecked by its producer:
+    // what a node that takes the producers' word answers it, and a node
+    // that checks, each with the runs of a claim it began for it (a run is
+    // begun where the check comes to a claim: V1 to V3 are asked in it,
+    // before any code)
+    let answers = |name: &str, transactions: Made| -> [(Option<String>, u64); 2] {
+        let (mut producer, blocks) = chain(&format!("claim-budget-given-{name}-made"));
+        let transactions = transactions(&producer);
+        let count = transactions.len();
+        let block = producer.produce(Vec::new(), transactions);
+        assert_eq!(block.block.transactions.len(), 1 + count, "{name}");
+        [("trusts", true), ("checks", false)].map(|(node, trusts)| {
+            follower(
+                &format!("claim-budget-given-{name}-{node}"),
+                &blocks,
+                trusts,
+            )
+            .given(&block)
+        })
+    };
+    let within =
+        |on: &Node| claims_trx(on.head_slot(), one, &[burns(burner_id, BURNER_FIXED)], None);
+    let refused = |text: &str, runs: u64| (Some(text.to_string()), runs);
+
+    // A BLOCK WITHIN THE RULES is the head of both: the node that checks
+    // ran the claim's code once, the other never
+    assert_eq!(
+        answers("within", &|on| vec![within(on)]),
+        [(None, 0), (None, 1)]
+    );
+    // A CLAIM THAT NAMES NO CODE (V1): refused by both, in the same words
+    assert_eq!(
+        answers("no-code", &|on| vec![claims_trx(
+            on.head_slot(),
+            one,
+            &[(0, b"a proof".to_vec())],
+            None
+        )]),
+        [refused(NO_CODE, 0), refused(NO_CODE, 1)]
+    );
+    // A CLAIM THAT NAMES CODE NO CHAIN HOLDS (V2): refused by both. (A
+    // node that takes the producers' word once TOOK such a block: it
+    // asked nothing of a claim.)
+    assert_eq!(
+        answers("not-held", &|on| vec![claims_trx(
+            on.head_slot(),
+            one,
+            &[(u64::from_le_bytes([7; 8]), b"a proof".to_vec())],
+            None
+        )]),
+        [refused(NOT_HELD, 0), refused(NOT_HELD, 1)]
+    );
+    // A LATER TRANSACTION OF THE BLOCK states a budget and has no claim
+    // (B1): refused by both. The node that checks ran the claim of the one
+    // before it.
+    assert_eq!(
+        answers("second", &|on| vec![
+            within(on),
+            claims_trx(on.head_slot(), 1, &[], None)
+        ]),
+        [refused(NO_CLAIM, 0), refused(NO_CLAIM, 1)]
+    );
+    // A TRANSACTION WITH NO CLAIM CHANGES THE CLAIM GAS PAIR (G6): refused
+    // by both when its put is made
+    let larger = Pair {
+        limit: 2_000_000_000,
+        setup: 60_000,
+    };
+    let changes = |on: &Node| {
+        let block = on.db.get_head_state().block_num() + 1;
+        let row = claim_gas_row(&claim_gas::changed(
+            &claim_gas::DEFAULT_RECORD,
+            block,
+            larger,
+        ));
+        claims_trx(
+            on.head_slot(),
+            0,
+            &[],
+            Some(native_puts(&[(&claim_gas_key(), &row, 0)])),
+        )
+    };
+    assert_eq!(
+        answers("change", &|on| vec![changes(on)]),
+        [refused(CHANGE_NO_CLAIM, 0), refused(CHANGE_NO_CLAIM, 0)]
+    );
+    // A CLAIM WHOSE CODE NEVER ENDS is what only a run can say: the node
+    // that takes the producers' word makes the block its head and has run
+    // nothing; the node that checks refuses it by the one run it made
+    assert_eq!(
+        answers("endless", &|on| vec![claims_trx(
+            on.head_slot(),
+            one,
+            &[(endless_id, b"a proof".to_vec())],
+            None
+        )]),
+        [(None, 0), refused(OVER, 1)]
+    );
+
+    // A PRODUCER TAKES FROM ITS QUEUE ONLY WHAT THE CHECK ACCEPTS: of
+    // these three the block holds the one within the rules. (Two runs
+    // were begun: its claim's, and that of the claim that names no code.)
+    let (mut producer, _) = chain("claim-budget-given-queue");
+    let good = within(&producer);
+    let queued = vec![
+        claims_trx(producer.head_slot(), 1, &[], None),
+        good.clone(),
+        claims_trx(producer.head_slot(), one, &[(0, b"a proof".to_vec())], None),
+    ];
+    let before = claim_work().runs;
+    let block = producer.produce(queued, Vec::new());
+    assert_eq!(claim_work().runs - before, 2);
+    assert_eq!(block.block.transactions.len(), 1 + 1);
+    assert_eq!(
+        block.block.transactions[1].bytes(),
+        good.transaction.bytes()
     );
 }
 
