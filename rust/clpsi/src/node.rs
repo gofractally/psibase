@@ -2704,6 +2704,99 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
         assert_eq!(content_types_of(&whole[0]), ["application/x-pql"]);
     }
 
+    /// THE TERMINAL'S ASKING AND READING OF AN ACCOUNT'S RECORD, HELD TO THE
+    /// BYTES OF A RUNNING SERVICE: the `narrow` pair of each of the five
+    /// cases of packages/system/AuthSig/test/vectors/record-pql.json, which
+    /// the service's own test wrote. The terminal asks by a question
+    /// prepared when it was built and reads by the types made with it:
+    /// both are its own, not the library's reader (which prepares the
+    /// question when it runs, and is held to the same pair by the library's
+    /// own test). So, for each case:
+    ///
+    /// WHAT LEAVES THIS CLIENT for the account is the vector's request, byte
+    /// for byte: the prepared question, and after it the account's number
+    /// as a prepared request carries its one parameter.
+    ///
+    /// THE VECTOR'S ANSWER, PLAYED AS THE NODE'S, COMES OUT AS WHAT THE
+    /// TERMINAL THEN SIGNS BY AND SAYS: for each key the record was written
+    /// with, its claim names the 8 bytes written beside that key, and the
+    /// log says the place it stands at; for the account with no record a
+    /// key is no record's, the log says so, and its claim names the code
+    /// its type's default checker holds now.
+    ///
+    /// THE FAULT: another account asked about; what stands beside one key
+    /// claimed for another (the last case holds another id beside its owner
+    /// key than beside its active key).
+    #[tokio::test]
+    async fn the_record_is_asked_and_read_as_the_running_service_was_asked_and_answered() {
+        use crate::checker::tests::{
+            bytes_of, hex, id, r1, record_answer, the_account_of, the_vectors_cases, unhex,
+        };
+        use crate::checkers::tests::{table, the_standard_checkers, R1_HOLDS};
+        // What the terminal makes of a key: the 8 bytes its claim names
+        // (hex), and what its log says of where they were taken from.
+        type Claimed = Result<(String, String), String>;
+        let (mut posted, mut asked) = (Vec::new(), Vec::new());
+        let (mut claimed, mut written): (Vec<Claimed>, Vec<Claimed>) = (Vec::new(), Vec::new());
+        for case in &the_vectors_cases() {
+            let (account, record) = (the_account_of(case), &case["record"]);
+            let answer = unhex(case["narrow"]["answer"].as_str().unwrap());
+            let (node, _, whole) = node_playing(move |_, _| record_answer(answer.clone())).await;
+            let read = node
+                .stored_keys(account)
+                .await
+                .map(|stored| {
+                    crate::checker::ForClaim::new(stored, Ok(table(&the_standard_checkers())))
+                })
+                .map_err(|error| format!("{error:#}"));
+            posted.push(hex(&body_of(&whole.lock().unwrap()[0])));
+            asked.push(case["narrow"]["request"].as_str().unwrap().to_string());
+            // The keys the record was written with, each with what was
+            // written beside it and the place it stands at; where there is
+            // no record, a key of nobody's.
+            let beside = |place: &str, pair: &serde_json::Value| {
+                (
+                    unhex(pair["key"].as_str().unwrap()),
+                    pair["checker"].as_str().unwrap().to_string(),
+                    format!("the claim's checker for {account}: the one its record holds beside the {place} key"),
+                )
+            };
+            let keys = match record.is_null() {
+                true => vec![(
+                    r1(0x11),
+                    hex(&id(R1_HOLDS)),
+                    format!("the claim's checker for {account}: no record holds this key"),
+                )],
+                false => {
+                    let mut keys = vec![
+                        beside("owner", &record["owner"]),
+                        beside("active", &record["active"]),
+                    ];
+                    let priors = record["priorOwners"].as_array().unwrap();
+                    keys.extend(priors.iter().map(|prior| beside("prior owner", prior)));
+                    keys
+                }
+            };
+            for (key, checker, words) in keys {
+                claimed.push(match &read {
+                    Ok(read) => read
+                        .claim_checker(&key)
+                        .map(|(checker, from)| {
+                            (
+                                hex(&bytes_of(&checker.claim(key.clone()))),
+                                from.to_string(),
+                            )
+                        })
+                        .map_err(|error| format!("{error:#}")),
+                    Err(why) => Err(why.clone()),
+                });
+                written.push(Ok((checker, words)));
+            }
+        }
+        assert_eq!((posted.len(), posted), (5, asked));
+        assert_eq!((claimed.len(), claimed), (11, written));
+    }
+
     /// A NODE THAT TELLS ITS CALLERS APART answers nobody 401, and a
     /// sign-in is made by nobody: it is asked ONCE more, with a guest's
     /// token, and what it answers the guest is the record. A node that

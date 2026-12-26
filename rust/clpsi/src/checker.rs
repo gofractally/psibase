@@ -1095,35 +1095,14 @@ pub(crate) mod tests {
         );
     }
 
-    /// THE QUESTION ASKS ABOUT THE ACCOUNT THAT SIGNS, BY ITS NUMBER: the
-    /// request is the prepared question (its signature, then its bytes),
-    /// and after it the one parameter's value as a prepared request
-    /// carries it: `01 00` (one value), `04 00` (where it begins), and the
-    /// account's number, 8 bytes, the low one first. They are the
-    /// request's last 12 bytes. (The layout the service's vector states
-    /// for its `narrow` requests; this test is pointed at those bytes when
-    /// the vector has them.) THE FAULT: another account asked about (what
+    /// THE QUESTION ASKS ABOUT THE ACCOUNT THAT SIGNS, BY ITS NUMBER: it is
+    /// the bytes the library's own way of asking gives for that account
+    /// (what a test's node is held to: [`the_question_for`]). That the
+    /// bytes which leave this client are the request a running service was
+    /// asked is held where they leave it, against the service's own vector
+    /// (node.rs, `the_record_is_asked_and_read_as_the_running_service_was_
+    /// asked_and_answered`). THE FAULT: another account asked about (what
     /// its record holds would be claimed for this one's key).
-    #[test]
-    fn the_question_asks_about_the_account_that_signs_by_its_number() {
-        let prepared = [&question::SIGNATURE.to_le_bytes()[..], question::PQL].concat();
-        let after =
-            |account: AccountNumber| [&[1, 0, 4, 0][..], &account.value.to_le_bytes()[..]].concat();
-        assert_eq!(
-            [
-                StoredKeys::query(alice()).unwrap(),
-                StoredKeys::query(shop()).unwrap(),
-            ],
-            [
-                [prepared.clone(), after(alice())].concat(),
-                [prepared.clone(), after(shop())].concat(),
-            ]
-        );
-    }
-
-    /// ... and they are the bytes the library's own way of asking gives for
-    /// the account (what a test's node is held to: [`the_question_for`]).
-    /// THE FAULT: the same.
     #[test]
     fn the_question_is_the_bytes_the_librarys_way_of_asking_gives() {
         assert_eq!(
@@ -1266,7 +1245,7 @@ pub(crate) mod tests {
 
     /// The cases of the service's own vector: written by the running
     /// service's test (its `request` and `answer`), and by nothing else.
-    fn the_vectors_cases() -> Vec<Value> {
+    pub(crate) fn the_vectors_cases() -> Vec<Value> {
         let vector: Value = serde_json::from_str(include_str!(
             "../../../packages/system/AuthSig/test/vectors/record-pql.json"
         ))
@@ -1274,13 +1253,18 @@ pub(crate) mod tests {
         vector["cases"].as_array().unwrap().clone()
     }
 
-    fn unhex(text: &str) -> Vec<u8> {
+    /// The account a case of the vector is about.
+    pub(crate) fn the_account_of(case: &Value) -> AccountNumber {
+        AccountNumber::from_exact(case["account"].as_str().unwrap()).unwrap()
+    }
+
+    pub(crate) fn unhex(text: &str) -> Vec<u8> {
         (0..text.len() / 2)
             .map(|at| u8::from_str_radix(&text[2 * at..2 * at + 2], 16).unwrap())
             .collect()
     }
 
-    fn hex(bytes: &[u8]) -> String {
+    pub(crate) fn hex(bytes: &[u8]) -> String {
         bytes.iter().map(|byte| format!("{byte:02x}")).collect()
     }
 
@@ -1366,6 +1350,49 @@ pub(crate) mod tests {
             })
             .collect();
         assert_eq!((read.len(), read), (5, written));
+    }
+
+    // THE TERMINAL'S OWN QUESTION AND THE RUNNING SERVICE: each case of the
+    // vector has a second pair, `narrow`, the request and the answer of the
+    // question this terminal asks (the library's `QUERY`), written by the
+    // service's own test like the first. The terminal's asking and reading
+    // are held to it where the bytes leave and come back (node.rs,
+    // `the_record_is_asked_and_read_as_the_running_service_was_asked_and_
+    // answered`). Here: the records the tests play.
+
+    /// WHAT THE QUESTION'S TYPES PACK FOR A RECORD IS THE ANSWER THE RUNNING
+    /// SERVICE GAVE FOR IT, BYTE FOR BYTE, the frame around it included:
+    /// the records the tests here play ([`record`], [`NO_RECORD`]) are in
+    /// the form a service writes, for all five of the vector. THE FAULT (of
+    /// the tests' own making of a record): what stands beside one key
+    /// written beside another; another frame.
+    #[test]
+    fn a_tests_record_is_the_answer_the_running_service_gives_for_it() {
+        let held = |pair: &Value| Held {
+            key: SubjectPublicKeyInfo(unhex(pair["key"].as_str().unwrap())),
+            checker: unhex(pair["checker"].as_str().unwrap()).try_into().unwrap(),
+        };
+        let cases = the_vectors_cases();
+        let made: Vec<String> = cases
+            .iter()
+            .map(|case| {
+                let stored = &case["record"];
+                if stored.is_null() {
+                    return hex(NO_RECORD);
+                }
+                let priors = stored["priorOwners"].as_array().unwrap();
+                hex(&record(
+                    held(&stored["owner"]),
+                    held(&stored["active"]),
+                    priors.iter().map(held).collect(),
+                ))
+            })
+            .collect();
+        let answered: Vec<String> = cases
+            .iter()
+            .map(|case| case["narrow"]["answer"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!((made.len(), made), (5, answered));
     }
 
     // -----------------------------------------------------------------
