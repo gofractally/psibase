@@ -291,6 +291,14 @@ body[data-width="narrow"] .hint { font-size: 14px; }
 #note summary { display: inline; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; list-style: none; }
 #note summary::-webkit-details-marker { display: none; }
 #note details[open] summary { display: block; margin-bottom: 2px; }
+/* "ACCOUNT & KEYS" IS OPENING, or could not be opened here (main.ts `drawKeysLine`): the dock's own line, hung as
+   its notes are, with the browser's own bar that moves while there is nothing to press. */
+#opening { position: absolute; left: 50%; top: 0; z-index: 5; width: min(520px, 100%); margin-left: max(-260px, -50%); padding: 14px 16px; border-radius: 0 0 14px 14px; background: var(--card); border: 1px solid var(--line); border-top: 0;
+    box-shadow: var(--shadow); display: flex; flex-direction: column; gap: 8px; }
+#opening[hidden] { display: none; }
+#opening p { margin: 0; font-weight: 600; }
+#opening .row { margin-top: 0; }
+#opening progress { width: 100%; accent-color: var(--acc); }
 #stray-again[disabled] { opacity: 0.6; cursor: default; }
 
 /* ---- a small (i): a plain sentence on hover or focus ---- */
@@ -461,6 +469,13 @@ body[data-width="narrow"] #carried .press { min-height: 44px; }
 #settings .st-pane > .said { margin: 0 14px; padding: 0; }
 #settings .choice { padding: 12px 14px; }
 #settings .seg button { min-height: 44px; }
+/* "Erase what this browser kept" (erase-settings.ts): the one press; in its place the question with its two presses.
+   A press that is not taken looks it. While the erasing runs the browser's own bar moves in "Erase" itself. */
+#settings #erase-kept[disabled] { opacity: 0.6; cursor: default; background: none; }
+#settings #erase-confirm .row { margin-top: 0; }
+#settings #erase-confirm .press { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; }
+#settings #erase-confirm .press[disabled] { opacity: 0.6; cursor: default; }
+#settings #erase-confirm progress { width: 48px; accent-color: var(--on-acc); }
 #settings .st-back { display: inline-flex; align-items: center; gap: 4px; min-height: 44px; min-width: 44px; margin: 0 0 4px -6px; padding: 0 10px 0 6px; border: 0; border-radius: 8px; background: none; color: var(--acc); font: inherit; }
 #settings .st-back:focus-visible { outline: 2px solid var(--acc); outline-offset: -2px; }
 body[data-width="narrow"] #settings .st-main { padding: 8px 16px 40px; }

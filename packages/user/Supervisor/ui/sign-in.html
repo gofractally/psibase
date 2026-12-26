@@ -1027,52 +1027,6 @@
                 background: var(--si-bg);
             }
 
-            #signin .si-kept {
-                margin-top: 22px;
-                padding: 16px 0 14px;
-                border-top: 1px solid var(--si-card-border);
-                text-align: left;
-            }
-
-            #signin .si-kept > .si-link {
-                min-height: 44px;
-                color: var(--si-danger);
-                font-size: 15px;
-            }
-
-            #signin .si-kept-line {
-                margin: 2px 0 0;
-                font-size: 13px;
-                line-height: 1.45;
-                color: var(--si-muted);
-            }
-
-            #signin .si-kept-ask {
-                margin-top: 12px;
-                display: flex;
-                flex-wrap: wrap;
-                align-items: center;
-                gap: 10px 14px;
-                font-size: 15px;
-            }
-
-            #signin .si-kept-ask > span {
-                flex: 1 1 100%;
-            }
-
-            #signin .si-kept-ask .si-btn.si-erase {
-                width: auto;
-                min-height: 44px;
-                padding: 0 22px;
-                color: #fff;
-                background: #c0392b;
-                border-color: transparent;
-            }
-
-            #signin .si-kept-ask .si-link {
-                min-height: 44px;
-            }
-
             #signin .si-link {
                 border: 0;
                 background: none;
@@ -1443,18 +1397,6 @@
                     <p class="si-notice" id="mg-notice" hidden></p>
                     <div id="mg-body"></div>
                     <p class="si-below" id="mg-below"></p>
-                    <!-- What the apps saved on this device stays when the person signs out; erasing it is asked for
-                         here, and is done only after a second press (src/sign-in/erase-kept.ts). -->
-                    <div class="si-kept" id="mg-kept">
-                        <button class="si-link" id="btn-erase" type="button">Erase what this browser kept</button>
-                        <p class="si-kept-line" id="erase-line">Contacts, approvals and other things apps saved on this device. This cannot be undone.</p>
-                        <div class="si-kept-ask" id="erase-confirm" hidden>
-                            <span id="erase-ask">Erase it for every account in this browser?</span>
-                            <button class="si-btn si-erase" id="btn-erase-yes" type="button">Erase</button>
-                            <button class="si-link" id="btn-erase-no" type="button">Cancel</button>
-                        </div>
-                        <p class="si-kept-line" id="erase-said" role="status" hidden></p>
-                    </div>
                 </div>
 
                 <!-- Working view -->

@@ -23,6 +23,10 @@
 // `signedMissed`, `signedTold`;
 // Supervisor SIGNED-LOG.md, "For Home"), and its list of the apps that have a line is kept as the other list is: one
 // live list however many watch it.
+//
+// ERASING WHAT THIS BROWSER KEPT (hooks.ts `EraseHooks`) is the supervisor's frame's to do, in its own storage: whether
+// it takes the word, and the word, go through the same door (carry.ts `eraseTaken`, `eraseKept`; Supervisor
+// host/erase-dock.ts). Nothing here runs on a clock.
 import type { PqlPrepared, PqlResponse } from "../../../../../external/psio/js/src/pql-prepared";
 import { accountNamePattern, appNamePattern } from "../../../../shared-ui/lib/account-form.ts";
 import { CONTACTS_APP, FUEL_APP, HOSTS_APP, INVITE_APP, KEY_ROOTS_APP, PROFILE_APP, REGISTRY_APP, WALLET_APP } from "./asks";
@@ -404,10 +408,24 @@ export const hooksLive = (prepared: () => Promise<Queries> = PREPARED): HomeHook
     /** What was asked of what the person was not told of before the dock had its supervisor: asked of it when it is there. */
     const missedAsks: ((way: Door) => void)[] = [];
 
+    // ---- ERASING WHAT THIS BROWSER KEPT: the supervisor's frame does it, at the dock's word (hooks.ts `EraseHooks`) ----
+    /** Whether the frame of the door in use takes the word; undefined: it has not said (the dock has no supervisor yet, or its frame has not come up). */
+    let eraseIs: boolean | undefined;
+    /** Whoever asked whether it does: each told when it is said. */
+    const eraseHearers = new Set<(taken: boolean) => void>();
+
     return {
         connect(now) {
             if (door === now) return;
             door = now;
+            // (Whether THIS door's frame takes the word to erase what this browser kept: asked once, and said when its
+            // hello has come. What a door before said holds no longer, and its late word is told to nobody.)
+            eraseIs = undefined;
+            now.eraseTaken((taken) => {
+                if (door !== now) return;
+                eraseIs = taken;
+                for (const hear of [...eraseHearers]) hear(taken);
+            });
             given = new Set();
             for (const key of hearing.keys()) give(key);
             unheard?.();
@@ -468,6 +486,15 @@ export const hooksLive = (prepared: () => Promise<Queries> = PREPARED): HomeHook
                 else missedAsks.push(ask);
             }),
         signedTold: (ids) => (door ? door.signedTold(ids) : Promise.resolve({ ok: false, why: "no-answer" })),
+
+        // WHETHER THE WORD IS TAKEN is said when the frame has said (at once, to whoever asks after); nothing before.
+        eraseTaken: (onSaid) => {
+            eraseHearers.add(onSaid);
+            if (eraseIs !== undefined) onSaid(eraseIs);
+            return () => void eraseHearers.delete(onSaid);
+        },
+        // THE WORD is the door's: the frame's answer ends it, and nothing here does. No supervisor yet: not taken.
+        eraseKept: () => (door ? door.eraseKept() : Promise.resolve({ ok: false, why: "not-taken" })),
 
         // LIVE, AND IT IS: vserver's own view, `fuel` (queries/vserver/fuel.graphql). The plugin answers again when
         // the account pays for a transaction, is refilled, or its top-up level is set on this device.

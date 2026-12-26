@@ -32,8 +32,7 @@ import {
     SAY_ONCE_KEY,
     type View,
 } from "./context";
-import { clearHostState, eraseHostKept, forgetHostSession } from "../host/storage-keys";
-import { wireErase } from "./erase-kept";
+import { clearHostState, forgetHostSession } from "../host/storage-keys";
 import { settleNetwork } from "./network-record";
 import {
     type HandoverRequest,
@@ -56,7 +55,8 @@ import { logInLink, logInWords } from "./login-link";
 import { enterParams, enteringAgain, fromEnteringPage, lastStep, owesLogin, readReturn, requestOnReturn, returnsTo, vaultPageAddress, viaEnteringPage } from "./enter";
 import { clearFast } from "./fast-switch";
 import { nobodyInFront } from "./front";
-import { DOCK_ORIGIN, fromDock, inDock, keysOpened, leave } from "./in-dock";
+import { DOCK_ORIGIN, fromDock, inDock, keysNotHere, keysOpened, leave, showView } from "./in-dock";
+import { keysFacts } from "./keys-here";
 import { takeKeyMissing, takeVaultLocked } from "../vault-locked";
 import { QUIET_KEY, isQuietRound } from "./quiet";
 import { type Login, type QuietEntry, forWantOfKey, goesOnWithoutLogin, goesStraightBack, takesLoginBack, tellsVault } from "./quiet-entry";
@@ -196,9 +196,9 @@ const views: View[] = [
     "handover",
 ];
 
-const show = (view: View) => {
-    for (const v of views) $(`view-${v}`).hidden = v !== view;
-};
+// (IN THE DOCK'S FRAME only the manage step's own views are ever drawn; for any other, the first form among them,
+// nothing is drawn and the dock is told, which takes the tab to this page's own keys: in-dock.ts `showView`.)
+const show = (view: View) => showView(view, views, (v, hidden) => void ($(`view-${v}`).hidden = hidden), inDock, keysNotHere);
 
 const working = (title: string, detail = "") => {
     $("working-title").textContent = title;
@@ -625,7 +625,10 @@ const signOutEverywhere = async () => {
     // WHAT THE APPS SAVED ON THIS DEVICE STAYS (contacts, approvals: the
     // plugins' tables, filed under the account's name): signing out removes
     // keys, and erasing is the person's own act, "Erase what this browser
-    // kept" on the accounts screen (host/storage-keys.ts).
+    // kept" in Home's settings, which the supervisor's host frame under Home
+    // does (host/erase-dock.ts). NO SIGN-IN PAGE ERASES IT, at the top or in
+    // a frame: a page of its own may be given storage of its own by the
+    // browser, and would erase a copy.
     await forgetHostSession();
 };
 
@@ -1889,7 +1892,10 @@ const start = async () => {
     if (inDock) {
         // NOTHING OF THE MANAGE STEP IS DRAWN OR READ UNTIL THE DOCK SAYS IT OPENED THIS FRAME AS ITS KEYS VIEW. In
         // an app's slot that loaded this address by itself that is never said, and this page stays blank for good.
-        await keysOpened;
+        // AND ONLY WHERE THE KEYS ARE IN THIS FRAME (keys-here.ts: the sign-in pages' own storage, with a session
+        // and the list of accounts). Where they are not (a browser that keeps a frame's storage apart; a session
+        // that ran out) this page stays blank too, the dock is told, and nothing below runs: gofractally/psibase#3338.
+        await keysOpened(keysFacts);
         document.body.dataset.layout = "dock";
     }
     // An account made on the vault's own page, which came by none of these pages: taken up, and the passkey's guest login exchanged here (arrived-list.ts).
@@ -2154,13 +2160,6 @@ const start = async () => {
         back.unlocked?.wipe();
         window.sessionStorage.setItem(SAY_ONCE_KEY, "That sign-up took too long. Start again below.");
     }
-
-    // "Erase what this browser kept", on the accounts screen: asked first, done on the second press.
-    wireErase({ ask: $("btn-erase"), confirm: $("erase-confirm"), yes: $("btn-erase-yes"), no: $("btn-erase-no"), said: $("erase-said") }, eraseHostKept);
-    // OFFERED ONLY IN HOME'S FRAME ("Account & keys"): what the apps saved is kept by the documents under Home's
-    // page, and a browser may give a page of its own other storage than theirs (measured: WebKit keeps IndexedDB
-    // apart per top-level page). Erasing here is erasing what the person's apps read; "Erased" is never said of a copy.
-    $("mg-kept").hidden = !inDock;
 
     const forget = $("btn-forget");
     forget.addEventListener("click", async () => {
