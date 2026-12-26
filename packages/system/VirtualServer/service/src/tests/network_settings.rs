@@ -9,7 +9,10 @@
 //! The share and the allotments also by a stored row no setter wrote,
 //! where the capacities are derived. And on a chain that bills: at the
 //! least CPU capacity transactions run, the one that sets the variables
-//! among them.
+//! among them; and a CPU billable unit over a block's CPU capacity is
+//! refused, in one set of words, by the unit's setter, by the setter of
+//! the variables and where the capacity is derived, a billed transaction
+//! after each refusal running with the time limit it had before.
 //!
 //! WHAT IT DOES NOT SHOW: that no setting of the network's variables
 //! stops a chain. Two are known and not mended: a stored replay factor of
@@ -42,7 +45,8 @@ use super::disk::ALICE;
 use super::helpers::{assert_error, billing_events, push_actions};
 use super::query::{get_network_vars, get_server_specs};
 use crate::tables::tables::{
-    NetworkSpecs, NetworkSpecsTable, NetworkVariables, NetworkVariablesTable, ServerSpecs,
+    NetworkSpecs, NetworkSpecsTable, NetworkVariables, NetworkVariablesTable,
+    RateLimitPricingTable, ServerSpecs,
 };
 use crate::Wrapper;
 use psibase::{
@@ -63,6 +67,10 @@ const UNDER_LEAST: &str = "Block CPU capacity must be at least 50000000 ns";
 
 /// What a share of the second that leaves a block nothing is refused as.
 const NONE_LEFT: &str = "per_block_sys_cpu_ns leaves the network no CPU time";
+
+/// What a CPU billable unit over a block's CPU capacity is refused as,
+/// wherever either figure is set and where the capacity is derived.
+const UNIT_OVER: &str = "CPU billable unit must not be more than the block CPU capacity";
 
 /// The service itself sets the variables (a transaction the producer
 /// stages).
@@ -144,6 +152,72 @@ fn told_ns(chain: &Chain, payer: AccountNumber) -> u64 {
         .expect("the payer is told")
         .1
         .cpu_ns
+}
+
+/// The service itself sets the CPU billable unit.
+fn set_unit(chain: &Chain, ns: u64) -> ChainEmptyResult {
+    chain
+        .propose::<Wrapper>(PRODUCER_ACCOUNT, Wrapper::SERVICE)
+        .cpu_min_unit(ns)
+}
+
+/// The CPU billable unit as the chain holds it (the CPU row of the
+/// pricing table is its row 0).
+fn unit(chain: &Chain) -> u64 {
+    chain
+        .open::<_, RateLimitPricingTable>()
+        .get_index_pk()
+        .get(&0u8)
+        .expect("the CPU pricing row")
+        .billable_unit
+}
+
+/// THE TIME LIMIT THE SERVICE GAVE A TRANSACTION, in nanoseconds: what it
+/// handed `cpu-limit` when the transaction's payer was named
+/// (`setBillableAcc`), which is the first such call of a transaction.
+/// Read from the transaction's trace, which the tester keeps; nothing in
+/// the service depends on it.
+fn limit_given(trace: &psibase::TransactionTrace) -> u64 {
+    fn walk(atrace: &psibase::ActionTrace, found: &mut Vec<Option<u64>>) {
+        let action = &atrace.action;
+        if action.sender == Wrapper::SERVICE
+            && action.service == psibase::services::cpu_limit::SERVICE
+            && action.method == psibase::MethodNumber::from("setCpuLimit")
+        {
+            let args =
+                psio::from_pssz::<psibase::services::cpu_limit::action_structs::setCpuLimit>(
+                    &action.rawData,
+                )
+                .expect("the arguments of setCpuLimit");
+            found.push(args.limit_ns);
+        }
+        for inner in &atrace.inner_traces {
+            if let psibase::InnerTraceEnum::ActionTrace(child) = &inner.inner {
+                walk(child, found);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    for atrace in &trace.action_traces {
+        walk(atrace, &mut found);
+    }
+    found
+        .first()
+        .copied()
+        .expect("the service gave the transaction a limit")
+        .expect("billing is on: the limit is a figure")
+}
+
+/// A billed transaction of another payer than the setter's: it runs, and
+/// the time limit it was given is returned.
+fn runs_with_limit(chain: &Chain, when: &str) -> u64 {
+    let trace = push_actions(chain, vec![Wrapper::pack_from(ALICE).conf_buffer(None)]);
+    assert!(
+        trace.error.is_none(),
+        "a billed transaction {when}: {:?}",
+        trace.error_text()
+    );
+    limit_given(&trace)
 }
 
 // THE SYSTEM'S SHARE OF THE SECOND, AND THE REPLAY FACTOR, LEAVE A BLOCK AT
@@ -583,5 +657,160 @@ fn after_a_cpu_capacity_of_1_ns_is_asked_billed_transactions_still_run(
     assert_error(asked, UNDER_LEAST);
     assert_eq!(specs(&chain).cpu_ns, before);
     assert_eq!(figures(&get_network_vars(&chain)), figures(&vars));
+    Ok(())
+}
+
+// A CPU BILLABLE UNIT OVER A BLOCK'S CPU CAPACITY IS REFUSED BY ITS SETTER,
+// on a chain that bills. A transaction's time limit counts the WHOLE
+// units that fit a block (`cpu_limit` in the service): with a unit over
+// the capacity none fits, and every payer's limit is the 5 ms of leeway,
+// whatever fuel it has. `cpu_min_unit` is asked for the capacity and 1
+// ns. Whatever it answered, the next transaction of another payer runs,
+// WITH THE LIMIT IT HAD BEFORE (a block's capacity: the payer affords a
+// block); only then is the answer read: refused in the words of the
+// unit, and the unit is what it was. A unit of exactly the capacity is
+// taken, one unit fits a block, and the limit is still the block's.
+// WHAT THIS IS RED BY WHERE THE UNIT IS TAKEN: the limit read after it
+// is 5,000,000 ns, not the capacity.
+// FAULT THIS CATCHES: a setter that takes a unit over the capacity, or
+// refuses it in other words; one that refuses the capacity itself; a
+// limit counted another way.
+#[psibase::test_case(packages("VirtualServer", "StagedTx", "TestStorage"))]
+fn a_cpu_unit_over_the_block_cpu_capacity_is_refused_by_its_setter(
+    chain: Chain,
+) -> Result<(), psibase::Error> {
+    super::disk::setup(&chain);
+    let capacity = specs(&chain).cpu_ns;
+    let before = unit(&chain);
+    assert!(before < capacity, "{before} {capacity}");
+    let former = runs_with_limit(&chain, "before a unit was asked");
+    assert_eq!(former, capacity, "the payer affords a block");
+
+    let asked = set_unit(&chain, capacity + 1);
+    assert_eq!(
+        runs_with_limit(&chain, "after a unit over the capacity was asked"),
+        former
+    );
+    assert_error(asked, UNIT_OVER);
+    assert_eq!(unit(&chain), before);
+
+    set_unit(&chain, capacity).get()?;
+    assert_eq!(unit(&chain), capacity);
+    assert_eq!(runs_with_limit(&chain, "at a unit of the capacity"), former);
+    Ok(())
+}
+
+// A BLOCK CPU CAPACITY UNDER THE CPU BILLABLE UNIT IS REFUSED WHERE THE
+// VARIABLES ARE SET, on a chain that bills. The unit is first set to
+// exactly the capacity. Then `set_network_variables` is asked for a
+// replay factor one higher, which would leave a block less than the unit
+// (and more than the least capacity); and, at the factor there was, for a
+// share of the second 1 ns higher, which would leave it 1 ns less than
+// the unit. After each, whatever was answered, another payer's
+// transaction runs with the limit it had before; then the answer is read:
+// refused in the words of the unit, the variables and the capacity what
+// they were. A share that leaves a block 1 ns MORE than the unit is
+// taken.
+// WHAT THIS IS RED BY WHERE THE FACTOR IS TAKEN: the limit read after it
+// is 5,000,000 ns.
+// FAULT THIS CATCHES: a setter of the variables that leaves a block less
+// CPU than the unit, by either figure; one that refuses it in other
+// words; one that takes no change of the variables once the unit is the
+// capacity.
+#[psibase::test_case(packages("VirtualServer", "StagedTx", "TestStorage"))]
+fn a_cpu_capacity_under_the_billable_unit_is_refused_where_it_is_set(
+    chain: Chain,
+) -> Result<(), psibase::Error> {
+    super::disk::setup(&chain);
+    let vars = get_network_vars(&chain);
+    let factor = vars.block_replay_factor as u64;
+    let capacity = specs(&chain).cpu_ns;
+    assert_eq!(capacity, (SECOND - vars.per_block_sys_cpu_ns) / factor);
+    set_unit(&chain, capacity).get()?;
+    let former = runs_with_limit(&chain, "at a unit of the capacity");
+    assert_eq!(former, capacity, "the payer affords a block");
+
+    let higher_factor = NetworkVariables {
+        block_replay_factor: (factor + 1) as u8,
+        ..vars.clone()
+    };
+    let with = |share: u64| NetworkVariables {
+        per_block_sys_cpu_ns: share,
+        ..vars.clone()
+    };
+    let higher_share = with(vars.per_block_sys_cpu_ns + 1);
+    let left = |asked: &NetworkVariables| {
+        (SECOND - asked.per_block_sys_cpu_ns) / asked.block_replay_factor as u64
+    };
+    assert!(left(&higher_factor) < capacity && left(&higher_factor) > LEAST);
+    assert_eq!(left(&higher_share), capacity - 1);
+
+    for asked in [&higher_factor, &higher_share] {
+        let answer = set_variables(&chain, asked);
+        assert_eq!(
+            runs_with_limit(&chain, "after a capacity under the unit was asked"),
+            former,
+            "{:?}",
+            figures(asked)
+        );
+        assert_error(answer, UNIT_OVER);
+        assert_eq!(figures(&get_network_vars(&chain)), figures(&vars));
+        assert_eq!(specs(&chain).cpu_ns, capacity);
+    }
+
+    let lower_share = with(vars.per_block_sys_cpu_ns - factor);
+    assert_eq!(left(&lower_share), capacity + 1);
+    set_variables(&chain, &lower_share).get()?;
+    assert_eq!(specs(&chain).cpu_ns, capacity + 1);
+    assert_eq!(unit(&chain), capacity);
+    Ok(())
+}
+
+// A STORED ROW NO SETTER WROTE THAT LEAVES A BLOCK LESS CPU THAN THE
+// BILLABLE UNIT FAILS WHERE THE CAPACITY IS DERIVED, on a chain that
+// bills. The unit is the capacity. With a replay factor one higher in a
+// row the test writes, `set_specs`, which derives the capacity again from
+// the row as it is stored, is sent. Whatever it answered, another payer's
+// transaction runs with the limit it had before; then the answer is read:
+// refused in the same words as by the two setters, and the capacity is
+// what it was. With the row as a setter leaves it the same specs are
+// taken.
+// WHAT THIS IS RED BY WHERE THE DERIVATION TAKES IT: the limit read after
+// it is 5,000,000 ns.
+// FAULT THIS CATCHES: the unit held to the capacity by the setters only;
+// held in other words where the capacity is derived.
+#[psibase::test_case(packages("VirtualServer", "StagedTx", "TestStorage"))]
+fn a_stored_capacity_under_the_billable_unit_fails_where_it_is_derived(
+    mut chain: Chain,
+) -> Result<(), psibase::Error> {
+    super::disk::setup(&chain);
+    let vars = get_network_vars(&chain);
+    let factor = vars.block_replay_factor as u64;
+    let server = get_server_specs(&chain);
+    // (Set through the setter first, so that the row the test writes over
+    // is one the service counted.)
+    set_variables(&chain, &vars).get()?;
+    let capacity = specs(&chain).cpu_ns;
+    set_unit(&chain, capacity).get()?;
+    let former = runs_with_limit(&chain, "at a unit of the capacity");
+    assert_eq!(former, capacity, "the payer affords a block");
+
+    let higher_factor = NetworkVariables {
+        block_replay_factor: (factor + 1) as u8,
+        ..vars.clone()
+    };
+    assert!((SECOND - vars.per_block_sys_cpu_ns) / (factor + 1) > LEAST);
+    write_raw(&mut chain, &higher_factor);
+    let answer = set_specs(&chain, &server);
+    assert_eq!(
+        runs_with_limit(&chain, "after a stored capacity under the unit was derived"),
+        former
+    );
+    assert_error(answer, UNIT_OVER);
+    assert_eq!(specs(&chain).cpu_ns, capacity);
+
+    write_raw(&mut chain, &vars);
+    set_specs(&chain, &server).get()?;
+    assert_eq!(specs(&chain).cpu_ns, capacity);
     Ok(())
 }
