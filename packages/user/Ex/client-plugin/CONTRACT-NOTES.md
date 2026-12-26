@@ -386,6 +386,26 @@ confirmed by the owner 2026-12-18). What changed here on that day:
   Nothing is sent against the switch: at its price or its time the row
   asks. A word from the host to a plugin when the switch changes would
   close this; there is none today.
+  IN THE PAGE THE LIMIT IS SHORT: the page makes its one call (`tick`)
+  when the person comes back to it (`ui/src/lib/back.ts`): the host says
+  the page is shown again (another app was in front, or the host's
+  settings stood over it, where the switch is changed), the window is
+  focused, or the page is shown from the browser's cache. Only while the
+  page is shown, and on no timer. Whether the page is shown is the host's
+  word (`PageHooks.shown`; the dock's, by the shared library). So a person
+  who turns the switch and comes back finds every row true.
+  The mock-up plays the limit: `Dummy.switched_unseen` turns the switch at
+  the host with the played plugin not told, and the played plugin learns
+  it where the real one asks and nowhere else (`ui/src/hooks-dummy.ts`,
+  `askHost`: the person's records read, the page's call, a stop placed,
+  an order placed with a time, a time set, a stop's price reached at a
+  change of its pool; a press that moves no pool asks nothing). Tests:
+  `ui/src/lib/back.test.ts`, the two tests of `ui/src/app.test.tsx` that
+  begin "the switch turned off while Home's settings stood over the page"
+  and "the same at the two other ways back", seven of
+  `ui/src/hooks-dummy.test.ts` (those that say "with the plugin not
+  told") and one of `ui/src/hooks-live.test.ts` (the dock's word handed
+  on).
   TESTS (`client-plugin/tests/auto.rs`), each of the first three with two
   lines (told as asking AT ONCE, with one ask of the host; and at its
   price or its time nothing sent):

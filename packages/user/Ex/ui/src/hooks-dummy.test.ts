@@ -643,6 +643,67 @@ describe("expiration and stops are the client's", () => {
         expect([(await d.send_stop(id)).state, (await now(d.stops(1)))[0].state]).toEqual(["APPLIED", "DONE"]);
     });
 
+    // THE SWITCH TURNED AT THE HOST AND THE PLUGIN NOT TOLD (`switched_unseen`), as it is on a network: the played plugin
+    // holds what the host last said, and learns the switch where the real one asks the host and nowhere else.
+    it("turned off at the host with the plugin not told, an order's time and an armed stop go on saying they go by themselves; from the page's next call each is told as asking", async () => {
+        const d = dummy(), id = await both(d); // prettier-ignore
+        d.switched_unseen(false);
+        expect(await told(d, id)).toEqual([true, "ARMED", "ARMED", null]);
+        await d.tick();
+        expect(await told(d, id)).toEqual([false, "ASK", "ASK", null]);
+    });
+    it("turned off at the host with the plugin not told and no call of the page since, a stop past its price is not sent: the host is asked at that moment, and the stop asks", async () => {
+        const d = dummy();
+        await d.place_stop(stop);
+        d.switched_unseen(false);
+        await push(d);
+        expect([await now(d.auto_permission), (await now(d.stops(1)))[0].state, (await now(d.stops(1)))[0].tx]).toEqual([false, "ASK", null]);
+    });
+    /** The switch is off; a stop is placed and the pool goes past its price: it asks. Then the person turns the switch on at the host, and the plugin is not told. */
+    const reachedThenOn = async () => {
+        const d = dummy({ background: "off" });
+        await d.place_stop(stop);
+        await push(d);
+        d.switched_unseen(true);
+        return d;
+    };
+    it("turned on at the host with the plugin not told, a stop that is past its price is not sent at a press that moves no pool: the plugin does not look at its stops there, and asks the host nothing", async () => {
+        const d = await reachedThenOn();
+        await d.place_limit(limit("BUY", "59000", 1_000_000n));
+        expect([await now(d.auto_permission), (await now(d.stops(1)))[0].state, (await now(d.stops(1)))[0].tx]).toEqual([false, "ASK", null]);
+    });
+    it("turned on at the host with the plugin not told, a stop that is past its price is sent at the pool's next change by somebody else's trade: the host is asked at that moment", async () => {
+        const d = await reachedThenOn();
+        d.tick_once(1, "SELL");
+        expect([await now(d.auto_permission), (await now(d.stops(1)))[0].state]).toEqual([true, "DONE"]);
+    });
+    it("turned off at the host with the plugin not told, a stop placed, an order placed with a time and a time set are each told as asking at once: the plugin asks the host there", async () => {
+        const stopped = dummy(), timed = dummy(), set = dummy(); // prettier-ignore
+        stopped.switched_unseen(false);
+        await stopped.place_stop(stop);
+        timed.switched_unseen(false);
+        await timed.place_limit(limit("BUY", "60000", 1_000_000n, { expires: timed.now() + 60 }));
+        await set.place_limit(limit("BUY", "60000", 1_000_000n));
+        const id = ((await now(set.orders(1))).at(-1) as Order).id;
+        set.switched_unseen(false);
+        await set.set_expiry(id, set.now() + 60, true);
+        expect([(await now(stopped.stops(1)))[0].state, ((await now(timed.orders(1))).at(-1) as Order).auto, (await now(set.orders(1))).find((o) => o.id === id)?.auto]).toEqual(["ASK", "ASK", "ASK"]);
+    });
+    it("an order placed with no time asks the host nothing: turned off at the host with the plugin not told, the rows go on saying what they said", async () => {
+        const d = dummy(), id = await both(d); // prettier-ignore
+        d.switched_unseen(false);
+        await d.place_limit(limit("BUY", "59000", 1_000_000n));
+        expect(await told(d, id)).toEqual([true, "ARMED", "ARMED", null]);
+    });
+    it("a time taken off an order asks the host nothing: turned off at the host with the plugin not told, the rows go on saying what they said", async () => {
+        const d = dummy(), id = await both(d); // prettier-ignore
+        await d.place_limit(limit("BUY", "59000", 1_000_000n, { expires: d.now() + 60 }));
+        const other = ((await now(d.orders(1))).at(-1) as Order).id;
+        d.switched_unseen(false);
+        await d.set_expiry(other, null, true);
+        expect(await told(d, id)).toEqual([true, "ARMED", "ARMED", null]);
+    });
+
     // ONE STOP THAT WAITS ON ANOTHER DEVICE OF THE PERSON'S (`elsewhere`), as the plugin has it: this device is told of
     // it and does nothing for it.
     it("a stop that waits on another device is told as that device's and as not watched here, whatever this device's switch says; past its price nothing of it is sent here, and it is not cancelled here", async () => {

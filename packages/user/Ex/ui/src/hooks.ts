@@ -593,6 +593,11 @@ export type Features = {
 export interface PageHooks {
     /** Who is signed in: Home says. */
     session: Live<Session>;
+    /**
+     * WHETHER THE PAGE IS SHOWN TO THE PERSON: in front (not behind another app, nor under Home's settings) and its tab
+     * visible. The host says it: now, and at every change. (The document's own word is about the tab alone.)
+     */
+    shown: Live<boolean>;
     /** Dark, light or the device's, and the form's defaults: the person's settings. */
     settings: Live<Settings>;
     features: Live<Features>;

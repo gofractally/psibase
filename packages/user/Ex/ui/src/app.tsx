@@ -3,7 +3,8 @@
 // panels. Everything it knows comes through `#hooks` (src/hooks.ts); it starts no timer to
 // refresh. The one wake-up it sets is the plugin's (plugin.schema, "NO
 // POLLING"): at the earliest time an order of the person is to be
-// cancelled it calls `tick`, which reads nothing from the node.
+// cancelled it calls `tick`, which reads nothing from the node. It makes
+// the same call when the person comes back to the page (lib/back.ts).
 import { hooks } from "#hooks";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
@@ -16,6 +17,7 @@ import { Book, ChartPanel, type ChartMode, Details, Strip, Trades } from "./comp
 import type { Features, Level, MarketId, Mode, OrderId, Price, Quantity, Receipt, Settings } from "./hooks";
 import { accountKey } from "./lib/account";
 import { type NarrowTab, useView } from "./lib/address";
+import { onComeBack } from "./lib/back";
 import { HistoryPages, first, isUnread, rowsOf } from "./lib/history";
 import { readRows, unreadOf } from "./lib/rows";
 import { useLive, useNarrow } from "./lib/use";
@@ -199,6 +201,9 @@ export function App() {
     useEffect(() => {
         if (due) void hooks.tick();
     }, [due]);
+    // THE PERSON COMES BACK TO THE PAGE (lib/back.ts): the same call. In it the plugin asks the host for the person's
+    // switch, which they may have changed in the host's settings meanwhile, and every row says what is true again.
+    useEffect(() => onComeBack(hooks.shown, window, () => void hooks.tick()), []);
 
     // A market just made is shown as soon as the list has it.
     useEffect(() => {

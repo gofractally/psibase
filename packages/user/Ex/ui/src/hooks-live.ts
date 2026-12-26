@@ -10,7 +10,7 @@
 // order or a move would do, each a live query; nothing of it is worked out here. WHAT THE PLUGIN HAS NO ANSWER FOR
 // (lending, the pool's exit over time, "pay back") is the mock-up's alone: its queries answer nothing here and its
 // intents are refused in the service's words (`margin not open`).
-import { account, preferences } from "@psibase/common-lib";
+import { account, dock, preferences } from "@psibase/common-lib";
 
 import type * as H from "./hooks";
 import { unreadEntry, unreadQuote } from "./lib/failure";
@@ -235,6 +235,11 @@ export const hooks: H.ExHooks = {
 
     // ---- the page
     session: (handler) => plugin().onState((state) => handler({ user: state.status === "starting" || !state.user ? null : state.user })),
+    // (the dock's word, which knows which app is in front; on a page of its own it is the document's)
+    shown: (handler) => {
+        handler(dock.visible());
+        return dock.onVisibility((visible) => handler(visible));
+    },
     settings: (handler) => {
         const say = () => handler({ scheme: scheme(), default_expiry: null, tolerance: 5000 });
         say();
