@@ -9600,6 +9600,14 @@ fn a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_r
 /// what a code's own functions cost above that is the code's, and a run
 /// says it. So this chain's next run, which enters a service by `called`,
 /// ends there.
+///
+/// A ROW WITH TWO FAULTS IS REFUSED IN THE WORDS OF THE ONE ASKED FIRST,
+/// and the order is the rule's, since every node has to give the same
+/// words: the count of execution memories, then each member's ceiling,
+/// then for proofs the ceiling of their pages, then the floor of the
+/// stack. So no stack with 65,537 pages is refused for its pages, no
+/// stack with no execution memory for its memories, and for proofs no
+/// stack with 513 pages for the pages.
 #[test]
 fn limits_are_not_written_with_less_stack_than_an_entry_costs() {
     let mut chain = Chain::new("limits-stack-floor");
@@ -9637,6 +9645,36 @@ fn limits_are_not_written_with_less_stack_than_an_entry_costs() {
                 "table {table}"
             );
             assert_eq!(held(&chain, table), before, "table {table}: {stack}");
+        }
+        // TWO FAULTS IN ONE ROW, the second of them no stack: which
+        // words win
+        let no_stack_and = |change: &dyn Fn(&mut psibase::WasmConfigRow)| {
+            let mut limits = psibase::WasmConfigRow::default();
+            limits.vmOptions.max_stack_bytes = 0;
+            change(&mut limits);
+            limits
+        };
+        let mut two_faults = vec![
+            (
+                no_stack_and(&|limits| limits.vmOptions.max_pages = 65_537),
+                "wasm configuration: max_pages is 65537, above its ceiling of 65536",
+            ),
+            (
+                no_stack_and(&|limits| limits.numExecutionMemories = 0),
+                "numExecutionMemories too small for a service to run",
+            ),
+        ];
+        if table == psibase::PROOF_WASM_CONFIG_TABLE {
+            two_faults.push((
+                no_stack_and(&|limits| limits.vmOptions.max_pages = 513),
+                "wasm configuration for proofs: max_pages is 513, above its ceiling of 512",
+            ));
+        }
+        for (limits, words) in two_faults {
+            let key = psio::to_key(&psibase::WasmConfigRow::key(table));
+            let answer = chain.run(native_put(&key, &psio::to_pssz(&limits)));
+            assert_eq!(answer.error_text().as_deref(), Some(words), "table {table}");
+            assert_eq!(held(&chain, table), before, "table {table}: {words}");
         }
         let (answer, limits) = put(&mut chain, table, floor);
         assert_eq!(answer, None, "table {table}");

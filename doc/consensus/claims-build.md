@@ -4375,7 +4375,15 @@ node asks them is below ("What a check costs a node").
     two follow). The check is `native_functions::check_limits`: the count of execution
     memories, every member's ceiling, for the limits for proofs the ceiling of their
     pages (512: 4.1, "Memory", "The limits for proofs"), the floor of the stack, in
-    that order, in the same words wherever it is asked. Limits come into a state a
+    that order, in the same words wherever it is asked. THE ORDER IS THE RULE'S, since
+    every node has to give the same words: limits with two faults are refused in the
+    words of the one asked first. So no stack with 65,537 pages is refused for its
+    pages, no stack with no execution memory for its memories, and for proofs no
+    stack with 513 pages for the pages
+    (`limits_are_not_written_with_less_stack_than_an_entry_costs`). The lines of the
+    native node program written in C++ ask in the same order and the same words, as
+    they are written; of the four questions it lacks the ceiling of the pages for
+    proofs. Limits come into a state a
     node runs code under by three ways, and each asks it:
     1. A SERVICE'S WRITE of the row, of either table, and a row of a state delta
        (above).
