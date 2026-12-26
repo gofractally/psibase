@@ -283,6 +283,19 @@ async fn restore() -> Result<()> {
     read?;
     // The app opened: what the person permitted is watched from now on.
     keep_watch();
+    // THIS DEVICE BEGINS TO WATCH THE STOPS IT JUST READ: each is looked at now, where its market's picture
+    // is live already (another person signed in on the app as it runs, and a view shows their market: no
+    // new answer comes for it). What is past its price is followed up on its own, as after a change of the
+    // pool: whoever asked for the records does not wait for a take.
+    let reached = {
+        let w = world();
+        let mut w = w.borrow_mut();
+        look(&mut w, None);
+        !w.triggered.is_empty()
+    };
+    if reached {
+        pcp::spawn(send_reached());
+    }
     Ok(())
 }
 
@@ -526,7 +539,7 @@ fn take(part: &Part, update: &host::Update, service: u64) -> std::result::Result
         match part {
             Part::Base => w.picture.base = Some(wire::base(answer, update.block)?),
             Part::Open(market) => match wire::open(answer, update.block)? {
-                Some(open) => {
+                Some(mut open) => {
                     // WHETHER THE NODE HAS OLDER ROWS is said by the answer that makes the tape, each time:
                     // fewer trades than a page, none older; a whole page, it may have. (What was said of the
                     // tape this one takes the place of was said of that one.)
@@ -535,6 +548,8 @@ fn take(part: &Part, update: &host::Update, service: u64) -> std::result::Result
                     } else {
                         w.reached.trades.remove(market);
                     }
+                    // (The subscription's answer made it: it has become live when a block follows, below.)
+                    open.awaits_block = true;
                     opened(w, *market, open);
                 }
                 None => {
@@ -565,29 +580,28 @@ fn take(part: &Part, update: &host::Update, service: u64) -> std::result::Result
             }
         }
         Part::Open(market) => {
-            if let Some(open) = w.picture.open.get_mut(market) {
+            // A BLOCK FOLLOWED THE ANSWER THAT MADE THE PICTURE (the app's opening, a market opened later, a
+            // connection that came back): it is live from here on (`Open::live`). NOT AT THE ANSWER ITSELF: a
+            // node that answers and does not follow ends the stream right after it, and what is held then is
+            // a snapshot, "not live", which no stop goes by.
+            let became_live = w.picture.open.get_mut(market).is_some_and(|open| {
                 open.block = open.block.max(update.block);
-                for e in &events {
-                    open.apply(update.block, e);
-                    // A stop is checked only when a `poolChanged` arrives.
-                    if let Ev::PoolChanged {
-                        market: of, x, y, ..
-                    } = e
-                    {
-                        if of == market {
-                            // (Noted and nothing more: whether each is sent is the person's switch's to
-                            // say at this moment, and the host is asked where this is followed up: `after`.)
-                            let (device, live) = (w.device.clone(), open.followed);
-                            for stop in w.stops.iter().filter(|s| s.market == *market) {
-                                if auto::reached_armed(stop, &device, live, *x, *y)
-                                    && !w.triggered.contains(&stop.id)
-                                {
-                                    w.triggered.push(stop.id.clone());
-                                }
-                            }
-                        }
-                    }
+                update.answer.is_none() && std::mem::take(&mut open.awaits_block)
+            });
+            for e in &events {
+                let Some(open) = w.picture.open.get_mut(market) else {
+                    break;
+                };
+                open.apply(update.block, e);
+                // THE POOL CHANGED: the armed stops of the market are looked at, by the pool as it is now.
+                if matches!(e, Ev::PoolChanged { market: of, .. } if of == market) {
+                    look(w, Some(*market));
                 }
+            }
+            // THE PICTURE HAS BECOME LIVE: this device begins to watch the armed stops of the market, and
+            // they are looked at by the pool as the picture holds it at this block.
+            if became_live {
+                look(w, Some(*market));
             }
         }
         Part::Mine(user) => {
@@ -652,6 +666,73 @@ fn take(part: &Part, update: &host::Update, service: u64) -> std::result::Result
                 }
             }
         }
+    }
+    Ok(())
+}
+
+/// THE ARMED STOPS OF THIS DEVICE ARE LOOKED AT (`only`: those of one
+/// market), each by the pool of its market AS THE LIVE PICTURE HOLDS IT NOW
+/// ([`picture::Open::live`], [`auto::reached_armed`]). THE ONE PLACE a stop
+/// is found to be past its price, called AT EVERY MOMENT THIS DEVICE BEGINS
+/// TO WATCH A STOP WITH A LIVE PICTURE, OR THE POOL IT WATCHES IT BY CHANGES:
+///
+/// - a `poolChanged` of the market arrived ([`take`]);
+/// - the market's picture became live: the first block followed the answer
+///   that made it ([`take`]);
+/// - the person placed the stop (`place_stop`);
+/// - the device's records were read ([`restore`]: another person signed in
+///   on the app as it runs, and a view shows their market; at the app's
+///   opening no market is held yet);
+/// - the person allowed sending by itself (`allow_auto`).
+///
+/// So a stop that is past its price is never left for the pool's next
+/// change, which a quiet pool may be long in making, under a row that says
+/// it sells when the price is reached. A market that is not held, or held
+/// and not live, is not acted on.
+///
+/// Each such stop is NOTED (`World::triggered`), once, and nothing more:
+/// whether it is sent is the person's switch's to say at this moment, and
+/// the host is asked where this is followed up ([`send_reached`]).
+fn look(w: &mut World, only: Option<u32>) {
+    for stop in &w.stops {
+        if only.is_some_and(|market| market != stop.market) {
+            continue;
+        }
+        let Some(open) = w.picture.open.get(&stop.market) else {
+            continue;
+        };
+        if auto::reached_armed(stop, &w.device, open.live(), open.market.x, open.market.y)
+            && !w.triggered.contains(&stop.id)
+        {
+            w.triggered.push(stop.id.clone());
+        }
+    }
+}
+
+/// WHAT [`look`] NOTED IS FOLLOWED UP: AN ARMED STOP'S PRICE IS REACHED. The
+/// person's switch decides at this moment, so the host is asked now, once
+/// for all of them. On: each fires, and the take the person permitted when
+/// they placed it is sent. Off: nothing is changed and nothing is sent; the
+/// views are told that these stops ask, and the person's press sends. (Each
+/// that fired is out from here on, the ones that wait their turn too.)
+async fn send_reached() -> Result<()> {
+    let w = world();
+    let reached = std::mem::take(&mut w.borrow_mut().triggered);
+    if reached.is_empty() {
+        return Ok(());
+    }
+    let on = switch().await;
+    let fired: Vec<Taking> = {
+        let mut w = w.borrow_mut();
+        let device = w.device.clone();
+        w.stops
+            .iter_mut()
+            .filter(|stop| reached.contains(&stop.id))
+            .filter_map(|stop| auto::fire(stop, &device, on).then(|| Taking::of(&stop.id)))
+            .collect()
+    };
+    for out in fired {
+        send_fired(out).await?;
     }
     Ok(())
 }
@@ -750,29 +831,8 @@ async fn after(part: &Part) -> Result<()> {
                     open.sides[side as usize].page(levels, more);
                 }
             }
-            // AN ARMED STOP'S PRICE WAS REACHED. The person's switch decides at this moment, so the host is
-            // asked now, once for all of them. On: each fires, and the take the person permitted when they
-            // placed it is sent. Off: nothing is changed and nothing is sent; the views are told that these
-            // stops ask, and the person's press sends. (Each that fired is out from here on, the ones that
-            // wait their turn too.)
-            let reached = std::mem::take(&mut w.borrow_mut().triggered);
-            if !reached.is_empty() {
-                let on = switch().await;
-                let fired: Vec<Taking> = {
-                    let mut w = w.borrow_mut();
-                    let device = w.device.clone();
-                    w.stops
-                        .iter_mut()
-                        .filter(|stop| reached.contains(&stop.id))
-                        .filter_map(|stop| {
-                            auto::fire(stop, &device, on).then(|| Taking::of(&stop.id))
-                        })
-                        .collect()
-                };
-                for out in fired {
-                    send_fired(out).await?;
-                }
-            }
+            // (The armed stops the pool has reached, as `take` looked at them: followed up now.)
+            send_reached().await?;
         }
         Part::Mine(user) => {
             // The further pages of the orders (the subscription's answer has the first hundred).
@@ -3394,10 +3454,19 @@ impl ApiHandler for Ex {
         }
         let mut w = w.borrow_mut();
         w.stops.retain(|s| !old.contains(&s.id));
-        let id = record.id.clone();
+        let (id, market) = (record.id.clone(), record.market);
         w.stops.push(record);
         drop(w);
         keep_watch();
+        announce();
+        // THIS DEVICE BEGINS TO WATCH THE STOP: it is looked at now, where its market's picture is live
+        // already (the usual case: the form is on the market's page). Past its price and the person's switch
+        // on, its take leaves IN THIS CALL, within its worst price; off, the row asks at once. (The stop is
+        // placed whatever becomes of that: a failure there is not the placing's.)
+        look(&mut world().borrow_mut(), Some(market));
+        if let Err(error) = send_reached().await {
+            pcp::log(&format!("ex: stop {id}: {}", error.message()));
+        }
         announce();
         Ok(Receipt::applied(id).done())
     }
@@ -3540,32 +3609,12 @@ impl ApiHandler for Ex {
         world().borrow_mut().background = on;
         if on {
             // ALLOWED: WHAT IS ALREADY DUE GOES NOW, IN THIS PRESS. An order past its time is cancelled;
-            // and an armed stop whose price the pool has reached, AS THE LIVE PICTURE HOLDS THE POOL (its
-            // last change heard), is sent: it is not left for the pool's next change, which a quiet pool
-            // may be long in making, under a row that says it sells when the price is reached. Only with
-            // a live picture of its market, as for a change of the pool (`auto::reached_armed`).
+            // and the armed stops of this device are looked at as at a change of the pool (`look`): one
+            // whose price the pool has reached, AS THE LIVE PICTURE HOLDS THE POOL (its last change
+            // heard), is sent. It is not left for the pool's next change.
             due(true).await?;
-            let fired: Vec<Taking> = {
-                let w = world();
-                let mut w = w.borrow_mut();
-                let w = &mut *w;
-                let device = w.device.clone();
-                let open = &w.picture.open;
-                w.stops
-                    .iter_mut()
-                    .filter(|stop| {
-                        open.get(&stop.market).is_some_and(|o| {
-                            auto::reached_armed(stop, &device, o.followed, o.market.x, o.market.y)
-                        })
-                    })
-                    .filter_map(|stop| {
-                        auto::fire(stop, &device, true).then(|| Taking::of(&stop.id))
-                    })
-                    .collect()
-            };
-            for out in fired {
-                send_fired(out).await?;
-            }
+            look(&mut world().borrow_mut(), None);
+            send_reached().await?;
         }
         announce();
         Ok(on)

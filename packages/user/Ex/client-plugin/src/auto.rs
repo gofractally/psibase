@@ -348,8 +348,9 @@ pub fn said_state<'a>(stop: &'a StopRec, device: &str, on: bool) -> &'a str {
     }
 }
 
-/// A `poolChanged` of the stop's market arrived on `device`, whose picture
-/// of it is `live`: true where it REACHES THE PRICE OF A STOP THAT MAY GO BY
+/// The pool of the stop's market as `device` holds it now (`x`, `y`: a
+/// `poolChanged` arrived, or its picture has become live), and whether that
+/// picture is `live`: true where it REACHES THE PRICE OF A STOP THAT MAY GO BY
 /// ITSELF (an ARMED record, on the device that armed it, with a live
 /// picture). NOTHING IS CHANGED HERE: whether its take is sent is the
 /// person's switch's to say AT THIS MOMENT, so the host is asked first

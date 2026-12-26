@@ -2490,6 +2490,348 @@ fn the_one_question_is_asked_for_by_the_exchanges_own_view_alone() {
     );
 }
 
+/// (The played host keeps ONE switch and the played device ONE set of records, whoever is signed in: the
+/// switch is set to the next person's own, and they find the stop here as they would find one of theirs.)
+#[test]
+fn an_answer_to_the_one_question_that_comes_after_another_person_signed_in_is_not_said_of_them() {
+    let mut host = Host::with_market();
+    host.background = None;
+    host.intent("place_stop", stop_input(true));
+    host.act("bob", take(1, 1, 400_000, 1, 1_000)).unwrap();
+    host.block();
+    // ALICE PRESSES "Send without asking" and allows it at the host's question: her answer is on its way.
+    host.hold = vec!["background_ask"];
+    let request = host.send("ex", VIEW, "allow_auto", psio::to_pssz(&()));
+    // BOB SIGNS IN on the module as it runs; his own switch is off. Then her answer arrives.
+    host.background = Some(false);
+    host.becomes("bob");
+    let his = host.open(SWITCH);
+    host.answer_held();
+    let reply = host.replies.remove(&request).expect("her call is answered");
+    assert_eq!(
+        (
+            psio::from_pssz::<bool>(&reply.body).unwrap(),
+            takes(&host),
+            host.under.len(),
+            said(&mut host, &his)
+        ),
+        (false, Vec::new(), 0, (json!("ASK"), json!(false))),
+        "it was not said of bob: nothing of his is sent, and his stop asks"
+    );
+}
+
+#[test]
+fn the_hosts_word_on_the_switch_that_comes_after_another_person_signed_in_is_not_said_of_them() {
+    let mut host = Host::with_market();
+    host.intent("place_stop", stop_input(true));
+    // ALICE'S STOP IS REACHED: the plugin asks the host for her switch at that moment. It is on, and the
+    // host's word is on its way.
+    host.hold = vec!["background"];
+    host.act("bob", take(1, 1, 400_000, 1, 1_000)).unwrap();
+    host.block();
+    // BOB SIGNS IN on the module as it runs; his own switch is off. Then the word on hers arrives.
+    host.hold.clear();
+    host.background = Some(false);
+    host.becomes("bob");
+    let his = host.open(SWITCH);
+    host.answer_held();
+    assert_eq!(
+        (takes(&host), host.under.len(), said(&mut host, &his)),
+        (Vec::new(), 0, (json!("ASK"), json!(false))),
+        "it was not said of bob: nothing of his is sent, and his stop asks"
+    );
+}
+
+// ------------------------------------------------ this device begins to watch a stop
+//
+// AN ARMED STOP IS LOOKED AT AT THE MOMENT THIS DEVICE BEGINS TO WATCH IT WITH A LIVE PICTURE, exactly as at
+// a change of the pool: where its market's picture becomes live (the app's opening, a market opened later,
+// a connection that came back), where the person places it in a market that is live already, and where the
+// device's records are read while the market is live. One that is past its price by then is not left for
+// the pool's next change, which a quiet pool may be long in making. LIVE IS: A BLOCK HAS FOLLOWED THE ANSWER
+// THAT MADE THE PICTURE. At the answer itself nothing is looked at: a node that answers and does not follow
+// ends the stream right after it, and what is held then is a snapshot.
+
+/// Alice's armed stop, and THE POOL GONE THROUGH ITS PRICE WHILE THE APP WAS CLOSED on this device: in a
+/// block that ended before the app opens, so that no `poolChanged` of it ever arrives here.
+fn a_stop_the_pool_went_past_while_the_app_was_closed(host: &mut Host) {
+    host.intent("place_stop", stop_input(true));
+    host.closed_for(1);
+    host.act("bob", take(1, 1, 400_000, 1, 1_000)).unwrap();
+    host.closed_for(60);
+}
+
+#[test]
+fn a_stop_past_its_price_when_its_markets_picture_becomes_live_sends_its_one_take_with_no_change_of_the_pool(
+) {
+    let mut host = Host::with_market();
+    a_stop_the_pool_went_past_while_the_app_was_closed(&mut host);
+    // THE APP OPENS on the list of markets: no view shows the stop's market, no key is pressed. Its market
+    // is held (the plugin's own interest), and no block has followed the answer yet.
+    host.sign_in("alice");
+    let list = host.open("{ markets { id } }");
+    host.latest(&list);
+    assert_eq!(
+        (takes(&host), stop_on_device(&host).state),
+        (Vec::new(), stop::ARMED.to_string()),
+        "held, and not yet live: nothing is looked at by the answer alone"
+    );
+    // A BLOCK FOLLOWS, with nothing of the market in it: the picture is live, and the ONE take leaves.
+    host.block();
+    assert_eq!(
+        (takes(&host), host.under.clone()),
+        (
+            vec![recorded()],
+            vec!["your stop: sell when the price is reached".to_string()]
+        ),
+        "{:?}",
+        host.refused
+    );
+    // Blocks go on, a view opens the market (the one subscription is opened anew and its answer makes the
+    // market anew), the pool moves on below the trigger: never again, and the send was counted.
+    host.block();
+    let stops = host.open(STOPS);
+    host.block();
+    host.act("bob", take(1, 1, 50_000, 1, 1_000)).unwrap();
+    host.block();
+    host.block();
+    let record = stop_on_device(&host);
+    assert_eq!(
+        (
+            takes(&host).len(),
+            record.sends,
+            host.latest(&stops)["stops"][0]["state"].clone()
+        ),
+        (1, Some(1), json!("DONE")),
+        "at most once, and counted"
+    );
+}
+
+#[test]
+fn while_the_switch_is_off_a_stop_past_its_price_when_its_picture_becomes_live_asks_and_nothing_is_sent(
+) {
+    let mut host = Host::with_market();
+    a_stop_the_pool_went_past_while_the_app_was_closed(&mut host);
+    let record = stop_on_device(&host);
+    // SWITCHED OFF IN THE HOST'S SETTINGS while the app was closed. It opens, and blocks follow.
+    host.background = Some(false);
+    host.sign_in("alice");
+    let stops = host.open(SWITCH);
+    host.block();
+    host.block();
+    assert_eq!(
+        (
+            takes(&host),
+            host.under.len(),
+            host.unsent.len(),
+            stop_on_device(&host)
+        ),
+        (Vec::new(), 0, 0, record),
+        "off: the plugin sent nothing, asked the host to send nothing, and the record is as it was"
+    );
+    assert_eq!(
+        said(&mut host, &stops),
+        (json!("ASK"), json!(false)),
+        "the row asks"
+    );
+    // SWITCHED ON AGAIN IN THE HOST'S SETTINGS, of which no plugin is told. The connection is lost and
+    // comes back (the person refreshes): where the picture becomes live again the host is asked, and the
+    // ONE take leaves, with no change of the pool.
+    host.background = Some(true);
+    host.end_subscriptions("lost");
+    host.view("refresh", psio::to_pssz(&())).unwrap();
+    host.block();
+    assert_eq!(
+        (takes(&host), said(&mut host, &stops)),
+        (vec![recorded()], (json!("DONE"), json!(true))),
+        "the host is asked at that moment: {:?}",
+        host.refused
+    );
+}
+
+#[test]
+fn a_stop_past_its_price_is_not_sent_from_a_picture_that_is_held_and_did_not_become_live() {
+    let mut host = Host::with_market();
+    a_stop_the_pool_went_past_while_the_app_was_closed(&mut host);
+    // THE APP OPENS ON A NODE THAT ANSWERS AND DOES NOT FOLLOW: the pool is held, past the stop's price,
+    // and it is a snapshot. (The first subscription the played host is asked for is answered and then told
+    // `no-place`; it has been asked for none since the app was closed.)
+    host.follows = false;
+    host.subscribed_taken();
+    host.sign_in("alice");
+    let stops = host.open(STOPS);
+    host.block();
+    host.block();
+    let shown = host.latest(&stops);
+    assert_eq!(
+        (
+            takes(&host),
+            host.under.len(),
+            shown["stops"][0]["state"].clone(),
+            shown["stops"][0]["watching"].clone(),
+            shown["market"]["pool"].is_object()
+        ),
+        (Vec::new(), 0, json!("ARMED"), json!(false), true),
+        "held and not live: armed, not watched, nothing sent"
+    );
+    // THE NODE HAS A PLACE AGAIN and the person refreshes: the new answer makes the market anew, a block
+    // follows it, and the picture is live: the ONE take.
+    host.view("refresh", psio::to_pssz(&())).unwrap();
+    host.place();
+    host.block();
+    assert_eq!(takes(&host), vec![recorded()], "{:?}", host.refused);
+}
+
+#[test]
+fn a_market_made_live_a_second_time_does_not_send_a_stop_that_is_already_sent() {
+    let mut host = Host::with_market();
+    a_stop_the_pool_went_past_while_the_app_was_closed(&mut host);
+    // The app opens on the stop's market (a view shows it, so its picture is kept whatever becomes of the
+    // stop), the picture becomes live, the ONE take leaves, the chain takes it, AND NO REPLY COMES: the stop
+    // is SENT, its result not known.
+    host.no_reply = Some(true);
+    host.sign_in("alice");
+    let stops = host.open(STOPS);
+    host.block();
+    host.no_reply = None;
+    // THE CONNECTION IS LOST AND COMES BACK (the person refreshes): the new answer makes the market anew, a
+    // block follows it, and the picture is live a second time.
+    host.end_subscriptions("lost");
+    host.view("refresh", psio::to_pssz(&())).unwrap();
+    host.block();
+    host.block();
+    let shown = host.latest(&stops);
+    assert_eq!(
+        (
+            host.under.len(),
+            takes(&host).len(),
+            shown["stops"][0]["state"].clone(),
+            host.followed(&stops)
+        ),
+        (1, 1, json!("SENT"), true),
+        "live again, and a take is not harmless twice: ONE left this device"
+    );
+}
+
+/// A view shows market 1, its picture is live, and the pool's price is already below 1.95.
+fn a_live_market_past_the_stops_price(host: &mut Host) -> Query {
+    let stops = host.open(STOPS);
+    host.act("bob", take(1, 1, 400_000, 1, 1_000)).unwrap();
+    host.block();
+    stops
+}
+
+#[test]
+fn a_stop_placed_past_its_price_in_a_market_that_is_live_sends_its_one_take_in_the_placing_call() {
+    let mut host = Host::with_market();
+    let stops = a_live_market_past_the_stops_price(&mut host);
+    // THE PERSON PLACES THE STOP: this device begins to watch it, with a live picture, and it is past its
+    // price. Its ONE take leaves in that call: no change of the pool, no block.
+    let receipt = host.intent("place_stop", stop_input(true));
+    assert_eq!(
+        (
+            receipt.state.as_str(),
+            takes(&host),
+            host.under.clone(),
+            stop_on_device(&host).sends,
+            host.latest(&stops)["stops"][0]["state"].clone()
+        ),
+        (
+            state::APPLIED,
+            vec![recorded()],
+            vec!["your stop: sell when the price is reached".to_string()],
+            Some(1),
+            json!("DONE")
+        ),
+        "{:?}",
+        host.refused
+    );
+}
+
+#[test]
+fn while_the_switch_is_off_a_stop_placed_past_its_price_asks_at_once_and_nothing_is_sent() {
+    let mut host = Host::with_market();
+    host.background = Some(false);
+    let stops = a_live_market_past_the_stops_price(&mut host);
+    host.latest(&stops);
+    let asked = host.switch_asked;
+    host.intent("place_stop", stop_input(true));
+    assert_eq!(
+        (
+            takes(&host),
+            host.under.len(),
+            host.unsent.len(),
+            stop_on_device(&host).state
+        ),
+        (Vec::new(), 0, 0, stop::ARMED.to_string()),
+        "off: the plugin sent nothing, asked the host to send nothing, and the record is as placed"
+    );
+    assert_eq!(
+        (
+            host.switch_asked - asked,
+            host.latest(&stops)["stops"][0]["state"].clone()
+        ),
+        (1, json!("ASK")),
+        "the host was asked for the switch in the placing call, and the row asks at once"
+    );
+}
+
+/// (The played host keeps ONE switch and the played device ONE set of records, whoever is signed in: the
+/// switch is set to the next person's own, and they find the stop here as they would find one of theirs.)
+#[test]
+fn a_stop_past_its_price_is_sent_where_another_persons_records_are_read_while_its_market_is_live() {
+    let mut host = Host::with_market();
+    // The stop is armed and past its price; the switch of who is signed in is off, so nothing was sent.
+    host.background = Some(false);
+    let stops = a_live_market_past_the_stops_price(&mut host);
+    host.intent("place_stop", stop_input(true));
+    host.block();
+    // BOB SIGNS IN on the app as it runs; his own switch is on. The view still shows the market: its
+    // picture is held and live, and no new answer comes for it. His records are read: this device begins
+    // to watch his stop, and its ONE take leaves, with no change of the pool and no block.
+    host.background = Some(true);
+    host.becomes("bob");
+    assert_eq!(
+        (
+            takes(&host),
+            host.under.clone(),
+            host.latest(&stops)["stops"][0]["state"].clone()
+        ),
+        (
+            vec![recorded()],
+            vec!["your stop: sell when the price is reached".to_string()],
+            json!("DONE")
+        ),
+        "{:?}",
+        host.refused
+    );
+}
+
+#[test]
+fn a_stop_placed_past_its_price_in_a_market_that_is_held_and_not_live_is_not_sent_and_nothing_asks()
+{
+    let mut host = Host::with_market();
+    let stops = a_live_market_past_the_stops_price(&mut host);
+    // The node stops following: what is held of the pool is a snapshot.
+    host.end_subscriptions("no-place");
+    host.follows = false;
+    let asked = host.switch_asked;
+    host.intent("place_stop", stop_input(true));
+    let shown = host.latest(&stops);
+    assert_eq!(
+        (
+            takes(&host),
+            host.under.len(),
+            host.switch_asked - asked,
+            shown["stops"][0]["state"].clone(),
+            shown["stops"][0]["watching"].clone(),
+            shown["market"]["pool"].is_object()
+        ),
+        (Vec::new(), 0, 0, json!("ARMED"), json!(false), true),
+        "held and not live: nothing leaves, and the host is not asked"
+    );
+}
+
 // ------------------------------------------------ the records of an older build
 
 /// The device's records AS THEY WERE WRITTEN before the counts were kept.

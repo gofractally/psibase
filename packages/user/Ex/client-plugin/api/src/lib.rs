@@ -274,7 +274,11 @@ interface! {
         /// Sets, changes or clears (none) this device's expiration of a
         /// resting order. No transaction.
         fn set_expiry(order: u64, expires: Option<u32>, auto: bool) -> Receipt;
-        /// Arms a stop on this device. No transaction.
+        /// Arms a stop on this device. No transaction of the placing's own.
+        /// A stop that is ALREADY PAST ITS PRICE where the device has a live
+        /// picture of its market is looked at in this call, as at a change
+        /// of the pool: with the person's switch on, its ONE take leaves
+        /// here, within its worst price; off, it asks at once.
         fn place_stop(stop: StopInput) -> Receipt;
         fn cancel_stop(id: String) -> Receipt;
         /// THE PERSON'S PRESS ON A STOP THAT ASKS (state ASK, on the stop's

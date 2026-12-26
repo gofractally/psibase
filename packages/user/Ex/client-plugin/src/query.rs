@@ -175,9 +175,10 @@ pub struct World {
     pub held: Held,
     /// The cursor of a further page of the person's orders, to be read.
     pub orders_after: Option<String>,
-    /// Armed stops of this device whose price a change of the pool reached
-    /// (`auto::reached_armed`): the host is asked for the person's switch,
-    /// and each fires or stays as it is (`auto::fire`).
+    /// Armed stops of this device whose price the pool has reached, as the
+    /// one look found them (`lib.rs::look`, `auto::reached_armed`): the
+    /// host is asked for the person's switch, and each fires or stays as it
+    /// is (`lib.rs::send_reached`, `auto::fire`).
     pub triggered: Vec<String>,
     /// THE PERSON'S SWITCH "Background transactions" for this app on this
     /// device, AS THE HOST LAST SAID IT (`host::background()`). False until

@@ -209,11 +209,11 @@ confirmed by the owner 2026-12-18). What changed here on that day:
   writes. The plugin keeps the last answer (`World::background`) and
   `autoPermission` says it. It asks where the device's records are read, in
   a view's call (`tick`, `allow_auto`), and AT THE MOMENT SOMETHING WOULD BE
-  SENT BY ITSELF: an armed stop's price reached by a change of the pool
-  (`auto::reached_armed`, then `auto::fire` with the answer), an order's
-  time come (`lib.rs::due`). Never on a timer: the person changes the switch
-  in the host's settings, of which no plugin is told, so the plugin learns
-  it where it needs it.
+  SENT BY ITSELF: an armed stop's price reached, at a change of the pool or
+  where its market's picture becomes live (`auto::reached_armed`, then
+  `auto::fire` with the answer), an order's time come (`lib.rs::due`).
+  Never on a timer: the person changes the switch in the host's settings,
+  of which no plugin is told, so the plugin learns it where it needs it.
   - ON: as below. What a record permits is sent by itself.
   - OFF (or never asked, or the call failed: a failure is not a yes):
     NOTHING is sent by itself, IN A VIEW'S CALL EITHER. A host signs
@@ -253,6 +253,41 @@ confirmed by the owner 2026-12-18). What changed here on that day:
     price by that pool is sent in the press, within its worst price. (A
     view draws "Stop reached" from the same held pool: the press acts on
     what the person sees.)
+  - AN ARMED STOP IS LOOKED AT AT THE MOMENT THIS DEVICE BEGINS TO WATCH IT
+    WITH A LIVE PICTURE (2026-12-26), exactly as at a change of the pool.
+    ONE FUNCTION finds a stop past its price (`lib.rs::look`: noted; then
+    `send_reached`: the host asked at that moment, `auto::fire`), and it is
+    called at each such moment:
+    - a `poolChanged` of the market arrived;
+    - THE MARKET'S PICTURE BECAME LIVE (the app's opening, a market opened
+      later, a connection that came back);
+    - THE PERSON PLACED THE STOP in a market that is live already (the
+      usual case: the form is on the market's page): switch on, its take
+      leaves IN THE PLACING CALL, within its worst price; off, the row asks
+      at once. A stop that is already past its price is NOT refused;
+    - THE DEVICE'S RECORDS WERE READ while the market is live already
+      (another person signed in on the app as it runs, and a view shows
+      their market, so no new answer comes for it). Followed up on its own,
+      as after a change of the pool: whoever asked for the records does not
+      wait for a take;
+    - the person allowed sending by itself (`allow_auto`, above).
+    So a stop past its price is never left for the pool's next change. A
+    market that is not held, or held and not live, is not acted on, and the
+    host is not asked.
+    LIVE IS: THE NODE FOLLOWS THE MARKET AND A BLOCK HAS FOLLOWED THE ANSWER
+    THAT MADE THE PICTURE (`picture::Open::live`, `awaits_block`). At the
+    answer itself nothing is looked at: until a block follows, `followed`
+    is the host library's word alone, and a node that answers and does not
+    follow ends the stream right after its answer (what is held then is a
+    snapshot, and no stop goes by it). So becoming live costs one block at
+    the most, and the look there goes by the pool AS OF THE BLOCK JUST
+    HEARD, as a change of the pool does. Every answer makes the market anew
+    (the one subscription is opened anew whenever a part is added), so that
+    look is made again after each; a stop that is `SENT` is not armed and
+    is not sent again by it. THE WINDOW ACCEPTED FOR THE PRESS (above) holds
+    for the placing call and for the records read as well: they go by the
+    pool as the live picture holds it, which is older than a block where a
+    connection has gone quiet and the host library has not yet noticed.
   - There is no branch for a host without the call: the plugin imports it.
 - The test-only door (`auto::grant_for_tests`, the `permission` argument of
   the pure rules) is gone.
@@ -536,7 +571,12 @@ confirmed by the owner 2026-12-18). What changed here on that day:
 - A stop fires at most once and only on the device that armed it, and only
   while that device has a live picture of the market; it compares
   `poolChanged`'s X and Y exactly, never `px`. It is NOT checked against a
-  snapshot (a read, a first answer): only a `poolChanged` event fires it.
+  snapshot (a read, an answer no block has followed). It is checked by ONE
+  function (`lib.rs::look`; the bullet of 2026-12-26 above): when a
+  `poolChanged` event arrives, and at every moment this device begins to
+  watch it with a live picture (the first block that follows the answer
+  that made the market's picture, the placing call, the records read, the
+  press that allows).
 - WHAT THE TWO HOSTS DO WITH IT ON THIS TREE (read in their code, and
   played by the tests' hosts as `Gate`; plugin.schema LIMIT (ii) leaves the
   signing "open in that write-up"):

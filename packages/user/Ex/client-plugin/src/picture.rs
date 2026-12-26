@@ -680,6 +680,12 @@ pub struct Open {
     /// The time of the last pool change HEARD (event 1). 0: none since the load.
     pub pool_time: u32,
     pub followed: bool,
+    /// A SUBSCRIPTION'S ANSWER MADE THIS MARKET AND NO BLOCK HAS FOLLOWED IT
+    /// YET (`lib.rs::take`). Until one does, `followed` is the host
+    /// library's word alone: a node that answers and does not follow ends
+    /// the stream right after its answer. With the first block that follows
+    /// the picture HAS BECOME LIVE ([`Open::live`]).
+    pub awaits_block: bool,
     pub market: MarketP,
     pub max_levels: u32,
     /// The least take, atoms (`ex_model::math::least_take`), and the quote
@@ -777,6 +783,13 @@ fn keep<T>(series: &mut BTreeMap<u32, T>) {
 }
 
 impl Open {
+    /// LIVE, AS A STOP GOES BY IT: the node follows the market, and a block
+    /// has followed the answer that made this picture of it. (What a view
+    /// says "not live" from is `followed` alone.)
+    pub fn live(&self) -> bool {
+        self.followed && !self.awaits_block
+    }
+
     /// Events 1 and 3 carry the block's time: a pool point and a candle
     /// are of the interval that time is in. No clock of the device.
     pub fn apply(&mut self, block: u32, e: &Ev) {
