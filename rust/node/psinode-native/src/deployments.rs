@@ -504,7 +504,11 @@ fn apply(db: &Database, previous: Hash, accounts: &BTreeSet<u64>) -> Result<Hash
 /// the store's failure ([`Error::Storage`]), which a node that produces
 /// and one that follows both stop on, with the block neither produced nor
 /// marked. A store with no room keeps its own kind.
-fn own(error: Error) -> Error {
+///
+/// The fork database gives the same class to a state of this node's own
+/// store that is not the state of its head
+/// (`fork_db::check_own_deployment_head`).
+pub(crate) fn own(error: Error) -> Error {
     match error {
         Error::Other(text) => Error::Storage(format!("deployment tree: {}", &*text)),
         Error::Storage(text) => Error::Storage(format!("deployment tree: {text}")),

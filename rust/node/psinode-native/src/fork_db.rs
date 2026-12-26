@@ -181,6 +181,11 @@ impl std::fmt::Display for ProducerSet {
 /// id is that header's, and the root row of the state's tree names that
 /// root. The root row is all that is compared: the tree's other rows are
 /// not walked here.
+///
+/// WHOSE FAULT A FAILURE IS depends on whose bytes the state is. Here it
+/// is a plain refusal, which is right for a state made of another's bytes:
+/// a snapshot that is loaded, from a peer or from a file. A state of this
+/// node's own store is asked through [`check_own_deployment_head`].
 pub fn check_deployment_head(db: &Database, head: &BlockInfo) -> Result<()> {
     let root = crate::header_validation::deployment_root(&head.header)?;
     check(
@@ -188,6 +193,17 @@ pub fn check_deployment_head(db: &Database, head: &BlockInfo) -> Result<()> {
         "deployment header differs from head id",
     )?;
     crate::deployments::check_root(db, root)
+}
+
+/// [`check_deployment_head`] of a state of this node's own store: what the
+/// store has for a block it executed or took. Nobody else wrote that
+/// state, so one that fails the check is damage to this node's own state,
+/// whoever made the node look at it (a peer's signature of the state, a
+/// commit a peer's message began, a peer that asks for a snapshot): it is
+/// the store's failure ([`Error::Storage`]). A node does not start with
+/// such a head, and stops on one it meets while it runs.
+fn check_own_deployment_head(db: &Database, head: &BlockInfo) -> Result<()> {
+    check_deployment_head(db, head).map_err(crate::deployments::own)
 }
 
 fn read_status(db: &Database) -> Result<Option<StatusRow>> {
@@ -429,7 +445,8 @@ impl BlockHeaderState {
         // Reads the active producer set from the database
         let db = Database::new(system_context.shared_database.clone(), revision.clone());
         let _session = db.start_read()?;
-        check_deployment_head(&db, &info)?;
+        // (Every caller passes a state of this node's own store.)
+        check_own_deployment_head(&db, &info)?;
         let mut result = BlockHeaderState {
             info,
             revision: Some(revision),
@@ -1896,7 +1913,11 @@ impl ForkDb {
                 while let Some(rev) = revision {
                     // Initialize state
                     let info = this.read_head(&rev)?;
-                    crate::header_validation::deployment_root(&info.header)?;
+                    // A stored head without the root is no state this
+                    // node made: the store's failure, as the check of
+                    // the state is that follows (`from_revision`).
+                    crate::header_validation::deployment_root(&info.header)
+                        .map_err(crate::deployments::own)?;
                     let id = info.blockId;
                     let num = info.header.blockNum;
                     let previous = info.header.previous;
@@ -4256,10 +4277,29 @@ impl ForkDb {
             .is_some())
     }
 
+    /// The status row of a state of this node's own store (`revision`:
+    /// what the store has for a block), with the state held to the head
+    /// the row names. A state that fails that is the store's failure
+    /// ([`check_own_deployment_head`]).
     fn get_status(&self, revision: Option<ConstRevisionPtr>) -> Result<StatusRow> {
         let Some(revision) = revision else {
             return Err(Error::msg("Missing revision for state signature"));
         };
+        self.status_held(revision, check_own_deployment_head)
+    }
+
+    /// The status row of a state made of another's bytes (a snapshot's
+    /// loader), with the state held to the head the row names. A state
+    /// that fails that is refused ([`check_deployment_head`]).
+    fn taken_status(&self, revision: ConstRevisionPtr) -> Result<StatusRow> {
+        self.status_held(revision, check_deployment_head)
+    }
+
+    fn status_held(
+        &self,
+        revision: ConstRevisionPtr,
+        head_check: fn(&Database, &BlockInfo) -> Result<()>,
+    ) -> Result<StatusRow> {
         // look up active producers
         let db = Database::new(self.system_context.shared_database.clone(), revision);
         let _session = db.start_read()?;
@@ -4270,8 +4310,28 @@ impl ForkDb {
             .head
             .as_ref()
             .ok_or_else(|| Error::msg("StatusRow missing head"))?;
-        check_deployment_head(&db, head)?;
+        head_check(&db, head)?;
         Ok(status)
+    }
+
+    /// [`ForkDb::get_status`] of the stored state of block `id`, where a
+    /// commit or a peer's message has this node look at it. The store's
+    /// failure is remembered as what the store failed under
+    /// ([`ForkDb::store_failed`]: the node stops) before it goes back.
+    fn status_of_stored(
+        &mut self,
+        id: &Checksum256,
+        revision: Option<ConstRevisionPtr>,
+        what: &str,
+    ) -> Result<StatusRow> {
+        let result = self.get_status(revision);
+        if let Err(e @ Error::Storage(_)) = &result {
+            self.store_failed = Some((
+                format!("block {} {}: {what}", get_block_num(id), id_text(id)),
+                e.to_string(),
+            ));
+        }
+        result
     }
 
     fn read_snapshot_row(&self, id: &Checksum256) -> Result<nt::SnapshotRow> {
@@ -4320,7 +4380,7 @@ impl ForkDb {
             .system_context
             .shared_database
             .get_revision(&self.writer, id)?;
-        let status = self.get_status(revision)?;
+        let status = self.status_of_stored(id, revision, "its state was not signed")?;
         let producers = ProducerSet::new(&status.consensus.current.data);
         let mut row = self.read_snapshot_row(id)?;
         let text = status
@@ -4399,7 +4459,11 @@ impl ForkDb {
             self.state_signatures_not_taken += 1;
             return Ok(false);
         }
-        let status = self.get_status(revision.clone())?;
+        let status = self.status_of_stored(
+            id,
+            revision.clone(),
+            "the signature of its state was not checked",
+        )?;
         let revision = revision.expect("checked by get_status");
         let producers = ProducerSet::new(&status.consensus.current.data);
         if producers
