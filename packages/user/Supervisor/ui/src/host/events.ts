@@ -590,8 +590,9 @@ export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers
             open = true;
             // Who everything after is read as, and WHAT THE LISTENERS REGISTERED BY NOW LISTEN FOR, AS A LIST OF
             // ONE FILTER FOR EACH SERVICE: the bits and the kinds of all its listeners OR-ed (`merged`). The node
-            // keeps one filter for a service on a socket (packages/local/XEvents/src/XEvents.cpp:182-183: a
-            // `subscribe` erases the socket's filter for the service, then adds the one it was sent), so two
+            // keeps one filter for a service on a socket (packages/local/XEvents/src/XEvents.cpp, where a
+            // message's `subscribe` is done: it erases the socket's filter for the service, then adds the one
+            // it was sent), so two
             // filters for one service, in this list or in a later message, would leave only the last and end
             // what the other was for: the block event, with which the host knows the head, among them. Whoever
             // listens to more REGISTERS (`register`); nothing else sends a `subscribe`.
