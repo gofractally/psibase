@@ -303,8 +303,9 @@ pub struct ChangedSeen {
 psibase_client_plugin::table!(ChangedSeen as "ChangedKey", persistent, (String, String), |row| (row.account.clone(), row.app.clone()));
 
 /// HOW MANY KEYS ONE APP'S PLUGIN HAS MADE THIS DEVICE REMEMBER. `key_of`
-/// is open to every app's plugin for any account, and remembers what it
-/// first reads; this bounds what one app can make it keep.
+/// answers every app's plugin about its own app, for any account, and
+/// remembers what it first reads; this bounds what one app can make it
+/// keep.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct AskedBy {
     pub app: String,
@@ -924,8 +925,13 @@ interface! {
         /// published first-contact key, which needs nobody online and no
         /// row of the app's. The device remembers the published keys it
         /// used (the account's, the app's); one that differs is answered
-        /// [`key_state::CHANGED`] with no key. For ANY app's plugin, as
-        /// the signed-in account; asks nobody anything.
+        /// [`key_state::CHANGED`] with no key. For ANY app's plugin ABOUT
+        /// ITS OWN APP (`app` must be the app whose plugin or view calls,
+        /// as for [`key_reply`]), and for the directory's own view about
+        /// any app. Anybody else is refused, before anything is read or
+        /// remembered: what this device holds for an app is told to no
+        /// other app's plugin. As the signed-in account; asks nobody
+        /// anything.
         fn key_of(account: String, app: String) -> KeyOf;
 
         /// THE ASK'S TWO VALUES, HANDED OVER BY THE APP THAT CARRIES THEM
@@ -957,6 +963,11 @@ interface! {
         /// remembered from now on. False: they did not, or nothing had
         /// changed. A client that cannot ask answers its own refusal, and
         /// nothing is adopted: no plugin can adopt a key by itself.
+        /// ASKED BY THE APP ITSELF (`app` must be the app whose plugin or
+        /// view calls) and by the directory's own view, and by nobody
+        /// else: no plugin has the person asked about a key in another
+        /// app's name. (The ACCOUNT's own key, which every app seals by,
+        /// is asked about by whichever of them finds it changed.)
         fn review_key(account: String, app: String) -> bool;
 
         /// FOR THE ACCOUNT'S OWN PANEL (the dock, as this directory's

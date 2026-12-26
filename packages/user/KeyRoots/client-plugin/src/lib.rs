@@ -1,12 +1,14 @@
 //! The key roots directory's client plugin: `key-roots`'s
 //! `/client/client-plugin.wasm`.
 //!
-//! For any app's plugin: what to seal to for an account in an app
-//! (`key_of`), and, until the roots are removed, what the directory says
-//! of some account names (`roots_of`). It asks its own service (the query
-//! is answered to any signed-in account). It keeps ONE thing on the
-//! device: the published key it has used for an account, so that a key
-//! that changes is shown to the person and not adopted (`review_key`). What an
+//! For any app's plugin: what to seal to for an account IN ITS OWN APP
+//! (`key_of`: an app's plugin is answered for its own app, the directory's
+//! own view for any; `asked_about`), and, until the roots are removed, what
+//! the directory says of some account names (`roots_of`). It asks its own
+//! service (the query is answered to any signed-in account). It keeps ONE
+//! thing on the device: the published key it has used for an account, so
+//! that a key that changes is shown to the person and not adopted
+//! (`review_key`, which is asked by the same two and nobody else). What an
 //! app makes of an entry (the peer's key in the app, a note sealed to it)
 //! is pure code in the interface crate; the private half is the host's
 //! (`host::app_decap`, `host::app_sign`: the vault does it).
@@ -274,6 +276,21 @@ fn own_view_only() -> Result<()> {
     } else {
         Err(Error::new(
             "only the account's own panel opens a live query of the key roots directory",
+        ))
+    }
+}
+
+/// WHO IS ANSWERED ABOUT AN APP (`key_of`, `review_key`): THE APP ITSELF, its plugin or its view, about its own
+/// app (as `key_reply` holds it); and the directory's own view about any (the account's panel; a person's own call
+/// in a terminal). Asked FIRST, before the node or a table is read: another app's plugin learns nothing of what this
+/// device holds for the app, makes it remember nothing there, and has the person asked nothing in the app's name.
+fn asked_about(app: &str) -> Result<()> {
+    let sender = host::sender();
+    if is_own_view(&sender) || (api::asking_app(&sender) == app && api::number_of(app).is_some()) {
+        Ok(())
+    } else {
+        Err(Error::new(
+            "an app's plugin is answered for its own app: the app is the one whose plugin calls",
         ))
     }
 }
@@ -721,6 +738,7 @@ impl KeyRoots {
 
 impl ApiHandler for KeyRoots {
     async fn key_of(&self, account: String, app: String) -> Result<KeyOf> {
+        asked_about(&app)?;
         let read = account_now(&account, &app).await?;
         let (accounts, apps) = (Table::<Remembered>::new(), Table::<RememberedApp>::new());
         let key = (account.clone(), app.clone());
@@ -830,7 +848,7 @@ impl ApiHandler for KeyRoots {
         picture::looked(&(account.clone(), String::new()), &read);
         picture::looked(&key, &read);
         // THE ASK rides while the key is the first-contact child: for the app whose plugin asks about its own app,
-        // about somebody else.
+        // about somebody else. (The directory's own view, asking about an app, is given none.)
         let by = api::asking_app(&host::sender()).to_string();
         if answer.state == key_state::KEY
             && answer.kind == api::key_kind::FIRST_CONTACT
@@ -882,6 +900,7 @@ impl ApiHandler for KeyRoots {
     }
 
     async fn review_key(&self, account: String, app: String) -> Result<bool> {
+        asked_about(&app)?;
         let read = account_now(&account, &app).await?;
         picture::looked(&(account.clone(), String::new()), &read);
         picture::looked(&(account.clone(), app.clone()), &read);

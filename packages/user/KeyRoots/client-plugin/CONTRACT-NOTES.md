@@ -19,6 +19,26 @@ roots directory"; nothing is read or subscribed to for them.
 `adopt_key(account, app, now)` and `dismiss_key(account, app, now)` are
 unchanged: calls of the same view, each a press of the person.
 
+`key_of(account, app)` and `review_key(account, app)` are for THE APP
+ITSELF and for the directory's own view. `app` must be the app whose plugin
+or view calls (the rule `key_reply` has: `asking_app` of the request's
+sender); or the sender is `key-roots/view`, which may name any app (the
+account's panel, and a person's own call in a terminal, which is sent as
+that view). Anybody else is refused with "an app's plugin is answered for
+its own app: the app is the one whose plugin calls", FIRST: the node is not
+read, no table is read or written, and the person is asked nothing. So what
+this device holds for an app (the key in use there, the account's own
+answer) is told to no other app's plugin, no other app's plugin makes the
+device remember anything there, and no plugin has the person asked about a
+key in another app's name.
+
+THE ACCOUNT'S OWN KEY is one row for every app (`AccountKey`): an app
+asking about its own app is answered `changed` where that key changed, and
+`review_key` asks the person about it, whichever app finds it.
+
+`roots_of` is open to every plugin: it reads the chain and says nothing of
+this device.
+
 ## The schema
 
 Published as `api/schema.bin` (what queries are prepared against;
@@ -278,7 +298,8 @@ Today Home calls `changed_keys` once and again 4 s after start
 ## One-shot on purpose
 
 - `key_of`, `key_reply`, `review_key`, `roots_of`: an app's plugin asks
-  when it seals or opens something.
+  when it seals or opens something (the first three about its own app
+  only: "Who may ask").
 - `changed_keys`: kept as it was (every noted key is read now, a key that
   cannot be read is left out in silence). What it finds is also what the
   open live queries say from then on.
