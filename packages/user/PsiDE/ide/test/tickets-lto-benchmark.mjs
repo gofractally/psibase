@@ -9,9 +9,10 @@ import { strict as assert } from "node:assert";
 import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
-import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { fullTree, compareFiles, pack, parseJobs } from "./tickets-benchmark-files.mjs";
 
 const [sdkArg, destArg, which, ...extra] = process.argv.slice(2);
 assert(
@@ -91,24 +92,6 @@ async function cli(lang) {
   assert(hash, "Missing clpsi release fingerprint");
   console.log(lang, "clpsi", ms, "ms", hash);
   await save(join(dir, "cli.json"), { ms, hash });
-}
-
-// The editor's release container has fixed metadata. Repack clpsi's directory
-// independently and compare the whole ZIP in addition to each uncompressed file.
-async function pack(files) {
-  await import(pathToFileURL(join(sdk, "sdk/jszip.js")).href);
-  const zip = new globalThis.JSZip();
-  for (const path of [...files.keys()].sort())
-    zip.file(path, files.get(path), {
-      date: new Date("2000-01-01T00:00:00Z"),
-      createFolders: false,
-      unixPermissions: 0o100644,
-    });
-  return zip.generateAsync({
-    type: "nodebuffer",
-    compression: "STORE",
-    platform: "UNIX",
-  });
 }
 
 async function browser(lang) {
@@ -210,25 +193,16 @@ async function browser(lang) {
   }
 }
 
-// Avoid the project importer's ignore list when inspecting generated files.
-async function fullTree(root, prefix = "", result = new Map()) {
-  for (const entry of await readdir(join(root, prefix), {
-    withFileTypes: true,
-  })) {
-    const name = prefix + entry.name;
-    if (entry.isDirectory()) await fullTree(root, name + "/", result);
-    else {
-      assert(entry.isFile(), name);
-      result.set(name, await readFile(join(root, name)));
-    }
-  }
-  return result;
-}
-
 // The scheduler prints its cap for each parallel batch. This is a limit,
 // not the number of workers actively compiling throughout the measurement.
 async function parallelism(logPath) {
   const log = await readFile(logPath, "utf8");
+  const jobs = parseJobs(log);
+  if (jobs) return {
+    workerLimit: jobs.limit,
+    peak: jobs.peak,
+    serialFallback: jobs.fallbacks > 0,
+  };
   const limits = [...log.matchAll(/Up to (\d+) compiler workers/g)];
   return {
     workerLimit: Math.max(1, ...limits.map((match) => Number(match[1]))),
@@ -242,14 +216,7 @@ async function compare(lang) {
     b = await fullTree(join(dir, "browser"));
   const cliData = JSON.parse(await readFile(join(dir, "cli.json")));
   const browserData = JSON.parse(await readFile(join(dir, "browser.json")));
-  const mismatches = [...new Set([...a.keys(), ...b.keys()])]
-    .sort()
-    .filter((k) => !a.has(k) || !b.has(k) || !a.get(k).equals(b.get(k)));
-  assert.deepEqual(
-    mismatches,
-    [],
-    "Mismatched files: " + mismatches.join(", "),
-  );
+  compareFiles(a, b);
   const source = await fullTree(join(dir, "project"));
   for (const [key, bytes] of source)
     assert(
@@ -260,7 +227,7 @@ async function compare(lang) {
   const release = await fingerprint(a);
   assert.equal(release, await fingerprint(b));
   assert.equal(release, cliData.hash);
-  const cliZip = await pack(a),
+  const cliZip = await pack(sdk, a),
     browserZip = await readFile(join(dir, "browser.zip"));
   await writeFile(join(dir, "cli.zip"), cliZip);
   assert(cliZip.equals(browserZip), "Canonical ZIP containers differ");

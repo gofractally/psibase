@@ -169,6 +169,30 @@ Use a separate output directory and set `PSIDE_TEST_ENGINE=webkit` to repeat the
 
 The destination must be new. The runner records clean build times, worker counts, module sizes, hashes and complete releases. It compares every file from the editor and clpsi, then packs the CLI folder with the editor’s fixed ZIP settings and checks that archive against the browser download. Use each kit’s own matching lock when measuring changes to the compiler. Compare the application sources separately from the SDK pin.
 
+## Parallel builds and verification in clpsi
+
+Run these commands inside the prepared `ide` directory. Omit `-j` to let clpsi choose a worker limit. Set `-j 1` for serial execution or pass `--jobs N` to select an explicit limit from 1 to 256.
+
+```sh
+./bin/clpsi pside build examples/tickets --sdk "$PWD" --out ../tickets
+./bin/clpsi pside build examples/tickets --clean -j 4 --sdk "$PWD" --out ../tickets-clean
+./bin/clpsi pside verify ../tickets-clean --sdk "$PWD" -j 8 --report json
+```
+
+Automatic selection caps the number of available CPUs at 12, reserves 2 GiB of available memory and budgets another 3 GiB per job. It uses one job when it cannot determine memory availability. An explicit override bypasses this estimate. Use a lower limit when memory is tight.
+
+For Cargo projects, `limit` is the maximum number of simultaneous jobs. `peak` counts concurrently dispatched compiler and optimizer calls, excluding cache hits. `fallbacks` counts failed worker dispatches that were retried locally. These fields are also under `jobs` in the verification JSON. Each worker receives a private virtual filesystem. Only the parent writes cache entries or release files. An older SDK without the restricted worker protocol uses serial mode by default.
+
+A job can start once its dependencies finish. Tickets generates schemas from the first API pass. Its servers can link while the API recompiles with these schemas. The plugin and CLI wait for that second pass. Even on a many-core host this graph has at most five simultaneous final targets. Single-threaded linkers and a stable output order preserve release bytes. Verification bypasses the compiler cache at every setting.
+
+To reproduce the worker benchmark, export both browser releases with the LTO comparison above. Then run the benchmark on the same projects. These results include elapsed time, observed concurrency, release hashes and, on macOS and Linux, sampled peak RSS for the Node compiler process.
+
+```sh
+node test/tickets-jobs-benchmark.mjs "$PWD" ../tickets-results ../tickets-jobs
+```
+
+Use `--jobs 1,2,4,8,12,18,auto`, `--languages rust,cpp` or `--modes build,verify` to select subsets. The runner works serially by default. Point it at the same output directory to reuse matching completed cases after an interruption.
+
 ## Compiler cache
 
 Builds and AI build/test tools reuse successful compiler outputs across sessions. The log shows hits and misses. Keys include the verified SDK, command, environment and relevant inputs. Rust tracks files actually read, including macro inputs, plus file sizes observed through metadata and the set of available project and generated paths. C++ keys include all mounted sources and headers. The optimizer uses the linked module bytes. The worker also keeps the last service build in memory for UI-only changes.

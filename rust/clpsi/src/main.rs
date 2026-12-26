@@ -40,6 +40,7 @@ mod pside_agent;
 mod pside_build;
 mod pside_deploy;
 mod pside_deps;
+mod pside_jobs;
 mod pside_ui;
 mod pside_verify;
 mod reflect;

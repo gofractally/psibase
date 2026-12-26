@@ -25,6 +25,8 @@ struct Args {
     /// Absolute path to your trusted local PsiDE installation.
     #[arg(long, env = "CLPSI_PSIDE_SDK")]
     sdk: PathBuf,
+    #[command(flatten)]
+    jobs: super::pside_jobs::Jobs,
     /// Show full per-file results as JSON.
     #[arg(long, default_value = "text", value_parser=["json","text"])]
     report: String,
@@ -149,6 +151,7 @@ fn command(args: &Args, executable: &Path) -> Result<Command> {
         .current_dir(&sdk)
         .stdin(Stdio::null())
         .arg("--permission");
+    args.jobs.configure(&mut child, &sdk)?;
     for path in std::iter::once(&sdk).chain(bundle.iter()) {
         let name = path
             .to_str()
@@ -229,6 +232,14 @@ pub(super) fn run(words: &[String]) -> Result<()> {
         if let Some(summary) = report["summary"].as_str() {
             println!("{}", clean(summary));
         }
+        let jobs = &report["jobs"];
+        if let (Some(limit), Some(peak), Some(fallbacks)) = (
+            jobs["limit"].as_u64(),
+            jobs["peak"].as_u64(),
+            jobs["fallbacks"].as_u64(),
+        ) {
+            println!("Compiler jobs  limit {limit} · peak {peak} · fallbacks {fallbacks}");
+        }
         for key in [
             "status", "account", "sdk", "source", "release", "bundle", "cid",
         ] {
@@ -267,6 +278,20 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn accepts_bounded_job_limits_and_documents_short_option() {
+        let parse =
+            |flag: &str| Args::try_parse_from(["verify", "bundle.zip", "--sdk", "/sdk", flag]);
+        for flag in ["-j1", "--jobs=18", "-j256"] {
+            assert!(parse(flag).is_ok());
+        }
+        for flag in ["-j0", "--jobs=-1", "-j257", "--jobs=auto", "--jobs"] {
+            assert!(parse(flag).is_err());
+        }
+        let help = parse("--help").err().unwrap().to_string();
+        assert!(help.contains("-j, --jobs <N>"));
+    }
+
+    #[test]
     fn only_explicit_success_is_accepted() {
         let h = "a".repeat(64);
         let mut verified = json!({"ok":true,"status":"verified","errors":[],"source":h,"release":h,"sdk":h,"bundle":h,
@@ -291,6 +316,7 @@ mod tests {
             bundle: "@tickets".into(),
             network: None,
             sdk: "/trusted".into(),
+            jobs: Default::default(),
             report: "json".into(),
         };
         assert!(remote(&args).is_err());

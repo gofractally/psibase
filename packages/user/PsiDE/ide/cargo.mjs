@@ -153,8 +153,14 @@ async function compileCargo(project, log, attempt, cache) {
   }
   log("Schema  " + schemas.size + " records from Rust types");
   driver.nextPass();
-  await driver.compile(account + "-client-api");
-  const outputs = await driver.batch(Object.entries(modules), async ([name, path]) => {
+  // The client targets need the regenerated API. The server wrappers
+  // only need their own published rlibs and can start immediately.
+  const api = [account + "-client-api", null];
+  const [, ...outputs] = await driver.batch([api, ...Object.entries(modules)], async ([name, path]) => {
+    if (!path) {
+      await driver.compile(name);
+      return;
+    }
     let code;
     if (path.startsWith("server/")) {
       let linked;
@@ -196,7 +202,7 @@ async function compileCargo(project, log, attempt, cache) {
     verifySchemas(wasm, records);
     log("Wasm  " + path + " · " + wasm.length + " bytes");
     return [path, wasm];
-  });
+  }, ([, path]) => path && !path.startsWith("server/") ? [api] : []);
   for (const [path, wasm] of outputs) files.set(path, wasm);
   return { files, schemas };
 }

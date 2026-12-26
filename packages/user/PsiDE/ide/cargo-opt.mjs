@@ -1,5 +1,6 @@
 // The version and feature list follow cargo-psibase's optimize() in
 // rust/cargo-psibase/src/main.rs. Changing optimizers changes service bytes.
+import { buildThreads, compilerTask, isolatedJob } from "./build-jobs.mjs";
 import { MemFS } from "./sdk/rust/fs.mjs";
 import { WASI, ExitError } from "./sdk/rust/wasi.mjs";
 import { bytes } from "./sdk/input.mjs";
@@ -75,7 +76,20 @@ async function tool() {
   return compiler;
 }
 
-export async function optimizeService(input) {
+export function optimizeService(input) {
+  return compilerTask(async () => {
+    // The worker receives no parent environment or thread budget. It
+    // invokes the single-core Binaryen pass locally and cannot spawn.
+    if (globalThis.process?.versions?.node && buildThreads() > 1) {
+      const result = await isolatedJob({kind:"optimize", input});
+      if (result?.error) throw Error(result.error);
+      if (result) return result.data;
+    }
+    return optimizeHere(input);
+  });
+}
+
+async function optimizeHere(input) {
   if (!(input instanceof Uint8Array) || input.length < 8)
     throw Error("Expected a linked service module.");
   optimizer ??= tool().catch((error) => {

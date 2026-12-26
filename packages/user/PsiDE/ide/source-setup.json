@@ -3,8 +3,8 @@
   "algorithm": "sha256",
   "files": {
     "bin/clpsi": {
-      "bytes": 21472288,
-      "sha256": "45ad2bdbf4caa18ee651d546db60101613d00e3fdf0759524e5160a967604f86"
+      "bytes": 21418848,
+      "sha256": "693bf79c22e678079120fae8889a02bb1578a69a46d6e95e88ab92043a930e26"
     },
     "bin/vault.wasm": {
       "bytes": 710617,
@@ -64,7 +64,7 @@
     },
     "sdk/cargo.lock": {
       "bytes": 161,
-      "sha256": "f4e3e1cc9bd8453dec432c6ef926ae9c72579f021788dd98f925bc503c308b1c"
+      "sha256": "207ea1b2f7b9058a133fc90eafaec4a619e785195dd06868805e442f20b73556"
     },
     "sdk/cargo/app-rust.json": {
       "bytes": 12854,
@@ -1792,7 +1792,7 @@
     },
     "sdk/self.lock": {
       "bytes": 160,
-      "sha256": "2dbf6ec08f301ab17ee854645f42fc82df489bdb8d29dea281051976994f5c2c"
+      "sha256": "c23de3689e1fc717215a1e3be21a3a93124f23d9fa6beca66da00aba41ebe253"
     },
     "sdk/store-rust/0710f3f1958e7154a2846a24c55cc735ecbd35c49333989212930f6cad2bd2b6": {
       "bytes": 9385106,

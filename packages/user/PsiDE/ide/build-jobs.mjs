@@ -10,11 +10,23 @@ export function threadLimit(value, device = globalThis.navigator) {
   return memory >= 4 || cores >= 8 ? 2 : 1;
 }
 
+// clpsi grants worker startup only to SDKs that implement this restricted host.
+export const compilerWorkerProtocol = 1;
+
+// The browser setting stays capped at four. A trusted CLI launcher computes
+// its own CPU and memory budget and passes a canonical positive integer.
+export function cliThreadLimit(value) {
+  return /^[1-9][0-9]{0,2}$/.test(String(value)) && Number(value) <= 256
+    ? Number(value) : 1;
+}
+
 let requested;
 export function setBuildThreads(value) { requested = threadLimit(value); }
 export function buildThreads() {
   const cli = globalThis.process?.versions?.node;
-  return requested ?? threadLimit(cli ? globalThis.process.env.PSIDE_BUILD_THREADS ?? "1" : "auto");
+  return requested ?? (cli
+    ? cliThreadLimit(globalThis.process.env.PSIDE_BUILD_THREADS)
+    : threadLimit("auto"));
 }
 
 // Resolve local crate edges before issuing any commands. No closure may read
@@ -24,7 +36,7 @@ export async function schedule(items, width, needs, start) {
   if (pending.size !== items.length) throw Error("Duplicate compiler target");
   const edges = items.map(item => needs(item).filter(dep => pending.has(dep)));
   const done = new Set(), running = new Set(), results = new Array(items.length);
-  width = threadLimit(width);
+  width = cliThreadLimit(width);
   while (pending.size || running.size) {
     for (const [item, index] of pending) {
       if (running.size >= width) break;
@@ -49,46 +61,79 @@ export async function schedule(items, width, needs, start) {
   return results;
 }
 
-// SDK inputs live in a synchronous virtual filesystem. Send only plain
-// entries. Recreate lazy files inside the worker without reading their data.
-export async function isolatedRustc(module, job, args, env, output, attempt) {
-  const entries = new Map(), deferred = [];
-  for (const [path, entry] of job.entries) {
-    const desc = Object.getOwnPropertyDescriptor(entry,"data");
-    if (desc?.get) {
-      if (entry.deferredSize === undefined) return null;
-      deferred.push({path, size:entry.deferredSize});
-    } else entries.set(path,entry);
-  }
+// Each CLI invocation has one build. Report actual concurrently dispatched
+// compiler calls, excluding cache hits, waiting dependencies and idle slots.
+let active = 0, peak = 0, fallbacks = 0;
+export function compilerJobs() {
+  return {limit:buildThreads(), peak, fallbacks};
+}
+export async function compilerTask(run) {
+  peak = Math.max(peak, ++active);
+  try { return await run(); }
+  finally { --active; }
+}
+
+async function restrictedWorker(url) {
+  const { Worker } = await import("node:worker_threads");
+  const { fileURLToPath } = await import("node:url");
+  const sdk = fileURLToPath(new URL(".", url));
+  if (sdk.includes("*")) throw Error("Unsupported SDK directory");
+  // execArgv: [] drops Node's permission model. Workers only read the
+  // installed SDK. Project inputs arrive by message, outputs return the
+  // same way. Never inherit the parent's write grants or environment.
+  const execArgv = globalThis.process.permission
+    ? ["--permission", "--allow-fs-read=" + sdk] : [];
+  return new Worker(url, {env:{}, execArgv});
+}
+
+export async function isolatedJob(job) {
   const node = !!globalThis.process?.versions?.node;
-  let worker, response;
+  let worker;
   try {
     const url = new URL("./rustc-job.mjs", import.meta.url);
-    if (node) {
-      const { Worker } = await import("node:worker_threads");
-      worker = new Worker(url, {execArgv:[]});
-    } else {
-      worker = new Worker(url, {type:"module"});
-    }
-    response = await new Promise((resolve, reject) => {
-      const url = new URL("./rustc-job.mjs", import.meta.url);
-    if (node) {
+    worker = node ? await restrictedWorker(url) : new Worker(url, {type:"module"});
+    return await new Promise((resolve, reject) => {
+      if (node) {
         worker.once("message",resolve);
+        worker.once("messageerror", reject);
         worker.once("error",reject);
         worker.once("exit", () => reject(Error("Compiler worker exited")));
       } else {
         worker.onmessage = e => resolve(e.data);
         worker.onmessageerror = worker.onerror = () => reject(Error("Compiler worker unavailable"));
       }
-      worker.postMessage({module,entries,deferred,args,env,output});
+      worker.postMessage(job);
     });
-  } catch {
-    // Some engines lack nested workers or cannot clone a Wasm module.
+  } catch (error) {
+    // Never hide a CLI configuration error behind a successful serial build.
+    if (node && globalThis.process.permission)
+      throw Error("Could not start restricted compiler worker: " + error.message, {cause:error});
+    ++fallbacks;
     return null;
   } finally {
-    worker?.terminate();
+    await worker?.terminate();
   }
+}
+
+// SDK inputs live in a synchronous virtual filesystem. Preserve lazy
+// mounts and trace actual reads in the worker, not during structured clone.
+export async function isolatedRustc(module, job, args, env, output, attempt, tracing) {
+  const entries = new Map(), deferred = [], observed = [];
+  for (const [path, entry] of job.entries) {
+    const desc = Object.getOwnPropertyDescriptor(entry,"data");
+    if (desc?.get && entry.deferredSize !== undefined) {
+      deferred.push({path, size:entry.deferredSize});
+    } else if (desc?.get) {
+      const data = tracing?.snapshot(path);
+      if (!data) { ++fallbacks; return null; }
+      observed.push(path);
+      entries.set(path, {kind:"file", data, mtime_ns:entry.mtime_ns});
+    } else entries.set(path,entry);
+  }
+  const response = await isolatedJob({kind:"rust",module,entries,deferred,observed,args,env,output});
+  if (!response) return null;
   if (response.missing) attempt.missing ??= response.missing;
   if (response.error) throw Error(response.error);
+  if (tracing) tracing.report(response.reads, response.stats);
   return response.data;
 }

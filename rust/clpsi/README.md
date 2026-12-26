@@ -769,6 +769,32 @@ the notice then, before that key goes anywhere. A broker process does the same a
 terminal's key, for a word that did not reach it. And either reads the file where a
 transaction reaches the key: nothing is signed for a session that is over.
 
+## Parallel application builds and verification
+
+From a prepared PsiDE SDK directory with Node 22.13 or later, choose a new
+output directory outside the project. Both commands accept `-j N` or
+`--jobs N` to cap concurrent compiler jobs. Omit the option for automatic
+selection.
+
+```sh
+./bin/clpsi pside build examples/tickets --sdk "$PWD" --out ../tickets-release
+./bin/clpsi pside verify ../tickets-release --sdk "$PWD" -j 4 --report json
+```
+
+Automatic selection uses up to 12 available CPUs. It reserves 2 GiB of
+available memory and budgets 3 GiB per job, with a minimum of one. If memory
+information is unavailable it uses one. An explicit limit from 1 through 256
+overrides this estimate. The compiler starts only jobs whose dependencies
+are ready, so a higher limit may have no effect. The verification report
+includes `jobs.limit`, `jobs.peak` and `jobs.fallbacks` for SDKs with job
+reporting.
+
+Use `-j 1` to run serially or `--clean` on a build to bypass the compiler
+cache. Verification always rebuilds cleanly. Older SDKs without support
+for restricted compiler workers run serially and reject explicit limits
+above one. The SDK and project locks determine release contents. The
+worker count is a local execution setting.
+
 ## Measure data efficiency
 
 Run a project in the local Home preview. Open **Data efficiency** to inspect the session and download JSON. The Test chain panel also reports the service operations in a scripted replay. Its bundled Tickets scenario uses a fixed reference build. Use the project preview to measure changes to your own compiled code.

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { compilerJobs } from "./build-jobs.mjs";
 import { basename, join, resolve, sep } from "node:path";
 import { constants } from "node:fs";
 import {
@@ -139,6 +140,7 @@ async function verifyApp(path, opts) {
       files: [],
     };
   }
+  result.jobs = compilerJobs();
   if (opts.report === "json") {
     console.log(JSON.stringify(result));
   } else {
@@ -325,6 +327,8 @@ async function main() {
     clean: checkingRecord || !!v.clean,
     clearCache: !!v["clear-cache"],
   });
+  const {limit, peak, fallbacks} = compilerJobs();
+  console.log(`Compiler jobs  limit ${limit} · peak ${peak} · fallbacks ${fallbacks}`);
   const account = built.account,
     out = withSource(files, built.files);
   const hash = await fingerprint(out);

@@ -2,7 +2,7 @@
 // maintainer's side. Only the checked-in local packages are compiled here.
 // rustc, its nested proc macros and the service linker all run as Wasm.
 import { rustReleaseFlags } from "./rust.mjs";
-import { buildThreads, schedule, isolatedRustc } from "./build-jobs.mjs";
+import { buildThreads, schedule, isolatedRustc, compilerTask } from "./build-jobs.mjs";
 import { MemFS } from "./sdk/rust/fs.mjs";
 import { WASI, ExitError } from "./sdk/rust/wasi.mjs";
 import { bytes } from "./sdk/input.mjs";
@@ -187,7 +187,10 @@ export function compilerVolume(fs, inputs) {
   for (const [path, entry] of fs.entries)
     if (path !== "/out" && !path.startsWith("/out/") &&
         path !== "/tmp" && !path.startsWith("/tmp/"))
-      job.entries.set(path, entry);
+      // Tracking a cache miss installs temporary getters. Concurrent
+      // compilers must never share these mutable file descriptors.
+      job.entries.set(path, entry.kind === "file" &&
+        Object.getOwnPropertyDescriptor(entry, "data")?.writable ? {...entry} : entry);
   for (const path of inputs) job.writeFile(path, fs.readFile(path));
   return job;
 }
@@ -644,24 +647,24 @@ export async function lockedDriver({
     args.push(entry, "-o", output);
     const job = compilerVolume(fs, inputs);
     const env = Object.entries(kv).map((a) => a.join("="));
-    const compile = async () => {
+    const compile = async (tracing) => {
       log("rustc  " + name + " · " + type + (!debugCrates && type === "cdylib" ? " · linker LTO" : ""));
       const module = await (reuseModule
         ? (compiler ??= WebAssembly.compile(compilerBytes))
         : WebAssembly.compile(compilerBytes));
-      let result;
-      try {
-        if (dispatch && width > 1) {
-          result = await isolatedRustc(module, job, args, env, output, attempt);
-          if (!result) {
+      const result = await compilerTask(async () => {
+        try {
+          if (dispatch && width > 1) {
+            const data = await isolatedRustc(module, job, args, env, output, attempt, tracing);
+            if (data) return data;
             if (width > 1) log("Cargo  Compiler workers unavailable. Continuing serially.");
             width = 1;
           }
+          execute(module, job, args, env, true);
+        } catch (e) {
+          throw Error(name + "\n" + e.message, { cause: e });
         }
-        if (!result) execute(module, job, args, env, true);
-      } catch (e) {
-        throw Error(name + "\n" + e.message, { cause: e });
-      }
+      });
       const data = result ?? job.readFile(output);
       failUnless(!attempt.missing && data?.length, "rustc did not produce " + output);
       if (type !== "rlib")

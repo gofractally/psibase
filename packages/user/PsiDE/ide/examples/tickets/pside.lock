@@ -2,5 +2,5 @@
   "format": 1,
   "profile": "pside-cargo",
   "algorithm": "sha256-file-list-v1",
-  "sdk": "886f5916c16fc9d79fa4be1986ad9323f360b4f9588870dad81060364e9c6bbf"
+  "sdk": "5cf375a5865a03aaa8d4ed81c6816fa63f3608d71dbbf00d6145628438576777"
 }

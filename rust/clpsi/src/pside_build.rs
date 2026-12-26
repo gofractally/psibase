@@ -25,6 +25,8 @@ struct Args {
     /// Absolute path to the trusted local PsiDE installation.
     #[arg(long, env = "CLPSI_PSIDE_SDK")]
     sdk: PathBuf,
+    #[command(flatten)]
+    jobs: super::pside_jobs::Jobs,
     /// Bypass the compiler cache for this build. Verify always builds clean.
     #[arg(long)]
     clean: bool,
@@ -347,6 +349,7 @@ fn build(args: Args) -> Result<()> {
         .arg(format!("--allow-fs-read={}", grant(&sdk)?))
         .arg(format!("--allow-fs-read={}", grant(&source)?))
         .arg(format!("--allow-fs-write={}", grant(&staging)?));
+    args.jobs.configure(&mut cmd, &sdk)?;
     let mut clean_build = args.clean;
     if !args.clean || args.clear_cache {
         if let Err(e) = allow_cache(&mut cmd, &sdk, Some(&project)) {
@@ -405,6 +408,21 @@ pub(super) fn run(words: &[String]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn accepts_bounded_job_limits_and_documents_short_option() {
+        let parse = |flag: &str| {
+            Args::try_parse_from(["build", "a", "--out", "out", "--sdk", "/sdk", flag])
+        };
+        for flag in ["-j1", "--jobs=18", "-j256"] {
+            assert!(parse(flag).is_ok());
+        }
+        for flag in ["-j0", "--jobs=-1", "-j257", "--jobs=auto", "--jobs"] {
+            assert!(parse(flag).is_err());
+        }
+        let help = parse("--help").err().unwrap().to_string();
+        assert!(help.contains("-j, --jobs <N>"));
+    }
 
     #[test]
     fn build_cache_is_optional_and_confined() {
@@ -483,6 +501,7 @@ mod tests {
         fs::write(project.join("pside.json"), "{}").unwrap();
         let args = |project: &Path, out: PathBuf| Args {
             sdk: sdk.clone(),
+            jobs: Default::default(),
             project: project.to_path_buf(),
             out,
             clean: false,

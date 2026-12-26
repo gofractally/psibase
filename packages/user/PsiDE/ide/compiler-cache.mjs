@@ -13,6 +13,60 @@ const hex = async (bytes) =>
 const address = (id) =>
   Uint8Array.from(id.match(/../g), (s) => parseInt(s, 16));
 
+// The parent and compiler worker must record the same observations. Sending
+// a copy of a file to a worker is not itself a read by rustc.
+function observeFiles(inputs, required = []) {
+  const descriptors = new Map();
+  for (const [path, file] of inputs) {
+    if (file?.kind !== "file") return;
+    const desc = Object.getOwnPropertyDescriptor(file, "data");
+    if (!desc?.writable || !desc.configurable) return;
+    descriptors.set(path, desc);
+  }
+  const reads = new Set(required), stats = new Set();
+  for (const [path, desc] of descriptors) {
+    const file = inputs.get(path);
+    Object.defineProperty(file, "data", {
+      configurable: true,
+      get() {
+        (file.statOnly ? stats : reads).add(path);
+        return desc.value;
+      },
+      set(data) {
+        desc.value = data;
+      },
+    });
+  }
+  return {
+    snapshot(path) {
+      return descriptors.get(path)?.value;
+    },
+    report(workerReads, workerStats) {
+      for (const [paths, target] of [[workerReads, reads], [workerStats, stats]]) {
+        if (!Array.isArray(paths) || paths.some(p => !descriptors.has(p)))
+          throw Error("Invalid compiler worker dependency report");
+        for (const path of paths) target.add(path);
+      }
+    },
+    finish() {
+      for (const [path, desc] of descriptors)
+        Object.defineProperty(inputs.get(path), "data", desc);
+      return {
+        reads: [...reads].sort(),
+        stats: [...stats].filter(path => !reads.has(path)).sort(),
+      };
+    },
+  };
+}
+
+export function observeWorkerFiles(fs, paths) {
+  const inputs = new Map();
+  for (const path of paths) inputs.set(path, fs.entries.get(path));
+  const observation = observeFiles(inputs);
+  if (!observation) throw Error("Invalid compiler worker input");
+  return observation.finish;
+}
+
 export async function compilerCache(
   { sdk, clearCache, clean },
   log,
@@ -144,35 +198,14 @@ export async function compilerCache(
       miss(name);
       // Includes reads inside procedural macros and include_bytes!(). SDK
       // files have a separate immutable lock and may be lazily mounted.
-      const used = new Set(required);
-      const sizes = new Set();
-      const restore = [];
-      let result;
+      const observation = observeFiles(inputs, required);
+      if (!observation) return compile();
+      let result, paths;
       try {
-        for (const [path, file] of inputs) {
-          const desc = Object.getOwnPropertyDescriptor(file, "data");
-          if (!desc?.writable) return compile();
-          Object.defineProperty(file, "data", {
-            configurable: true,
-            get() {
-              if (file.statOnly) sizes.add(path);
-              else used.add(path);
-              return desc.value;
-            },
-            set(data) {
-              desc.value = data;
-            },
-          });
-          restore.push(() => Object.defineProperty(file, "data", desc));
-        }
-        result = await compile();
+        result = await compile(observation);
       } finally {
-        for (const undo of restore) undo();
+        paths = observation.finish();
       }
-      const paths = {
-        reads: [...used].sort(),
-        stats: [...sizes].filter((path) => !used.has(path)).sort(),
-      };
       await put(await artifact(paths), result);
       await put(index, encode(paths));
       return result;
