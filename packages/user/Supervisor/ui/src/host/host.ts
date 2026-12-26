@@ -3287,7 +3287,7 @@ export class ClientHost {
         if (request.content_type !== GRAPHQL && to?.method !== "POST")
             return this.fail(call.id, failure("host", `the event socket does not carry ${request.content_type}`));
         let query: string | Uint8Array = to ? fromHex(request.body) : new TextDecoder().decode(fromHex(request.body));
-        let queryDoor = to ? { target: to.path, contentType: to.contentType ?? "application/octet-stream" } : undefined;
+        let queryDoor = to ? { target: to.path, contentType: to.contentType ?? PQL } : undefined;
         // GraphQL text for a service that takes pql is compiled here, as for a read (pql.ts): the
         // compiled query goes to `/pql`, and its answer is read back into a GraphQL answer when it comes.
         let compiled: Compiled | undefined;
@@ -3307,7 +3307,7 @@ export class ClientHost {
                         compiled = made;
                         query = made.body;
                         const pql = door(PQL)!;
-                        queryDoor = { target: pql.path, contentType: pql.contentType ?? "application/octet-stream" };
+                        queryDoor = { target: pql.path, contentType: pql.contentType ?? PQL };
                     }
                     start();
                 },

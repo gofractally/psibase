@@ -15,8 +15,8 @@
 //!
 //! THE LOOK AT THE STATUS IS ONE FUNCTION ([`answered`]), AND IT IS THE
 //! RELAY'S FOR EVERY ANSWER, not for a GET alone: what `post`,
-//! `post-graphql-get-json` and `get-ws-ticket` hand back goes through it
-//! too (lib.rs), in the same words.
+//! `post-graphql-get-json`, `post-pql` and `get-ws-ticket` hand back goes
+//! through it too (lib.rs), in the same words.
 
 use crate::bindings::supervisor::bridge::types::BodyTypes;
 use crate::helpers::normalize_endpoint;

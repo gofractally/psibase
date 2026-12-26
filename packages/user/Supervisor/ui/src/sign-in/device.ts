@@ -4,8 +4,9 @@
 // What is kept here is public: account names and the sequence values their
 // keys were derived with. The active private keys are in the vault's key
 // store; owner keys are nowhere.
-import { accountNumberFromString } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
+import { accountName, accountNumberFromString } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
 import { takeUpArrivals } from "../arrived-list";
+import { type AuthRecord, RECORD_PATH, RECORD_TYPE, type RecordKey, recordOf, recordRequest } from "../auth-record";
 import { DOCK_APP, SUPERVISOR_APP } from "../host/origin";
 import { forgetSignedOut } from "../left-list";
 import { markSigned } from "../signed-mark";
@@ -573,12 +574,13 @@ export const forgetAccount = (account: string) =>
 // ----------------------------------------------------- chain records
 
 export interface ChainKey {
+    /** The key: a key of the record as the hex of its DER bytes; a key of a recovery request as the service's text query writes it (PEM, or that hex). */
     key: string;
     seq: bigint;
     /**
-     * What the record answered beside the key for the checker the chain holds with it, AS IT CAME (the keys of a
-     * pending change and of a recovery request are not asked for one). A claim's 8 bytes are made of it in one
-     * place, ../stored-checker.ts; nothing here reads it.
+     * What the record answered beside the key for the checker the chain holds with it, AS IT CAME: the 8 bytes of
+     * the id of that checker's code (the keys of a recovery request are not asked for one). A claim's 8 bytes are
+     * made of it in one place, ../stored-checker.ts; nothing here reads it.
      */
     checker?: unknown;
 }
@@ -602,11 +604,10 @@ export interface ChainRecord {
     recoveryRequests: { id: number; owner: ChainKey; active: ChainKey }[];
 }
 
-const RECORD_FIELDS = `account
-    owner { key seq verifier } active { key seq verifier } partner
-    state stateUntil pauseSeconds freezeSeconds
-    pending { kind owner { key seq } partner pauseSeconds freezeSeconds }
-    recoveryRequests { id owner { key seq } active { key seq } }`;
+// THE RECORD ITSELF IS READ FROM THE SERVICE'S PACKED ANSWER (../auth-record.ts: one prepared query, where `checker`
+// is 8 bytes and a key its DER bytes). What is asked beside it, as text: the recovery requests that wait, which are
+// no member of the record and whose keys carry no checker for these pages.
+const REQUESTS_FIELDS = `recoveryRequests { id owner { key seq } active { key seq } }`;
 
 // A public key however the node writes it (PEM or hex DER), as the hex of
 // its compressed point, so that two spellings of one key compare equal.
@@ -634,61 +635,61 @@ const pointOf = (key: string): string => {
 
 export const sameKey = (a: string, b: string) => pointOf(a) === pointOf(b);
 
-type RawKey = { key: string; seq: string | number; verifier?: unknown };
-const chainKey = (raw: RawKey): ChainKey => ({
-    key: raw.key,
-    seq: BigInt(String(raw.seq)),
-    checker: raw.verifier,
-});
+/** A key of the record: its DER bytes as hex, and beside it what the record answered for its checker, as it came. */
+const chainKey = (raw: RecordKey): ChainKey => ({ key: bytesToHex(raw.key), seq: raw.seq, checker: raw.checker });
+const nameOf = (account: { value: bigint } | null): string | undefined => (account && account.value !== 0n ? accountName(account.value) : undefined);
 
-const toRecord = (raw: any): ChainRecord => ({
-    account: raw.account,
+type RawKey = { key: string; seq: string | number };
+type RawRequest = { id: number; owner: RawKey; active: RawKey };
+/** A key of a recovery request, as the service's text query writes it. */
+const requestKey = (raw: RawKey): ChainKey => ({ key: raw.key, seq: BigInt(String(raw.seq)) });
+
+/** The record as these pages use it, from the service's packed answer (a time is seconds) and the requests that wait. */
+export const toRecord = (raw: AuthRecord, recoveryRequests: ChainRecord["recoveryRequests"] = []): ChainRecord => ({
+    account: accountName(raw.account.value),
     owner: chainKey(raw.owner),
     active: chainKey(raw.active),
-    partner: raw.partner || undefined,
-    state: String(raw.state).toLowerCase() as ChainRecord["state"],
-    stateUntil: raw.stateUntil ? new Date(raw.stateUntil) : undefined,
-    pauseSeconds: Number(raw.pauseSeconds),
-    freezeSeconds: Number(raw.freezeSeconds),
+    partner: nameOf(raw.partner),
+    state: String(raw.state) as ChainRecord["state"],
+    stateUntil: raw.stateUntil === null ? undefined : new Date(Number(raw.stateUntil) * 1000),
+    pauseSeconds: raw.pauseSeconds,
+    freezeSeconds: raw.freezeSeconds,
     pending: raw.pending
         ? {
-              kind: raw.pending.kind,
+              kind: raw.pending.kind as NonNullable<ChainRecord["pending"]>["kind"],
               owner: raw.pending.owner ? chainKey(raw.pending.owner) : undefined,
-              partner: raw.pending.partner || undefined,
+              partner: nameOf(raw.pending.partner),
               pauseSeconds: raw.pending.pauseSeconds ?? undefined,
               freezeSeconds: raw.pending.freezeSeconds ?? undefined,
           }
         : undefined,
-    recoveryRequests: (raw.recoveryRequests ?? []).map(
-        (r: { id: number; owner: RawKey; active: RawKey }) => ({
-            id: Number(r.id),
-            owner: chainKey(r.owner),
-            active: chainKey(r.active),
-        }),
-    ),
+    recoveryRequests,
 });
 
-/** The account's record as of the current block, or nothing if there is no such key-controlled account. */
+/**
+ * The account's record as of the current block, or nothing if there is no such key-controlled account. Two
+ * questions, asked together: the record (the prepared query, at the service's `/pql`) and the recovery requests that
+ * wait. A question the node did not answer, or answered with what is no answer, throws: that is never "no account".
+ */
 export const fetchRecord = async (
     authOrigin: string,
     name: string,
     token?: string,
 ): Promise<ChainRecord | undefined> => {
-    const res = await fetch(`${authOrigin}/graphql`, {
-        method: "POST",
-        headers: {
-            "Content-Type": "application/graphql",
-            ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        },
-        body: `{ account(name: ${JSON.stringify(name)}) { ${RECORD_FIELDS} } }`,
-    });
-    if (!res.ok) throw new Error("Could not read the account.");
-    const reply = (await res.json()) as {
-        data?: { account?: unknown };
-        errors?: { message: string }[];
-    };
-    if (reply.errors?.length) throw new Error(reply.errors[0].message);
-    return reply.data?.account ? toRecord(reply.data.account) : undefined;
+    const who: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
+    const [record, requests] = await Promise.all([
+        fetch(`${authOrigin}${RECORD_PATH}`, { method: "POST", headers: { "Content-Type": RECORD_TYPE, ...who }, body: recordRequest(name) as BodyInit }).then(async (res) => {
+            if (!res.ok) throw new Error("Could not read the account.");
+            return recordOf(new Uint8Array(await res.arrayBuffer()));
+        }),
+        fetch(`${authOrigin}/graphql`, { method: "POST", headers: { "Content-Type": "application/graphql", ...who }, body: `{ account(name: ${JSON.stringify(name)}) { ${REQUESTS_FIELDS} } }` }).then(async (res) => {
+            if (!res.ok) throw new Error("Could not read the account.");
+            const reply = (await res.json()) as { data?: { account?: { recoveryRequests?: RawRequest[] } | null }; errors?: { message: string }[] };
+            if (reply.errors?.length) throw new Error(reply.errors[0].message);
+            return (reply.data?.account?.recoveryRequests ?? []).map((r) => ({ id: Number(r.id), owner: requestKey(r.owner), active: requestKey(r.active) }));
+        }),
+    ]);
+    return record ? toRecord(record, requests) : undefined;
 };
 
 /**

@@ -1587,10 +1587,10 @@ export class Supervisor implements AppInterface {
     readHead: () => HeadAnswer = () => askNode(HEAD_PATH);
     signingClock: () => number = () => Date.now();
     // `readKeyIds`: THE IDS A KEY'S CLAIM OF `user` MAY CARRY (host/key-ids.ts; gofractally/psibase#3275), read now
-    // from this origin's own node (its list of key checkers, and the user's own record through `ask`). Asked by
-    // every round's check (`checkHostSubmit`), whose answer the door holds that round's push to (consent.ts
-    // `whyNotSigned`); nothing of it is kept here. (A test gives another.)
-    readKeyIds: (user: string, ask: (service: string, query: string) => Promise<string | undefined>) => Promise<readonly bigint[]> = async (user, ask) =>
+    // from this origin's own node (its list of key checkers, and the user's own record through `ask`: the record's
+    // prepared query, answered in bytes). Asked by every round's check (`checkHostSubmit`), whose answer the door
+    // holds that round's push to (consent.ts `whyNotSigned`); nothing of it is kept here. (A test gives another.)
+    readKeyIds: (user: string, ask: (service: string, request: Uint8Array) => Promise<Uint8Array | undefined>) => Promise<readonly bigint[]> = async (user, ask) =>
         (await import("./host/key-ids")).readKeyIds(user, ask);
     private signing: Signing | undefined;
     private finishing = false;
@@ -1814,6 +1814,17 @@ export class Supervisor implements AppInterface {
             });
             return answer.ok ? answer.text() : undefined;
         };
+        /** One prepared query of a service (its `/pql`), with the user's token, asked now; undefined: the node did not answer it. */
+        const askPrepared = async (service: string, request: Uint8Array) => {
+            const token = this.getActiveQueryToken();
+            const answer = await fetch(siblingUrl(null, service, "/pql"), {
+                method: "POST",
+                cache: "no-store",
+                headers: { "Content-Type": "application/x-pql", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+                body: request as BodyInit,
+            });
+            return answer.ok ? new Uint8Array(await answer.arrayBuffer()) : undefined;
+        };
         return checkSubmit(transaction, app, user, {
             // Which verify services the page's app may name in evidence: the chain's word, read
             // here again (host/verifiers.ts). Asked only for a transaction that carries evidence.
@@ -1829,7 +1840,7 @@ export class Supervisor implements AppInterface {
             // The vault's answer of before the first round, for this user and this page's app and nobody else.
             ownKeys: async (u, other) => (u === user && other === app ? own : undefined),
             // The ids a key's claim may carry, read by THIS round's check: what the round's push is held to.
-            keyIds: (u) => this.readKeyIds(u, ask),
+            keyIds: (u) => this.readKeyIds(u, askPrepared),
             // The id of the code an account named in evidence holds, read by THIS round's check and written into the
             // claim by the host alone (host/key-ids.ts `readCodeId`: `setcode`'s row, and no flag asked).
             codeId: async (account) => (await import("./host/key-ids")).readCodeId(account, ask),

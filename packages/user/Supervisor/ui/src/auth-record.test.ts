@@ -1,0 +1,128 @@
+// THE READER OF AN ACCOUNT'S RECORD, HELD TO THE SERVICE'S OWN BYTES (./auth-record.ts; gofractally/psibase#3275).
+// The cases are packages/system/AuthSig/test/vectors/record-pql.json (read, not copied): each answer there was
+// written by the running service, and beside it the file states the record in plain members. The prepared query
+// (./generated/record.pql, made by the build from ./queries/record.graphql) is the one the pages ship.
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+
+import { describe, expect, it } from "vitest";
+
+import { accountName, accountNumber } from "../../../CommonApi/common/packages/common-lib/src/account-number";
+import { type AuthRecord, type RecordKey, keysOf, recordOf, recordRequest } from "./auth-record";
+import { storedChecker } from "./stored-checker";
+
+type PlainKey = { checker: string; key: string; seq: number };
+type Case = { name: string; account: string; record: null | { owner: PlainKey; active: PlainKey; priorOwners: PlainKey[]; pending: null | { owner: PlainKey | null; active: PlainKey | null } }; request: string; answer: string };
+const file = JSON.parse(readFileSync(resolve(import.meta.dirname, "../../../../system/AuthSig/test/vectors/record-pql.json"), "utf8")) as { cases: Case[] };
+const the = (account: string) => file.cases.find((c) => c.account === account)!;
+
+const hex = (bytes: Uint8Array) => Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+const bytesOf = (text: string) => Uint8Array.from(text.match(/../g) ?? [], (pair) => parseInt(pair, 16));
+/** An id (the number a claim's 8 bytes are read as) written as those 8 bytes, in order. */
+const written = (id: bigint) => {
+    const out = new Uint8Array(8);
+    new DataView(out.buffer).setBigUint64(0, id, true);
+    return hex(out);
+};
+
+// The record in the file's plain members: an account as its name, bytes as hex, a time as RFC 3339.
+const time = (seconds: bigint | null) => (seconds === null ? null : new Date(Number(seconds) * 1000).toISOString().replace(".000Z", "Z"));
+const named = (account: { value: bigint } | null) => (account === null ? null : accountName(account.value));
+const key = (one: RecordKey): PlainKey => ({ checker: hex(one.checker), key: hex(one.key), seq: Number(one.seq) });
+const plain = (record: AuthRecord) => ({
+    account: named(record.account),
+    owner: key(record.owner),
+    active: key(record.active),
+    partner: named(record.partner),
+    pauseSeconds: record.pauseSeconds,
+    freezeSeconds: record.freezeSeconds,
+    state: record.state,
+    stateSince: time(record.stateSince),
+    stateUntil: time(record.stateUntil),
+    pending: record.pending && {
+        kind: record.pending.kind,
+        owner: record.pending.owner && key(record.pending.owner),
+        active: record.pending.active && key(record.pending.active),
+        partner: named(record.pending.partner),
+        pauseSeconds: record.pending.pauseSeconds,
+        freezeSeconds: record.pending.freezeSeconds,
+        requested: time(record.pending.requested),
+    },
+    priorOwners: record.priorOwners.map((prior) => ({ ...key(prior), expires: time(prior.expires), paused: prior.paused })),
+    nextRequestId: record.nextRequestId,
+});
+
+describe("the service's answers, read (`recordOf`)", () => {
+    it("the file has the cases this reader is held to", () => {
+        expect(file.cases.map((c) => c.account)).toEqual(["nobody", "alice", "carol", "dave", "erin"]);
+    });
+    for (const c of file.cases)
+        it(`${c.name}: every member is the one the file states`, () => {
+            const read = recordOf(bytesOf(c.answer));
+            expect(read === null ? null : plain(read)).toEqual(c.record);
+        });
+    it("a checker is 8 bytes and a key its DER bytes, each its own (nothing shares the answer's memory)", () => {
+        const answer = bytesOf(the("alice").answer);
+        const { owner } = recordOf(answer)!;
+        expect([owner.checker instanceof Uint8Array, owner.checker.length, owner.key instanceof Uint8Array, typeof owner.seq]).toEqual([true, 8, true, "bigint"]);
+        answer.fill(0);
+        expect(hex(owner.checker)).toBe(the("alice").record!.owner.checker);
+    });
+    it("what is no answer to the question is said, and is never 'no record'", () => {
+        const answer = bytesOf(the("alice").answer);
+        expect(() => recordOf(Uint8Array.of(1, ...new TextEncoder().encode("only for the account itself")))).toThrow(/^only for the account itself$/);
+        expect(() => recordOf(Uint8Array.of(2))).toThrow(/^the account's record has another form than this page was built for$/);
+        for (const cut of [new Uint8Array(0), answer.subarray(0, 4), answer.subarray(0, answer.length - 3), new TextEncoder().encode('{"data":{"account":null}}')]) expect(() => recordOf(cut), hex(cut).slice(0, 16)).toThrow();
+    });
+});
+
+describe("every key the record holds (`keysOf`), each with the id beside it", () => {
+    const checkers = (account: string) => keysOf(recordOf(bytesOf(the(account).answer))!).map((one) => hex(one.checker));
+    it("the owner key and the signing key", () => {
+        const { record } = the("erin");
+        expect(checkers("erin")).toEqual([record!.owner.checker, record!.active.checker]);
+        expect(record!.owner.checker).not.toBe(record!.active.checker);
+    });
+    it("then the two keys of a change that waits", () => {
+        const { record } = the("dave");
+        expect(checkers("dave")).toEqual([record!.owner.checker, record!.active.checker, record!.pending!.owner!.checker, record!.pending!.active!.checker]);
+        expect(record!.pending!.owner!.checker).not.toBe(record!.owner.checker);
+    });
+    it("then each owner key that was replaced, whatever id it was stored with", () => {
+        const { record } = the("carol");
+        expect(checkers("carol")).toEqual([record!.owner.checker, record!.active.checker, ...record!.priorOwners.map((prior) => prior.checker)]);
+        expect(record!.priorOwners.map((prior) => prior.checker === record!.owner.checker)).toEqual([false, true]);
+    });
+    it("the keys are the record's, in the same order", () => {
+        const { record } = the("carol");
+        expect(keysOf(recordOf(bytesOf(the("carol").answer))!).map(key)).toEqual([record!.owner, record!.active, ...record!.priorOwners].map(({ checker, key: der, seq }) => ({ checker, key: der, seq })));
+    });
+});
+
+describe("a record's checker as a claim's 8 bytes (./stored-checker.ts)", () => {
+    it("is the 8 bytes the record answered, in order", () => {
+        for (const account of ["alice", "carol", "dave", "erin"]) for (const one of keysOf(recordOf(bytesOf(the(account).answer))!)) expect(written(storedChecker(one.checker)!), account).toBe(hex(one.checker));
+    });
+    it("an id is never read from text, an account's name included: the file's id of decimal digits as text gives nothing", () => {
+        const id = the("erin").record!.owner.checker;
+        expect(id).toBe("1234567890123456");
+        expect([storedChecker(id), storedChecker("verify-sig"), storedChecker(accountNumber("verify-sig"))]).toEqual([undefined, undefined, undefined]);
+        expect(written(storedChecker(bytesOf(id))!)).toBe(id);
+    });
+    it("what is not 8 bytes, and 8 zero bytes, give nothing", () => {
+        expect([Uint8Array.of(1, 2, 3, 4, 5, 6, 7), Uint8Array.of(1, 2, 3, 4, 5, 6, 7, 8, 9), new Uint8Array(8), [1, 2, 3, 4, 5, 6, 7, 8], undefined, null].map(storedChecker)).toEqual([undefined, undefined, undefined, undefined, undefined, undefined]);
+        expect(storedChecker(Uint8Array.of(0, 0, 0, 0, 0, 0, 0, 1))).toBe(1n << 56n);
+    });
+});
+
+describe("the request (`recordRequest`)", () => {
+    it("is of the schema the file's requests were compiled against, and names the account of the case and no other", () => {
+        for (const c of file.cases) {
+            const request = recordRequest(c.account);
+            // (The first 8 bytes say what the query expects of the fields it uses.)
+            expect(hex(request.subarray(0, 8)), c.name).toBe(c.request.slice(0, 16));
+            expect(new DataView(request.buffer, request.byteOffset, request.length).getBigUint64(request.length - 8, true), c.name).toBe(accountNumber(c.account));
+        }
+        expect(hex(recordRequest("alice"))).not.toBe(hex(recordRequest("carol")));
+    });
+});

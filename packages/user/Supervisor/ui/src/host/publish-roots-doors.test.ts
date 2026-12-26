@@ -1,20 +1,29 @@
 // The browser's side of the dock's door to an account's published keys (publish-roots-doors.ts): what it hands on of
 // the account's record. THE CHECKER BESIDE THE KEY IS HANDED ON AS THE RECORD ANSWERED IT (gofractally/psibase#3275):
-// this side puts no checker of its own where the record gave none, so that nothing is signed for such a key
-// (publish-roots.test.ts).
+// its 8 bytes. This side puts no checker of its own where the record gave none, so that nothing is signed for such
+// a key (publish-roots.test.ts). The record's answers are the service's own bytes
+// (packages/system/AuthSig/test/vectors/record-pql.json: read, not copied).
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { recordRequest } from "../auth-record";
 import { rootsDoors } from "./publish-roots-doors";
 
-const DER = "3059301306072a8648ce3d020106082a8648ce3d030107034200" + "ab".repeat(32);
+type Key = { checker: string; key: string };
+const CASES = (JSON.parse(readFileSync(resolve(import.meta.dirname, "../../../../../system/AuthSig/test/vectors/record-pql.json"), "utf8")) as { cases: { account: string; answer: string; record: { owner: Key; active: Key } | null }[] }).cases;
+const the = (account: string) => CASES.find((c) => c.account === account)!;
+const bytesOf = (hex: string) => Uint8Array.from(hex.match(/../g) ?? [], (pair) => parseInt(pair, 16));
+const hexOf = (bytes: Uint8Array) => Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 
-/** The doors, with a node whose auth service answers `active` as the key the account signs with. `asked`: the service each request went to. */
-const withRecord = (active: unknown) => {
-    const asked: string[] = [];
-    vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
+/** The doors, with a node whose auth service answers `answer` (hex). `asked`: each request as it went out. */
+const withAnswer = (answer: string, status = 200) => {
+    const asked: unknown[][] = [];
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init: RequestInit) => {
         const url = new URL(String(input));
-        asked.push(`${url.hostname.split(".")[0]} ${url.pathname}`);
-        return new Response(JSON.stringify({ data: { account: { active } } }), { status: 200 });
+        asked.push([`${url.hostname.split(".")[0]} ${url.pathname}`, init.method, init.cache, init.headers, hexOf(init.body as Uint8Array)]);
+        return new Response(bytesOf(answer), { status });
     });
     const doors = rootsDoors(
         "c0ffee",
@@ -23,25 +32,41 @@ const withRecord = (active: unknown) => {
     );
     return { doors, asked };
 };
+/** What the door handed on, with the checker's bytes as hex. */
+const handed = async (w: ReturnType<typeof withAnswer>, account: string) => {
+    const { checker, der } = await w.doors.activeKey(account);
+    return { checker: checker instanceof Uint8Array ? hexOf(checker) : checker, der };
+};
 
 describe("the key an account signs with, as its record has it (`activeKey`)", () => {
     afterEach(() => vi.unstubAllGlobals());
 
-    it("THE CHECKER IS THE ONE THE RECORD ANSWERED BESIDE THE KEY, whichever of the chain's checkers that is", async () => {
-        for (const verifier of ["verify-sig", "verify-k1"]) {
-            const w = withRecord({ key: DER, verifier });
-            expect([await w.doors.activeKey("bob"), w.asked], verifier).toEqual([{ checker: verifier, der: DER }, ["auth-sig /graphql"]]);
+    it("asks the auth service's /pql for THE ACCOUNT'S record, now, with the token", async () => {
+        const w = withAnswer(the("erin").answer);
+        await w.doors.activeKey("erin");
+        expect(w.asked).toEqual([["auth-sig /pql", "POST", "no-store", { "Content-Type": "application/x-pql", Authorization: "Bearer a-token" }, hexOf(recordRequest("erin"))]]);
+    });
+
+    it("THE KEY AND THE CHECKER ARE THE SIGNING KEY'S, as the record answered them: not the owner key's, where the two differ", async () => {
+        const { active, owner } = the("erin").record!;
+        expect([owner.checker === active.checker, owner.key === active.key]).toEqual([false, false]);
+        expect(await handed(withAnswer(the("erin").answer), "erin")).toEqual({ checker: active.checker, der: active.key });
+    });
+
+    it("WHICHEVER ID THE RECORD HOLDS THERE is handed on as its 8 bytes: this side has no checker of its own", async () => {
+        const { active } = the("erin").record!;
+        // (The file's answer with the 8 bytes beside the signing key written over: once with another id, once with none.)
+        for (const other of ["93a44bbb96c75121", "0000000000000000"]) {
+            expect(the("erin").answer.split(active.checker).length, "the id is in the answer once").toBe(2);
+            expect(await handed(withAnswer(the("erin").answer.replace(active.checker, other)), "erin"), other).toEqual({ checker: other, der: active.key });
         }
     });
 
-    it("A RECORD THAT GIVES NO CHECKER BESIDE THE KEY: none is handed on; no checker of this side's own takes its place", async () => {
-        for (const [active, checker] of [
-            [{ key: DER }, undefined],
-            [{ key: DER, verifier: null }, null],
-            [{ key: DER, verifier: "" }, ""],
-        ] as const) {
-            const w = withRecord(active);
-            expect(await w.doors.activeKey("bob"), JSON.stringify(active)).toEqual({ checker, der: DER });
-        }
+    it("no record, a node that did not answer, and an answer that is none: the key could not be read, and nothing is handed on", async () => {
+        const whole = the("erin").answer;
+        const cases: [string, number][] = [[the("nobody").answer, 200], [whole, 503], [whole.slice(0, -2), 200], ["02", 200], [hexOf(new TextEncoder().encode('{"data":{"account":{"active":{"key":"00"}}}}')), 200]];
+        for (const [answer, status] of cases) await expect(withAnswer(answer, status).doors.activeKey("erin"), `${status} ${answer.slice(0, 16)}`).rejects.toThrow(/the account's key could not be read/);
+        // (The same door, the same account, the whole answer: read.)
+        expect((await handed(withAnswer(whole), "erin")).der).toBe(the("erin").record!.active.key);
     });
 });

@@ -22,6 +22,7 @@ import { carried, packUnsigned, whyNotAccepted } from "./roles-push";
 import { chainId } from "../utils";
 import { REFUSED_PUSH, RecoverableErrorPayload, isPush } from "./errors";
 import { BLOCK_STAMP, keptServes, readAtLeast } from "../host/read-at-least";
+import { PQL } from "../host/door";
 import { CHECKERS_PATH } from "../../../../CommonApi/common/packages/common-lib/src/checkers";
 import { HEAD_PATH, Signing, askNode, whyNoHead } from "../host/signing-head";
 
@@ -57,8 +58,9 @@ enum storageDuration {
 // Chain state changes at most once per block, so an answer is good for about
 // a second by itself; and plugins ask the same thing over and over: a page
 // that makes fifteen plugin calls looks up the current account's record
-// fifteen times, one round trip each, one after another. Queries (GET, and
-// POST to a /graphql endpoint, which has no mutations here) are remembered
+// fifteen times, one round trip each, one after another. Queries (GET,
+// POST to a /graphql endpoint, which has no mutations here, and a prepared
+// query POSTed to a /pql endpoint: `preparedQuery`) are remembered
 // for a short time, per exact request including who is asking.
 //
 // Whatever this supervisor sends that is not a query (a transaction, a
@@ -70,6 +72,20 @@ const PAUSE_AFTER_WRITE_MS = 3000;
 const answers = new Map<string, { at: number; response: HttpResponse }>();
 let pausedUntil = 0;
 
+/**
+ * THE BYTES OF A PREPARED QUERY, where a request is one (gofractally/psibase#3275); undefined: it is not.
+ * A prepared query is a POST to a path that ends in `/pql` that SAYS on the wire that its body is one
+ * (`Content-Type: application/x-pql`, host/door.ts `PQL`: what the http plugin's `post-pql` sends, and nothing else of
+ * a plugin's does) and whose body is bytes. It is a QUERY, as a POST to `/graphql` is: `/pql` answers and changes
+ * nothing. BOTH MARKS ARE NEEDED: a POST to `/pql` under any other type (the http plugin's `post` says
+ * `application/octet-stream` of a body of bytes) is not known to be a query, and stays what it was taken for.
+ */
+const preparedQuery = (req: HttpRequest, method: string, path: string): Uint8Array | undefined => {
+    if (method !== "POST" || !path.endsWith("/pql") || !req.body || typeof req.body.val === "string") return undefined;
+    const said = req.headers.find((h) => h.key.toLowerCase() === "content-type")?.value ?? "";
+    return said.split(";")[0].trim().toLowerCase() === PQL ? req.body.val : undefined;
+};
+
 const queryCacheKey = (req: HttpRequest, uri: string): string | undefined => {
     const method = req.method.toString().toUpperCase();
     let path: string;
@@ -78,17 +94,21 @@ const queryCacheKey = (req: HttpRequest, uri: string): string | undefined => {
     } catch {
         return undefined;
     }
+    const auth = () =>
+        req.headers.find((h) => h.key.toLowerCase() === "authorization")?.value ??
+        guestBearerFor(req.uri) ??
+        "";
+    // A PREPARED QUERY IS KNOWN BY ITS BYTES, all of them (hex): two requests that differ in one byte are two
+    // questions and never share an answer, and the same bytes asked by another are another's question (`auth`).
+    const prepared = preparedQuery(req, method, path);
+    if (prepared) return [method, uri, auth(), Array.from(prepared, (byte) => byte.toString(16).padStart(2, "0")).join("")].join("\n");
     const isQuery =
         method === "GET" || (method === "POST" && path.endsWith("/graphql"));
     if (!isQuery) return undefined;
     const body =
         req.body && typeof req.body.val === "string" ? req.body.val : req.body ? undefined : "";
     if (body === undefined) return undefined; // a binary body: not a query we know
-    const auth =
-        req.headers.find((h) => h.key.toLowerCase() === "authorization")?.value ??
-        guestBearerFor(req.uri) ??
-        "";
-    return [method, uri, auth, body].join("\n");
+    return [method, uri, auth(), body].join("\n");
 };
 
 /**

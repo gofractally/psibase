@@ -11,6 +11,18 @@ interface api {
     /// * `graphql`: The graphql data for the request
     post-graphql-get-json: func(graphql: string) -> result<string, error>;
 
+    /// Used to post a prepared query (pql) to the server and get the bytes of its
+    /// answer back. The request's bytes are posted to the app's own `/pql` endpoint,
+    /// said on the wire to be `application/x-pql`: neither the endpoint nor the
+    /// content type is the caller's to choose.
+    ///
+    /// The answer is the body of a 2xx response that came as bytes
+    /// (`application/octet-stream`); an answer of no bytes is an empty list.
+    ///
+    /// Parameters
+    /// * `request`: The bytes of the prepared query
+    post-pql: func(request: list<u8>) -> result<list<u8>, error>;
+
     /// Used to make a post request to the app's own http server.
     ///
     /// Parameters

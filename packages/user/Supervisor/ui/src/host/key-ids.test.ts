@@ -7,6 +7,7 @@ import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { type Checker, NO_CHECKERS_HERE, readCheckers } from "../../../../CommonApi/common/packages/common-lib/src/checkers";
+import { recordRequest } from "../auth-record";
 import { storedChecker } from "../stored-checker";
 import { NO_RECORD_READ, keyClaimIds, readCodeId, readKeyIds } from "./key-ids";
 
@@ -26,8 +27,16 @@ const written = (id: bigint) => {
 /** The file's list of the three default checkers: what the node answers in these tests unless one says otherwise. */
 const SOME = ACCEPTED.find((c) => c.entries.length === 3)!;
 const LISTED: Checker[] = readCheckers(bytesOf(SOME.packed));
-/** A record's answer as the auth service's query gives it. */
-const record = (owner: unknown, active: unknown) => JSON.stringify({ data: { account: { owner: { verifier: owner }, active: { verifier: active } } } });
+/**
+ * A record's answer as the auth service gives it: the bytes of packages/system/AuthSig/test/vectors/record-pql.json
+ * (read, not copied), by the account of the case. erin: an owner key stored with an id of decimal digits only;
+ * carol: owner keys that were replaced; dave: a change that waits; nobody: no record.
+ */
+const RECORDS = (JSON.parse(readFileSync(resolve(import.meta.dirname, "../../../../../system/AuthSig/test/vectors/record-pql.json"), "utf8")) as { cases: { account: string; answer: string }[] }).cases;
+const answerOf = (account: string) => bytesOf(RECORDS.find((c) => c.account === account)!.answer);
+const hexOf = (bytes: Uint8Array) => Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+/** The ids the file's records hold beside their keys, as the record answers them (8 bytes each). */
+const [P256, K1, OTHER, DIGITS] = ["98a79e4eef215b72", "93a44bbb96c75121", "191c49b64864b6ba", "1234567890123456"].map(bytesOf);
 
 describe("the ids a key's claim may carry: one function for the list and the sender's record (`keyClaimIds`)", () => {
     it("THE READER OF AN ID GIVES THE VECTOR'S BYTES: each listed id, as a claim's 8 bytes, is the file's `codeId`; an id two accounts hold is there once", () => {
@@ -38,52 +47,71 @@ describe("the ids a key's claim may carry: one function for the list and the sen
         expect(LISTED.filter((checker) => ids.includes(checker.account))).toEqual([]);
     });
     it("what the sender's record holds beside a key is added THROUGH THE SEAM (stored-checker.ts), and what the record gave no checker for adds nothing", () => {
-        const beside = ["verify-k1", "verify-r1"];
+        const beside = [DIGITS, bytesOf("0102030405060708")];
         const seam = beside.map((one) => storedChecker(one)!);
+        expect(seam.map(written)).toEqual(["1234567890123456", "0102030405060708"]);
         expect(keyClaimIds(LISTED, beside)).toEqual([...keyClaimIds(LISTED, []), ...seam]);
-        // (What is no checker's name adds nothing; the same id twice in the record is there once.)
-        expect([keyClaimIds([], [undefined, null, 7, "", "Not A Name", {}]), keyClaimIds([], ["verify-k1", "verify-k1"])]).toEqual([[], [seam[0]]]);
+        // (What is no 8 bytes adds nothing, a checker account's name and an id as text included; the same id twice in the record is there once.)
+        expect([keyClaimIds([], [undefined, null, 7, "", "verify-k1", "1234567890123456", {}, Uint8Array.of(1, 2, 3, 4, 5, 6, 7), Uint8Array.of(1, 2, 3, 4, 5, 6, 7, 8, 9), new Uint8Array(8)]), keyClaimIds([], [DIGITS, bytesOf("1234567890123456")])]).toEqual([[], [seam[0]]]);
     });
 });
 
 describe("read for a check: the node's list, and the sender's record of the auth service (`readKeyIds`)", () => {
-    const asked = (answer: string | undefined, log: [string, string][] = []) => ({
+    const asked = (answer: Uint8Array | undefined, log: [string, string][] = []) => ({
         log,
-        ask: async (service: string, query: string) => {
-            log.push([service, query]);
+        ask: async (service: string, request: Uint8Array) => {
+            log.push([service, hexOf(request)]);
             return answer;
         },
     });
+    const none = async (): Promise<Checker[]> => [];
     it("asks the list, then the record of THE SENDER and nobody else, and answers both readings' ids", async () => {
-        const node = asked(record("verify-k1", "verify-r1"));
-        const ids = await readKeyIds("alice", node.ask, async () => LISTED);
-        expect(ids).toEqual(keyClaimIds(LISTED, ["verify-k1", "verify-r1"]));
-        expect(node.log).toEqual([["auth-sig", '{ account(name: "alice") { owner { verifier } active { verifier } } }']]);
+        const node = asked(answerOf("erin"));
+        const ids = await readKeyIds("erin", node.ask, async () => LISTED);
+        expect(ids).toEqual(keyClaimIds(LISTED, [DIGITS, P256]));
+        expect(ids.map(written)).toContain("1234567890123456");
+        expect(node.log).toEqual([["auth-sig", hexOf(recordRequest("erin"))]]);
+    });
+    it("EVERY KEY OF THE RECORD COUNTS: an owner key that was replaced, with an id the list holds no more", async () => {
+        // (carol's two replaced owner keys were stored with 93a44bbb96c75121 and 98a79e4eef215b72; the list here holds neither.)
+        expect((await readKeyIds("carol", asked(answerOf("carol")).ask, none)).map(written)).toEqual([P256, K1].map(hexOf));
+    });
+    it("and the two keys of a change that waits", async () => {
+        expect((await readKeyIds("dave", asked(answerOf("dave")).ask, none)).map(written)).toEqual([P256, OTHER].map(hexOf));
     });
     it("an account the auth service holds no record of has no stored key: the list's ids alone", async () => {
-        expect(await readKeyIds("alice", asked(JSON.stringify({ data: { account: null } })).ask, async () => LISTED)).toEqual(keyClaimIds(LISTED, []));
+        expect(await readKeyIds("nobody", asked(answerOf("nobody")).ask, async () => LISTED)).toEqual(keyClaimIds(LISTED, []));
     });
     it("a record that could not be read is not 'no record': it is said, and nothing is answered", async () => {
-        for (const answer of [undefined, "", "<html>", "null", "{}", JSON.stringify({ data: null }), JSON.stringify({ data: {} }), JSON.stringify({ errors: [{ message: "no" }], data: { account: null } })])
-            await expect(readKeyIds("alice", asked(answer).ask, async () => LISTED), String(answer)).rejects.toThrow(new RegExp(`^${NO_RECORD_READ}$`));
+        const said = (text: string) => new TextEncoder().encode(text);
+        const whole = answerOf("erin");
+        // (Nothing; no bytes; text; the old text form's "no record"; a refusal; a service of another form; an answer cut short.)
+        for (const answer of [undefined, new Uint8Array(0), said("<html>"), said(JSON.stringify({ data: { account: null } })), Uint8Array.of(1, ...said("no")), Uint8Array.of(2), whole.subarray(0, whole.length - 1)])
+            await expect(readKeyIds("erin", asked(answer).ask, async () => LISTED), answer && hexOf(answer).slice(0, 24)).rejects.toThrow(new RegExp(`^${NO_RECORD_READ}$`));
         expect(NO_RECORD_READ).toBe("the account's record could not be read");
+    });
+    it("a node that could not be asked is said in the asker's own words", async () => {
+        const down = async (): Promise<Uint8Array> => {
+            throw new Error("the node is away");
+        };
+        await expect(readKeyIds("erin", down, async () => LISTED)).rejects.toThrow(/^the node is away$/);
     });
     it("a list that could not be read is said in the reader's own words, and the record's ids do not stand in for it", async () => {
         const failed = async (): Promise<Checker[]> => {
             throw new Error(NO_CHECKERS_HERE);
         };
-        await expect(readKeyIds("alice", asked(record("verify-k1", "verify-k1")).ask, failed)).rejects.toThrow(new RegExp(`^${NO_CHECKERS_HERE}$`));
+        await expect(readKeyIds("erin", asked(answerOf("erin")).ask, failed)).rejects.toThrow(new RegExp(`^${NO_CHECKERS_HERE}$`));
     });
     it("READ EACH TIME: an answer that changed is the one given, of the list and of the record", async () => {
         let listed = LISTED;
-        let answer = record("verify-k1", "verify-k1");
-        const read = () => readKeyIds("alice", async () => answer, async () => listed);
+        let answer = answerOf("erin");
+        const read = () => readKeyIds("erin", async () => answer, async () => listed);
         const first = await read();
         listed = LISTED.slice(0, 1);
         const second = await read();
-        answer = record("verify-r1", "verify-r1");
+        answer = answerOf("dave");
         const third = await read();
-        expect([first, second, third]).toEqual([keyClaimIds(LISTED, ["verify-k1"]), keyClaimIds(LISTED.slice(0, 1), ["verify-k1"]), keyClaimIds(LISTED.slice(0, 1), ["verify-r1"])]);
+        expect([first, second, third]).toEqual([keyClaimIds(LISTED, [DIGITS, P256]), keyClaimIds(LISTED.slice(0, 1), [DIGITS, P256]), keyClaimIds(LISTED.slice(0, 1), [P256, OTHER])]);
     });
 });
 
