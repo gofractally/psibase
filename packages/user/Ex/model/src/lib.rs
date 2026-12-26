@@ -29,6 +29,9 @@ pub mod cover;
 // The tape: the ring of trades and forced covers behind the read `trades`.
 pub mod tape;
 
+// What a loan has won or lost: the rule, the read `profit`, and its cases.
+pub mod profit;
+
 #[cfg(feature = "vectors")]
 pub mod scenarios;
 #[cfg(feature = "vectors")]

@@ -65,7 +65,8 @@ type PoolNow = (u64, u64, u128);
 /// `levelBefore` against `before`, the pool as it stood before the step
 /// (what a preview of the step says); `at`, `inADay`, `dueAt`
 /// ([`forced_cover`] of [`Model::line_of`] at `time`; null: no price
-/// brings a cover).
+/// brings a cover); `profit`, what the loan has won or lost
+/// ([`Model::profit`]; null: no figure).
 fn owes_in(m: &Model, account: &str, id: u32, before: Option<PoolNow>, time: u32) -> Option<Value> {
     let mk = m.markets.get(&id)?;
     let row = Address::margin(account, id);
@@ -126,6 +127,12 @@ fn owes_in(m: &Model, account: &str, id: u32, before: Option<PoolNow>, time: u32
             "principal": p.principal.to_string(),
             "cost": p.cost.to_string(),
             "asOf": d.time,
+            "profit": m.profit(account, id).map(|won| json!({
+                "amount": won.amount.to_string(),
+                "loss": won.loss,
+                "ppm": won.ppm,
+                "interest": won.interest.to_string(),
+            })),
         },
     }))
 }

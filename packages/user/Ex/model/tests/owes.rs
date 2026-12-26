@@ -9,8 +9,9 @@
 //! are `margin::owed`, `margin::per_year` and `margin::interest` asked of
 //! the debt event's figures. (2) THE MODEL PLAYED BESIDE IT: the level is
 //! the largest figure with which `margin::opening_ok` holds, against the
-//! pool after the step and before it, and the forced-cover price is
-//! `cover::forced_cover` of `Model::line_of`.
+//! pool after the step and before it, the forced-cover price is
+//! `cover::forced_cover` of `Model::line_of`, and what the loan has won or
+//! lost is `Model::profit` (the rule itself is held by tests/profit.rs).
 //!
 //! The vector is played twice: as it is, and cut after its purchase with
 //! one order more that the opening rule refuses (a step the model refuses
@@ -187,6 +188,21 @@ fn held(v: &Value, said: &Value) -> (usize, usize) {
                 "step {i}: `{key}`, by the model"
             );
         }
+        // What the loan has won or lost: the model's own read, figure for figure; and a figure after every
+        // such step of this play (all of her loan has traded: none of it waits in an order).
+        let read = m.profit(WHO, MARKET).map(|won| {
+            json!({
+                "amount": won.amount.to_string(),
+                "loss": won.loss,
+                "ppm": won.ppm,
+                "interest": won.interest.to_string(),
+            })
+        });
+        assert_eq!(
+            (&of["owes"]["profit"], read.is_some()),
+            (&json!(read), true),
+            "step {i}: `profit`, by the model's read (a figure: all of her loan has traded)"
+        );
         // The model took the steps that brought this about, so the opening rule held: the level is at or over the market's own figure.
         assert!(
             of["owes"]["level"].as_u64().unwrap() >= model_says["openAt"].as_u64().unwrap(),
