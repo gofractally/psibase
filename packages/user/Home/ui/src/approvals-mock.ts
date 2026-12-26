@@ -23,7 +23,7 @@ const LONG_ACCOUNT = "The Amalgamated Union of Longshore Workers, Local 2026";
 /** The app whose plugin added an action to a send (`#role-added`): its account, and its listing's name. */
 const ADDER = { app: "accounts", name: "Accounts" };
 const LONG_ADDER = { app: "another-long-a2", name: "Another App Whose Listing Has A Very Long Name Indeed, More Or Less" };
-const LONG_REASON ="We do not send on a Sunday, nor on any day on which fewer than three of the five of us have read what is to be sent; ask again on Monday, and bring the minutes of the meeting with you. Thank you all the same.";
+const LONG_REASON = "We do not send on a Sunday, nor on any day on which fewer than three of the five of us have read what is to be sent; ask again on Monday, and bring the minutes of the meeting with you. Thank you all the same.";
 /** The page of an account's own sign-in service, as a sample: its own words and its own press, in its own frame. */
 const LAYER_PAGE = `<!doctype html><meta name="color-scheme" content="dark light"><body style="margin:0;padding:16px;font:14px/1.45 system-ui,sans-serif"><p style="margin:0 0 12px">Two of three owners must approve what Larimer LLC sends.</p><button type="button" style="padding:8px 14px;border-radius:8px;border:0;background:#2563eb;color:#fff;font:inherit">Propose to the owners</button></body>`;
 
