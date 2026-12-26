@@ -67,7 +67,10 @@ serde_json = "1.0"
 base64 = "0.22"
 sha2 = "0.10"
 hmac = "0.12"
-p256 = { version = "=0.13.2", default-features = false, features = ["ecdsa", "sha256", "std"] }
+p256 = { version = "=0.13.2", default-features = false, features = ["ecdsa", "sha256", "std", "pkcs8", "pem"] }
+k256 = { version = "=0.13.4", default-features = false, features = ["ecdsa", "std", "pkcs8", "pem"] }
+zeroize = "1"
+psibase_vault = { path = "../../psibase_vault" }
 rand_core = { version = "0.6", features = ["getrandom"] }
 # The certificate of the loopback listener (src/tls.rs)
 rcgen = "0.14"
@@ -75,7 +78,7 @@ rcgen = "0.14"
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = "3.7"
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSAlert", "NSApplication", "NSButton", "NSComboBox", "NSCell", "objc2-core-foundation", "NSControl", "NSResponder", "NSTextField", "NSView", "NSWindow"] }
-objc2-foundation = { version = "0.3", features = ["NSString", "NSError", "NSData"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSAlert", "NSApplication", "NSButton", "NSOpenPanel", "NSSavePanel", "NSPanel", "NSComboBox", "NSCell", "objc2-core-foundation", "NSControl", "NSResponder", "NSTextField", "NSView", "NSWindow"] }
+objc2-foundation = { version = "0.3", features = ["NSString", "NSError", "NSData", "NSURL", "NSArray"] }
 objc2-local-authentication = { version = "0.3", features = ["LAContext", "block2"] }
 block2 = "0.6"

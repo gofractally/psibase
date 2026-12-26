@@ -4,6 +4,10 @@
 mod hosted_passkeys;
 #[path = "../network.rs"]
 mod network;
+#[path = "../owner_approval.rs"]
+mod owner_approval;
+#[path = "../owner_key.rs"]
+mod owner_key;
 #[path = "../passkeys.rs"]
 mod passkeys;
 #[path = "../proxy.rs"]
