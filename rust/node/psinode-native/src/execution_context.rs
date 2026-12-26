@@ -111,9 +111,10 @@ impl ExecutionContext {
             // The code that checks a claim has no tail calls, whatever
             // version a chain stores code under by default
             // (doc/consensus/tail-calls.md, section 1). The node refuses
-            // to store such a row (`check_verify_code_version`), so no
-            // block leads here: this is the second lock, for a row that
-            // came into the state another way.
+            // such a row wherever it writes or takes one
+            // (`check_verify_code_version`), so no block, header or delta
+            // leads here: this is the last lock, for a row that came into
+            // a database another way.
             check_as(
                 !psizam::admission::admits_tail_calls(code.vmVersion),
                 Cause::Refused,

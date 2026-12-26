@@ -520,7 +520,9 @@ impl TransactionContext {
                     "account already created",
                 )?;
                 // Verify code is stored without tail calls, in the first
-                // block as in every other.
+                // block as in every other. (Before the code is looked at:
+                // a flagged service of a version the node does not know
+                // is refused by this rule.)
                 crate::native_functions::check_verify_code_version(
                     service.flags,
                     service.vmVersion,

@@ -1,9 +1,10 @@
 //! Code version 2 on the node (`doc/consensus/tail-calls.md`): a service
 //! stored under version 2 makes its tail calls; the same code is refused
-//! where it is stored under version 0 or 1; verify code is not stored
-//! under version 2 (the first block and a state delta here; a write in a
-//! block by `setcode` in `system_services.rs`); and verify mode runs no
-//! code of version 2.
+//! where it is stored under version 0 or 1; verify code is stored under
+//! version 0 or 1 and no other (the first block, a state delta, the verify
+//! services a header names and those of a state's consensus here; a write
+//! in a block by `setcode` in `system_services.rs`); and verify mode runs
+//! no code of version 2.
 //!
 //! The rule itself, to the byte, is held by the vectors
 //! (`rust/node/psizam/tests/tail_calls.rs`). Here: that the node applies it
@@ -12,13 +13,17 @@
 mod common;
 use common::Scratch;
 use psibase::{
-    AccountNumber, Action, Claim, CodeRow, GenesisActionData, GenesisService, MethodNumber,
-    SignedTransaction, Transaction,
+    AccountNumber, Action, BlockHeader, BlockHeaderAuthAccount, BlockHeaderCode, Claim,
+    CodeByHashRow, CodeRow, Consensus, GenesisActionData, GenesisService, MethodNumber,
+    SignedTransaction, StatusRow, Transaction,
 };
 use psinode_native::block_context::BlockContext;
-use psinode_native::db::{ConstRevisionPtr, SharedDatabase, WriterPtr};
+use psinode_native::db::{ConstRevisionPtr, Database, SharedDatabase, WriterPtr};
 use psinode_native::db_mode::DbMode;
+use psinode_native::fork_db::BlockAuthState;
 use psinode_native::prover::FixedProver;
+use psinode_native::state_delta;
+use psinode_native::state_deltas;
 use psinode_native::system_context::SystemContext;
 use psinode_native::transaction_context::TransactionContext;
 use psinode_native::vm_engine::WasmCache;
@@ -54,7 +59,9 @@ const COUNTS_WAT: &str = r#"
 const NOT_ENABLED: &str = "tail calls not enabled: tail calls not enabled";
 
 /// What the node refuses an account's code row with where it is flagged for
-/// verify mode and names version 2 (tail-calls.md, section 1).
+/// verify mode and names another version than 0 or 1: version 2, which
+/// admits tail calls, and 3 to 255, which no node knows (tail-calls.md,
+/// section 1).
 const VERIFY_CODE: &str = "verify code is stored without tail calls: name version 1";
 
 fn account(name: &str) -> AccountNumber {
@@ -240,8 +247,9 @@ fn the_first_block_refuses_under_versions_0_and_1_the_code_that_version_2_admits
 /// Verify code is stored without tail calls, in the first block as in
 /// every other: a service that is flagged for verify mode and of version 2
 /// fails the block, with or without a tail call in its code and whatever
-/// other flags it has. The flag with version 0 or 1, and version 2 without
-/// the flag, are taken.
+/// other flags it has. So does one of a version no node knows, with the
+/// same text: the rule of the row comes before the code is looked at. The
+/// flag with version 0 or 1, and version 2 without the flag, are taken.
 #[test]
 fn the_first_block_takes_no_verify_service_of_version_2() {
     for (name, flags, wat) in [
@@ -261,6 +269,20 @@ fn the_first_block_takes_no_verify_service_of_version_2() {
         .unwrap_or_else(|| panic!("{name}: taken"));
         assert_eq!(refused, VERIFY_CODE, "{name}");
     }
+    for version in [3, 255] {
+        let refused = Chain::new(
+            &format!("tail-calls-first-block-{version}"),
+            vec![service(
+                "verifymore",
+                CodeRow::IS_VERIFY,
+                version,
+                TRANSACT_WAT,
+            )],
+        )
+        .err()
+        .unwrap_or_else(|| panic!("version {version}: taken"));
+        assert_eq!(refused, VERIFY_CODE, "version {version}");
+    }
     let taken = Chain::new(
         "tail-calls-first-block-taken",
         vec![
@@ -273,34 +295,249 @@ fn the_first_block_takes_no_verify_service_of_version_2() {
 }
 
 /// A row of the code table in a state delta is held to the same rule, by
-/// the check every row of a delta gets.
+/// the check every row of a delta gets. The delta is applied as a node
+/// that joins by deltas applies one (`state_deltas::apply`): a put record
+/// of such a row is refused, and so is a part record that makes a stored
+/// row one; a delta that is refused is not applied. (This is the node's
+/// own function on a delta made here. The test in which one node joins
+/// another's chain by deltas, `the_fallback_case_both_nodes_run` of
+/// `psinode/tests/delta_join.rs`, does not pass on the branch this is
+/// built on, for a reason that is not this rule: the refusal is not shown
+/// from one node to another.)
 #[test]
 fn a_state_delta_brings_no_verify_code_row_of_version_2() {
-    let check = |flags: u64, version: u8| {
+    let chain = Chain::new(
+        "tail-calls-delta",
+        vec![
+            service("plainone", 0, 1, TRANSACT_WAT),
+            service("plaintwo", 0, 2, TRANSACT_WAT),
+            service("verifyone", CodeRow::IS_VERIFY, 1, TRANSACT_WAT),
+        ],
+    )
+    .unwrap_or_else(|e| panic!("genesis: {e}"));
+    let shared = &chain.system_context.shared_database;
+    let refused: Result<[u64; 3], String> =
+        Err(format!("state delta: native table 2: {VERIFY_CODE}"));
+    // What applying a delta of one record gives: the records applied, by
+    // kind (put, remove, part).
+    let apply = |record: &dyn Fn(&mut state_delta::Writer)| -> Result<[u64; 3], String> {
+        let mut delta = state_delta::Writer::new(2, 2);
+        record(&mut delta);
+        let bytes = delta.finish();
+        let database = Database::new(shared.clone(), chain.revision.clone());
+        let _session = database.start_write(chain.writer.clone()).unwrap();
+        state_deltas::apply(&database, &bytes)
+            .map(|applied| applied.records)
+            .map_err(|e| e.what())
+    };
+    let key_of = |row: &CodeRow| psio::to_key(&row.key());
+
+    // A put record: a row of an account the state does not have.
+    let put = |name: &str, flags: u64, version: u8| {
         let row = CodeRow {
-            codeNum: account("verifytwo"),
+            codeNum: account(name),
             flags,
             codeHash: [7; 32],
             vmType: 0,
             vmVersion: version,
         };
-        psinode_native::native_functions::verify_native_row_of_delta(
-            &psio::to_key(&row.key()),
-            Some(&psio::to_pssz(&row)),
-        )
-        .map_err(|e| e.what())
+        apply(&|delta| delta.put(state_delta::NATIVE, &key_of(&row), &psio::to_pssz(&row)))
+    };
+    for version in [2, 3, 255] {
+        assert_eq!(
+            put("verifynew", CodeRow::IS_VERIFY, version),
+            refused,
+            "{version}"
+        );
+        assert_eq!(
+            put(
+                "verifynew",
+                CodeRow::IS_VERIFY | CodeRow::IS_PRIVILEGED,
+                version
+            ),
+            refused,
+            "{version}"
+        );
+    }
+    for version in [0, 1] {
+        assert_eq!(
+            put("verifynew", CodeRow::IS_VERIFY, version),
+            Ok([1, 0, 0]),
+            "{version}"
+        );
+    }
+    // (the rule is of rows with the flag: without it, version 2 is taken,
+    // and so is a version no node knows, as before)
+    assert_eq!(put("plainnew", CodeRow::IS_PRIVILEGED, 2), Ok([1, 0, 0]));
+    assert_eq!(put("plainnew", 0, 3), Ok([1, 0, 0]));
+
+    // A part record: bytes of a row the state has are changed, and the row
+    // as it would then be is what the check sees.
+    let part = |name: &str, change: &dyn Fn(&mut CodeRow)| {
+        let stored: CodeRow = {
+            let database = Database::new(shared.clone(), chain.revision.clone());
+            let _session = database.start_read().unwrap();
+            database
+                .kv_get(CodeRow::DB, &psibase::code_key(account(name)))
+                .unwrap()
+                .unwrap()
+        };
+        let before = psio::to_pssz(&stored);
+        let key = key_of(&stored);
+        let mut changed = stored;
+        change(&mut changed);
+        let after = psio::to_pssz(&changed);
+        assert!(before.len() == after.len() && before != after, "{name}");
+        let xor: Vec<u8> = before.iter().zip(&after).map(|(a, b)| a ^ b).collect();
+        apply(&|delta| delta.part(state_delta::NATIVE, &key, &xor))
     };
     assert_eq!(
-        check(CodeRow::IS_VERIFY, 2),
-        Err(format!("state delta: native table 2: {VERIFY_CODE}"))
+        part("plaintwo", &|row| row.flags |= CodeRow::IS_VERIFY),
+        refused
     );
+    assert_eq!(part("verifyone", &|row| row.vmVersion = 2), refused);
+    assert_eq!(part("verifyone", &|row| row.vmVersion = 3), refused);
     assert_eq!(
-        check(CodeRow::IS_VERIFY | CodeRow::IS_PRIVILEGED, 2),
-        Err(format!("state delta: native table 2: {VERIFY_CODE}"))
+        part("plainone", &|row| row.flags |= CodeRow::IS_VERIFY),
+        Ok([0, 0, 1])
     );
-    assert_eq!(check(CodeRow::IS_VERIFY, 1), Ok(()));
-    assert_eq!(check(CodeRow::IS_VERIFY, 0), Ok(()));
-    assert_eq!(check(CodeRow::IS_PRIVILEGED, 2), Ok(()));
+    assert_eq!(part("verifyone", &|row| row.vmVersion = 0), Ok([0, 0, 1]));
+    assert_eq!(
+        part("plaintwo", &|row| row.flags |= CodeRow::IS_PRIVILEGED),
+        Ok([0, 0, 1])
+    );
+}
+
+/// A verify service as a header names it, under `version`, and its code as
+/// a header carries it.
+fn named_in_a_header(version: u8) -> (BlockHeaderAuthAccount, BlockHeaderCode) {
+    let stored = service("verify", CodeRow::IS_VERIFY, version, TRANSACT_WAT);
+    (
+        BlockHeaderAuthAccount {
+            codeNum: stored.service,
+            codeHash: psibase::sha256(&stored.code),
+            vmType: 0,
+            vmVersion: version,
+        },
+        BlockHeaderCode {
+            vmType: 0,
+            vmVersion: version,
+            code: stored.code,
+        },
+    )
+}
+
+/// The code row of the account `verify` in a revision: its flags and its
+/// version.
+fn verify_row(chain: &Chain, revision: &ConstRevisionPtr) -> Option<(u64, u8)> {
+    let database = Database::new(
+        chain.system_context.shared_database.clone(),
+        revision.clone(),
+    );
+    let _session = database.start_read().unwrap();
+    database
+        .kv_get::<CodeRow, _>(CodeRow::DB, &psibase::code_key(account("verify")))
+        .unwrap()
+        .map(|row| (row.flags, row.vmVersion))
+}
+
+/// The verify services a header names (`newConsensus.services`, their code
+/// in `authCode`) become code rows flagged for verify mode in the database
+/// that block signatures are checked with. That is a writer of code rows
+/// too, and no transaction: a header that names a verify service under
+/// version 2, or under a version no node knows, is refused with the text
+/// of the rule, and one that names it under version 0 or 1 gives the row.
+#[test]
+fn a_header_names_no_verify_service_of_version_2() {
+    let chain =
+        Chain::new("tail-calls-header", Vec::new()).unwrap_or_else(|e| panic!("genesis: {e}"));
+    let before = Rc::new(BlockAuthState {
+        revision: chain.system_context.shared_database.empty_revision(),
+        services: Vec::new(),
+        wasm_config: Default::default(),
+    });
+    let next = |version: u8| {
+        let (named, code) = named_in_a_header(version);
+        let header = BlockHeader {
+            newConsensus: Some(Consensus {
+                services: vec![named],
+                ..Default::default()
+            }),
+            authCode: Some(vec![code]),
+            ..Default::default()
+        };
+        BlockAuthState::next(&chain.system_context, &chain.writer, &before, &header)
+            .map(|state| verify_row(&chain, &state.revision))
+            .map_err(|e| e.what())
+    };
+    for version in [0, 1] {
+        assert_eq!(
+            next(version),
+            Ok(Some((CodeRow::IS_VERIFY, version))),
+            "{version}"
+        );
+    }
+    for version in [2, 3, 255] {
+        assert_eq!(next(version), Err(VERIFY_CODE.to_string()), "{version}");
+    }
+}
+
+/// The same where the node makes that database from a state, out of the
+/// verify services the state's consensus names: as for a state that came
+/// from a snapshot, whose rows are stored as the file has them. The state
+/// is made here by writing its rows into the database directly, as no
+/// block can.
+#[test]
+fn a_state_whose_consensus_names_a_verify_service_of_version_2_gives_no_auth_state() {
+    let chain =
+        Chain::new("tail-calls-auth-state", Vec::new()).unwrap_or_else(|e| panic!("genesis: {e}"));
+    let shared = &chain.system_context.shared_database;
+    let read = |version: u8| {
+        let (named, code) = named_in_a_header(version);
+        let state = {
+            let database = Database::new(shared.clone(), chain.revision.clone());
+            let _session = database.start_write(chain.writer.clone()).unwrap();
+            let mut status: StatusRow = database
+                .kv_get(StatusRow::DB, &psibase::status_key())
+                .unwrap()
+                .expect("a status row");
+            status.consensus.current.services = vec![named.clone()];
+            status.consensus.next = None;
+            database
+                .kv_put(StatusRow::DB, &psibase::status_key(), &status)
+                .unwrap();
+            let stored = CodeByHashRow {
+                codeHash: named.codeHash,
+                vmType: 0,
+                vmVersion: version,
+                inflatedSize: wat::parse_str(TRANSACT_WAT).unwrap().len() as u32,
+                code: code.code,
+            };
+            database
+                .kv_put(
+                    CodeByHashRow::DB,
+                    &psibase::code_by_hash_key(&named.codeHash, 0, version),
+                    &stored,
+                )
+                .unwrap();
+            database.get_modified_revision().unwrap()
+        };
+        let database = Database::new(shared.clone(), state);
+        let _session = database.start_read().unwrap();
+        BlockAuthState::read(&chain.system_context, &chain.writer, &database)
+            .map(|state| verify_row(&chain, &state.revision))
+            .map_err(|e| e.what())
+    };
+    for version in [0, 1] {
+        assert_eq!(
+            read(version),
+            Ok(Some((CodeRow::IS_VERIFY, version))),
+            "{version}"
+        );
+    }
+    for version in [2, 3, 255] {
+        assert_eq!(read(version), Err(VERIFY_CODE.to_string()), "{version}");
+    }
 }
 
 /// Verify mode runs no code of version 2, with or without a tail call in

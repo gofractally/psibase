@@ -143,8 +143,13 @@ fn includes<T: Ord>(a: &[T], b: &[T]) -> bool {
     true
 }
 
+/// The verify services a header (or a state's consensus) names, as code
+/// rows flagged for verify mode. These rows are held to the rule of every
+/// such row: verify code is stored without tail calls
+/// (doc/consensus/tail-calls.md, section 1).
 pub fn write_code(db: &Database, accounts: &[BlockHeaderAuthAccount]) -> Result<()> {
     for account in accounts {
+        crate::native_functions::check_verify_code_version(CodeRow::IS_VERIFY, account.vmVersion)?;
         let row = CodeRow {
             codeNum: account.codeNum,
             flags: CodeRow::IS_VERIFY,

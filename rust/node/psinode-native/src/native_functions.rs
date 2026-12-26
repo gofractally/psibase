@@ -292,20 +292,25 @@ fn check_no_claim_names(tc: &TransactionContext, service: AccountNumber) -> Resu
 }
 
 /// What an account's code row is refused with where it is flagged for
-/// verify mode and names a code version that admits tail calls.
+/// verify mode and names a code version that admits tail calls, or one
+/// the node does not know.
 pub const VERIFY_CODE_WITH_TAIL_CALLS: &str =
     "verify code is stored without tail calls: name version 1";
 
 /// Verify code is stored without tail calls (doc/consensus/tail-calls.md,
 /// section 1): the code that checks a claim is never code that may make
-/// one, whatever version a chain stores code under by default. Held on an
-/// account's code row wherever the node takes one (a write in a block, the
-/// services of the first block, a row of a state delta), so that no block
-/// leads to an account that verify mode refuses to run
-/// (`ExecutionContext::new`).
+/// one, whatever version a chain stores code under by default. A row that
+/// is flagged for verify mode names a version the node knows that admits
+/// none: 0 or 1. Held on an account's code row wherever the node writes
+/// or takes one (a write in a block, the services of the first block, a
+/// row of a state delta, the verify services a header or a state's
+/// consensus names), so that nothing leads to an account that verify mode
+/// refuses to run (`ExecutionContext::new`).
 pub(crate) fn check_verify_code_version(flags: u64, vm_version: u8) -> Result<()> {
+    let without_tail_calls = psizam::admission::FloatProfile::of_vm_version(vm_version).is_some()
+        && !psizam::admission::admits_tail_calls(vm_version);
     check_as(
-        flags & CodeRow::IS_VERIFY == 0 || !psizam::admission::admits_tail_calls(vm_version),
+        flags & CodeRow::IS_VERIFY == 0 || without_tail_calls,
         Cause::Argument,
         VERIFY_CODE_WITH_TAIL_CALLS,
     )

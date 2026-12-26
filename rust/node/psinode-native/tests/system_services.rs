@@ -2365,7 +2365,8 @@ fn setcode_its_rows_checks_and_texts() {
 /// whose default is 2, staged code taken, and the flag set on an account
 /// whose code is of version 2. Nothing of a refused action stays. On the
 /// chain whose default is 2, a flagged account's code that names version 1
-/// is taken.
+/// is taken, and so it is where no code is given (which takes an account's
+/// code away): the row a flagged account keeps names a version too.
 #[test]
 fn the_node_stores_no_verify_code_under_version_2() {
     let mut chain = Chain::new("setcode-verify-version");
@@ -2488,7 +2489,29 @@ fn the_node_stores_no_verify_code_under_version_2() {
             && row_of(&chain, "erin") == Some((4, h2, 2)),
     );
 
-    // 5. on the chain whose default is 2, a flagged account's code that
+    // 5. the same where no code is given, which is how an account's code
+    // is taken away: a flagged account keeps its row, and the row names
+    // the version the request resolves to. With no version named that is
+    // the default, 2, and the row is refused; naming version 1 it is
+    // taken. (alice has no code here. An account that has the flag and
+    // code is a verify service of the chain, and `setcode` changes none
+    // while a change of consensus is pending, which the block that gave
+    // it code began: this chain never ends one.)
+    let remove = |service: &str, version: u8| {
+        psio::to_pssz(&(account(service), 0u8, version, 0u32, Vec::<u8>::new()))
+    };
+    let unnamed = sc(&mut chain, "alice", "setCode", remove("alice", 0));
+    hold(
+        &format!("no code and no version named, the default 2: {unnamed:?}"),
+        unnamed == refused && row_of(&chain, "alice") == unset,
+    );
+    let named = sc(&mut chain, "alice", "setCode", remove("alice", 1));
+    hold(
+        &format!("no code, naming version 1: {named:?}"),
+        named == nothing && row_of(&chain, "alice") == Some((VERIFY, [0u8; 32], 1)),
+    );
+
+    // 6. on the chain whose default is 2, a flagged account's code that
     // names version 1 is taken
     hold(
         "a flagged account's code naming version 1, the default 2",
