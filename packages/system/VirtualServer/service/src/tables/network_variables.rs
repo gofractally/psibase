@@ -31,6 +31,21 @@ impl NetworkVariables {
             "Total storage allocation must not exceed available server storage",
         );
 
+        // THE SYSTEM'S SHARE OF THE SECOND LEAVES A BLOCK AT LEAST 1 NS OF
+        // CPU. A block's CPU capacity is what is left of the second after
+        // the share, divided by the replay factor
+        // (`NetworkSpecs::derive_cpu`), and every block's start divides by
+        // it: at 0 no block after this one would start, and no
+        // transaction could set the share back. The quotient is at least
+        // 1 exactly when what is left is at least the divisor; a share
+        // above the second leaves nothing.
+        assert!(
+            NetworkSpecs::SECOND_NS
+                .checked_sub(new_vars.per_block_sys_cpu_ns)
+                .is_some_and(|left| left >= new_vars.block_replay_factor as u64),
+            "per_block_sys_cpu_ns leaves the network no CPU time",
+        );
+
         crate::db::write::<NetworkVariablesTable, _>()
             .put(new_vars)
             .unwrap();

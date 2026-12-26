@@ -4574,6 +4574,22 @@ more cases:
   the unit back among them; for processor time the transaction that set it failed at its
   own end, by the same division and in no words of the service.
 
+THE SETTINGS A BLOCK'S CAPACITIES ARE DERIVED FROM ARE HELD THE SAME WAY. Every block's
+start divides the use of the block before by the block's capacity, so a capacity of 0
+stops the chain: no block after that one starts, and no transaction can set it back. The
+settings are the network's variables and the server's specs, each set by an action the
+service's own account sends (`set_network_variables`, `set_specs`), as it sends its prices:
+
+- `per_block_sys_cpu_ns leaves the network no CPU time` (NEW): `set_network_variables`
+  refuses a share of the second for the system that leaves a block less than 1 ns of CPU
+  after the division by the replay factor. The largest share taken is the second less the
+  factor. Before the refusal a share above the second was taken and the capacity wrapped
+  to a huge figure; at the second, or under it by less than the factor, it was taken, the
+  capacity was 0 and the start of the next block failed, by a division by zero. And where
+  the capacity is derived (`init`, `set_specs`, `set_network_variables`), for a stored row
+  no setter wrote: `CPU capacity underflow` for a share above the second, and `CPU
+  capacity must be greater than 0` for one that leaves nothing (both NEW).
+
 The rate is set as that service's other prices are, by the service's own account: the
 action `cpu_proof_rate(ps_per_unit)`. 0 is allowed and bills nothing for proofs. Until it
 is set the rate is `claim_gas::DEFAULT_PICOSECONDS_A_UNIT`, 80, which the service's `init`
@@ -4613,10 +4629,14 @@ BUILT, and what holds it:
    `a_time_over_the_largest_the_service_bills_fails_the_transaction` (2^64 - 1 units: at
    499 ps a unit the charge reaches the payer, at 500 it fails for its size); and, of the
    arithmetic the billed time goes through, with no proof gas in them,
-   `the_time_billed_in_a_block_never_wraps` and `a_billable_unit_of_0_is_refused`. THESE
-   FIVE HAVE NOT RUN. They were compiled with the service for the wasm target where they
-   were written, and not run there: the package's tests need a set of packages built from
-   this tree. The other refusals of the list above have no test of their own. The first
+   `the_time_billed_in_a_block_never_wraps` and `a_billable_unit_of_0_is_refused`; and, of
+   the settings the capacities are derived from (`service/src/tests/network_settings.rs`),
+   `the_systems_share_of_the_second_leaves_a_block_cpu_time` (the setter) and
+   `a_stored_share_no_setter_wrote_fails_where_the_capacity_is_derived` (a row the test
+   writes in the chain's state directly, then `set_specs`). THESE SEVEN HAVE NOT RUN. They
+   were compiled with the service for the wasm target where they were written, and not run
+   there: the package's tests need a set of packages built from this tree. The other
+   refusals of the first list above have no test of their own. The first
    three call `useCpuSys` AS `transact` THEMSELVES, with a third argument that is not
    0, for the reason below; so they do not show that a real transaction with a claim is
    billed on a packaged chain. The library's own `services::virtual_server::verify_schema`

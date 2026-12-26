@@ -1,3 +1,4 @@
+use crate::math_utils::sub_or_fail;
 use crate::tables::tables::*;
 use psibase::services::producers::Wrapper as Producers;
 use psibase::*;
@@ -30,14 +31,26 @@ impl NetworkSpecs {
         net_bps
     }
 
-    fn derive_cpu(vars: &NetworkVariables) -> u64 {
-        let mut cpu_ns = 1_000_000_000; // 1 s
+    /// A second, in nanoseconds: what a block's CPU capacity is taken out of.
+    pub(crate) const SECOND_NS: u64 = 1_000_000_000;
 
+    /// A block's CPU capacity. NEVER WRAPPED AND NEVER 0: every block's
+    /// start divides the use of the block before by it
+    /// (`RateLimitPricing::new_block`), so at 0 no block after this one
+    /// would start, and no transaction could mend it. The setter of the
+    /// variables refuses a share that leaves less than 1 ns
+    /// (`NetworkVariables::set`); the two checks here hold for a stored
+    /// row no setter wrote.
+    fn derive_cpu(vars: &NetworkVariables) -> u64 {
         // Reduce cpu ns to account for:
         // - per-block system functionality
-        cpu_ns = cpu_ns - vars.per_block_sys_cpu_ns;
+        // (Checked, never a plain difference: the packages' release build
+        // would wrap a share above the second to a huge capacity.)
+        let mut cpu_ns = sub_or_fail(Self::SECOND_NS, vars.per_block_sys_cpu_ns, "CPU capacity");
         // - increased replay speed
         cpu_ns = cpu_ns / vars.block_replay_factor as u64;
+
+        assert!(cpu_ns > 0, "CPU capacity must be greater than 0");
 
         cpu_ns
     }

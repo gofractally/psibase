@@ -562,6 +562,12 @@ mod service {
     /// of the actual nodes. Only a subset of the nodes resources are available for
     /// use by users of the network to account for other overhead and system
     /// functionality.
+    ///
+    /// The service itself sends this. REFUSED, each in words of its own:
+    /// * a share of the second for the system (`per_block_sys_cpu_ns`)
+    ///   that leaves a block less than 1 ns of CPU after the division by
+    ///   the replay factor (`per_block_sys_cpu_ns leaves the network no
+    ///   CPU time`): every block's start divides by that capacity.
     #[action]
     fn set_network_variables(variables: NetworkVariables) {
         assert_eq!(get_sender(), get_service(), "Unauthorized");
