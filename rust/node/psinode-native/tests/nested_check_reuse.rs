@@ -245,7 +245,9 @@ fn a_pre_check_that_did_not_accept_is_remembered_nowhere_and_its_claim_is_run() 
 /// the token would take the remembered run and accept what the other
 /// refuses. (And it would fail if a called code that is not held made the
 /// check refuse by itself, in words of its own, in place of running the
-/// claim.)
+/// claim.) And, where one copy is left: if a called code were asked for
+/// under the one version its first row was stored with, the node with the
+/// token would run again a claim nothing has changed for.
 fn the_last_copy_of_a_called_code_removed(path: Path) {
     let _one = one_at_a_time();
     let mut pair = Pair::new(&format!("nested-removed-{path:?}"), path);
@@ -263,13 +265,16 @@ fn the_last_copy_of_a_called_code_removed(path: Path) {
     assert_eq!(ended, None);
     let (second_token, ended) = pair.pre_check(&second);
     assert_eq!(ended, None);
-    // One copy is left: accepted by both, charged the same. (How many
-    // runs the node with the token makes here is the next test's matter.)
+    // One copy is left, the one stored under another version: accepted
+    // by both, charged the same. THE CODE IS HELD, so the node with the
+    // token takes its remembered run and makes none: what is asked of a
+    // called code is a copy the chain runs, under whatever version.
     pair.block(vec![removes(&copy_0)]);
     let [with, without] = pair.claim(&first, first_token);
     assert!(without.checked.is_ok(), "{:?}", without.checked);
     assert_eq!(with.checked, without.checked);
     assert_eq!((&with.refused, &without.refused), (&None, &None));
+    assert_eq!((with.runs, without.runs), (0, 1));
     // No copy is left
     pair.block(vec![removes(&copy_1)]);
     let [with, without] = pair.claim(&second, second_token);
@@ -290,6 +295,375 @@ fn a_called_code_no_longer_held_refuses_on_both_nodes_in_a_block_they_make() {
 #[test]
 fn a_called_code_no_longer_held_refuses_on_both_nodes_in_a_block_they_are_given() {
     the_last_copy_of_a_called_code_removed(Path::Received);
+}
+
+/// A CALLED CODE REMOVED AND STORED AGAIN: THE REMEMBERED RUN IS TAKEN.
+/// The pre-check accepts; a block removes the one copy of the code the
+/// claim's code calls; a later block stores the same code again. While it
+/// is gone the check of the claim, asked of both nodes on that state, runs
+/// the claim on both and refuses it. Once it is back the node with the
+/// token takes its remembered run and makes none, and both accept with
+/// the same charge. The token is made again from what each state holds,
+/// and the state holds again what the run read; a remembered run is
+/// neither spent nor dropped by a check that could not take it.
+///
+/// WOULD FAIL IF a check that finds a called code not held dropped the
+/// remembered run, or marked its token as used up; or if what the token
+/// commits to took in WHEN a called code was stored (the block of its row,
+/// say) beside what the code is.
+fn a_called_code_removed_and_stored_again(path: Path) {
+    let _one = one_at_a_time();
+    let mut pair = Pair::new(&format!("nested-stored-again-{path:?}"), path);
+    let leaf = row_of(&checker(1, ACCEPT));
+    let top = row_of(&calls(2, id_of(&leaf)));
+    pair.block(vec![stores(&leaf), stores(&top)]);
+    let trx = claims_trx(
+        pair.slot(),
+        ample(),
+        &[(id_of(&top), b"a proof".to_vec())],
+        None,
+    );
+    let (token, ended) = pair.pre_check(&trx);
+    assert_eq!(ended, None);
+    // GONE: asked on this state, both run the claim and refuse it
+    pair.block(vec![removes(&leaf)]);
+    let [with, without] = pair.checks(&trx, token);
+    let refused = Err(CALLS_NOT_HELD.to_string());
+    assert_eq!((&with.result, &without.result), (&refused, &refused));
+    assert_eq!((with.runs, without.runs), (1, 1));
+    // STORED AGAIN: the remembered run is taken
+    pair.block(vec![stores(&leaf)]);
+    let [with, without] = pair.claim(&trx, token);
+    let run = &without.checked.as_ref().expect("accepted").runs[0];
+    assert_eq!((run.called, run.pages), (1, 2));
+    assert_eq!(with.checked, without.checked);
+    assert_eq!((&with.refused, &without.refused), (&None, &None));
+    assert_eq!((with.runs, without.runs), (0, 1));
+}
+
+#[test]
+fn a_called_code_removed_and_stored_again_is_taken_in_a_block_a_node_makes() {
+    a_called_code_removed_and_stored_again(Path::Produced);
+}
+
+#[test]
+fn a_called_code_removed_and_stored_again_is_taken_in_a_block_a_node_is_given() {
+    a_called_code_removed_and_stored_again(Path::Received);
+}
+
+/// A CALLING RUN TAKEN AMONG SEVERAL CLAIMS, HELD TO WHAT THE RUNS BEFORE
+/// IT LEFT. A transaction of three claims: a check through one called
+/// code, the code that calls nothing, a check through two. Its budget
+/// leaves the three runs together `R` beyond their setups, and each run is
+/// held to what the runs before it left of `R`, whether it was made at the
+/// block or taken from a pre-check. A pre-check is of one claim: it knows
+/// of no other claim, nor of a budget, and accepts each of these.
+///
+/// 1. The proofs are set so that the three runs use `R` TO THE UNIT. All
+///    three taken: accepted by both nodes with the same charge, the node
+///    with the tokens making no run and the other three.
+/// 2. The same, another split, with NO TOKEN FOR THE SECOND CLAIM: the
+///    node runs that one, between two it takes.
+/// 3. ONE UNIT MORE IN THE FIRST CLAIM'S PROOF: the third run is over what
+///    the two before it left, and both nodes refuse the transaction in the
+///    words for runs that are together over the budget. Asked of both
+///    directly with no token for the THIRD claim (the node with the tokens
+///    runs it, with what two taken runs left), and then in a block with
+///    all three taken (it makes no run).
+///
+/// WOULD FAIL IF a run taken from a pre-check were held to the whole of
+/// `R` and not to what the runs before it left; if nothing were taken off
+/// for it, so that a run after it had more; or if it were refused in the
+/// words of a single run over the budget where a run made at the block is
+/// refused as together over.
+fn a_calling_run_among_several_claims(path: Path) {
+    let _one = one_at_a_time();
+    let mut pair = Pair::new(&format!("nested-several-{path:?}"), path);
+    let leaf = row_of(&burner());
+    let one = row_of(&calls(1, id_of(&leaf)));
+    let two = row_of(&calls(2, id_of(&one)));
+    pair.block(vec![stores(&leaf), stores(&one), stores(&two)]);
+    let codes = [id_of(&one), id_of(&leaf), id_of(&two)];
+    let budget = claim_gas::budget(DEFAULT_PAIR, &[20_000_000, 0, 0]).unwrap();
+    // R: what the budget leaves the three runs together after their setups
+    let limit = claim_gas::gas(DEFAULT_PAIR.limit, budget) - 3 * DEFAULT_PAIR.setup;
+    let claim = |pair: &Pair, more: [u64; 3]| {
+        let claims: Vec<(u64, Vec<u8>)> = codes
+            .iter()
+            .zip(more)
+            .map(|(code, more)| (*code, more.to_le_bytes().to_vec()))
+            .collect();
+        claims_trx(pair.slot(), budget, &claims, None)
+    };
+    // What each run uses where its proof asks for nothing more
+    let least = pair
+        .without
+        .check_at(&pair.without.head(), &claim(&pair, [0; 3]), &[])
+        .result
+        .expect("accepted")
+        .runs;
+    let shapes: Vec<(u64, u64)> = least.iter().map(|run| (run.called, run.pages)).collect();
+    assert_eq!(shapes, [(1, 2), (0, 1), (2, 3)]);
+    let used = |runs: &[Run]| -> u64 {
+        runs.iter()
+            .map(|run| u64::try_from(run.used(DEFAULT_PAIR)).unwrap())
+            .sum()
+    };
+    let runs = |more: [u64; 3]| -> Vec<Run> {
+        least
+            .iter()
+            .zip(more)
+            .map(|(run, more)| Run {
+                counted: run.counted + more,
+                ..*run
+            })
+            .collect()
+    };
+    // The first two use a part, the third all that is left
+    let (first, second) = (1_000_000, 2_000_000);
+    let third = limit - used(&least) - first - second;
+    let pre_checks = |pair: &Pair, trx: &psibase::SignedTransaction| -> Vec<[u8; 32]> {
+        (0..3)
+            .map(|claim| {
+                let (token, ended) = pair.pre_check_of(trx, claim);
+                assert_eq!(ended, None, "claim {claim}");
+                token
+            })
+            .collect()
+    };
+
+    // 1. TO THE UNIT, ALL THREE TAKEN
+    let fits = claim(&pair, [first, second, third]);
+    let tokens = pre_checks(&pair, &fits);
+    let [with, without] = pair.claims(&fits, &tokens);
+    let left = runs([first, second, third]);
+    assert_eq!(used(&left), limit);
+    assert_eq!(
+        without.checked.as_ref().map(|checked| &checked.runs),
+        Ok(&left)
+    );
+    assert_eq!(with.checked, without.checked);
+    assert_eq!((&with.refused, &without.refused), (&None, &None));
+    assert_eq!((with.runs, without.runs), (0, 3));
+
+    // 2. TO THE UNIT, THE SECOND RUN AT THE BLOCK BETWEEN TWO TAKEN
+    let mixed = claim(&pair, [first + 5, second - 5, third]);
+    let mut tokens = pre_checks(&pair, &mixed);
+    tokens[1] = [0u8; 32];
+    let [with, without] = pair.claims(&mixed, &tokens);
+    assert_eq!(
+        without.checked.as_ref().map(|checked| &checked.runs),
+        Ok(&runs([first + 5, second - 5, third]))
+    );
+    assert_eq!(with.checked, without.checked);
+    assert_eq!((&with.refused, &without.refused), (&None, &None));
+    assert_eq!((with.runs, without.runs), (1, 3));
+
+    // 3. ONE UNIT MORE IN THE FIRST: the third is over what is left
+    let over = claim(&pair, [first + 1, second, third]);
+    let tokens = pre_checks(&pair, &over);
+    let refused = Err(TOGETHER.to_string());
+    // (the third run at the block, after two taken)
+    let [with, without] = pair.checks_of(&over, &[tokens[0], tokens[1], [0u8; 32]]);
+    assert_eq!((&with.result, &without.result), (&refused, &refused));
+    assert_eq!((with.runs, without.runs), (1, 3));
+    // (all three taken)
+    let [with, without] = pair.claims(&over, &tokens);
+    assert_eq!((&with.checked, &without.checked), (&refused, &refused));
+    assert_eq!(
+        (with.refused.as_deref(), without.refused.as_deref()),
+        (Some(TOGETHER), Some(TOGETHER))
+    );
+    assert_eq!((with.runs, without.runs), (0, 3));
+}
+
+#[test]
+fn a_calling_run_among_several_claims_is_held_to_what_is_left_in_a_block_a_node_makes() {
+    a_calling_run_among_several_claims(Path::Produced);
+}
+
+#[test]
+fn a_calling_run_among_several_claims_is_held_to_what_is_left_in_a_block_a_node_is_given() {
+    a_calling_run_among_several_claims(Path::Received);
+}
+
+/// Which block a claim's transaction names, where the chain's pair for the
+/// gas of claims changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Names {
+    /// A block before the change: the transaction is held to the pair
+    /// before, which is the one its signer read.
+    Before,
+    /// A block from the change on: it is held to the changed pair.
+    After,
+}
+
+/// THE CHAIN'S PAIR FOR THE GAS OF CLAIMS CHANGES, AND A CALLING RUN IS
+/// PRICED UNDER THE PAIR ITS TRANSACTION IS HELD TO. A pre-check has no
+/// pair: what it keeps of a run is apart from any, and the run is priced
+/// where the transaction is checked, a setup for each code it called and a
+/// page for each page its instances held, under the pair in force at the
+/// block the transaction NAMES. The chain here changes its setup from
+/// 1,000,000 to 3,000,000 (a page from 250,000 to 750,000). The claim's
+/// code grows its memory by two pages, calls the code that uses what its
+/// proof says, and grows by one page more: one called code, five pages.
+///
+/// `Before`: THE PAIR CHANGES BETWEEN THE PRE-CHECK AND THE BLOCK. Two
+/// transactions name blocks before the change and are pre-checked there;
+/// then the pair changes; then they are checked. They are held to the
+/// pair BEFORE: the one whose run uses its budget to the unit under that
+/// pair is accepted by both nodes (under the changed pair the same run
+/// is far over), the one with a unit more is refused by both.
+///
+/// `After`: A PAIR THAT IS NOT THE DEFAULT. The same two, named and
+/// pre-checked after the change: to the unit and one unit over under the
+/// CHANGED pair (under the default pair the run that is over would be far
+/// within). And what a run at a block leaves under the changed pair is
+/// what it left under the default: the count hangs on no price.
+///
+/// In all of it the node with the token makes no run at the block, and
+/// the check leaves the same on both.
+///
+/// WOULD FAIL IF a remembered run were priced under the default pair, or
+/// under the pair in force when the block is made, in place of the pair
+/// its transaction is held to; or if what a pre-check keeps of a run had
+/// a price in it already.
+fn the_pair_changed(path: Path, names: Names) {
+    let _one = one_at_a_time();
+    let mut pair = Pair::new(&format!("nested-pair-{names:?}-{path:?}"), path);
+    let leaf = row_of(&burner());
+    let top = row_of(&grows(1, 2, Some(id_of(&leaf)), 1));
+    let signer = row_of(&checker(2, ACCEPT));
+    pair.block(vec![stores(&leaf), stores(&top), stores(&signer)]);
+    let changed = claim_gas::Pair {
+        limit: DEFAULT_PAIR.limit,
+        setup: 3 * DEFAULT_PAIR.setup,
+    };
+    let budget = |held: claim_gas::Pair| claim_gas::budget(held, &[20_000_000]).unwrap();
+    // What the budget leaves the one claim's run after its setup
+    let limit = |held: claim_gas::Pair| claim_gas::gas(held.limit, budget(held)) - held.setup;
+    let claim = |pair: &Pair, held: claim_gas::Pair, more: u64| {
+        claims_trx(
+            pair.slot(),
+            budget(held),
+            &[(id_of(&top), more.to_le_bytes().to_vec())],
+            None,
+        )
+    };
+    let fresh = |pair: &Pair, trx: &psibase::SignedTransaction| {
+        pair.without
+            .check_at(&pair.without.head(), trx, &[])
+            .result
+            .expect("accepted")
+            .runs[0]
+    };
+    // What a run uses where the proof asks for nothing more, under the
+    // pair the chain starts with
+    let least = fresh(&pair, &claim(&pair, DEFAULT_PAIR, 0));
+    assert_eq!((least.called, least.pages), (1, 5));
+    let room = |held: claim_gas::Pair| limit(held) - u64::try_from(least.used(held)).unwrap();
+    // Two transactions held to `held`, each naming the head it is made on
+    // (a block apart: they are two transactions), each pre-checked there:
+    // one whose run uses the budget to the unit, one with a unit more
+    let signed = |pair: &mut Pair, held: claim_gas::Pair| {
+        let fits = claim(pair, held, room(held));
+        let (fits_token, ended) = pair.pre_check(&fits);
+        assert_eq!(ended, None);
+        pair.block(Vec::new());
+        let over = claim(pair, held, room(held) + 1);
+        let (over_token, ended) = pair.pre_check(&over);
+        assert_eq!(ended, None, "a pre-check has no budget");
+        ((fits, fits_token), (over, over_token))
+    };
+    let before = (names == Names::Before).then(|| signed(&mut pair, DEFAULT_PAIR));
+
+    // THE CHANGE, by a transaction with a claim
+    let block = pair.with.db.get_head_state().block_num() + 1;
+    let record = claim_gas::changed(&claim_gas::DEFAULT_RECORD, block, changed);
+    let change = sets_pair(pair.slot(), ample(), id_of(&signer), &record);
+    let [with, without] = pair.claim(&change, [0u8; 32]);
+    assert_eq!((&with.refused, &without.refused), (&None, &None));
+    let key = psio::to_key(&psibase::claim_gas_key());
+    let row = psio::to_pssz(&psibase::ClaimGasRow::of_record(&record));
+    for node in [&pair.with, &pair.without] {
+        assert_eq!(
+            node.native_row(&node.head(), &key),
+            Some(row.clone()),
+            "the chain's pair is the changed one"
+        );
+    }
+
+    let (held, ((fits, fits_token), (over, over_token))) = match before {
+        Some(made) => (DEFAULT_PAIR, made),
+        None => {
+            // What a run at a block leaves hangs on no price
+            assert_eq!(fresh(&pair, &claim(&pair, changed, 0)), least);
+            (changed, signed(&mut pair, changed))
+        }
+    };
+    let other = if held == changed {
+        DEFAULT_PAIR
+    } else {
+        changed
+    };
+    let run = Run {
+        counted: least.counted + room(held),
+        ..least
+    };
+    assert_eq!(u64::try_from(run.used(held)), Ok(limit(held)));
+    // Priced under the other pair, the two runs are on the other side of
+    // the budget: the one that fits far over it (`Before`), the one that
+    // is over far within it (`After`)
+    let over_run = Run {
+        counted: run.counted + 1,
+        ..run
+    };
+    match names {
+        Names::Before => assert!(run.used(other) > u128::from(limit(held))),
+        Names::After => assert!(over_run.used(other) < u128::from(limit(held))),
+    }
+
+    // TO THE UNIT under the pair the transaction is held to
+    let [with, without] = pair.claim(&fits, fits_token);
+    assert_eq!(
+        without.checked.as_ref().map(|checked| &checked.runs),
+        Ok(&vec![run])
+    );
+    assert_eq!(with.checked, without.checked);
+    assert_eq!((&with.refused, &without.refused), (&None, &None));
+    assert_eq!((with.runs, without.runs), (0, 1));
+
+    // ONE UNIT OVER IT
+    let [with, without] = pair.claim(&over, over_token);
+    let refused = Err(OVER.to_string());
+    assert_eq!((&with.checked, &without.checked), (&refused, &refused));
+    assert_eq!(
+        (with.refused.as_deref(), without.refused.as_deref()),
+        (Some(OVER), Some(OVER))
+    );
+    assert_eq!((with.runs, without.runs), (0, 1));
+}
+
+#[test]
+fn a_run_pre_checked_before_the_pair_changed_is_priced_under_the_pair_before_in_a_block_a_node_makes(
+) {
+    the_pair_changed(Path::Produced, Names::Before);
+}
+
+#[test]
+fn a_run_pre_checked_before_the_pair_changed_is_priced_under_the_pair_before_in_a_block_a_node_is_given(
+) {
+    the_pair_changed(Path::Received, Names::Before);
+}
+
+#[test]
+fn a_calling_run_is_priced_under_a_changed_pair_in_a_block_a_node_makes() {
+    the_pair_changed(Path::Produced, Names::After);
+}
+
+#[test]
+fn a_calling_run_is_priced_under_a_changed_pair_in_a_block_a_node_is_given() {
+    the_pair_changed(Path::Received, Names::After);
 }
 
 /// (e) CODE IS ADDED, AND CODE THE CHECK NEVER ENTERS IS REMOVED, BETWEEN

@@ -48,6 +48,9 @@ pub const DEPTH_8: &str = "call depth exceeded: at most 8 nested calls";
 pub const CALLS_NOT_HELD: &str = "verify code calls code this chain does not hold";
 pub const NOT_ACCEPTED: &str = "the claim's code did not accept the proof";
 pub const OVER: &str = "a run is over the budget";
+/// The node's refusal of a claim whose run is over what the runs of the
+/// claims before it left of the budget.
+pub const TOGETHER: &str = "the runs together are over the budget";
 /// The node's refusal of a code a check would enter beyond the count the
 /// chain's limits for proofs allow.
 pub const NO_ROOM: &str = "exceeded maximum number of running services";
@@ -255,6 +258,25 @@ pub fn sets_proof_limits(limits: &psibase::WasmConfigRow) -> SignedTransaction {
         psibase::PROOF_WASM_CONFIG_TABLE,
     ));
     claims_trx(0, 0, &[], Some(native_put(&key, &psio::to_pssz(limits))))
+}
+
+/// A transaction that puts this record of the chain's pair for the gas of
+/// claims (native table 32). It has ONE CLAIM, of the code `signer` names:
+/// a chain's pair is changed only by a transaction that has a claim and
+/// whose proofs are accepted under the pair in force and under the pair it
+/// writes (doc/consensus/claims-build.md, 4.2).
+pub fn sets_pair(
+    slot: u8,
+    budget: u16,
+    signer: u64,
+    record: &psibase::claim_gas::Record,
+) -> SignedTransaction {
+    let row = psibase::ClaimGasRow::of_record(record);
+    let put = native_put(
+        &psio::to_key(&psibase::claim_gas_key()),
+        &psio::to_pssz(&row),
+    );
+    claims_trx(slot, budget, &[(signer, b"the pair's".to_vec())], Some(put))
 }
 
 /// The budget a claim's transaction states where the budget is not what
@@ -601,12 +623,22 @@ impl Node {
         bc.signed_hash_of(trx.transaction.bytes(), &id).unwrap()
     }
 
-    /// The action a node runs for the first claim of `trx` on this state:
+    /// The action a node runs for claim `claim` of `trx` on this state:
     /// what a pre-check is posted with, and what the check of the
     /// transaction makes for the claim again.
-    pub fn verify_action(&self, revision: &ConstRevisionPtr, trx: &SignedTransaction) -> Action {
+    pub fn verify_action_of(
+        &self,
+        revision: &ConstRevisionPtr,
+        trx: &SignedTransaction,
+        claim: usize,
+    ) -> Action {
         let signed = self.signed_hash(revision, trx);
-        psibase::make_verify_for(trx, &signed, 0).unwrap()
+        psibase::make_verify_for(trx, &signed, claim).unwrap()
+    }
+
+    /// [`verify_action_of`](Self::verify_action_of) the first claim.
+    pub fn verify_action(&self, revision: &ConstRevisionPtr, trx: &SignedTransaction) -> Action {
+        self.verify_action_of(revision, trx, 0)
     }
 
     /// THE NODE'S OWN PRE-CHECK: `action` posted as a verify run on this
@@ -904,14 +936,33 @@ impl Pair {
     /// The first node's own pre-check of the first claim of `trx`, on its
     /// head, on a worker's thread: the token, and what the run ended with.
     pub fn pre_check(&self, trx: &SignedTransaction) -> ([u8; 32], Option<String>) {
-        self.with.pre_check_at(&self.with.head(), trx)
+        self.pre_check_of(trx, 0)
+    }
+
+    /// The same of claim `claim` of `trx`. A pre-check is of ONE claim: it
+    /// has the claim's action and knows of no other claim, nor of a budget.
+    pub fn pre_check_of(
+        &self,
+        trx: &SignedTransaction,
+        claim: usize,
+    ) -> ([u8; 32], Option<String>) {
+        let head = self.with.head();
+        let action = self.with.verify_action_of(&head, trx, claim);
+        self.with.run_verify(&head, action)
     }
 
     /// The check of `trx` on the head of each node, asked directly: the
     /// first node handed `token`, the other nothing.
     pub fn checks(&self, trx: &SignedTransaction, token: [u8; 32]) -> [Checked; 2] {
+        self.checks_of(trx, &[token])
+    }
+
+    /// The same of a transaction of several claims: the first node handed
+    /// `tokens`, the first for its first claim and so on (zeros: none for
+    /// that claim).
+    pub fn checks_of(&self, trx: &SignedTransaction, tokens: &[[u8; 32]]) -> [Checked; 2] {
         [
-            self.with.check_at(&self.with.head(), trx, &[token]),
+            self.with.check_at(&self.with.head(), trx, tokens),
             self.without.check_at(&self.without.head(), trx, &[]),
         ]
     }
@@ -930,9 +981,16 @@ impl Pair {
     /// no check, and each of the two is given the block. A block they
     /// refuse is the last of the pair.
     pub fn claim(&mut self, trx: &SignedTransaction, token: [u8; 32]) -> [Said; 2] {
+        self.claims(trx, &[token])
+    }
+
+    /// [`claim`](Self::claim) of a transaction of several claims: the
+    /// first node's callback hands its checks `tokens`, the first for the
+    /// transaction's first claim and so on (zeros: none for that claim).
+    pub fn claims(&mut self, trx: &SignedTransaction, tokens: &[[u8; 32]]) -> [Said; 2] {
         assert!(!self.ended, "a refused block is the last of a pair");
-        self.with.hold(&[token]);
-        let [with, without] = self.checks(trx, token);
+        self.with.hold(tokens);
+        let [with, without] = self.checks_of(trx, tokens);
         let block = self
             .maker
             .as_mut()
