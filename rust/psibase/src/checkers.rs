@@ -17,6 +17,22 @@
 //! [`ClaimIds`] is the two together. Nothing here turns an account's name
 //! or number into an id: a tool that cannot read the id does not sign.
 //!
+//! WHOSE RECORDS ARE READ ([`SignsFor`]): those of the accounts a person
+//! named as the holders of the keys (a tool's `--key-of`), and those of
+//! the senders of the transaction's actions. For a key that a named
+//! account holds, the named account's record decides and the senders'
+//! records are not looked at; two accounts of one group that hold one key
+//! under different ids stop the signing.
+//!
+//! WHAT IS NOT READ, and what is read though it no longer counts:
+//!
+//! - only `auth-sig`'s records. The records of `auth-multi` (the member
+//!   keys of a shared account) are not read: a member's key takes the id
+//!   of the node's list, and naming an account does not reach them;
+//! - a record `auth-sig` still holds for an account that has since chosen
+//!   another auth service is read like any other. `auth-sig` removes no
+//!   record, and nothing here asks which service an account uses now.
+//!
 //! A BLOCK's claim (a producer's key in the consensus record) is not of
 //! this file: it names the account of a verify service.
 
@@ -181,29 +197,80 @@ pub struct StoredKeys {
     pub prior_owners: Vec<StoredKey>,
 }
 
+/// Which of its ids a key takes that ONE record holds twice, in two roles,
+/// under two ids (the key was stored again after its checker's account was
+/// given other code).
+///
+/// It follows what the transaction does, because a claim names one id and
+/// `auth-sig` counts it only for the pairs (id, key) of the record that
+/// carry that id: under the id of its role as the active key the claim is
+/// the active key's and no more; under the id of its role as a replaced
+/// owner key it is a replaced owner's and no more. `auth-sig` itself looks
+/// at the roles in the order owner key, replaced owner keys, active key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RoleOrder {
+    /// Owner key, active key, replaced owner keys: for a transaction with
+    /// any action an active key may send. A replaced owner key sends none
+    /// of those, so the id of the active role is the one that counts.
+    #[default]
+    ActiveFirst,
+    /// Owner key, replaced owner keys, active key (the service's own
+    /// order): for a transaction whose actions are ONLY `auth-sig`'s
+    /// `pause`, `freeze` and `proposeRecovery`. An active key may send
+    /// none of the three and a replaced owner key may, so the id of the
+    /// replaced owner's role is the one that counts.
+    ReplacedFirst,
+}
+
+impl RoleOrder {
+    /// The order for a transaction of `actions`.
+    pub fn of_actions(actions: &[crate::Action]) -> Self {
+        let owners_only = |action: &crate::Action| {
+            action.service == crate::services::auth_sig::SERVICE
+                && ["pause", "freeze", "proposeRecovery"]
+                    .iter()
+                    .any(|name| action.method == crate::MethodNumber::from(*name))
+        };
+        if !actions.is_empty() && actions.iter().all(owners_only) {
+            RoleOrder::ReplacedFirst
+        } else {
+            RoleOrder::ActiveFirst
+        }
+    }
+}
+
 impl StoredKeys {
-    /// The id stored with `key`, if the account holds the key: as its
-    /// owner key, else as its active key, else as a replaced owner key.
-    /// Where one key is stored twice with two ids, this is the id under
-    /// which a claim does the most (`auth-sig` takes a claim for the first
-    /// stored pair it equals, owner first; a replaced owner key may only
-    /// pause and freeze).
-    pub fn checker_of(&self, key: &[u8]) -> Option<CodeId> {
-        [&self.owner, &self.active]
+    /// The id stored with `key`, if the account holds the key. Where the
+    /// record holds the key once, or twice under one id, there is one
+    /// answer. Where it holds it under two ids, `order` says which role's
+    /// id is taken ([`RoleOrder`]): the owner key's first in both.
+    pub fn checker_of(&self, key: &[u8], order: RoleOrder) -> Option<CodeId> {
+        let (owner, active) = ([&self.owner], [&self.active]);
+        let replaced = self.prior_owners.iter();
+        let roles: Vec<&StoredKey> = match order {
+            RoleOrder::ActiveFirst => owner.into_iter().chain(active).chain(replaced).collect(),
+            RoleOrder::ReplacedFirst => owner.into_iter().chain(replaced).chain(active).collect(),
+        };
+        roles
             .into_iter()
-            .chain(&self.prior_owners)
             .find(|stored| stored.key == key)
             .map(|stored| stored.checker)
     }
 }
 
-/// The id stored with `key` in the records of the accounts that sign:
-/// `None` if none of them holds it. Refused where two hold it with
-/// different ids.
-pub fn stored_checker(key: &[u8], stored: &[StoredKeys]) -> Result<Option<CodeId>, NoChecker> {
+/// The id stored with `key` in `stored`, the records of ONE group of
+/// accounts (the accounts a person named, or the senders): `None` if none
+/// of them holds it. Refused where two hold it with different ids: one
+/// claim names one id, and nothing here says which of the two accounts
+/// the signature is meant for.
+pub fn stored_checker(
+    key: &[u8],
+    stored: &[StoredKeys],
+    order: RoleOrder,
+) -> Result<Option<CodeId>, NoChecker> {
     let mut held = stored
         .iter()
-        .filter_map(|keys| Some((keys.account, keys.checker_of(key)?)));
+        .filter_map(|keys| Some((keys.account, keys.checker_of(key, order)?)));
     let Some((first, id)) = held.next() else {
         return Ok(None);
     };
@@ -213,37 +280,133 @@ pub fn stored_checker(key: &[u8], stored: &[StoredKeys]) -> Result<Option<CodeId
     }
 }
 
+/// What a tool says of a transaction it forms, for the ids its claims
+/// name: whose records are read, and which id a key takes that one record
+/// holds under two.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SignsFor {
+    /// The accounts a person named as the holders of the signing keys (a
+    /// tool's `--key-of`), in the order given, each once. For a key one of
+    /// them holds, its record decides: the senders' are not looked at.
+    pub named: Vec<AccountNumber>,
+    /// The senders of the transaction's actions that are not named, in
+    /// their order, each once.
+    pub senders: Vec<AccountNumber>,
+    pub order: RoleOrder,
+}
+
+impl SignsFor {
+    /// For a transaction of `actions`; `named`: the accounts a person
+    /// named as the holders of the keys.
+    pub fn of_actions(actions: &[crate::Action], named: &[AccountNumber]) -> Self {
+        let senders: Vec<AccountNumber> = actions.iter().map(|action| action.sender).collect();
+        Self {
+            order: RoleOrder::of_actions(actions),
+            ..Self::of_accounts(&senders, named)
+        }
+    }
+
+    /// For a transaction that `senders` send, of actions an active key
+    /// may send: what a program uses that names its accounts in its code.
+    pub fn of_accounts(senders: &[AccountNumber], named: &[AccountNumber]) -> Self {
+        let mut signs_for = Self::default();
+        for account in named {
+            if !signs_for.named.contains(account) {
+                signs_for.named.push(*account);
+            }
+        }
+        for account in senders {
+            if !signs_for.named.contains(account) && !signs_for.senders.contains(account) {
+                signs_for.senders.push(*account);
+            }
+        }
+        signs_for
+    }
+
+    /// The accounts whose records are read: the named ones, then the
+    /// senders; each once.
+    pub fn accounts(&self) -> Vec<AccountNumber> {
+        self.named.iter().chain(&self.senders).copied().collect()
+    }
+}
+
 /// What a tool read from a node to name the checkers of the keys it signs
-/// one transaction with: the records of the accounts that sign, and the
-/// node's list of checkers.
+/// one transaction with: the records of the accounts named and of the
+/// senders, and the node's list of checkers.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ClaimIds {
     checkers: Checkers,
-    stored: Vec<StoredKeys>,
+    named: Vec<StoredKeys>,
+    senders: Vec<StoredKeys>,
+    order: RoleOrder,
 }
 
 impl ClaimIds {
+    /// For a transaction of actions an active key may send, `stored`
+    /// being the records of its senders, and no account named.
     pub fn new(checkers: Checkers, stored: Vec<StoredKeys>) -> Self {
-        Self { checkers, stored }
+        Self {
+            checkers,
+            senders: stored,
+            ..Self::default()
+        }
     }
 
-    /// The id a claim for `key` names: the one stored with the key for an
-    /// account that signs ([`stored_checker`]); for a key none of them
-    /// holds, the one its type's default checker account holds now
+    /// For the transaction `signs_for` speaks of. `stored`: the records
+    /// read, each of one of `signs_for.accounts()`; a record of any other
+    /// account is not looked at. The records stand in the order of the
+    /// accounts in `signs_for`, whatever order they were read in.
+    pub fn of(signs_for: &SignsFor, stored: Vec<StoredKeys>, checkers: Checkers) -> Self {
+        let records_of = |accounts: &[AccountNumber]| -> Vec<StoredKeys> {
+            accounts
+                .iter()
+                .filter_map(|account| stored.iter().find(|record| record.account == *account))
+                .cloned()
+                .collect()
+        };
+        Self {
+            checkers,
+            named: records_of(&signs_for.named),
+            senders: records_of(&signs_for.senders),
+            order: signs_for.order,
+        }
+    }
+
+    /// The id stored with `key` in the records read: the one a named
+    /// account holds it with; where no named account holds the key, the
+    /// one a sender holds it with; `None` where no record holds it.
+    /// Refused where two accounts of the group that decides hold it with
+    /// different ids ([`stored_checker`]).
+    pub fn stored_checker(&self, key: &[u8]) -> Result<Option<CodeId>, NoChecker> {
+        match stored_checker(key, &self.named, self.order)? {
+            Some(id) => Ok(Some(id)),
+            None => stored_checker(key, &self.senders, self.order),
+        }
+    }
+
+    /// The id a claim for `key` names: the one stored with the key
+    /// ([`ClaimIds::stored_checker`]); for a key no record holds, the one
+    /// its type's default checker account holds now
     /// ([`Checkers::for_key`]). Never an account's number.
     pub fn checker_of(&self, key: &[u8]) -> Result<CodeId, NoChecker> {
-        match stored_checker(key, &self.stored)? {
+        match self.stored_checker(key)? {
             Some(id) => Ok(id),
             None => self.checkers.for_key(key),
         }
     }
 
     /// Each of `keys` as it signs a transaction: with the id its claim
-    /// names.
+    /// names, and whether that id is the list's (no record holds the key).
     #[cfg(not(target_family = "wasm"))]
     pub fn keys(&self, keys: &[crate::AnyPrivateKey]) -> Result<Vec<crate::CheckedKey>, NoChecker> {
         keys.iter()
-            .map(|key| Ok(key.checked_by(self.checker_of(&key.public_key())?)))
+            .map(|key| {
+                let public = key.public_key();
+                Ok(match self.stored_checker(&public)? {
+                    Some(id) => key.checked_by(id),
+                    None => key.checked_by_the_list(self.checkers.for_key(&public)?),
+                })
+            })
             .collect()
     }
 }
@@ -308,7 +471,8 @@ mod record {
                     if !bytes_at(&schema.ir, &query.response, &["account", held, member]) {
                         bail!(
                             "{SERVICE} does not answer `{held} {{ {member} }}` as bytes: a \
-                             key's checker is read as the 8 bytes of its id, never from text"
+                             key's checker is read as the 8 bytes of its id, never from text, a \
+                             number or an account"
                         );
                     }
                 }

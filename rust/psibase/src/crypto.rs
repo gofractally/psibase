@@ -924,6 +924,7 @@ pub struct AnyPrivateKey {
 pub struct CheckedKey {
     key: AnyPrivateKey,
     checker: crate::CodeId,
+    from_the_list: bool,
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -939,6 +940,65 @@ impl CheckedKey {
 
     pub fn checker(&self) -> crate::CodeId {
         self.checker
+    }
+
+    /// Whether the id is the one the key type's checker account holds
+    /// now, taken from the node's list because no record that was read
+    /// holds the key: the key signs as a key no account holds.
+    pub fn from_the_list(&self) -> bool {
+        self.from_the_list
+    }
+}
+
+/// The ending of a public key (the DER bytes of its SubjectPublicKeyInfo)
+/// as a person sees the key: the last 8 characters of its PEM text, which
+/// is what `psibase key public` prints and a public key file holds.
+#[cfg(not(target_family = "wasm"))]
+pub fn key_ending(spki: &[u8]) -> String {
+    let pem = public_key_pem(spki);
+    let body: Vec<char> = pem
+        .lines()
+        .filter(|line| !line.starts_with("-----"))
+        .flat_map(str::chars)
+        .collect();
+    body[body.len().saturating_sub(8)..].iter().collect()
+}
+
+/// One line for a person whose transaction a node refused, where a key
+/// signed as a key no account holds ([`CheckedKey::from_the_list`]): the
+/// key, and how to name the account that holds it. `None` where every
+/// key's id came from a record.
+///
+/// The usual reason for such a refusal: the key is the key of an account
+/// that is not a sender (the account that owns the sender), and it was
+/// stored with the id of code its checker's account no longer holds.
+#[cfg(not(target_family = "wasm"))]
+pub fn key_of_hint(keys: &[CheckedKey]) -> Option<String> {
+    let endings: Vec<String> = keys
+        .iter()
+        .filter(|key| key.from_the_list)
+        .map(|key| format!("`...{}`", key_ending(&key.key.public_key())))
+        .collect();
+    let (which, each) = match endings.len() {
+        0 => return None,
+        1 => ("The key ending in", "it is"),
+        _ => ("The keys ending in", "one is"),
+    };
+    Some(format!(
+        "{which} {} signed as a key no account holds: if {each} an account's key, name that \
+         account with --key-of ACCOUNT",
+        endings.join(", ")
+    ))
+}
+
+/// What a refused push is called, with [`key_of_hint`]'s line under it
+/// where there is one.
+#[cfg(not(target_family = "wasm"))]
+pub fn failed_push(keys: &[CheckedKey]) -> String {
+    const FAILED: &str = "Failed to push transaction";
+    match key_of_hint(keys) {
+        Some(hint) => format!("{FAILED}\n{hint}"),
+        None => FAILED.to_string(),
     }
 }
 
@@ -968,6 +1028,17 @@ impl AnyPrivateKey {
         CheckedKey {
             key: self.clone(),
             checker,
+            from_the_list: false,
+        }
+    }
+
+    /// The same, `checker` being the id the key type's checker account
+    /// holds now, taken from the node's list because no record that was
+    /// read holds the key ([`CheckedKey::from_the_list`]).
+    pub fn checked_by_the_list(&self, checker: crate::CodeId) -> CheckedKey {
+        CheckedKey {
+            from_the_list: true,
+            ..self.checked_by(checker)
         }
     }
 

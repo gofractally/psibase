@@ -65,7 +65,9 @@ struct Args {
 
     /// An account whose key a --sign key is, beside --funder: the account
     /// whose key authorizes `root`, which creates the accounts (the
-    /// producer's). Repeatable.
+    /// producer's). Repeatable. For a key it holds its record decides,
+    /// before --funder's. Records of auth-multi (a shared account's member
+    /// keys) are not read, and this option does not reach them.
     #[clap(long, value_name = "ACCOUNT", value_parser = psibase::AccountNumber::from_exact)]
     key_of: Vec<psibase::AccountNumber>,
 
@@ -151,9 +153,8 @@ async fn read_signing(
     args: &Args,
     client: &reqwest::Client,
 ) -> Result<(psibase::SigningHead, Vec<psibase::CheckedKey>), anyhow::Error> {
-    let mut accounts = vec![args.funder];
-    accounts.extend(&args.key_of);
-    let keys = psibase::get_checked_keys(&args.api, client, &args.sign, &accounts).await?;
+    let signs_for = psibase::SignsFor::of_accounts(&[args.funder], &args.key_of);
+    let keys = psibase::get_checked_keys(&args.api, client, &args.sign, &signs_for).await?;
     let head = psibase::get_signing_head(&args.api, client.clone()).await?;
     Ok((head, keys))
 }
@@ -299,7 +300,7 @@ async fn transfer(
             args, accounts, token_id, counter, ref_block, keys, client, afmt,
         )
         .await
-        .context("Failed to push transaction")
+        .context(psibase::failed_push(keys))
         {
             Ok(()) => true,
             Err(e) => {
@@ -364,9 +365,16 @@ async fn main() -> Result<(), anyhow::Error> {
             Ok((ref_block, keys)) => {
                 let n = std::cmp::min(ACCOUNTS_PER_SETUP, args.account_count - accounts.len());
                 let new_accounts: Vec<_> = (0..n).map(|_| random_account_name()).collect();
+                // The setup is sent as `root`, by the producer's key: a
+                // refusal names a key that signed as no account's
+                // (--key-of was not given)
+                let failed = match psibase::key_of_hint(&keys) {
+                    Some(hint) => format!("Failed to push setup transaction\n{hint}"),
+                    None => "Failed to push setup transaction".to_string(),
+                };
                 match push_setup(&args, &new_accounts, &ref_block, &keys, &client, &afmt)
                     .await
-                    .context("Failed to push setup transaction")
+                    .context(failed)
                 {
                     Err(e) => {
                         println!("Setup error | {:?}", e);

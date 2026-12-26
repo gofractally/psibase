@@ -418,7 +418,8 @@ async fn read_signing(
     args: &Args,
     client: &reqwest::Client,
 ) -> Result<(psibase::SigningHead, Vec<psibase::CheckedKey>), anyhow::Error> {
-    let keys = psibase::get_checked_keys(&args.api, client, &args.sign, &args.from).await?;
+    let signs_for = psibase::SignsFor::of_accounts(&args.from, &[]);
+    let keys = psibase::get_checked_keys(&args.api, client, &args.sign, &signs_for).await?;
     let head = psibase::get_signing_head(&args.api, client.clone()).await?;
     Ok((head, keys))
 }
@@ -485,7 +486,10 @@ async fn sustained(
     let refresher = {
         let (head, stop, client, api) =
             (head.clone(), stop.clone(), client.clone(), args.api.clone());
-        let (sign, from) = (args.sign.clone(), args.from.clone());
+        let (sign, from) = (
+            args.sign.clone(),
+            psibase::SignsFor::of_accounts(&args.from, &[]),
+        );
         tokio::spawn(async move {
             while !stop.load(Ordering::Relaxed) {
                 tokio::time::sleep(Duration::from_secs(1)).await;

@@ -241,8 +241,9 @@ impl Carrier<'_> {
             // account holds now. Read each time the transaction is formed
             // (doc/consensus/claims-build.md, 3.4).
             let mut claims = relayed.clone();
+            let signs_for = psibase::SignsFor::of_accounts(&[self.account], &[]);
             claims.extend(
-                psibase::get_key_claims(&self.to.root, &self.to.client, &own_key, &[self.account])
+                psibase::get_key_claims(&self.to.root, &self.to.client, &own_key, &signs_for)
                     .await?,
             );
             let head = self.to.head().await?;

@@ -5056,6 +5056,172 @@ fn auth_sig_keys_and_the_states_of_an_account() {
     );
 }
 
+// A KEY THAT IS BOTH THE ACTIVE KEY AND A REPLACED OWNER KEY DOES WHAT
+// EITHER MAY (gofractally/psibase#3322). The plain case: an account made
+// with one key as its owner key and its active key changes its owner key
+// and keeps the old key as its active key. The old key stays in the record
+// as a replaced owner key for the freeze window, and it is the active key.
+// FAULT (before this change): a claim was given ONE role, the first of
+// owner key, replaced owner key, active key. So for that window the
+// account's active key counted as a replaced owner key only, and every
+// ordinary action signed with it was refused.
+#[test]
+fn auth_sig_a_key_that_is_active_and_a_replaced_owner_key_does_what_either_may() {
+    let (first, second, other) = (k1_key(21), k1_key(22), k1_key(23));
+    const USER: &str = "keyholder";
+    let mut chain = Chain::with_transact("auth-sig-roles", TRANSACT_WASM.to_vec(), true, |bc| {
+        let boot = Tapos {
+            expiration: TimePointSec::from_ticks(3),
+            ..Default::default()
+        };
+        push(
+            bc,
+            boot,
+            vec![
+                action("accounts", "accounts", "init", Vec::new()),
+                action(
+                    "accounts",
+                    "accounts",
+                    "newAccount",
+                    psio::to_pssz(&(
+                        account("alice"),
+                        account("auth-any"),
+                        NewAccountMode::RequireNew,
+                    )),
+                ),
+                // One key as the owner key and as the active key
+                action(
+                    "alice",
+                    "auth-sig",
+                    "newAccount",
+                    psio::to_pssz(&(
+                        account(USER),
+                        first.spec(),
+                        first.spec(),
+                        Some(account("alice")),
+                    )),
+                ),
+                action("transact", "transact", "finishBoot", Vec::new()),
+            ],
+        )
+        .unwrap();
+    });
+    let mut now = seconds(status(&chain).head.unwrap().header.time);
+    let mut nonce = 0u32;
+    let mut run =
+        |chain: &mut Chain, now: &mut i64, act: Action, keys: &[&Key]| -> Result<Vec<u8>, String> {
+            let named = checker(VERIFY_K1_WASM);
+            let (proofs, answer) = run_naming(chain, now, &mut nonce, named, act, keys);
+            proofs.expect("proof");
+            answer
+        };
+    let sig = |method: &str, args: Vec<u8>| action(USER, "auth-sig", method, args);
+    let ordinary = || {
+        action(
+            USER,
+            "accounts",
+            "getAuthOf",
+            psio::to_pssz(&(account(USER),)),
+        )
+    };
+    let record =
+        |chain: &mut Chain,
+         now: &mut i64,
+         run: &mut dyn FnMut(&mut Chain, &mut i64, Action, &[&Key]) -> Result<Vec<u8>, String>|
+         -> AuthRecord {
+            let get = action(
+                "alice",
+                "auth-sig",
+                "getRecord",
+                psio::to_pssz(&(account(USER),)),
+            );
+            let answer = run(chain, now, get, &[]).unwrap();
+            psio::from_pssz::<Option<AuthRecord>>(&answer)
+                .unwrap()
+                .unwrap()
+        };
+    let ok: Result<Vec<u8>, String> = Ok(Vec::new());
+    let as_auth_sig: Result<Vec<u8>, String> = Ok(psio::to_pssz(&account("auth-sig")));
+    let unauthorized = |method: &str, service: &str| {
+        Err::<Vec<u8>, String>(format!(
+            "Authorization for {USER} -> {service}::{} failed",
+            MethodNumber::from(method)
+        ))
+    };
+
+    // The owner key is changed to another key; the old key stays the
+    // active key. Nobody confirms: the change takes effect when the pause
+    // runs out, and leaves the replaced key its freeze window.
+    assert_eq!(
+        run(
+            &mut chain,
+            &mut now,
+            sig(
+                "requestOwnerChange",
+                psio::to_pssz(&(second.spec(), first.spec()))
+            ),
+            &[&first]
+        ),
+        ok
+    );
+    now += 86_400 + 10;
+    let r = record(&mut chain, &mut now, &mut run);
+    assert_eq!((r.state, r.pending.is_none()), (AccountState::Normal, true));
+    assert_eq!(
+        (r.owner.key.0, r.active.key.0),
+        (second.spki.clone(), first.spki.clone())
+    );
+    assert_eq!(r.priorOwners.len(), 1);
+    // The same pair twice in the record: the active key and a replaced
+    // owner key
+    assert_eq!(
+        (r.priorOwners[0].key.0.clone(), r.priorOwners[0].verifier),
+        (first.spki.clone(), r.active.verifier)
+    );
+
+    // INSIDE THE WINDOW the old key is still the active key: an ordinary
+    // action signed with it is taken
+    assert_eq!(
+        run(&mut chain, &mut now, ordinary(), &[&first]),
+        as_auth_sig
+    );
+    // It is not the owner key: what needs the owner key is refused
+    assert_eq!(
+        run(
+            &mut chain,
+            &mut now,
+            sig("setActive", psio::to_pssz(&(other.spec(),))),
+            &[&first]
+        ),
+        unauthorized("setActive", "auth-sig")
+    );
+    assert_eq!(
+        run(&mut chain, &mut now, ordinary(), &[&first]),
+        as_auth_sig
+    );
+    // A key that is neither is nothing, as before
+    assert_eq!(
+        run(&mut chain, &mut now, ordinary(), &[&other]),
+        unauthorized("getAuthOf", "accounts")
+    );
+    // And it is still a replaced owner key: it freezes the account
+    assert_eq!(
+        run(&mut chain, &mut now, sig("freeze", Vec::new()), &[&first]),
+        ok
+    );
+    let r = record(&mut chain, &mut now, &mut run);
+    assert_eq!(r.state, AccountState::Frozen);
+    // Frozen: nothing ordinary, by any key
+    assert_eq!(
+        run(&mut chain, &mut now, ordinary(), &[&first]),
+        unauthorized("getAuthOf", "accounts")
+    );
+    assert_eq!(
+        run(&mut chain, &mut now, ordinary(), &[&second]),
+        unauthorized("getAuthOf", "accounts")
+    );
+}
+
 // ---------------------------------------------------------------------
 // verify-bls: one key, several keys' sum, and the proof of possession.
 

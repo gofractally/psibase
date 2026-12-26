@@ -1128,8 +1128,17 @@ built it.
 
 ### 3.4 The signers (the browser's and the terminal's hosts)
 
-WRITTEN, NOT BUILT. Read twice against the browser's and the terminal's hosts by the
-session that builds them. No byte of the chain changes here but one path (below): this is
+BUILT IN PART. Built: the Rust library's readers of the two readings below and its signing
+seam (a signer is given each key's id; `rust/psibase/src/checkers.rs`, `rpc.rs`,
+`crypto.rs`), and the Rust tools that sign through it: `psibase`, `cargo-psibase`,
+`burst-transfer`, `psibase-load`, `psibase-bank`, the mining proxy, the relay's carrier and
+the Ethereum relayer. They are held by tests against bytes and against a played node. NOT
+done: no tool has been run against a node. NOT built: the pages' side (the browser's hosts,
+the plugins, the vault's pages, the terminal's vault daemon), which this section was read
+twice against by the session that builds them. What the tools do beyond the table is under
+"The terminal's tools, as built" below.
+
+No byte of the chain changes here but one path (below): this is
 what whoever forms a transaction must put into a claim's 8 bytes, and where it reads them.
 It joins the happy-path branch together with 3.2 and 3.3, because a chain of 3.2 takes no
 claim that names an account. Which app may attach which proof (row 3) stays by account,
@@ -1140,7 +1149,7 @@ with one added refusal by id (rule 4), unless the owner says otherwise (board as
 
 | The claim is for | Its 8 bytes are | Who puts them there, reading what |
 |---|---|---|
-| 1. a key an auth service has stored for the account (`auth-sig`: `owner`, `active`, a prior owner key; a role's keys) | the id stored WITH that key | whoever forms the claim reads the account's record, the pair (`verifier`, `key`), and takes its id. Never worked out from the checker account's name: the stored id may be of code that account no longer holds |
+| 1. a key an auth service has stored for the account (`auth-sig`: `owner`, `active`, a prior owner key; a role's keys) | the id stored WITH that key | whoever forms the claim reads the account's record, the pair (`checker`, `key`), and takes its id (`checker`: the 8 bytes of the id, as the record's query answers them; a member `verifier`, an account's name in text, is not read). Never worked out from the checker account's name: the stored id may be of code that account no longer holds |
 | 2. a key no auth service has stored: a credential's key, a recovery key, a key proven for the first time (sign-up, an invite) | the id of the code that the key type's default checker account holds NOW (the first 8 bytes of its `codeHash`; the rule `is_current_checker` of 3.3 takes it) | whoever forms the claim reads it from the chain when the transaction is formed, each time |
 | 3. a proof an app attaches with a checker of its own (evidence) | the id of the code the checker account the app's plugin NAMED holds now | the HOST, never the plugin: the plugin names an account, as today; the host decides by that account, reads its code's id and writes it into the claim |
 
@@ -1240,6 +1249,23 @@ The readers of the two are held to one vector file.
   host's and the terminal client's evidence rule.
 - The terminal's tools that sign (`psibase`, the test tools, the Python tests' signer)
   follow rows 1 and 2.
+
+**The terminal's tools, as built** (rows 1 and 2; the choices the table leaves open):
+
+- Whose records are read: the accounts a person names as the holders of the keys
+  (`--key-of ACCOUNT`), then the senders of the transaction's actions. For a key a named
+  account holds, that record decides and the senders' are not looked at. Two accounts of one
+  group that hold one key under different ids stop the signing: one claim names one id.
+- A key one record holds twice under two ids (as the active key and as a replaced owner
+  key): for a transaction whose actions are only `auth-sig`'s `pause`, `freeze` and
+  `proposeRecovery`, the id is taken in the service's order (owner, replaced owners,
+  active); for any other, owner, active, replaced owners. A claim counts only for the roles
+  stored under the id it names, and the active key may send none of the three.
+- A key in no record that was read takes the list's id. If the push is then refused, the
+  tool names the key and the option `--key-of` in one more line.
+- Limits: only `auth-sig`'s records are read. Records of `auth-multi` are not, and naming
+  an account does not reach them. A record `auth-sig` still holds for an account that has
+  since chosen another auth service is read like any other.
 
 **What the chain offers for this:** the auth service's record with the stored pair (built
 in Rust, 3.3); `setcode`'s `code` query (there today); `GET /common/checkers` (not built);
