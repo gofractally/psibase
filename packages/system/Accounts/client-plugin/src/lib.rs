@@ -486,9 +486,21 @@ async fn add_for_app(
                 if erase_asked_if(row).await? {
                     // ACCOUNTS' WORD: the person approved exactly this (this app, this account, these bytes) in
                     // accounts' own view, and that approval is now used up. The host signs on it, unasked.
-                    return host::join_transaction(tx)
+                    let added = host::join_transaction(tx)
                         .add_allowed(method, data, host::Allowed::Once)
                         .await;
+                    // THE HOST SAID NO: the action is in no transaction and nothing was signed on the
+                    // approval, so it was not used. It is given back as it was (its time still runs from
+                    // when it was asked). Not where no answer came: the action may be in the transaction.
+                    // WHAT BECOMES OF THE TRANSACTION AFTERWARDS IS NOT TOLD HERE: its opener hears it, a
+                    // plugin that joined does not. An approval whose action the chain refused stays used.
+                    if added
+                        .as_ref()
+                        .is_err_and(|no| no.kind() != kind::UNKNOWN_OUTCOME)
+                    {
+                        let _ = put_asked(row).await;
+                    }
+                    return added;
                 }
             }
             decision::DECLINED => {
