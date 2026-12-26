@@ -180,7 +180,9 @@ class TestFetch(unittest.TestCase):
     #
     # Fails if a header that holds a challenge of the sign's form is taken
     # off whole, and if such a challenge is left in a value that holds
-    # another.
+    # another. Fails too if a word that does not begin a member of the
+    # list is taken for a scheme's name: the two last values of the second
+    # list are passed on then, and the last of the first is taken off.
     @testutil.psinode_test
     def test_proxy_upstream_bearer_error_challenge_is_taken_off(self, cluster):
         (a,) = cluster.complete(*testutil.generate_names(1))
@@ -204,21 +206,28 @@ class TestFetch(unittest.TestCase):
             # Passed on: another scheme; Bearer with no `error`; the word
             # inside a quoted value, which is no parameter; and another
             # scheme's `error`, after a parameter of it whose value is the
-            # bare word "bearer" (a parameter's value names no scheme)
+            # bare word "bearer", or ends in it (a parameter's value names
+            # no scheme: only the first word of a member of the list does)
             for kept in ['Basic realm="up"', 'Bearer realm="up"', 'Bearer realm="error=x"',
-                         'Basic realm=bearer, error=x']:
+                         'Basic realm=bearer, error=x', 'Basic realm=a/bearer, error=x']:
                 self.assertEqual(through_the_proxy(kept), kept)
             # Taken off: the form of the node's own sign, however it is
             # spelled, with every parameter of that challenge. The value
             # of `error` may be a bare word, and so may the value of a
             # parameter before it: `realm=up` names no scheme, and the
-            # `error` after it is still Bearer's. Where the header holds
-            # nothing else, no header reaches the client
+            # `error` after it is still Bearer's. So it is where that bare
+            # value holds a character no word has (`a/b`), and where the
+            # scheme carries a word and no parameter before the comma
+            # (`Bearer x`): a client that reads the list member by member
+            # takes the `error` after either for Bearer's. Where the header
+            # holds nothing else, no header reaches the client
             for taken in ['Bearer error="invalid_token"',
                           'bearer realm="up", ERROR = "insufficient_scope"',
                           'Bearer error=invalid_token',
                           'Bearer realm=up, error="invalid_token"',
-                          'Bearer error="a", Bearer error="b"']:
+                          'Bearer error="a", Bearer error="b"',
+                          'Bearer realm=a/b, error="invalid_token"',
+                          'Bearer x, error="invalid_token"']:
                 self.assertIsNone(through_the_proxy(taken), taken)
             # ONLY THAT CHALLENGE: what else the header's value holds is
             # passed on, wherever in the list the challenge stood: last,
