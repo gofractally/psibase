@@ -525,9 +525,11 @@ transaction form its claim with the id of the checker's code (`Chain::key_claim`
 tester library, which reads the id from the test's chain); they are not run yet either.
 The checkers' tests that run `verifySys` by itself still hand it a claim that names the
 account: an action run alone, not a transaction's claim. Of `auth-multi` the service is
-built; everything else of its package that forms
-or shows a member's key (its plugin, its terminal side, its pages, its query service) has
-NOT moved (below); its own tests in the tester are mended, compiled and not run.
+built, and what else of its package forms or shows a member's key has moved (below),
+EXCEPT ITS PAGES: its plugin (the component the browser's host calls), its client plugin
+and terminal side, each run by its own tests with a played host, and its query service,
+compiled. Its pages have NOT moved. Its own tests in the tester are mended, compiled and
+not run.
 WRITTEN IN C++ AND NOT BUILT OR RUN YET (the whole build is their first check):
 `verify-br1` (it has a C++ build only), the C++ builds of `verify-k1`, `verify-r1` and
 `verify-bls`, and the C++ callers that have a checker's account check something
@@ -654,7 +656,14 @@ and every key goes on being checked by the code it was settled with. An account 
 its active key to the code the checker's account holds now with `setActive` of the same
 key, and its owner key with `requestOwnerChange` of the same keys, each signed with the
 owner key as it is stored (checked by the code that is held for it). `getRecord` answers
-the id. The service's queries are C++ (`RAuthSig`) and have not moved.
+the id. The service's queries are C++ (`RAuthSig`): as written, they answer every key
+with `checker`, the 8 bytes of the id stored with it, to a compiled query (`POST /pql`,
+in bytes) and to GraphQL text, and the member `verifier` is gone from them (a reader
+that asks it is refused). Written and NOT built or run yet. The `auth-sig` plugin and
+client plugin take a key's checker as those 8 bytes and nothing else; their one read of a
+record is NOT built: it waits for the schema file and the request and answer bytes the
+compiled query is held to (`packages/system/AuthSig/schema.bin`, and
+`test/vectors/record-pql.json` beside it), and until then it asks nothing.
 
 **A claim holds every role stored for it** (the Rust service; gofractally/psibase#3322).
 One pair (id, key) can be in a record more than once: as the active key and as a replaced
@@ -799,10 +808,12 @@ before it is carried over: this set starts on a new chain), not of these two (no
 key in a definer's answer to `auth-multi`, below).
 
 **`auth-multi`: THE SERVICE IS BUILT AND RUN BY THE NODE'S TESTS (8 to 21 below); ITS
-CLIENTS HAVE NOT MOVED.** A member that is a key is stored as a whole claim
+PLUGINS, ITS TERMINAL SIDE AND ITS QUERY SERVICE HAVE MOVED; ITS PAGES HAVE NOT.** A
+member that is a key is stored as a whole claim
 (`Member.key`), and a transaction's claim counts for it where the two are equal. Before
-this part `setRecord` checked only the length of the key's bytes, and the clients form
-the stored claim from a checker account's name: on a chain of 3.2 such a member can
+this part `setRecord` checked only the length of the key's bytes, and the clients formed
+the stored claim from a checker account's name (the pages still do): on a chain of 3.2
+such a member can
 never approve (its 8 bytes name no code), and its 8 bytes are an unbound id that code
 could be made for on purpose ("Before it joins"). The rule, as the service has it:
 
@@ -1011,12 +1022,27 @@ could be made for on purpose ("Before it joins"). The rule, as the service has i
   checker's account holds when they are used, as a credential's key does (above), and
   not on the pair rule. The service holds no code for them.
 - Whoever forms such a member's key takes the id from the list of 3.4 (`/common/checkers`)
-  for a new key, and from the record for one that stays. NOT MOVED: the package's plugin
-  and its terminal side form a member's key from a checker account's NAME, its query
-  service answers a key's 8 bytes as an account's name, and its pages carry that text.
-  Against this service every key they form is refused with the rule's text, so through
-  them no key can be made a member, and nothing wrong is stored, until they move with
-  3.4. (The service's own tests in the tester are mended: "shown by no test yet".)
+  for a new key, and from the record for one that stays. MOVED, as follows. The package's
+  two plugins (the component the browser's host calls, and the client plugin with its
+  terminal side) take a member's key with its checker as 8 bytes and never as a name:
+  - A KEY THAT STAYS is handed back with the 8 bytes that were read with it and is sent as
+    it was read. It is never replaced by what its type's checker account holds now: the
+    service would take that for a new key.
+  - A NEW KEY is handed in with NO checker: no page works out an id. The plugin gives it
+    the id that the default checker account of the key's type holds in the list, by the
+    library's one function for a key no auth service has stored yet
+    (`Checkers::for_key`, which the `credentials` and `auth-recover` plugins form their
+    claims by), and refuses in words where the list has no entry for the type or cannot
+    be read. Nothing is sent then.
+  - An id of 8 zero bytes is refused where a record is read and where a member is packed:
+    in a claim they mean "no code".
+  The query service answers a key's `checker` as its 8 bytes (a list of 8 numbers in a
+  text answer). Shown by the plugins' own tests, with a played host, and by one test of
+  the query service in the tester (compiled where it was written, not run).
+  NOT MOVED: the package's pages, which still carry a key's checker as an account's name
+  in text. Against this service every key they form is refused with the rule's text, so
+  through them no key can be made a member, and nothing wrong is stored, until they move.
+  (The service's own tests in the tester are mended: "shown by no test yet".)
 
 **The library (Rust; the C++ library has none of it yet).** `checker_code(account)`: the
 code row of an account, where it holds code the chain runs (K3); a service reads it from
@@ -1042,8 +1068,9 @@ outright, before this set joins:
   key, and `auth-multi` can take no member that is a key (no record with a key can be
   set, an account's first record included: `settle_keys` ends in `holdCode`). The C++
   build has none yet;
-- `auth-multi` by the rule above (its service has moved; its clients, which have not,
-  are with the last item of this list);
+- `auth-multi` by the rule above (its service has moved, and so have its plugins, its
+  terminal side and its query service; its pages, which have not, are with the last item
+  of this list);
 - the relay's four places (below), or the relay refusing every claim until step 5;
 - the node-local services that check a signature themselves by calling a checker's
   account (`RTransact`'s sign-in, `XSignup`, `XKeys`): they need a checker run by id
@@ -1518,12 +1545,17 @@ The readers of the two are held to one vector file.
    is formed, every time (the head is read then anyway). A transaction refused because
    its claim's code is gone or has changed is shown as refused; nothing signs again by
    itself.
-6. **What a person is shown about a stored key's checker:** the checker account's name
-   where the stored id is the id of the code that one of the key type's allowed checker
-   accounts holds now; otherwise that the key is checked by code no standard checker
-   account holds any more, with the id in the pages' form for code (the fingerprint words
-   over its 8 bytes, which are the beginning of the words of the code's hash). No key or
-   id a person reads or types is plain hex. The record holds no account beside the id:
+6. **What a person is shown about a stored key's checker:** a checker account's name
+   where an account of the node's list of checkers (`/common/checkers`) holds the code of
+   the stored id now: the FIRST account of that list, in the list's order, that holds it,
+   of whatever key type that account checks. (It is another name than the key type's own
+   checker only where two listed accounts hold one code, and then either name is true of
+   the key.) Otherwise that the key is checked by code no checker account holds any more,
+   with the id in the pages' form for code: its 16 hex digits in fours
+   (`8f11 c000 ff01 7a3d`; the pages' function for it is named `fingerprintWords`, and
+   what it writes is hex in fours, not a list of words), which is the beginning of the
+   code's hash shown the same way. Nothing a person TYPES is plain hex; an id is only
+   ever read, in that form. The record holds no account beside the id:
    8 more bytes for every key of every account, to show a name that the two readings
    above already give in the usual case.
 7. The constant that names `verify-k1` in key DERIVATION (the vault's label) is not a
