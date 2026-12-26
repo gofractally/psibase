@@ -1961,8 +1961,42 @@ tests depend on nothing more for them.
   9,488,019 (0.4%). BLS used the same for each of 8, and P-384 the same for each of the
   8 signatures of its vector file, each by its own key over its own 32 bytes. THE LARGEST
   OF 32 IS NO BOUND: nothing here says what the most costly key and hash use.
-- A refused check uses what an accepted one does: a signature that does not verify is
-  checked to the end.
+- OVER ACCEPTED AND REFUSED INPUTS (the same test, pinned as `SEEN`). For each checker:
+  those keys and hashes, each key in both forms a key has; each signature refused by the
+  whole arithmetic (given another hash, given another key, the key in either form); and
+  what is refused before the arithmetic, once each. The least and the most of each kind:
+
+  | Input | K1 (32 keys) | R1 (32 keys) | P-384 (8 keys) |
+  |---|---|---|---|
+  | accepted, the key compressed | 4,958,923 to 5,051,021 | 9,407,844 to 9,488,019 | 96,332,783 |
+  | accepted, the key uncompressed | 4,801,515 to 4,893,613 | 9,297,611 to 9,377,786 | 94,069,293 |
+  | refused: another hash, the key compressed | 4,957,723 to 5,049,821 | 9,406,647 to 9,486,822 | 96,331,607 |
+  | refused: another hash, the key uncompressed | 4,800,315 to 4,892,413 | 9,296,414 to 9,376,589 | 94,068,066 |
+  | refused: another key, compressed | 4,957,723 to 5,049,821 | 9,406,647 to 9,486,822 | 96,331,607 |
+  | refused: another key, uncompressed | 4,800,315 to 4,892,413 | 9,296,414 to 9,376,589 | 94,068,066 |
+  | refused: the high `s` | 178,550 | 12,363 | 2,332,899 |
+  | refused: an `s` of zero | 177,966 | 133,129 | 2,321,026 |
+  | refused: a proof one byte short | 10,752 | 10,893 | 12,953 |
+  | refused: a key that is no point of the curve | 174,820 | 130,014 | 2,316,216 |
+
+  | Input | BLS `verifySys` (8 keys) |
+  |---|---|
+  | accepted | 299,540,318 |
+  | refused: another hash | 299,539,091 |
+  | refused: another key | 299,539,091 |
+  | refused: the key in the uncompressed form (a key has one form, 48 bytes) | 14,164 |
+  | refused: a proof one byte short (found after the key is taken) | 11,661,425 |
+  | refused: a proof that is a point outside the group | 27,962,348 |
+  | refused: a key that is a point outside the group | 11,661,148 |
+
+  What it shows: THE MOST A CHECK USED IS AN ACCEPTED CHECK WITH THE KEY COMPRESSED, for
+  every checker. A key in the uncompressed form uses less (the checker does not have to
+  find `y`: 157,408 fewer for K1, 110,233 for R1, 2,263,490 for P-384). A signature
+  refused by the whole arithmetic uses what an accepted one does, less the call that
+  answers (about 1,200 fewer): it is checked to the end. What is refused before the
+  arithmetic uses a small part. It is still a measurement of the inputs tried and NO
+  BOUND: a checker's arithmetic takes more or fewer steps with the numbers it is given
+  (K1 and R1 move by 2% over 32 keys), and nothing here finds the input that takes most.
 - THE COUNT IS OF THIS CODE, AND EVERY NUMBER HERE IS OF ONE BUILD: the Rust build of
   the verifier as this tree stores it for the Rust node's tests
   (`tests/data/verify-{k1,r1,bls,384}-service.wasm`, each made by the `build.sh` beside
@@ -1987,8 +2021,11 @@ tests depend on nothing more for them.
   ```
   for v in K1:k1 R1:r1 Bls:bls P384:384 Br1:br1; do unzip -p $B/share/psibase/packages/Verify${v%:*}.psi service/verify-${v#*:}.wasm > /tmp/verify-${v#*:}.wasm; done; CLAIM_GAS_VERIFY_K1=/tmp/verify-k1.wasm CLAIM_GAS_VERIFY_R1=/tmp/verify-r1.wasm CLAIM_GAS_VERIFY_BLS=/tmp/verify-bls.wasm CLAIM_GAS_VERIFY_384=/tmp/verify-384.wasm CLAIM_GAS_VERIFY_BR1=/tmp/verify-br1.wasm cargo test --locked -p psinode-native --test claim_gas_checkers -- --nocapture
   ```
-- With its one call to the node (501), the largest seen: K1 5,051,522, R1 9,488,520, BLS
-  299,540,819, P-384 96,333,284.
+- THE LARGEST COUNT MEASURED for each checker, over all of the above, with the one call
+  to the node an accepted check makes (501): K1 5,051,522, R1 9,488,520, BLS
+  299,540,819, P-384 96,333,284. These four figures are what the needs are made from,
+  and the library records each beside its need (`VERIFY_K1_MEASURED` and the like); the
+  test fails where a stored module no longer measures its figure, to the unit.
 
 MAKING AN INSTANCE IS IN NO COUNT, AND IT IS THE NODE'S ORDER OF CALLS THAT KEEPS IT OUT,
 NOT THE ENGINE. The engine does count while it makes an instance: the code by which it
@@ -2039,16 +2076,26 @@ before: 4.9). Each can change as is said with it.
    allowed for a type of key already are) has what a signer states for one check by a
    verifier, beyond `setup`:
 
-   | Verifier | Largest seen, with its call | A signer states | Above the largest seen |
-   |---|---|---|---|
-   | `verify-k1` | 5,051,522 | 6,500,000 | 29% |
-   | `verify-r1` | 9,488,520 | 12,000,000 | 26% |
-   | `verify-bls` (`verifySys`, one key) | 299,540,819 | 330,000,000 | 10% |
-   | `verify-384` | 96,333,284 | 125,500,000 | 30% |
+   | Verifier | The largest count measured, with its call | A signer states |
+   |---|---|---|
+   | `verify-k1` | 5,051,522 | 7,000,000 |
+   | `verify-r1` | 9,488,520 | 12,500,000 |
+   | `verify-bls` (`verifySys`, one key) | 299,540,819 | 389,500,000 |
+   | `verify-384` | 96,333,284 | 125,500,000 |
 
-   `verify-384`'s number is made by a rule: the largest seen with its call, and 30% more,
-   to the next 500,000 above. The three before it were set by eye before there was a
-   rule; by it `verify-k1` would state 7,000,000 and `verify-r1` 12,500,000.
+   **ONE RULE MAKES ALL FOUR. DECIDED.** A need is the largest count measured for that
+   checker, over accepted and refused inputs and with its call ("Measured", above), and
+   30% more, up to a multiple of 500,000: the least multiple of 500,000 that is not under
+   13/10 of the figure (`need_by_the_rule`). Why a rule and not a number set by eye, which
+   three of these were: a number set by eye cannot be made again when a checker is built
+   again, nor by another implementation; and the 10% that `verify-bls` had is thin against
+   a compiler that builds the same source otherwise. THE 30% IS A JUDGEMENT, NOT A BOUND:
+   it is room for the keys and hashes not tried and for a build that counts a little
+   otherwise, and nothing shows that no input uses more. The library has each need as the
+   rule of the figure recorded beside it, so a need cannot drift from the rule
+   (`every_need_is_made_by_the_one_rule_from_its_measured_figure`), and the Rust node's
+   measurement holds each figure to what the stored module uses. A verifier that is not
+   measured gets its number by the same rule when it is.
 
    `check_need(verifier)` is the number; `key_check_need(key)`, the number of the default
    verifier of a key's type, which is what the library's signer states for each key it
@@ -2056,7 +2103,8 @@ before: 4.9). Each can change as is said with it.
    `signature_budget(pair, verifiers)`, the budget that covers them. One
    figure for every check (50,000,000, as it was) covers K1 ten times over and R1 five
    times AND DOES NOT COVER BLS, which uses six times it; one figure that covered BLS
-   would have every K1 signer state, and be billed for, sixty times what its check uses.
+   would have every K1 signer state, and be billed for, more than fifty times what its
+   check uses.
 
    - **A signer's statement, not consensus.** A node holds a transaction to the budget
      its header states, whatever its signer went by. These numbers change with the
@@ -2145,13 +2193,15 @@ before: 4.9). Each can change as is said with it.
    (23 to 39 ms here, what a billion units take): that is once for each code a chain
    stores, and storing code is paid for by its size (`claims.md`, section 5).
 3. **`limit`: 4,294,967,296 (2^32)** (`DEFAULT_LIMIT`, as it was). BLS FITS: with the
-   numbers above one BLS claim is 331,000,000, 7.7% of the limit, and one transaction's
-   limit holds 12 BLS claims, 33 P-384, 330 R1 or 572 K1. The least limit that holds one
-   BLS claim at all is 331,000,000. The whole limit runs in a tenth to a fifth of a second
-   of one core here. The smallest step a budget can state is `limit / 1,048,512`, 4,096 units:
-   under a thousandth of a K1 check. Nothing measured asks for another number; what would
-   is a wish that no one transaction's proofs take more than some time on the slowest
-   producer. A quarter of it (2^30) still holds 3 BLS claims or 143 K1.
+   numbers above one BLS claim is 390,500,000, 9.1% of the limit, and one transaction's
+   limit holds 10 BLS claims, 33 P-384, 318 R1 or 536 K1. (It held 12 BLS claims while a
+   signer stated 330,000,000; the limit is a default a chain can set.) The least limit
+   that holds one BLS claim at all is 390,500,000. The whole limit runs in a tenth to a
+   fifth of a second of one core here. The smallest step a budget can state is
+   `limit / 1,048,512`, 4,096 units: under a thousandth of a K1 check. Nothing measured
+   asks for another number; what would is a wish that no one transaction's proofs take
+   more than some time on the slowest
+   producer. A quarter of it (2^30) still holds 2 BLS claims or 134 K1.
 
 The pair of 2 and 3 is the DEFAULT: the pair of a chain that has not written one, and a
 chain changes it by writing table 32 (4.2). The default itself is a rule between nodes
@@ -2605,8 +2655,13 @@ claim's code is run, on the engines that count a claim's gas, the counts by hand
 BUILT, the measurement (the Rust node, `tests/claim_gas_checkers.rs`):
 
 4. `what_the_stored_checkers_use`: one accepted and one refused check of each stored
-   checker under the count, pinned (4.1, "Measured"); and what the library has a signer
-   state for a check by each of the four covers the largest seen, with its call.
+   checker under the count, pinned (4.1, "Measured"); then, for each checker, other keys
+   in both forms of a key and every kind of refusal (another hash, another key, the high
+   `s`, an `s` of zero, a proof one byte short, a key that is no point; for BLS the key
+   in the other form and points outside the group), each kind's least and most pinned;
+   and the largest of all, with its call, is to the unit the figure the library records
+   for that verifier, and what a signer states is the rule's from it. (Seen failing with
+   nothing pinned for the new inputs.)
 
 BUILT, what a signer states (4.1, "The numbers"). The library:
 
@@ -2615,8 +2670,13 @@ BUILT, what a signer states (4.1, "The numbers"). The library:
     verifier, each refused with its text; a number for the default verifier of every
     type of key; by a key, the number of the default verifier of its type, and bytes
     that are no key refused; the needs of several verifiers in their order; the budget,
-    which is the smallest that covers them; 12 BLS claims within the default limit and
-    13 not.
+    which is the smallest that covers them; 10 BLS claims within the default limit and
+    11 not.
+4a'. `every_need_is_made_by_the_one_rule_from_its_measured_figure` (the same file): the
+    rule on seven figures, at and beside a multiple of 500,000; each of the four needs is
+    the rule's from the figure recorded beside it; a verifier that is not measured has no
+    figure. (Seen failing while three needs were as they had been set by eye: 6,500,000
+    for 7,000,000.)
 4b. `the_budget_stated_covers_what_each_keys_verifier_needs_and_no_more`
     (`tests/sign_for_block.rs`): the signer, with a K1 key, a P-256 key, a P-384 key and
     several; a sign-in by the same rule; the same budget whatever id a key's claim names
@@ -2727,7 +2787,9 @@ step, from this text and the vector files:
 - the numbers (4.1, "The numbers"): the C++ library's default `setup` is 100,000 where the
   Rust library's is 1,000,000, so THE TWO LIBRARIES HOLD A CHAIN WITH NO ROW TO DIFFERENT
   PAIRS until the C++ library follows; and its signers state one figure for every check
-  (`signatureCheck`) where they are to state the need of each claim's verifier.
+  (`signatureCheck`) where they are to state the need of each claim's verifier: the four
+  figures of 4.1 and the one rule that makes a need of each (13/10 of the figure, up to a
+  multiple of 500,000), so that both libraries state the same.
 
 ## Steps 3 to 5, in outline (each is written out here before it is built)
 

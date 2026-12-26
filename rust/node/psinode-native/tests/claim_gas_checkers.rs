@@ -2,8 +2,11 @@
 //! (`doc/consensus/claims.md`, section 7; `claims-build.md`, 4.1): one
 //! accepted and one refused check of each stored checker, run by the node
 //! as it runs verify code, on the engines that count one for every
-//! operator. The counts are printed and pinned: the chain's limit for a
-//! transaction's proofs and what a signer states are set from them.
+//! operator; and then, for each checker, other keys in both forms a key
+//! has and every kind of refusal. The counts are printed and pinned: the
+//! chain's limit for a transaction's proofs is set from them, and what a
+//! signer states for a check is made from the largest by one rule
+//! (`psibase::need_by_the_rule`).
 //!
 //! The modules are `tests/data/verify-{k1,r1,bls,384}-service.wasm`, the
 //! Rust builds of the four verify services as this tree stores them. ANOTHER
@@ -99,14 +102,6 @@ fn module(variable: &str, stored: Option<&'static [u8]>) -> Option<Module> {
             stored: true,
         }),
     }
-}
-
-/// What a signer would state for a check whose largest count seen, with
-/// its call to the node, is `largest`, BY THE RULE new numbers are made
-/// with: 30% more, to the next 500,000 above (claims-build.md, 4.1, "The
-/// numbers").
-fn need_by_the_rule(largest: u64) -> u64 {
-    (largest + (largest * 3).div_ceil(10)).div_ceil(500_000) * 500_000
 }
 
 /// A chain whose first block stored the verify services, and a second
@@ -324,6 +319,198 @@ fn p384_signatures() -> Vec<([u8; 32], Vec<u8>, Vec<u8>)> {
             (of("txid").try_into().unwrap(), of("publicKey"), of("proof"))
         })
         .collect()
+}
+
+/// The order of each curve's group, most significant byte first: `order -
+/// s` is the other `s` of a signature (r, s), the high one where `s` is
+/// the low.
+const K1_ORDER: &str = "fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141";
+const R1_ORDER: &str = "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551";
+const P384_ORDER: &str = "ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973";
+
+const INVALID: &str = "signature invalid";
+const NO_KEY: &str = "invalid public key";
+
+/// `order - s`, most significant byte first.
+fn order_less(order: &[u8], s: &[u8]) -> Vec<u8> {
+    assert_eq!(order.len(), s.len());
+    let mut less = vec![0u8; s.len()];
+    let mut borrow = 0i16;
+    for i in (0..s.len()).rev() {
+        let digit = i16::from(order[i]) - i16::from(s[i]) - borrow;
+        less[i] = digit.rem_euclid(256) as u8;
+        borrow = i16::from(digit < 0);
+    }
+    assert_eq!(borrow, 0, "s is below the order");
+    less
+}
+
+/// The key of a P-384 vector with its point uncompressed. The vectors have
+/// the compressed form; `y` is found from `x` by the curve's equation, y^2
+/// = x^3 - 3x + b: the prime is 3 above a multiple of 4, so a square root
+/// is the power (p + 1) / 4. (The checker tells whether it is right: it
+/// takes the key only where the point is on the curve and the signature is
+/// its.)
+fn p384_uncompressed(key: &[u8]) -> Vec<u8> {
+    use p256::elliptic_curve::bigint::modular::runtime_mod::{DynResidue, DynResidueParams};
+    use p256::elliptic_curve::bigint::{Encoding, U384};
+    const PRIME: &str = "fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffff0000000000000000ffffffff";
+    const B: &str = "b3312fa7e23ee7e4988e056be3f82d19181d9c6efe8141120314088f5013875ac656398d8a2ed19d2a85c8edd3ec2aef";
+    let header = key.len() - 49;
+    let (sign, x) = (key[header], &key[header + 1..]);
+    let prime = U384::from_be_hex(PRIME);
+    let params = DynResidueParams::new(&prime);
+    let of = |number: U384| DynResidue::new(&number, params);
+    let x_in = of(U384::from_be_slice(x));
+    let square = x_in * x_in * x_in - of(U384::from_u8(3)) * x_in + of(U384::from_be_hex(B));
+    let root = square.pow(&prime.wrapping_add(&U384::ONE).shr_vartime(2));
+    assert_eq!(root * root, square, "x is of a point of the curve");
+    let mut y = root.retrieve();
+    if y.to_be_bytes()[47] & 1 != sign & 1 {
+        y = prime.wrapping_sub(&y);
+    }
+    let mut point = vec![0x04];
+    point.extend_from_slice(x);
+    point.extend_from_slice(&y.to_be_bytes());
+    spki(&key[2..header - 3], &point)
+}
+
+/// One more check that is measured: what it is given, and what it must
+/// answer.
+struct Input {
+    /// The kind of input it is: the inputs of one kind make one line.
+    kind: &'static str,
+    hash: [u8; 32],
+    key: Vec<u8>,
+    proof: Vec<u8>,
+    /// What it is refused with; `None`: it is accepted.
+    refused: Option<&'static str>,
+}
+
+/// A signature the inputs of an ECDSA checker are made from: what was
+/// signed, the key as a DER SubjectPublicKeyInfo with its point compressed
+/// and uncompressed, and the proof, r || s with the low s.
+struct Signed {
+    hash: [u8; 32],
+    compressed: Vec<u8>,
+    uncompressed: Vec<u8>,
+    proof: Vec<u8>,
+}
+
+/// The inputs of an ECDSA checker, from signatures by several keys: each
+/// accepted with its key in either form; each refused by the whole
+/// arithmetic (another hash, another key, the key in either form); and what
+/// is refused before the arithmetic, once (the high `s`, an `s` that is out
+/// of range, a proof of another length, a key that is no point).
+fn ecdsa_inputs(signed: &[Signed], order: &[u8]) -> Vec<Input> {
+    let mut inputs = Vec::new();
+    let mut add = |kind, hash: &[u8; 32], key: &[u8], proof: &[u8], refused| {
+        inputs.push(Input {
+            kind,
+            hash: *hash,
+            key: key.to_vec(),
+            proof: proof.to_vec(),
+            refused,
+        })
+    };
+    for (i, one) in signed.iter().enumerate() {
+        let other = &signed[(i + 1) % signed.len()];
+        let (hash, proof) = (&one.hash, &one.proof[..]);
+        add(
+            "accepted, key compressed",
+            hash,
+            &one.compressed,
+            proof,
+            None,
+        );
+        add(
+            "accepted, key uncompressed",
+            hash,
+            &one.uncompressed,
+            proof,
+            None,
+        );
+        let no = Some(INVALID);
+        add(
+            "refused: another hash, key compressed",
+            &other.hash,
+            &one.compressed,
+            proof,
+            no,
+        );
+        add(
+            "refused: another hash, key uncompressed",
+            &other.hash,
+            &one.uncompressed,
+            proof,
+            no,
+        );
+        add(
+            "refused: another key, compressed",
+            hash,
+            &other.compressed,
+            proof,
+            no,
+        );
+        add(
+            "refused: another key, uncompressed",
+            hash,
+            &other.uncompressed,
+            proof,
+            no,
+        );
+    }
+    let one = &signed[0];
+    let (r, s) = one.proof.split_at(one.proof.len() / 2);
+    let high = [r, &order_less(order, s)[..]].concat();
+    add(
+        "refused: the high s",
+        &one.hash,
+        &one.compressed,
+        &high,
+        Some(INVALID),
+    );
+    let zero = [r, &vec![0; s.len()][..]].concat();
+    add(
+        "refused: an s of zero",
+        &one.hash,
+        &one.compressed,
+        &zero,
+        Some(INVALID),
+    );
+    let short = &one.proof[..one.proof.len() - 1];
+    add(
+        "refused: a proof one byte short",
+        &one.hash,
+        &one.compressed,
+        short,
+        Some(INVALID),
+    );
+    // (an x of all ones is not below the field's prime)
+    let mut no_point = one.compressed.clone();
+    let x = no_point.len() - s.len();
+    no_point[x..].fill(0xff);
+    add(
+        "refused: a key that is no point",
+        &one.hash,
+        &no_point,
+        &one.proof,
+        Some(NO_KEY),
+    );
+    inputs
+}
+
+/// `1_234_567` for 1234567: a number as the pins are written.
+fn grouped(number: u64) -> String {
+    let digits = number.to_string();
+    let mut text = String::new();
+    for (i, digit) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            text.push('_');
+        }
+        text.push(digit);
+    }
+    text
 }
 
 /// One line of the table: the checks of one action of one checker.
@@ -554,98 +741,247 @@ fn what_the_stored_checkers_use() {
     }
     println!("measured: {measured:?}");
 
-    // HOW FAR THE COUNT MOVES WITH THE KEY AND WITH WHAT IS SIGNED: other
-    // keys over other hashes, each accepted. What a signer is told a
-    // check needs has to cover the largest, not the one check above.
+    // WHAT A CHECK CAN USE: other keys over other hashes, each key in both
+    // of its forms, and every kind of refusal: the ones the whole
+    // arithmetic finds (another hash, another key) and the ones found
+    // before it (the high s, an s out of range, a proof of another length,
+    // a key that is no point). What a signer states for a check is made
+    // from the largest of them all, not from the one check of the table.
     let other_hash = |seed: u8| -> [u8; 32] {
         std::array::from_fn(|i| {
             seed.wrapping_mul(31)
                 .wrapping_add((i as u8).wrapping_mul(7))
         })
     };
-    // (for each: its name, the least and the most, and whether the module
-    // is the stored one)
-    let mut spread: Vec<(&str, u64, u64, bool)> = Vec::new();
-    let mut over_keys = vec![
-        ("K1", k1, 32u8, k1_module.stored),
-        ("R1", r1, 32, r1_module.stored),
-        ("BLS", bls, 8, bls_module.stored),
-    ];
-    if let Some(br1) = br1 {
-        // (the keys and the signatures of R1)
-        over_keys.push(("BR1", br1, 32, false));
-    }
-    for (name, named, keys, stored) in over_keys {
-        let mut used = Vec::new();
-        for seed in 1..=keys {
+    let signed_k1: Vec<Signed> = (1..=32u8)
+        .map(|seed| {
+            use k256::ecdsa::signature::hazmat::PrehashSigner;
+            use k256::ecdsa::{Signature, SigningKey};
             let hash = other_hash(seed);
-            let (key, proof) = match name {
-                "K1" => {
-                    use k256::ecdsa::signature::hazmat::PrehashSigner;
-                    use k256::ecdsa::{Signature, SigningKey};
-                    let key = SigningKey::from_slice(&[seed; 32]).unwrap();
-                    let signature: Signature = key.sign_prehash(&hash).unwrap();
-                    let signature = signature.normalize_s().unwrap_or(signature);
-                    (
-                        spki(
-                            K1_ALGORITHM,
-                            key.verifying_key().to_encoded_point(true).as_bytes(),
-                        ),
-                        signature.to_bytes().to_vec(),
-                    )
-                }
-                "R1" | "BR1" => {
-                    use p256::ecdsa::signature::hazmat::PrehashSigner;
-                    use p256::ecdsa::{Signature, SigningKey};
-                    let key = SigningKey::from_slice(&[seed; 32]).unwrap();
-                    let signature: Signature = key.sign_prehash(&hash).unwrap();
-                    let signature = signature.normalize_s().unwrap_or(signature);
-                    (
-                        spki(
-                            R1_ALGORITHM,
-                            key.verifying_key().to_encoded_point(true).as_bytes(),
-                        ),
-                        signature.to_bytes().to_vec(),
-                    )
-                }
-                _ => {
-                    let secret = SecretKey::key_gen(&[seed; 32], &[]).unwrap();
-                    (
-                        secret.sk_to_pk().compress().to_vec(),
-                        secret.sign(&hash, SIGNATURE_TAG, &[]).compress().to_vec(),
-                    )
-                }
+            let key = SigningKey::from_slice(&[seed; 32]).unwrap();
+            let signature: Signature = key.sign_prehash(&hash).unwrap();
+            let signature = signature.normalize_s().unwrap_or(signature);
+            let form = |compress: bool| {
+                let point = key.verifying_key().to_encoded_point(compress);
+                spki(K1_ALGORITHM, point.as_bytes())
             };
-            let check = chain.check(DbMode::verify(), verify_sys(named, &hash, &key, &proof));
-            assert_eq!(check.answer, Ok(vec![1]), "{name}, key {seed}");
-            used.push(check.gas);
-        }
-        let (least, most) = (*used.iter().min().unwrap(), *used.iter().max().unwrap());
-        println!(
-            "{name}: {keys} other keys and hashes, accepted: {least} to {most} ({:+.2}% around the middle)",
-            (most - least) as f64 * 50.0 / ((most + least) / 2) as f64
-        );
-        spread.push((name, least, most, stored));
-    }
-    // P-384: the eight signatures of the vector file, each by its own
-    // key over its own 32 bytes.
-    let used: Vec<u64> = p384_signed
-        .iter()
-        .enumerate()
-        .map(|(i, (hash, key, proof))| {
-            let check = chain.check(DbMode::verify(), verify_sys(p384, hash, key, proof));
-            assert_eq!(check.answer, Ok(vec![1]), "P-384, vector {i}");
-            check.gas
+            Signed {
+                hash,
+                compressed: form(true),
+                uncompressed: form(false),
+                proof: signature.to_bytes().to_vec(),
+            }
         })
         .collect();
-    let (least, most) = (*used.iter().min().unwrap(), *used.iter().max().unwrap());
-    println!(
-        "P-384: {} keys and hashes of the vector file, accepted: {least} to {most} ({:+.2}% around the middle)",
-        used.len(),
-        (most - least) as f64 * 50.0 / ((most + least) / 2) as f64
-    );
-    spread.push(("P-384", least, most, p384_module.stored));
-    println!("spread: {spread:?}");
+    let signed_r1: Vec<Signed> = (1..=32u8)
+        .map(|seed| {
+            use p256::ecdsa::signature::hazmat::PrehashSigner;
+            use p256::ecdsa::{Signature, SigningKey};
+            let hash = other_hash(seed);
+            let key = SigningKey::from_slice(&[seed; 32]).unwrap();
+            let signature: Signature = key.sign_prehash(&hash).unwrap();
+            let signature = signature.normalize_s().unwrap_or(signature);
+            let form = |compress: bool| {
+                let point = key.verifying_key().to_encoded_point(compress);
+                spki(R1_ALGORITHM, point.as_bytes())
+            };
+            Signed {
+                hash,
+                compressed: form(true),
+                uncompressed: form(false),
+                proof: signature.to_bytes().to_vec(),
+            }
+        })
+        .collect();
+    // (the high s these orders make is the other s of the signature: the
+    // curve's library turns it back into the low one)
+    {
+        let (r, s) = signed_k1[0].proof.split_at(32);
+        let high = [r, &order_less(&hex(K1_ORDER), s)[..]].concat();
+        let high = k256::ecdsa::Signature::from_slice(&high).unwrap();
+        assert_eq!(
+            high.normalize_s().unwrap().to_bytes().to_vec(),
+            signed_k1[0].proof
+        );
+        let (r, s) = signed_r1[0].proof.split_at(32);
+        let high = [r, &order_less(&hex(R1_ORDER), s)[..]].concat();
+        let high = p256::ecdsa::Signature::from_slice(&high).unwrap();
+        assert_eq!(
+            high.normalize_s().unwrap().to_bytes().to_vec(),
+            signed_r1[0].proof
+        );
+    }
+    // P-384: the eight signatures of the vector file, each by its own key
+    // over its own 32 bytes.
+    let signed_p384: Vec<Signed> = p384_signed
+        .iter()
+        .map(|(hash, key, proof)| Signed {
+            hash: *hash,
+            compressed: key.clone(),
+            uncompressed: p384_uncompressed(key),
+            proof: proof.clone(),
+        })
+        .collect();
+    // BLS: a key has one form (48 bytes); the other is refused as no key.
+    let bls_inputs = {
+        use blst::min_pk::{PublicKey, Signature};
+        let signed: Vec<([u8; 32], Vec<u8>, Vec<u8>)> = (1..=8u8)
+            .map(|seed| {
+                let hash = other_hash(seed);
+                let secret = SecretKey::key_gen(&[seed; 32], &[]).unwrap();
+                (
+                    hash,
+                    secret.sk_to_pk().compress().to_vec(),
+                    secret.sign(&hash, SIGNATURE_TAG, &[]).compress().to_vec(),
+                )
+            })
+            .collect();
+        let mut inputs = Vec::new();
+        let mut add = |kind, hash: &[u8; 32], key: &[u8], proof: &[u8], refused| {
+            inputs.push(Input {
+                kind,
+                hash: *hash,
+                key: key.to_vec(),
+                proof: proof.to_vec(),
+                refused,
+            })
+        };
+        for (i, (hash, key, proof)) in signed.iter().enumerate() {
+            let other = &signed[(i + 1) % signed.len()];
+            add("accepted", hash, key, proof, None);
+            add("refused: another hash", &other.0, key, proof, Some(INVALID));
+            add("refused: another key", hash, &other.1, proof, Some(INVALID));
+        }
+        let (hash, key, proof) = &signed[0];
+        let uncompressed = SecretKey::key_gen(&[1u8; 32], &[])
+            .unwrap()
+            .sk_to_pk()
+            .serialize();
+        add(
+            "refused: the key uncompressed",
+            hash,
+            &uncompressed,
+            proof,
+            Some(NO_KEY),
+        );
+        add(
+            "refused: a proof one byte short",
+            hash,
+            key,
+            &proof[..95],
+            Some(INVALID),
+        );
+        // A point of the curve that is outside the group of prime order:
+        // the first small x that is of a point (about one in two is), and
+        // almost no point of the curve is in the group.
+        let outside = |size: usize, in_group: &dyn Fn(&[u8]) -> Option<bool>| {
+            (1..=255u8)
+                .find_map(|x| {
+                    let mut point = vec![0u8; size];
+                    point[0] = 0x80;
+                    point[size - 1] = x;
+                    (in_group(&point) == Some(false)).then_some(point)
+                })
+                .expect("a point outside the group")
+        };
+        let no_proof = outside(96, &|bytes| {
+            let point = Signature::uncompress(bytes).ok()?;
+            Some(point.validate(true).is_ok())
+        });
+        add(
+            "refused: a proof outside the group",
+            hash,
+            key,
+            &no_proof,
+            Some(INVALID),
+        );
+        let no_key = outside(48, &|bytes| {
+            let point = PublicKey::uncompress(bytes).ok()?;
+            Some(point.validate().is_ok())
+        });
+        add(
+            "refused: a key outside the group",
+            hash,
+            &no_key,
+            proof,
+            Some(NO_KEY),
+        );
+        inputs
+    };
+
+    let mut sets = vec![
+        (
+            "K1",
+            k1,
+            &k1_module,
+            ecdsa_inputs(&signed_k1, &hex(K1_ORDER)),
+        ),
+        (
+            "R1",
+            r1,
+            &r1_module,
+            ecdsa_inputs(&signed_r1, &hex(R1_ORDER)),
+        ),
+        ("BLS", bls, &bls_module, bls_inputs),
+        (
+            "P-384",
+            p384,
+            &p384_module,
+            ecdsa_inputs(&signed_p384, &hex(P384_ORDER)),
+        ),
+    ];
+    if let (Some(module), Some(br1)) = (&br1_module, br1) {
+        // (the keys and the signatures of R1)
+        sets.push(("BR1", br1, module, ecdsa_inputs(&signed_r1, &hex(R1_ORDER))));
+    }
+    // For each checker: its kinds of input in the order they are given,
+    // each with the least and the most it used; and the largest of all,
+    // with its call to the node.
+    let mut seen: Vec<Vec<(&str, u64, u64)>> = Vec::new();
+    let mut largest: Vec<u64> = Vec::new();
+    for (name, named, _, inputs) in &sets {
+        let mut kinds: Vec<(&str, usize, u64, u64)> = Vec::new();
+        let mut most = (0u64, "");
+        for input in inputs {
+            let action = verify_sys(*named, &input.hash, &input.key, &input.proof);
+            let check = chain.check(DbMode::verify(), action);
+            let expected = match input.refused {
+                None => Ok(vec![1]),
+                Some(text) => Err(text.to_string()),
+            };
+            assert_eq!(check.answer, expected, "{name}, {}", input.kind);
+            match kinds.iter_mut().find(|kind| kind.0 == input.kind) {
+                Some(kind) => {
+                    kind.1 += 1;
+                    kind.2 = kind.2.min(check.gas);
+                    kind.3 = kind.3.max(check.gas);
+                }
+                None => kinds.push((input.kind, 1, check.gas, check.gas)),
+            }
+            // An accepted check makes one call to the node, `setRetval`
+            // with a byte (500 and the byte); a refused one aborts, which
+            // costs nothing.
+            let with_call = check.gas + if input.refused.is_none() { 501 } else { 0 };
+            if with_call > most.0 {
+                most = (with_call, input.kind);
+            }
+        }
+        println!("    (\"{name}\", &[");
+        for (kind, count, least, most) in &kinds {
+            println!(
+                "        (\"{kind}\", {}, {}), // {count}",
+                grouped(*least),
+                grouped(*most)
+            );
+        }
+        println!("    ]),");
+        println!(
+            "{name}: the largest, with its call: {} ({})",
+            most.0, most.1
+        );
+        seen.push(kinds.iter().map(|kind| (kind.0, kind.2, kind.3)).collect());
+        largest.push(most.0);
+    }
     // (after everything is printed: a module built again shows all its
     // numbers in one run)
     // THE COUNTS OF THE STORED MODULES ARE PINNED. A module the
@@ -657,24 +993,26 @@ fn what_the_stored_checkers_use() {
             println!("{}: not the stored module, nothing pinned", line.name);
         }
     }
-    for (name, least, most, stored) in &spread {
-        if *stored {
-            let pinned = SPREAD.iter().find(|pinned| pinned.0 == *name).unwrap();
-            assert_eq!((*least, *most), (pinned.1, pinned.2), "{name}");
+    for ((name, _, module, _), seen) in sets.iter().zip(&seen) {
+        if module.stored {
+            let pinned = SEEN.iter().find(|pinned| pinned.0 == *name).unwrap();
+            assert_eq!(seen[..], *pinned.1, "{name}");
         }
     }
 
     // WHAT A SIGNER STATES FOR A CHECK BY EACH OF THE FOUR
-    // (`psibase::check_need`, the library's table of verifiers) covers the
-    // largest seen, with the one call to the node an accepted check makes
-    // (500 and a byte). A checker that is built again and uses more than
-    // its number fails here, before a signer states too little: the stored
-    // module, and as much a module the environment named, which is what a
-    // build's own packages hold. (One figure for every check, as it was,
-    // does not cover BLS.)
-    let need = |most: u64| most + 501;
-    for (name, _, most, _) in &spread {
-        let largest = need(*most);
+    // (`psibase::check_need`, the library's table of verifiers) IS MADE BY
+    // ONE RULE FROM THE LARGEST COUNT MEASURED HERE, with its call
+    // (`psibase::need_by_the_rule`: 30% more, up to a multiple of 500,000).
+    // The library records that figure beside each need
+    // (`psibase::check_measured`), and for a stored module it is this
+    // measurement's, to the unit: a checker that is built again and counts
+    // otherwise fails here until the figure, and with it the need, follows.
+    // A module the environment named is what a build's own packages hold:
+    // the need must cover it all the same, and what the rule makes of it is
+    // printed.
+    for ((name, _, module, _), largest) in sets.iter().zip(&largest) {
+        let by_the_rule = psibase::need_by_the_rule(*largest);
         let verifier = match *name {
             "K1" => psibase::VERIFY_K1,
             "R1" => psibase::VERIFY_R1,
@@ -685,33 +1023,78 @@ fn what_the_stored_checkers_use() {
                 // rule makes of this measurement, for whoever gives it one.
                 assert!(psibase::check_need(psibase::VERIFY_BR1).is_err());
                 println!(
-                    "{name}: the largest seen with its call is {largest}; by the rule a signer would state {}",
-                    need_by_the_rule(largest)
+                    "{name}: the largest seen with its call is {largest}; by the rule a signer would state {by_the_rule}"
                 );
                 continue;
             }
         };
         let stated = psibase::check_need(verifier).unwrap();
+        if module.stored {
+            assert_eq!(psibase::check_measured(verifier), Ok(*largest), "{name}");
+            assert_eq!(stated, by_the_rule, "{name}");
+        }
         assert!(
-            stated >= largest,
+            stated >= *largest,
             "{name}: a signer states {stated}, and a check used {largest}"
         );
         println!(
-            "{name}: a signer states {stated}, {:.0}% above the largest seen with its call, {largest}; by the rule {}",
-            (stated - largest) as f64 * 100.0 / largest as f64,
-            need_by_the_rule(largest)
+            "{name}: a signer states {stated}, {:.0}% above the largest seen with its call, {largest}; by the rule {by_the_rule}",
+            (stated - largest) as f64 * 100.0 / *largest as f64,
         );
     }
 }
 
-/// The least and the most an accepted `verifySys` of each stored module
-/// used over the other keys and hashes: K1, R1, BLS; and P-384 over the
-/// vector file's eight.
-const SPREAD: [(&str, u64, u64); 4] = [
-    ("K1", 4_958_923, 5_051_021),
-    ("R1", 9_407_844, 9_488_019),
-    ("BLS", 299_540_318, 299_540_318),
-    ("P-384", 96_332_783, 96_332_783),
+/// What every kind of input used when this was last measured, for each
+/// stored module: the kinds in the order they are given, each with the
+/// least and the most. (The run prints these lines, with how many inputs
+/// of the kind there were.)
+#[rustfmt::skip]
+const SEEN: [(&str, &[(&str, u64, u64)]); 4] = [
+    ("K1", &[
+        ("accepted, key compressed", 4_958_923, 5_051_021), // 32
+        ("accepted, key uncompressed", 4_801_515, 4_893_613), // 32
+        ("refused: another hash, key compressed", 4_957_723, 5_049_821), // 32
+        ("refused: another hash, key uncompressed", 4_800_315, 4_892_413), // 32
+        ("refused: another key, compressed", 4_957_723, 5_049_821), // 32
+        ("refused: another key, uncompressed", 4_800_315, 4_892_413), // 32
+        ("refused: the high s", 178_550, 178_550), // 1
+        ("refused: an s of zero", 177_966, 177_966), // 1
+        ("refused: a proof one byte short", 10_752, 10_752), // 1
+        ("refused: a key that is no point", 174_820, 174_820), // 1
+    ]),
+    ("R1", &[
+        ("accepted, key compressed", 9_407_844, 9_488_019), // 32
+        ("accepted, key uncompressed", 9_297_611, 9_377_786), // 32
+        ("refused: another hash, key compressed", 9_406_647, 9_486_822), // 32
+        ("refused: another hash, key uncompressed", 9_296_414, 9_376_589), // 32
+        ("refused: another key, compressed", 9_406_647, 9_486_822), // 32
+        ("refused: another key, uncompressed", 9_296_414, 9_376_589), // 32
+        ("refused: the high s", 12_363, 12_363), // 1
+        ("refused: an s of zero", 133_129, 133_129), // 1
+        ("refused: a proof one byte short", 10_893, 10_893), // 1
+        ("refused: a key that is no point", 130_014, 130_014), // 1
+    ]),
+    ("BLS", &[
+        ("accepted", 299_540_318, 299_540_318), // 8
+        ("refused: another hash", 299_539_091, 299_539_091), // 8
+        ("refused: another key", 299_539_091, 299_539_091), // 8
+        ("refused: the key uncompressed", 14_164, 14_164), // 1
+        ("refused: a proof one byte short", 11_661_425, 11_661_425), // 1
+        ("refused: a proof outside the group", 27_962_348, 27_962_348), // 1
+        ("refused: a key outside the group", 11_661_148, 11_661_148), // 1
+    ]),
+    ("P-384", &[
+        ("accepted, key compressed", 96_332_783, 96_332_783), // 8
+        ("accepted, key uncompressed", 94_069_293, 94_069_293), // 8
+        ("refused: another hash, key compressed", 96_331_607, 96_331_607), // 8
+        ("refused: another hash, key uncompressed", 94_068_066, 94_068_066), // 8
+        ("refused: another key, compressed", 96_331_607, 96_331_607), // 8
+        ("refused: another key, uncompressed", 94_068_066, 94_068_066), // 8
+        ("refused: the high s", 2_332_899, 2_332_899), // 1
+        ("refused: an s of zero", 2_321_026, 2_321_026), // 1
+        ("refused: a proof one byte short", 12_953, 12_953), // 1
+        ("refused: a key that is no point", 2_316_216, 2_316_216), // 1
+    ]),
 ];
 
 /// What each line of the table used when this was last measured: an
