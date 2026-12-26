@@ -2,8 +2,12 @@
 // numbers this browser's record has an account's key made with are not the two the account's key record names now.
 // The accounts' check before they are offered (`recheckDevice`) and the page an app sent the visitor straight back
 // to (once-more.ts `sentBack`) decide it by the same function, and are held to the same answers here.
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { recordRequest } from "../auth-record";
 import { type KeysNow, fetchRecord, keptKeyReplaced, keysReplaced, loadDevice, recheckDevice } from "./device";
 import { keyKeptNow, onceMore, refusedWords, sentBack } from "./once-more";
 
@@ -77,15 +81,25 @@ describe("from the record to what the page does: a kept key that was replaced, a
     });
 });
 
-// ONE PREDICATE. Each row is an account this browser's record has (`made`: the numbers its key was made with) and
-// what its key record names now. The accounts' check marks an account whose keys were replaced as not held, and the
-// first screen then says so; the page an app sent the visitor back to shows that same screen. Both for the same rows.
-const ROWS: { name: string; what: string; made: [string, string]; now: [number, number]; replaced: boolean }[] = [
-    { name: "alice1", what: "the same two", made: ["0", "0"], now: [0, 0], replaced: false },
-    { name: "bobby2", what: "the signing key's number another", made: ["0", "0"], now: [0, 1], replaced: true },
-    { name: "carol3", what: "the owner key's number another", made: ["0", "0"], now: [1, 0], replaced: true },
-    { name: "david4", what: "both others", made: ["1", "2"], now: [2, 0], replaced: true },
-    { name: "ellen5", what: "larger numbers, the same two", made: ["10", "12"], now: [10, 12], replaced: false },
+// ONE PREDICATE. Each row is an account this browser's record has and what its key record names now. The accounts'
+// check marks an account whose keys were replaced as not held, and the first screen then says so; the page an app
+// sent the visitor back to shows that same screen. Both for the same rows.
+//
+// THE NODE IS STOOD IN FOR AS device-record.test.ts STANDS IN FOR IT: an account's key record is the auth service's
+// own packed answer for it (the bytes of packages/system/AuthSig/test/vectors/record-pql.json, read, not copied:
+// each was written by the running service), given to the prepared query at the service's `/pql` for the account
+// asked (`recordRequest`); no recovery request waits. So what the network names now is the file's, and a row says
+// what this browser's record has beside it (`made`, from the file's two numbers).
+type Case = { account: string; answer: string; record: null | { owner: { seq: number }; active: { seq: number } } };
+const file = JSON.parse(readFileSync(resolve(import.meta.dirname, "../../../../../system/AuthSig/test/vectors/record-pql.json"), "utf8")) as { cases: Case[] };
+const hex = (bytes: Uint8Array) => Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+const bytesOf = (text: string) => Uint8Array.from(text.match(/../g) ?? [], (pair) => parseInt(pair, 16));
+
+const ROWS: { name: string; what: string; made: (owner: number, active: number) => [number, number]; replaced: boolean }[] = [
+    { name: "alice", what: "the same two", made: (owner, active) => [owner, active], replaced: false },
+    { name: "erin", what: "the signing key's number another", made: (owner, active) => [owner, active - 1], replaced: true },
+    { name: "dave", what: "the owner key's number another", made: (owner, active) => [owner - 1, active], replaced: true },
+    { name: "carol", what: "both others", made: (owner, active) => [owner - 2, active - 2], replaced: true },
 ];
 const DEVICE_KEY = "psibase.accounts.v1";
 const AUTH = "https://auth-sig.net.test";
@@ -94,15 +108,21 @@ const net = { siblingOrigin: (service: string) => `https://${service}.net.test`,
 describe('ONE PREDICATE: the accounts\' check and the page an app sent the visitor back to say "replaced" for the same accounts', () => {
     beforeEach(() => {
         window.localStorage.clear();
-        window.localStorage.setItem(DEVICE_KEY, JSON.stringify({ accounts: ROWS.map((row) => ({ name: row.name, ownerSeq: row.made[0], activeSeq: row.made[1], held: true })) }));
-        // The node's answer for each account's key record, as auth-sig gives it.
+        const accounts = ROWS.map((row) => {
+            const names = file.cases.find((each) => each.account === row.name)!.record!;
+            const [ownerSeq, activeSeq] = row.made(names.owner.seq, names.active.seq);
+            return { name: row.name, ownerSeq: String(ownerSeq), activeSeq: String(activeSeq), held: true };
+        });
+        window.localStorage.setItem(DEVICE_KEY, JSON.stringify({ accounts }));
         vi.stubGlobal(
             "fetch",
-            vi.fn(async (_to: string, init: { body: string }) => {
-                const row = ROWS.find((each) => init.body.includes(`account(name: ${JSON.stringify(each.name)})`));
-                const key = (seq: number) => ({ key: "00", seq: String(seq) });
-                const account = row ? { account: row.name, owner: key(row.now[0]), active: key(row.now[1]), state: "Normal", pauseSeconds: 0, freezeSeconds: 0 } : null;
-                return { ok: true, json: async () => ({ data: { account } }) };
+            vi.fn(async (url: string, init: { body: Uint8Array | string }) => {
+                if (url === `${AUTH}/pql`) {
+                    const asked = typeof init.body === "string" ? "" : hex(init.body);
+                    const found = file.cases.find((each) => hex(recordRequest(each.account)) === asked);
+                    return { ok: !!found, status: found ? 200 : 404, arrayBuffer: async () => bytesOf(found?.answer ?? "").slice().buffer };
+                }
+                return { ok: true, status: 200, json: async () => ({ data: { account: { recoveryRequests: [] } } }) };
             }),
         );
     });
