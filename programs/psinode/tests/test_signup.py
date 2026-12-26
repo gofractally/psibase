@@ -95,6 +95,19 @@ class Browser:
             return dict(headers, Cookie=self.held[ticket])
         return dict(headers)
 
+def guest_session(node):
+    '''A guest's session, and the guest's id: a key that has no account, signed in as a
+    browser's passkey is before its person has an account (POST /guest-login at the
+    transaction service, with what the sign-in page sends). The chain has to hold the
+    key's verifier: the AuthSig package brings it.'''
+    key = PrivateKey()
+    exp = int(time.time()) + 60
+    said = 'psibase guest login\n%s\n%d' % (node.hostname, exp)
+    proof = key.sign_prehashed(sha256(said.encode()).digest())
+    with node.post('/guest-login', 'transact', json={'key': key.spki_der().hex(), 'exp': exp, 'sig': proof.hex()}) as reply:
+        reply.raise_for_status()
+        return reply.json()['access_token'], reply.json()['guest']
+
 class TestSignup(unittest.TestCase):
     @testutil.psinode_test
     def test_own_pages(self, cluster):
@@ -325,6 +338,101 @@ class TestSignup(unittest.TestCase):
         # The provider cannot be reached
         provider.close()
         self.assertEqual(round_trip('visitor8')[1], back + 'timeout')
+
+    @testutil.psinode_test
+    def test_guest_roads_from_another_hosts_page(self, cluster):
+        # WHAT A PAGE OF ANOTHER HOST CAN MAKE THE GUEST'S ROADS DO: NOTHING
+        # (gofractally/psibase#3386). The service acts for a guest (a passkey
+        # with no account) on these roads, and takes the guest from the
+        # request's session as it comes, a cookie too: it records a grant to
+        # recover an account (/oauth/start), spends a sign-in that was begun
+        # (/oauth/finish), has the node sign, as the recovery partner, a
+        # change to the account, with new keys out of the request
+        # (/partner/...), and replaces the guest's account list (PUT
+        # /list/...). A cookie this host holds is sent by a browser with what
+        # a page of any app of the network asks of this host. What keeps such
+        # a page from making a road act is held here, at the service:
+        #
+        #  - every one of them takes a body of Content-Type application/json
+        #    and nothing else, by the whole of the header. What a page can
+        #    send without asking first is a form (of either kind), text/plain,
+        #    or no body;
+        #  - a browser asks before it sends anything else, and that question
+        #    (OPTIONS) is answered with the supervisor's origin alone;
+        #  - the one road that reads (GET /status) changes nothing, and its
+        #    answer names the supervisor's origin alone as its reader, and
+        #    does not allow credentials.
+        #
+        # Fails if a road of these takes a body a page can send without
+        # asking, or the question is answered for another host's page, or the
+        # answer of /status can be read by one. The first two requests are
+        # that the roads are there for a guest who speaks, so that the
+        # refusals are not of everything.
+        a = cluster.complete(*testutil.generate_names(1))[0]
+        a.boot(packages=['Minimal', 'Explorer', 'AuthSig'])
+        with a.put('/config', 'x-signup', json={'open': True, 'inviter': INVITER, 'dev_provider': True}) as reply:
+            reply.raise_for_status()
+        token, guest = guest_session(a)
+        sign_in_page = 'https://supervisor.%s' % a.hostname
+        supervisor = {'Origin': sign_in_page}
+        page = {'Origin': 'https://tokens.%s' % a.hostname}
+        cookie = {'Cookie': '__Host-SESSION=' + token}
+        speaking = {'Authorization': 'Bearer ' + token}
+        recover = {'provider': 'dev', 'browser': '', 'resume': '', 'purpose': 'recover', 'account': 'alice'}
+        acts = ['/oauth/start', '/oauth/finish', '/partner/confirm', '/partner/reject', '/partner/end-pause', '/partner/unfreeze']
+        a_list = '/list/' + 'ab' * 32
+
+        # The roads are there. Nobody is told to sign in; a guest who speaks
+        # (a token in a header) is taken as far as the road's own rule: no
+        # account here was invited with that sign-in.
+        with a.post('/oauth/start', 'x-signup', json=recover, headers=supervisor) as reply:
+            self.assertEqual((reply.status_code, reply.json()['error']), (401, 'Sign in with your passkey first.'))
+        with a.post('/oauth/start', 'x-signup', json=recover, headers=dict(supervisor, **speaking)) as reply:
+            self.assertEqual((reply.status_code, reply.json()['error']), (403, 'That account was not invited with this sign-in.'))
+            self.assertEqual(reply.headers['Access-Control-Allow-Origin'], sign_in_page)
+        with a.get('/status', 'x-signup', headers=dict(supervisor, **speaking)) as reply:
+            self.assertEqual((reply.status_code, reply.json()['guest']), (200, guest))
+            self.assertEqual(reply.headers['Access-Control-Allow-Origin'], sign_in_page)
+            self.assertNotIn('Access-Control-Allow-Credentials', reply.headers)
+
+        # What a page of another host can send without asking, with the
+        # guest's cookie: text (whose content is the JSON the road takes), a
+        # form of either kind, nothing. No road takes it.
+        from_page = dict(page, **cookie)
+        parts = '--x\r\nContent-Disposition: form-data; name="provider"\r\n\r\ndev\r\n--x--\r\n'
+        unasked = [({'Content-Type': 'text/plain;charset=UTF-8'}, json.dumps(recover)),
+                   ({'Content-Type': 'text/plain'}, json.dumps(recover)),
+                   ({'Content-Type': 'application/x-www-form-urlencoded'}, 'provider=dev&purpose=recover&account=alice'),
+                   ({'Content-Type': 'multipart/form-data; boundary=x'}, parts),
+                   ({}, None)]
+        for path in acts:
+            for kind, body in unasked:
+                with a.post(path, 'x-signup', data=body, headers=dict(from_page, **kind)) as reply:
+                    self.assertEqual(reply.status_code, 415, (path, kind, reply.text))
+                    self.assertEqual(reply.json()['error'], 'Content-Type must be application/json', (path, kind))
+                    self.assertNotIn('Access-Control-Allow-Origin', reply.headers, (path, kind))
+                    self.assertNotIn('Set-Cookie', reply.headers, (path, kind))
+        with a.put(a_list, 'x-signup', data=json.dumps({}), headers=dict(from_page, **{'Content-Type': 'text/plain;charset=UTF-8'})) as reply:
+            self.assertEqual((reply.status_code, reply.json()['error']), (415, 'Content-Type must be application/json'))
+            self.assertNotIn('Access-Control-Allow-Origin', reply.headers)
+
+        # The question a browser asks before it sends JSON, or a PUT: answered
+        # for the sign-in page, and for no other host's page
+        for path in acts + [a_list, '/status']:
+            asks = {'Access-Control-Request-Method': 'PUT' if path == a_list else 'POST',
+                    'Access-Control-Request-Headers': 'content-type'}
+            with a.request('OPTIONS', path, 'x-signup', headers=dict(supervisor, **asks)) as reply:
+                self.assertEqual(reply.headers.get('Access-Control-Allow-Origin'), sign_in_page, path)
+            with a.request('OPTIONS', path, 'x-signup', headers=dict(from_page, **asks)) as reply:
+                self.assertNotIn('Access-Control-Allow-Origin', reply.headers, path)
+                self.assertNotIn('Set-Cookie', reply.headers, path)
+
+        # The road that reads: its answer is not another host's page's to read
+        with a.get('/status', 'x-signup', headers=from_page) as reply:
+            self.assertEqual(reply.status_code, 200)
+            self.assertNotIn('Access-Control-Allow-Origin', reply.headers)
+            self.assertNotIn('Access-Control-Allow-Credentials', reply.headers)
+            self.assertNotIn('Set-Cookie', reply.headers)
 
 if __name__ == '__main__':
     testutil.main()
