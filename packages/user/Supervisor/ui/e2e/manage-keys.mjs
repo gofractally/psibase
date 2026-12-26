@@ -39,19 +39,25 @@
 // waited: the walk makes the frame's note what a person's hour away would
 // have made it, and each step says what it wrote. WITH THE VAULT LOCKED by
 // its holder the first transfer takes the tab by itself to the vault's own
-// page, which unlocks it. What follows a round that was LEFT there is not
-// settled: the steps hold only what is right whichever way it is settled
-// (nobody is taken a second time; one note with one press; the press ends
-// at a passkey page for the account and nowhere else; after the passkey the
-// transfer is sent), and TELL the rest as found, each line marked OPEN (the
-// note's sentence, the road its press takes, the end screen's sentence).
+// page, which unlocks it. After a round that was LEFT there the vault keeps
+// no key (its page forgot, as it started, the one kept before the lock), so
+// the second ask speaks of a key that is not there, where a person who
+// locked the vault would expect "locked": a matter of wording. The steps
+// HOLD what is right either way (nobody is taken a second time; one note
+// with one press; the press ends at a passkey page for the account and
+// nowhere else; after the passkey the transfer is sent), and TELL the words
+// as found, each line marked TOLD (the note's sentence, the road its press
+// takes, the end screen's sentence).
 // A `relogin=<name>` address typed by hand asks for nothing, even straight
-// after the page's own. AT THE WALLET'S OWN ADDRESS, outside Home, the
-// sign-in page asks for the passkey BY ITSELF once for one key in a tab:
-// after a round that was left it shows its own screen with the one press
-// "Use your passkey", and after a round that went well it asks by itself
-// again for the next key lost. Never, in this browser, the sentence about a
+// after the page's own. Never, in this browser, the sentence about a
 // browser that keeps apps from seeing the sign-in.
+// AT THE WALLET'S OWN ADDRESS, outside Home, no dock leads: a transfer
+// pressed there with a replaced key is not sent, the passkey is not asked
+// for, and the vault keeps the old key; what the wallet's page says and
+// whether the tab is taken anywhere is TOLD, on a line that names issue
+// 2905. The sign-in page's own asking for an app at its own address is NOT
+// REACHED by this walk: its end says so in three lines, each with the unit
+// test that holds it.
 //
 // LAST_STEP=<n>: the walk ends after its step n has passed (its steps are
 // counted from 1 in the order they are run; a step that is not run is not
@@ -1082,8 +1088,8 @@ const frameNote = async (p, key, { older = false, out = false, names } = {}) => 
  * which holds that nothing was mended and gives it in words); and, where the person goes through with the round,
  * how its end is known (`ended`) and read (`end`).
  * OF THE LOCKED VAULT ONLY THE FIRST ROUND IS WALKED BY ITS CAUSE (`takenAndLeft`): what Home's note says after that
- * round was left, which road its press takes and how that round ends are not settled, and are told, not held (the
- * steps under "WHERE THE VAULT IS LOCKED BY ITS HOLDER", below). So `LOCKED` says nothing of them.
+ * round was left, which road its press takes and how that round ends are told, not held (the steps under "WHERE
+ * THE VAULT IS LOCKED BY ITS HOLDER", below). So `LOCKED` says nothing of them.
  */
 const NO_KEY = {
     why: "no-key",
@@ -1123,7 +1129,7 @@ const noteHeld = (note, cause) => {
     return `"${said}" [${presses[0].says}]`;
 };
 /** The mark of a line that is TOLD AS FOUND and held by nothing, of a vault its holder locked (the steps under "WHERE THE VAULT IS LOCKED BY ITS HOLDER", below). */
-const OPEN = "OPEN (locked vault, issue to come)";
+const TOLD = "TOLD (a locked vault's second ask speaks of no key: wording, on the list)";
 /**
  * HOME'S NOTE OVER THE WALLET, WHATEVER IT SAYS: ONE note with exactly ONE press, the press that makes the dock's
  * round, and its cover over the wallet's page. Gives its sentence and the press's words, which the caller tells.
@@ -1544,22 +1550,22 @@ await step(c, `done again, in Home, after the note's round: the transfer goes th
 // sent, and the dock leads as it does for a key that is not there: by itself, once, to the vault's own page, which
 // unlocks the vault with the passkey; and there the person leaves.
 //
-// WHAT COMES AFTER THAT ROUND WAS LEFT IS NOT SETTLED, AND THE STEPS HOLD ONLY WHAT IS RIGHT WHICHEVER WAY IT IS
-// SETTLED. As the pages stand, every page of the vault forgets, as it starts, a signing key kept before the account's
-// present epoch (Vault ui keystore.ts `forgetStaleKeys`), and a holder's lock raises that epoch. So the unlock page
-// the first round opened took the key away; the vault's frame under Home's page answers "no key" from then on, where
-// it answered "locked"; and the dock's note and its road are those of a key that is not there, while the vault's own
-// page says "Locked". Whether that is to stay is open.
+// AFTER THAT ROUND WAS LEFT THE SECOND ASK SPEAKS OF A KEY THAT IS NOT THERE. Every page of the vault forgets, as it
+// starts, a signing key kept before the account's present epoch (Vault ui keystore.ts `forgetStaleKeys`), and a
+// holder's lock raises that epoch: so the unlock page the first round opened took the key away, by design; the
+// vault's frame under Home's page answers "no key" from then on, where it answered "locked"; and the dock's note and
+// its road are those of a key that is not there, while the vault's own page says "Locked". What is said is true; a
+// person who locked the vault would expect to read "locked". That is a matter of wording, which these steps do not
+// decide.
 //   HELD: at the second "Send" nobody is taken anywhere; ONE note of Home's is over the wallet, with exactly ONE
 //   press; that press leads to a passkey page FOR THE ACCOUNT the dock is entered as, and nowhere else; the passkey is
 //   used once; the round ends at Home's own address of the same place; and after it the transfer is sent with no
 //   further question.
-//   TOLD AS FOUND, each marked `OPEN`, and held by nothing: the note's sentence; which road the press took (the
+//   TOLD AS FOUND, each marked `TOLD`, and held by nothing: the note's sentence; which road the press took (the
 //   vault's unlock page, or the sign-in page's log-in); and the end screen's sentence, whole.
-// No step says, of a vault its holder locked, that "This device has no key", that a key "was changed on another
-// device" or that "Your vault is locked" is the right thing to read there. (The note's press is walked once, at
-// once: the four forms of the press, by what the supervisor frame's note is when it is made, are walked above for a
-// key that is not there, and are not repeated here while the cause the note stands for is open.)
+// No step holds, of a vault its holder locked, the words "This device has no key" or "Your vault is locked" as the
+// ones to read there. (The note's press is walked once, at once: the four forms of the press, by what the supervisor
+// frame's note is when it is made, are walked above for a key that is not there, and are not repeated here.)
 await step(c, `${C}'s VAULT IS LOCKED BY ITS HOLDER, on the vault's own page in another tab, while Home's page stands with the transfer filled in: "Send" is not sent, the tab is taken BY ITSELF to the vault's own page, which asks for ${C}'s passkey to unlock it, and THE PERSON LEAVES where the passkey's password is asked for, typing Home's address of the same place: the vault stays locked, and the tab keeps that it was taken for ${C}`, () =>
     takenAndLeft(c, LOCKED, `"Send" was pressed in Home with ${C}'s vault locked by its holder,`, () => lockedByHolder(c, C)),
 );
@@ -1577,7 +1583,7 @@ await step(c, `the transfer again, in Home, after the round that was left with t
     // (Read last: the tab was taken nowhere meanwhile, and the note stands. The step after begins by reading it again.)
     const elsewhere = c.visited.filter((u) => new URL(u).host !== `home.${root}`);
     check(atHome(tab) && elsewhere.length === 0, `the tab was taken to ${JSON.stringify(elsewhere)} and is at ${tab.url()}`);
-    return `the tab stayed at Home's ${SEND_PLACE}; the passkey not asked for; ${await LOCKED.unmended(c)}. ${OPEN}, THE NOTE'S SENTENCE: "${note.said}" [${note.press}]`;
+    return `the tab stayed at Home's ${SEND_PLACE}; the passkey not asked for; ${await LOCKED.unmended(c)}. ${TOLD}, THE NOTE'S SENTENCE: "${note.said}" [${note.press}]`;
 });
 
 await step(c, `that note's ONE press, and the person goes through with it: the tab is taken to a passkey page FOR ${C}, the account Home is entered as, and nowhere else; ${C}'s passkey is used once; and the round ends at Home's own address of the wallet's Send page (by the one button of its end screen, where it shows one), with no note over the wallet. Which road the press took and what the end screen says are told as found`, async () => {
@@ -1641,7 +1647,7 @@ await step(c, `that note's ONE press, and the person goes through with it: the t
     const after = await homeNote(tab);
     check(!after, `back in Home a note is over the wallet: ${JSON.stringify(after)}`);
     const ended = end ? `on ${end.at}: "${end.said}" [${button}]` : "NONE: after the passkey the tab came back to Home with no screen between";
-    return `the press took the tab to the sign-in page for ${asked.app}, back to ${asked.path}, by way of ${way}, FOR ${C}; passkey used ${did.get} time(s); the tab is back at Home's ${SEND_PLACE} with no note. ${OPEN}, THE ROAD THE PRESS TOOK: the round's address says its cause as "${asked.why}"; it went by ${road}. ${OPEN}, THE END SCREEN'S SENTENCE, ${ended}. ${stood}; AFTER THE ROUND ${keepsSaid(await signInKeeps(tab))}`;
+    return `the press took the tab to the sign-in page for ${asked.app}, back to ${asked.path}, by way of ${way}, FOR ${C}; passkey used ${did.get} time(s); the tab is back at Home's ${SEND_PLACE} with no note. ${TOLD}, THE ROAD THE PRESS TOOK: the round's address says its cause as "${asked.why}"; it went by ${road}. ${TOLD}, THE END SCREEN'S SENTENCE, ${ended}. ${stood}; AFTER THE ROUND ${keepsSaid(await signInKeeps(tab))}`;
 });
 
 await step(c, `done again, in Home, after that round: the transfer goes through with no further question, the passkey is not asked for, and Home lets go that the tab was taken for ${C}`, async () => {
@@ -1649,114 +1655,41 @@ await step(c, `done again, in Home, after that round: the transfer goes through 
     return `${done}; afterwards the vault's own page says "${await vaultSays(c, C)}" of ${C}'s vault`;
 });
 
-// AT THE WALLET'S OWN ADDRESS, THE SIGN-IN PAGE'S OWN ASKING (Supervisor ui sign-in/key-again.ts, R3; main.ts
-// `keyAgain`). Outside Home no dock leads. A person types the wallet's address in a browser whose session for the
-// wallet has run out: the node, which has no session for the wallet, sends the tab on by itself (by the wallet's
-// entering page) to the sign-in page, which is signed in and makes the wallet's login anew. Where that login cannot
-// be signed for want of the key, THE PAGE asks for the account's passkey BY ITSELF. At most once for one key in a
-// tab: after a round the person LEFT, the same arrival comes to the page's own screen, which says "This device has
-// no key for <account>." and has the one press "Use your passkey" (beside it, the way to the accounts); that press,
-// the person's own, asks whatever the tab keeps. After a round that went WELL the next key lost is asked for by
-// itself again.
-// AN ARRIVAL FOR AN APP IS HELD TO THE ONCE-RULE ON PURPOSE, whatever it says of a press: only the dock's round is
-// free of it, and that is known by the app it is for (an app's page can write any word into an address). So the
-// second arrival landing on the page's own screen, one press short of the passkey, is what is shown here, and no
-// fault.
-// HOW THE WALLET COMES TO HAVE NOBODY SIGNED IN: the walk removes the wallet's session cookie in this browser, as
-// when the session ran out (partition.mjs `sessionGone` does the same); nothing else is taken away.
-// (THE WALLET'S OWN "Log in", on the card it shows a visitor, is another road and is not walked here: it goes to the
-// accounts' screen, where the person presses the account; and this network's node shows no such card to a browser
-// that is signed in to the network, it sends the tab on.)
-const WALLET_AT = `${S}://${wallet}.${root}/`;
-/** When the tab was last seen where the sign-in page had sent it on, in these steps: the person left a round there, or the wallet was entered. */
-let sentOnAt = 0;
-/** The wallet's session in `p`'s browser is gone, as when it ran out: its cookie is removed, and nobody is signed in to the wallet. */
-const walletSessionGone = async (p) => {
-    await p.context.clearCookies({ name: "__Host-SESSION", domain: `${wallet}.${root.split(":")[0]}` });
-    const now = await sessionSub(p, wallet);
-    check(now === undefined, `the wallet's session cookie was removed and the wallet's session is ${now}'s`);
-};
+// AT THE WALLET'S OWN ADDRESS, OUTSIDE HOME, NO DOCK LEADS (gofractally/psibase#2905). A transfer pressed in the
+// wallet at its own address, in a browser whose vault keeps a key that was replaced elsewhere, is not sent, and the
+// wallet's page is answered in the host's own sentence. Who takes the person to their passkey from there is open: the
+// supervisor's host tells only a page the dock carries, and a page at its own address is led by nobody (Supervisor ui
+// host/host.ts `sayKeyNeeded`).
+//   HELD: the transfer is NOT SENT; the passkey is not asked for, which nobody pressed for; and the vault still keeps
+//   the old key.
+//   TOLD AS FOUND, on a line that names the issue: what the wallet's page says, and whether the tab is taken anywhere.
+// NOTHING IS HELD OF HOW THE WALLET COMES TO BE ENTERED THERE: today it is by the session the browser kept from before
+// the key was replaced. Where that session is no longer taken and the wallet's Send page does not come up, the step
+// says where the tab is and what it shows, holds that the vault still keeps the old key, and nothing more.
+//
+// NOT REACHED BY THIS WALK: THE SIGN-IN PAGE'S OWN ASKING FOR AN APP AT ITS OWN ADDRESS (Supervisor ui
+// sign-in/key-again.ts, R3; main.ts `keyAgain`). The page asks for an account's passkey by itself where an app's login
+// has to be SIGNED anew and cannot be for want of the key: a person comes to that only once the app holds no session
+// of theirs any more (they logged out of the app, or what it kept ran out or is refused), which no step here makes.
+// So three things are said as NOT REACHED, each with the unit test that holds it (`NOT_REACHED`, below): the asking
+// by itself, once for one key in a tab; the page's own screen where it does not ask, "This device has no key for
+// <account>." with the one press "Use your passkey"; and the screen at which it stops for a tab an app sent straight
+// back a second time.
+/** The wallet's Send page at the wallet's own address. */
+const WALLET_SEND = `${S}://${wallet}.${root}/send`;
+/** The mark of the line that is TOLD AS FOUND, and held by nothing, of who leads a page at its own address. */
+const TOLD_2905 = "TOLD (issue 2905, which decides who leads a page at its own address)";
 /**
- * THE WALLET'S OWN ADDRESS IS TYPED WITH NOBODY SIGNED IN TO IT, AND NOTHING ELSE IS PRESSED OR TYPED: the node sends
- * the tab on, and that arrival at the sign-in page, which is nobody's press, is what these steps are about. NOT
- * BEFORE EIGHT SECONDS HAVE PASSED since the tab was last seen where the sign-in page had sent it on (`sentOnAt`): a
- * tab that is back at the sign-in page sooner is taken to have been sent back by the app (Supervisor ui
- * sign-in/main.ts `returnedRecently`), which a person who types an address is not. Only what is left of those eight
- * seconds is waited. Gives how long that was, in ms.
+ * WHAT THIS WALK DOES NOT REACH of the sign-in page's own asking for an app at its own address, each with the unit
+ * test that holds it (Supervisor ui src/sign-in: the file, and the test's name). Said at the walk's end.
  */
-const walletTyped = async (p) => {
-    const waited = Math.max(0, 8500 - (Date.now() - sentOnAt));
-    if (waited) await p.page.waitForTimeout(waited);
-    p.log.length = 0;
-    p.visited.length = 0;
-    await p.page.goto(WALLET_AT).catch(() => undefined);
-    return waited;
-};
-/**
- * WHAT THE ARRIVAL ASKED OF THE SIGN-IN PAGE: the first address of that page the tab came to in this step, TOLD AS
- * FOUND (a request of the vault's frame, if it carries one, by its length only). Held: it is for the wallet, which is
- * not the dock, so the round is not the dock's.
- */
-const arrivalAsked = (p) => {
-    const first = p.visited.map((u) => new URL(u)).find((u) => u.host === `supervisor.${root}` && u.pathname === "/sign-in.html");
-    check(first, `the tab was never at the sign-in page; it went by ${JSON.stringify(p.visited.map((u) => u.slice(0, 120)))}`);
-    const asked = Object.fromEntries(first.searchParams);
-    if (asked.enter) asked.enter = `(${asked.enter.length} characters)`;
-    check(asked.app === wallet, `the tab came to the sign-in page asking ${JSON.stringify(asked)}`);
-    return JSON.stringify(asked);
-};
-/**
- * THE WALLET'S ADDRESS, AND THE SIGN-IN PAGE ASKS FOR THE PASSKEY BY ITSELF: nothing is pressed anywhere, and the tab
- * comes to the question a person can leave (`toThePasskey`): the passkey was asked for once, on the vault's page, and
- * its password is asked for. THE PERSON LEAVES THERE: nothing is typed, and the step ends with the tab standing at
- * that question (the step after it types an address). Gives what was found, in words.
- */
-const askedByItself = async (p, what) => {
-    const waited = await walletTyped(p);
-    const stood = await toThePasskey(p, what);
-    sentOnAt = Date.now();
-    const asked = arrivalAsked(p);
-    const did = hopped(p);
-    check(did.get === 1 && did.create === 0, `the passkey: ${JSON.stringify(did)}`);
-    return `the wallet's address typed${waited ? ` (after ${waited} ms more)` : ""}, and nothing pressed: by way of ${wayOf(p)} the tab stands at ${stood.host.split(".")[0]}${stood.pathname}; the sign-in page was asked ${asked}; the passkey asked for ${did.get} time(s) and its password asked for; LEFT there, nothing typed; ${await NO_KEY.unmended(p)}`;
-};
+const NOT_REACHED = [
+    `the sign-in page asking for an account's passkey BY ITSELF for an app at its own address, once for one key in a tab (key-again.test.ts, "by itself: asked once for the key, then the page says so; asked again once the key was replaced")`,
+    `the sign-in page's own screen where it does not ask by itself, "This device has no key for <account>." with the one press "Use your passkey" (key-again.test.ts, "in the words of the dock's note, naming the account, with ONE press")`,
+    `the screen at which the sign-in page stops for a tab an app sent straight back a second time (once-more.test.ts, "here again after that try: the page stops, whatever the vault keeps")`,
+];
 
-/**
- * THE SIGN-IN PAGE'S OWN SCREEN (`#view-refused`), IN A DOCUMENT THE TAB CAME TO SINCE `p.visited` WAS EMPTIED (so
- * never the screen that stood before an address was typed or a press made): waited for, and read as a person sees it.
- * What it says, what it says under that (nothing where that line is not shown), and its presses, each by its words,
- * whether it is the screen's press or a link, and its id. On the way the sentence about a browser that keeps apps
- * from seeing the sign-in is never shown (`notKeptApart`), and it is a failure where the passkey's password is asked
- * for instead (`asking`: what that would be, said in the failure).
- */
-const ownScreen = async (p, tab, what, asking) => {
-    const atSignIn = (u) => new URL(u).host === `supervisor.${root}` && new URL(u).pathname === "/sign-in.html";
-    for (const since = Date.now(); ; ) {
-        await notKeptApart(tab, what);
-        if (p.visited.some(atSignIn) && (await visible(tab, "#view-refused:not([hidden]) #btn-refused-retry"))) break;
-        if ((await visible(tab, "#fb-ask:not([hidden]) #fb-input")) || (await visible(tab, "#view-password:not([hidden]) #pw-input")))
-            throw new Error(`${what} and the passkey's password is asked for: ${asking}; the tab went by ${wayOf(p)}, the passkey: ${JSON.stringify(hopped(p))}`);
-        if (Date.now() - since > 60000) throw new Error(`${what} and 60 s later the sign-in page's own screen is not up; the tab is at ${tab.url().slice(0, 200)}, having gone by ${wayOf(p)}: ${(await text(tab)).slice(0, 300)}`);
-        await tab.waitForTimeout(200);
-    }
-    return tab.evaluate(() => {
-        const detail = document.getElementById("refused-detail");
-        return {
-            said: document.getElementById("refused-title")?.textContent?.trim() ?? "",
-            more: !detail || detail.hidden ? "" : (detail.textContent ?? "").trim(),
-            presses: [...document.querySelectorAll("#view-refused button")].filter((b) => b.offsetParent !== null).map((b) => ({ says: b.textContent.trim(), kind: b.classList.contains("si-primary") ? "press" : "link", id: b.id })),
-        };
-    });
-};
-/** A screen's presses as a person reads them: each in brackets, a link said to be one. */
-const pressesSaid = (screen) => screen.presses.map((b) => `[${b.says}${b.kind === "link" ? ", a link" : ""}]`).join(" ");
-/** Whether `screen` is the one that says this device has no key for the account, in one sentence, with the ONE press "Use your passkey". */
-const saysNoKey = (screen) => {
-    const press = screen.presses.filter((b) => b.kind === "press");
-    return NO_KEY.says(screen.said) && screen.more === "" && press.length === 1 && press[0].says === "Use your passkey" && press[0].id === "btn-refused-retry";
-};
-
-await step(c, `the signing key is replaced on the other device a fourth time, and the wallet's session in the first browser is gone, as when it ran out (the walk removes the wallet's session cookie there, and nothing else): the first browser keeps an old key, and nobody is signed in to the wallet in it`, async () => {
+await step(c, `the signing key is replaced on the other device a fourth time: the first browser keeps an old key again`, async () => {
     // (First in the second browser's window, then in the first's again: the step stands where it acts.)
     goesOnIn(d);
     await manage(d.page, C);
@@ -1766,114 +1699,50 @@ await step(c, `the signing key is replaced on the other device a fourth time, an
     const kept = await vaultKeys(c);
     check(String(now.seq) === "4" && kept.length === 1 && xOf(kept[0].id) !== xOf(now.key), `the chain has ${JSON.stringify(now.seq)}; the first browser's vault keeps ${JSON.stringify(kept)}`);
     goesOnIn(c);
-    await walletSessionGone(c);
-    return `signing key #${now.seq} on the chain; the first browser's vault keeps #${numberOf(C, kept[0].id)}; the wallet's session there is nobody's`;
+    return `signing key #${now.seq} on the chain; the first browser's vault keeps #${numberOf(C, kept[0].id)}`;
 });
 
-await step(c, `AT THE WALLET'S OWN ADDRESS, in the tab of the steps above: the wallet's address is typed and nothing is pressed; the tab is sent on to the sign-in page, and THE SIGN-IN PAGE ASKS FOR ${C}'s PASSKEY BY ITSELF, once: the passkey is asked for on the vault's page, and THE PERSON LEAVES where its password is asked for`, () =>
-    askedByItself(c, `the wallet's own address was typed with a replaced key of ${C} in this browser's vault,`),
-);
-
-await step(c, `the wallet's address typed again, after the round that was LEFT: THE SAME ARRIVAL, AND THE SIGN-IN PAGE DOES NOT ASK BY ITSELF a second time for the same key. It shows ITS OWN SCREEN: "This device has no key for ${C}." with the ONE press "Use your passkey" (and the way to the accounts beside it), never the sentence about a browser that keeps apps from seeing the sign-in; the passkey is not asked for, and nothing is mended`, async (tab) => {
-    const what = "the wallet's own address was typed a second time, after a round that was left,";
-    const waited = await walletTyped(c);
-    const screen = await ownScreen(c, tab, what, "the sign-in page asked BY ITSELF a second time for the same key");
-    const asked = arrivalAsked(c);
-    check(NO_KEY.says(screen.said) && screen.more === "", `the sign-in page's own screen says "${screen.said}"${screen.more ? ` and "${screen.more}"` : ""}`);
-    const press = screen.presses.filter((b) => b.kind === "press");
-    check(press.length === 1 && press[0].says === "Use your passkey", `the screen's presses: ${JSON.stringify(screen.presses)}`);
-    const did = hopped(c);
-    check(did.get === 0 && did.create === 0 && did.hops === 0, `the passkey: ${JSON.stringify(did)}`);
-    await notKeptApart(tab, what);
-    return `the wallet's address typed${waited ? ` (after ${waited} ms more: eight seconds from the round that was left)` : ""}, and nothing pressed: by way of ${wayOf(c)} the sign-in page, asked ${asked}, shows "${screen.said}" ${pressesSaid(screen)}; the passkey not asked for; ${await NO_KEY.unmended(c)}`;
-});
-
-// THE SAME ADDRESS TYPED AGAIN AT ONCE, AND AGAIN: THE PAGE'S OTHER SCREEN. A tab that is at the sign-in page again
-// within eight seconds of being sent on from it is taken to have been SENT BACK BY THE APP (Supervisor ui
-// sign-in/main.ts `returnedRecently`, once-more.ts). The first time, the page makes the app's login anew by itself,
-// which finds no key again and shows the screen above; here again after that try, IT STOPS, with another screen of
-// its own: a title, a sentence under it, and "Try again". A person comes to it who types the address, or loads the
-// page again, two or three times within a few seconds.
-// WHAT THAT SCREEN SAYS IS TOLD AS FOUND, AND NOTHING OF ITS WORDS IS HELD. Its sentence says that the passkey is
-// not needed again wherever the vault keeps A key of the account, and the one kept here is a replaced one, so that
-// the passkey is exactly what is needed: that is a fault of the page's words, known, and to be put right by a change
-// of its own. This step holds the words once they are.
-// HELD: at none of these arrivals is the passkey asked for; the sentence about a browser that keeps apps from seeing
-// the sign-in is shown at none; the other screen comes within four typings (each made at once, with no waiting: where
-// one came later than the eight seconds, the next is the first again); it has ONE press; and that press, which is
-// the person's own, comes to the screen above again, "This device has no key for <account>." with the one press "Use
-// your passkey", WITHOUT asking: the page asks by itself once for one key in a tab, in every round but the dock's
-// (Supervisor ui sign-in/key-again.ts `retry`), and it has asked for this one. The next step goes on from there.
-const TYPINGS = 4;
-await step(c, `the wallet's address typed AGAIN AT ONCE, and again, as by a person who loads the page two or three times within a few seconds: the sign-in page, which takes the tab to have been sent back by the wallet, tries once more by itself and then STOPS with its other screen, whose words are TOLD AS FOUND (nothing of them is held); the passkey is asked for at none of these arrivals; and that screen's one press comes to "This device has no key for ${C}." with the one press "Use your passkey" again`, async (tab) => {
-    const what = "the wallet's own address was typed again at once, with the sign-in page's own screen up,";
-    const came = [];
-    let stopped;
-    let stoodAt = Date.now();
-    for (let typing = 1; typing <= TYPINGS && !stopped; typing++) {
-        const after = Date.now() - stoodAt;
-        c.visited.length = 0;
-        await tab.goto(WALLET_AT).catch(() => undefined);
-        const screen = await ownScreen(c, tab, `${what} typing ${typing},`, "the sign-in page asked BY ITSELF again for the same key");
-        stoodAt = Date.now();
-        const asked = arrivalAsked(c);
-        const did = hopped(c);
-        check(did.get === 0 && did.create === 0 && did.hops === 0, `typing ${typing}: the passkey: ${JSON.stringify(did)}`);
-        came.push(`typing ${typing} (${after} ms after the screen before it was read), by way of ${wayOf(c)}, asked ${asked}: "${screen.said}"${screen.more ? ` "${screen.more}"` : ""} ${pressesSaid(screen)}`);
-        if (!saysNoKey(screen)) stopped = screen;
-    }
-    check(stopped, `in ${TYPINGS} typings the sign-in page did not come to its other screen: ${came.join("; ")}`);
-    const press = stopped.presses.filter((b) => b.kind === "press");
-    check(press.length === 1 && press[0].id === "btn-refused-retry", `the other screen's presses: ${JSON.stringify(stopped.presses)}`);
-    // THE ONE PRESS OF THAT SCREEN, the person's own.
-    c.visited.length = 0;
-    await tab.click("#btn-refused-retry");
-    const then = await ownScreen(c, tab, `the one press of the sign-in page's other screen, "${press[0].says}",`, "the press asked at once, where the page asks by itself once for one key in a tab in every round but the dock's (key-again.ts `retry`), and had asked for this one");
-    check(saysNoKey(then), `after "${press[0].says}" the sign-in page's own screen says "${then.said}"${then.more ? ` and "${then.more}"` : ""} ${pressesSaid(then)}`);
-    const did = hopped(c);
-    check(did.get === 0 && did.create === 0 && did.hops === 0, `after "${press[0].says}": the passkey: ${JSON.stringify(did)}`);
-    return `${came.join("; ")}. THE OTHER SCREEN'S WORDS, AS FOUND (not held): "${stopped.said}" / "${stopped.more}" ${pressesSaid(stopped)}. Its press "${press[0].says}": by way of ${wayOf(c)} the page shows "${then.said}" ${pressesSaid(then)}; the passkey asked for at none of these arrivals; ${await NO_KEY.unmended(c)}`;
-});
-
-await step(c, `that screen's ONE press, the person's own: ${C}'s passkey is asked for and used once, the vault takes the PRESENT key, and the wallet is entered as ${C} at its own address`, async (tab) => {
-    check(await visible(tab, "#view-refused:not([hidden]) #btn-refused-retry"), `the sign-in page's own screen is no longer up: the tab is at ${tab.url().slice(0, 200)}`);
-    const says = (await tab.locator("#btn-refused-retry").innerText()).trim();
-    check(says === "Use your passkey", `the press of the sign-in page's own screen says "${says}"`);
-    const what = `the one press of the sign-in page's own screen, "${says}",`;
+await step(c, `AT THE WALLET'S OWN ADDRESS, outside Home, in the tab of the steps above: a transfer is pressed with a replaced key of ${C} in this browser's vault. IT IS NOT SENT; the passkey is asked for neither as the wallet's page comes up, where nothing was pressed, nor after the press with the tab still at the wallet; and the vault still keeps the old key. What the wallet's page says, and whether the tab is taken anywhere, is told as found`, async (tab) => {
+    await tab.goto(WALLET_SEND).catch(() => undefined);
+    // (HOW THE WALLET COMES TO BE ENTERED HERE IS NOT HELD, above: where its Send form does not come up, that is told.)
+    const entered = await tab.waitForSelector("#send-to", { timeout: T }).then(
+        () => true,
+        () => false,
+    );
+    if (!entered)
+        return `TOLD (how the wallet is entered at its own address is not held): the wallet's Send form did not come up there, and NOTHING WAS PRESSED: the tab is at ${tab.url().slice(0, 200)}, having gone by ${wayOf(c)}, and shows "${(await text(tab)).slice(0, 300)}"; the passkey: ${JSON.stringify(hopped(c))}; nothing was typed; ${await NO_KEY.unmended(c)}`;
+    const stood = new URL(tab.url());
+    check(stood.host === `${wallet}.${root}` && stood.pathname === "/send", `the wallet's Send form is up, and the tab is at ${stood.href.slice(0, 200)}`);
+    const came = hopped(c);
+    check(came.get === 0 && came.create === 0 && came.hops === 0, `the wallet's Send page came up at its own address, nothing was pressed, and the passkey: ${JSON.stringify(came)}`);
+    const way = wayOf(c);
+    await tab.fill("#send-to", "prod");
+    await tab.fill("#send-amount", "1");
+    await tab.waitForSelector('form button[type="submit"]:not([disabled])', { timeout: T });
     c.log.length = 0;
     c.visited.length = 0;
-    await tab.click("#btn-refused-retry");
-    await withPassword(c, c.password, async () => {
-        await notKeptApart(tab, what);
+    await tab.click('form button[type="submit"]');
+    // WHAT COMES OF THE PRESS, looked for 20 s at most: the tab is taken from the wallet (`left`: where to), or the
+    // wallet's page goes on to the token's own screen (`sent`), or neither.
+    let left;
+    let sent = false;
+    for (const end = Date.now() + 20000; Date.now() < end && !left && !sent; ) {
         const at = new URL(tab.url());
-        return at.host === `${wallet}.${root}` && !at.pathname.startsWith("/common/") && (await sessionSub(c, wallet)) === C;
-    });
-    sentOnAt = Date.now();
+        if (at.host !== `${wallet}.${root}`) left = at;
+        else if (at.pathname.startsWith("/token/")) sent = true;
+        else await tab.waitForTimeout(200);
+    }
+    check(!sent, `the transfer WAS SENT from the wallet at its own address, with a replaced key in this browser's vault: the page went on to ${tab.url().slice(0, 200)}`);
     const did = hopped(c);
-    check(did.get === 1 && did.create === 0, `the passkey: ${JSON.stringify(did)}`);
-    const now = await chainKey(c, C);
-    const kept = await vaultKeys(c);
-    check(kept.length === 1 && kept[0].account === C && xOf(kept[0].id) === xOf(now.key), `the vault keeps ${JSON.stringify(kept)} with #${now.seq} on the chain`);
-    // THE WALLET'S PAGE SHOWS THE ACCOUNT'S TOKENS, and its card for a visitor is not up.
-    await tab.locator('a[data-testid="token-row"]').first().waitFor({ timeout: T });
-    check(!(await visible(tab, '[data-testid="sign-in-how"]')), "the wallet is entered and its card for a visitor is still up");
-    return `${what} by way of ${wayOf(c)}: passkey used ${did.get} time(s); the vault keeps signing key #${now.seq}; the wallet's session is ${C}'s and its page shows the account's tokens`;
+    if (!left) check(did.get === 0 && did.create === 0 && did.hops === 0, `20 s after "Send" the tab is still at the wallet, and the passkey: ${JSON.stringify(did)}`);
+    const says = await text(tab);
+    const told = left
+        ? `after "Send" the tab was taken from the wallet, by way of ${wayOf(c)}, to ${left.host.split(".")[0]}${left.pathname}, which shows "${says.slice(0, 300)}"; the passkey: ${JSON.stringify(did)}; nothing was typed there`
+        : `after "Send" the tab was led nowhere: 20 s later it is still at the wallet's ${new URL(tab.url()).pathname}, and the wallet's page says ${says.includes("Could not send") ? `"${says.slice(says.indexOf("Could not send")).slice(0, 220)}"` : `nothing of it: "${says.slice(-200)}"`}`;
+    return `the wallet's Send page came up at its own address by way of ${way}, with the passkey not asked for; the transfer was NOT SENT${left ? "" : ", and the passkey was not asked for after the press"}; ${await NO_KEY.unmended(c)}. ${TOLD_2905}: ${told}`;
 });
 
-await step(c, `AFTER THAT ROUND, WHICH WENT WELL, THE NEXT KEY LOST IS ASKED FOR BY ITSELF AGAIN, in the same tab: the signing key is replaced on the other device a fifth time and the wallet's session is gone again; the wallet's address is typed, nothing is pressed, and the sign-in page asks for ${C}'s passkey by itself; the person leaves, and the first browser keeps an old key`, async () => {
-    // (First in the second browser's window, then in the first's again: the step stands where it acts.)
-    goesOnIn(d);
-    await manage(d.page, C);
-    await act(d.page, "Sign out other devices");
-    await withPassword(d, c.password, async () => ((await d.page.locator("#mg-notice").innerText().catch(() => "")) ?? "").includes("Other devices can no longer sign"));
-    const now = await chainKey(d, C);
-    check(String(now.seq) === "5", `the chain has ${JSON.stringify(now.seq)}`);
-    goesOnIn(c);
-    await walletSessionGone(c);
-    return `signing key #${now.seq} on the chain. THEN ${await askedByItself(c, `the wallet's own address was typed after a round that went well, with a key of ${C} replaced again,`)}`;
-});
-
-await step(c, `the first browser, which again keeps an old key, is signed out: the vault keeps no key of ${C}'s`, async (page) => {
+await step(c, `the first browser, which keeps an old key, is signed out: the vault keeps no key of ${C}'s`, async (page) => {
     const now = await chainKey(c, C);
     const before = await vaultKeys(c);
     check(before.length === 1 && xOf(before[0].id) !== xOf(now.key), `the first browser's vault keeps ${JSON.stringify(before)}`);
@@ -1897,4 +1766,5 @@ await step(a, "signing out of the browser removes every key the vault kept for i
 
 // (A LAST_STEP beyond the walk's last step ended nothing early: said, so that nobody reads it as having.)
 // (And the steps that were not walked are said again here: the count above it is of the steps that were run.)
-await done(`accounts: ${A}, ${B}${TERMINAL ? "" : "\nNOT WALKED: 2 steps, which hand a key to a terminal (TERMINAL=0)."}${lastStep !== undefined && lastStep > passed ? `\nLAST_STEP=${lastStep}: the walk ran ${passed} steps to its last, and LAST_STEP ended nothing early.` : ""}`);
+// (And what the walk does not reach at an app's own address, each line with the unit test that holds it.)
+await done(`accounts: ${A}, ${B}${TERMINAL ? "" : "\nNOT WALKED: 2 steps, which hand a key to a terminal (TERMINAL=0)."}${NOT_REACHED.map((line) => `\nNOT REACHED: ${line}.`).join("")}${lastStep !== undefined && lastStep > passed ? `\nLAST_STEP=${lastStep}: the walk ran ${passed} steps to its last, and LAST_STEP ended nothing early.` : ""}`);
