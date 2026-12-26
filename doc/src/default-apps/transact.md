@@ -170,12 +170,22 @@ In each of these the header is what tells an ended sign-in from none. On a node 
 must sign in, any other request with an ended token is refused as one with no token is (`401`,
 "sign-in required"), and that refusal carries the header.
 
-**On the socket of `x-events`** there is no response header, and the socket is closed instead.
-The token a socket is signed in with (a `token` message) is looked at again each time the socket
-asks a query. One that is no longer a session closes the socket with a close code of its own,
-`4401`, and the reason `invalid_token`; the query is not answered as nobody first. A `token`
-message whose value is no session closes the socket in the same way. The client signs in again
-and opens a new socket.
+**On the socket of `x-events`** there is no response header. The holder is told in one of two
+ways, with the same word, `invalid_token`:
+
+- The token a socket is signed in with (a `token` message) is looked at again each time the
+  socket asks a query without a token of its own. One that is no longer a session closes the
+  socket with a close code of its own, `4401`, and the reason `invalid_token`; the query is not
+  answered as nobody first. The client signs in again and opens a new socket.
+- A message that brings a `token` whose value is no session is refused whole. Nothing of it is
+  applied: the socket keeps whom it was signed in as and what it was subscribed to, and no
+  subscription is made. Where the message asks a query, the query is answered in the ordinary
+  answer frame, under its own number, with status `401` and the body `invalid_token`, and the
+  socket stays open. Where it asks none, the socket is closed, `4401` and `invalid_token`.
+
+The second is for a page whose apps share one socket: each app's own token comes with that
+app's query, and one app's ended token is not to close the feed of the others. That app signs
+in again and asks again on the same socket.
 
 **Who is shown a token.** No app's service: the HTTP server service takes the authentication
 headers and cookies off a request before any service is asked (`stripAuthenticationHeaders`)

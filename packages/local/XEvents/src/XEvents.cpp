@@ -212,10 +212,10 @@ void XEvents::recv(std::int32_t socket, psio::pssz_view<std::vector<char>> data,
       // socket asks a query, as it is on every request that carries one.
       // (A message that brings a token itself has just had it looked at,
       // above.) A token that is no longer a session closes the socket, as
-      // a refused token message does, before anything else of this
-      // message is looked at. The query is not answered as nobody instead:
-      // the client believes it reads as the account, and could not tell
-      // that answer from the account's own.
+      // a refused token message without a query does, before anything
+      // else of this message is looked at. The query is not answered as
+      // nobody instead: the client believes it reads as the account, and
+      // could not tell that answer from the account's own.
       if (!sessionOf(row->host, row->token).identified())
       {
          closeTokenNotTaken(socket);
