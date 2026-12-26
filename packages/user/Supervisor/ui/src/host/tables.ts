@@ -7,7 +7,7 @@
 // bytes do. The rules are rust/psibase_client_plugin/src/{store,page}.rs.
 //
 // WHERE A TABLE IS KEPT is the host's choice per table:
-//   - by default in IndexedDB, per user and app (`indexedDbTables`);
+//   - by default in IndexedDB, per user and app (`indexedDbBackend`);
 //   - or BOUND to an adapter (`bind`): another store that already holds the
 //     records, read and written in place. This is how a client plugin and a
 //     legacy plugin share ONE store with no copy and no migration (tokens's
@@ -17,10 +17,9 @@
 //     so that it can be reached over a port.
 //
 // A group of writes is applied whole or not at all, to what the store holds
-// NOW: `apply` runs under a Web Lock named for the user and app, so that two
-// hosts (two tabs under plan B, a tab and a worker) never interleave a
-// read-modify-write.
-
+// NOW. IndexedDB serializes checks and changes in one transaction, even if
+// another writer does not use the Web Lock. Separate adapters cannot
+// participate in that transaction.
 //
 // ON SAFARI (checked on Safari itself, 26.3.1: gofractally/psibase#2376) both IndexedDB and Web
 // Locks at this origin are per TOP-LEVEL origin: an app's tables as kept here
@@ -41,12 +40,20 @@ export type Connection = {
 
 /** One table of one app and user: every row, by key. Small by design. */
 export interface TableBackend {
+    /** Ordered stores can seek directly. Small adapters may supply just rows(). */
+    range?(page: Page): Promise<Connection>;
     /** All rows, as [key hex, row hex]; any order. */
     rows(): Promise<[string, string][]>;
     get(key: string): Promise<string | null>;
     /** Applied together. `null` removes. */
     put(rows: [string, string | null][]): Promise<void>;
 }
+
+type TableSource = {
+    (app: string, table: string): TableBackend;
+    /** Check and apply the app's entire batch inside the backing store. */
+    applyBatch?(app: string, writes: Write[]): Promise<boolean>;
+};
 
 /** Where the tables of one user are. */
 export interface TableStore {
@@ -57,11 +64,11 @@ export interface TableStore {
 
 const MAX_PAGE = 100;
 
-/** page_of of page.rs, over rows sorted by key. */
-export const pageOf = (sorted: [string, string][], page: Page): Connection => {
+const pageBounds = (page: Page) => {
     const forward = page.last === null || page.last === undefined;
     if (!forward && page.first !== null && page.first !== undefined) throw new Error("a page is `first` or `last`, not both");
     const size = Math.min(MAX_PAGE, (forward ? page.first : page.last) ?? MAX_PAGE);
+    if (!Number.isInteger(size) || size < 0) throw new Error("invalid page size");
     const cursor = (c: string | null) => {
         if (!c) return undefined;
         if (c.length % 2 !== 0 || !/^[0-9a-f]*$/.test(c)) throw new Error("not a cursor");
@@ -69,28 +76,31 @@ export const pageOf = (sorted: [string, string][], page: Page): Connection => {
     };
     const after = cursor(page.after);
     const before = cursor(page.before);
-    const empty: Connection = {
-        edges: [],
-        pageInfo: { hasNextPage: false, hasPreviousPage: false, startCursor: "", endCursor: "" },
-        block: 0,
-    };
-    if (after !== undefined && before !== undefined && after >= before) return empty;
+    return { forward, size, after, before };
+};
+
+const connection = (edges: Edge[], hasPreviousPage: boolean, hasNextPage: boolean): Connection => ({
+    edges,
+    pageInfo: {
+        hasNextPage,
+        hasPreviousPage,
+        startCursor: edges[0]?.cursor ?? "",
+        endCursor: edges[edges.length - 1]?.cursor ?? "",
+    },
+    block: 0,
+});
+
+/** page_of of page.rs, over rows sorted by key. */
+export const pageOf = (sorted: [string, string][], page: Page): Connection => {
+    const { forward, size, after, before } = pageBounds(page);
+    if (after !== undefined && before !== undefined && after >= before) return connection([], false, false);
     const window = sorted.filter(([k]) => (after === undefined || k > after) && (before === undefined || k < before));
     const more = window.length > size;
     const rows = forward ? window.slice(0, size) : window.slice(Math.max(0, window.length - size));
     const below = after !== undefined && sorted.some(([k]) => k <= after);
     const above = before !== undefined && sorted.some(([k]) => k >= before);
     const edges = rows.map(([k, v]) => ({ node: v, cursor: k }));
-    return {
-        edges,
-        pageInfo: {
-            hasNextPage: forward ? more : above,
-            hasPreviousPage: forward ? below : more,
-            startCursor: edges[0]?.cursor ?? "",
-            endCursor: edges[edges.length - 1]?.cursor ?? "",
-        },
-        block: 0,
-    };
+    return connection(edges, forward ? below : more, forward ? more : above);
 };
 
 export type Locker = <T>(name: string, run: () => Promise<T>) => Promise<T>;
@@ -113,7 +123,7 @@ export const webLocks: Locker = (() => {
  */
 export const createTableStore = (
     user: string,
-    backend: (app: string, table: string) => TableBackend,
+    backend: TableSource,
     lock: Locker = webLocks,
 ) => {
     const bound = new Map<string, TableBackend>();
@@ -123,12 +133,22 @@ export const createTableStore = (
         bind: (app, table, adapter) => void bound.set(`${app}/${table}`, adapter),
         get: (app, table, key) => of(app, table).get(key),
         range: async (app, table, page) => {
-            const rows = await of(app, table).rows();
+            const source = of(app, table);
+            if (source.range) return source.range(page);
+            const rows = await source.rows();
             rows.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
             return pageOf(rows, page);
         },
         apply: (app, writes) =>
             lock(`psibase-client-plugin-tables:${user}:${app}`, async () => {
+                if (!writes.length) return true;
+                const custom = bound.size && writes.find((w) => bound.has(`${app}/${w.table}`));
+                if (custom) {
+                    if (writes.some((w) => w.table !== custom.table))
+                        throw new Error("cannot make a batch atomic across independent table adapters");
+                } else if (backend.applyBatch) {
+                    return backend.applyBatch(app, writes);
+                }
                 for (const w of writes)
                     if (w.check && (await of(app, w.table).get(w.key)) !== (w.expect ?? null)) return false;
                 const byTable = new Map<string, [string, string | null][]>();
@@ -202,7 +222,83 @@ export const indexedDbBackend = (chain: string, user: string, idb: IDBFactory = 
             request.onsuccess = () => resolve(request.result);
             request.onerror = () => reject(request.error);
         });
-    return (app: string, table: string): TableBackend => ({
+    const applyBatch = async (app: string, writes: Write[]): Promise<boolean> => {
+        const database = await db();
+        return new Promise((resolve, reject) => {
+            const tx = database.transaction(ROWS, "readwrite");
+            const store = tx.objectStore(ROWS);
+            const key = (w: Write) => [chain, user, app, w.table, w.key];
+            let matches = true;
+            let fault: unknown;
+            tx.oncomplete = () => resolve(matches);
+            tx.onabort = () => reject(fault ?? tx.error ?? new Error("table write aborted"));
+
+            // Issue every check against the original rows, including repeated keys.
+            // Enqueue writes in the last success callback while the transaction is active.
+            const write = () => {
+                try {
+                    for (const w of writes) {
+                        if (w.value === null) store.delete(key(w));
+                        else store.put(w.value, key(w));
+                    }
+                } catch (error) {
+                    // A synchronous exception does not roll back earlier requests by itself.
+                    fault = error;
+                    tx.abort();
+                }
+            };
+            let pending = 0;
+            for (const w of writes) {
+                if (!w.check) continue;
+                ++pending;
+                const request = store.get(key(w));
+                request.onsuccess = () => {
+                    if ((request.result ?? null) !== (w.expect ?? null)) matches = false;
+                    if (--pending === 0 && matches) write();
+                };
+            }
+            if (!pending) write();
+        });
+    };
+
+    const tableOf = (app: string, table: string): TableBackend => ({
+        range: async (page) => {
+            const { forward, size, after, before } = pageBounds(page);
+            if (after !== undefined && before !== undefined && after >= before) return connection([], false, false);
+            const key = (k: string) => [chain, user, app, table, k];
+            const low = key("");
+            const high = key("\uffff");
+            const bounds = IDBKeyRange.bound(after ? key(after) : low, before ? key(before) : high, !!after, !!before);
+            const database = await db();
+            return new Promise<Connection>((resolve, reject) => {
+                const tx = database.transaction(ROWS, "readonly");
+                const store = tx.objectStore(ROWS);
+                // One key across the opposite boundary determines that page flag.
+                // The cursor reads just the requested window and one look-ahead row.
+                const other = forward
+                    ? after && store.getKey(IDBKeyRange.bound(low, key(after)))
+                    : before && store.getKey(IDBKeyRange.bound(key(before), high));
+                const edges: Edge[] = [];
+                let more = false;
+                const request = store.openCursor(bounds, forward ? "next" : "prev");
+                request.onsuccess = () => {
+                    const cursor = request.result;
+                    if (!cursor) return;
+                    if (edges.length === size) {
+                        more = true;
+                        return;
+                    }
+                    edges.push({ node: cursor.value, cursor: (cursor.key as string[])[4] });
+                    cursor.continue();
+                };
+                tx.onabort = () => reject(tx.error ?? new Error("table read aborted"));
+                tx.oncomplete = () => {
+                    const adjacent = !!other && other.result !== undefined;
+                    if (!forward) edges.reverse();
+                    resolve(connection(edges, forward ? adjacent : more, forward ? more : adjacent));
+                };
+            });
+        },
         rows: async () => {
             const store = (await db()).transaction(ROWS, "readonly").objectStore(ROWS);
             const range = IDBKeyRange.bound([chain, user, app, table, ""], [chain, user, app, table, "￿"]);
@@ -214,16 +310,8 @@ export const indexedDbBackend = (chain: string, user: string, idb: IDBFactory = 
             return ((await done(store.get([chain, user, app, table, key]))) as string | undefined) ?? null;
         },
         put: async (changes) => {
-            const tx = (await db()).transaction(ROWS, "readwrite");
-            const store = tx.objectStore(ROWS);
-            for (const [k, v] of changes) {
-                if (v === null) store.delete([chain, user, app, table, k]);
-                else store.put(v, [chain, user, app, table, k]);
-            }
-            await new Promise<void>((resolve, reject) => {
-                tx.oncomplete = () => resolve();
-                tx.onerror = tx.onabort = () => reject(tx.error);
-            });
+            await applyBatch(app, changes.map(([key, value]) => ({ table, key, value, check: false, expect: null })));
         },
     });
+    return Object.assign(tableOf, { applyBatch });
 };
