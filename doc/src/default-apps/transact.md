@@ -137,7 +137,9 @@ the bearer was passed over.
 
 - never on a `304`;
 - never on an answer that carries `ETag`, `Last-Modified` or `Expires`;
-- never on an answer whose `Cache-Control` does not say `no-store`;
+- never on an answer whose `Cache-Control` does not say `no-store`. Where an answer has several
+  `Cache-Control` headers the last decides: a client is sent one value of a header's name, the
+  last the answer has, so a `no-store` in an earlier one reaches no cache;
 - and where an answer has no `Cache-Control`, the header comes with `Cache-Control: no-store`.
 
 So a file of a site asked for with an ended token is answered header for header as it is with no

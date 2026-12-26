@@ -52,8 +52,9 @@ and `404`). The fact goes with the request while its reply is kept back.
   carries one the sign joins its value, as one more challenge of the list:
   `Basic realm="up", Bearer error="invalid_token"`.
 - The header is on no answer a cache may keep: not on a `304`, not with `ETag`, `Last-Modified`
-  or `Expires`, not where `Cache-Control` lacks `no-store`. Where an answer has no
-  `Cache-Control`, the header comes with `Cache-Control: no-store`.
+  or `Expires`, not where `Cache-Control` lacks `no-store` (of several `Cache-Control` headers
+  the last decides: it is the one a client is sent). Where an answer has no `Cache-Control`,
+  the header comes with `Cache-Control: no-store`.
 - Where the header is added, its name is added to `Access-Control-Expose-Headers`: to the last
   list the reply names, which is the one a client is sent, or as a list of its own.
 

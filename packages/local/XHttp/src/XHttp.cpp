@@ -200,7 +200,8 @@ namespace
    // carries what a kept copy is checked by (ETag, Last-Modified) or an
    // expiry (Expires), and one whose Cache-Control does not say
    // `no-store`. Where an answer has no Cache-Control at all the sign
-   // comes with `Cache-Control: no-store`.
+   // comes with `Cache-Control: no-store`. Where it has several, the rule
+   // goes by the last, which is the one that is sent (below).
    //
    // ACROSS ORIGINS. A page of another origin reads only the headers an
    // answer names in Access-Control-Expose-Headers, so the header's name
@@ -337,24 +338,23 @@ namespace
       }
    }
 
-   // Whether the sign may go on this answer: the rule for caches, above
+   // Whether the sign may go on this answer: the rule for caches, above.
+   // Where the answer has several Cache-Control headers the LAST decides:
+   // it is the one a client, and a cache on the way, is sent. A
+   // `no-store` in an earlier one reaches nobody.
    bool notKept(const HttpReply& reply)
    {
       if (reply.status == HttpStatus::notModified)
          return false;
-      bool cacheControl = false;
-      bool noStore      = false;
+      const HttpHeader* cacheControl = nullptr;
       for (const HttpHeader& header : reply.headers)
       {
          if (header.matches("etag") || header.matches("last-modified") || header.matches("expires"))
             return false;
          if (header.matches("cache-control"))
-         {
-            cacheControl = true;
-            noStore      = noStore || listHolds(header.value, "no-store");
-         }
+            cacheControl = &header;
       }
-      return !cacheControl || noStore;
+      return !cacheControl || listHolds(cacheControl->value, "no-store");
    }
 
    // The last header of a reply that has this name: the one whose value
