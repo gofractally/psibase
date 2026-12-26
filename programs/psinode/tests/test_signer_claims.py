@@ -14,6 +14,7 @@
 import hashlib
 import json
 import pathlib
+import re
 import unittest
 
 import psio
@@ -30,6 +31,16 @@ with open(VECTORS / 'checkers.json') as f:
 
 # verify-k1, verify-r1 and verify-384, each with an id of its own
 THREE = CHECKERS['the default checker of each key type (verify-k1, verify-r1, verify-384) with the three ids']
+# What the reader says of each list the file has it refuse, by the case's
+# name (the file's `why` is for a person and is not compared)
+REFUSED_FOR = {
+    'one byte short': 'its 47 bytes are no whole number of 16-byte entries',
+    'one byte more': 'its 49 bytes are no whole number of 16-byte entries',
+    '8 bytes more (half an entry)': 'its 56 bytes are no whole number of 16-byte entries',
+    'an id of 8 zero bytes': 'the id it gives `verify-r1` is 8 zero bytes, which name no code',
+    'the same account twice': 'it lists `verify-r1` twice',
+    'the same account twice, with another id': 'it lists `verify-r1` twice',
+}
 K1_ID = bytes.fromhex('93a44bbb96c75121')
 R1_ID = bytes.fromhex('98a79e4eef215b72')
 BR1_ID = bytes.fromhex('0102030405060708')
@@ -145,7 +156,9 @@ class TestSignerClaims(unittest.TestCase):
         no_list = "the node's /common/checkers does not give the checkers of this chain's keys"
         refused = [case for case in CHECKERS.values() if case['outcome'] == 'refused']
         self.assertGreaterEqual(len(refused), 6)
-        nodes = [(Node(bytes.fromhex(case['packed'])), no_list) for case in refused] + [
+        self.assertEqual(sorted(REFUSED_FOR), sorted(case['name'] for case in refused))
+        # A list that is refused is refused FOR ITS OWN REASON, and the signer says which
+        nodes = [(Node(bytes.fromhex(case['packed'])), no_list + r' \(' + re.escape(REFUSED_FOR[case['name']]) + r'\)$') for case in refused] + [
             (Node(b'Not found', status=404, content_type='text/plain'), no_list + r' \(HTTP 404: Not found\)'),
             (Node(bytes.fromhex(THREE['packed']), content_type='text/html'), no_list + r' \(its reply is text/html, not application/octet-stream\)'),
             (Node(bytes.fromhex(THREE['packed']), content_type=None), no_list + r' \(its reply is of no stated type, not application/octet-stream\)'),
