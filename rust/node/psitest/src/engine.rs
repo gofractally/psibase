@@ -38,7 +38,10 @@ pub const TEST_MODULE_STACK_BYTES: u64 = 64 << 20;
 /// `nativeStackBytes`: the whole native stack the module is entered on.
 /// Services the module runs are entered from its host functions, so they run
 /// on this stack too, below the module's frames, and their engine counts on
-/// a stack of `SERVICE_NATIVE_STACK_BYTES` to itself.
+/// a stack of `SERVICE_NATIVE_STACK_BYTES` to itself, what the engine of
+/// every code version is given: 288 MiB (the C++ `psitest` has 256 MiB
+/// here; the 32 MiB more are for code version 2's tail calls,
+/// doc/consensus/tail-calls.md, section 5).
 pub const NATIVE_STACK_BYTES: u64 =
     TEST_MODULE_STACK_BYTES + psizam::engine::SERVICE_NATIVE_STACK_BYTES + (64 << 20);
 

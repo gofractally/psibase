@@ -77,11 +77,20 @@ compare the whole reason. Without that, two implementations that both refuse a
 mutated module for different reasons would count as agreement, and a mutation
 corpus is 95% refusals. With it, the order of the checks is tested.
 
-**What is behind a switch that is off is not ported.** Exception handling, tail
-calls, typed references, memory64 and extended constant expressions are refused
+**What is behind a switch that is off is not ported.** Exception handling,
+typed references, memory64 and extended constant expressions are refused
 at psizam's switch with psizam's message; the code psizam runs when the switch
 is on is not here. `options.rs` has a `const` assertion that the switches are as
 `NativeVMOptions` has them. Turning one on means porting what is behind it.
+
+**Tail calls are ported, and their switch follows the code version.** Version
+2 has `return_call` and `return_call_indirect`; versions 0 and 1 refuse them at
+psizam's switch as before (`admits_tail_calls`, `body.rs`). The rule, with what
+the native node program written in C++ must do for it, is
+`doc/consensus/tail-calls.md`; the vectors are
+`doc/consensus/vectors/tail-calls.json` (`tests/tail_calls.rs`). One text is
+not psizam's: `return_call_indirect type index out of range`, where psizam's
+parser reads the type with `types.at()` and throws without a text of its own.
 
 **The opcode tables are generated**, not typed in: `tools/gen_tables.py` reads
 psizam's `parser.hpp` and `opcodes_def.hpp` and writes `src/tables.rs` (151
@@ -136,7 +145,7 @@ Every rule, where it comes from, and where it is here. "PP" is
 
 | Rule | Source |
 |---|---|
-| `vmVersion` is 0 (strict floats) or 1 (performance); any other is refused | PP:110, :128 |
+| `vmVersion` is 0 (strict floats), 1 (performance) or 2 (performance, with tail calls; not yet in the native node program written in C++); any other is refused | PP:110, :128 |
 | `max_pages <= 65536` | PP:134 |
 | `max_stack_bytes <= 2^31 - 1` | PP:136 |
 
@@ -217,6 +226,7 @@ Function bodies (`body.rs`):
 | br, br_if, return: the label exists and its operands are on the stack | parser:1404 |
 | br_table: labels `<= max_br_table_elements`; every label has as many operands as the default; outside unreachable code also the same `label_result` (section 4.1) | parser:1920 |
 | call: the function exists. call_indirect: the type exists, there is a table, the named table exists and is `funcref` | parser:1986-2014 |
+| return_call, return_call_indirect: refused (`tail calls not enabled`) unless the code version is 2. There: the checks of call and call_indirect under their own texts, the callee's result types exactly the function's, then what `return` does | parser:2025-2086 |
 | drop; select (operands equal, numeric or v128); select t (one type, a value type) | parser:2234-2267 |
 | locals: the index exists; globals: the index exists, global.set only of a mutable one | parser:2268-2298 |
 | ref.null func or extern only; ref.is_null on a reference; ref.func of a function that exists and is declared outside the bodies (export, element segment, global initialiser) | parser:2299-2341 |
@@ -227,7 +237,7 @@ Function bodies (`body.rs`):
 | 0xFD: by table (generated); lane indexes in range; shuffle lanes `< 32`; relaxed SIMD 0x100-0x113 | parser:2621-3143 |
 | 0xFC: 0-7 saturating truncation; 8-17 bulk memory and tables (memory.init and data.drop need the data count section and an index below it; the reserved bytes are single 0x00 bytes; table.init and table.copy need equal element types); 19-22 wide arithmetic | parser:3144-3292 |
 | 0xFE: 0-3 and 0x10-0x4E; a memory exists (not for fence); alignment exactly the access size; the address is i32 | parser:3293 |
-| every other opcode is refused: tail calls (0x12, 0x13), all exception handling (0x06-0x0A, 0x18, 0x19, 0x1F), typed references, GC | parser:1772, :2017, :3328 |
+| every other opcode is refused: all exception handling (0x06-0x0A, 0x18, 0x19, 0x1F), typed references, GC | parser:1772, :3328 |
 | bytes of parameters + locals + operands `<= max_func_local_bytes` at every push | parser:120, :145 |
 | the function's cost is the counter's maximum + 16 | parser:3331 |
 | after the last instruction the control stack is empty, and the function's `end` is the body's last byte | parser:1549, :3342 |

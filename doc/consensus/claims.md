@@ -407,7 +407,8 @@ is with the owner; this is what is built until he says otherwise. Section 9.)
 
 1. `vmType` must be 0: `unsupported type or version`. `vmVersion` 0 means the chain's
    default version (1 unless `setcode` was told another) and is stored as that number; a
-   version above 1 is refused with the same text. Both hold for a removal too.
+   version above 2 is refused with the same text (2 is version 1 with tail calls:
+   `tail-calls.md`, which says where that is built). Both hold for a removal too.
 2. Removing an account's code is `setCode` with `code` of no bytes and `inflatedSize` 0; any
    other number is refused: `removing code states no size`. No row is written, so nothing is
    inflated or checked. (No bytes are not a stream: as CODE they are refused, which is the

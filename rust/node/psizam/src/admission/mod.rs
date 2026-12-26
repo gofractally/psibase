@@ -79,8 +79,20 @@ pub enum Scope {
 pub enum FloatProfile {
     /// Version 0: the strict WebAssembly deterministic profile.
     Strict,
-    /// Version 1: the deterministic performance profile (fused relaxed_madd).
+    /// Versions 1 and 2: the deterministic performance profile (fused
+    /// relaxed_madd).
     Performance,
+}
+
+/// The code version that is version 1 with the tail-call instructions
+/// (`doc/consensus/tail-calls.md`).
+pub const VM_VERSION_TAIL_CALLS: u8 = 2;
+
+/// Whether code of this version may hold `return_call` and
+/// `return_call_indirect`: `NativeVMOptions::enable_tail_calls` for the
+/// version.
+pub fn admits_tail_calls(vm_version: u8) -> bool {
+    vm_version == VM_VERSION_TAIL_CALLS
 }
 
 impl FloatProfile {
@@ -89,7 +101,7 @@ impl FloatProfile {
     pub fn of_vm_version(vm_version: u8) -> Option<FloatProfile> {
         match vm_version {
             0 => Some(FloatProfile::Strict),
-            1 => Some(FloatProfile::Performance),
+            1 | VM_VERSION_TAIL_CALLS => Some(FloatProfile::Performance),
             _ => None,
         }
     }
@@ -222,7 +234,7 @@ fn run(
 
     prepass::validate(wasm, options).map_err(|reason| refuse(Stage::Declarations, reason))?;
 
-    let mut parser = module::Parser::new(options, measure_only);
+    let mut parser = module::Parser::new(options, measure_only, admits_tail_calls(vm_version));
     parser.parse_module(wasm).map_err(|fail| match fail {
         // psizam reports the reason separately from the kind of error, and
         // both are the message.
@@ -351,11 +363,22 @@ mod tests {
                 .float_profile,
             FloatProfile::Performance
         );
-        let refusal = admit_with(&wasm, &options, 2, Scope::Module).unwrap_err();
+        // Version 2 is version 1 with tail calls (tests/tail_calls.rs).
         assert_eq!(
-            (refusal.stage, refusal.reason.as_str()),
-            (Stage::Configuration, "vmVersion is not supported")
+            admit_with(&wasm, &options, 2, Scope::Module)
+                .unwrap()
+                .float_profile,
+            FloatProfile::Performance
         );
+        assert!(!admits_tail_calls(0) && !admits_tail_calls(1) && admits_tail_calls(2));
+        for unknown in [3, 4, 255] {
+            let refusal = admit_with(&wasm, &options, unknown, Scope::Module).unwrap_err();
+            assert_eq!(
+                (refusal.stage, refusal.reason.as_str()),
+                (Stage::Configuration, "vmVersion is not supported")
+            );
+            assert!(!admits_tail_calls(unknown));
+        }
         // A module that is not a service: no called.
         let refusal = admit(&wasm, &options).unwrap_err();
         assert_eq!(

@@ -94,7 +94,7 @@ the same configuration:
 | admission | none: no psizam validator, no `VMOptions` limits | none: `psizam::admission` is not called |
 | stack budget | none: compiled unmetered (`runtime.compile`: every function costs nothing, the start function runs at instantiation) | the same (`psizam::engine::stack_meter::unmetered`) |
 | `max_wasm_stack` | 64 MiB (`testModuleStackBytes`) | 64 MiB |
-| native stack | 384 MiB (64 + `serviceNativeStackBytes` 256 + 64); services run on it below the module's frames | the same (`psizam::engine::run_on_native_stack`: service calls are nested and stay on it) |
+| native stack | 384 MiB (64 + `serviceNativeStackBytes` 256 + 64); services run on it below the module's frames | 416 MiB (64 + 288 + 64): the same, with the 32 MiB more that the engines are given for the tail calls of code version 2 (`psizam::engine::SERVICE_NATIVE_STACK_BYTES`; `run_on_native_stack`: service calls are nested and stay on it) |
 | instance limits | 4 GiB of memory, 2^32-1 table elements, one instance, memory and table; growth beyond fails, no trap | the same |
 | epoch interruption | on; only `--timeout` fires it | the same |
 | backtraces | on, with source positions, 512 frames | the same |
