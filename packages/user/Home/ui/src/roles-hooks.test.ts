@@ -333,3 +333,20 @@ describe("a layer's set of keys (roles-hooks wrap): the records as the superviso
         expect(await roles.wrap("alice", [pay], undefined)).toEqual({ answer: { refused: "" } });
     });
 });
+
+// A LAYER THAT ASKS ON ITS PAGE MAY SAY WHY (supervisor:roles `ask-page.reason`): what of the account's own keys its
+// plugin could not read. The words are the plugin's, as the supervisor's frame told them: they stay with the page.
+describe("a layer's own page (roles-hooks wrap): the page, and why its plugin asks, where it said so", () => {
+    afterEach(() => connectRolesSend(noPlugin));
+    const pay = { sender: "acme", service: "tokens", method: "credit", data: "01" };
+    const WHY = "acme sends by proposal here: its record could not be read (the node answered 503)";
+    const told = (answer: Record<string, unknown>) => connectRolesSend(() => Promise.resolve({ service: "auth-multi", answer: { kind: "ask", path: "/ask.html?account=acme", ...answer } }));
+    it("the plugin's words are carried with the page, as they came", async () => {
+        told({ reason: WHY });
+        expect(await roles.wrap("acme", [pay], "alice")).toEqual({ page: { service: "auth-multi", path: "/ask.html?account=acme", reason: WHY } });
+    });
+    it.each([[{}], [{ reason: "" }], [{ reason: 7 }], [{ reason: null }]])("no words (%j): the page alone, with no reason at all", async (answer) => {
+        told(answer);
+        expect(await roles.wrap("acme", [pay], "alice")).toEqual({ page: { service: "auth-multi", path: "/ask.html?account=acme" } });
+    });
+});

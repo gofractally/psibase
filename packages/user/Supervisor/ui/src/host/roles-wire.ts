@@ -34,7 +34,9 @@ export type WireAnswer =
     | { kind: "parent-actions"; actions: WireAction[] }
     | { kind: "keys"; keys: WireKey[]; needed: number }
     | { kind: "refused"; reason: string }
-    | { kind: "ask"; path: string };
+    // (`reason`: WHY THE PLUGIN ASKS where it could not look at the account's own keys, in its own words, for the
+    // person: supervisor:roles `ask-page.reason`. No member where it gave none.)
+    | { kind: "ask"; path: string; reason?: string };
 
 /**
  * NAMES, BY THE TREE'S SHARED RULES (packages/shared-ui/lib/account-form.ts: no pattern is written beside them).
@@ -118,15 +120,27 @@ export const whyNotSent = (person: string, authServiceOfAccount: string | undefi
     return other ? `an action of ${other.service} is not what ${authServiceOfAccount} answered` : undefined;
 };
 
+/** A plugin's words for the person (why it refuses, why it asks), as they cross to the dock: ONE LINE, at most 200 characters of it. */
+const wordsOf = (said: string): string => said.replace(/\s+/g, " ").trim().slice(0, 200);
+
 /** A plugin's `wrap-answer` (the component's JS: `{ tag, val }`), as the dock is told it. Anything else: refused, in the host's words. */
 export const answerOf = (said: unknown): WireAnswer => {
     const not: WireAnswer = { kind: "refused", reason: "its auth plugin's answer could not be read" };
     const v = said as { tag?: unknown; val?: unknown } | null;
     if (!v || typeof v.tag !== "string") return not;
-    if (v.tag === "refused") return { kind: "refused", reason: typeof v.val === "string" ? v.val.replace(/\s+/g, " ").trim().slice(0, 200) : "" };
+    if (v.tag === "refused") return { kind: "refused", reason: typeof v.val === "string" ? wordsOf(v.val) : "" };
     if (v.tag === "ask") {
-        const path = (v.val as { path?: unknown } | null)?.path;
-        return typeof path === "string" && path.startsWith("/") && !path.startsWith("//") && path.length <= 256 ? { kind: "ask", path } : not;
+        const page = v.val as { path?: unknown; reason?: unknown } | null;
+        const path = page?.path;
+        if (typeof path !== "string" || !path.startsWith("/") || path.startsWith("//") || path.length > 256) return not;
+        // WHY IT ASKS (`ask-page.reason`, an option of text): none, or the plugin's own words of what it could not
+        // read of the account's own keys. They are told to the dock as they are, and the dock shows them with the
+        // page. What is neither text nor none is no answer of the contract's.
+        const reason = page?.reason;
+        if (reason === undefined || reason === null) return { kind: "ask", path };
+        if (typeof reason !== "string") return not;
+        const words = wordsOf(reason);
+        return words ? { kind: "ask", path, reason: words } : { kind: "ask", path };
     }
     if (v.tag === "parent-actions") {
         if (!Array.isArray(v.val) || v.val.length === 0 || v.val.length > MAX_ACTIONS) return not;

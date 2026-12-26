@@ -159,3 +159,30 @@ describe("a key of a layer's set comes with the id of the code that checks it, n
         for (const [what, one] of told) expect(keys({ checker: ID, rawData: key }, one), what).toEqual(not);
     });
 });
+
+// WHY A LAYER ASKS (supervisor:roles `ask-page.reason`, gofractally/psibase#3275). An auth plugin that could not look
+// at the account's own keys (its record, a member of it, the vault) still asks on its page, and says what it could
+// not read. Those words are the plugin's, for the person: they cross to the dock with the page's path.
+describe("an ask page's reason is told to the dock in the plugin's own words", () => {
+    const PATH = "/ask.html?account=acme";
+    const WHY = "acme sends by proposal here: its record could not be read (the node answered 503: try later)";
+    const ask = (reason?: unknown) => answerOf({ tag: "ask", val: reason === undefined ? { path: PATH } : { path: PATH, reason } });
+    it("the words cross as they were given, beside the path", () => {
+        expect(ask(WHY)).toEqual({ kind: "ask", path: PATH, reason: WHY });
+    });
+    it("NONE: the answer has no reason at all (no member, and no empty text that a page could draw as a line)", () => {
+        for (const none of [undefined, null, "", "  \n "]) expect(ask(none), JSON.stringify(none)).toEqual({ kind: "ask", path: PATH });
+        expect(answerOf({ tag: "ask", val: { path: PATH, reason: undefined } })).toEqual({ kind: "ask", path: PATH });
+    });
+    it("they cross as ONE LINE of at most 200 characters, as a refusal's reason does", () => {
+        expect(ask("  its record\n\tcould not   be read ")).toEqual({ kind: "ask", path: PATH, reason: "its record could not be read" });
+        expect(ask("x".repeat(300))).toEqual({ kind: "ask", path: PATH, reason: "x".repeat(200) });
+        expect(answerOf({ tag: "refused", val: `  no\n\t${"x".repeat(300)}` })).toEqual({ kind: "refused", reason: `no ${"x".repeat(197)}` });
+    });
+    it("what is not text is no reason, and no answer: the host's own refusal, and no page is put up", () => {
+        for (const said of [7, true, { text: WHY }, [WHY], new TextEncoder().encode(WHY)]) expect(ask(said), JSON.stringify(said)).toEqual({ kind: "refused", reason: "its auth plugin's answer could not be read" });
+    });
+    it("a reason does not make a path that is refused acceptable", () => {
+        expect(answerOf({ tag: "ask", val: { path: "//evil.example/", reason: WHY } })).toEqual({ kind: "refused", reason: "its auth plugin's answer could not be read" });
+    });
+});

@@ -71,6 +71,12 @@ export interface Action {
 export interface AskPage {
     service: string;
     path: string;
+    /**
+     * WHY ITS PLUGIN ASKS, where it said so (supervisor:roles `ask-page.reason`): what of the account's own keys it
+     * could not read. The plugin's own words, as the supervisor's frame told them; the dock shows them over the page,
+     * set apart as the service's (approvals.ts `layerBody`), and writes none of them. None: it gave none.
+     */
+    reason?: string;
 }
 /**
  * WHAT A LAYER'S AUTH SERVICE ANSWERS (auth-plugin-contract.wit `wrap-answer`), and it is one of three: THE ACTIONS
@@ -361,7 +367,8 @@ export const roles: RolesHooks = {
         const got = (await request("roles-wrap", { account, ...(parent ? { parent } : {}), actions: actions.map(wire), ...(said === undefined ? {} : { said }) })) as { service?: unknown; answer?: Record<string, unknown> } | undefined;
         const answer = got?.answer;
         if (!got || typeof got.service !== "string" || !answer) throw new Error("no answer");
-        if (answer.kind === "ask" && typeof answer.path === "string") return { page: { service: got.service, path: answer.path } };
+        // (WHY IT ASKS goes with its page, where its plugin said so: text, and not empty. Anything else is no reason.)
+        if (answer.kind === "ask" && typeof answer.path === "string") return { page: { service: got.service, path: answer.path, ...(typeof answer.reason === "string" && answer.reason ? { reason: answer.reason } : {}) } };
         if (answer.kind === "parent-actions" && Array.isArray(answer.actions)) return { answer: { parentActions: (answer.actions as Action[]).map((a) => ({ sender: "", service: a.service, method: a.method, data: a.data })) } };
         // (A set of keys is carried as the records it came as, the id of each key's checker beside the key. One that
         // cannot be read as that is no set of keys, and is refused as any answer that cannot be read: below.)
