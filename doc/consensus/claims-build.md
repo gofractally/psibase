@@ -4554,11 +4554,14 @@ more cases:
 - `billed cost overflow`: as before, what a transaction cost a payer in all, or its disk
   cost, does not fit a signed 64-bit number; now also what one payer is charged for
   bandwidth, or for processor time, in one transaction passes 64 bits, or the discount on
-  the two does;
+  the two does; or what it is charged for disk, summed over the transaction's root
+  actions, does; or the price of bytes taken from the disk market does, the curve's price
+  and the two surge fees together (the last two were held at the largest 64-bit number);
 - `commission overflow`: as before, what a payer owes its inviter passes 64 bits; now also
   a commission that does not fit them before it is added;
 - `fees owed overflow`: as before, what the fee receiver is owed passes 64 bits; now also
-  what one transaction adds to it, added up in 128 bits and narrowed once;
+  what one transaction adds to it, added up in 128 bits and narrowed once, and what a
+  transaction's disk movements collect for it (that sum was held at the largest number);
 - `fuel overflow`: as before, fuel taken from an escrow passes 64 bits; now also what a
   payer can spend, or the fuel written back at settlement, after a refund;
 - `buffer capacity overflow` (NEW): a price so high that what a simple action costs, or a
@@ -4566,7 +4569,9 @@ more cases:
 - `disk accounting overflow` and `disk accounting underflow` (NEW): a figure of the disk
   accounts that has no bound of its own (the bytes reserved, in all and for an account;
   what a transaction's payer is told it moved; the count of what is stored when billing
-  starts) would pass 64 bits, or go below zero;
+  starts) would pass 64 bits, or go below zero. The bytes reserved in all fail so
+  wherever they change, and an account's wherever they grow: at four places they were
+  held at 0 or at the largest number instead;
 - `Billable unit must be greater than 0` (NEW): `cpu_min_unit` and `net_min_unit`, which
   the service's own account sends as it sends its other prices, refuse 0. Use is divided
   by the unit. Before the refusal a unit of 0 for bandwidth was taken, and every

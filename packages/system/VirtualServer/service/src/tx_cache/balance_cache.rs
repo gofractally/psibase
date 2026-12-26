@@ -319,12 +319,20 @@ pub fn refund(account: AccountNumber, sub: Option<String>, amount: u64) {
 }
 
 /// What the payer used of a rate-limited resource, for its billing event.
+///
+/// NEITHER SUM CAN PASS 64 BITS, so each is a plain one. This is called
+/// from one place (`bill_rate_limited`), and every amount it is handed
+/// was first added to the use of its block, a checked sum of 64 bits
+/// (`RateLimitPricing::consume`: nanoseconds as they are, bytes as bits,
+/// 8 times as many). These sums live for one transaction, which is in
+/// one block: each is at most that block's sum. (`amount` is not below
+/// zero: it is an unsigned figure that fitted 63 bits, `to_i64`.)
 pub fn used(account: AccountNumber, sub: Option<String>, resource: ResourceType, amount: i64) {
     with(|m| {
         let bal = m.entry((account, sub)).or_default();
         match resource {
-            ResourceType::Net => bal.net_bytes = bal.net_bytes.saturating_add(amount as u64),
-            ResourceType::Cpu => bal.cpu_ns = bal.cpu_ns.saturating_add(amount as u64),
+            ResourceType::Net => bal.net_bytes += amount as u64,
+            ResourceType::Cpu => bal.cpu_ns += amount as u64,
             ResourceType::Disk => abort_message("storage is told once, at settlement"),
         }
     });

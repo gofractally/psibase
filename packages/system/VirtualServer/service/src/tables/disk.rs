@@ -181,6 +181,10 @@ pub fn accrues(paid: u64, rise: u128) -> u64 {
     mul_div(paid as u128, rise, FIGURE_ONE).min(u64::MAX as u128) as u64
 }
 
+/// What a price that does not fit 64 bits is refused as (`billed cost
+/// overflow`), as every cost of a transaction is.
+const COST: &str = "billed cost";
+
 /// The price of taking bytes from the market, in its three parts.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Price {
@@ -190,11 +194,23 @@ pub struct Price {
 }
 
 impl Price {
+    /// The two surge fees together: what the fee receiver collects.
+    /// MONEY, so a checked sum and never one held at the largest number
+    /// (`billed cost overflow`).
     pub fn surge(&self) -> u64 {
-        self.network_surge.saturating_add(self.account_surge)
+        add_or_fail(self.network_surge, self.account_surge, COST)
     }
+    /// What the bytes cost in all: what the payer is charged. Checked the
+    /// same way.
+    ///
+    /// NO FEE HELD AT THE LARGEST NUMBER IS EVER CHARGED OR KEPT.
+    /// `network_surge` and `account_surge` hold a fee that passes 64 bits
+    /// at 2^64 - 1. Such a fee is on a curve price above 0 (a fee on a
+    /// price of nothing is nothing), so this sum then passes 64 bits and
+    /// fails; and whoever takes bytes at a price takes its total
+    /// (`buy`, `use_disk`), in the transaction the fee was collected in.
     pub fn total(&self) -> u64 {
-        self.curve.saturating_add(self.surge())
+        add_or_fail(self.curve, self.surge(), COST)
     }
 }
 
@@ -534,8 +550,10 @@ thread_local! {
     static FEES: Cell<u64> = const { Cell::new(0) };
 }
 
+/// (Money the fee receiver is owed: a checked sum, never one held at the
+/// largest number. `fees owed overflow`.)
 fn add_fee(amount: u64) {
-    FEES.with(|fees| fees.set(fees.get().saturating_add(amount)));
+    FEES.with(|fees| fees.set(add_or_fail(fees.get(), amount, "fees owed")));
 }
 
 /// Takes what the transaction collected for the fee receiver.
@@ -626,7 +644,9 @@ impl Disk {
         let others = self.pool().sum_paid.saturating_sub(row.paid);
         if others == 0 {
             self.pool().take(excess);
-            self.pricing.reserved = self.pricing.reserved.saturating_sub(excess);
+            // (The pool's bytes are counted with the reserved, `to_pool`,
+            // and the excess is of them.)
+            self.pricing.reserved = sub_or_fail(self.pricing.reserved, excess, WHAT);
             self.account(account).accrued = row.paid;
             self.return_to_market(account, excess);
             return;
@@ -827,7 +847,11 @@ impl Disk {
             return;
         }
         // Allocated and not stored: counted with the reserved bytes.
-        self.pricing.reserved = self.pricing.reserved.saturating_add(bytes);
+        // (Checked as that figure is everywhere. It cannot fail here, so
+        // this is still never an abort: `bytes` is at most what is
+        // stored, the capacity taken less the reserved, so the sum is at
+        // most the capacity taken.)
+        self.pricing.reserved = add_or_fail(self.pricing.reserved, bytes, WHAT);
         let pool = self.pool();
         pool.bytes = pool.bytes.saturating_add(bytes);
         let among = pool.sum_paid;
@@ -898,7 +922,7 @@ impl Disk {
         // deposited again.)
         self.paid_changes(account, -(bytes as i128));
         let row = self.account(account);
-        row.reserved = row.reserved.saturating_add(bytes);
+        row.reserved = add_or_fail(row.reserved, bytes, WHAT);
         // (`share` is at most the cost in use, `in_use_share`.)
         row.cost_in_use -= share;
         row.cost_basis = row.cost_basis.saturating_add(share);
@@ -906,7 +930,7 @@ impl Disk {
     }
 
     fn free(&mut self, account: AccountNumber, bytes: u64) {
-        self.pricing.reserved = self.pricing.reserved.saturating_add(bytes);
+        self.pricing.reserved = add_or_fail(self.pricing.reserved, bytes, WHAT);
         self.credit(account, bytes);
         account::moved(account, |m| tally(&mut m.freed, bytes));
     }

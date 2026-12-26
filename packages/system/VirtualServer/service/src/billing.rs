@@ -1,5 +1,6 @@
 use crate::events;
 use crate::fuel;
+use crate::math_utils::add_or_fail;
 use crate::resource_type::ResourceType;
 use crate::tables::disk::{self, Disk};
 use crate::tables::tables::{BillingConfig, CapacityPricing, FeesOwed, FeesOwedTable};
@@ -129,13 +130,16 @@ pub fn settle_storage(storage: &[StorageUsage], system: &StorageUsage) {
     };
 
     let mut disk = Disk::open(pricing, false);
+    // (What the payer is charged for disk, summed over the transaction's
+    // root actions: money, so a checked sum and never one held at the
+    // largest number. `billed cost overflow`.)
     let mut charge: u64 = 0;
     for part in storage {
-        charge = charge.saturating_add(disk.settle_root_action(
-            user,
-            part.objectiveAdded,
-            part.objectiveRemoved,
-        ));
+        charge = add_or_fail(
+            charge,
+            disk.settle_root_action(user, part.objectiveAdded, part.objectiveRemoved),
+            "billed cost",
+        );
     }
     // The system's, which nobody pays, after the payer's: the payer is
     // charged at the price the curve had when the transaction began to

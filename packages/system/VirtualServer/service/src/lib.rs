@@ -375,16 +375,25 @@ mod service {
         // Therefore we must explicitly add what they are billed as into the
         // prealloc. Everything is counted as the node counts a row: its cost,
         // not its key and value (gofractally/psibase#2509).
-        let prealloc = get_prealloc()
-            + row_size(&crate::db::write::<InitTable, _>(), &InitRow::default())
-            + row_size(
+        // (A checked sum, as `get_prealloc`'s own is, failing in the same
+        // words, `disk accounting overflow`: the count of what a chain
+        // stores has no bound of its own that this code could state.)
+        let stored = get_prealloc();
+        let prealloc = [
+            row_size(&crate::db::write::<InitTable, _>(), &InitRow::default()),
+            row_size(
                 &crate::db::write::<NetworkSpecsTable, _>(),
                 &NetworkSpecs::default(),
-            )
-            + row_size(
+            ),
+            row_size(
                 &crate::db::write::<CapacityPricingTable, _>(),
                 &CapacityPricing::default(),
-            );
+            ),
+        ]
+        .into_iter()
+        .fold(stored, |sum, row| {
+            crate::math_utils::add_or_fail(sum, row, "disk accounting")
+        });
 
         InitRow::init(prealloc);
 
