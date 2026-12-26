@@ -1884,7 +1884,7 @@ fn margins() -> Vec<(String, Value)> {
             .done(),
     );
     out.push(
-        s2("margin-loan-refusals", &["MG5", "21"], "The tested model's tests of a loan, each refused in its turn. `under the opening margin`: 300,000,000 quote beside the sale's proceeds is under 1.25 against the pool before the trade; with 200,000,000 more it passes. `borrow too small`: carol's row lacks under 10,000 atoms of what she sells. `over the debt limit` (set to 1.1% of the reserve) and `step full` (a step's capacity set to a thousandth): dave's loan beside bob's. `needs more collateral: N` (one occupied step allowed, so no step is free): carol's collateral is under what bob's group counts for her loan, and she is told how many atoms more join it. `under the maintenance margin`: with the 1.25 set to 1 the opening test is the line itself at the pool's price; the sales have left the pool under the slow average, and alice's resting margin ask passes at the pool and not at the average (her collateral is found by the script between the two).", M)
+        s2("margin-loan-refusals", &["MG5", "21"], "The tested model's tests of a loan, each refused in its turn. `under the opening margin`: 300,000,000 quote beside the sale's proceeds is under 1.25 against the pool before the trade; with 200,000,000 more it passes. `borrow too small`: carol's row lacks under 10,000 atoms of what she sells. `over the debt limit` (set to 1.1% of the reserve) and `step full` (a step's capacity set to a thousandth): dave's loan beside bob's. `needs more collateral: N` (one occupied step allowed, so no step is free): carol's collateral is under what bob's group counts for her loan, and she is told how many atoms more join it. `bad params`: `stepsMax` 17, one over the most groups of borrowers a token may have; 16, the most and what a market is made with, is taken with the next change. `under the maintenance margin`: with the 1.25 set to 1 the opening test is the line itself at the pool's price; the sales have left the pool under the slow average, and alice's resting margin ask passes at the pool and not at the average (her collateral is found by the script between the two).", M)
             .usual()
             .step("bob", mv("toMargin", 2, 300_000_000))
             .step("bob", sell_m(10_000_000))
@@ -1900,7 +1900,8 @@ fn margins() -> Vec<(String, Value)> {
             .step("dave", sell_m(10_000_000))
             .step("ex", set_params(1, &[("stepsMax", 1)]))
             .step("carol", sell_m(12_000_000))
-            .step("ex", set_params(1, &[("openMarginPpm", 1_000_000), ("stepsMax", 32)]))
+            .step("ex", set_params(1, &[("stepsMax", 17)]))
+            .step("ex", set_params(1, &[("openMarginPpm", 1_000_000), ("stepsMax", 16)]))
             .then(|v| {
                 let (m, now) = (v.model(), v.clock);
                 let act = |s: &Step| crate::vector::action(s.0, &s.1).expect("an action");

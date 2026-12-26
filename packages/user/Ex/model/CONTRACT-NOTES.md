@@ -8557,7 +8557,7 @@ T `tick_table(1, 100, 700)`: step 0 is 2^48, upward `p + floor(p / 100)`, downwa
 | `penaltyPpm` | 1,000 | T `penalty_ppm`: in `F` (the charge itself is part 3's) |
 | `debtLimitPpm` | 500,000 | T `debt_limit_ppm`: a token's debt against the pool's reserve of it; 0 none |
 | `stepCapPpm` | 1,000,000 | T `level_cap_ppm`: scale of a step's capacity; 0 none |
-| `stepsMax` | 32 | T `max_ratio_levels`: occupied steps a token |
+| `stepsMax` | 16 | T `max_ratio_levels` (32 there, and here until 25 Dec): occupied steps a token; from 1 to 16 |
 | `minBorrow` | 10,000 | T `min_borrow`: least loan of one action, atoms |
 | `ratePeriod` | 3,600 | T `rate_period`, seconds |
 | `rateGainPpm` | 125,000 | T `rate_gain_ppm` |
@@ -8570,7 +8570,7 @@ T `tick_table(1, 100, 700)`: step 0 is 2^48, upward `p + floor(p / 100)`, downwa
 
 A rate a year in parts per million is `(ppm << 64) / (1,000,000 * 31,536,000)` a second.
 `bad params`: `openMarginPpm` under 1,000,000; `ratePeriod`, `rateTargetPpm`, `rateFloorPpm`
-or `stepsMax` 0; not floor <= initial <= ceiling.
+or `stepsMax` 0; `stepsMax` over 16 (since 25 Dec); not floor <= initial <= ceiling.
 
 ### The tests (all T's; `z` is never 0 or less)
 
@@ -9114,8 +9114,9 @@ THE ROWS. One new row; no field is added to an old one.
 - THE INDEX THE OWNER ASKED FOR ("an index that tracks debt/collatearl by account so we can
   quickly find least collateralized"): the `Step` rows ARE that index. They are keyed
   (market, token owed, step); a step is collateral a unit of debt, so the rows of a token
-  stand in the order of how well they are backed, and there are at most `stepsMax` (32) of
-  them. The cover tests each occupied step's own line: at most 64 rows read for a market,
+  stand in the order of how well they are backed, and there are at most `stepsMax` (32; 16
+  since 25 Dec) of
+  them. The cover tests each occupied step's own line: at most 64 rows read for a market (32),
   no position scanned. (After a cover in part a step's written ratio stands above its
   number's, so the lowest number is not always the least backed: the test reads the ratio,
   not the number.) To find the people on a due step the service keeps `Position` under a
@@ -10739,7 +10740,8 @@ must stay inside one transaction whatever `stepsMax` and the book hold. Read at
   evaluations" (`T/model.rs` 2513-2527); the gap `4 * max_ratio_levels + 8` (`T/model.rs`
   2014).
 
-**THE WORST CASE**, S = `stepsMax` (no top: `valid` asks S >= 1 only).
+**THE WORST CASE**, S = `stepsMax` (no top: `valid` asks S >= 1 only). (SINCE 25 DEC S is 16
+at the most: the figures at 16 are in that day's section on the groups of a token.)
 - One action's own covers, and the clock's with the slice in the action's place: runs of
   the action 22 a round in part, 1 a round whole, 1 more when the rounds run out:
   `22 (2S + 4) + 4 + 1 = 44S + 93`. Runs of a cover: 21 tried, 1 kept, and 1 whole where
@@ -12935,7 +12937,78 @@ IN SHORT. The front is cheap to stand: 32 orders of a thousandth of a token each
 back at their own prices. It cannot touch a purchase under about 1.5% of the pool's
 reserve, nor any order within the 32 best prices. It can cost a large cover dearly where
 deep orders rest behind it and the pool is thin beside them: up to the price of the pool
-alone. NOT SETTLED HERE, AND NOTHING IS BUILT AROUND IT: whether it is to be answered, and
-how (a least size for a level to count against the limit, or a limit by amount and not by
-levels, are two ways; each is a change of the rule above), is asked before this series is
-offered.
+alone. NOT SETTLED HERE, AND NOTHING IS BUILT AROUND IT: whether it is to be answered is
+asked before this series is offered; the rule above stands as built. (Two ways named here
+at first do NOT keep what the limit is for: a least size for a level to count, since a
+level that is not counted is still walked; a limit by amount, since an amount is no count
+of work.)
+
+A RANGE OF LEVELS IN ONE STEP (a reading asked the same day; nothing is built). TODAY the
+book's index is a side's occupied prices in order (`BookTable`: one seek for the best). A
+level has a generation row and ITS OWN LEDGER ROW; a fill writes the one, moves tokens out
+of the other and says an event: only the makers' side is lazy (`acc`). TO ADD: a tree of
+sums over the grid's 66,048 prices (base offered, rounded worth; a path of 4 to 17 rows
+written at every placing, cancel and fill); a mark "bought whole" on its nodes, read by
+every claim, placing and seek; ONE ledger row for a side's levels; one event a range, each
+reader of fills deriving its own. TESTED RESULTS: the same in meaning, not to the atom (pool
+leg and fee are rounded once a level in both), unless 32 levels are walked as today and the
+rest is a range. SIZE: a part of its own (book, ledger rows, vectors, plugin's picture).
+
+## 25 Dec: GROUPS OF BORROWERS A TOKEN: 16 AS A MARKET IS MADE, AND 16 AT THE MOST
+
+SETTLED on 25 Dec. `stepsMax` was 32 (the tested model's `max_ratio_levels`) with no top:
+rule 21 asked only that it be at least 1.
+
+THE RULE.
+
+- A MARKET IS MADE WITH 16 (`margin::STEPS_MOST`, the default of `PositionParams`).
+- RULE 21: `bad params` for `stepsMax` over 16, as for 0. So a token never has more than 16
+  groups of borrowers, and the bounded rounds of a cover, which count from the same figure
+  (`2 * stepsMax + 8` before an action, `4 * stepsMax + 8` in a gap), have a top too.
+- NOTHING ELSE CHANGES. While a step is free a borrower is filed by the ladder. With all of
+  a token's groups in use he joins the nearest group in use that counts less collateral
+  than he has (the rule of 22 Dec), now from the 17th on where it was the 33rd.
+
+THE DIRECTION OF THE JOIN (asked with this change; held, not new). A borrower joins only a
+group whose count for his units is AT MOST what he has (`margin.rs`, the filing:
+`counted(answers, r) <= has`, the greatest such `r`); with less than every group counts he
+is refused `needs more collateral`. A group that counts less collateral a unit comes to its
+line sooner. So a joiner is covered NO LATER than on a step of his own, a little sooner, and
+what he holds beyond the group's count stays free; nobody stands past the line of what he
+really holds. Held by `tests/margin.rs`
+`with_no_step_free_a_borrower_joins_the_nearest_group_that_counts_less_than_he_has`: her
+forced-cover price in the group she joins against the price she would have on a step of her
+own (the check "joined, she is covered no later than on a step of her own would be", new
+with this change), PLANTED `JnHigher` (she joins the group above, which counts more than
+she has): red there. (`JnLowest` stays with the check of which group she joins.)
+
+THE WORST CASE AT 16 (the formulas of 21 Dec, "THE COST OF COVERS", S = `stepsMax`): one
+action in all `186 S + 376` runs of a cover, 3,352 where it was 6,328; `44 S + 93` runs of
+the action, 797 (1,501); `10 S + 24` rounds keep a cover, 184 (344); up to `14 S + 40`
+purchases, 264 (488), each filling at most `max_levels` levels since the level limit of
+this day. Measured then: a cover is kept in one round.
+
+THE TESTED MODEL has 32 and no top; it holds its groups in use to the figure
+(`T/model.rs` 1344) and counts its rounds from it (`T/model/r4.rs` 520, `T/model.rs` 2014).
+The judge makes it with this model's figure in ONE place (`Both::with_in`, named in the
+head's list): the two are compared at 16 on both sides. NO STREAM AND NO PLAY PARTS BY IT:
+the judge whole is as it was, 54 tests, none red.
+
+THE VECTORS, WRITTEN AGAIN ONCE. Every file that carries the parameters: 129 (105 of
+`vectors/` by `ex-vec gen`; the 24 of `tests/vectors-2`, whose input steps name every
+parameter: their 32 was set to 16 and the answers written by `ex-vec write`). 511 lines
+`"stepsMax": 32` are 16. Two files moved beyond those lines:
+- `stage2/margin-loan-refusals` gained a step: `stepsMax` 17 is refused `bad params`; the
+  next `setParams` sets 16, the most, where it set 32.
+- `tests/vectors-2/part-cover-many-steps` (inputs kept): twenty-four borrowers stood on
+  more steps than a token may now have. The first twenty-two stand on sixteen; xena and
+  yuri, who opened a 17th and an 18th (506, 508), join the group at step 504; carol, at her
+  settling, stays with bob on 474 where a step of her own (530) was free before; the second
+  cover takes bob and carol together. No action is refused; 95 places moved. It is the one
+  file that reaches the top: a cover in part across all sixteen groups, with joiners.
+
+HELD BY `tests/margin.rs` `a_token_has_sixteen_groups_of_borrowers_at_the_most` (a market
+is made with 16; 1 and 16 are taken; 17 is `bad params`) and the vectors above. PLANTED:
+`MgStepsNoTop` (`fault.rs`, the family `margin`: `stepsMax` over the most is taken), red in
+that test and caught by `margin-loan-refusals`; the default, by the run before the change
+(red: "a market is made with `stepsMax` 32").

@@ -1698,6 +1698,35 @@ service, `cover::buy_exact`, the purchase of every forced cover.
   can be made to pay the pool's price for the rest where deep orders rest behind the
   front: at most what the pool alone costs, and no loss is booked. Not settled here.
 
+## Groups of borrowers a token: 16 as a market is made, 16 at the most (2026-12-25)
+
+Settled on 25 Dec, as in the model (its notes, the section of that day). NO CODE OF THE
+SERVICE CHANGES: it takes the model's default (`two.rs`, `MarginParams::defaults`) and the
+model's `valid` (`two.rs`, `setParams`: `bad params`), and both moved there.
+
+- THE RULE. A market is made with `stepsMax` 16 (it was 32), and `setParams` refuses
+  `bad params` over 16 as it does 0. A token never has more than 16 groups of borrowers in
+  use. While a group is free nothing changes; with all in use a filing joins the nearest
+  group that counts less collateral than the borrower has (`margin.rs`, the filing), as
+  before, now from the 17th on. A joiner is covered no later than on a step of his own.
+- COST. The walks over a token's groups read at most 16 rows where they read 32, and a
+  cover's bounded rounds, which count from the same figure (`cover.rs`: `2 * stepsMax + 8`
+  before an action, `4 * stepsMax + 8` in a gap), are 40 and 72 at the most where they were
+  72 and 136.
+- A CHAIN IS MADE ANEW: a market made before keeps the 32 its row was written with, which
+  `setParams` would now refuse to write again.
+- HELD BY the model's vectors, all written again once with the figure (129 files carry the
+  parameters): `stage2_margin_loan_refusals` gained a step (`stepsMax` 17 refused
+  `bad params`, then 16 taken), and the package's own `own2_part_cover_many_steps`, whose
+  twenty-four borrowers stood on more steps than a token may now have: the first twenty-two
+  stand on sixteen, the last two join the group at step 504, one borrower stays with her
+  group at her settling where a step of her own was free before, and the second cover takes
+  two borrowers together. No action of it is refused. Every other file moved in the
+  `stepsMax` lines only.
+- PLANTED, run alone and put back, red: `setParams` takes `stepsMax` over the most (the
+  figure held to 16 before the model's `valid` is asked): `stage2_margin_loan_refusals`,
+  "step 15 (setParams by ex): succeeded, expected the refusal `bad params`".
+
 ## Building and testing
 
 - The tests are compiled into the service crate (`#[path]` module in `service/src/lib.rs`): the

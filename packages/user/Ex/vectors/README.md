@@ -6,6 +6,16 @@ driver reads the same files and reports the first difference. Rules are those of
 ("rule 9", "E5", "N5" below); the Tokens side is `../tokens-contract.md`.
 
 **Changes**
+- 2026-12-25 (third): GROUPS OF BORROWERS A TOKEN, 16 AS A MARKET IS MADE AND 16 AT THE MOST
+  (`../model/CONTRACT-NOTES.md`, the section of 25 Dec). `stepsMax` is 16 where it was 32, and
+  rule 21 refuses `bad params` over 16. EVERY FILE THAT CARRIES THE PARAMETERS IS WRITTEN AGAIN,
+  ONCE: 105 here and the 24 of `../tests/vectors-2`; 511 lines `"stepsMax": 32` are 16. Beyond
+  those lines ONE FILE OF THIS FOLDER MOVED: `stage2/margin-loan-refusals` gained a step
+  (`stepsMax` 17: `bad params`) and its next `setParams` sets 16, the most. Of the package's
+  own, `part-cover-many-steps` moved in 95 places: its twenty-four borrowers stood on more
+  steps than a token may now have; the last two join the group at step 504, and its note says
+  what follows. Planted, of the family `margin`: `MgStepsNoTop` (`stepsMax` over the most is
+  taken).
 - 2026-12-25 (second): A FORCED COVER AND THE LEVEL LIMIT (`../model/CONTRACT-NOTES.md`, the
   section of 25 Dec). One purchase of a cover buys from at most `max_levels` levels of resting
   orders, a take's top; what is then still to buy comes from the pool alone, at the pool's

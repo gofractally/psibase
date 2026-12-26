@@ -152,6 +152,7 @@ faults! {
     MgCostNotKept = "", "what the position cost is not written";
     MgResidualDropped = "", "the rounding of a payment booked nowhere";
     MgStepsMaxOff = "", "more occupied steps than the cap";
+    MgStepsNoTop = "margin", "`stepsMax` is taken over the most rule 21 allows: any number of groups a token";
     MgPoolAfterTrade = "margin", "the opening test reads the pool after the action's own trade";
     MgStepCapOff = "", "a step holds any debt";
     MgDebtLimitOff = "", "a loan past the debt limit";

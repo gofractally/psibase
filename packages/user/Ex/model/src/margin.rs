@@ -72,7 +72,8 @@ pub struct PositionParams {
     pub debt_limit_ppm: u32,
     /// T `level_cap_ppm`: the scale of a step's capacity. 0: none.
     pub step_cap_ppm: u32,
-    /// T `max_ratio_levels`: the most occupied steps a token.
+    /// T `max_ratio_levels`: the most occupied steps a token. From 1 to
+    /// [`STEPS_MOST`].
     pub steps_max: u32,
     /// T `min_borrow`: the least loan an action may make, atoms.
     pub min_borrow: u32,
@@ -94,8 +95,14 @@ pub struct PositionParams {
     pub rate_catchup_max: u32,
 }
 
+/// GROUPS OF BORROWERS A TOKEN (settled 25 Dec): the most `stepsMax` may be, and what a
+/// market is made with. Rule 21's `bad params` over it. (T has 32 and no top.) A cover's
+/// bounded rounds count from `stepsMax`, so this is their top too.
+pub const STEPS_MOST: u32 = 16;
+
 impl Default for PositionParams {
     /// T's figures (`Params::r4()`), and the owner's 1.25.
+    /// But `steps_max`: [`STEPS_MOST`], where T has 32.
     fn default() -> PositionParams {
         PositionParams {
             open_margin_ppm: 1_250_000,
@@ -103,7 +110,7 @@ impl Default for PositionParams {
             penalty_ppm: 1_000,
             debt_limit_ppm: 500_000,
             step_cap_ppm: 1_000_000,
-            steps_max: 32,
+            steps_max: STEPS_MOST,
             min_borrow: 10_000,
             rate_period: 3_600,
             rate_gain_ppm: 125_000,
@@ -172,7 +179,7 @@ impl PositionParams {
             && p.rate_floor_ppm >= 1
             && p.rate_floor_ppm <= p.rate_initial_ppm
             && p.rate_initial_ppm <= p.rate_ceiling_ppm
-            && p.steps_max >= 1
+            && (1..=STEPS_MOST).contains(&p.steps_max)
     }
 }
 

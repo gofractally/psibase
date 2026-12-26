@@ -98,6 +98,9 @@
 //! - ONE ROUNDING FOR SEVERAL COVERS (the tested model rounds its member at each cover):
 //!   `the_row_as_written`, `what_a_whole_cover_left`; its member as its own lines have him:
 //!   `read_cover`.
+//! - THE GROUPS OF BORROWERS A TOKEN (16 here since 25 Dec, the most a market may have; the
+//!   tested model's `Params::r4()` has 32 and no top; both hold the groups in use to it and
+//!   count a cover's rounds from it): `with_in`, where both models are made.
 //!
 //! THE FINDINGS OF 22 DEC (the owner's to rule; AS BUILT STANDS; no bound was widened):
 //! - A GROUP OF SEVERAL COVERED AGAIN BEFORE ALL OF ITS MEMBERS HAVE HANDED OVER starts
@@ -809,6 +812,14 @@ impl Both {
         let ledger = our_ledger_of(world.precisions, world.rich);
         let ours = our_market_of(ledger, faults, world.start, world.pool);
         let wallets = vec![[world.rich, world.rich]; PEOPLE.len()];
+        // THE GROUPS A TOKEN, the one place (settled 25 Dec). A market is made here with 16
+        // groups of borrowers a token and may have no more; the tested model's `Params::r4()`
+        // has 32 and no top. Both hold the groups in use to the figure and count a cover's
+        // rounds from it (`2 S + 8`, `4 S + 8`), so the tested model is made with this
+        // market's own.
+        let mut params = params;
+        params.max_ratio_levels = ours.s2.markets[&MK].params.pos.steps_max as usize;
+        assert_eq!(params.max_ratio_levels, 16, "the groups a token, in both");
         let t = tm::Market::genesis(params, &PEOPLE, &wallets, 0, world.pool.0, world.pool.1);
         assert_eq!(t.p.taker_fee_ppm, FEE as u64, "one fee in both");
         // THE PRICE GRID's mapping, checked on the prices the streams use.
