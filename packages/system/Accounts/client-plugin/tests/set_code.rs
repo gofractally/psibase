@@ -50,26 +50,13 @@ fn a_program_is_a_core_module_within_the_size_and_the_refusals_are_plain_words()
     assert!(component.contains("component"), "{component}");
 
     // The size: exactly the most any chain takes is taken (a module with one custom section that fills it), one
-    // byte more is not.
-    assert_eq!(check_code(&filled(api::MAX_CODE)), Ok(()));
+    // byte more is not. The most is the NODE'S number, the same on every chain: the plugin is held to it here.
+    let most = psibase::MAX_INFLATED_CODE as usize;
+    assert_eq!(check_code(&filled(most)), Ok(()));
     assert_eq!(
-        check_code(&filled(api::MAX_CODE + 1)),
+        check_code(&filled(most + 1)),
         Err("The file is too large: no network takes a program of more than 15728640 bytes.".to_string())
     );
-}
-
-/// WHAT THE PLUGIN REFUSES FOR ITS SIZE IS WHAT NO CHAIN TAKES. The most a
-/// module may be is the node's own limit, the same on every chain
-/// (`MAX_INFLATED_CODE`: doc/consensus/claims.md section 5, check 5). The
-/// most code may be is what a code's row has room for: the row is the code
-/// and 46 bytes more, and no chain's `maxValueSize` is above 15 MiB (check
-/// 1). A chain's own limits are rows of the chain, which no plugin reads.
-#[test]
-fn the_limits_held_here_are_the_nodes_own_for_every_chain() {
-    assert_eq!(api::MAX_CODE, psibase::MAX_INFLATED_CODE as usize);
-    // The longest code that is sent makes a row of exactly 15 MiB.
-    let row = psibase::CodeByHashRow::of_code(vec![0u8; MAX_STREAM], 1, 0, 0);
-    assert_eq!(psio::to_pssz(&row).len(), 15 << 20);
 }
 
 #[test]
@@ -181,12 +168,9 @@ fn code_of_no_bytes_or_above_what_any_chain_takes_is_refused_and_nothing_is_sent
     }
     // Code that is stated to inflate to nothing is no program either (the
     // byte 06 is a whole stream of no bytes).
-    let refused = host
-        .view("set_code", set_code_as_given("alice", 0, b"\x06", None))
-        .unwrap_err();
     assert_eq!(
-        refused,
-        "refused: There is no program to send: the code is stated to inflate to no bytes."
+        host.view("set_code", set_code_as_given("alice", 0, b"\x06", None)),
+        Err("refused: There is no program to send: the code is stated to inflate to no bytes.".to_string())
     );
     // Above what any chain takes: the size that is stated, and the code
     // itself. Each in its own words, through both doors.
@@ -209,22 +193,22 @@ fn code_of_no_bytes_or_above_what_any_chain_takes_is_refused_and_nothing_is_sent
             } else {
                 ("accounts", VIEW)
             };
-            let refused = host
-                .call_on(origin, from, "set_code", set_code_as_given("alice", size, &code, tx))
-                .unwrap_err();
-            assert_eq!(refused, words, "{origin}");
+            assert_eq!(
+                host.call_on(origin, from, "set_code", set_code_as_given("alice", size, &code, tx)),
+                Err(words.to_string()),
+                "{origin}"
+            );
         }
     }
     // Nothing was sent, nothing was added to a transaction, nobody was asked.
     assert!(host.requests().is_empty());
     assert!(host.quiet());
     // The most that any chain takes is sent: the size stated, and the code.
-    host.view(
-        "set_code",
-        set_code_as_given("alice", api::MAX_CODE as u32, &vec![0u8; MAX_STREAM], None),
-    )
-    .unwrap();
-    assert_eq!(host.submitted.len(), 1);
+    let most = set_code_as_given("alice", api::MAX_CODE as u32, &vec![0u8; MAX_STREAM], None);
+    assert_eq!(
+        (host.view("set_code", most).is_ok(), host.submitted.len()),
+        (true, 1)
+    );
 }
 
 // `check_given` itself: each refusal by code that only it refuses, in its
@@ -246,9 +230,13 @@ fn code_stated_to_inflate_to_no_bytes_is_no_program() {
     );
 }
 
+/// WHAT THE PLUGIN REFUSES FOR ITS SIZE IS WHAT NO CHAIN TAKES, by the
+/// node's own numbers. The most a module may be is the node's limit, the
+/// same on every chain (`psibase::MAX_INFLATED_CODE`:
+/// doc/consensus/claims.md section 5, check 5).
 #[test]
 fn a_size_stated_above_what_any_chain_takes_is_refused_and_the_most_is_taken() {
-    let most = api::MAX_CODE as u32;
+    let most = psibase::MAX_INFLATED_CODE;
     assert_eq!(
         check_given(most + 1, b"\x06"),
         Err("The code is stated to inflate to 15728641 bytes: no network takes a program of more than 15728640 bytes.".to_string())
@@ -256,13 +244,20 @@ fn a_size_stated_above_what_any_chain_takes_is_refused_and_the_most_is_taken() {
     assert_eq!(check_given(most, b"\x06"), Ok(()));
 }
 
+/// THE MOST CODE MAY BE is what a code's row has room for. The row a node
+/// stores is the code and the row's own bytes, which are counted here on a
+/// row of no code (46); and no chain's `maxValueSize` is above 15 MiB
+/// (check 1). A chain's own limits are rows of the chain, which no plugin
+/// reads.
 #[test]
 fn code_longer_than_any_chain_stores_is_refused_and_the_longest_is_taken() {
+    let own = psio::to_pssz(&psibase::CodeByHashRow::of_code(Vec::new(), 0, 0, 0)).len();
+    let longest = (15 << 20) - own;
     assert_eq!(
-        check_given(7, &vec![0u8; MAX_STREAM + 1]),
+        check_given(7, &vec![0u8; longest + 1]),
         Err("The code is 15728595 bytes: no network stores code of more than 15728594 bytes.".to_string())
     );
-    assert_eq!(check_given(7, &vec![0u8; MAX_STREAM]), Ok(()));
+    assert_eq!(check_given(7, &vec![0u8; longest]), Ok(()));
 }
 
 /// THE FAULT THIS CATCHES (it was in the plugin): the size stated for code
@@ -824,10 +819,10 @@ fn the_hash_shown_of_a_chosen_file_is_the_hash_the_chain_holds_for_the_code_that
 #[test]
 fn opening_the_chooser_again_lets_go_of_the_file_chosen_before() {
     let (mut host, chosen) = chose(MODULE);
-    assert_eq!(host.choose(), None);
+    // (Nothing is chosen this time: the person closed the chooser.)
     assert_eq!(
-        host.replace("alice", 5, &chosen.code_hash),
-        Err(NOT_CHOSEN.to_string())
+        (host.choose(), host.replace("alice", 5, &chosen.code_hash)),
+        (None, Err(NOT_CHOSEN.to_string()))
     );
 }
 
