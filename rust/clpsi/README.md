@@ -769,6 +769,37 @@ the notice then, before that key goes anywhere. A broker process does the same a
 terminal's key, for a word that did not reach it. And either reads the file where a
 transaction reaches the key: nothing is signed for a session that is over.
 
+## PsiDE projects
+
+Run the project checks from the directory containing `pside.json`, or pass
+the project directory after the command.
+
+```sh
+clpsi pside --help
+clpsi pside audit .
+clpsi pside audit --standards
+clpsi pside test .
+clpsi pside test ./my-app --list
+clpsi pside test ./my-app --browser webkit --json
+```
+
+Rust dispatches these commands directly to the trusted local PsiDE SDK.
+The test driver runs the editor’s test engine in a browser. Neither command
+needs a node, a network login or a vault. Exit codes and JSON on standard
+output come from the SDK, so scripts can use the same results as `pside`.
+
+In the Mac app, both copies of `clpsi` use the bundled Node.js runtime and
+default SDK. A standalone binary needs Node.js on an absolute PATH entry and
+a trusted SDK selected with `--sdk /absolute/path/to/PsiDE` or
+`CLPSI_PSIDE_SDK`. An explicit option takes priority over the environment
+and the installed SDK. Keep the SDK outside the project you are checking.
+
+Opening `clpsi pside`, listing templates and creating a starter still use
+the app plugin. The legacy commands `clpsi pside test tickets` and
+`clpsi pside test file PATH` use the plugin when the first name does not
+exist in the working directory. Prefix a project name with `./` to select
+the local test driver unconditionally.
+
 ## Parallel application builds and verification
 
 From a prepared PsiDE SDK directory with Node 22.13 or later, choose a new

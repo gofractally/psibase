@@ -2,7 +2,7 @@
 //! Only the operator can choose this command, its SDK and its input tree.
 //! Unlike verify, this intentionally runs edited app code in a test frame.
 use anyhow::{bail, Context, Result};
-use clap::{Parser, CommandFactory, FromArgMatches};
+use clap::{CommandFactory, FromArgMatches, Parser};
 use std::{
     env,
     path::PathBuf,
@@ -69,6 +69,15 @@ fn command(args: Args) -> Result<Command> {
     }
     let mut cmd = Command::new(super::pside_verify::node()?);
     cmd.current_dir(sdk).env_clear().stdin(Stdio::null());
+    browser_environment(&mut cmd);
+    cmd.arg(runner)
+        .arg(project)
+        .arg(args.browser)
+        .arg(args.report);
+    Ok(cmd)
+}
+
+pub(super) fn browser_environment(cmd: &mut Command) {
     // Playwright needs access to its installed engines. Do not inherit
     // deploy credentials, Node preloads or the user's clpsi session settings.
     for key in [
@@ -89,11 +98,6 @@ fn command(args: Args) -> Result<Command> {
             cmd.env(key, val);
         }
     }
-    cmd.arg(runner)
-        .arg(project)
-        .arg(args.browser)
-        .arg(args.report);
-    Ok(cmd)
 }
 
 pub(super) fn run(words: &[String], efficiency: bool) -> Result<()> {

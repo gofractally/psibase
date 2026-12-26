@@ -41,6 +41,7 @@ mod pside_build;
 mod pside_deploy;
 mod pside_deps;
 mod pside_jobs;
+mod pside_local;
 mod pside_ui;
 mod pside_verify;
 mod reflect;
@@ -52,6 +53,7 @@ mod tui;
 mod vaultd;
 mod views;
 mod wasm;
+mod wasm_pins;
 
 use anyhow::{anyhow, bail, Context, Result};
 use clap::{Args, Parser, Subcommand};
@@ -80,7 +82,8 @@ pub fn dev_log(line: &str) {
 #[command(
     name = "clpsi",
     version,
-    about = "The interactive terminal client for psibase"
+    about = "The interactive terminal client for psibase",
+    after_help = "PsiDE project commands: clpsi pside --help"
 )]
 struct Cli {
     #[command(flatten)]
@@ -117,6 +120,10 @@ struct NodeOptions {
     /// Load an app's modules (client/client-plugin.wasm, cli/cli.wasm) from a directory: tokens=./dir
     #[arg(long, global = true, value_name = "SERVICE=DIR")]
     dev: Vec<String>,
+    /// Trust only the listed client plugin and terminal view bytes, including --dev.
+    /// Place before the app name. Forces private terminals. No chain verification.
+    #[arg(long, global = true, value_name = "FILE")]
+    wasm_pins: Option<PathBuf>,
     /// Signing in through the browser: show the link, do not open a browser
     #[arg(long, global = true)]
     no_browser: bool,
@@ -703,6 +710,32 @@ fn said_applied(context: &Context_, driver: &Driver) {
 }
 
 async fn run(cli: Cli) -> Result<()> {
+    // Clap passes everything after an external app name directly to the app.
+    // Reject misplaced host options instead of silently running without pins.
+    if let Some(Command::App(words)) = &cli.command {
+        if words
+            .iter()
+            .any(|w| w == "--wasm-pins" || w.starts_with("--wasm-pins="))
+        {
+            bail!("Place --wasm-pins FILE before the app name");
+        }
+    }
+    if let Some(path) = &cli.node.wasm_pins {
+        if !matches!(
+            &cli.command,
+            None | Some(
+                Command::Open(_)
+                    | Command::App(_)
+                    | Command::Apps
+                    | Command::Call { .. }
+                    | Command::Describe { .. }
+                    | Command::Session { .. }
+            )
+        ) {
+            bail!("Use --wasm-pins with an app, open, call, describe, session or apps, never a shared broker");
+        }
+        wasm_pins::install(path)?;
+    }
     let Some(command) = cli.command else {
         let args = OpenArgs {
             app: None,
@@ -1227,28 +1260,26 @@ async fn run(cli: Cli) -> Result<()> {
                     return Ok(());
                 }
             }
-            // The operator chooses a trusted local SDK for these commands.
-            // They never dispatch through a downloaded app plugin.
-            if matches!(&words[..], [app, cmd, ..] if app == "pside" && cmd == "deps") {
-                return pside_deps::run(&words[2..]);
-            }
-            if matches!(&words[..], [app, cmd, ..] if app == "pside" && cmd == "agent") {
-                return pside_agent::run(&words[2..]);
-            }
-            if matches!(&words[..], [app, cmd, ..] if app == "pside" && cmd == "build") {
-                return pside_build::run(&words[2..]);
-            }
-            if matches!(&words[..], [app, cmd, ..] if app == "pside" && cmd == "deploy") {
-                return pside_deploy::run(&words[2..]);
-            }
-            if matches!(&words[..], [app, cmd, ..] if app == "pside" && cmd == "verify") {
-                return pside_verify::run(&words[2..]);
-            }
-            if matches!(&words[..], [app, cmd, ..] if app == "pside" && cmd == "test-ui") {
-                return pside_ui::run(&words[2..], false);
-            }
-            if matches!(&words[..], [app, cmd, ..] if app == "pside" && cmd == "efficiency") {
-                return pside_ui::run(&words[2..], true);
+            if let [app, verb, args @ ..] = words.as_slice() {
+                if app == "pside" {
+                    match verb.as_str() {
+                        "help" | "-h" | "--help" => return pside_local::help(),
+                        "test" if pside_local::legacy(args) => (), // plugin below
+                        "test" | "audit" => return pside_local::run(verb, args),
+                        "deps" => return pside_deps::run(&pside_local::defaults(args)),
+                        "agent" => return pside_agent::run(&pside_local::defaults(args)),
+                        "build" => return pside_build::run(&pside_local::defaults(args)),
+                        "verify" => return pside_verify::run(&pside_local::defaults(args)),
+                        "deploy" => return pside_deploy::run(args),
+                        "test-ui" | "efficiency" => {
+                            return pside_ui::run(
+                                &pside_local::defaults(args),
+                                verb == "efficiency",
+                            )
+                        }
+                        _ => (),
+                    }
+                }
             }
             let Some(app) = words.first() else {
                 bail!("which app?")
@@ -1618,7 +1649,9 @@ async fn open(options: &NodeOptions, args: OpenArgs) -> Result<()> {
         // from the browser: kept here when a key was put under it.
         let mut lent: Option<String> = None;
         // (`$CLPSI_PRIVATE`: `--private` for every clpsi of a script or a test run.)
-        let private = args.private || std::env::var_os("CLPSI_PRIVATE").is_some();
+        // A detached broker might already have started an unpinned module.
+        let private =
+            wasm_pins::active() || args.private || std::env::var_os("CLPSI_PRIVATE").is_some();
         if !private && context.session.user.is_some() {
             let dir = context.home.user_dir(
                 &chain_of(&context).await?,

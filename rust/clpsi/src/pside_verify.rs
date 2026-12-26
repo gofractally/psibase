@@ -33,6 +33,9 @@ struct Args {
 }
 
 pub(super) fn node() -> Result<PathBuf> {
+    if let Some(node) = super::pside_local::bundled_node() {
+        return Ok(node);
+    }
     // Never resolve an executable relative to the untrusted project.
     env::split_paths(&env::var_os("PATH").unwrap_or_default())
         .filter(|p| p.is_absolute())

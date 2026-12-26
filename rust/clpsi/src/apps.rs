@@ -82,6 +82,7 @@ impl Apps {
         file: &str,
         etag: Option<String>,
     ) -> Result<Option<(Vec<u8>, Option<String>)>> {
+        let pin = crate::wasm_pins::expected(service, file)?;
         if let Some(dir) = self.dev.get(service) {
             let path = dir.join(file);
             let bytes =
@@ -89,16 +90,20 @@ impl Apps {
             if !bytes.starts_with(b"\0asm") {
                 anyhow::bail!("{} is not a wasm module", path.display());
             }
+            if pin.is_some() {
+                crate::wasm_pins::checked_hash(service, file, &bytes, pin)?;
+            }
             return Ok(Some((bytes, None)));
         }
-        let (args, service, path) = (self.node.clone(), service.to_string(), format!("/{file}"));
+        let (args, remote_service, path) =
+            (self.node.clone(), service.to_string(), format!("/{file}"));
         let fetched = std::thread::spawn(move || -> Result<Option<(Vec<u8>, Option<String>)>> {
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()?;
             runtime.block_on(async {
                 args.node()?
-                    .fetch_if_changed(&service, &path, etag.as_deref())
+                    .fetch_if_changed(&remote_service, &path, etag.as_deref())
                     .await
             })
         })
@@ -112,10 +117,8 @@ impl Apps {
         if !bytes.starts_with(b"\0asm") {
             anyhow::bail!("the app's site has no /{file} (what it answered is not a wasm module)");
         }
-        let hash: String = Sha256::digest(&bytes)
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
+        // Verify the decoded Wasm, exactly as it will enter Wasmtime.
+        let hash = crate::wasm_pins::checked_hash(service, file, &bytes, pin)?;
         let cached = self.home.path(format!("cache/{hash}.wasm"));
         if !cached.exists() {
             let _ = write_private(&cached, &bytes);
@@ -184,6 +187,11 @@ impl Apps {
         candidates_with(self.dev.keys())
     }
 
+    // Pinned runs compile from the checked bytes, never from cached native code.
+    fn compiled_cache(&self) -> Option<PathBuf> {
+        (!crate::wasm_pins::active()).then(|| self.home.path("cache"))
+    }
+
     pub fn plugin(&self, service: &str) -> Result<Code> {
         // Before anything is fetched for a name: it must be an account's.
         if !psibase_broker::valid_app(service) {
@@ -196,7 +204,7 @@ impl Apps {
             &self.engine,
             service,
             &bytes,
-            Some(&self.home.path("cache")),
+            self.compiled_cache().as_deref(),
         )
     }
 
@@ -212,7 +220,7 @@ impl Apps {
             &self.engine,
             &format!("{service}/view"),
             &bytes,
-            Some(&self.home.path("cache")),
+            self.compiled_cache().as_deref(),
         )
     }
 }
