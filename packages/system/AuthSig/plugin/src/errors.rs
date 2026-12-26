@@ -17,4 +17,14 @@ plugin_error! {
     // record's reader, with the account that was asked about. The service's
     // own sentence is not in them.
     NotSignedIn(account: String) { auth_sig_record::not_signed_in_as(account) },
+    // One of the three reads of auth-sig's own page (`queries.get-status`,
+    // `get-partner-accounts`, `get-partner-requests`) was asked by another
+    // app (gofractally/psibase#3383). The words are for whoever builds that
+    // app, with the method it asked; nothing was read for it.
+    NotOwnPage(method: &'a str) {
+        format!(
+            "{method} is for auth-sig's own page (the account's sign-in and security): no other \
+             app is answered"
+        )
+    },
 }

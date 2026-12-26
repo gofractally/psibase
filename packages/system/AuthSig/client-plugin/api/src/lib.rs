@@ -6,6 +6,12 @@
 //! that is pending), and what a recovery partner is told about the
 //! accounts it stands for. Every read is of the chain; nothing is kept.
 //!
+//! WHO IS ANSWERED: auth-sig's own view (its page, its view in a terminal),
+//! and nobody else. Another app's plugin that asks is told so in words and
+//! nothing is read for it (gofractally/psibase#3383): what is read here is
+//! read as the signed-in person, signed in to auth-sig, and a partner's two
+//! lists are answered by the chain to that person alone.
+//!
 //! It changes nothing yet. What only the account's owner key may sign is
 //! done where that key is (the sign-in page's "Account & keys"); what a
 //! recovery partner answers is still sent by the older plugin

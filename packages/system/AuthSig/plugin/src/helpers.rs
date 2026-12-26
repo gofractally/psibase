@@ -88,6 +88,56 @@ pub enum Asked<'a> {
     WaitingOn(&'a str),
 }
 
+impl Asked<'_> {
+    /// The method of `queries` that asks this, as the interface file names
+    /// it.
+    pub fn method(&self) -> &'static str {
+        match self {
+            Asked::Account(_) => "get-status",
+            Asked::PartnerOf(_) => "get-partner-accounts",
+            Asked::WaitingOn(_) => "get-partner-requests",
+        }
+    }
+}
+
+/// The app that calls, as the host names it (`host:client/api`,
+/// `get-sender`: "the account name of the caller app"), where it is
+/// auth-sig's own page.
+const OWN_PAGE: &str = "auth-sig";
+
+/// THE THREE READS OF AUTH-SIG'S OWN PAGE (`queries.get-status`,
+/// `get-partner-accounts`, `get-partner-requests`): answered to that page,
+/// and to no other app (gofractally/psibase#3383).
+///
+/// WHO ASKS is the host's word for the app that calls. Any other app is
+/// refused in words (`NotOwnPage`, with the method it asked) BEFORE
+/// anything of what it asked is looked at, before the service is asked,
+/// and with no question put to the person. No trust level opens these: a
+/// read must not be a way to put the prompt for one in front of a person,
+/// and an app that was given trust for something else is not thereby told
+/// which accounts the person is the recovery partner of. The service
+/// answers the two lists to the partner alone, signed in to auth-sig; this
+/// plugin reads as exactly that, so it answers auth-sig's page alone.
+///
+/// The records themselves are `read_records`'s: see there for what is
+/// asked and how a refusal of the service is said.
+pub fn read_for_page(asked: Asked<'_>) -> Result<Vec<Status>, CommonTypes::Error> {
+    for_page_through(&Client::get_sender(), asked, post_pql)
+}
+
+/// `read_for_page` for the app `sender`, asking the service through `post`:
+/// the plugin's own call, or a played host in the tests below.
+fn for_page_through(
+    sender: &str,
+    asked: Asked<'_>,
+    post: impl FnMut(&[u8]) -> Result<Vec<u8>, CommonTypes::Error>,
+) -> Result<Vec<Status>, CommonTypes::Error> {
+    if sender != OWN_PAGE {
+        return Err(NotOwnPage(asked.method()).into());
+    }
+    records_through(asked, post)
+}
+
 /// THE ONE READ OF ACCOUNTS' RECORDS, as plain members: each key with its
 /// checker as the 8 bytes of its code's id.
 ///
@@ -128,7 +178,12 @@ pub enum Asked<'a> {
 /// record" and "no account" are said only where the service says so. A
 /// call the host could not make, or that the node did not answer, fails
 /// the read as the host said it, and nothing here reads those words.
-pub fn read_records(asked: Asked<'_>) -> Result<Vec<Status>, CommonTypes::Error> {
+///
+/// WHO IS ANSWERED IS NOT DECIDED HERE, and this is not reachable from
+/// outside this file: the reads of auth-sig's page go through
+/// `read_for_page`, which answers that page alone; the signer's own read of
+/// a sign-in key (`sign_in_key`) is the other caller.
+fn read_records(asked: Asked<'_>) -> Result<Vec<Status>, CommonTypes::Error> {
     records_through(asked, post_pql)
 }
 
@@ -929,6 +984,197 @@ mod tests {
             Asked::WaitingOn("a\") { x }"),
         ] {
             let (records, posted) = read(asked, Service::Answers(&[2]));
+            let said = records.unwrap_err().message;
+            assert!(said.starts_with("Invalid account name: "), "{said}");
+            assert!(posted.is_empty(), "{asked:?}");
+        }
+    }
+
+    // ------------------------------------------- who is answered a read
+
+    /// WHAT ANOTHER APP IS ANSWERED where it asks one of the three reads of
+    /// auth-sig's own page: these words and no others, with the method it
+    /// asked. They are written out here, not taken from what is tested.
+    fn not_the_own_page(method: &str) -> String {
+        format!(
+            "{method} is for auth-sig's own page (the account's sign-in and security): no other \
+             app is answered"
+        )
+    }
+
+    /// The kind of that refusal: the number of `NotOwnPage` among this
+    /// plugin's errors.
+    fn not_own_page() -> u32 {
+        CommonTypes::Error::from(NotOwnPage("")).code
+    }
+
+    /// The app that calls, as the host names it, where it is auth-sig's
+    /// own page.
+    const THE_OWN_PAGE: &str = "auth-sig";
+
+    /// Callers that are not auth-sig's own page, as the host names the app
+    /// that calls: another app, a sibling, the dock's page, the callers
+    /// this plugin lets in elsewhere (the sign-in page, the host's own
+    /// plugins, transact), nobody, and a name that begins as auth-sig's.
+    const OTHER_APPS: [&str; 8] = [
+        "shop",
+        "auth-multi",
+        "home",
+        "supervisor",
+        "host",
+        "transact",
+        "",
+        "auth-sig2",
+    ];
+
+    /// A read of auth-sig's page asked by the app `sender`, the host
+    /// answering the service's part in turn as `turns` say. With it, every
+    /// request the host was given.
+    fn page_read(
+        sender: &str,
+        asked: Asked<'_>,
+        turns: &[Service],
+    ) -> (Result<Vec<Status>, CommonTypes::Error>, Vec<Vec<u8>>) {
+        let posted = RefCell::new(Vec::new());
+        let records = for_page_through(sender, asked, |request| {
+            let turn = posted.borrow().len();
+            posted.borrow_mut().push(request.to_vec());
+            assert!(turn < 100, "the plugin asks without end");
+            match turns[turn.min(turns.len() - 1)] {
+                Service::Answers(bytes) => Ok(bytes.to_vec()),
+                Service::Fails(message) => Err(CommonTypes::Error {
+                    code: 0,
+                    producer: CommonTypes::PluginId {
+                        service: "host".to_string(),
+                        plugin: "http".to_string(),
+                    },
+                    message: message.to_string(),
+                }),
+            }
+        });
+        (records, posted.into_inner())
+    }
+
+    /// Asks `asked` as every app the read is not for. What was wrong, all
+    /// of it and not the first: an app that was answered, one refused under
+    /// another kind or in other words than the rule's, one for whom the
+    /// service was asked anything.
+    fn asked_by_other_apps(asked: Asked<'_>, method: &str, turns: &[Service]) -> Vec<String> {
+        let mut wrong = Vec::new();
+        for app in OTHER_APPS {
+            let (records, posted) = page_read(app, asked, turns);
+            match records {
+                Ok(_) => wrong.push(format!("{method} was ANSWERED to {app:?}")),
+                Err(why) => {
+                    if (why.code, why.message.as_str())
+                        != (not_own_page(), not_the_own_page(method).as_str())
+                    {
+                        wrong.push(format!(
+                            "{method}, to {app:?}, was refused as {}: {}",
+                            why.code, why.message
+                        ));
+                    }
+                }
+            }
+            if !posted.is_empty() {
+                wrong.push(format!(
+                    "{method}, for {app:?}, asked the service {} time(s)",
+                    posted.len()
+                ));
+            }
+        }
+        wrong
+    }
+
+    /// THE FAULT THIS CATCHES: `get-status` answered to another app (it was:
+    /// its trust level was "none", which every caller has): an account's
+    /// record read out, as the signed-in person reads it, to an app that
+    /// person only has open. And the other way: a rule that refuses
+    /// auth-sig's own page, the one app the read is for.
+    #[test]
+    fn get_status_is_answered_to_auth_sigs_own_page_and_to_no_other_app() {
+        let case = case("alice");
+        let answer = unhex(text(&case, "answer"));
+        let turns = [Service::Answers(&answer)];
+        let asked = Asked::Account("alice");
+
+        let wrong = asked_by_other_apps(asked, "get-status", &turns);
+        assert!(wrong.is_empty(), "{wrong:#?}");
+
+        let (records, posted) = page_read(THE_OWN_PAGE, asked, &turns);
+        let records = records.unwrap_or_else(|e| panic!("the own page: {}", e.message));
+        assert_eq!(records, [record_of(&case).expect("alice has a record")]);
+        assert_eq!(posted, [request_of(&case)]);
+    }
+
+    /// THE FAULT THIS CATCHES: a partner's list answered to another app:
+    /// which accounts the signed-in person is the recovery partner of
+    /// (`get-partner-accounts`), and which of them wait
+    /// (`get-partner-requests`), which the service answers to that person
+    /// alone. Also where the person gave that app trust for something
+    /// else: no trust given to an app opens these. One test a method.
+    fn a_list_is_answered_to_the_own_page_and_to_no_other_app(
+        asked: fn(&str) -> Asked<'_>,
+        list: auth_sig_record::List,
+        method: &str,
+    ) {
+        // The file's first case of the list: all of the partner's accounts
+        // on one page.
+        let case = &list_cases(list.field())[0];
+        let partner = text(case, "partner");
+        let answers = pages_of(case);
+        assert_eq!(answers.len(), 1);
+        let turns = [
+            Service::Answers(&answers[0]),
+            Service::Fails("asked on after the last page"),
+        ];
+
+        let wrong = asked_by_other_apps(asked(partner), method, &turns);
+        assert!(wrong.is_empty(), "{wrong:#?}");
+
+        let (records, posted) = page_read(THE_OWN_PAGE, asked(partner), &turns);
+        let records = records.unwrap_or_else(|e| panic!("the own page: {}", e.message));
+        let expected: Vec<Status> = member(case, "accounts")
+            .as_array()
+            .expect("`accounts`")
+            .iter()
+            .map(|account| entry_of(account.as_str().expect("a name")))
+            .collect();
+        assert!(!expected.is_empty());
+        assert_eq!(records, expected);
+        assert_eq!(posted, asked_by_the_maker(list, partner, &answers));
+    }
+
+    #[test]
+    fn get_partner_accounts_is_answered_to_auth_sigs_own_page_and_to_no_other_app() {
+        let (asked, list) = LISTS[0];
+        assert_eq!(list, auth_sig_record::List::Accounts);
+        a_list_is_answered_to_the_own_page_and_to_no_other_app(asked, list, "get-partner-accounts");
+    }
+
+    #[test]
+    fn get_partner_requests_is_answered_to_auth_sigs_own_page_and_to_no_other_app() {
+        let (asked, list) = LISTS[1];
+        assert_eq!(list, auth_sig_record::List::Waiting);
+        a_list_is_answered_to_the_own_page_and_to_no_other_app(asked, list, "get-partner-requests");
+    }
+
+    /// THE FAULT THIS CATCHES: the rule looked at after something else:
+    /// another app told whether text is an account's name (or anything
+    /// else of the read) before it is told that the read is not for it.
+    #[test]
+    fn another_app_is_refused_before_anything_of_what_it_asked_is_looked_at() {
+        for (asked, method) in [
+            (Asked::Account("No Such"), "get-status"),
+            (Asked::PartnerOf("UPPER"), "get-partner-accounts"),
+            (Asked::WaitingOn("a\") { x }"), "get-partner-requests"),
+        ] {
+            let (records, posted) = page_read("shop", asked, &[Service::Answers(&[2])]);
+            let why = records.expect_err("another app is not answered");
+            assert_eq!(why.message, not_the_own_page(method));
+            assert!(posted.is_empty(), "{asked:?}");
+            // The own page is told what is wrong with what it asked.
+            let (records, posted) = page_read(THE_OWN_PAGE, asked, &[Service::Answers(&[2])]);
             let said = records.unwrap_err().message;
             assert!(said.starts_with("Invalid account name: "), "{said}");
             assert!(posted.is_empty(), "{asked:?}");
