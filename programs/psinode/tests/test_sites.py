@@ -860,6 +860,36 @@ class TestSites(unittest.TestCase):
                     self.assertNotIn('Set-Cookie', reply.headers, (written, path))
 
     @testutil.psinode_test
+    def test_no_session_at_a_node_service_name_this_node_has_no_service_for(self, cluster):
+        # THE DOORS REFUSE BY THE HOST'S NAME, whether or not this node has
+        # a service of that name (gofractally/psibase#3386, second reading).
+        # A name that begins with "x-" is a name of the node's services, and
+        # the chain holds no account so named. Where this node has no
+        # service for it (one it has not installed: x-intro is not in a
+        # node's first set; or a name nobody has: x-nothing), x-http finds
+        # nothing of its own to answer and hands the request to the chain's
+        # HTTP service, whose own copy of the doors (common-api) answers
+        # /common/ at any well-formed name. That copy set the session: a
+        # cookie that would be waiting at the host for a service installed
+        # later, or for another node behind the same name that has it.
+        #
+        # Fails if a door sets the session at such a host: each of the three
+        # did, at both names.
+        t = self.session_doors(cluster)
+        refused = "No session is set at a host of the node's own services"
+        set_there = []
+        for host in ['x-intro', 'x-nothing']:
+            for door in (t.enter, t.accept, t.set_cookie):
+                status, cookies, text = door(host)
+                if (status, cookies, text) != (403, '', refused):
+                    set_there.append((host, door.__name__, status, cookies, text[:80]))
+        self.assertEqual(set_there, [])
+        # (and what stays answered there, as at every host: a session taken away)
+        status, cookies, text = t.set_cookie('x-intro', 0)
+        self.assertEqual(status, 200, text)
+        self.assertIn('__Host-SESSION=;', cookies)
+
+    @testutil.psinode_test
     def test_visitor_cookie_at_a_node_service_host(self, cluster):
         # What stays answered at every host: the identity that usage is
         # counted under for the whole network's hosts. The form asks for
