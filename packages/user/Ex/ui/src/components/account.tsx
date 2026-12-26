@@ -122,15 +122,20 @@ function Orders(props: { market: Market; orders: Order[]; extras: OrderExtra[]; 
     const cancelAll = async () => {
         const market = props.market.id, upTo = mine.reduce((newest, o) => (o.id > newest ? o.id : newest), 0n); // prettier-ignore
         let left = false;
-        await page.act(hooks.cancel_all(market), (applied) => {
-            left = applied.more === true;
-            return left ? "Orders cancelled, more are still open" : "Orders cancelled";
-        });
+        await page.act(
+            hooks.cancel_all(market),
+            (applied) => {
+                left = applied.more === true;
+                return left ? "Orders cancelled, more are still open" : "Orders cancelled";
+            },
+            undefined,
+            "CANCEL",
+        );
         setMore(left ? { market, upTo } : null);
     };
     const cancel = async (o: Order, repays: string | null) => {
         setLeaving((s) => new Set(s).add(o.id));
-        await page.act(hooks.cancel(o.id), repays ? `Order cancelled: ${repays} repaid` : "Order cancelled");
+        await page.act(hooks.cancel(o.id), repays ? `Order cancelled: ${repays} repaid` : "Order cancelled", undefined, "CANCEL");
         setLeaving((s) => { const next = new Set(s); next.delete(o.id); return next; }); // prettier-ignore
     };
     const sideTag = (sell: boolean, stop = false, named?: string) => <span className={"tag " + (sell ? "s" : "b")}>{named ?? (stop ? (sell ? "Stop sell" : "Stop buy") : sell ? "Sell" : "Buy")}</span>;
@@ -174,7 +179,7 @@ function Orders(props: { market: Market; orders: Order[]; extras: OrderExtra[]; 
                         // (a stop of the Margin account goes by its familiar name)
                         const named = s.kind === "TAKE_PROFIT" ? "Take profit" : s.mode === "MARGIN" ? "Stop loss" : undefined;
                         const fire = async () => {
-                            if (!(await page.act(hooks.take(s.market, s.side, s.amount, s.worst_price, s.at_least), sell ? "Sold" : "Bought"))) void hooks.cancel_stop(s.id);
+                            if (!(await page.act(hooks.take(s.market, s.side, s.amount, s.worst_price, s.at_least), sell ? "Sold" : "Bought", undefined, "ORDER"))) void hooks.cancel_stop(s.id);
                         };
                         return (
                             <tr key={s.id} data-stop={s.id}>

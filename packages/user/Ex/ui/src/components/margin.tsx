@@ -45,7 +45,7 @@ import { about, amount as exact, atMost, clean, fieldText, parseAmount, pct, sho
 import { baseFloor, quoteFloor } from "../lib/price";
 import { readRows, unreadOf } from "../lib/rows";
 import { useKept, useLive, useNarrow, useShort } from "../lib/use";
-import { CHECKING, NOT_AVAILABLE, NOT_PLACED, type Pending, type Refused, WHILE_ANY_DEVICE, WHILE_THIS_DEVICE, expiryWords, namedIn, noBalances, prices, refusalSays, stopWords, tokenLabel, usePage, words } from "../view";
+import { type Asked, CHECKING, NOT_AVAILABLE, type Pending, type Refused, WHILE_ANY_DEVICE, WHILE_THIS_DEVICE, expiryWords, namedIn, noBalances, prices, refusalSays, stopWords, tokenLabel, usePage, words } from "../view";
 import { Answer, type Answered, Mark, calmly, useUnread } from "./answer";
 import { Figure } from "./figure";
 import { EXPIRIES, FeeLines, FoldPress, FoldSet, PriceLabel, dateTyped, expiryTime, outsideSays, useFoldInRow, useGridPrice, useHeldLines, useKeptBox, useMarketTotal, useShown } from "./form";
@@ -794,8 +794,9 @@ export function MarginForm(props: {
         if (rests) props.onPending({ key: pendingKey, market: market.id, side, ...rests }, pendingKey);
         const done = reads.base > 0n ? `${buy ? "Bought" : "Sold"} ${px.base(reads.base)} ${base}` : "Order placed";
         // (Market: what fits is filled and the rest returned; nothing of it waits.)
-        // (COLLECTED, NOT DONE is said as an order that was not placed; the form keeps what was typed: the same press sends it again)
-        const refused = await page.act(type === "market" ? hooks.take(market.id, side, sent.amount, sent.limit, reading.atLeast ?? 0n, "MARGIN") : hooks.place_limit({ ...sent, expires: expiry() }), done, needs, NOT_PLACED);
+        // (COLLECTED, NOT DONE is said as an order that was not placed; the form keeps what was typed: the same press sends it again.
+        // A receipt that does not say what became of the order: "Order submitted", and the form is cleared as after any order sent.)
+        const refused = await page.act(type === "market" ? hooks.take(market.id, side, sent.amount, sent.limit, reading.atLeast ?? 0n, "MARGIN") : hooks.place_limit({ ...sent, expires: expiry() }), done, needs, "ORDER");
         if (rests) props.onPending(null, pendingKey);
         if (refused) return refused;
         setAmount(""); setTotal(""); setWorstTyped(false); // prettier-ignore
@@ -1145,7 +1146,7 @@ const SheetTell = createContext<(answer: Promise<Answered | null>) => void>(() =
  * its button is off and the reason stands in the sheet's message line (`why`); what a press was answered with stands
  * there before it, until something in the sheet is changed.
  */
-function Frame(props: { title: ReactNode; ok: string; /** What is said of a press that was applied (a function: worked out at the receipt, of the receipt; null: nothing is said yet). */ done: string | ((applied: Receipt) => string | null); why?: Answered | null; disabled?: boolean; /** The field the sheet opens with the focus in (its id); absent: where the browser puts it. */ first?: string; /** An amount of the collateral of the loan the sheet is about, for reading (`Page.act`). */ collateral?: (atoms: Quantity) => string; close: () => void; send: () => Promise<Receipt> | null; children: ReactNode }) {
+function Frame(props: { title: ReactNode; ok: string; /** What is said of a press that was applied (a function: worked out at the receipt, of the receipt; null: nothing is said yet). */ done: string | ((applied: Receipt) => string | null); why?: Answered | null; disabled?: boolean; /** The field the sheet opens with the focus in (its id); absent: where the browser puts it. */ first?: string; /** An amount of the collateral of the loan the sheet is about, for reading (`Page.act`). */ collateral?: (atoms: Quantity) => string; /** What kind of thing the sheet asks of the exchange (`Page.act`). */ asked?: Asked; close: () => void; send: () => Promise<Receipt> | null; children: ReactNode }) {
     const page = usePage();
     const ref = useRef<HTMLDialogElement>(null);
     const [msg, setMsg] = useState<Answered>("");
@@ -1177,7 +1178,7 @@ function Frame(props: { title: ReactNode; ok: string; /** What is said of a pres
         const intent = props.send();
         if (intent === null) return;
         setBusy(true);
-        const refused = await page.act(intent, props.done, props.collateral);
+        const refused = await page.act(intent, props.done, props.collateral, props.asked);
         setBusy(false);
         if (refused) return setMsg(refused);
         props.close();
@@ -1394,7 +1395,7 @@ function CloseSheet({ market: id, close }: { market: MarketId; close: () => void
         return hooks.take(id, side, order.amount, order.limit, 0n, "MARGIN");
     };
     return (
-        <Frame title={<>Close <Pair m={m} /> {long ? "long" : "short"}</>} ok={of === 100 ? "Close position" : `Close ${of}%`} done={(applied) => closed.said(did, applied.block ?? null)} why={why} disabled={!does} collateral={collateralSays(m, owes.token, page.markets)} close={close} send={send}>
+        <Frame title={<>Close <Pair m={m} /> {long ? "long" : "short"}</>} ok={of === 100 ? "Close position" : `Close ${of}%`} done={(applied) => closed.said(did, applied.block ?? null)} why={why} disabled={!does} collateral={collateralSays(m, owes.token, page.markets)} asked="ORDER" close={close} send={send}>
             <Seg id="c-part" items={[[25, "25%"], [50, "50%"], [75, "75%"], [100, "All"]]} value={of} set={setOf} />
             <div className="sum">
                 <div><span>{long ? "Sells" : "Buys"}</span><b id="c-amount">{q && q.base > 0n ? px.base(q.base) : px.base(order?.amount ?? first)} {b}</b></div>
@@ -1550,7 +1551,7 @@ export function TransferSheet({ anchor, market: id, out, other: other0, token: t
     // (opened from a row of Balances, the token is named as the row names it: `namedIn`)
     const unit = <Tok t={t} m={within === undefined ? namedIn(t, open, page.markets) : page.markets.find((x) => x.id === within)} />;
     return (
-        <Frame title="Transfer" ok="Transfer" done="Transferred" why={why} disabled={v === 0n || asking || (margin && !quote)} first="mv-amt" collateral={m && owes ? collateralSays(m, owes.token, page.markets) : undefined} close={close} send={send}>
+        <Frame title="Transfer" ok="Transfer" done="Transferred" why={why} disabled={v === 0n || asking || (margin && !quote)} first="mv-amt" collateral={m && owes ? collateralSays(m, owes.token, page.markets) : undefined} asked="TRANSFER" close={close} send={send}>
             <div className="tgrid" id="mv" data-from={from} data-to={to}>
                 <span className="lbl" id="mv-l-from">From</span>
                 <div id="mv-from">{leaves ? stands : chooses}</div>

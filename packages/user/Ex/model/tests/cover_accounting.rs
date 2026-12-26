@@ -1640,7 +1640,7 @@ fn a_lent_pool_owed(f: Faults) -> Result<Lent, String> {
 /// 1. A sale that needs the pool's row to pay more than it holds collects FIRST, from as
 ///    many as its payment needs and no more, and is then paid in full: the same amounts
 ///    as with nobody behind (held in `the_pools_price_is_its_books_whatever_its_row_holds`).
-/// 2. AT THE MOST ONE ACTION MAY COLLECT (the owner, 25 Dec), set one under what the larger
+/// 2. AT THE MOST ONE ACTION MAY COLLECT (settled 25 Dec), set one under what the larger
 ///    sale needs, or to 8 for the smaller: the sale is ACCEPTED AS A COLLECTION ONLY. Its
 ///    answer is `Collected` with how many it handed over for, the most; nothing of what
 ///    was asked is done (no transfer reaches or leaves the seller's own row); and that

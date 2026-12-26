@@ -12730,7 +12730,7 @@ A removed action is a changed shape: a chain that ran an `ex` that had it is mad
 SETTLED on 25 Dec. The rule of 22 Dec refused an action whole at the most it may collect
 (`collectMost`) and left nothing: sent again it found the state it had found, and nobody got
 past more covered borrowers than `collectMost` by sending again. NOW an action that is not a
-claim (a cancel and a pool exit among them), at the most and its payment still short, is
+claim nor a move (a cancel and a pool exit among them), at the most and its payment still short, is
 ACCEPTED AS A COLLECTION ONLY (`Run::at_the_limit`, the one place):
 
 - KEPT: its market's clock step, and the collection's hand-overs in its own order as far as
@@ -12744,6 +12744,14 @@ ACCEPTED AS A COLLECTION ONLY (`Run::at_the_limit`, the one place):
   (`sweep` 0 and `collectMost` 0). There is nothing to keep, and the action is refused
   whole with the text it had. So "collected" always means at least one hand-over.
 - A CLAIM is as before: paid as far as its row reaches, never a collection only.
+- A MOVE into or out of a margin account (`toMargin`, `toSpot`) IS NEVER A COLLECTION ONLY
+  EITHER, BY CONSTRUCTION (settled 25 Dec): `Run::act` does not ask `at_the_limit` for it,
+  as it does not for a claim, and its refusal stays a refusal. A move pays between its
+  sender's own rows and never from the pool's, so nothing of it comes to the most; and a
+  client may put it in one transaction beside the sender's own transfer (a deposit moved on,
+  a withdrawal from margin), which must not go alone: that transaction is all or nothing. NO
+  TEST HOLDS this arm: no play brings a move to the most, so a test of it would have no
+  fault to catch.
 - `pool is lent out` is as before: what all the hand-overs together would not bring is
   refused at once, and nothing is collected for it.
 
@@ -12766,5 +12774,5 @@ many and keeps none), `CaCollectedNoClock` (the hand-overs without the clock ste
 (the corner's text).
 
 A changed answer is a changed shape: every action of `ex` that names a market, but
-`claim`, now answers "done, with its answer" or "collected, for n". A chain that ran an
+`claim` and the two moves, now answers "done, with its answer" or "collected, for n". A chain that ran an
 `ex` before this is made anew.

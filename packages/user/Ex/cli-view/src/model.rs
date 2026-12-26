@@ -619,7 +619,7 @@ pub enum Ask {
 }
 
 impl Ask {
-    /// The word said when it is applied.
+    /// The word said when it is applied and its receipt says it was done.
     pub fn done(&self) -> &'static str {
         match self {
             Ask::PlaceLimit(_) | Ask::Take { .. } => "Order placed",
@@ -633,6 +633,22 @@ impl Ask {
             Ask::EnterPool { .. } => "Entered",
             Ask::ExitPool { .. } => "Exited",
             Ask::Refresh | Ask::Leave => "",
+        }
+    }
+
+    /// The word said when it is applied AND ITS RECEIPT DOES NOT SAY WHAT BECAME OF ITS ACTION (no `outcome`:
+    /// the exchange's own answer was not handed on). The view knows that the transaction went through and no
+    /// more, and says that and no more: ONE PATTERN, by what was asked; never a word of what the action did
+    /// ("placed", "cancelled"), never a price or an amount. The page's words (ui/src/view.ts `SUBMITTED`).
+    pub fn submitted(&self) -> &'static str {
+        match self {
+            Ask::PlaceLimit(_) | Ask::Take { .. } => "Order submitted",
+            Ask::Cancel(_) | Ask::CancelAll(_) => "Cancel submitted",
+            Ask::EnterPool { .. } => "Pool entry submitted",
+            Ask::ExitPool { .. } => "Pool exit submitted",
+            // (Each of the others is known to be done when it is applied: an action of one shape, or nothing
+            // sent. The plugin's receipt says so, and this is said only of one that does not.)
+            _ => "Submitted",
         }
     }
 
@@ -718,8 +734,10 @@ pub struct Model {
     pub message: String,
     pub failed: bool,
     pub sending: bool,
-    /// The word to say when what was asked is applied.
+    /// The word to say when what was asked is applied and its receipt says done.
     pub done: &'static str,
+    /// The word to say when it is applied and its receipt does not say what became of it ([`Ask::submitted`]).
+    pub submitted: &'static str,
     /// What to say of it where it was a collection only ([`Ask::not_done`]).
     pub not_done: &'static str,
     /// The device's clock, seconds, as the terminal said it with the last key: an order's time is counted from it.
@@ -1580,6 +1598,7 @@ impl Model {
         }
         self.sending = true;
         self.done = ask.done();
+        self.submitted = ask.submitted();
         self.not_done = ask.not_done();
         self.message.clear();
         vec![ask]
@@ -1714,14 +1733,19 @@ impl Model {
                 self.say(Err(RESULT_UNREAD.into()))
             }
             Ok(r) if r.state == state::APPLIED => {
+                // NOTHING SAYS WHAT BECAME OF THE ACTION (the receipt has no `outcome`: the exchange's own answer
+                // was not handed on): the transaction went through, and that is all that is said ([`Ask::submitted`]).
+                // No word of a thing done, and nothing of orders that are still open: the lists show what happened.
+                let known = r.outcome.as_deref() == Some(outcome::DONE);
                 // (One "cancel all" cancels 32 orders at the most: its receipt says whether more are open.)
-                let left = all.filter(|_| r.more == Some(true));
+                let left = all.filter(|_| known && r.more == Some(true));
                 if all.is_some() {
                     self.more = left;
                 }
-                self.say(Ok(match left {
-                    Some(_) => CANCELLED_MORE.to_string(),
-                    None => self.done.to_string(),
+                self.say(Ok(match (known, left) {
+                    (false, _) => self.submitted.to_string(),
+                    (true, Some(_)) => CANCELLED_MORE.to_string(),
+                    (true, None) => self.done.to_string(),
                 }));
                 match self.screen {
                     Screen::Order => {

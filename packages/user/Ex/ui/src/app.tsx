@@ -20,7 +20,7 @@ import { HistoryPages, first, isUnread, rowsOf } from "./lib/history";
 import { readRows, unreadOf } from "./lib/rows";
 import { useLive, useNarrow } from "./lib/use";
 import { brokeOff } from "./lib/failure";
-import { type Page, PageContext, type Pending, type Sheet, notDoneSaid, said } from "./view";
+import { type Asked, type Page, PageContext, type Pending, SUBMITTED, type Sheet, notDoneOf, notDoneSaid, said } from "./view";
 
 const NTABS: [NarrowTab, string][] = [["chart", "Chart"], ["book", "Book"], ["trades", "Trades"], ["order", "Order"], ["account", "Account"]]; // prettier-ignore
 const DEFAULTS: Settings = { scheme: "auto", default_expiry: null, tolerance: 5000 };
@@ -250,12 +250,18 @@ export function App() {
             // (Where the wallet must ask the person first, Home shows the wallet's page over this one and the intent waits.)
             // A FAILURE IS SAID BY ITS KIND, in the page's own words, here and wherever the caller writes what this resolves
             // to. The word at the foot of the page is those words and never the text as it came.
-            async act(intent: Promise<Receipt>, done: string | ((applied: Receipt) => string | null), collateral?: (atoms: Quantity) => string, notDone?: string) {
+            async act(intent: Promise<Receipt>, done: string | ((applied: Receipt) => string | null), collateral?: (atoms: Quantity) => string, asked: Asked = "OTHER") {
                 const r = await intent.catch((e: unknown) => brokeOff(e));
                 // IN A BLOCK IS NOT DONE: a collection only, or an answer that could not be read, is said as what did
                 // not happen, and the caller is told so as of a refusal (a form keeps what was typed).
-                const not = "state" in r ? notDoneSaid(r, notDone) : null;
+                const not = "state" in r ? notDoneSaid(r, notDoneOf(asked)) : null;
                 if ("state" in r && r.state === "APPLIED" && !not) {
+                    // NOTHING SAYS WHAT BECAME OF THE ACTION: the transaction went through, and that is all that is
+                    // said. The caller's word is one of what the action did, and is not asked for.
+                    if (r.outcome !== "DONE") {
+                        say(SUBMITTED[asked]);
+                        return null;
+                    }
                     // (null: the caller's word waits for an answer of its own, and nothing is said now)
                     const word = typeof done === "string" ? done : done(r);
                     if (word !== null) say(word);

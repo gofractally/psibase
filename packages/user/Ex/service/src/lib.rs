@@ -230,14 +230,16 @@ pub struct CancelAllResult {
     pub more: bool,
 }
 
-/// WHAT AN ACTION THAT NAMES A MARKET ANSWERS (the owner, 25 Dec): ONE type
+/// WHAT AN ACTION THAT NAMES A MARKET ANSWERS (settled 25 Dec): ONE type
 /// of two shapes, on every action the rule of the most one action may
 /// collect serves (`cover::at_the_limit`): `enterPool`, `enterInProportion`,
 /// `exitPool`, `placeLimit`, `cancel`, `cancelAll`, `take`, `poke`,
-/// `setParams`, `toMargin`, `toSpot`. (Not `claim`: a claim is paid as far
-/// as its row reaches and is never a collection only.) No caller can take
-/// the second shape for the first: whoever reads the answer must say which
-/// it is.
+/// `setParams`. (Not `claim`: a claim is paid as far as its row reaches and
+/// is never a collection only. Not `toMargin` nor `toSpot`: a move pays
+/// between its sender's own rows and is never a collection only, so that
+/// a transaction that holds one beside its sender's own transfer is all or
+/// nothing; each answers nothing.) No caller can take the second shape
+/// for the first: whoever reads the answer must say which it is.
 #[derive(
     Debug,
     Clone,
@@ -1596,10 +1598,12 @@ pub mod service {
         }
     }
 
-    /// A move into or out of the sender's margin row of a market.
-    fn moved(which: crate::margin::Move, market: u32, token: u32, amount: u64) -> Outcome<()> {
-        let did = own(|w| crate::cover::moved(w, which, market, token, amount));
-        said(did, |(), _| ())
+    /// A move into or out of the sender's margin row of a market. NEVER A
+    /// COLLECTION ONLY (`cover::done_or_refused`): done, or refused whole,
+    /// so that a transaction that holds a move beside its sender's own
+    /// transfer is all or nothing.
+    fn moved(which: crate::margin::Move, market: u32, token: u32, amount: u64) {
+        tried(|w| crate::cover::moved(w, which, market, token, amount))
     }
 
     fn pair(p: (u64, u64)) -> Pair {
@@ -1841,18 +1845,20 @@ pub mod service {
 
     /// Rule 12, margin part 2: `amount` of one of the market's two tokens
     /// from the sender's spot row into its margin row of the market. If
-    /// the token is the one it owes, it pays back.
+    /// the token is the one it owes, it pays back. (Never a collection
+    /// only: done, or refused.)
     #[action]
-    fn toMargin(market: u32, token: u32, amount: u64) -> Outcome<()> {
+    fn toMargin(market: u32, token: u32, amount: u64) {
         moved(crate::margin::Move::ToMargin, market, token, amount)
     }
 
     /// From the sender's margin row of the market to its spot row; refused
     /// `collateral in use` where what is left would not back what it owes.
     /// (To the sender's own balance there is no action: from the spot row
-    /// its own transfer takes the funds out.)
+    /// its own transfer takes the funds out.) Never a collection only:
+    /// done, or refused.
     #[action]
-    fn toSpot(market: u32, token: u32, amount: u64) -> Outcome<()> {
+    fn toSpot(market: u32, token: u32, amount: u64) {
         moved(crate::margin::Move::ToSpot, market, token, amount)
     }
 }

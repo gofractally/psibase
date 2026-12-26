@@ -275,8 +275,8 @@ impl Run {
                         _ => w.toSpot(m, t, a),
                     }
                 };
-                let result = said(&r, |()| Value::Null);
-                b.done(r.trace, result)
+                // (A move answers nothing: it is never a collection only.)
+                b.done(r.trace, Value::Null)
             }
             // "reject": strangers' deposits into the sender's own balance fail.
             "tokens.setReject" => {

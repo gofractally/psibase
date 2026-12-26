@@ -1646,7 +1646,45 @@ fn a_receipt_says_what_became_of_its_action_only_from_the_actions_own_answer() {
     );
 }
 
-/// COLLECTED, NOT DONE (the owner's rule of 25 Dec): at the most one action
+/// AN ACTION OF ONE SHAPE IS DONE ONCE ITS TRANSACTION IS IN A BLOCK, and
+/// its receipt says so with no answer read: a claim, which the service
+/// pays as far as its row reaches and never accepts as a collection only.
+/// (An action of two shapes handed no answer says applied and no more: the
+/// test above.) So a view words it as done, never as "submitted".
+#[test]
+fn a_claim_in_a_block_is_done_with_no_answer_read() {
+    let mut host = two_markets();
+    let orders = host.open(ORDERS);
+    host.act("carol", limit(2, 1, 300_000, 51, 100)).unwrap();
+    host.intent("place_limit", ask(2, 500_000, 51, 100));
+    host.block();
+    let id = host.latest(&orders)["orders"][0]["id"].as_u64().unwrap();
+    host.act("bob", take(2, 0, 300_000, 1_000, 1)).unwrap();
+    host.block();
+    let receipt = host.intent("claim", psio::to_pssz(&(id,)));
+    assert_eq!(
+        (receipt.state.as_str(), receipt.outcome.as_deref()),
+        (state::APPLIED, Some(api::outcome::DONE)),
+        "{receipt:?}"
+    );
+}
+
+/// WHAT THE PLUGIN DOES ITSELF, with nothing sent to the chain, IS DONE
+/// WHEN IT SAYS APPLIED: the leave to read the wallet, asked of the
+/// wallet's plugin and given.
+#[test]
+fn the_leave_to_read_the_wallet_is_done_with_no_answer_read() {
+    let mut host = newcomer();
+    host.wallet.read = Some(true);
+    let receipt = host.intent("request_read", psio::to_pssz(&()));
+    assert_eq!(
+        (receipt.state.as_str(), receipt.outcome.as_deref()),
+        (state::APPLIED, Some(api::outcome::DONE)),
+        "{receipt:?}"
+    );
+}
+
+/// COLLECTED, NOT DONE (settled 25 Dec): at the most one action
 /// may collect from covered borrowers, its payment still short, an action
 /// is accepted as a collection only. The model's own play of it
 /// (`cover-collect-for-payment`) on the played exchange, as far as the sale

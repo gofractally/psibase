@@ -346,7 +346,7 @@ pub enum LineAfter {
     /// The action WOULD BE DONE: the sender's line of the state it would leave (none:
     /// he would owe nothing).
     Line(Option<CoverLine>),
-    /// The action WOULD COLLECT ONLY (the owner, 25 Dec; `Run::at_the_limit`): at the
+    /// The action WOULD COLLECT ONLY (settled 25 Dec; `Run::at_the_limit`): at the
     /// most it may collect it would be accepted as a collection only, handing over for
     /// this many positions now, at least one. NO LINE is answered: none is the line
     /// after what was asked, which would not be done.
@@ -1372,8 +1372,9 @@ impl Run {
         no(text::COLLECTING)
     }
 
-    /// AN ACTION AT THE MOST IT MAY COLLECT, its row still short (the owner, 25 Dec; ONE
-    /// PLACE, for every action that names a market but a claim; a cancel and a pool exit
+    /// AN ACTION AT THE MOST IT MAY COLLECT, its row still short (settled 25 Dec; ONE
+    /// PLACE, for every action that names a market but a claim and a move, which are
+    /// never a collection only, `Run::act`; a cancel and a pool exit
     /// among them): IT IS ACCEPTED AS A COLLECTION ONLY. `stood`: the action as the
     /// books stood before its collection and its own effect, the market's clock step made
     /// (a cancel makes none of its own). `said`: what the action was refused with;

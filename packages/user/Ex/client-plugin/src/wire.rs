@@ -117,8 +117,8 @@ pub struct Entered {
     pub levels: u32,
 }
 
-/// THE ONE PLACE A RECEIPT LEARNS WHAT BECAME OF ITS ACTION (the owner's
-/// rule of the most one action may collect, 25 Dec). `applied`: the receipt
+/// THE ONE PLACE A RECEIPT LEARNS WHAT BECAME OF ITS ACTION (the rule of
+/// the most one action may collect, settled 25 Dec). `applied`: the receipt
 /// of a transaction that is in a block. `answer`: what the host hands of
 /// the plugin's own action the rule serves, as its library's
 /// `Applied::answer::<Outcome<T>>(k)` gives it:

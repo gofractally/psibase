@@ -289,7 +289,7 @@ pub enum Answer {
     Enter(EnterResult),
     Place(PlaceResult),
     Take(TakeResult),
-    /// COLLECTED, NOT DONE (the owner, 25 Dec; `Run::at_the_limit`): the action came to
+    /// COLLECTED, NOT DONE (settled 25 Dec; `Run::at_the_limit`): the action came to
     /// the most one action may collect with its own payment still short. It is accepted
     /// AS A COLLECTION ONLY: it handed over for this many positions, at least one, and
     /// did nothing else of what was asked. The same action sent again gets further.
@@ -963,7 +963,17 @@ impl Run {
             // (A claim is never at the limit: it is paid as far as its row reaches and
             // keeps what it collected, `Run::claim_pays`; with nothing collected and
             // nothing to pay it is refused there.)
-            Err(said) if !matches!(action, Action::Claim { .. }) => {
+            // NOR IS A MOVE into or out of a margin account, BY CONSTRUCTION (settled
+            // 25 Dec): it pays between its sender's own rows, never from the pool's; and
+            // it may stand in one transaction beside its sender's own transfer (a deposit
+            // moved on, a withdrawal from margin), which must not go alone. Its refusal
+            // stays a refusal, and the transaction is all or nothing.
+            Err(said)
+                if !matches!(
+                    action,
+                    Action::Claim { .. } | Action::ToMargin { .. } | Action::ToSpot { .. }
+                ) =>
+            {
                 self.at_the_limit(stood, mk, said)
             }
             done => done,

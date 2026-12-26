@@ -1581,8 +1581,8 @@ the new ones are written.
 The rule of 22 Dec ("at the most an action may collect, its payment still short, it is
 refused whole") is turned round, as in the model (its notes, the section of 25 Dec). ONE
 PLACE in the service, `cover::at_the_limit`, for every action that names a market but
-`claim`: `enterPool`, `enterInProportion`, `exitPool`, `placeLimit`, `cancel`, `cancelAll`,
-`take`, `poke`, `setParams`, `toMargin`, `toSpot`.
+`claim` and the two moves: `enterPool`, `enterInProportion`, `exitPool`, `placeLimit`,
+`cancel`, `cancelAll`, `take`, `poke`, `setParams`.
 
 - THE RULE. An action whose payment the pool's row cannot make, after it has handed over for
   as many covered borrowers as one action may (`collectMost`, 64 at the most), is ACCEPTED AS
@@ -1595,6 +1595,17 @@ PLACE in the service, `cover::at_the_limit`, for every action that names a marke
   accepted collection has always handed over for at least one.
 - NOT TOUCHED: `claim` (paid as far as its row reaches), and the refusal `pool is lent out`
   (the pool's row is short for another reason than borrowers not yet handed over for).
+- A MOVE IS NEVER A COLLECTION ONLY, BY CONSTRUCTION (settled 25 Dec). `toMargin` and
+  `toSpot` are DONE, OR REFUSED: they go the way a claim goes (`cover::done_or_refused`,
+  where `at_the_limit` is not asked, so the type of what they answer has no second shape),
+  and each answers nothing, as before this series. WHY: a move pays between its sender's own
+  rows and never from the pool's, so nothing of it comes to the most; and a move may stand
+  in ONE transaction beside the sender's own transfer (the client's deposit and then
+  `toMargin`; `toSpot` and then the transfer out). Were a move ever accepted as a collection
+  only, the transfer beside it would still go, alone. A transaction of several steps is all
+  or nothing. `poke` and `setParams` stay served: each stands alone in its transaction. NO
+  TEST HOLDS that a move is not served at the limit: no play brings a move to the most, so
+  such a test would have no fault to catch.
 - THE ANSWER. Each of those actions answers `Outcome<T>`, pssz, one type of two shapes:
   `Done(T)` with what the action answered before (`()` where it answered nothing), or
   `Collected(u32)` with the number handed over for. No caller can take the second for the

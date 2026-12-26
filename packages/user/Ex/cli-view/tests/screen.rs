@@ -24,7 +24,8 @@ struct Open {
     /// How many intents the view asked of its plugin.
     asked: usize,
     /// THE PLUGIN IS HANDED ITS ACTIONS' ANSWERS (the played host's stand-in, `Host::handed`): a receipt says
-    /// what the action's own answer says became of it. Off: it is handed none, as on the host of today.
+    /// what the action's own answer says became of it. ON, as on the host this view is made for. Off: it is
+    /// handed none, and the receipt of an action of two shapes says applied and no more.
     handed: bool,
 }
 
@@ -44,7 +45,7 @@ impl Open {
             watches: Vec::new(),
             opened: Vec::new(),
             asked: 0,
-            handed: false,
+            handed: true,
         };
         open.model.signed_in(user);
         open.sync();
@@ -4051,7 +4052,7 @@ fn a_line_given_the_name_wallet_has_no_destination() {
     );
 }
 
-/// COLLECTED, NOT DONE (the owner's rule of 25 Dec). At the most one action
+/// COLLECTED, NOT DONE (settled 25 Dec). At the most one action
 /// may collect from covered borrowers, its payment still short, an order is
 /// accepted as a collection only. The model's own play of it
 /// (`cover-collect-for-payment`) as far as the sale its vector says is a
@@ -4071,7 +4072,6 @@ fn an_order_that_only_collected_says_so_keeps_what_was_typed_and_enter_sends_it_
     let collected = |step: &serde_json::Value| step["expect"]["result"]["collected"].is_number();
     let host = Host::played("cover-collect-for-payment", collected, "dave");
     let mut open = Open::over(host, "dave");
-    open.handed = true;
     open.keys("Enter s t").typed("1").press("Tab").typed("0.01");
 
     open.press("Enter");
@@ -4168,5 +4168,137 @@ fn a_collection_only_is_said_by_what_was_asked_and_an_unread_result_as_neither()
             "2",
             "15"
         )
+    );
+}
+
+// APPLIED, AND NO ANSWER HANDED. A word shown says only what the view knows: with the action's own answer,
+// what was done ("Order placed", "Order cancelled": the tests above, `Open::handed` on); with none handed
+// (`Open::handed` off: the plugin is handed no answer of its actions, as on a node whose reply carries none),
+// that the transaction went through and nothing of its effect, by what was asked. What became of it is what
+// the lists then show.
+
+/// An order from the form: "Order submitted", never "Order placed".
+#[test]
+fn an_order_with_no_answer_handed_is_said_as_submitted_and_never_as_placed() {
+    let mut open = Open::new();
+    open.handed = false;
+    open.keys("Enter b").typed("1.5").press("Tab").typed("19");
+    open.press("Enter");
+    assert_eq!(
+        (open.sent(), open.model.message.as_str()),
+        (vec!["placeLimit".to_string()], "Order submitted")
+    );
+}
+
+/// An order's own cancel: "Cancel submitted", never "Order cancelled".
+#[test]
+fn a_cancel_with_no_answer_handed_is_said_as_submitted_and_never_as_cancelled() {
+    let mut open = Open::new();
+    open.handed = false;
+    open.host
+        .act("alice", limit(1, 0, 1_000, 150, 100))
+        .unwrap();
+    open.block().press("2").press("c");
+    assert_eq!(
+        (open.sent(), open.model.message.as_str()),
+        (vec!["cancel".to_string()], "Cancel submitted")
+    );
+}
+
+/// Alice's 33 orders in market 1 (one more than a "cancel all" cancels) and one in market 2; the Orders
+/// screen, one of market 1 chosen, and "cancel all" sent with no answer handed.
+fn a_cancel_all_sent_with_no_answer_handed() -> Open {
+    let mut open = two_markets();
+    open.handed = false;
+    open.host.act("alice", limit(2, 0, 1_000, 40, 100)).unwrap();
+    for _ in 0..33 {
+        open.host
+            .act("alice", limit(1, 0, 1_000, 150, 100))
+            .unwrap();
+    }
+    open.block().press("2");
+    choose(&mut open, 1);
+    open.keys("C Enter");
+    open
+}
+
+/// A "cancel all": "Cancel submitted", never that all were cancelled.
+#[test]
+fn a_cancel_all_with_no_answer_handed_is_said_as_submitted() {
+    let open = a_cancel_all_sent_with_no_answer_handed();
+    assert_eq!(
+        (open.sent(), open.model.message.as_str()),
+        (vec!["cancelAll".to_string()], "Cancel submitted")
+    );
+}
+
+/// A "cancel all" that is not known to be done says NOTHING OF ORDERS STILL OPEN: the note that more are open
+/// (the receipt's `more`, which the plugin reads itself) is of a cancel that was done. The one order left is
+/// in the list, as the chain says it.
+#[test]
+fn a_cancel_all_with_no_answer_handed_says_nothing_of_orders_left() {
+    let mut open = a_cancel_all_sent_with_no_answer_handed();
+    open.block();
+    choose(&mut open, 1);
+    assert_eq!(
+        (
+            open_in(&open, "alice", 1),
+            open.text().contains(model::MORE_OPEN)
+        ),
+        (1, false),
+        "{}",
+        open.text()
+    );
+}
+
+/// THE WORDS, by what was asked: one pattern, and none of them a word of a thing done.
+#[test]
+fn what_is_said_with_no_answer_handed_is_by_what_was_asked() {
+    let order = api::OrderInput {
+        market: 1,
+        mode: "SPOT".into(),
+        side: "SELL".into(),
+        amount: 1,
+        limit: api::RatioInput { quote: 1, base: 1 },
+        kind: "STANDARD".into(),
+        expires: None,
+        auto: false,
+    };
+    let take = Ask::Take {
+        market: 1,
+        side: "SELL".into(),
+        amount: 1,
+        worst_price: api::RatioInput { quote: 1, base: 1 },
+        at_least: 0,
+    };
+    let enter = Ask::EnterPool {
+        market: 1,
+        base: 1,
+        quote: 1,
+        at_least: 1,
+    };
+    let exit = Ask::ExitPool {
+        market: 1,
+        shares: 1,
+    };
+    assert_eq!(
+        [
+            Ask::PlaceLimit(order).submitted(),
+            take.submitted(),
+            Ask::Cancel(7).submitted(),
+            Ask::CancelAll(1).submitted(),
+            enter.submitted(),
+            exit.submitted(),
+            Ask::Claim(7).submitted(),
+        ],
+        [
+            "Order submitted",
+            "Order submitted",
+            "Cancel submitted",
+            "Cancel submitted",
+            "Pool entry submitted",
+            "Pool exit submitted",
+            "Submitted",
+        ]
     );
 }

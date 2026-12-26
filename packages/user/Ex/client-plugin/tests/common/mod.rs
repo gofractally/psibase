@@ -1191,9 +1191,7 @@ impl Host {
             "take" => wire::receipt(said, self.answer::<Outcome<Taken>>(0)),
             "place_limit" => wire::receipt(said, self.answer::<Outcome<Placed>>(0)),
             "enter_pool" => wire::receipt(said, self.answer::<Outcome<Entered>>(0)),
-            "cancel" | "exit_pool" | "to_margin" | "to_spot" => {
-                wire::receipt(said, self.answer::<Outcome<()>>(0))
-            }
+            "cancel" | "exit_pool" => wire::receipt(said, self.answer::<Outcome<()>>(0)),
             "cancel_all" => {
                 let made = wire::receipt(said, self.answer::<Outcome<CancelledAll>>(0));
                 let done = made.state == ex_client_plugin::api::state::APPLIED;
@@ -2146,9 +2144,10 @@ pub fn model_action(method: &str, data: &[u8]) -> Result<Action, String> {
 }
 
 /// WHAT AN ACTION OF THE EXCHANGE ANSWERED, AS THE SERVICE PACKS IT, from what the model answered of it:
-/// every action that names a market but a claim answers `Outcome<T>` (done with its own answer, or a
-/// collection only with its count); `claim`, `open` and the rest answer nothing of what became of them
-/// (no bytes; `createMarket`'s number is not read by the plugin and is left out here).
+/// every action that names a market but a claim and a move into or out of a margin account answers
+/// `Outcome<T>` (done with its own answer, or a collection only with its count); `claim`, the moves,
+/// `open` and the rest answer nothing of what became of them (no bytes; `createMarket`'s number is not
+/// read by the plugin and is left out here).
 pub fn packed_answer(action: &Action, out: &ex_model::Outcome) -> Vec<u8> {
     use ex_client_plugin::wire::{
         CancelledAll, Entered, Outcome as Said, Packed, Pair as WPair, Placed, PriceW, Taken,
@@ -2228,10 +2227,7 @@ pub fn packed_answer(action: &Action, out: &ex_model::Outcome) -> Vec<u8> {
             };
             said(out, done)
         }
-        Action::Cancel { .. }
-        | Action::ExitPool { .. }
-        | Action::ToMargin { .. }
-        | Action::ToSpot { .. } => said(out, Some(())),
+        Action::Cancel { .. } | Action::ExitPool { .. } => said(out, Some(())),
         _ => Vec::new(),
     }
 }

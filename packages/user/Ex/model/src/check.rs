@@ -188,7 +188,7 @@ pub fn check_step(
     {
         return fail("4b: a read changed something, sent a transfer or an event".into());
     }
-    // COLLECTED, NOT DONE (the owner, 25 Dec): an action at the most it may collect is
+    // COLLECTED, NOT DONE (settled 25 Dec): an action at the most it may collect is
     // accepted as a collection only. Nothing of what was asked is there to be checked.
     let collected = match out.result {
         Answer::Collected(n) => Some(n),
@@ -571,7 +571,7 @@ fn entered_in_proportion(
     Ok(())
 }
 
-/// COLLECTED, NOT DONE (the owner, 25 Dec; `Run::at_the_limit`): what must hold of an
+/// COLLECTED, NOT DONE (settled 25 Dec; `Run::at_the_limit`): what must hold of an
 /// action accepted AS A COLLECTION ONLY, whatever was asked. It says for how many
 /// positions it handed over, AT LEAST ONE (a collection of nothing is a refusal). Every
 /// transfer of it is a cover's own (a hand-over, and what the pool's row then pays the

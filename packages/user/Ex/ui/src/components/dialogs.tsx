@@ -11,7 +11,7 @@ import { amount as show, fieldText, marketPrice, parseAmount, pct, pow10, trim, 
 import { pairFill, sharesWorth } from "../lib/pool";
 import { baseFloor, fit, rank } from "../lib/price";
 import { useKept, useLive } from "../lib/use";
-import { type Sheet, WHILE_ANY_DEVICE, type Within, noBalances, prices, tokenLabel, tokenShown, usePage, words } from "../view";
+import { type Asked, type Sheet, WHILE_ANY_DEVICE, type Within, noBalances, prices, tokenLabel, tokenShown, usePage, words } from "../view";
 import { Answer, type Answered, calmly, useUnread } from "./answer";
 import { Figure } from "./figure";
 import { EXPIRIES, dateTyped, expiryTime } from "./form";
@@ -66,6 +66,8 @@ const SheetSend = createContext<(answer: Promise<Answered | null>) => void>(() =
 function Frame(props: {
     title: ReactNode; ok: ReactNode; done: string; why?: Answered | null; disabled?: boolean; stay?: boolean; wide?: boolean; close: () => void;
     send: () => Promise<Receipt> | string | null; children: ReactNode; after?: () => void; escape?: () => boolean;
+    /** What kind of thing the sheet asks of the exchange (`Page.act`: what is said where the receipt does not say it was done). */
+    asked?: Asked;
 }) {
     const page = usePage();
     const ref = useRef<HTMLDialogElement>(null);
@@ -93,7 +95,7 @@ function Frame(props: {
         if (intent === null) return;
         if (typeof intent === "string") return setMsg(intent);
         setBusy(true);
-        const refused = await page.act(intent, props.done);
+        const refused = await page.act(intent, props.done, undefined, props.asked);
         setBusy(false);
         if (refused) return setMsg(refused);
         if (props.stay) return;
@@ -162,7 +164,7 @@ function EnterPool({ id, close, balances }: Common & { id: number }) {
     const enter = (r: PoolEntry): Promise<Receipt> => (r.refused ? Promise.resolve({ state: "REFUSED", id: null, refused: r.refused }) : hooks.enter_pool(id, base, quote, least(r.shares, settings.tolerance)));
     const send = () => (e ? enter(e) : first(hooks.pool_entry(id, base, quote)).then(enter));
     return (
-        <Frame title="Enter pool" ok="Enter" done="Entered pool" why={why} disabled={nothing} close={close} send={send}>
+        <Frame title="Enter pool" ok="Enter" done="Entered pool" asked="POOL_ENTRY" why={why} disabled={nothing} close={close} send={send}>
             <AmountField id="p-base" label={tokenLabel(m.base, page.markets, m)} unit={b} dec={m.base.precision} value={bt} set={setB} />
             <div className="sum"><Max id="p-bmax" label="Available" atoms={lost ? null : spot(m.base.id)} token={m.base} unit={b} set={setB} /></div>
             <AmountField id="p-quote" label={tokenLabel(m.quote, page.markets, m)} unit={q} dec={m.quote.precision} value={qt} set={setQ} />
@@ -197,7 +199,7 @@ function ExitPool({ id, close, balances }: Common & { id: number }) {
     // ONE grid, ex.css `.sum .both`: amount under amount, coin under coin, name under name, at every width.)
     const both = (of: { base: Quantity; quote: Quantity }) => <><Of><span className="amt">{px.base(of.base)}</span> {b}</Of> <span className="plus">+</span> <Of><span className="amt">{px.quote(of.quote)}</span> {q}</Of></>; // prettier-ignore
     return (
-        <Frame title="Exit pool" ok="Exit" done={features.stage2 ? "Exiting" : "Exited pool"} why={why} disabled={!shares} close={close} send={send}>
+        <Frame title="Exit pool" ok="Exit" done={features.stage2 ? "Exiting" : "Exited pool"} asked="POOL_EXIT" why={why} disabled={!shares} close={close} send={send}>
             <AmountField id="x-amt" label="Shares" unit="shares" dec={m.base.precision} value={text} set={setText} />
             <div className="sum">
                 <Max id="x-max" label="Your shares" atoms={lost ? null : mine} token={{ ...m.base, id: m.share_token }} unit="shares" set={setText} />
@@ -229,7 +231,7 @@ function SellShares({ id, close, balances }: Common & { id: number }) {
     const sell = (r: { refused: string | null }): Promise<Receipt> => (r.refused ? Promise.resolve({ state: "REFUSED", id: null, refused: r.refused }) : hooks.take(id, "SELL", amt, worst, 0n));
     const send = () => (q ? sell(q) : first(hooks.quote({ market: id, mode: "SPOT", side: "SELL", amount: amt, limit: worst, kind: "STANDARD", expires: null, auto: false }, 0n)).then(sell));
     return (
-        <Frame title={<>Sell {b}</>} ok="Sell" done="Sold" why={why} disabled={!amt} close={close} send={send} after={() => page.go(id)}>
+        <Frame title={<>Sell {b}</>} ok="Sell" done="Sold" asked="ORDER" why={why} disabled={!amt} close={close} send={send} after={() => page.go(id)}>
             <AmountField id="s-amt" label="Shares" unit="shares" dec={m.base.precision} value={text} set={setText} />
             <div className="sum">
                 <Max id="s-max" label="Your shares" atoms={lost ? null : mine} token={m.base} unit="shares" set={setText} />

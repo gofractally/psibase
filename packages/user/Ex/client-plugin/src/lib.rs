@@ -2513,7 +2513,9 @@ fn refusal(error: &Error) -> Receipt {
 }
 
 /// A move into or out of the person's margin account of a market: one
-/// action of the person's own press.
+/// action of the person's own press. It has ONE SHAPE: the service never
+/// accepts a move as a collection only (it pays between the person's own
+/// rows), so in a block it is done.
 async fn margin_move(
     method: &'static str,
     market: u32,
@@ -2522,7 +2524,7 @@ async fn margin_move(
 ) -> Result<Receipt> {
     own_view_only()?;
     signed_in()?;
-    Ok(submit::<()>(
+    Ok(submit_plain(
         vec![(method, psio::to_pssz(&(market, token, amount)))],
         Some(market),
     )
@@ -2630,7 +2632,8 @@ async fn sent(
 
 /// One transaction whose FIRST action is one the rule of the most an
 /// action may collect serves (every action that names a market but
-/// `claim`). `T`: what that action answers where it is done. Its receipt
+/// `claim` and the two moves). `T`: what that action answers where it is
+/// done. Its receipt
 /// says what the action's own answer says became of it ([`wire::receipt`]):
 /// applied is not done.
 async fn submit<T: wire::Packed>(actions: Vec<Act>, market: Option<u32>) -> Receipt {
@@ -2640,12 +2643,14 @@ async fn submit<T: wire::Packed>(actions: Vec<Act>, market: Option<u32>) -> Rece
     }
 }
 
-/// One transaction of an action that answers nothing of what became of it
-/// (`claim`, which is paid as far as its row reaches and is never a
-/// collection only; `createMarket`): applied is all its receipt says.
+/// One transaction of actions that have ONE SHAPE (`claim`, which is paid
+/// as far as its row reaches and is never a collection only; the moves
+/// `toMargin` and `toSpot`, which the service never accepts as one;
+/// `createMarket`): in a block, each did what it does, and its receipt
+/// says so with no answer read ([`Receipt::done`]).
 async fn submit_plain(actions: Vec<Act>, market: Option<u32>) -> Receipt {
     match sent(actions, market).await {
-        Ok((receipt, _)) => receipt,
+        Ok((receipt, _)) => receipt.done(),
         Err(refused) => refused,
     }
 }
@@ -2796,14 +2801,16 @@ async fn through_wallet(steps: Vec<Step>) -> Result<Receipt> {
         Ok(done) => {
             let block = done.block.as_ref().map(|b| b.number);
             applied(block, None).await;
-            // (No answer is read here. The only actions of the exchange such a transaction carries that the
-            // rule of the most an action may collect serves are the moves into and out of a margin account:
-            // each pays from the person's own row, never from a row covered borrowers owe, so none of them
-            // reaches that most.)
+            // ALL OR NOTHING, AND NO ANSWER IS NEEDED TO KNOW IT. Every action of the exchange such a
+            // transaction carries has ONE SHAPE (`open`, `createMarket`, and the moves into and out of a
+            // margin account, which the service never accepts as a collection only: a move beside the
+            // person's own transfer that did not move would leave the transfer to go alone). In a block,
+            // each did what it does, and so did the transfer.
             Receipt {
                 block,
                 ..Receipt::applied(done.id)
             }
+            .done()
         }
         Err(error) => refusal(&error),
     })
@@ -2883,7 +2890,7 @@ impl ApiHandler for Ex {
                     wallet_lists().await;
                 }
                 announce();
-                Ok(Receipt::applied(""))
+                Ok(Receipt::applied("").done())
             }
             Ok(_) => Ok(Receipt::refused("declined")),
             Err(error) => wallet_said(error),
@@ -3167,7 +3174,7 @@ impl ApiHandler for Ex {
         keep_watch();
         wake();
         announce();
-        Ok(Receipt::applied(""))
+        Ok(Receipt::applied("").done())
     }
 
     async fn place_stop(&self, stop: StopInput) -> Result<Receipt> {
@@ -3229,7 +3236,7 @@ impl ApiHandler for Ex {
         drop(w);
         keep_watch();
         announce();
-        Ok(Receipt::applied(id))
+        Ok(Receipt::applied(id).done())
     }
 
     async fn cancel_stop(&self, id: String) -> Result<Receipt> {
@@ -3252,7 +3259,7 @@ impl ApiHandler for Ex {
         Table::<StopRec>::new().put(&record).await?;
         keep_watch();
         announce();
-        Ok(Receipt::applied(id))
+        Ok(Receipt::applied(id).done())
     }
 
     async fn tick(&self) -> Result<bool> {

@@ -3543,38 +3543,74 @@ WHAT NO TEST TELLS APART:
 
 THE SERVICE'S RULE. At the most one action may collect from covered
 borrowers (`collectMost`), its payment still short, an action that is
-not a claim is accepted AS A COLLECTION ONLY: it keeps its market's
-clock step and the hand-overs it made, does nothing else of what was
-asked, and ANSWERS so. Every such action answers `Outcome<T>`:
+not a claim nor a move is accepted AS A COLLECTION ONLY: it keeps its
+market's clock step and the hand-overs it made, does nothing else of
+what was asked, and ANSWERS so. Every such action answers `Outcome<T>`:
 `Done(T)` with the answer it had before, or `Collected(n)`, n at least
 1. With nobody to hand over for it is refused whole, as before. The
-transaction is in a block either way.
+transaction is in a block either way. So the service's actions are of
+two sorts for the plugin:
+
+- TWO SHAPES (of those the plugin sends: `placeLimit`, `take`,
+  `cancel`, `cancelAll`, `enterPool`, `exitPool`): only the action's
+  own answer says whether what was asked was done. The plugin sends
+  each as the first action of a transaction of its own (`submit::<T>`).
+- ONE SHAPE (`claim`, `createMarket`, `open`, and the moves `toMargin`
+  and `toSpot`): done, or the whole transaction is refused. The service
+  never accepts a move as a collection only (its notes, the section of
+  25 Dec), so a transaction that holds a move beside the person's own
+  transfer (`through_wallet`: a deposit and then `toMargin`; `toSpot`
+  and then the transfer out) is all or nothing.
 
 WHAT THE PLUGIN SAYS OF IT (`api::Receipt`):
 
 - `state` gains `COLLECTED`, with `collected` (for how many it handed
   over). No reader of `state` takes it for applied.
-- `outcome`, of an APPLIED receipt: `DONE` (the action's own answer
-  says so); `UNREAD` (an answer was handed that is not what the action
-  answers: nothing is said of what became of it); absent: NO ANSWER WAS
-  HANDED, and "applied" is all that is known.
-- ONE function makes it, `wire::receipt(applied, answer)`, from what
-  the host library's `Applied::answer::<wire::Outcome<T>>(k)` gives:
-  `Ok(Some(..))`, `Ok(None)`, `Err`.
+- `outcome`, of an APPLIED receipt: `DONE`: IT IS KNOWN that what was
+  asked was done. For an action of two shapes that is its own answer;
+  for an action of one shape, that its transaction is in a block
+  (`submit_plain`, `through_wallet`); for an intent that sends nothing
+  (an expiry, a stop, the leave to read the wallet), that the plugin
+  did it itself. `UNREAD`: an answer was handed that is not what the
+  action answers, and nothing is said of what became of it. ABSENT: an
+  action of two shapes whose ANSWER WAS NOT HANDED; "applied" is all
+  that is known.
+- ONE function makes the receipt of a two-shape action,
+  `wire::receipt(applied, answer)`, from what the host library's
+  `Applied::answer::<wire::Outcome<T>>(k)` gives: `Ok(Some(..))`,
+  `Ok(None)`, `Err`.
 
 UNTIL THE HOST HANDS A PLUGIN ITS ACTIONS' ANSWERS THE PLUGIN IS HANDED
 NONE. `lib.rs::handed` is the one line that waits (its body becomes
-`done.answer::<wire::Outcome<T>>(k)`; nothing else changes), and every
-applied receipt says "applied" and no more. On this base a view cannot
-tell a collection only from an action that was done: its lists show
-that nothing of what was asked changed.
+`done.answer::<wire::Outcome<T>>(k)`; nothing else changes), and the
+applied receipt of every two-shape action says "applied" and no more.
+On this base a view cannot tell a collection only from an action that
+was done: its lists show that nothing of what was asked changed.
 
-WHAT THE VIEWS SAY of a `COLLECTED` receipt, the page and the terminal
-in the same words: "Collected from N covered borrowers. Your order was
-not placed: send it again." (an order), "... Your request did not go
-through: send it again." (anything else); said as a thing that did not
-happen, and the form keeps what was typed. Of `UNREAD`: "Sent. The
-result could not be read: check your orders and balances."
+WHAT THE VIEWS SAY, the page and the terminal in the same words. THE
+RULE: a word shown to a trader says only what the view knows.
+
+- `APPLIED` with `DONE`: the word of what was done, as before ("Order
+  placed", "Cancelled", ...).
+- `APPLIED` with NO OUTCOME: that it was sent, and nothing of its
+  effect, by what was asked: "Order submitted", "Cancel submitted",
+  "Transfer submitted", "Pool entry submitted", "Pool exit submitted",
+  and "Submitted" for anything else. Never "placed", "cancelled",
+  "done", nor a figure of an outcome; a cancel of every order does not
+  say that more are left. The form is cleared as after any applied
+  send; what became of it is what the live rows show (the order among
+  the open orders, the line in History).
+- `COLLECTED`: "Collected from N covered borrowers. Your order was not
+  placed: send it again." (an order), "... Your request did not go
+  through: send it again." (anything else); said as a thing that did
+  not happen, and the form keeps what was typed.
+- `UNREAD`: "Sent. The result could not be read: check your orders and
+  balances."
+
+The exchange's plugin opens every transaction of its own, those through
+the wallet too (the wallet's plugin only adds the person's transfer),
+so a trader meets "submitted" only where the node's reply carried no
+answers.
 
 WHAT IS NOT BUILT:
 
@@ -3584,14 +3620,12 @@ WHAT IS NOT BUILT:
   service's read `coverLineAfter` says it; the plugin asks no read for
   a preview.)
 - The stops and the expiries the plugin sends by itself
-  (`send_permitted`) take an applied transaction for done. Once answers
-  are handed they are to read the outcome too.
+  (`send_permitted`), and a reached stop sent by a press, take an
+  applied transaction for done: one that only collected is counted as
+  done and is not sent again by itself. Once answers are handed they
+  are to read the outcome too.
 - `cancel_all`'s `more` is still the plugin's own read (12); it comes
   from the action's answer once answers are handed.
-- A transaction through the wallet (a deposit and then `toMargin`;
-  `toSpot` and then a withdrawal) reads no answer: a move pays from the
-  person's own rows and does not come to the most an action may
-  collect. That is reasoning; no test holds it.
 
 TESTS. `tests/intents.rs`:
 `a_receipt_says_what_became_of_its_action_only_from_the_actions_own_answer`
@@ -3605,6 +3639,23 @@ for the host's `Applied.answers`, kept in one place
 served action answers are read by the plugin's wire types and passed
 through `wire::receipt`, at every such action of every chain test
 (`tests/src/bench.rs`, `plugin_reads`).
+
+DONE WITH NO ANSWER READ, each in a test named `..._with_no_answer_read`:
+a claim and the leave to read the wallet (`tests/intents.rs`); a move
+alone, and the four transactions made with the wallet (a deposit, a
+deposit into a margin account, a withdrawal from one, a withdrawal;
+`tests/margin.rs`); an expiry, a stop placed, a stop cancelled
+(`tests/auto.rs`). THE WORDS OF "NO ANSWER HANDED": the terminal view's
+five tests named `..._with_no_answer_handed_...`
+(`cli-view/tests/screen.rs`, `Open::handed` off); the page's ten tests
+named "... does not say what became ..." (`ui/src/app.test.tsx`: both
+order forms, an order's Cancel, Cancel all, a transfer into margin, a
+pool entry, a pool exit, a sale of pool shares, a position's close, an
+order's Collect), on the played hooks' `unanswered` control
+(`ui/src/hooks-dummy.test.ts`). (From THIS plugin a transfer and a
+collect always say `DONE`: "Transfer submitted" and "Submitted" are the
+views' rule kept whole, for a receipt that says no outcome, and are met
+with this plugin by no action.)
 
 PLANTED, each run and put back, each red at an assertion of its own:
 
@@ -3624,4 +3675,17 @@ PLANTED, each run and put back, each red at an assertion of its own:
   form and an order's Cancel each say done); a form that clears; one
   borrower worded as many; the `UNREAD` words not said; the receipt's
   count, `DONE`, or `UNREAD` not handed on by the mapping; a count that
-  was not said handed on.
+  was not said handed on;
+- done with no answer read, in the plugin: `submit_plain` says applied
+  and no more (the claim, the moves); `through_wallet` says applied and
+  no more (the four transactions with the wallet); each of the four
+  intents that send nothing says applied and no more;
+- the words of "no answer handed", in the terminal view: a receipt with
+  no outcome is worded as done (an order "Order placed", a cancel "Order
+  cancelled", a cancel of all "Orders cancelled"); the note that more
+  orders are open is said of a cancel of all not known to be done; every
+  ask is worded as an order;
+- and on the page: the caller's done word is said without `DONE` (nine
+  of the ten tests; the Collect then says "Collected"); the word does
+  not go by what was asked (every one "Submitted"); the played hooks
+  never say `DONE`, never stop being unanswered, or ignore the control.

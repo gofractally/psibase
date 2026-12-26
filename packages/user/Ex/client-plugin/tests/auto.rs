@@ -1078,3 +1078,44 @@ fn a_time_beyond_the_hosts_longest_sleep_is_waited_for_one_sleep_at_a_time_that_
     );
     assert!(host.reads_taken().is_empty());
 }
+
+// WHAT THE PLUGIN DOES ITSELF, with nothing sent to the chain, IS DONE WHEN IT SAYS APPLIED: its receipt says
+// so (`outcome` DONE) with no answer of the chain to read, and a view words it as done, never as "submitted".
+
+/// An order's time, set on this device.
+#[test]
+fn an_expiry_set_on_this_device_is_done_with_no_answer_read() {
+    let mut host = Host::with_market();
+    let (_, id, expires) = placed(&mut host, true);
+    let receipt = host.intent("set_expiry", psio::to_pssz(&(id, Some(expires), false)));
+    assert_eq!(
+        (receipt.state.as_str(), receipt.outcome.as_deref()),
+        (state::APPLIED, Some(api::outcome::DONE)),
+        "{receipt:?}"
+    );
+}
+
+/// A stop, kept on this device.
+#[test]
+fn a_stop_placed_on_this_device_is_done_with_no_answer_read() {
+    let mut host = Host::with_market();
+    let receipt = host.intent("place_stop", stop_input(false));
+    assert_eq!(
+        (receipt.state.as_str(), receipt.outcome.as_deref()),
+        (state::APPLIED, Some(api::outcome::DONE)),
+        "{receipt:?}"
+    );
+}
+
+/// A stop of this device, cancelled.
+#[test]
+fn a_stop_cancelled_on_this_device_is_done_with_no_answer_read() {
+    let mut host = Host::with_market();
+    let id = host.intent("place_stop", stop_input(false)).id.unwrap();
+    let receipt = host.intent("cancel_stop", psio::to_pssz(&(id,)));
+    assert_eq!(
+        (receipt.state.as_str(), receipt.outcome.as_deref()),
+        (state::APPLIED, Some(api::outcome::DONE)),
+        "{receipt:?}"
+    );
+}
