@@ -243,7 +243,22 @@ pub enum PushAnswer {
     /// node's time, or is too far from, or the node holds nothing for
     /// this request. Nothing was run and nothing is applied.
     NotTried(String),
+    /// The node did NOT look at it BECAUSE THE REQUEST HAD NO ACCOUNT'S
+    /// SESSION that the node takes: it was pushed for a block (`after`)
+    /// above the node's head, and a node holds a transaction for a later
+    /// block only for an account's session. Nothing was run and nothing is
+    /// applied. The node's own words. It is told from every other "not
+    /// tried" BY THE STATUS (401) AND BY HOW THE SENTENCE BEGINS, and by
+    /// nothing else of the sentence. This client names a block only with a
+    /// token and somebody signed in, so to a push of its own this is the
+    /// node's word that it does not take that token: the sign-in's matter,
+    /// not the transaction's.
+    NoSession(String),
 }
+
+/// The status of "not tried, for want of a session"
+/// ([`PushAnswer::NoSession`]).
+const NO_SESSION: u16 = 401;
 
 /// Where a transaction is pushed: answered when it is in a published
 /// block; and, with `after`, tried by the node only at that block or later.
@@ -356,7 +371,7 @@ pub fn refused_query(status: u16, words: &str) -> String {
 
 /// What the browser's host says where the node answers a plugin's query
 /// 401 or 403 (the Supervisor's `send`), after the kind `not-signed-in`.
-const SIGN_IN_NOT_TAKEN: &str = "the network no longer takes this sign-in";
+pub const SIGN_IN_NOT_TAKEN: &str = "the network no longer takes this sign-in";
 
 /// How a client plugin is told that the network no longer takes the
 /// sign-in its request was made with: `not-signed-in`, in the browser
@@ -1214,6 +1229,8 @@ impl Node {
     /// this client has already seen is not trial-run against an older
     /// head. A node that does not get there in time says so
     /// (`PushAnswer::NotTried`): nothing was looked at, nothing is applied.
+    /// A node that holds none for this request, because it takes no
+    /// account's session from it, says that (`PushAnswer::NoSession`).
     ///
     /// An error is "sent, and it is not known what became of it": the
     /// node ended the wait itself (`ended_by_the_node`), refused in some
@@ -1234,7 +1251,10 @@ impl Node {
         if !status.is_success() {
             let text = reply.text().await.unwrap_or_default();
             if let Some(words) = not_tried(status.as_u16(), &text) {
-                return Ok(PushAnswer::NotTried(words));
+                return Ok(match status.as_u16() {
+                    NO_SESSION => PushAnswer::NoSession(words),
+                    _ => PushAnswer::NotTried(words),
+                });
             }
             if let Some(words) = ended_by_the_node(text.as_bytes()) {
                 bail!("{words} ({status})");
@@ -2580,8 +2600,8 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
         let (node, seen) = node_answering("409 Conflict", said).await;
         match node.push(vec![1, 2, 3], Some(70)).await.unwrap() {
             PushAnswer::NotTried(words) => assert_eq!(words, said),
-            PushAnswer::Answered(_) | PushAnswer::Refused(_) => {
-                panic!("a 409 is not an answer about the transaction")
+            PushAnswer::Answered(_) | PushAnswer::Refused(_) | PushAnswer::NoSession(_) => {
+                panic!("a 409 is not an answer about the transaction, nor about a session")
             }
         }
         assert_eq!(
