@@ -1947,11 +1947,23 @@ fn the_worked_examples_of_the_write_up() {
             .collect()
     };
     // The cases with the root of the deployment tree are headers a record
-    // can hold. The seven without it are the codec's cases (the bytes
-    // hashed and the id are as the file says) and no record's: a header
-    // without the root is refused where a record's header is read.
+    // can hold. The seven without it are the codec's cases and no
+    // record's: the bytes a record would hold are the bytes hashed, as the
+    // file says, and a header without the root is refused where a
+    // record's header is read, so no id is read from one here. (That the
+    // id of each of the seven is the file's is held where the codec is,
+    // psinode-net `tests/block_header_v2.rs`,
+    // `headers_and_their_ids_are_as_the_vectors_say`.)
+    //
+    // Each of the seven WITH a root put on is a header a record can hold,
+    // and is read back from a record's bytes member for member, with the
+    // id of the header it was made from: `previousDelta` is kept in the
+    // four that have one, `newConsensus` in the three that have one, and
+    // `authCode`, which no record holds, is absent.
     let mut with_delta = 0;
     let mut without_root = 0;
+    let mut delta_kept = 0;
+    let mut consensus_kept = 0;
     for case in vectors["cases"].as_array().unwrap() {
         let name = case["name"].as_str().unwrap();
         let header: BlockHeader =
@@ -1968,8 +1980,21 @@ fn the_worked_examples_of_the_write_up() {
             "{name}: {refusal}"
         );
         without_root += 1;
+
+        let mut rooted = header.clone();
+        rooted.deploymentRoot = Some([0x44; 32]);
+        let read =
+            psinode_native::fork_db::read_light_header(&light_header_bytes(&rooted)).unwrap();
+        assert_eq!(read.blockId, psibase::block_id(&rooted), "{name}");
+        assert_ne!(read.blockId, psibase::block_id(&header), "{name}");
+        let mut without_code = rooted.clone();
+        without_code.authCode = None;
+        assert_eq!(read.header, without_code, "{name}");
+        delta_kept += usize::from(read.header.previousDelta.is_some());
+        consensus_kept += usize::from(read.header.newConsensus.is_some());
     }
     assert_eq!(without_root, 7);
+    assert_eq!((delta_kept, consensus_kept), (4, 3));
     let mut with_root = 0;
     for case in vectors["deploymentCases"].as_array().unwrap() {
         let name = case["name"].as_str().unwrap();

@@ -47,8 +47,9 @@
 //! a path of its files: they are the folder its CODE ENTRY of the kind
 //! `psibase::SITE_KIND` names, which the node keeps beside the account's
 //! code (native table 34) and commits to in every block header. The entry
-//! is written with `setcode.setEntry`, by the account; this service only
-//! reads it. `followEntry` makes the store hold the folder the entry names
+//! is written with `setcode.setEntry`, by the account or by a sender it
+//! gave its consent for exactly that entry; this service only reads it.
+//! `followEntry` makes the store hold the folder the entry names
 //! (the row `Published`), so that it stays whole whatever the account's
 //! files become. THE RULE, the one place it is decided being
 //! [`store::site_of`]:

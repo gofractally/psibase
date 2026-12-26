@@ -64,8 +64,8 @@ try {
     }));
     check('an account with no site gets the "nothing here yet" page (404)', first.status() === 404 && said.text.toLowerCase().includes("nothing here yet"), `${first.status()}`);
     check(`its "publish one here" leads to https://ipfs.${root}/@${none}/site/`, said.href === `https://ipfs.${root}/@${none}/site/` && said.link === "publish one here", said.href);
-    check('it says "Put an index.html in your site folder in Files and it is live at this address." and nothing of the Workshop',
-        said.shown && said.text.replace(/\s+/g, " ").includes("Put an index.html in your site folder in Files and it is live at this address.") && !said.text.includes("Workshop"), said.text.replace(/\s+/g, " ").slice(0, 300));
+    check('it says where the files are kept, that the folder is shown once it is published and how to publish, and nothing of the Workshop',
+        said.shown && said.text.replace(/\s+/g, " ").includes("Keep its files in your site folder in Files: the address opens the folder's index.html. The folder is shown at this address once it is published, with psibase files upload --to site or psibase files deploy.") && !said.text.includes("Workshop"), said.text.replace(/\s+/g, " ").slice(0, 300));
 } finally {
     await browser.close();
 }

@@ -553,7 +553,7 @@ fn bytes_that_are_not_exactly_a_packed_header_are_refused() {
     let file: Value = serde_json::from_str(&std::fs::read_to_string(path()).unwrap()).unwrap();
     let refused = file["refused"].as_array().unwrap();
     assert_eq!(refused.len(), 22);
-    let mut skipped = 0;
+    let mut skipped = Vec::new();
     let mut names = std::collections::BTreeSet::new();
     for form in refused {
         let name = form["name"].as_str().unwrap();
@@ -581,7 +581,7 @@ fn bytes_that_are_not_exactly_a_packed_header_are_refused() {
         // What makes it dangerous: a reader that skips reads the same
         // header from other bytes, whose hash is another.
         if form["aReaderThatSkipsReadsIt"].as_bool().unwrap() {
-            skipped += 1;
+            skipped.push(name);
             let read: BlockHeader = psio::from_pssz(&bytes).unwrap();
             assert_eq!(read, header, "{name}");
             assert_ne!(sha256(&bytes), sha256(&psio::to_pssz(&read)), "{name}");
@@ -592,8 +592,26 @@ fn bytes_that_are_not_exactly_a_packed_header_are_refused() {
     // The forms with a sixth place, which nobody knows, are the ones a
     // plain reader takes. A fifth place is that of deploymentRoot: such a
     // reader knows it and takes neither an empty one at the end nor one
-    // that is not 32 bytes.
-    assert_eq!(skipped, 10);
+    // that is not 32 bytes. WHICH ten is written here and not left to the
+    // file: the file's member is what a plain reader did when the file
+    // was made, and the loop above holds today's reader to the file. A
+    // plain reader that came to take other forms, with the file made
+    // again, would pass the loop; it does not pass this.
+    assert_eq!(
+        skipped,
+        [
+            "sixPlacesLastThreeEmpty",
+            "unknownSixthAfterAnEmptyFourth",
+            "unknownSixthHoldsANumber",
+            "unknownSixthHoldsBytes",
+            "unknownSixthHoldsANumberAfterDeltaSet",
+            "unknownSixthHoldsBytesAfterDeltaSet",
+            "unknownSixthAfterDeltaSet",
+            "sixthEmptyAfterDeltaSet",
+            "unknownSixthAfterDeploymentRoot",
+            "sixthEmptyAfterDeploymentRoot",
+        ]
+    );
 }
 
 /// What the rule costs on a block of 1,000 transactions (a transfer's

@@ -98,7 +98,9 @@ fn pages(chain: &Chain, who: AccountNumber, word: &str) -> Cid {
 
 /// THE RULE. Each half alone, in either order, publishes nothing; the two
 /// together publish exactly the folder the entry names; and where they
-/// differ the answer is of no folder at all.
+/// differ the answer is of no folder at all. The entry is the one of the
+/// kind `psibase::SITE_KIND`: an entry of another kind is no entry of
+/// pages, whatever it names.
 #[psibase::test_case(packages("Ipfs"))]
 fn an_accounts_pages_are_served_only_while_the_store_holds_as_published_what_its_entry_names(
     chain: psibase::Chain,
@@ -118,6 +120,26 @@ fn an_accounts_pages_are_served_only_while_the_store_holds_as_published_what_its
         (site_entry(&chain, alice), published(&chain, alice)),
         (None, None)
     );
+
+    // AN ENTRY OF ANOTHER KIND IS NO ENTRY OF PAGES. Her entry of the next
+    // kind names the very folder that is at the path: it publishes
+    // nothing, and a follow, hers or a stranger's, takes hold of nothing
+    // for it. (That entry stays for the rest of this test, beside the one
+    // of her pages and after that one is removed.)
+    setcode::Wrapper::push_from(&chain, alice)
+        .setEntry(alice, psibase::SITE_KIND + 1, one.digest)
+        .get()?;
+    chain.finish_block();
+    no_pages(&chain, "alice", "an entry of another kind names the folder");
+    follow(&chain, bob, alice).get()?;
+    follow(&chain, alice, alice).get()?;
+    chain.finish_block();
+    assert_eq!(
+        (site_entry(&chain, alice), published(&chain, alice)),
+        (None, None),
+        "an entry of another kind, followed"
+    );
+    no_pages(&chain, "alice", "an entry of another kind, followed");
 
     // THE ENTRY ALONE PUBLISHES NOTHING, though it names the very folder
     // that is at the path: the store holds nothing as published.
@@ -593,5 +615,96 @@ fn the_id_of_a_plugin_file_is_answered_from_what_is_published_and_from_no_path(
     follow(&chain, alice, alice).get()?;
     chain.finish_block();
     assert_eq!(asked(), id(wasm2));
+    Ok(())
+}
+
+/// A FOLDER WHOSE RELEASE HAS BEGUN IS NOT A FOLDER THE STORE HAS WHOLE,
+/// and the store does not take it as published. A folder of more names
+/// than one call lets go of is let go by its only holder: its release
+/// begins and is not done, so its row is still there and part of what it
+/// names is let go of already. An entry that names it publishes nothing:
+/// the follow is refused, whoever sends it, and takes no hold. The same
+/// folder stored whole again is published by the same follow.
+// FAULT: the follow takes any folder that has a row, so the store holds
+// as published, and serves, a folder part of which is being removed.
+#[psibase::test_case(packages("Ipfs"))]
+fn an_entry_that_names_a_folder_whose_release_has_begun_is_not_followed(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let (alice, bob) = people(&chain);
+    let a = Wrapper::push_from(&chain, alice);
+    // More names than one call's steps of releasing, all of one small
+    // file, and a front page.
+    const PAGE: &[u8] = b"<p>many</p>";
+    let many = crate::INLINE_STEPS as usize + 50;
+    let link = |bytes: &[u8]| core::file_link(&[(core::sha256(bytes), bytes.len() as u32)]).1;
+    let (page, file) = (store(&chain, alice, PAGE), store(&chain, alice, b"x"));
+    let mut list: Vec<(String, Cid, u64)> = (0..many)
+        .map(|i| (format!("f{i:04}"), file, link(b"x")))
+        .collect();
+    list.push(("index.html".to_string(), page, link(PAGE)));
+    let specs = core::build_folders(&list, &[]).unwrap();
+    let big = put_specs(&chain, alice, &specs);
+    chain.finish_block();
+    let row =
+        |chain: &Chain| folder(chain, &big).map(|f| (f.entries as usize, f.refs, f.releasing));
+    assert_eq!(
+        row(&chain),
+        Some((many + 1, 1, false)),
+        "stored whole, held by its uploader alone"
+    );
+
+    // ITS ONLY HOLDER LETS GO. The release begins in that action, and its
+    // steps do not reach the end of the folder: the row stays, marked.
+    a.unhold(vec![big.to_string()]).get()?;
+    chain.finish_block();
+    let begun = Some((many + 1, 0, true));
+    assert_eq!(row(&chain), begun, "its release has begun and is not done");
+
+    // HER ENTRY NAMES IT: nothing is published, and the follow is refused.
+    set_entry(&chain, alice, Some(&big));
+    chain.finish_block();
+    for sender in [alice, bob] {
+        let fault = refused(follow(&chain, sender, alice));
+        assert!(
+            fault.contains(crate::ENTRY_FOLDER_NOT_HELD),
+            "{sender}: {fault}"
+        );
+    }
+    chain.finish_block();
+    assert_eq!(published(&chain, alice), None);
+    assert_eq!(row(&chain), begun, "the refused follow took no hold of it");
+    assert_eq!(
+        front(&chain, "alice"),
+        not_published(crate::ENTRY_FOLDER_NOT_HELD)
+    );
+
+    // THE RELEASE ENDS: the folder is gone, and the follow is refused as
+    // for any hash the store has no folder of.
+    let mut calls = 0;
+    while a.collect(crate::INLINE_STEPS).get()? {
+        calls += 1;
+        assert!(calls < 16, "the release ends");
+    }
+    chain.finish_block();
+    assert_eq!(row(&chain), None);
+    assert!(refused(follow(&chain, bob, alice)).contains(crate::ENTRY_FOLDER_NOT_HELD));
+
+    // STORED WHOLE AGAIN (its files first: they went with the folder that
+    // alone held them), it is the folder the entry names: the same follow,
+    // from a stranger, publishes it.
+    assert_eq!(
+        (store(&chain, alice, PAGE), store(&chain, alice, b"x")),
+        (page, file)
+    );
+    assert_eq!(put_specs(&chain, alice, &specs), big);
+    follow(&chain, bob, alice).get()?;
+    chain.finish_block();
+    assert_eq!(published(&chain, alice), Some(big));
+    assert_eq!(
+        front(&chain, "alice"),
+        served(&big, std::str::from_utf8(PAGE).unwrap())
+    );
+    every_count_is_exact(&chain, "at the end");
     Ok(())
 }

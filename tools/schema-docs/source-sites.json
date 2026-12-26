@@ -152,7 +152,7 @@
   "service": "ipfs",
   "what": "the number and the data of the first event, as its comment says",
   "path": "packages/user/Ipfs/service/src/lib.rs",
-  "line": 80,
+  "line": 121,
   "symbol": "pub const UI_FILES_CHANGED: u8 = 0;",
   "before": 2,
   "max": 3,
@@ -162,7 +162,7 @@
   "service": "ipfs",
   "what": "the number and the data of the second event, as its comment says",
   "path": "packages/user/Ipfs/service/src/lib.rs",
-  "line": 86,
+  "line": 127,
   "symbol": "pub const UI_SITE_CHANGED: u8 = 1;",
   "before": 3,
   "max": 4,
@@ -194,28 +194,28 @@
   "service": "setcode",
   "what": "the emit site (C++): to everybody",
   "path": "packages/system/SetCode/src/SetCode.cpp",
-  "line": 113,
+  "line": 149,
   "symbol": "void codeChanged(const CodeRow& row)"
  },
  {
   "service": "setcode",
   "what": "the event's record and its bit (C++)",
   "path": "packages/system/SetCode/include/services/system/SetCode.hpp",
-  "line": 66,
+  "line": 69,
   "symbol": "struct CodeChanged"
  },
  {
   "service": "setcode",
   "what": "the same emit site in the Rust implementation",
   "path": "packages/system/SetCode/service-rs/src/lib.rs",
-  "line": 321,
+  "line": 488,
   "symbol": "fn code_changed(row: &CodeRow)"
  },
  {
   "service": "setcode",
   "what": "the event's record in the Rust implementation",
   "path": "packages/system/SetCode/service-rs/src/lib.rs",
-  "line": 104,
+  "line": 148,
   "symbol": "pub struct CodeChanged {"
  },
  {

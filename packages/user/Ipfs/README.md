@@ -48,7 +48,7 @@ name is taken as chosen by you. The app reads those and no others.
 ```sh
 clpsi ipfs ls @alice/site                       # what is in a folder (@me: yours)
 clpsi ipfs upload notes.txt shots/ --to @me/docs  # files, and folders whole, into a folder of yours (no --to: the top one)
-clpsi ipfs publish ./dist --to @me/site         # the folder becomes that folder, in one switch (site: your website)
+clpsi ipfs publish ./dist --to @me/site         # the folder becomes that folder, in one switch (site: the files of your website)
 clpsi ipfs download @alice/site/index.html -o index.html   # -o a file, or a folder to keep it in
 clpsi ipfs help
 ```

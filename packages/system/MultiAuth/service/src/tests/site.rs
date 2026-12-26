@@ -64,8 +64,13 @@ fn sent_as(actions: &[Action]) -> Vec<(AccountNumber, AccountNumber, MethodNumbe
 
 // FAULT: the account's own `setEntry` is refused when it is a proposal
 // that sends it (so that an account with no key can never publish); or
-// the entry is written before the approvals are there; or what is
-// published hangs on the uploader's hold and is gone when she lets go.
+// the entry is written before the approvals are there.
+// NOT HELD HERE: that what is published does not hang on an uploader's
+// hold. Here the board's own files name the folder too, so her letting go
+// could not take the pages down whatever the file store did with what is
+// published. The file store's own test holds it, where nothing else names
+// the folder: Ipfs/service/src/tests/published.rs, the test
+// the_published_folder_stays_whole_whatever_the_accounts_files_become_and_is_released_when_let_go
 #[psibase::test_case(packages("MultiAuth", "TestDefiner", "AuthSig", "AuthDelegate", "Nft"))]
 fn a_shared_account_publishes_its_pages_by_one_proposal_from_what_a_member_uploaded(
     chain: psibase::Chain,
@@ -140,8 +145,9 @@ fn a_shared_account_publishes_its_pages_by_one_proposal_from_what_a_member_uploa
     assert_eq!(site_entry(&chain), Some(plan.id.digest));
     assert_eq!(front_page(&chain), (200, PAGE.to_string(), id.clone()));
 
-    // ALICE LETS GO of what she uploaded. The pages stay: the board's
-    // files name the folder, and the file store holds it as published.
+    // ALICE LETS GO of what she uploaded, by the action the tool made for
+    // afterwards: it goes through, and the board's own files name the
+    // folder, so its pages are as they were.
     for action in hers {
         ok(push(&chain, vec![action], &[]));
     }

@@ -259,7 +259,14 @@ instance's current action. Database reads never set or clear it.
   caller is told of no abort from that run and goes on as it did on the node that produced
   the block; a failure the node raises afterwards is the node's and no abort handed to a
   caller; and an abort the transaction's own services make afterwards is theirs, named by
-  itself. On a node that PRODUCES nothing is dropped: the run's failure reaches the caller as
+  itself. A call with the flag value 3 made inside that run (`claims-build.md`, 3.5) is made
+  there as anywhere and is the node's own business with the rest of the run: the code is run
+  and its abort is an answer to the service that asked, what the call was told of aborts ends
+  with the call and what the run knows of them with the run, the code is counted with the
+  run's own services and takes none of the transaction's room, and when the run has ended
+  nothing of the call is left on the transaction, so that what the transaction asks and
+  calls afterwards is answered, counted and refused as on the node that produced the block.
+  On a node that PRODUCES nothing is dropped: the run's failure reaches the caller as
   any callee's does. (Built in the Rust node; the node program written in C++ follows.)
 
 ### Types
