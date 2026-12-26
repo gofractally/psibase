@@ -109,10 +109,18 @@ export function attachGitHub({
       return null;
     }
   }
+  const requestedScope = () => gh("permission").value === "all" ? "*" : validRepo();
+  let grantedScope, nextPage;
+  function clearDiscovery() {
+    gh("discovery").hidden = gh("pick").hidden = gh("more").hidden = true;
+    gh("pick").replaceChildren();
+    grantedScope = undefined;
+  }
   async function syncVault() {
     const owner = vaultOwner(),
-      repo = validRepo(),
+      repo = requestedScope(),
       tick = ++vaultEpoch;
+    clearDiscovery();
     gh("vault").hidden = !owner;
     gh("forget").hidden = true;
     gh("connect").disabled = !repo;
@@ -121,7 +129,7 @@ export function attachGitHub({
     if (!owner) return;
     gh("owner").textContent = "@" + owner;
     gh("help").textContent =
-      "Review access in the GitHub app. Turn off Use GitHub to read public repositories anonymously.";
+      "Request access in GitHub. Use Add token in Vault there if needed. Paste your token only in Vault.";
     if (!repo) return;
     try {
       const saved = await vault.status(repo);
@@ -131,9 +139,11 @@ export function attachGitHub({
         !saved.previous &&
         !["expired", "exhausted", "changed"].includes(saved.state);
       if (saved.ready) {
+        grantedScope = saved.all ? "*" : repo;
+        gh("discovery").hidden = !saved.all || !!link?.head || !gh("remember").checked;
         gh("connect").textContent = "Request access again";
         gh("vault-note").textContent =
-          repo +
+          (saved.all ? "All repositories the token can access" : repo) +
           " · " +
           (saved.write ? "fetch and push" : "fetch only") +
           (gh("remember").checked ? "" : " · using anonymous access");
@@ -166,15 +176,41 @@ export function attachGitHub({
         vault = null;
       });
   }
+  gh("permission").onchange = syncVault;
+  function discover(page) {
+    run(async signal => {
+      guard(signal);
+      if (!vaultOwner() || grantedScope !== "*" || link?.head) return;
+      const rows = await vault.repositories(page,signal);
+      guard(signal);
+      const picker = gh("pick");
+      if (page === 1) picker.replaceChildren(new Option("Choose a repository", ""));
+      for (const {repo,private:hidden} of rows)
+        picker.append(new Option(repo + (hidden ? " · private" : ""),repo));
+      picker.hidden = picker.options.length <= 1;
+      nextPage = page + 1;
+      gh("more").hidden = rows.length < 100;
+      status(picker.hidden ? "GitHub returned no repositories." : "Choose a repository to browse or fetch.");
+    });
+  }
+  gh("discover").onclick = () => discover(1);
+  gh("more").onclick = () => discover(nextPage);
+  gh("pick").onchange = () => {
+    if (link?.head || !gh("pick").value) return;
+    gh("repo").value = gh("pick").value;
+    gh("branch").value = "";
+    gh("permission").value = "one";
+    gh("repo").dispatchEvent(new Event("input"));
+  };
   gh("remember").onchange = syncVault;
   gh("write").onchange = setupToken;
   gh("connect").onclick = () =>
     run(async (signal) => {
       guard(signal);
-      const repo = validRepo();
+      const repo = requestedScope();
       if (!repo || !vaultOwner()) return;
       ++vaultEpoch;
-      status("Review this repository in GitHub, then return to PsiDE…");
+      status("Review the request in GitHub, then return to PsiDE…");
       const saved = await vault.setup(repo, gh("write").checked, signal);
       guard(signal);
       gh("remember").checked = true;
@@ -182,14 +218,14 @@ export function attachGitHub({
       guard(signal);
       status(
         "Connected " +
-          repo +
+          (repo === "*" ? "all available repositories" : repo) +
           " for " +
           (saved.write ? "fetch and push." : "fetch only."),
       );
     });
   gh("forget").onclick = () =>
     run(async (signal) => {
-      const repo = validRepo();
+      const repo = grantedScope || requestedScope();
       guard(signal);
       if (
         !repo ||
@@ -197,7 +233,8 @@ export function attachGitHub({
         !(await approve(
           signal,
           "Remove PsiDE’s access?",
-          repo + " on this device. Other apps keep their access.",
+          repo === "*" ? "Remove permission for all repositories on this device. Separate per-repository permissions remain." :
+          repo + " on this device. Other grants, including any access to all repositories, remain.",
           "Remove access",
         ))
       )
@@ -301,6 +338,7 @@ export function attachGitHub({
     busy(false);
     clearFetch();
     gh("remember").checked = true;
+    gh("permission").value = "one";
     gh("write").checked = false;
     renderLink();
     gh("access").open = false;

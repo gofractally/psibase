@@ -40,7 +40,7 @@ export const siteSources = [
   "archive.mjs",
   "verify-panel.mjs",
   "developer.mjs",
-  "developer-view.mjs",
+  "developer-view.mjs", "developer-reader.mjs",
   "release-git.mjs",
   "self-host.mjs",
   "self-preview.mjs",

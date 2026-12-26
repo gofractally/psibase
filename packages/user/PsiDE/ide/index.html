@@ -282,15 +282,23 @@
           <button id="dev-fork" class="primary">Fork locally…</button>
         </div>
         <div id="dev-views" class="dev-line" role="group" aria-label="Release information">
-          <button data-view="paths">Source</button>
           <button data-view="docs">Docs</button>
+          <button data-view="methods">API</button>
+          <button data-view="types">Types</button>
+          <button data-view="paths">Source</button>
           <button data-view="schemas">Schemas</button>
           <button data-view="metadata">Release</button>
           <button data-view="git">Git</button>
         </div>
         <section id="dev-browser">
-          <div id="dev-list" aria-label="Files"></div>
-          <div id="dev-file"><strong id="dev-path"></strong><pre tabindex="0" id="dev-text"></pre></div>
+          <div id="dev-nav">
+            <input type="search" id="dev-search" aria-label="Filter release items" maxlength="120" autocomplete="off" spellcheck="false" />
+            <div id="dev-list" role="group" aria-label="Release items"></div>
+          </div>
+          <div id="dev-file">
+            <div class="dev-line dev-file-bar"><strong id="dev-path"></strong><button id="dev-original" hidden></button></div>
+            <div tabindex="0" id="dev-text"></div>
+          </div>
         </section>
         <div id="dev-git" hidden></div>
       </section>
@@ -617,18 +625,27 @@
               <button id="gh-forget" class="plain" hidden>Remove access</button>
             </div>
             <div class="gh-vault-row">
+              <select id="gh-permission" aria-label="Repository access">
+                <option value="one">This repository</option>
+                <option value="all">All repositories the token can access</option>
+              </select>
               <label><input id="gh-write" type="checkbox" /> Allow pushes when connecting</label>
               <button id="gh-connect" disabled>Request access</button>
             </div>
             <span id="gh-vault-note" role="status"></span>
+            <div class="gh-vault-row" id="gh-discovery" hidden>
+              <button id="gh-discover">List repositories</button>
+              <select hidden id="gh-pick" aria-label="Choose a GitHub repository"></select>
+              <button id="gh-more" hidden>Load more</button>
+            </div>
           </div>
           <p id="gh-help">You can read public repositories without a token. For private repositories or pushes, sign in to Home and request access from the GitHub app.</p>
-          <details id="gh-access"><summary>Connect your own GitHub repository</summary>
+          <details id="gh-access"><summary>Set up a GitHub token</summary>
             <ol>
               <li>Sign in to GitHub and <a id="gh-new-token" href="https://github.com/settings/personal-access-tokens/new?name=PsiDE&amp;expires_in=7&amp;contents=read" rel="noreferrer noopener" target="_blank">create a GitHub token ↗</a>.</li>
-              <li>Check the resource owner. Choose <strong>Only select repositories</strong> and pick <strong id="gh-target">your repository</strong>.</li>
+              <li>Check the resource owner. Choose <strong>All repositories</strong> or select the repositories you want, such as <strong id="gh-target">your repository</strong>.</li>
               <li>Under <strong>Contents</strong>, choose <strong>Read and write</strong> to push or <strong>Read-only</strong> to fetch. Review the 7-day expiry and generate the token.</li>
-              <li id="gh-last-step">Select <strong>Allow pushes</strong> if needed. Click <strong>Request access</strong>. In the GitHub app, connect through Vault if needed, then allow PsiDE to use this repository. Fetch and review the branch before pushing.</li>
+              <li id="gh-last-step">Select <strong>Allow pushes</strong> if needed. Click <strong>Request access</strong>. In the GitHub app, choose <strong>Add token in Vault</strong> if needed. Paste only in Vault. Return to GitHub to review PsiDE’s access. Fetch and review the branch before pushing.</li>
             </ol>
             <p>If the link is blocked, open GitHub → Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token.</p>
           </details>

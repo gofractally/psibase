@@ -1,3 +1,4 @@
+import { releaseMethods, releaseTypes } from "./developer-reader.mjs";
 import { appAccount, displayFile, inspectRelease } from "./developer.mjs";
 import { byteCount, safePath } from "./files.mjs";
 import { commit } from "./git.mjs";
@@ -113,41 +114,179 @@ export function attachDeveloper({ network, open, readRelease = inspectRelease })
   const status = $("dev-status"), content = $("dev-content");
   const account = $("dev-account"), history = $("dev-history");
   let release, sequence = 0, busy = false;
-  const section = (name) => {
-    const buttons = $("dev-views").querySelectorAll("button");
-    for (const button of buttons) {
-      button.setAttribute("aria-pressed", String(button.dataset.view === name));
+  let markdown;
+  const list = $("dev-list"), search = $("dev-search");
+  const path = $("dev-path"), body = $("dev-text"), original = $("dev-original");
+  const labels = {docs:"guides", methods:"methods or types", types:"types or fields",
+    paths:"source files", schemas:"schema files", metadata:"release files"};
+  function renderMethod(item) {
+    const isMethod = !!item.parameters;
+    const title = node("h3",item.name);
+    const tag = node("small",[item.section, item.scope].filter(Boolean).join("  ·  "));
+    const sig = node("pre", item.signature);
+    sig.className = "dev-signature";
+    body.append(tag, title);
+    if (item.description) markdown(body, item.description);
+    body.append(sig);
+    if (!isMethod) return;
+    const fields = node("dl","");
+    fields.className = "dev-fields";
+    function field(name, type, note) {
+      const key = node("dt",name);
+      const value = node("dd","");
+      value.append(node("code",type));
+      if (note) markdown(value,note);
+      fields.append(key,value);
+    }
+    body.append(node("h4","Parameters"));
+    if (!item.parameters.length) body.append(node("p","No parameters."));
+    else {
+      for (const p of item.parameters) field(p.name,p.type,p.description);
+      body.append(fields);
+    }
+    if (item.section !== "Events") {
+      body.append(node("h4","Returns"));
+      const result = item.result;
+      body.append(!result || result === "()" || result === "void"
+        ? node("p","No return value.") : node("code",result));
+      if (item.returns) markdown(body,item.returns);
+    }
+    const names = new Set(item.signature.match(/[a-zA-Z_]\w*/g));
+    const kind = item.section === "Queries" ? "GraphQL types" :
+      ["Client","Live queries"].includes(item.section) ? "Client types" : "Types";
+    const related = release.types.filter(row =>
+      row.section === kind && names.has(row.name) &&
+      (kind !== "Types" || row.scope === item.scope)).slice(0, 12);
+    if (related.length) {
+      body.append(node("h4","Referenced types"));
+      for (const row of related) {
+        const ref = node("button",row.name);
+        ref.onclick = () => section("types",row);
+        body.append(ref);
+      }
+    }
+  }
+  function section(name, selected) {
+    for (const button of $("dev-views").querySelectorAll("button")) {
       const key = button.dataset.view;
+      button.setAttribute("aria-pressed", String(key === name));
       if (key !== "git") button.disabled = !release[key].length;
     }
     $("dev-browser").hidden = name === "git";
     $("dev-git").hidden = name !== "git";
     if (name === "git") return;
-    const items = release[name];
-    const list = $("dev-list");
-    list.replaceChildren();
-    function select(item, button) {
+    const rows = release[name];
+    const docs = name === "docs", api = name === "methods" || name === "types";
+    const entry = selected ?? (name === "paths" ? "source/" + release.project?.entry : null);
+    search.value = "";
+    search.placeholder = "Find " + labels[name];
+    search.setAttribute("aria-label",search.placeholder);
+    const index = rows.map(item => {
+      let label, detail = "", group = "", match;
+      if (api) {
+        label = item.name;
+        if (item.scope?.startsWith(release.account + "+")) detail = "@" + item.scope;
+        group = item.section;
+        match = [item.name,item.section,item.scope,item.signature,item.description,item.returns,
+          ...((item.parameters || []).map(p => p.description))].join(" ");
+      } else {
+        const short = item.replace(/^source\//,"");
+        const slash = short.lastIndexOf("/");
+        label = short.slice(slash+1);
+        detail = short.slice(0,Math.max(0,slash));
+        match = short;
+        if (docs && item.endsWith(".md")) {
+          const part = release.files.get(item)?.subarray(0,32768);
+          const doc = part ? new TextDecoder().decode(part) : "";
+          const heading = doc.match(/^# +(.{1,96})$/m)?.[1];
+          if (heading) { label = heading; detail = short; }
+          match += " " + doc;
+        }
+      }
+      return {item,label,detail,group,match:match.toLowerCase()};
+    });
+    function select(row, button) {
+      const item = row.item;
       list.querySelector('[aria-pressed="true"]')?.setAttribute("aria-pressed", "false");
       button.setAttribute("aria-pressed","true");
-      $("dev-path").textContent = item;
-      $("dev-text").classList.toggle("dev-prose", release.docs.includes(item));
-      $("dev-text").textContent = displayFile(release.files.get(item), item);
-      $("dev-text").scrollTop = $("dev-text").scrollLeft = 0;
+      body.replaceChildren();
+      original.hidden = true;
+      body.className = "";
+      path.textContent = api ? row.group + " / " + row.label : item;
+      list.querySelector(".dev-toc")?.remove();
+      if (api) {
+        body.className = "dev-prose dev-reference";
+        renderMethod(item);
+        original.hidden = false;
+        original.textContent = "View schema";
+        original.onclick = () => section("schemas",item.origin);
+      } else {
+        const value = displayFile(release.files.get(item),item);
+        if (docs && /(?:\.mdx?|\/README)$/i.test(item)) {
+          body.className = "dev-prose";
+          markdown(body,value);
+          if (value.length > 32768) body.append(node("p","For the rest of this guide, open the original file."));
+          if (release.paths.includes(item)) {
+            original.hidden = false;
+            original.textContent = "View source";
+            original.onclick = () => section("paths",item);
+          }
+          const headings = body.querySelectorAll("h4,h5");
+          if (headings.length) {
+            const toc = node("div","");
+            toc.className = "dev-toc";
+            for (const heading of headings) {
+              const link = node("button",heading.textContent);
+              link.onclick = () => {
+                body.scrollTop += heading.getBoundingClientRect().top - body.getBoundingClientRect().top - 16;
+                body.focus({preventScroll:true});
+              };
+              toc.append(link);
+            }
+            button.after(toc);
+          }
+        } else body.textContent = value;
+      }
+      body.scrollTop = body.scrollLeft = 0;
     }
-    for (const path of items) {
-      const button = node("button", path.replace(/^source\//,""));
-      button.onclick = () => select(path, button);
-      list.append(button);
+    function filter() {
+      const terms = search.value.trim().toLowerCase().split(/\s+/);
+      list.replaceChildren();
+      list.scrollTop = 0;
+      let first, preferred, group = "";
+      let rendered = 0;
+      for (const row of index) {
+        if (!terms.every(term => row.match.includes(term))) continue;
+        if (++rendered > 500 && row.item !== entry) continue;
+        if (row.group !== group) {
+          group = row.group;
+          list.append(node("strong",group));
+        }
+        const button = node("button",row.label);
+        if (row.detail) button.append(node("small",row.detail));
+        button.onclick = () => select(row,button);
+        list.append(button);
+        first ??= button;
+        if (row.item === entry) preferred = button;
+      }
+      if (!first) {
+        list.append(node("p","No matches"));
+        path.textContent = "Search";
+        original.hidden = true;
+        body.className = "dev-prose";
+        body.replaceChildren(node("p","No matches in this section. Try a shorter search."));
+        return;
+      }
+      if (rendered > 500) list.append(node("p","Filter to see more matches."));
+      const current = preferred || first;
+      current.click();
+      list.scrollTop = Math.max(0,current.getBoundingClientRect().top - list.getBoundingClientRect().top - 38);
     }
-    if (items.length) {
-      const entry = name === "paths" ? items.indexOf("source/" + release.project?.entry) : -1;
-      const index = Math.max(0,entry);
-      select(items[index], list.children[index]);
-      if (index > 0) list.children[index].scrollIntoView({block:"nearest"});
-    }
-  };
+    search.oninput = filter;
+    filter();
+  }
   const show = (data) => {
-    release = data;
+    release = {...data, methods:releaseMethods(data), types:releaseTypes(data)};
     const issue = forkIssue(data);
     status.textContent = issue || "@" + data.account + " · " + data.source.size + (data.source.size === 1 ? " source file · " : " source files · ") +
       data.schemas.length + (data.schemas.length === 1 ? " schema" : " schemas") + " · Rebuild with Verify to check the release.";
@@ -168,7 +307,7 @@ export function attachDeveloper({ network, open, readRelease = inspectRelease })
     if (!repo.commit && !repo.head) git.append(node("p", "This release has no Git commit ID."));
     git.append(node("p", "Repository details come from the publisher. A local fork starts from the released files. It does not download earlier commits or connect to a remote."));
     content.hidden = false;
-    section(data.paths.length ? "paths" : data.docs.length ? "docs" : data.schemas.length ? "schemas" : data.metadata.length ? "metadata" : "git");
+    section(["docs","methods","types","paths","schemas","metadata"].find(key => release[key].length) || "git");
   };
   const load = async (name, version) => {
     const id = ++sequence;
@@ -180,6 +319,7 @@ export function attachDeveloper({ network, open, readRelease = inspectRelease })
     try {
       const chain = network();
       if (!chain) throw Error("Open PsiDE on your network to browse the App Store.");
+      markdown ??= (await import("./doc-markdown.mjs")).markdown;
       const result = await readRelease(chain, name, version, (line) => {
         if (sequence === id) status.textContent = line;
       });

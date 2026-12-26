@@ -184,7 +184,7 @@ export async function githubVault(
   function bind(input, signal, rotate = false) {
     const account = user();
     if (!account) throw Error(unavailable);
-    const repo = repository(input);
+    const repo = input === "*" ? "*" : repository(input);
     const serial = plugin.state().session;
     const currentSession = session.signal;
     const active = signal
@@ -245,7 +245,7 @@ export async function githubVault(
       typeof answer.write !== "boolean"
     )
       throw Error(reconnect);
-    return { ready: true, write: answer.write };
+    return { ready: true, write: answer.write, ...(answer.scope === "*" ? {all:true} : {}) };
   }
 
   async function status(input, signal) {
@@ -293,8 +293,24 @@ export async function githubVault(
     });
     check();
   }
+  // Only this typed discovery operation accepts a wildcard. Git objects,
+  // refs and branch changes always target an explicit repository.
+  async function repositories(page, signal) {
+    if (!Number.isSafeInteger(page) || page < 1) throw Error("Invalid page");
+    const { send } = bind("*",signal);
+    const answer = await send({action:"status"});
+    if (!state(answer).all) throw Error("Request access to all repositories first.");
+    const reply = await send({action:"execute", grant:answer.grant, job:id(),
+      operation:JSON.stringify({op:"repositories",page})});
+    if (reply?.status !== 200 || typeof reply.body !== "string") throw Error(reconnect);
+    try {
+      const rows = JSON.parse(reply.body);
+      if (!Array.isArray(rows) || rows.length > 100) throw Error();
+      return rows.map(row => ({repo:repository(row.full_name), private:row.private === true}));
+    } catch { throw Error(reconnect); }
+  }
   async function connection(input, signal) {
-    const { repo, send } = bind(input, signal);
+    const { repo, send } = bind(repository(input), signal);
     const answer = await send({ action: "status" });
     const info = state(answer);
     if (!info.ready) {
@@ -338,7 +354,7 @@ export async function githubVault(
       },
     };
   }
-  return { user, status, setup, forget, connection };
+  return { user, status, setup, forget, connection, repositories };
 }
 
 // The local editor and public reader use GitHub REST. Translate their exact
