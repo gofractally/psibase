@@ -29,9 +29,11 @@ import {
     accountKeys,
     adoptInVault,
     chooseOtherWay,
+    leaveWayToVault,
     noteFor,
     notesOnChain,
     openVault,
+    pressedAgainst,
     type Unlocked,
     fromB64Url,
     relabelPasskey,
@@ -267,8 +269,19 @@ export const openedHereBy = (name: string, used: { credentialId: string; byKey: 
  * the passkey, where this browser's record says the account signs in here with its key; the passkey for every other
  * account, as ever. A press that does name its way ("Other options", a row of the chooser) says it itself
  * (passkey.ts `chooseOtherWay`). Either way the other one stays a press away on the vault's page.
+ *
+ * For every other account NOTHING is said of the way (passkey.ts `leaveWayToVault`): the vault's page asks as its own
+ * record of the account says, a passkey unless the vault itself was last opened with the key.
  */
-export const chooseWayFor = (name: string): void => chooseOtherWay(signsInHere(name) === "key");
+export const chooseWayFor = (name: string): void => (signsInHere(name) === "key" ? chooseOtherWay() : leaveWayToVault());
+
+/**
+ * A ROW'S PRESS FOR A PASSKEY, said to the vault's page only where it goes against this browser's record of `name`:
+ * the row of an account that signs in here with its key, pressed after the chooser's "Use a passkey". The vault's
+ * page then asks for a passkey although its own record says the key (passkey.ts `pressedAgainst`). On the row of any
+ * other account a passkey is what is asked anyway, and nothing is said.
+ */
+export const settleWayFor = (name: string): void => pressedAgainst(signsInHere(name));
 
 /**
  * The same word for a visit to the vault's page that this page makes by an address of its own (its unlock, `do=vault`):

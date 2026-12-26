@@ -33,9 +33,9 @@ vi.mock("@psibase/common-lib", async (original) => ({
 }));
 
 import { chooserRow } from "./chooser-row";
-import { type Network, chooseWayFor, claimByName, credentialFor, loadDevice, openedHereBy, rememberOnDevice, signsInHere, withWayFor } from "./device";
+import { type Network, chooseWayFor, claimByName, credentialFor, loadDevice, openedHereBy, rememberOnDevice, settleWayFor, signsInHere, withWayFor } from "./device";
 import { vaultPageAddress } from "./enter";
-import { type Unlocked, chooseOtherWay, readPasskey, toExportKeyPage } from "./passkey";
+import { type Unlocked, chooseOtherWay, leaveWayToVault, readPasskey, toExportKeyPage } from "./passkey";
 
 const DEVICE = "psibase.accounts.v1";
 /** Ids as the vault says them (base64url): what stands in for a typed secret key, and a passkey's own. */
@@ -72,7 +72,7 @@ const logIn = (name: string) =>
 beforeEach(() => {
     window.localStorage.clear();
     window.sessionStorage.clear();
-    chooseOtherWay(false);
+    leaveWayToVault();
     // (The chain: the account's record holds the keys the vault's frame says, and the account is in use.)
     vi.stubGlobal("fetch", async () => ({
         ok: true,
@@ -196,24 +196,39 @@ describe("THE VAULT'S OTHER PAGES THAT ASK FOR WHAT OPENS AN ACCOUNT are told th
     });
 });
 
-describe("WHAT THE VAULT'S PAGE IS ASKED on a press of a chooser's row (account.ts: `ctx.logIn(name, row.how === \"log-in-other\")`)", () => {
+// THE WORD HAS THREE VALUES (gofractally/psibase#3314): `other=1` the key; `other=0` a passkey, because the person
+// pressed for one against this browser's record of the account; nothing where neither was said, and then the vault's
+// own record of the account decides which is asked first.
+describe("WHAT THE VAULT'S PAGE IS ASKED on a press of a chooser's row (account.ts: `ctx.logIn(name, row.how === \"log-in-other\")`, then main.ts `signIn`)", () => {
     /** The press of `name`'s row, with the chooser's small link pressed (`other`) or not. */
     const press = (name: string, other: boolean) =>
         sentTo(() => {
             chooseOtherWay(chooserRow(entryOf(name)!, other).how === "log-in-other");
+            settleWayFor(name);
             return readPasskey(credentialFor(name), { kind: "signin", name }, false, name);
         });
     beforeEach(() => keep([listed("kay", { credentialId: STAND_IN, byKey: true, signedOut: true }), listed("pat", { credentialId: PASSKEY, signedOut: true })]));
-    it("a key account's row: the key, and no passkey named", async () => {
+    it("a key account's row: the key (`other=1`), and no passkey named", async () => {
         const asked = await press("kay", false);
         expect([asked.get("other"), asked.get("credential")]).toEqual(["1", null]);
     });
-    it("a key account's row after \"Use a passkey\": a passkey, whichever the device offers; the stand-in id is still not named", async () => {
+    it("a key account's row after \"Use a passkey\": A PASSKEY, PRESSED FOR AGAINST THE RECORD (`other=0`), whichever the device offers; the stand-in id is still not named", async () => {
         const asked = await press("kay", true);
-        expect([asked.get("other"), asked.get("credential")]).toEqual([null, null]);
+        expect([asked.get("other"), asked.get("credential")]).toEqual(["0", null]);
     });
-    it("a passkey account's row: its passkey, by its id, as before", async () => {
+    it("a passkey account's row: its passkey, by its id, and NOTHING is said of the way: no record is pressed against", async () => {
         const asked = await press("pat", false);
         expect([asked.get("other"), asked.get("credential")]).toEqual([null, PASSKEY]);
+    });
+    it("a passkey account's row after \"Other options\": the key (`other=1`)", async () => {
+        expect((await press("pat", true)).get("other")).toBe("1");
+    });
+    it("THE PRESS IS THAT LOG-IN'S OWN: a passkey account's log-in that names no way, after it, says nothing", async () => {
+        await press("kay", true);
+        expect((await logIn("pat")).get("other")).toBeNull();
+    });
+    it("and the key account's own log-in that names no way, after it, asks for the key again", async () => {
+        await press("kay", true);
+        expect((await logIn("kay")).get("other")).toBe("1");
     });
 });

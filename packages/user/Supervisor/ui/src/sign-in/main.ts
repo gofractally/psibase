@@ -84,6 +84,7 @@ import {
     openedHereBy,
     rememberChoice,
     setCurrent,
+    settleWayFor,
     signedOutAccounts,
     signsInHere,
     loadDevice,
@@ -1442,6 +1443,9 @@ const signIn = async (back?: Returned & { resume: { kind: "signin" } }) => {
         // passkey is never created here.
         const resume: Resume = { kind: "signin", name };
         if (back?.error) throw back.error;
+        // (A row's press for a passkey is said to the vault's page only where it goes against what this browser's
+        // record says of the account: device.ts `settleWayFor`.)
+        if (!back) settleWayFor(name);
         unlocked = back?.unlocked ?? (await obtainPasskey("existing", resume, credentialFor(name) ?? madeFor(name)));
         working("Signing you in", "Checking your keys with the network.");
         // A sign-in that opens nothing leaves this browser as it was: with

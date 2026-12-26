@@ -37,6 +37,7 @@ import {
     type PasskeyOp,
     type TerminalNote,
 } from "../../../../Vault/ui/src/passkey/wire";
+import type { SignsInBy } from "../opened-by";
 import { shareVaultFrame, vaultRequest, warmVault } from "../vault-client";
 import { bytesToHex, hexToBytes } from "./key-format";
 import { leave, topAddress } from "./in-dock";
@@ -421,12 +422,36 @@ export interface SealedGrant {
 // WITHOUT A PRESS, FOR AN ACCOUNT THAT SIGNS IN HERE WITH ITS SECRET KEY: this browser's record says the account was
 // opened here with its key and no passkey (device.ts `chooseWayFor`), and the same word goes with the address. The
 // vault's page then never asks the device for a passkey the account does not have (gofractally/psibase#3310).
-let otherWay = false;
+//
+// THE WORD HAS THREE VALUES (gofractally/psibase#3314), and the vault's page reads it so (Vault passkey/way-asked.ts):
+//
+//   other=1   the SECRET KEY: by this browser's record of the account, or by a press ("Other options"; a row of the
+//             chooser that says "with a secret key").
+//   other=0   a PASSKEY, BECAUSE THE PERSON PRESSED FOR ONE AGAINST THIS BROWSER'S RECORD: the row of an account that
+//             signs in here with its key, after the chooser's "Use a passkey". Only that press sends it
+//             (`pressedAgainst`). Without it the vault's page, which knows by itself that the account is opened with
+//             its key, would ask for the key again.
+//   nothing   neither was said: the vault's own record of the account decides which is asked first.
+let way: "key" | "passkey" | undefined;
+/** A PRESS that says its way: the secret key (`chosen`), or a passkey. */
 export const chooseOtherWay = (chosen = true): void => {
-    otherWay = chosen;
+    way = chosen ? "key" : "passkey";
+};
+/** NOTHING IS SAID of the way: the vault's page asks as its own record of the account says. */
+export const leaveWayToVault = (): void => {
+    way = undefined;
+};
+/**
+ * A press for a passkey is said to the vault's page only where it goes AGAINST `record`, this browser's record of the
+ * account pressed: on any other account's row a passkey is what would be asked anyway, and nothing is said.
+ */
+export const pressedAgainst = (record: SignsInBy): void => {
+    if (way === "passkey" && record !== "key") way = undefined;
 };
 /** Whether the next visit to the vault's page asks for the secret key in place of the passkey. */
-export const otherWayChosen = (): boolean => otherWay;
+export const otherWayChosen = (): boolean => way === "key";
+/** The word as it goes with the address. */
+const wayWord = (): { other?: "1" | "0" } => (way === "key" ? { other: "1" } : way === "passkey" ? { other: "0" } : {});
 
 /**
  * Sends the visitor to the vault's page and never returns. What the page
@@ -443,7 +468,7 @@ const toVaultPage = async (params: Record<string, string>, resume: Resume, grant
     const back = topAddress();
     for (const name of ["pk", "pk_error", "pk_message"]) back.searchParams.delete(name);
     back.searchParams.set("pk_state", state);
-    params = { ...params, ...(otherWay ? { other: "1" } : {}), return: back.href };
+    params = { ...params, ...wayWord(), return: back.href };
     // (And the vault's own page is told, by its frame here, the very address the visitor is sent to, every parameter
     // of it: it makes or uses a passkey for that address and never on an address alone, nor for one that differs
     // from it in anything. Vault passkey/intent.ts. The frame adds `to` to what it notes, as it is added here.)
@@ -719,7 +744,7 @@ export const adoptInVault = (
 export const toExportKeyPage = async (name: string, ownerSeq: bigint | string, activeSeq: bigint | string, back: string): Promise<never> => {
     // (`other=1` where the way is the account's secret key, `chooseOtherWay`: that page would otherwise ask the device
     // for the passkey its vault was made with, by an id that, for a key account, stands in for one and is no device's.)
-    const params = { do: "export", account: name, owner: ownerSeq.toString(), active: activeSeq.toString(), ...(otherWay ? { other: "1" } : {}), return: back };
+    const params = { do: "export", account: name, owner: ownerSeq.toString(), active: activeSeq.toString(), ...wayWord(), return: back };
     await ask<unknown>({ op: "pk/intend", params });
     leave(`${siblingUrl(null, "vault", null)}${PASSKEY_PAGE}?${new URLSearchParams(params)}`);
     return new Promise<never>(() => undefined);
