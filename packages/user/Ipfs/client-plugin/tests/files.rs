@@ -111,6 +111,7 @@ fn number(name: &str) -> u64 {
 impl Host {
     fn start(user: &str) -> Host {
         broker::reset();
+        ipfs_client_plugin::__forget();
         let mut host = Host {
             owner: number(if user.is_empty() { "alice" } else { user }),
             store: Store::default(),
