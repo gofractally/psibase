@@ -25,7 +25,7 @@
 //      day, and the lender's part of it. Each borrower opens the same tab while their own loan stands
 //   3  a borrower moves funds from the wallet to Margin with the Transfer dialog (which stands beside Limit and
 //      Market), then buys with a margin order; the page says what is owed, the collateral, the interest
-//      ("@ x% APR"), the margin level and the forced-cover price
+//      ("@ x% APR"), the margin level, the forced-cover price, and what the loan has won or lost
 //   4  an order the 1.25x rule refuses: the button is off before any press and says why; nothing is sent. MAX AND
 //      THE PARTS OF IT (25%, 50%, 75%) are worked out at the press: over an empty amount each fills in a figure the
 //      model takes, Max the most it takes (one unit more it refuses); with nothing in Margin a press of Max fills in
@@ -69,6 +69,13 @@
 //   a margin level                             two places, ROUNDED DOWN: 1.249 is "1.24x"
 //   a price                                    the places of the market's price line (three from 1 to under 100),
 //                                              to the nearest; a forced-cover price after "≈"
+//   what a loan has won or lost                a shape and a sign ("▲ +", "▼ −"), the amount as one owed is written
+//                                              but with two places at the least, the token, and its share of what
+//                                              traded: per cent, two places, CUT; where the model says no figure, "—".
+//                                              The figure is the model's tool's (`ex-vec owes`: `profit`), of the
+//                                              model's own rows at the time of the last step. The pool's price moves
+//                                              it, so a reading of the page counts only where the market's clock,
+//                                              read from the node before and after, stood still between the two
 //
 //   EX_VEC=<ex-vec built from this tree>   ENGINE=chromium|webkit   [EX_WHO=one|two]   node ex-walk-margin.mjs
 import { execFileSync } from "node:child_process";
@@ -93,10 +100,10 @@ let stoppedAt;
 
 // ------------------------------------------------------------------ how the page writes a figure
 const tight = (text) => String(text ?? "").replace(/\s/g, "");
-/** An amount for reading: four digits that say something, never more places than the token has, to the nearest. */
-const reads = (amount, places) => {
+/** An amount for reading: four digits that say something (and `least` places where those are fewer), never more places than the token has, to the nearest. */
+const reads = (amount, places, least = 0) => {
     const v = Number(amount) / 10 ** places;
-    const d = Math.max(0, Math.min(places, v > 0 ? 3 - Math.floor(Math.log10(v)) : 0));
+    const d = Math.max(0, Math.min(places, Math.max(least, v > 0 ? 3 - Math.floor(Math.log10(v)) : 0)));
     const text = v.toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
     return text.includes(".") ? text.replace(/0+$/, "").replace(/\.$/, "") : text;
 };
@@ -108,6 +115,12 @@ const exact = (amount, places) => {
 };
 const pct = (ppm) => `${(ppm / 1e4).toFixed(2)}%`;
 const times = (ppm) => `${(Math.floor(ppm / 1e4 + 1e-6) / 100).toFixed(2)}x`;
+/** What a loan has won or lost as the page writes it, of the model's tool's figure (`profit` of what an account owes: quote atoms, a loss where it says so, the share in millionths; null: no figure). `places`, `name`: the quote token's. */
+const wonOrLost = (profit, places, name) => {
+    if (!profit) return "—";
+    const sign = profit.loss ? "−" : "+";
+    return `${profit.loss ? "▼" : "▲"} ${sign}${reads(profit.amount, places, 2)} ${name} ${sign}${(Math.floor(profit.ppm / 100) / 100).toFixed(2)}%`;
+};
 /** A price (argent atoms an aurum atom, as two amounts) with the market's places. */
 const priced = (pair, places) => (Number(pair.quote) / Number(pair.base) / SCALE).toLocaleString("en-US", { minimumFractionDigits: places, maximumFractionDigits: places });
 
@@ -716,7 +729,7 @@ try {
             hold(p, p.pushes.length - pushes === 1, `(3) ${p.pushes.length - pushes} TRANSACTIONS left the page for the one order`);
             return `the form's lines: "${lines}"; held: Borrows ${before.borrows} ${before.rate}, Owed after ${before.owed}, Margin level after ${before.level}, Liq. price ${before.liq}, Avg. price ${before.avg}, You pay ${pays}, fee ${fee}; the page: "${toast}"; the model: ${JSON.stringify(answer.result)}; the wallet was not asked; ${tally(p, pushes)}`;
         });
-        /** THE POSITION AND THE HEAD ARE THE MODEL'S: what is owed, the rate, the collateral, the level, the forced-cover price. */
+        /** THE POSITION AND THE HEAD ARE THE MODEL'S: what is owed, the rate, the collateral, the level, the forced-cover price, what the loan has won or lost. */
         const stands = async (when, picture) => {
             const m = play(), now = m.of(who), o = now.owes; // prettier-ignore
             check(o, `the model has no loan of ${N}'s ${when}`);
@@ -740,11 +753,23 @@ try {
                 entry: await shows(p, `${N}'s position ${when}: Entry price`, () => x.text(`${row} [data-entry]`), priced({ quote: o.principal, base: o.cost }, d)),
                 price: pool ? await shows(p, `${N}'s position ${when}: Price (the pool's)`, async () => (await x.scope.locator(`${row} .pgrid .stat`).evaluateAll((all) => all.map((s) => [s.querySelector("small")?.textContent, s.querySelector("b")?.textContent]).find(([name]) => name === "Price")?.[1])) ?? "", priced(pool, d)) : "(the model's pool was not read)",
             };
+            // WHAT THE LOAN HAS WON OR LOST is the model's tool's figure, as the page writes one. The pool's price moves it:
+            // a reading counts only where the market's clock, read from the node before and after the page, stood still
+            // between the two (read again otherwise, for no longer than 20 s). Red, and the walk goes on.
+            const won = wonOrLost(o.profit, PQ, called[1]), clock = async () => (await chain(`{ public { market(id: ${M}) { clock { time } } } }`)).public.market?.clock?.time ?? 0; // prettier-ignore
+            let clocks = [];
+            const still = await until(`${N}'s position ${when}: Profit / loss`, async () => {
+                const before = await clock();
+                pos.won = await x.text(`${row} .ppl [data-pl]`);
+                clocks = [before, await clock()];
+                return clocks[0] === clocks[1] && tight(pos.won) === tight(won);
+            }, 20000).catch(() => false);
+            if (!still) red(p.tag, `(6) ${N}'s position ${when}: Profit / loss: the page says "${pos.won}" (the market's clock at ${clocks.join(" and ")} around the reading; the model's figures are of ${last}); the model's figure, as the page writes one, is "${won}"`);
             if (picture) await shot(p, p.page, picture);
             const table = await balances(p, x, who, when);
-            return `the head: Borrowed ${said.owed} ${said.apr}, ${said.coll}, Margin level ${said.level}, Liq. price ${said.liq}; the position: ${pos.way}, Borrowed ${pos.owed}, Collateral ${pos.coll}, Margin level ${pos.level}, Liq. price ${pos.liq} (${pos.drift}), Entry price ${pos.entry}, Price ${pos.price}; ${table}; the model: owes ${o.amount} atoms of argent at ${o.ratePpm} ppm a year (${o.interestDay} atoms a day), level ${o.level}, held ${now.held.join(" and ")}`;
+            return `the head: Borrowed ${said.owed} ${said.apr}, ${said.coll}, Margin level ${said.level}, Liq. price ${said.liq}; the position: ${pos.way}, Borrowed ${pos.owed}, Collateral ${pos.coll}, Margin level ${pos.level}, Liq. price ${pos.liq} (${pos.drift}), Entry price ${pos.entry}, Price ${pos.price}, Profit / loss ${pos.won}; ${table}; the model: owes ${o.amount} atoms of argent at ${o.ratePpm} ppm a year (${o.interestDay} atoms a day), level ${o.level}, held ${now.held.join(" and ")}, the loan's profit ${JSON.stringify(o.profit)}`;
         };
-        await step(p, `3 what ${N} owes, the collateral, the interest, the margin level and the forced-cover price, in the head and in the position: the model's`, () => stands("after the order", "3-position-after-the-order"));
+        await step(p, `3 what ${N} owes, the collateral, the interest, the margin level, the forced-cover price and what the loan has won or lost, in the head and in the position: the model's`, () => stands("after the order", "3-position-after-the-order"));
         if (stopHere(`${who}-order`)) throw stopped();
 
         // ------------------------------------------------------------ 4: an order the rule refuses
