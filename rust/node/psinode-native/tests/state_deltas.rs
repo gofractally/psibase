@@ -2167,6 +2167,97 @@ fn a_claim_gas_row_in_a_delta_is_held_to_its_form_and_its_key() {
     assert_eq!(read(&database), Ok(brought.record()));
 }
 
+/// An account's row of code entries (native table 34,
+/// gofractally/psibase#3374) in a delta a joiner applies is held to the
+/// canonical form a put in a block is held to, by the same one check: no
+/// block could have left another row. A removal is taken: an account
+/// whose last entry was removed has no row.
+#[test]
+fn a_code_entries_row_in_a_delta_is_held_to_its_canonical_form() {
+    let mut node = Node::new("code-entries-rows");
+    node.produce(Vec::new());
+    let apply = |records: &dyn Fn(&mut state_delta::Writer)| -> Result<[u64; 3], String> {
+        let mut delta = state_delta::Writer::new(3, 3);
+        records(&mut delta);
+        let bytes = delta.finish();
+        let writer = node.shared.create_writer();
+        let database = Database::new(node.shared.clone(), node.shared.get_head());
+        let _session = database.start_write(writer.clone()).unwrap();
+        state_deltas::apply(&database, &bytes)
+            .map(|applied| applied.records)
+            .map_err(|e| e.to_string())
+    };
+    let alice: AccountNumber = "alice".parse().unwrap();
+    let key = psio::to_key(&psibase::code_entries_key(alice));
+    let row = |entries: &[(u8, u8)]| {
+        psio::to_pssz(&psibase::CodeEntriesRow {
+            account: alice,
+            entries: entries
+                .iter()
+                .map(|(kind, byte)| psibase::CodeEntry {
+                    kind: *kind,
+                    hash: [*byte; 32],
+                })
+                .collect(),
+        })
+    };
+    let put = |key: &[u8], value: Vec<u8>| {
+        let key = key.to_vec();
+        apply(&move |delta| delta.put(state_delta::NATIVE, &key, &value))
+    };
+    assert_eq!(put(&key, row(&[(1, 0xab), (7, 0xcd)])), Ok([1, 0, 0]));
+    let mut other_key = key.clone();
+    other_key[10] ^= 1;
+    for (name, at, value, why) in [
+        (
+            "other bytes",
+            &key,
+            b"junk".to_vec(),
+            "CodeEntriesRow has invalid format",
+        ),
+        (
+            "another account's key",
+            &other_key,
+            row(&[(1, 0xab)]),
+            "CodeEntriesRow has incorrect key",
+        ),
+        (
+            "no entry",
+            &key,
+            row(&[]),
+            "CodeEntriesRow has no entry: an account with no entry has no row",
+        ),
+        (
+            "kind 0",
+            &key,
+            row(&[(0, 0xab)]),
+            "CodeEntriesRow has an entry of kind 0: an account's own program is in its code row",
+        ),
+        (
+            "a hash of zeros",
+            &key,
+            row(&[(1, 0)]),
+            "CodeEntriesRow has an entry whose hash is all zeros",
+        ),
+        (
+            "a kind twice",
+            &key,
+            row(&[(1, 0xab), (1, 0xab)]),
+            "CodeEntriesRow's kinds do not strictly rise",
+        ),
+    ] {
+        assert_eq!(
+            put(at, value).err(),
+            Some(format!("state delta: native table 34: {why}")),
+            "{name}"
+        );
+    }
+    assert_eq!(
+        apply(&|delta| delta.remove(state_delta::NATIVE, &key)),
+        Ok([0, 1, 0])
+    );
+}
+
 /// A database that holds a join by deltas that did not finish is opened
 /// by the join alone: everything else that opens a database, and the
 /// check of the files of the deltas, is refused with one text.
