@@ -2355,7 +2355,7 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
         node.login(user, |_, sign_for, stored| {
             let names = stored
                 .claim_checker(&key)
-                .map(|checker| checker.claim(key.clone()).service)
+                .map(|(checker, _)| checker.claim(key.clone()).service)
                 .map_err(|error| format!("{error:#}"));
             handed.push((*sign_for, names));
             Ok(b"what the signer made".to_vec())
@@ -2507,7 +2507,7 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
             .stored_keys(alice)
             .await
             .and_then(|stored| stored.claim_checker(&key))
-            .map(|checker| checker.claim(key.clone()).service)
+            .map(|(checker, _)| checker.claim(key.clone()).service)
             .map_err(|error| format!("{error:#}"));
         assert_eq!(
             (names, seen.lock().unwrap().clone()),

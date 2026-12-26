@@ -1873,7 +1873,10 @@ impl VaultClient {
     /// vault holds: the one the record holds beside that key
     /// ([`crate::checker::StoredKeys::claim_checker`]). No caller names a
     /// checker; where the record gives none for a key it holds, nothing is
-    /// made to sign.
+    /// made to sign. WHERE THE CHECKER WAS TAKEN FROM is said in clpsi's
+    /// own log, a line for each claim made here: the place of the record,
+    /// or that no record holds the key ([`crate::checker::TakenFrom`]: it
+    /// has no key and no checker to say).
     pub fn prepare(
         &self,
         name: &str,
@@ -1882,7 +1885,8 @@ impl VaultClient {
         stored: &crate::checker::StoredKeys,
     ) -> Result<ToSign> {
         let spki = self.spki(name)?;
-        let checker = stored.claim_checker(&spki)?;
+        let (checker, from) = stored.claim_checker(&spki)?;
+        crate::dev_log(&from.to_string());
         transaction.claims.insert(0, checker.claim(spki));
         to_sign(transaction, sign_for)
     }

@@ -22,6 +22,10 @@
 //! THE FORM in which a record says the checker beside a key is known to ONE
 //! function, [`ClaimChecker::of_record`].
 //!
+//! WHERE a claim's checker was taken from is said in clpsi's own log, a line
+//! for each claim ([`TakenFrom`]): whose claim, and the place of the record
+//! or that no record holds the key. Never the key, never the checker.
+//!
 //! The 8 bytes of a claim are not the label a key is DERIVED under
 //! (`psibase_vault::derivation`): that one is a constant of the vault and
 //! never moves. [`ClaimChecker`] is a type of its own so that neither can be
@@ -67,6 +71,34 @@ fn of_a_key_no_record_holds(key: &[u8]) -> Result<ClaimChecker> {
     psibase::verifier_for(key)
         .map(ClaimChecker)
         .ok_or_else(|| anyhow!("no verifier accepts this key"))
+}
+
+/// Where the checker of a key's claim was taken from, AS CLPSI'S OWN LOG
+/// SAYS IT (its `Display`; `$CLPSI_LOG`, a line for each claim). It holds
+/// whose claim it is and the place, and nothing else, so the line cannot
+/// say a key, a checker or anything else a record holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TakenFrom {
+    account: AccountNumber,
+    /// The place of the account's record the key stands at; none: the node
+    /// said that no record holds the key ([`of_a_key_no_record_holds`]).
+    place: Option<Place>,
+}
+
+impl std::fmt::Display for TakenFrom {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let account = self.account;
+        match self.place {
+            Some(place) => write!(
+                f,
+                "the claim's checker for {account}: the one its record holds beside the {place} key"
+            ),
+            None => write!(
+                f,
+                "the claim's checker for {account}: no record holds this key"
+            ),
+        }
+    }
 }
 
 /// Where in an account's record a key stands.
@@ -195,12 +227,12 @@ impl StoredKeys {
     }
 
     /// The checker the record holds beside `key` (its DER, compared byte
-    /// for byte as the auth service compares it): of the first pair of that
-    /// key, in the order of [`StoredKeys::pairs`]. None: no pair is of that
-    /// key. A pair of that key with nothing beside it, or with something
-    /// that is not a checker, is an error: no other pair and no other
-    /// checker stands in for it.
-    fn beside(&self, key: &[u8]) -> Result<Option<ClaimChecker>> {
+    /// for byte as the auth service compares it), and the place it stands
+    /// at: of the first pair of that key, in the order of
+    /// [`StoredKeys::pairs`]. None: no pair is of that key. A pair of that
+    /// key with nothing beside it, or with something that is not a checker,
+    /// is an error: no other pair and no other checker stands in for it.
+    fn beside(&self, key: &[u8]) -> Result<Option<(ClaimChecker, Place)>> {
         let Some(pair) = self.pairs.iter().find(|pair| pair.key == key) else {
             return Ok(None);
         };
@@ -208,19 +240,23 @@ impl StoredKeys {
         let Some(said) = &pair.beside else {
             bail!("the network holds no checker beside {account}'s {place} key: nothing was signed");
         };
-        ClaimChecker::of_record(said).map(Some).map_err(|why| {
+        let checker = ClaimChecker::of_record(said).map_err(|why| {
             anyhow!("what the network holds beside {account}'s {place} key cannot be claimed ({why}): nothing was signed")
-        })
+        })?;
+        Ok(Some((checker, place)))
     }
 
     /// The checker the claim of `key` names: the one the record holds
     /// beside that key; for a key the record does not hold (or an account
-    /// with no record), the one of a key no record holds.
-    pub fn claim_checker(&self, key: &[u8]) -> Result<ClaimChecker> {
-        match self.beside(key)? {
-            Some(checker) => Ok(checker),
-            None => of_a_key_no_record_holds(key),
-        }
+    /// with no record), the one of a key no record holds. With it, where it
+    /// was taken from: what the log says of the claim.
+    pub fn claim_checker(&self, key: &[u8]) -> Result<(ClaimChecker, TakenFrom)> {
+        let account = self.account;
+        let (checker, place) = match self.beside(key)? {
+            Some((checker, place)) => (checker, Some(place)),
+            None => (of_a_key_no_record_holds(key)?, None),
+        };
+        Ok((checker, TakenFrom { account, place }))
     }
 }
 
@@ -312,8 +348,15 @@ pub(crate) mod tests {
     fn names(answer: &[u8], key: &[u8]) -> Result<AccountNumber, String> {
         StoredKeys::read(alice(), answer)
             .and_then(|stored| stored.claim_checker(key))
-            .map(|checker| checker.claim(key.to_vec()).service)
+            .map(|(checker, _)| checker.claim(key.to_vec()).service)
             .map_err(|error| format!("{error:#}"))
+    }
+
+    /// What clpsi's log says of the claim of `key`, for the record `answer`
+    /// of alice.
+    fn logged(answer: &[u8], key: &[u8]) -> String {
+        let (_, from) = stored("alice", answer).claim_checker(key).unwrap();
+        from.to_string()
     }
 
     /// THE FAULT: the default checker of the key's type named for a key the
@@ -324,6 +367,7 @@ pub(crate) mod tests {
         let claim = stored("alice", &record_holding(&pem(&key), "verify-br1"))
             .claim_checker(&key)
             .unwrap()
+            .0
             .claim(key.clone());
         assert_eq!(
             (claim.service, claim.rawData[..].to_vec()),
@@ -424,6 +468,42 @@ pub(crate) mod tests {
                 names(&other, &k1(0x11)),
             ],
             [Ok(VERIFY_R1), Ok(VERIFY_K1), Ok(VERIFY_R1), Ok(VERIFY_K1)]
+        );
+    }
+
+    /// CLPSI'S OWN LOG says of every claim where its checker was taken
+    /// from: whose claim, and the place of the record the key stands at.
+    /// (The line is made of an account and a place and of nothing else:
+    /// [`TakenFrom`] holds no key and no checker.) THE FAULT: the place of
+    /// another pair said (the owner's, whatever key signs), so that the log
+    /// does not tell which pair a claim followed.
+    #[test]
+    fn the_log_says_at_which_place_of_the_record_the_checker_stood() {
+        let (owner, active, prior) = (r1(0x11), r1(0x22), r1(0x33));
+        let answer = record(
+            pair(&pem(&owner), "verify-br1"),
+            pair(&pem(&active), "verify-r1"),
+            vec![pair(&pem(&prior), "verify-br1")],
+        );
+        assert_eq!(
+            [logged(&answer, &owner), logged(&answer, &active), logged(&answer, &prior)],
+            [
+                "the claim's checker for alice: the one its record holds beside the owner key",
+                "the claim's checker for alice: the one its record holds beside the active key",
+                "the claim's checker for alice: the one its record holds beside the prior owner key",
+            ]
+        );
+    }
+
+    /// THE FAULT: a key no record holds said to stand in the record: the
+    /// log then says a pair was followed where the default checker of the
+    /// key's type was claimed, which is the one thing it is read for.
+    #[test]
+    fn the_log_says_that_no_record_holds_the_key_where_none_does() {
+        let other = record_holding(&pem(&r1(0x55)), "verify-br1");
+        assert_eq!(
+            [logged(NO_RECORD, &r1(0x11)), logged(&other, &r1(0x11))],
+            ["the claim's checker for alice: no record holds this key"; 2]
         );
     }
 
