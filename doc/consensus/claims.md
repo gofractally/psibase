@@ -143,8 +143,9 @@ are not stored is refused until someone stores the same bytes again.
 (`vectors/code-id.json`.)
 
 **The key and its checker are a pair.** An auth service that stores an account's keys
-(`auth-sig`; `auth-multi` for a member that is a key, written and not built) stores the
-`codeId` beside each key and accepts a claim only if `verifier` and `rawData` are that pair.
+(`auth-sig`; `auth-multi` for a member that is a key, built in Rust and run in the node's
+tests) stores the `codeId` beside each key and accepts a claim only if `verifier` and
+`rawData` are that pair.
 It holds the code of that id, so that the code stays stored (section 5, "Who keeps the
 bytes"). Moving a key to newer verify code is the account's own act; no upload by anyone else
 can reach such a key. A key that no service stored with an id (a credential's key, a key
@@ -161,7 +162,17 @@ proposal no claim is read at all: approvals are counted by seat, each the act of
 member account that sent `approve`, so one key that stands behind two member accounts
 approves once as each and is two approvals. That is the owner's rule of 26 December 2026
 (his words are quoted there, with what was settled from them); a shared account whose
-members each have a key of their own is not affected.
+members each have a key of their own is not affected. A key that a definer service answers
+for a shared account was never stored by `auth-multi`: it counts only while the id it is
+answered with is that of the code a standard checker for its type of key holds then.
+
+Where `auth-multi` stands (a Rust build only): built, and run in the node's tests, 15 of
+them. The service's own tests need the tester: they are changed to the rule and compiled,
+not run where this was built. Of the count by seat, shown by no test: an approval that a
+service runs for its member (the staged-transaction service has no stored module in the
+node's tests); an approval that a member gives by its own code; the count where the
+members are a definer's answer and an approver has left that answer. What else no test
+shows of `auth-multi` is listed in `claims-build.md`, 3.3.
 
 ### The compressed form
 
@@ -563,7 +574,7 @@ admission. Verify code reading its transaction is therefore not part of this set
 | a transaction's claim checked by the code its id names: the node (`claims-build.md`, 3.2) | built | not yet |
 | the same in the services (`claims-build.md`, 3.3): the library, `verify-k1`, `verify-r1`, `verify-bls`, `auth-sig`, `setcode`'s hold of code, `producers`' use of a checker's answer, `credentials`' `get_active` | built | not yet |
 | the same in `credentials`' `checkAuthSys`, in `auth-recover` and in the checkers `verify-384`, `verify-fn5`, `verify-mld`, each of which has a Rust build only (`claims-build.md`, 3.3) | changed and compiled, not run: their tests need the tester (those of `verify-384` and `auth-recover` that sign a transaction name the checker by the id of its code, through the tester library's `Chain::key_claim`; not run either) | no C++ build (the C++ test of `credentials`: not yet) |
-| the same in `auth-multi`, for a member that is a key (a Rust build only; `claims-build.md`, 3.3) | written, not built | no C++ build |
+| the same in `auth-multi`, for a member that is a key (a Rust build only; `claims-build.md`, 3.3) | built, and run in the node's tests: in a transaction of the account's own one key is one member, as before; a proposal's approvals are counted by seat, each the act of one member account, and no claim is read for them. The service's own tests need the tester: changed and compiled, not run. What no test shows is said above, under "How a shared account counts keys" | no C++ build |
 | a checker's answer `true` in `verify-br1` (a C++ build only) and in the C++ builds of `verify-k1`, `verify-r1`, `verify-bls`; the C++ callers by account that take `true` only; the C++ service library's `checkerAccepts` (`claims-build.md`, 3.3 and 3.5) | no Rust build of `verify-br1`; the rest built | written, not built or run |
 | the same in the relay and its checker `verify-rly` (with step 5), in the node-local services that check a signature themselves, and in the signers (`claims-build.md`, 3.3 and 3.4) | not yet | not yet |
 | library and tester: `setCode` formed from a module; boot and install compress | built | not yet |
@@ -735,12 +746,14 @@ It is not consensus: no node keeps it. A sign-in reads it for `L` and `setup` on
 
 **Written down, not built yet** (section 5 says which):
 
-- a claim naming code by its id, in `auth-multi`, the signers, the relay and the node-local
-  services that check a signature themselves. (Built and run in Rust: the binding of an id
-  to its hash, the node's check of a claim by the code its id names, `verify-k1`,
-  `verify-r1`, `verify-bls`, `auth-sig`, the hold of code in `setcode`, and `credentials`'
-  `get_active`. Changed and compiled, not run: `auth-recover`, `credentials`'
-  `checkAuthSys` and the three checkers that have a Rust build only. `claims-build.md`,
+- a claim naming code by its id, in the signers, the relay and the node-local services
+  that check a signature themselves. (Built and run in Rust: the binding of an id to its
+  hash, the node's check of a claim by the code its id names, `verify-k1`, `verify-r1`,
+  `verify-bls`, `auth-sig`, the hold of code in `setcode`, `credentials`' `get_active`,
+  and `auth-multi`: a member that is a key, the direct path with one key one member as
+  before, and a proposal's approvals counted by seat. Changed and compiled, not run:
+  `auth-recover`, `credentials`' `checkAuthSys`, the three checkers that have a Rust
+  build only, and `auth-multi`'s own tests, which need the tester. `claims-build.md`,
   3.1 to 3.3.);
 - stored code in the C++ node and the C++ services; the callers of `setCode` listed at the
   end of section 5.
