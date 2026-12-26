@@ -59,5 +59,12 @@ describe("the page's words", () => {
         expect(why(new Error("that app is not in the store"))).toBe("that app is not in the store");
         expect(why({ message: "sign in first" })).toBe("sign in first");
         expect(why("")).toBe("That did not work.");
+        // The person's own no, and a question of another app's that still waits: the sentence, without the kind and the id.
+        expect(why(new Error("declined: You did not let Chat keep files for you, so it was not added."))).toBe("You did not let Chat keep files for you, so it was not added.");
+        expect(why(new Error("needs-user: ipfs add-chat: Chat would keep up to 256 KB in your files. Files asks you before it is added."))).toBe(
+            "Chat would keep up to 256 KB in your files. Files asks you before it is added.",
+        );
+        // Any other kind stays as it came: the chain's word is said as the chain's.
+        expect(why(new Error("chain: you have that app already"))).toBe("chain: you have that app already");
     });
 });

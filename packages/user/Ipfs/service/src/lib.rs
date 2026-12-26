@@ -706,16 +706,32 @@ pub mod service {
     }
 
     /// The sender lets `app` store up to `quota` bytes in the folder
-    /// `apps/<app>` of the sender's files, or changes the quota. A quota
-    /// below what the folder holds stops its growth and nothing else.
+    /// `apps/<app>` of the sender's files, or changes the quota; and
+    /// takes back a `revoke` of it. A quota below what the folder holds
+    /// (0 too) stops its growth and nothing else: the app still takes
+    /// files out.
     #[action]
     fn grant(app: AccountNumber, quota: u64) {
         crate::apps::grant(get_sender(), app, quota);
     }
 
-    /// Ends `app`'s writes to the sender's files (also where the grant was
-    /// the network's default for that app). The files stay until the
-    /// sender unpins them.
+    /// THE FIRST GRANT of an app the sender added
+    /// (gofractally/psibase#2624): `app` may store up to 262,144 bytes
+    /// (`crate::apps::ADDED_QUOTA`) in `apps/<app>` of the sender's
+    /// files, ONLY where the sender has decided nothing about it: no
+    /// grant, no `revoke` of it before, no network default in force.
+    /// Anywhere else it does NOTHING, and is no error: it leads an app's
+    /// first write, and never fails it, never brings back what the
+    /// sender ended and never changes a quota the sender gave.
+    #[action]
+    fn grantFirst(app: AccountNumber) {
+        crate::apps::grant_first(get_sender(), app);
+    }
+
+    /// Ends `app`'s writes to the sender's files, and says the sender
+    /// ENDED it: neither the network's default for that app nor
+    /// `grantFirst` gives it again; the sender's own `grant` does. The
+    /// files stay until the sender unpins them.
     #[action]
     fn revoke(app: AccountNumber) {
         crate::apps::revoke(get_sender(), app);

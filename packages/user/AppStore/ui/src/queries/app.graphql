@@ -4,7 +4,7 @@ query($account: String!) {
     card { account name line category icon banner control added preAdded published updated reviews average }
     developerName controlSays about shots
     worksWith { account name reason }
-    source terms mine
+    source terms mine storageSays fits
     rating { reviews average bars }
     myReview { account name stars time text }
   }

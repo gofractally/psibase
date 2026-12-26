@@ -88,7 +88,7 @@ export class FakePlugin implements FilesPlugin {
     }
     /** A question that waits for the user. */
     asks(request: Partial<GrantRequest> & { id: string; app: string }) {
-        this.asked.set(request.id, { origin: request.app, bytes: 65536, tier: 0, used: 0, ...request });
+        this.asked.set(request.id, { origin: request.app, bytes: 65536, tier: 0, used: 0, adding: false, ...request });
         return this;
     }
     /** As the plugin: a grant or an app's folder changed. */

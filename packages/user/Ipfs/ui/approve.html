@@ -93,7 +93,7 @@
                 <p id="asks" data-testid="approve-asks"></p>
                 <p class="note" id="meaning"></p>
                 <p class="note" id="also" hidden></p>
-                <div class="amount">
+                <div class="amount" id="amount-row">
                     <label for="amount">It may keep up to</label>
                     <input id="amount" data-testid="approve-amount" type="number" inputmode="numeric" min="1" step="1" />
                     <select id="unit" data-testid="approve-unit" aria-label="Unit">
@@ -103,9 +103,9 @@
                 </div>
                 <div class="actions">
                     <button class="primary" id="allow" data-testid="approve-yes"></button>
-                    <button id="decline" data-testid="approve-no">Don't allow</button>
+                    <button id="decline" data-testid="approve-no"></button>
                 </div>
-                <p class="note">You are asked once. Either answer is remembered: you see it, change the amount or take it back in Files, under Apps.</p>
+                <p class="note" id="once">You are asked once. Either answer is remembered: you see it, change the amount or take it back in Files, under Apps.</p>
                 <p id="status" role="status" aria-live="polite"></p>
             </section>
 

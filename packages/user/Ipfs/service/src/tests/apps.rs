@@ -663,3 +663,127 @@ fn the_ids_of_places_are_answered_in_order_and_a_folders_id_follows_what_is_unde
     assert!(reply["data"]["ids"].is_null(), "{reply}");
     Ok(())
 }
+
+// ---- the first grant of an app the account added (gofractally/psibase#2624) ----
+//
+// NEVER RUN (2026-12-21: a chain test needs every package of the chain built, and these were written on a
+// machine that builds none). They must be run, and may need mending, before they count.
+
+const CHAT: AccountNumber = account!("chat");
+const ADDED: u64 = crate::apps::ADDED_QUOTA;
+
+/// What the chain says of `app` in `user`'s files: (granted, quota, ended).
+fn decided(chain: &Chain, user: &str, app: &str) -> (bool, u64, bool) {
+    let seen = folder_of(chain, user, app);
+    (
+        seen["granted"].as_bool().unwrap(),
+        number(&seen["quota"]),
+        seen["ended"].as_bool().unwrap(),
+    )
+}
+
+/// The faults: `grantFirst` giving anything but the service's own figure, giving it twice over what the
+/// account decided, or failing the write it leads.
+#[psibase::test_case(packages("Ipfs"))]
+fn grant_first_gives_the_default_once_where_the_account_decided_nothing(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let (alice, bob) = people(&chain);
+    let a = Wrapper::push_from(&chain, alice);
+    let file = store(&chain, alice, &[1u8; 100]);
+    assert_eq!(decided(&chain, "alice", "chat"), (false, 0, false));
+    a.grantFirst(CHAT).get()?;
+    assert_eq!(decided(&chain, "alice", "chat"), (true, ADDED, false));
+    assert_eq!(ADDED, 262_144);
+    // The write it leads is held to it like any grant.
+    a.setAppPath(CHAT, "settings".into(), file.to_string())
+        .get()?;
+    // Again: nothing, and no error. Of the sender's own files only.
+    a.grantFirst(CHAT).get()?;
+    assert_eq!(decided(&chain, "alice", "chat"), (true, ADDED, false));
+    assert_eq!(decided(&chain, "bob", "chat"), (false, 0, false));
+    let _ = bob;
+    // The null account is no app.
+    assert!(refused(a.grantFirst(AccountNumber::new(0))).contains("name the app"));
+    Ok(())
+}
+
+/// The fault: a grant the account ENDED coming back with no question, from any device: nothing but the
+/// chain's own row is consulted here, which is what a second device, or one whose data was erased, has.
+#[psibase::test_case(packages("Ipfs"))]
+fn after_a_revoke_grant_first_gives_nothing_and_only_the_accounts_own_grant_gives_again(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let (alice, _bob) = people(&chain);
+    let a = Wrapper::push_from(&chain, alice);
+    let file = store(&chain, alice, &[1u8; 100]);
+    a.grantFirst(CHAT).get()?;
+    a.setAppPath(CHAT, "settings".into(), file.to_string())
+        .get()?;
+    // Stop: ended is written for an app with NO network default too.
+    a.revoke(CHAT).get()?;
+    assert_eq!(decided(&chain, "alice", "chat"), (false, 0, true));
+    // grantFirst: no error, and nothing. The write after it is refused, as a write with no grant is.
+    a.grantFirst(CHAT).get()?;
+    assert_eq!(decided(&chain, "alice", "chat"), (false, 0, true));
+    assert!(refused(a.setAppPath(CHAT, "more".into(), file.to_string())).contains("has no grant"));
+    // An app never granted and then stopped is ended too.
+    a.revoke(SHOP).get()?;
+    a.grantFirst(SHOP).get()?;
+    assert_eq!(decided(&chain, "alice", "shop"), (false, 0, true));
+    // The account's own grant gives it again, and clears ended.
+    a.grant(CHAT, 5000).get()?;
+    assert_eq!(decided(&chain, "alice", "chat"), (true, 5000, false));
+    a.setAppPath(CHAT, "more".into(), file.to_string()).get()?;
+    Ok(())
+}
+
+/// The fault: `grantFirst`, which leads writes with no question, CUTTING (or raising) a quota the account
+/// gave, or taking the place of the network's default for an app.
+#[psibase::test_case(packages("Ipfs"))]
+fn grant_first_changes_nothing_where_a_grant_or_a_default_is_there(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let (alice, _bob) = people(&chain);
+    let a = Wrapper::push_from(&chain, alice);
+    a.grant(CHAT, 3 << 20).get()?;
+    a.grantFirst(CHAT).get()?;
+    assert_eq!(decided(&chain, "alice", "chat"), (true, 3 << 20, false));
+    // A smaller one, and one of nothing, are the account's decision too.
+    a.grant(CHAT, 1000).get()?;
+    a.grantFirst(CHAT).get()?;
+    assert_eq!(decided(&chain, "alice", "chat"), (true, 1000, false));
+    a.grant(CHAT, 0).get()?;
+    a.grantFirst(CHAT).get()?;
+    assert_eq!(decided(&chain, "alice", "chat"), (true, 0, false));
+    // The network's default for an app holds as it is: no row of the account's own is written over it.
+    Wrapper::push_from(&chain, IPFS)
+        .setDefault(SHOP, 1000)
+        .get()?;
+    a.grantFirst(SHOP).get()?;
+    let seen = folder_of(&chain, "alice", "shop");
+    assert_eq!(
+        (number(&seen["quota"]), seen["byDefault"].as_bool()),
+        (1000, Some(true))
+    );
+    Ok(())
+}
+
+/// What a grant of NOTHING means, which the README says (gofractally/psibase#2624, point 6): it is not a
+/// revoke. The app can add nothing and may still take its files out; after `revoke` it can do neither.
+#[psibase::test_case(packages("Ipfs"))]
+fn a_quota_of_nothing_lets_the_app_take_files_out_and_add_none(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let (alice, _bob) = people(&chain);
+    let a = Wrapper::push_from(&chain, alice);
+    let file = store(&chain, alice, &[1u8; 100]);
+    a.grant(CHAT, 1000).get()?;
+    a.setAppPath(CHAT, "one".into(), file.to_string()).get()?;
+    a.grant(CHAT, 0).get()?;
+    assert_eq!(decided(&chain, "alice", "chat"), (true, 0, false));
+    assert!(refused(a.setAppPath(CHAT, "two".into(), file.to_string())).contains("over the quota"));
+    a.setAppPath(CHAT, "one".into(), String::new()).get()?;
+    assert!(entry_at(&chain, alice, "/apps/chat/one").is_none());
+    Ok(())
+}

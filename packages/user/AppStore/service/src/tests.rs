@@ -449,6 +449,190 @@ fn pre_added_apps_are_everybodys_without_a_row_and_removing_one_hides_it_for_tha
 const KEY_A: &str = "3059301306072a8648ce3d020106082a8648ce3d03010703420004287c0e2e1f33b248fe570bd0ab98e4a96a7b3bfaae89b03c8813b8895522c7e14781871bc510acaa38cee61a9ace652c94c5b6871ab677360aee955658b9d4bd";
 const KEY_B: &str = "3059301306072a8648ce3d020106082a8648ce3d03010703420004a074a2fd08a774d196b7b925a96b182bb2407cb500d21d4305264510a5c3500c8d493b59cc862fb6718f518af07556dc2bb1a07ec4e5398fba0e38acf9ec8d11";
 
+/// gofractally/psibase#2624. NEVER RUN (2026-12-21: a chain test needs every package of the chain built, and
+/// this was written on a machine that builds none): it must be run, and may need mending, before it counts.
+/// The fault it is for: the store's page query not answering what a listing's `profile.json` states of a
+/// person's files (`minQuota`), or answering a statement it cannot read as "nothing stated".
+#[psibase::test_case(packages("AppStore"))]
+fn the_page_query_says_what_a_listing_states_it_needs_of_a_persons_files_or_that_it_cannot_be_read(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let who = apps(&chain, &["plain", "album", "hog", "odd", "broken"]);
+    let profile = |more: &str| format!(r#"{{"name":"A","category":"tools"{more}}}"#);
+    for (app, profile) in [
+        (who[0], profile("")),
+        (who[1], profile(r#","minQuota":3145728"#)),
+        // More than the file store grants: it is answered as stated (the plugins refuse it), never cut to fit.
+        (who[2], profile(r#","minQuota":1125899906842624"#)),
+        (who[3], profile(r#","minQuota":"3 MB""#)),
+        (who[4], "not json".to_string()),
+    ] {
+        upload(
+            &chain,
+            app,
+            "/rel-1",
+            &[
+                ("site/index.html", b"<p>app</p>".as_slice()),
+                ("psibase.json", br#"{"account":"x"}"#.as_slice()),
+                ("profile.json", profile.as_bytes()),
+            ],
+        );
+        ipfs::Wrapper::push_from(&chain, app)
+            .deploy("/rel-1".into(), Vec::new(), true)
+            .get()?;
+        assert_eq!(list(&chain, app, "/site", "A", "tools"), "");
+    }
+    let stated = |app: AccountNumber| {
+        let reply = ask(
+            &chain,
+            None,
+            &format!(r#"query {{ app(account: "{app}") {{ minQuota quotaFault }} }}"#),
+        );
+        assert!(reply.get("errors").is_none(), "{reply}");
+        (
+            reply["data"]["app"]["minQuota"].as_u64().unwrap(),
+            reply["data"]["app"]["quotaFault"]
+                .as_str()
+                .unwrap()
+                .to_string(),
+        )
+    };
+    assert_eq!(stated(who[0]), (0, String::new()));
+    assert_eq!(stated(who[1]), (3_145_728, String::new()));
+    assert_eq!(stated(who[2]), (1 << 50, String::new()));
+    assert_eq!(
+        stated(who[3]),
+        (
+            0,
+            "its \"minQuota\" is not a whole number of bytes".to_string()
+        )
+    );
+    assert_eq!(
+        stated(who[4]),
+        (0, "its profile.json cannot be read".to_string())
+    );
+    Ok(())
+}
+
+/// gofractally/psibase#2624. NEVER RUN (as the test above). The fault it is for: the store's client plugin
+/// carrying to the chain an add the chain already has (the transaction that carried it is refused whole), or
+/// not knowing that the add of the ACCOUNT IT IS TOLD has landed: `added(account, app)` not answering the
+/// row of exactly that account and app, to whoever asks.
+#[psibase::test_case(packages("AppStore"))]
+fn anybody_reads_whether_an_account_added_an_app_and_nothing_of_the_apps_it_hid(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let who = apps(&chain, &["todo", "alice", "bob"]);
+    let (todo, alice, bob) = (who[0], who[1], who[2]);
+    deploy(&chain, todo, "/rel-1", "<p>To do</p>", true);
+    assert_eq!(list(&chain, todo, "/site", "To do", "productivity"), "");
+    let added = |asker: Option<AccountNumber>, account: &str, app: &str| {
+        let reply = ask(
+            &chain,
+            asker,
+            &format!(r#"query {{ added(account: "{account}", app: "{app}") }}"#),
+        );
+        assert!(reply.get("errors").is_none(), "{reply}");
+        reply["data"]["added"].as_bool().unwrap()
+    };
+    assert!(!added(Some(alice), "alice", "todo"));
+    Wrapper::push_from(&chain, alice).add(todo).get()?;
+    // Of that account and that app, whoever asks (the account itself, another account, a visitor).
+    for asker in [Some(alice), Some(bob), None] {
+        assert!(added(asker, "alice", "todo"));
+        assert!(!added(asker, "bob", "todo"));
+        assert!(!added(asker, "alice", "bob"));
+    }
+    // A pre-added app is no row: false, whether or not the account hid it.
+    assert!(!added(Some(alice), "alice", "tokens"));
+    Wrapper::push_from(&chain, alice)
+        .remove(account!("tokens"))
+        .get()?;
+    assert!(!added(Some(bob), "alice", "tokens"));
+    // Removed: no row.
+    Wrapper::push_from(&chain, alice).remove(todo).get()?;
+    assert!(!added(None, "alice", "todo"));
+    // What is not an account is nobody's.
+    assert!(!added(None, "Not An Account", "todo"));
+    Ok(())
+}
+
+/// gofractally/psibase#2624. NEVER RUN (as the two tests above). The faults it is for: `cardsOf` answering
+/// the apps of the SESSION and not of the account named (a person acting as another account would be shown
+/// their own apps as that account's); answering more than a page; or telling anybody but the account itself
+/// which pre-added apps it took out of its dock.
+#[psibase::test_case(packages("AppStore"))]
+fn anybody_reads_the_apps_an_account_added_by_account_in_pages(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let who = apps(&chain, &["todo", "tally", "alice", "llc"]);
+    let (todo, tally, alice, llc) = (who[0], who[1], who[2], who[3]);
+    for (app, name) in [(todo, "To do"), (tally, "Tally")] {
+        deploy(&chain, app, "/rel-1", "<p>app</p>", true);
+        assert_eq!(list(&chain, app, "/site", name, "productivity"), "");
+    }
+    Wrapper::push_from(&chain, llc).add(todo).get()?;
+    Wrapper::push_from(&chain, llc).add(tally).get()?;
+    Wrapper::push_from(&chain, alice).add(tally).get()?;
+    let pre = crate::pre_added(STORE).len();
+    let page = |asker: Option<AccountNumber>, arguments: &str| {
+        let reply = ask(
+            &chain,
+            asker,
+            &format!(
+                "query {{ cardsOf({arguments}) {{ edges {{ node {{ account preAdded }} cursor }} hasNextPage endCursor }} }}"
+            ),
+        );
+        assert!(reply.get("errors").is_none(), "{reply}");
+        let page = reply["data"]["cardsOf"].clone();
+        let added: Vec<String> = page["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|edge| edge["node"]["preAdded"] == false)
+            .map(|edge| edge["node"]["account"].as_str().unwrap().to_string())
+            .collect();
+        (
+            page["edges"].as_array().unwrap().len(),
+            added,
+            page["hasNextPage"].as_bool().unwrap(),
+            page["endCursor"].as_str().unwrap().to_string(),
+        )
+    };
+    // llc's apps, asked by alice (who acts as llc: her session), by llc itself and by a visitor: llc's.
+    for asker in [Some(alice), Some(llc), None] {
+        let (all, added, more, _) = page(asker, r#"account: "llc", first: 48"#);
+        assert_eq!(all, pre + 2);
+        assert_eq!(added.len(), 2);
+        assert!(added.contains(&"todo".to_string()) && added.contains(&"tally".to_string()));
+        assert!(!more);
+    }
+    assert_eq!(
+        page(Some(llc), r#"account: "alice", first: 48"#).1,
+        vec!["tally".to_string()]
+    );
+    // In pages: one added app at a time; the pre-added ones lead the first page only.
+    let (all, first, more, end) = page(Some(alice), r#"account: "llc", first: 1"#);
+    assert_eq!((all, first.len(), more), (pre + 1, 1, true));
+    let (all, second, more, _) = page(
+        Some(alice),
+        &format!(r#"account: "llc", first: 1, after: "{end}""#),
+    );
+    assert_eq!((all, second.len(), more), (1, 1, false));
+    assert_ne!(first, second);
+    // Which pre-added apps an account took out is its own: left out for the account itself, and for nobody else.
+    Wrapper::push_from(&chain, llc)
+        .remove(account!("tokens"))
+        .get()?;
+    assert_eq!(
+        page(Some(llc), r#"account: "llc", first: 48"#).0,
+        pre - 1 + 2
+    );
+    assert_eq!(page(Some(alice), r#"account: "llc", first: 48"#).0, pre + 2);
+    assert_eq!(page(None, r#"account: "llc", first: 48"#).0, pre + 2);
+    Ok(())
+}
+
 fn key(hex: &str) -> services::auth_sig::KeySpec {
     services::auth_sig::KeySpec::of(core::unhex(hex).unwrap().into())
 }

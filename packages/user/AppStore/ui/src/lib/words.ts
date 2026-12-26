@@ -55,8 +55,13 @@ export const hostOf = (href: string) => {
     return match ? match[1].toLowerCase() : "";
 };
 
-/** A failure as a sentence. */
+/**
+ * A failure as a sentence. Two kinds of failure are the person's own answer to a question another app's page put
+ * to them (adding an app: Files asks), and are said without the kind and the request's id in front: a no
+ * (`declined: …`), and a question that still waits (`needs-user: <app> <request>: …`).
+ */
 export const why = (error: unknown) => {
     const text = error instanceof Error ? error.message : typeof error === "object" && error && "message" in error ? String((error as { message: unknown }).message) : String(error);
-    return text || "That did not work.";
+    const said = text.replace(/^declined: /, "").replace(/^needs-user: [a-z0-9-]+ [A-Za-z0-9_-]+: /, "");
+    return said || "That did not work.";
 };

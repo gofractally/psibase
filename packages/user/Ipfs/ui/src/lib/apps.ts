@@ -62,7 +62,10 @@ export const usageOf = (folder: AppFolder): string => {
 export const noteOf = (folder: AppFolder): string | null => {
     if (folder.granted)
         return folder.by_default ? "Given by the network for its settings. You can stop it like any other." : null;
-    if (folder.ended) return "Stopped by you. The network gives this app a small folder for its settings.";
+    if (folder.ended)
+        return num(folder.used) > 0
+            ? "Stopped by you. Its files are still in your files; it stores nothing more until you allow it again."
+            : "Stopped by you. It stores nothing for you until you allow it again.";
     return num(folder.used) > 0
         ? "Not allowed to store more. Its files are still in your files."
         : "Not allowed to store files for you.";

@@ -193,7 +193,16 @@ pub mod service {
         unimplemented!()
     }
 
-    /// Ends `app`'s writes to the sender's files.
+    /// The first grant of an app the sender added: 262,144 bytes, only
+    /// where the sender has neither granted nor ended it and no network
+    /// default holds; anywhere else nothing, and no error.
+    #[action]
+    fn grantFirst(app: AccountNumber) {
+        unimplemented!()
+    }
+
+    /// Ends `app`'s writes to the sender's files, and says the sender
+    /// ended it: only the sender's own `grant` gives it again.
     #[action]
     fn revoke(app: AccountNumber) {
         unimplemented!()

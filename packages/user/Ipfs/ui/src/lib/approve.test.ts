@@ -2,11 +2,11 @@
 // a request, and the amount the person gives.
 import { describe, expect, it } from "vitest";
 
-import { alsoWords, answeredWords, asked, asksWords, chosen, meaningWords, siteOf, startAmount } from "./approve";
+import { alsoWords, answeredWords, asked, asksWords, buttonWords, chosen, givenBy, meaningWords, siteOf, startAmount } from "./approve";
 import type { GrantRequest } from "./plugin";
 
 const request = (with_: Partial<GrantRequest> = {}): GrantRequest => ({
-    id: "r1", app: "shop", origin: "shop", bytes: 65536, tier: 0, used: 0, ...with_,
+    id: "r1", app: "shop", origin: "shop", bytes: 65536, tier: 0, used: 0, adding: false, ...with_,
 });
 const said = (words: (string | { account: string })[]) =>
     words.map((word) => (typeof word === "string" ? word : `@${word.account}`)).join("");
@@ -77,5 +77,34 @@ describe("the amount the person gives", () => {
         expect(chosen("0", "KB")).toEqual({ fault: "The least an app can be given is 1 KB." });
         expect(chosen("", "MB")).toEqual({ fault: "Give an amount." });
         expect(chosen("2000000", "MB")).toEqual({ fault: "The most an app can be given is 1 TB." });
+    });
+});
+
+// gofractally/psibase#2624: the app store asks, for the app the person is adding. ONE question for the add and the grant.
+describe("the one question of adding an app", () => {
+    const adding = request({ id: "add-chat", app: "chat", origin: "appstore", bytes: 262144, adding: true });
+    it("says the app and what it may keep in one line, and that a no adds nothing", () => {
+        expect(said(asksWords(adding))).toBe("Add @chat? It may keep up to 256 KB in your files.");
+        expect(meaningWords(adding)).toBe(
+            "It can read and write only its own folder, apps/chat, within that amount; you pay for what it stores as for your own files. If you say no, the app is not added. You can change or stop this in Files at any time.",
+        );
+        expect(said(asksWords(request({ ...adding, bytes: "3145728" })))).toBe("Add @chat? It may keep up to 3.0 MB in your files.");
+    });
+    it("is answered by Add app or Don't add, and an app's own question by Allow or Don't allow", () => {
+        expect(buttonWords(adding)).toEqual({ yes: "Add app", no: "Don't add" });
+        expect(buttonWords(request())).toEqual({ yes: "Allow", no: "Don't allow" });
+    });
+    it("gives exactly what was shown, whatever is in the form; an app's own question gives what was typed", () => {
+        expect(givenBy(adding, "", "KB")).toEqual({ bytes: 262144 });
+        expect(givenBy(adding, "999", "MB")).toEqual({ bytes: 262144 });
+        expect(givenBy(request({ ...adding, bytes: "3145728" }), "1", "KB")).toEqual({ bytes: 3145728 });
+        expect(givenBy(request(), "128", "KB")).toEqual({ bytes: 131072 });
+        expect(givenBy(request(), "", "KB")).toEqual({ fault: "Give an amount." });
+    });
+    it("says what became of it", () => {
+        const yes = answeredWords("chat", true, 262144, true);
+        expect(`${yes.title}: ${said(yes.text)}`).toBe("Adding it: @chat is added with up to 256 KB of your files. You can change or stop this in Files.");
+        const no = answeredWords("chat", false, 0, true);
+        expect(`${no.title}: ${said(no.text)}`).toBe("Not added: @chat was not added and keeps no files for you.");
     });
 });

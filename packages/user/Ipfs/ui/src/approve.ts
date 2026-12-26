@@ -2,13 +2,15 @@
 // approve.html. It reads one request by the id in the address
 // (`grant_request`), shows which app asks and for how much, lets the person
 // give another amount, and tells the plugin the answer in one press
-// (`grant_answer`). Then it does nothing: the plugin tells the host the
+// (`grant_answer`). The question of ADDING an app (the app store asks, for
+// the app the person is adding) is the same page with no amount to change:
+// one yes adds the app with what was shown, one no adds nothing. Then it does nothing: the plugin tells the host the
 // request is decided, and in the dock the dock takes this frame away.
 // What it says and the amounts it takes are in ./lib/approve.ts.
 import { type ClientPluginState, account, clientPlugin } from "@psibase/common-lib";
 
 import { isUnit } from "./lib/apps";
-import { type Words, alsoWords, answeredWords, asked as askedOf, asksWords, chosen, meaningWords, siteOf, startAmount } from "./lib/approve";
+import { type Words, alsoWords, answeredWords, asked as askedOf, asksWords, buttonWords, givenBy, meaningWords, siteOf, startAmount } from "./lib/approve";
 import type { GrantRequest } from "./lib/plugin";
 import { why as plainly } from "./lib/words";
 
@@ -82,14 +84,20 @@ const drawDecide = (ask: GrantRequest) => {
     }
     amount.disabled = pressing;
     unit.disabled = pressing;
+    // (Adding an app: the amount is what was shown, and the answer is used once, not remembered.)
+    $("amount-row").hidden = ask.adding;
+    $("once").hidden = ask.adding;
+    const words = buttonWords(ask);
     const allow = $<HTMLButtonElement>("allow");
-    allow.textContent = "Allow";
+    allow.textContent = words.yes;
     allow.disabled = pressing;
-    $<HTMLButtonElement>("decline").disabled = pressing;
+    const decline = $<HTMLButtonElement>("decline");
+    decline.textContent = words.no;
+    decline.disabled = pressing;
 };
 
 const drawAnswered = (ask: GrantRequest, allow: boolean, quota: number) => {
-    const { title, text } = answeredWords(ask.app, allow, quota);
+    const { title, text } = answeredWords(ask.app, allow, quota, ask.adding);
     other(
         [title],
         text,
@@ -134,7 +142,7 @@ const decide = (allow: boolean) => {
     let quota = 0;
     if (allow) {
         const unit = $<HTMLSelectElement>("unit").value;
-        const got = chosen($<HTMLInputElement>("amount").value, isUnit(unit) ? unit : "KB");
+        const got = givenBy(deciding, $<HTMLInputElement>("amount").value, isUnit(unit) ? unit : "KB");
         if ("fault" in got) {
             status.className = "bad";
             status.textContent = got.fault;

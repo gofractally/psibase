@@ -16,5 +16,9 @@ psibase.workspace = true
 psibase_client_plugin = { path = "../../../../rust/psibase_client_plugin" }
 appstore-client-api = { path = "api", version = "0.29.0" }
 appstore = { path = "../service", version = "0.29.0" }
+# Adding an app gives it its place in the person's files: asked of the Files app's plugin (`ipfs.apps`
+# `app_grant_into`, `app_revoke_into`); the file store's rule for what an added app is given is read to say it.
+ipfs-client-api = { path = "../../Ipfs/client-plugin/api", version = "0.29.0" }
+ipfs = { path = "../../Ipfs/service", version = "0.29.0" }
 serde.workspace = true
 serde_json.workspace = true

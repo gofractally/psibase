@@ -98,6 +98,30 @@ pub const ADD_TO_REVIEW: &str = "Add this app to review it";
 /// What is said to an account that removes a review it did not write.
 pub const NO_REVIEW: &str = "You have not reviewed this app";
 
+/// WHAT AN APP STATES IT NEEDS OF A PERSON'S FILES
+/// (gofractally/psibase#2624): the member `minQuota` of its listing's
+/// `profile.json`, in bytes. 0: it states nothing, and what every added
+/// app is given (262,144 bytes) is enough for it.
+///
+/// It is a whole number of bytes and nothing else. A profile that cannot
+/// be read, or a `minQuota` that is not such a number (a fraction, a
+/// negative one, text, more than 64 bits hold), is a FAULT of the
+/// listing, said in words: never read as "it states nothing", which
+/// would add an app with less than it says it needs. Whether the number
+/// can be granted is the file store's to say, not the store's: any
+/// number comes through.
+pub fn min_quota_of(profile: &str) -> Result<u64, &'static str> {
+    let Ok(json) = serde_json::from_str::<serde_json::Value>(profile) else {
+        return Err("its profile.json cannot be read");
+    };
+    match json.get("minQuota") {
+        None | Some(serde_json::Value::Null) => Ok(0),
+        Some(stated) => stated
+            .as_u64()
+            .ok_or("its \"minQuota\" is not a whole number of bytes"),
+    }
+}
+
 /// The category's number, by its name.
 pub fn category_of(name: &str) -> Option<u8> {
     CATEGORIES
