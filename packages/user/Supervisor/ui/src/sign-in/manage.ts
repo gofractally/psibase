@@ -24,6 +24,7 @@ import {
 } from "./device";
 import { clearFast, fastApps, setFast } from "./fast-switch";
 import { backToDock, fromDock, inDock, leave, sendToTab, takeDockAction, takeNotice, topAddress } from "./in-dock";
+import { accountsLede, signedOutOthers } from "./manage-words";
 import { pushAsOwnerToBlock } from "./owner-tx";
 import { type AccountKeys, type Unlocked, accountKeys, terminalNote, toExportKeyPage } from "./passkey";
 
@@ -141,7 +142,7 @@ export const runManageStep = async (ctx: PageContext) => {
             const entry = { name, ownerSeq: keys.owner.seq, activeSeq: seq.toString() };
             await adoptFromVault("supervisor", unlocked, name, { owner: keys.owner, active: next.active });
             rememberOnDevice(entry, false);
-            return `Other devices can no longer sign as ${name}. They get the new key the next time they sign in with your passkey.`;
+            return signedOutOthers(name);
         }, "rotate");
 
     const pause = (name: string) =>
@@ -583,9 +584,8 @@ export const runManageStep = async (ctx: PageContext) => {
     const render = async () => {
         const device = loadDevice();
         $("mg-title").textContent = "Your accounts";
-        $("mg-lede").textContent = device.accounts.length
-            ? "Each account has its own keys, all made by your passkey."
-            : "This browser has no accounts yet.";
+        // (Said of every account, whatever it is signed in with: manage-words.ts.)
+        $("mg-lede").textContent = accountsLede(device.accounts.length);
         if (!device.accounts.some((a) => a.name === selected)) {
             selected = device.current ?? device.accounts[0]?.name ?? "";
         }
