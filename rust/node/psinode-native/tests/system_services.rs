@@ -6298,20 +6298,36 @@ fn a_service_has_a_signature_checked_by_the_code_of_verify_k1() {
                     .bytes(&args)
                     .u64(3)
                     .u32(8)
+                    // (and `getResult`, into 16 bytes, from the 9th byte
+                    // of what the call left as the service's result)
+                    .u32(1)
+                    .u32(16)
+                    .u32(8)
                     .0
                     .into(),
             },
         )
     };
-    // A signature of the hash by the key: the checker's `true`
+    // A signature of the hash by the key: the checker's `true`. (It is
+    // one byte: `getResult` has nothing after the 8th.)
     let answer = ask(&HASH, &curve.signature).unwrap();
     assert_eq!(answer[..8], 1u64.to_le_bytes());
-    assert_eq!(answer[8..], [1, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE]);
+    assert_eq!(answer[8..16], [1, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE]);
+    assert_eq!(answer[16..24], 1u64.to_le_bytes());
+    assert_eq!(answer[24..], [0xEE; 16]);
     // Another hash, and a changed signature: the checker's abort, which
     // is an answer. The service is told `-size - 1` for the 17 bytes of
     // "signature invalid", the first 8 of them at its destination, and
-    // its run is taken.
-    let told = [(-18i64).to_le_bytes().to_vec(), b"signatur".to_vec()].concat();
+    // its run is taken. The abort's bytes are the service's result as the
+    // value of any call is: `getResult` states the 17 and has the rest.
+    let told = [
+        (-18i64).to_le_bytes().to_vec(),
+        b"signatur".to_vec(),
+        17u64.to_le_bytes().to_vec(),
+        b"e invalid".to_vec(),
+        vec![0xEE; 7],
+    ]
+    .concat();
     assert_eq!(ask(&[0x5b; 32], &curve.signature), Ok(told.clone()));
     let mut changed = curve.signature.clone();
     changed[5] ^= 1;

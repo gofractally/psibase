@@ -1057,7 +1057,8 @@ flags: 0 none, 1 runModeRpc, 2 runModeCallback (as today), 3 runModeVerify (new)
   and let go at its end, so nothing a checker keeps in its memory reaches the next
   question. (The node's check of a transaction's claim does the same for each claim.)
 - **What comes back.** As for any call: the size of the value the callee returned, or an
-  abort (`-size - 1`, its bytes at the destination). The node decides nothing: `01` is the
+  abort (`-size - 1`, its bytes at the destination; an abort is its first 4,096 bytes,
+  point 15). The node decides nothing: `01` is the
   checker's yes, and the caller reads it ("The library's function", below, is how a
   service reads it).
 - **An abort made by the code is an answer, not the end of the asking run; nothing else
@@ -1274,6 +1275,15 @@ and a call of any kind already do.
 14. **A producer that defers.** Where a node that produces has put the run off (its code is
     not ready), no abort is told to any caller, as before: the run is given up and made
     again.
+15. **An abort is its first 4,096 bytes** (`MAX_ABORT_BYTES`; `host-api.md`, section 4,
+    has the rule). Since an abort can be an answer, how long one can be is a number every
+    node has to have, and there was none. The node cuts where it takes the bytes from the
+    service that aborts, so there is one place and one rule for every abort, an answer or
+    not: what a caller is told and given, what `getResult` holds and what a trace shows
+    are the same at most 4,096 bytes. An abort is not refused for its length. With it,
+    whether a call ended in an abort is carried beside the size of its answer; it was
+    read from the sign of a 32-bit number formed from the size, which took a value of
+    2^31 bytes or more for an abort, for a call of any flag.
 
 **Open: found in the building, not settled by it.**
 
@@ -1328,7 +1338,9 @@ answer", "The count") and seen to fail on the node as it was: said with each. Th
 function of 9 was parted from the first after the rule was built, and 10 holds what the
 node did already: each of their parts was seen to fail by a fault put into the node (the
 table after the list). 12 was seen to fail by faults put into the library (the second
-table).
+table). 13 was written before the node kept an abort to its first 4,096 bytes and seen to
+fail on the node as it was (said with it); what it and 11 hold of `getResult` the node
+did already, and that was seen to fail by a fault (the table).
 
 1. `a_service_has_a_claim_checked_by_the_code_an_id_names`: a checker that reads its
    proof answers `01` for a good one, `00` for a bad one, two bytes, or nothing, and the
@@ -1411,7 +1423,8 @@ table).
     for the signature of the hash by the key; for another hash and for a changed signature
     it is told of the checker's abort (`-18`, the first bytes of `signature invalid`) and
     its run is taken. (Before the rule: `a service went on after it was told of an abort:
-    signature invalid`.)
+    signature invalid`.) The abort's bytes are then the account's result: it gave room
+    for 8 of the 17, and `getResult` states the 17 and has those after the 8th.
 12. (in `system_services`) `the_library_asks_a_code_and_takes_only_true`: the stand-in
     service (`rust/node/conformance/asker`, built with the Rust library; its module is
     stored with the node's test data) hands a question to `checker_accepts` and returns
@@ -1422,6 +1435,17 @@ table).
     true; false for another hash, for a changed signature and for the key named as one of
     another curve. An id bound to nothing ends the service's run with the node's text.
     The library's `call` and `call_into`, handed the value 3, abort.
+13. `an_abort_is_its_first_4096_bytes_and_no_more` (point 15): code that aborts with as
+    many bytes as it is asked for. For 4,097 the service is told of 4,096 (`-4097`) and
+    has the first 4,096 at its destination and nothing after them; for exactly 4,096,
+    and for 4,095, all of them; for 40,000, the first 4,096. A value of 4,097 bytes that
+    a code returned is not cut. A code inside the call that passes on what it was told
+    passes on 4,096. After a call with room for 8, `getResult` states 4,096 and has
+    them, read from the start and from near the end, and the trace has the same 4,096 as
+    the call's error. An abort of 17 bytes into room for 8: `getResult` has the rest.
+    And the service's own abort of 4,097 bytes ends its run with the first 4,096 as the
+    error, and with a service's cause. (Before the rule, at its first question: told of
+    4,097, `-4098`.)
 
 Faults put into the node after the change was committed, one at a time, each caught by
 the test named and by no test of another thing but where said. The first ten rows are the

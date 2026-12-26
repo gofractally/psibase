@@ -4858,3 +4858,152 @@ fn a_call_in_the_run_mode_verify_leaves_the_callers_run_as_it_was() {
         Ok((1, [vec![0], vec![0xEE; 7]].concat()))
     );
 }
+
+/// Code that says as many bytes as the number of its method: with `aborts`
+/// it aborts with them, without it returns them. The bytes are [`said`].
+fn says_as_many(aborts: bool) -> Vec<u8> {
+    let say = if aborts { "abortMessage" } else { "setRetval" };
+    wat::parse_str(format!(
+        r#"(module
+  (import "env" "{say}" (func $say (param i32 i32)))
+  (memory (export "memory") 1)
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 60000))
+  (func (export "called") (param i64 i64) (param $method i64) (param i32 i32)
+    (local $i i32)
+    (loop $fill
+      (i32.store8 (i32.add (i32.const 1024) (local.get $i))
+        (i32.add (i32.const 97) (i32.rem_u (local.get $i) (i32.const 23))))
+      (local.set $i (i32.add (local.get $i) (i32.const 1)))
+      (br_if $fill (i32.lt_u (local.get $i) (i32.const 40000))))
+    (call $say (i32.const 1024) (i32.wrap_i64 (local.get $method)))))"#
+    ))
+    .unwrap()
+}
+
+/// The first `count` bytes of what [`says_as_many`] says: a text that
+/// comes round every 23 bytes, so no two stretches of it that begin at
+/// neighbouring places are alike.
+fn said(count: usize) -> Vec<u8> {
+    (0..count).map(|i| b'a' + (i % 23) as u8).collect()
+}
+
+/// Test 13 of 3.5. AN ABORT IS ITS FIRST 4,096 BYTES AND NO MORE
+/// (doc/consensus/host-api.md, section 4, `MAX_ABORT_BYTES`). The bytes of
+/// an abort that is an answer are part of a transaction's outcome, so how
+/// many there can be is a number every node has to have. The node keeps
+/// the first 4,096 of whatever a service aborts with: the service that
+/// asked is told of 4,096 and given those, `getResult` holds those, and
+/// the trace shows those. An abort is not refused for its length.
+#[test]
+fn an_abort_is_its_first_4096_bytes_and_no_more() {
+    let mut chain = Chain::new("verify-call-long-abort");
+    chain.set_privileged(true);
+    let aborts = id_number(&store_code(&mut chain, &says_as_many(true), 0));
+    let returns = id_number(&store_code(&mut chain, &says_as_many(false), 0));
+    // Code that calls the code above by its id, with its own method, and,
+    // told of the abort, aborts in its turn with all it was given
+    let passes_on = id_number(&store_code(
+        &mut chain,
+        &checker(&format!(
+            "(local $told i64) \
+             (local.set $told (call $call (local.get $service) (i64.const {}) \
+               (local.get $method) (i32.const 0) (i32.const 0) (i64.const 0) \
+               (i32.const 2048) (i32.const 8192))) \
+             (if (i64.lt_s (local.get $told) (i64.const 0)) \
+               (then (call $abort (i32.const 2048) \
+                 (i32.wrap_i64 (i64.sub (i64.const -1) (local.get $told))))))",
+            aborts as i64
+        )),
+        0,
+    ));
+    chain.set_privileged(false);
+    let o = Ops::new;
+    // The service asks the code for `count` bytes, with room for `dest`
+    let asks = |ops: Ops, id: u64, count: u64, dest: u32| {
+        ops.call(conf().value, id, count, &[], RUN_MODE_VERIFY, dest)
+    };
+    // (a destination of `dest` bytes that was given these)
+    let given =
+        |bytes: &[u8], dest: usize| [bytes.to_vec(), vec![0xEE; dest - bytes.len()]].concat();
+    // What the service was answered with room for 5,000 bytes; its run is
+    // taken
+    let answered = |chain: &mut Chain, id: u64, count: u64| -> (i64, Vec<u8>) {
+        let trace = chain.run(asks(o(), id, count, 5000).done());
+        assert_eq!(trace.error_text(), None, "{count} bytes");
+        call_answer(&trace.action_traces[0].raw_retval, 0, 5000)
+    };
+    let first_4096 = (-4097, given(&said(4096), 5000));
+
+    // AN ABORT OF 4,097 BYTES: the service is told of 4,096 and has the
+    // first 4,096 of them, and nothing after them
+    assert_eq!(answered(&mut chain, aborts, 4097), first_4096);
+    // OF EXACTLY 4,096, and of one less: all of them
+    assert_eq!(answered(&mut chain, aborts, 4096), first_4096);
+    assert_eq!(
+        answered(&mut chain, aborts, 4095),
+        (-4096, given(&said(4095), 5000))
+    );
+    // (and of far more)
+    assert_eq!(answered(&mut chain, aborts, 40_000), first_4096);
+    // A VALUE IS NOT HELD TO IT: 4,097 bytes that were returned
+    assert_eq!(
+        answered(&mut chain, returns, 4097),
+        (4097, given(&said(4097), 5000))
+    );
+    // INSIDE THE CALL the code that called is told the same, and passes on
+    // what it was given
+    assert_eq!(answered(&mut chain, passes_on, 4097), first_4096);
+
+    // `getResult` HOLDS THE SAME BYTES. The service asks with room for 8
+    // and then reads its result, from the start and from near the end.
+    let script = asks(o(), aborts, 4097, 8)
+        .op(1)
+        .word(5000)
+        .word(0)
+        .op(1)
+        .word(16)
+        .word(4090)
+        .done();
+    let trace = chain.run(script);
+    assert_eq!(trace.error_text(), None);
+    let root = &trace.action_traces[0];
+    assert_eq!(call_answer(&root.raw_retval, 0, 8), (-4097, said(8)));
+    assert_eq!(
+        call_answer(&root.raw_retval, 16, 5000),
+        (4096, given(&said(4096), 5000))
+    );
+    assert_eq!(
+        call_answer(&root.raw_retval, 16 + 5008, 16),
+        (4096, given(&said(4096)[4090..], 16))
+    );
+    // THE TRACE of the call has them as the action's error
+    let errors: Vec<Option<String>> = root
+        .inner_traces
+        .iter()
+        .filter_map(|inner| match &inner.inner {
+            psibase::InnerTraceEnum::ActionTrace(trace) => Some(trace.error_text()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(errors, [Some(String::from_utf8(said(4096)).unwrap())]);
+
+    // AN ANSWERED ABORT THAT IS LONGER THAN THE ROOM GIVEN IT stays the
+    // service's result as the value of any call does: 17 bytes into room
+    // for 8, and `getResult` has the rest.
+    let script = asks(o(), aborts, 17, 8).op(1).word(16).word(8).done();
+    let trace = chain.run(script);
+    assert_eq!(trace.error_text(), None);
+    let output = &trace.action_traces[0].raw_retval;
+    assert_eq!(call_answer(output, 0, 8), (-18, said(8)));
+    assert_eq!(call_answer(output, 16, 16), (17, given(&said(17)[8..], 16)));
+
+    // EVERY ABORT IS KEPT SO, not only one that is an answer: the
+    // service's own abort of 4,097 bytes ends its run with the first 4,096
+    // as the error, and it is the service's abort still.
+    let trace = chain.run(o().op(4).bytes(&said(4097)).done());
+    assert_eq!(
+        trace.error_text(),
+        Some(String::from_utf8(said(4096)).unwrap())
+    );
+    assert_eq!(chain.last_cause, Some(0));
+}
