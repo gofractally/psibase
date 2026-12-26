@@ -15,7 +15,7 @@ anew). A text a node refuses with is the same text in both nodes.
 | 1 | The rules as functions, held to the vector files (`rust/psibase/src/claims.rs`) | Rust: done |
 | 2 | The header's 13 bytes; what a key signs; the record of recent blocks | in work |
 | 3 | Code stored compressed: its row, the stated size, the limit, the count. Then: a claim names code by its id; the binding | stored code: Rust built (node, service, callers), C++ to come; the rest to come |
-| 4 | Verify runs metered; the budget enforced and billed | written out ("Step 4", below); the unit decided, the engine's count and its vectors built in Rust, the rest to come |
+| 4 | Verify runs metered; the budget enforced and billed | written out ("Step 4", below); the unit decided, the engine's count and its vectors built in Rust, the standard checkers measured under it, the rest to come |
 | 5 | The producers' list by id; refusals a signer reads; both nodes in one network | to come |
 
 A step is on the branch when both libraries, both nodes and the services it touches build and
@@ -1123,8 +1123,8 @@ the three readers of an id give the vector's bytes.
 ## Step 4: the budget, metered and billed
 
 WRITTEN OUT, AND NOT BUILT, except the engine's setting of 4.1 with its vectors (built and
-tested in the Rust node's engine crate; nothing runs under it yet). Each part below says
-BUILT or NOT BUILT.
+tested in the Rust node's engine crate; nothing runs under it yet) and the measurement of
+the standard checkers under it (4.1, "Measured"). Each part below says BUILT or NOT BUILT.
 The rule is `claims.md`, section 7; its functions are the library's (`claim_gas` of
 `rust/psibase/src/claims.rs`, held to `vectors/claim-gas.json` since step 1). This step is
 the node's part: what is counted, where the pair lives, the order of the checks and their
@@ -1255,6 +1255,110 @@ compiled and one that compiles it charge the same. One check makes each code rea
   after the callee is found (V2, V3 of 3.2; code the chain does not hold draws nothing
   and refuses as 3.2 says) and before it is loaded. A second call to it, and a call of a
   code to its own id, draw nothing.
+
+**Measured: what the standard checkers use** (BUILT: `what_the_stored_checkers_use` of the
+Rust node's `tests/claim_gas_checkers.rs`, which pins the counts and prints the times;
+`cargo test -p psinode-native --test claim_gas_checkers -- --nocapture`). The Rust builds
+of the three verify services, as the Rust node's tests store them, each run as the node
+runs verify code: a context of its own, the instance made for the run, ample gas. One
+check that is accepted and one that is refused (a signature over another hash; for
+`verifyPop`, of another account). The count is the engine's, by the table above. It holds
+nothing for the node's calls, which are not built: an accepted check makes one
+(`setRetval` with one byte: 501), a refused one aborts (nothing).
+
+| Check | Module, bytes | Accepted | The same on its instance | Refused | The module's `start` |
+|---|---|---|---|---|---|
+| K1 `verifySys` | 108,902 | 4,993,608 | 4,992,021 | 4,992,408 | 1,587 |
+| R1 `verifySys` | 97,955 | 9,449,153 | 9,447,566 | 9,447,956 | 1,587 |
+| BLS `verifySys` | 137,711 | 299,540,318 | 299,538,731 | 299,539,091 | 1,587 |
+| BLS `verifyPop` (called by a service, by its account) | the same module | 299,539,544 | 299,537,957 | 299,538,193 | 1,587 |
+
+- The count is the same on every run of one check, whether or not the module was
+  compiled for that run.
+- It moves with the key and with what is signed for K1 and R1. Over 32 other keys and
+  hashes: K1 4,958,923 to 5,051,021 (0.9% either side of the middle), R1 9,407,844 to
+  9,488,019 (0.4%). BLS used the same for each of 8. THE LARGEST OF 32 IS NO BOUND:
+  nothing here says what the most costly key and hash use.
+- A refused check uses what an accepted one does: a signature that does not verify is
+  checked to the end.
+- THE COUNT IS OF THIS CODE. A checker built again, by another compiler or from other
+  sources, is other code with another id and another count. The checkers the C++
+  services build are not measured: their modules are not among the stored test modules.
+- With its one call to the node (501), the largest seen: K1 5,051,522, R1 9,488,520, BLS
+  299,540,819.
+
+What the engine tells apart: IT COUNTS NOTHING FOR MAKING AN INSTANCE. The memory, the data
+segments, the tables and the globals are set up by the engine's own code, which executes
+no operator of the module. The one part of getting an instance ready that is in the count
+is the module's `start` export (the setup of the Rust runtime: 1,587 units, the same for
+the three), and by this section it is drawn from the run, not from `setup`. So what
+`setup` stands for can be told in time only. The test prints it (the median of 21 runs
+each; one arm64 desktop machine with other work going on; NOT PINNED, and no rule):
+
+| Check | Build of the node | Make the instance | Its `start` | End the instance | The three | The rest of the check | For each unit |
+|---|---|---|---|---|---|---|---|
+| K1 `verifySys` | release | 5.6 µs | 0.3 µs | 5.2 µs | 11.1 µs | 0.173 ms | 0.035 ns |
+| R1 `verifySys` | release | 10.4 µs | 0.7 µs | 7.7 µs | 18.8 µs | 0.418 ms | 0.044 ns |
+| BLS `verifySys` | release | 18.5 µs | 1.2 µs | 12.1 µs | 31.8 µs | 8.090 ms | 0.027 ns |
+| BLS `verifyPop` | release | 19.3 µs | 1.4 µs | 12.7 µs | 33.4 µs | 7.913 ms | 0.026 ns |
+| K1 `verifySys` | not optimized | 25.3 µs | 2.3 µs | 10.8 µs | 38.4 µs | 0.184 ms | 0.037 ns |
+| R1 `verifySys` | not optimized | 13.8 µs | 1.5 µs | 6.1 µs | 21.4 µs | 0.341 ms | 0.036 ns |
+| BLS `verifySys` | not optimized | 45.4 µs | 3.8 µs | 25.5 µs | 74.7 µs | 6.454 ms | 0.022 ns |
+| BLS `verifyPop` | not optimized | 41.9 µs | 3.2 µs | 24.6 µs | 69.7 µs | 6.522 ms | 0.022 ns |
+
+("Not optimized" is the node's own code only: the engine and the code it compiles are
+optimized in both builds, so the run of a checker is the same code in both, and the two
+sets of rows differ in the run by what else the machine was doing. Read the times to a
+factor of two, no closer.) The first run of a module in a process compiles it: 23 to 39
+ms for each of the three, once for a node that keeps what it compiled.
+
+So: a unit is 0.02 to 0.045 ns of one core here, and a K1 check about 0.18 ms, R1 0.35 to
+0.4 ms, BLS 6.5 to 8 ms. Making an instance, entering its `start` and ending it take 11
+to 33 µs in the release build, which is what 250,000 to 1,300,000 units take to run.
+
+**What the measurement says about the numbers. PROPOSED; this step changes none of them**
+(`DEFAULT_LIMIT`, `DEFAULT_SETUP` and `SIGNATURE_CHECK` of the library are as they were,
+and still say PROVISIONAL).
+
+1. **What a signer is told a check needs: a number for each checker, not one for all.**
+   `SIGNATURE_CHECK` (50,000,000) covers K1 ten times over and R1 five times. IT DOES NOT
+   COVER BLS, which uses six times it. One number that covered BLS would have every K1
+   signer state, and be billed for, sixty times what its check uses. Proposed, for these
+   three codes as they are stored:
+
+   | Checker | Largest seen, with its call | Told to a signer | Above the largest seen |
+   |---|---|---|---|
+   | K1 | 5,051,522 | 6,500,000 | 29% |
+   | R1 | 9,488,520 | 12,000,000 | 26% |
+   | BLS | 299,540,819 | 330,000,000 | 10% |
+
+   The room is for what was not measured: the keys and hashes not tried (K1 and R1 moved
+   by one part in a hundred over 32 of them, BLS not at all over 8). It is NOT room for a
+   checker built again: that is other code, with another id, and is measured again. So a
+   need belongs to a code id, which is what a claim names (`claims.md`, section 9: "how
+   a wallet learns what a proof needs").
+2. **`setup`: 1,000,000**, ten times the provisional number. 100,000 units run in 2 to 4
+   µs here; making and ending an instance took 11 to 33 µs (release) and up to 75 µs
+   (the node's code not optimized). 1,000,000 units run in 26 to 44 µs at the rates
+   measured: about what the most costly of the three instances took, and two to three
+   times what K1's and R1's took. `setup` is a flat charge and no bound: what an instance
+   costs to make grows with its module's memory and data, which the limits for proofs
+   bound, not `setup`. It does not cover compiling a module the node has not run before
+   (23 to 39 ms here, what a billion units take): that is once for each code a chain
+   stores, and storing code is paid for by its size (`claims.md`, section 5).
+3. **`limit`: 4,294,967,296 (2^32), as it is.** BLS FITS: with the numbers above one BLS
+   claim is 331,000,000, 7.7% of the limit, and one transaction's limit holds 12 BLS
+   claims, 330 R1 or 572 K1. The least limit that holds one BLS claim at all is
+   331,000,000. The whole limit runs in a tenth to a fifth of a second of one core here.
+   The smallest step a budget can state is `limit / 1,048,512`, 4,096 units: under a
+   thousandth of a K1 check. Nothing measured asks for another number; what would is a
+   wish that no one transaction's proofs take more than some time on the slowest
+   producer. A quarter of it (2^30) still holds 3 BLS claims or 143 K1.
+
+These come from one machine, with other work going on. The counts are exact and the same
+everywhere; the times, and so `setup` and what the limit is worth in time, are to be
+measured again on the slowest machine a producer is expected to run before the numbers
+are final.
 
 ### 4.2 The pair `L` and `setup`: native table 32 (NOT BUILT)
 
