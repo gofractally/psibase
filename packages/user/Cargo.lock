@@ -498,7 +498,6 @@ dependencies = [
  "auth-sig-client-api",
  "psibase_client_plugin",
  "psio",
- "serde_json",
 ]
 
 [[package]]
