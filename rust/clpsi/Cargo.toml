@@ -18,6 +18,10 @@ psibase_vault = { path = "../psibase_vault" }
 # What a sender computes for a key in an app: the tests seal to it.
 psibase_app_keys = { path = "../psibase_app_keys" }
 psio.workspace = true
+# `pql_query!`: a query of a service prepared against the schema it publishes when clpsi is built
+# (gofractally/psibase#3275: an account's auth-sig record, read in pssz before every signing).
+# A macro for the host: nothing of it is linked into clpsi.
+psio-pql-macros = { path = "../../external/psio/rust/psio-pql-macros" }
 serde.workspace = true
 serde_json.workspace = true
 url.workspace = true
