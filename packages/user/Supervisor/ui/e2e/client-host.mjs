@@ -1154,8 +1154,8 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
     // For a transaction with EVIDENCE to be APPLIED (and a wrong proof refused by the chain), also:
     //   VERIFY_WASM=<build>/VerifyMirror.wasm VERIFY_SCHEMA=<build>/VerifyMirror-schema.json
     // the test packages' verify service (packages/psibase_tests/src/VerifyMirror.cpp; the `wasm` build's
-    // target VerifyMirror). Without them the evidence steps hold what is PUSHED and expect the node's refusal.
-    // A NOTE line then says that the applied-evidence checks were skipped. Either way the Supervisor package
+    // target VerifyMirror). Without them the shop's account holds no code, and the evidence steps show the HOST
+    // refusing evidence for such an account, with nothing pushed. A NOTE line then says so. Either way the Supervisor package
     // of the chain must carry THIS tree's supervisor.wasm (the broker): an older one refuses every evidence.
     const SHOP = "echo";
     const cli = process.env.PSIBASE;
@@ -1618,10 +1618,11 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
             // THE CHAIN'S OWN ANSWER depends on what the shop's account runs. With VERIFY_WASM and VERIFY_SCHEMA
             // naming the test packages' verify service `VerifyMirror` (packages/psibase_tests: it accepts a proof
             // that is the claim's bytes in REVERSE order and aborts otherwise; any other action it takes and
-            // does nothing), it is deployed here on the shop's account WITH THE VERIFY FLAG, and then a
-            // transaction with evidence is APPLIED through the browser host, and one with a wrong proof is
-            // signed and sent by the host (the bytes are the plugin's: no host reads them) and REFUSED BY THE
-            // CHAIN. WITHOUT THEM THE SHOP'S ACCOUNT HOLDS NO CODE, and then it is THE HOST that refuses, before
+            // does nothing), it is deployed here on the shop's account, WITH NO FLAG (the node reads none for a
+            // transaction's claim and the host asks none for evidence: an app's own checker is code its account
+            // holds), and then a transaction with evidence is APPLIED through the browser host, and one with a
+            // wrong proof is signed and sent by the host (the bytes are the plugin's: no host reads them) and
+            // REFUSED BY THE CHAIN. WITHOUT THEM THE SHOP'S ACCOUNT HOLDS NO CODE, and then it is THE HOST that refuses, before
             // anything is signed: the plugin names the verify service by its account, and the host writes the
             // claim's 8 bytes from the code that account holds NOW (gofractally/psibase#3275; src/host/key-ids.ts
             // `readCodeId`). There is none to write: "evidence: <shop> holds no code", and NOTHING is pushed.
@@ -1736,8 +1737,6 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
             const CLAIM_TEXT = "a deposit of 7";
             const CLAIM = hexOf(Buffer.from(CLAIM_TEXT));
             const PROOF = [...CLAIM_TEXT].reverse().join("");
-            /** CodeRow::isVerify (libraries/psibase/common/include/psibase/nativeTables.hpp). */
-            const IS_VERIFY = 2;
             /** WITHOUT CODE on the shop's account: the shop's own call failed with the host's refusal, and nothing was pushed. */
             const refusedForNoCode = (result, sent) => {
                 expect(!result.ok && sent.length === 0, `evidence for an account without code: the call ${result.ok ? "passed" : "failed"}, pushed ${sent.length} transaction(s)`);
@@ -1745,19 +1744,11 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                 return `the host: ${said(result).slice(0, 120)}; nothing pushed`;
             };
             const firstEvidenceStep = accepting
-                ? "EVIDENCE: the shop's own transaction carries a claim for its own account to check, with its proof: what is pushed has the signer's claim and signature FIRST, then exactly the plugin's claim and proof; the shop's account runs a service with the VERIFY flag, and THE CHAIN APPLIES IT"
+                ? "EVIDENCE: the shop's own transaction carries a claim for its own account to check, with its proof: what is pushed has the signer's claim and signature FIRST, then exactly the plugin's claim and proof; the shop's account holds the verify service's code, and THE CHAIN APPLIES IT"
                 : "EVIDENCE: the shop's account holds NO CODE, and the host writes an evidence claim's 8 bytes from the code its account holds: the shop's own transaction with a claim for its own account is REFUSED BY THE HOST in its own words, and NOTHING is pushed";
             await step(firstEvidenceStep, async () => {
-                if (accepting) {
-                    P(["deploy", SHOP, verifyWasm, process.env.VERIFY_SCHEMA]);
-                    // The verify flag, as a package's install sets it: setcode's own action (a development chain: its account
-                    // signs with no key). On a chain that bills, its sender pays: fuel for it from the treasury first, as the shop got.
-                    const token = Number(fs.readFileSync(path.join(process.env.CHAIN_DIR, "psi-token"), "utf8").trim() || 1);
-                    const treasury = { trustee: "prod", beneficiary: "prod", kind: 0, tag: "0" };
-                    const fuel = { trustee: "vserver", beneficiary: "setcode", kind: 31, tag: "0" };
-                    P(["push", "-"], JSON.stringify([{ sender: "prod", service: "tokens", method: "transfer", data: { token_id: token, from: treasury, to: fuel, amount: { value: 5000000 }, memo: "fuel from the treasury", data: "", flags: 0, terms: 0 } }]));
-                    P(["push", "-"], JSON.stringify([{ sender: "setcode", service: "setcode", method: "setFlags", data: { service: SHOP, flags: IS_VERIFY } }]));
-                }
+                // (The code, and nothing else: no flag is set for it.)
+                if (accepting) P(["deploy", SHOP, verifyWasm, process.env.VERIFY_SCHEMA]);
                 const { result, sent } = await prove(SHOP, CLAIM, PROOF);
                 if (!accepting) return refusedForNoCode(result, sent);
                 expect(sent.length === 1, `pushed ${sent.length} transaction(s); the call ${result.ok ? "passed" : `failed: ${said(result)}`}`);
