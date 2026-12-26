@@ -85,8 +85,12 @@ namespace
    }
 
    // The last sequence the account used; 0 if none, or no such account.
-   // (A call of the accounts service: this service may not read another
-   // service's rows.)
+   // (A call of the accounts service. Through the `db` service's door this
+   // service may not read another service's rows: that door gives a
+   // service the rows of its own account only. The node's own open gives
+   // a privileged service any service's rows, and this service is
+   // privileged: `authSequenceOf`, below, reads this same row that way,
+   // and says why it does.)
    std::uint32_t lastSequence(AccountNumber account)
    {
       auto row = to<Accounts>().getAccount(account);
@@ -2653,8 +2657,63 @@ namespace
       // (`__Secure-ANON`): its id, 32 hex digits. Such a token has no
       // subject and no guest, and is accepted nowhere as a session.
       std::string anon;
+      // WHAT ENDS A SIGN-IN WHEN THE ACCOUNT'S KEYS CHANGE
+      // (gofractally/psibase#2817): the `authSequence` of the subject's
+      // row in the accounts service when the token was made, and nothing
+      // where the subject had no row then. The accounts service moves
+      // that number whenever the account's authority changes, and a token
+      // whose number is not the row's is no session any more
+      // (`authorityUnchanged`, below). Only a token that names an account
+      // carries one: a guest's token and a browser's have none.
+      //
+      // Optional, and "none" is NOT 0: an account's row starts at 0, and a
+      // token with no number is one for a subject that has no row.
+      std::optional<std::uint64_t> authSeq;
    };
-   PSIO_REFLECT(LoginTokenData, sub, aud, exp, attr(gst, utf8), attr(jti, utf8), attr(anon, utf8))
+   PSIO_REFLECT(LoginTokenData,
+                sub,
+                aud,
+                exp,
+                attr(gst, utf8),
+                attr(jti, utf8),
+                attr(anon, utf8),
+                authSeq)
+
+   // The number of a table among a service's tables
+   template <typename T, typename Tables>
+   struct TableNumber;
+   template <typename T, DbId Db, typename... Ts>
+   struct TableNumber<T, DbTables<Db, Ts...>>
+       : boost::mp11::mp_find<boost::mp11::mp_list<Ts...>, T>
+   {
+   };
+
+   // THE NUMBER OF AN ACCOUNT'S AUTHORITY: `authSequence` of the account's
+   // row in the accounts service, or nothing where the account has no row.
+   //
+   // READ FROM THE ACCOUNTS SERVICE'S OWN TABLE, by its own table and row
+   // types (Accounts.hpp), so that the form of the row is written in one
+   // place. The table is another service's: the `db` service's door does
+   // not open it for this service, and the node's own open does, for a
+   // privileged service, which this one is.
+   //
+   // NOT A CALL of the accounts service (`getAccount`): the lookup of a
+   // request's session runs twice for every request that brings a token
+   // (the node's HTTP service asks, then the chain's), and a call each
+   // time would start two more programs for every such request. This is
+   // one row read.
+   std::optional<std::uint64_t> authSequenceOf(AccountNumber account)
+   {
+      UniqueKvHandle base{psibase::kvOpen(DbId::service, std::span<const char>{}, KvMode::read)};
+      AccountTable   rows{static_cast<KvHandle>(base),
+                          psibase::tablePrefix(Accounts::service,
+                                               TableNumber<AccountTable, Accounts::Tables>::value),
+                          KvMode::read};
+      auto row = rows.getIndex<0>().get(account);
+      if (!row)
+         return std::nullopt;
+      return row->authSequence;
+   }
 
    // An id for a new token: the time it was made, to the microsecond. Two
    // tokens for one subject are never made in the same microsecond.
@@ -3051,10 +3110,13 @@ std::string RTransact::login(std::string rootHost)
    auto sender = getSender();
    auto exp = std::chrono::time_point_cast<std::chrono::seconds>(std::chrono::system_clock::now() +
                                                                  std::chrono::days(30));
-   return encodeJWT(getJWTKey(), LoginTokenData{.sub = sender,
-                                                .aud = std::move(rootHost),
-                                                .exp = exp.time_since_epoch().count(),
-                                                .jti = newTokenId()});
+   // The sender's own number, read now: none for a service of the node
+   // itself, which has no account (`authorityUnchanged`).
+   return encodeJWT(getJWTKey(), LoginTokenData{.sub     = sender,
+                                                .aud     = std::move(rootHost),
+                                                .exp     = exp.time_since_epoch().count(),
+                                                .jti     = newTokenId(),
+                                                .authSeq = authSequenceOf(sender)});
 }
 
 IssuedLogin RTransact::loginFor(std::string rootHost, std::uint32_t seconds)
@@ -3064,10 +3126,12 @@ IssuedLogin RTransact::loginFor(std::string rootHost, std::uint32_t seconds)
    auto exp = std::chrono::time_point_cast<std::chrono::seconds>(
        std::chrono::system_clock::now() + std::chrono::seconds(std::min(seconds, most)));
    IssuedLogin result{.id = newTokenId(), .exp = exp.time_since_epoch().count()};
-   result.token = encodeJWT(getJWTKey(), LoginTokenData{.sub = sender,
-                                                        .aud = std::move(rootHost),
-                                                        .exp = result.exp,
-                                                        .jti = result.id});
+   // (the sender's own number, as in `login`)
+   result.token = encodeJWT(getJWTKey(), LoginTokenData{.sub     = sender,
+                                                        .aud     = std::move(rootHost),
+                                                        .exp     = result.exp,
+                                                        .jti     = result.id,
+                                                        .authSeq = authSequenceOf(sender)});
    return result;
 }
 
@@ -3121,6 +3185,53 @@ namespace
       return RTransact::Subjective{}.open<RetiredTokenTable>().get(retiredKey(token)).has_value();
    }
 
+   // WHETHER THE SIGN-IN A TOKEN STANDS FOR STILL STANDS
+   // (gofractally/psibase#2817). A sign-in is given under the account's
+   // authority as it was then: the keys, the owner or the members that
+   // signed it in. When that authority changes, a NEW sign-in under what
+   // it was is refused, and the sign-ins made under it end with it.
+   //
+   // ONE RULE, for every token that names an account, whichever cookie
+   // or header brings it: the token's number EQUALS the number of the
+   // subject's row as it is now, where "no number" and "no row" are equal
+   // to each other and to nothing else.
+   //
+   //    a row, and the same number     a session
+   //    a row, and another number      no session (not "behind": not EQUAL)
+   //    a row, and no number           no session
+   //    no row, and no number          a session
+   //    no row, and a number           no session
+   //
+   // "No row and no number" is a service of the node itself: x-admin,
+   // which has `login` make the token the node's admin is signed in with,
+   // and any other of them. Such a service has no account, and nobody can
+   // give its name one: the accounts service refuses a name that begins
+   // `x-` to every sender but itself (Accounts.cpp, createAccount):
+   //
+   //    else if (getSender() != service)
+   //    {
+   //       check(!strName.starts_with("x-"),
+   //             "The 'x-' account prefix is reserved for infrastructure providers");
+   //
+   // That check is what this line of the rule rests on. (Were such a name
+   // given a row all the same, the tokens made for it before would end: a
+   // row, and no number.)
+   //
+   // THE NUMBER IS THE SUBJECT'S OWN. It moves when the account's auth
+   // service is set and when that service tells the accounts service
+   // that the account's authority changed (`incAuthSeq`). It does not
+   // move when the authority the account RESTS ON changes elsewhere: the
+   // keys of the owner of an account owned through auth-delg, or of a
+   // member of a shared account. Those sign-ins are not ended by this.
+   //
+   // A guest's token names no account, and nothing here ends one.
+   bool authorityUnchanged(const LoginTokenData& token)
+   {
+      if (!token.gst.empty() || token.sub == AccountNumber{})
+         return true;
+      return token.authSeq == authSequenceOf(token.sub);
+   }
+
    FoundSession findSessionToken(const HttpRequest& request)
    {
       std::vector<char> key = getJWTKey();
@@ -3128,11 +3239,14 @@ namespace
       auto              rootHost = to<HttpServer>().rootHost(request.host);
 
       // A token that names a browser and nobody else is not a session,
-      // whichever cookie or header it arrives in.
+      // whichever cookie or header it arrives in. Nor is a token whose
+      // sign-in has ended: it is passed over, and the request goes on as
+      // one that came without it. (The account's row is read last, and
+      // only for a token that is this host's, in time and not retired.)
       auto isValidJwt = [&](const LoginTokenData& decoded)
       {
          return decoded.anon.empty() && decoded.aud == rootHost && checkExp(decoded.exp) &&
-                !isRetired(decoded);
+                !isRetired(decoded) && authorityUnchanged(decoded);
       };
 
       for (const auto& token : request.getCookie("__Secure-ANON"))
@@ -3842,10 +3956,16 @@ std::optional<HttpReply> RTransact::serveSys(psio::pssz_view<psibase::HttpReques
          // Construct token
          auto exp = std::chrono::time_point_cast<std::chrono::seconds>(
              std::chrono::system_clock::now() + std::chrono::days(30));
-         auto token = encodeJWT(getJWTKey(), LoginTokenData{.sub = sender,
-                                                            .aud = std::string(rootHost(request)),
-                                                            .exp = exp.time_since_epoch().count(),
-                                                            .jti = newTokenId()});
+         // The token carries the number of the account's row as it was
+         // read above, in the state the auth service answered from: the
+         // sign-in is of the account's authority as it is now, and ends
+         // when that number moves (`authorityUnchanged`).
+         auto token =
+             encodeJWT(getJWTKey(), LoginTokenData{.sub     = sender,
+                                                   .aud     = std::string(rootHost(request)),
+                                                   .exp     = exp.time_since_epoch().count(),
+                                                   .jti     = newTokenId(),
+                                                   .authSeq = account->authSequence});
          HttpReply           reply{.contentType = "application/json",
                                    .headers     = allowCors(request, AccountNumber{"supervisor"})};
          psio::to_ijson(LoginReply{token}, reply.body);

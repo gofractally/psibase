@@ -591,6 +591,14 @@ namespace SystemService
    /// 16 bytes of the SHA-256 of its public key. Neither is set when the
    /// request carries no valid token.
    ///
+   /// A token that names an account is valid only while the account's
+   /// authority is what it was when the token was made
+   /// (gofractally/psibase#2817): the token carries the `authSequence` of
+   /// the account's row in the accounts service, and is a session while
+   /// that number is the row's. After a change of the account's keys the
+   /// token names nobody, here and in `visitor`, and the request is
+   /// answered as one that came with no token.
+   ///
    /// `visitor` answers a different question: not who the request acts as,
    /// but who to bill for it. It comes from a cookie the whole network's
    /// hosts receive, so a page of one app querying another app's host is
@@ -739,6 +747,12 @@ namespace SystemService
           -> std::optional<psibase::HttpReply>;
       // Returns a login token for the sender. A service can use
       // this to allow a custom authentication scheme.
+      //
+      // The token carries the `authSequence` of the sender's own row in
+      // the accounts service, read when it is made, and names the sender
+      // only while that number is the row's (gofractally/psibase#2817). A
+      // service of the node itself has no account: its token carries no
+      // number, and names it while it has no account.
       std::string login(std::string rootHost);
       /// Like login, for a token that lasts `seconds` (at most the 30 days
       /// of login), and returns its id with it so that the sender can
