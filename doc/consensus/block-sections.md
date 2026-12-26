@@ -414,11 +414,11 @@ Such a node:
   any node does.) It LOADS no code of a claim and RUNS none. Every rule
   that reads only the transaction and the chain's rows it asks of every
   block it executes, as any node does: the budget a transaction states,
-  the block it names, that each of its claims names code the chain holds,
-  and what is asked without a run of a transaction that changes the claim
-  gas pair. What loading a claim's code says (whether the code is
-  admitted, the pages it is made with against the budget, the stack
-  setting of the limits for proofs) and what a run of it says stay the
+  the block it names, the stack setting of the chain's limits for proofs,
+  that each of its claims names code the chain holds, and what is asked
+  without a run of a transaction that changes the claim gas pair. What
+  loading a claim's code says (whether the code is admitted, the pages it
+  is made with against the budget) and what a run of it says stay the
   producers' word (`claims-build.md`, 4.3, "A node that runs no code of a
   claim");
 - does not check a block against `maxBlockSize` beyond what it has: the

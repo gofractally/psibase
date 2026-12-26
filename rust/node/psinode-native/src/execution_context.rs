@@ -170,6 +170,30 @@ fn get_code(tc: &TransactionContext, service: AccountNumber) -> Result<(CodeRow,
     Ok((ca, DbId::Native, version))
 }
 
+/// THE STACK SETTING OF A SET OF LIMITS, against the engine. The engine's
+/// limit of the native stack is of one entry into a service, and the
+/// budget has to be what runs out first: 10 native bytes for a byte of
+/// budget within 160 MiB, under every code version
+/// (doc/consensus/tail-calls.md, section 5). That says `max_stack_bytes`
+/// is at most 16 MiB, which the ceiling of that limit says already
+/// wherever a chain's limits are written in a block. So this refuses only
+/// a setting that came into the state without that check, as with a state
+/// loaded from a snapshot.
+///
+/// It reads the limits and constants of the engine, and no byte of any
+/// code. It is asked where a code is about to be loaded
+/// ([`ExecutionContext::new`]), and of the limits for proofs once for a
+/// transaction with claims before any code of a claim is looked for
+/// (`BlockContext::before_runs`), by every kind of node.
+pub fn check_stack_setting(options: &VMOptions) -> Result<()> {
+    check_as(
+        u64::from(options.max_stack_bytes) * ENTRY_NATIVE_BYTES_PER_BUDGET
+            <= ENTRY_NATIVE_STACK_BYTES,
+        Cause::Node,
+        "max_stack_bytes is larger than the wasmtime engine's native stack allows",
+    )
+}
+
 impl ExecutionContext {
     /// C++ `ExecutionContextImpl`'s constructor: finds the code and its
     /// compiled module. Nothing runs.
@@ -225,21 +249,7 @@ impl ExecutionContext {
             // Ignore all other flags
             code.flags &= CodeRow::IS_VERIFY;
         }
-        // The engine's limit of the native stack is of one entry into a
-        // service, and the budget has to be what runs out first: 10
-        // native bytes for a byte of budget within 160 MiB, under every
-        // code version (doc/consensus/tail-calls.md, section 5). That
-        // says `max_stack_bytes` is at most 16 MiB, which the ceiling of
-        // that limit says already wherever a chain's limits are written
-        // in a block. So this refuses only a setting that came into the
-        // state without that check, as with a state loaded from a
-        // snapshot.
-        check_as(
-            u64::from(options.max_stack_bytes) * ENTRY_NATIVE_BYTES_PER_BUDGET
-                <= ENTRY_NATIVE_STACK_BYTES,
-            Cause::Node,
-            "max_stack_bytes is larger than the wasmtime engine's native stack allows",
-        )?;
+        check_stack_setting(options)?;
 
         let vm_options = vm_options(options);
         let by_id = tc.db_mode.get().verify_by_id();

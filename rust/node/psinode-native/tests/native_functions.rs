@@ -8665,7 +8665,9 @@ fn a_node_that_applies_a_block_holds_its_transactions_to_their_budgets() {
 /// * B1: no claim and no proof states the budget 0;
 /// * for every other, B0: the block it names is held; B0a: as many proofs
 ///   as claims, where the block came with its proofs section; B2: the
-///   budget covers a setup for each claim;
+///   budget covers a setup for each claim; B2a: the chain's limits for
+///   proofs hold a stack the engine allows (which only a state that came
+///   in unchecked fails: the last four blocks);
 /// * V1 to V3 of each claim, in the order of the claims (3.2): the claim
 ///   names code, and code this chain holds;
 /// * of G6 (4.2), the two parts that need no run: a transaction that
@@ -8712,6 +8714,7 @@ fn a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_r
     const UNBOUND: u64 = u64::from_le_bytes([7; 8]);
     const TAIL_CALL: &str = "code named by its id has a tail call: \
         it is run by the rules of code version 0, which have none";
+    const STACK: &str = "max_stack_bytes is larger than the wasmtime engine's native stack allows";
     // The chains, alike: each holds the burner, a code that never ends, one
     // that does not accept, the id of a code it held and holds no more
     // (its row removed: the id is bound still), bytes with a tail call in
@@ -8726,8 +8729,13 @@ fn a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_r
         tail: u64,
         wide: u64,
     }
-    let twin = |name: &str| -> Twin {
+    let twin_with = |name: &str, proofs_stack: Option<u32>| -> Twin {
         let mut on = Changing::new(name);
+        if let Some(stack) = proofs_stack {
+            let mut limits = psibase::WasmConfigRow::default();
+            limits.vmOptions.max_stack_bytes = stack;
+            put_limits(&mut on.chain, psibase::PROOF_WASM_CONFIG_TABLE, &limits);
+        }
         let endless = stored_checker(&mut on.chain, "", "(loop $again (br $again))");
         let refusing = stored(
             &mut on.chain,
@@ -8808,40 +8816,42 @@ fn a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_r
     // takes the producers' word, given the block with its proofs section;
     // the same, given it without; and a node that checks. (`None`:
     // applied.)
-    let answers = |name: &str, transactions: Made| -> [Option<String>; 3] {
-        let mut producer = twin(&format!("claim-budget-norun-{name}-made"));
-        let transactions = transactions(&producer);
-        let count = transactions.len();
-        assert_eq!(
-            producer.on.chain.take_block_unchecked(transactions),
-            Ok(()),
-            "{name}"
-        );
-        let block = producer.on.chain.last.clone().expect("the block");
-        assert_eq!(block.transactions.len(), count, "{name}");
-        let answer = |node: &str, block: &psibase::Block, trusts: bool| {
-            let mut follower = twin(&format!("claim-budget-norun-{name}-{node}")).on;
-            if trusts {
-                follower
-                    .chain
-                    .system_context
-                    .trust_producers_for_transaction_proofs();
-            }
-            let head = follower.chain.head_slot();
-            let error = follower.chain.apply(block, true).err();
+    let answers =
+        |name: &str, proofs_stack: Option<u32>, transactions: Made| -> [Option<String>; 3] {
+            let twin = |name: &str| twin_with(name, proofs_stack);
+            let mut producer = twin(&format!("claim-budget-norun-{name}-made"));
+            let transactions = transactions(&producer);
+            let count = transactions.len();
             assert_eq!(
-                follower.chain.head_slot() == head,
-                error.is_some(),
-                "{name}, {node}: a block refused is not applied"
+                producer.on.chain.take_block_unchecked(transactions),
+                Ok(()),
+                "{name}"
             );
-            error
+            let block = producer.on.chain.last.clone().expect("the block");
+            assert_eq!(block.transactions.len(), count, "{name}");
+            let answer = |node: &str, block: &psibase::Block, trusts: bool| {
+                let mut follower = twin(&format!("claim-budget-norun-{name}-{node}")).on;
+                if trusts {
+                    follower
+                        .chain
+                        .system_context
+                        .trust_producers_for_transaction_proofs();
+                }
+                let head = follower.chain.head_slot();
+                let error = follower.chain.apply(block, true).err();
+                assert_eq!(
+                    follower.chain.head_slot() == head,
+                    error.is_some(),
+                    "{name}, {node}: a block refused is not applied"
+                );
+                error
+            };
+            [
+                answer("with", &block, true),
+                answer("without", &block.clone().without_proofs(), true),
+                answer("checks", &block, false),
+            ]
         };
-        [
-            answer("with", &block, true),
-            answer("without", &block.clone().without_proofs(), true),
-            answer("checks", &block, false),
-        ]
-    };
     let cases: [(&str, Made, [Option<&str>; 3]); 30] = [
         // B1
         (
@@ -9163,11 +9173,64 @@ fn a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_r
             [None; 3],
         ),
     ];
+    // ON A STATE THAT CAME IN UNCHECKED (as one loaded from a snapshot: the
+    // row is written by the node's own hand, where a block's write of it
+    // is held to the ceiling), whose limits for proofs hold a stack the
+    // engine's native stack does not allow. The setting is one row of the
+    // chain and constants of the engine, no byte of a claim's code: every
+    // kind of node asks it of a transaction with claims, after B2 and
+    // before V1, and of one with no claim nobody does.
+    const OVER_THE_CEILING: u32 = (16 << 20) + 16;
+    let on_an_unchecked_state: [(&str, Made, [Option<&str>; 3]); 4] = [
+        (
+            "a stack over the ceiling: a claim within its budget",
+            &|at| vec![within(at)],
+            [Some(STACK); 3],
+        ),
+        (
+            "a stack over the ceiling: a claim and the budget 0",
+            &|at| {
+                vec![claims_trx(
+                    at.on.chain.head_slot(),
+                    0,
+                    &[burns(at.on.burner, BURNER_FIXED)],
+                    None,
+                )]
+            },
+            [Some(UNDER_SETUP); 3],
+        ),
+        (
+            "a stack over the ceiling: a claim that names no code",
+            &|at| {
+                vec![claims_trx(
+                    at.on.chain.head_slot(),
+                    one,
+                    &[(0, proof())],
+                    None,
+                )]
+            },
+            [Some(STACK); 3],
+        ),
+        (
+            "a stack over the ceiling: no claim",
+            &|at| vec![claims_trx(at.on.chain.head_slot(), 0, &[], None)],
+            [None; 3],
+        ),
+    ];
+    let rows = cases
+        .iter()
+        .map(|case| (None, case))
+        .chain(
+            on_an_unchecked_state
+                .iter()
+                .map(|case| (Some(OVER_THE_CEILING), case)),
+        )
+        .enumerate();
     // Every case is asked before any is judged, so that a node that skips
     // a rule shows every block it then takes
     let mut differs = Vec::new();
-    for (number, (name, transactions, expected)) in cases.iter().enumerate() {
-        let answered = answers(&number.to_string(), *transactions);
+    for (number, (proofs_stack, (name, transactions, expected))) in rows {
+        let answered = answers(&number.to_string(), proofs_stack, *transactions);
         let answered = answered.each_ref().map(|answer| answer.as_deref());
         if answered != *expected {
             differs.push(format!("{name}: {answered:?}, expected {expected:?}"));
@@ -9397,7 +9460,11 @@ impl Node {
         }
         assert_eq!(*self.db.get_head_state().block_id(), head);
         assert_eq!(inserted.map_err(|e| e.to_string()), Ok(()));
-        assert!(switched.is_ok(), "the switch goes on with the head it had");
+        assert_eq!(
+            switched.map_err(|e| e.to_string()),
+            Ok(()),
+            "the switch goes on with the head it had"
+        );
         assert!(
             self.db.get_state(&id).is_some_and(|state| state.invalid),
             "the switch marked the block invalid"

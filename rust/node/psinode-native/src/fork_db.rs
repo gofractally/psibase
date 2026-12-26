@@ -751,13 +751,13 @@ pub fn validate_delta_commit_signature(
 /// runs no code of a claim (`SystemContext::verify_transaction_proofs`).
 /// Such a node loads no code of a claim and runs none. Every rule that
 /// reads only the transaction and the chain's rows
-/// (doc/consensus/claims-build.md, 4.3: B1, or B0, B0a and B2, then V1 to
-/// V3 of each claim) is asked of each transaction there too, by
+/// (doc/consensus/claims-build.md, 4.3: B1, or B0, B0a, B2 and B2a, then
+/// V1 to V3 of each claim) is asked of each transaction there too, by
 /// `check_before_runs`; what loading a claim's code says (V4, the pages
-/// it is made with, the stack setting of the limits for proofs) and what
-/// a run of it says are not. For a block with its proofs section the
-/// count of a transaction's proofs against its claims (B0a) is asked here
-/// first, of both kinds of node, before the check is entered.
+/// it is made with) and what a run of it says are not. For a block with
+/// its proofs section the count of a transaction's proofs against its
+/// claims (B0a) is asked here first, of both kinds of node, before the
+/// check is entered.
 // TODO (C++): this can run concurrently.
 pub fn validate_transaction_signatures(
     system_context: &Rc<SystemContext>,
@@ -807,9 +807,11 @@ pub fn validate_transaction_signatures(
         // OF A CLAIM AND RUNS NONE. What reads only the transaction and
         // the chain's rows is asked as on every node, of every transaction
         // of the block (the next is not let off by this one passing): the
-        // budget the transaction states, the block it names and that each
-        // claim names code the chain holds. What loading the code says
-        // and what a run of it says are the producers' word here.
+        // budget the transaction states, the block it names, the stack
+        // setting of the chain's limits for proofs and that each claim
+        // names code the chain holds. What loading the code says (V4, the
+        // pages it is made with) and what a run of it says are the
+        // producers' word here.
         if !system_context.verifies_transaction_proofs() {
             verify_bc.check_before_runs(transaction.bytes(), Some(proofs.len()))?;
             continue;
@@ -1392,6 +1394,12 @@ impl From<crate::db::Error> for ForkError {
     }
 }
 pub type ForkResult<T> = std::result::Result<T, ForkError>;
+
+/// What [`ForkDb::async_switch_fork`] ends with where the block it could
+/// not make the head is the best block it holds once more: an error of
+/// this program, not of a block.
+pub const REFUSED_BLOCK_OFFERED_AGAIN: &str =
+    "a refused block was offered again: it was not marked invalid";
 
 /// C++ `ExtendedBlockId`: an id with its number.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2457,12 +2465,17 @@ impl ForkDb {
     /// C++ `async_switch_fork`: makes the best viable block the head,
     /// executing what has not been executed. Returns the new head if the
     /// head changed (the C++ `callback`).
+    ///
+    /// A block that cannot be made the head is not offered twice: the
+    /// second offer ends the call with [`REFUSED_BLOCK_OFFERED_AGAIN`].
     pub fn async_switch_fork(
         &mut self,
         on_accept_block: OnAcceptBlock<'_>,
     ) -> ForkResult<Option<BlockInfo>> {
         let original_head = self.head;
         let original_order = self.head_state().order();
+        // The block the turn before this one could not make the head
+        let mut refused: Option<Checksum256> = None;
         loop {
             let limit: BlockOrder = (self.current_term.wrapping_add(1), 0, Checksum256::default());
             let Some((_, new_head)) = self.by_order_index.range(..limit).next_back() else {
@@ -2470,6 +2483,16 @@ impl ForkDb {
                 return Err(ForkError::ConsensusFailure);
             };
             let new_head = *new_head;
+            // A block that could not be made the head has a block on its
+            // path that was refused, and that block was marked invalid
+            // with everything on it (`blacklist_subtree`), so the index
+            // does not offer it again. If it does, the marking was left
+            // out somewhere, and this loop would execute the same blocks
+            // without end: an error of this program, said once. (A
+            // node's own guard: it decides nothing between nodes.)
+            if refused == Some(new_head) {
+                return Err(Error::msg(REFUSED_BLOCK_OFFERED_AGAIN).into());
+            }
             // T23: Also consider the block currently being built, if it exists
             if let Some(bc) = &self.block_context {
                 let pending: BlockOrder = {
@@ -2503,6 +2526,7 @@ impl ForkDb {
             if self.try_set_head(new_head, on_accept_block)? {
                 break;
             }
+            refused = Some(new_head);
         }
         if self.head != original_head {
             // Says nothing if the head is the last block published
@@ -5426,11 +5450,10 @@ impl ForkDb {
             // trace.error = "Node is not connected to any psibase network."
             return Ok(None);
         }
-        let claims =
-            psio::pssz::try_from_pssz_trusted::<psibase::Transaction>(trx.transaction.bytes())
-                .map_err(|e| Error::msg(format!("invalid transaction: {e}")))?
-                .claims
-                .len();
+        // (read as the check reads it: `block_context::read_transaction`)
+        let claims = crate::block_context::read_transaction(trx.transaction.bytes())?
+            .claims
+            .len();
         check(
             trx.proofs.len() == claims,
             "proofs and claims must have same size",

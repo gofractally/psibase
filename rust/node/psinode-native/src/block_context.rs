@@ -252,18 +252,28 @@ pub fn claim_work() -> ClaimWork {
 /// (doc/consensus/claims-build.md, 4.3): the serialization library's
 /// CHECKED reader, which holds the bytes to their structure and to
 /// everything the type declares. Every kind of node reads a transaction
-/// that came in a block by this, at the door of the block and in the
-/// check, a node that runs no code of a claim too: the bytes one kind
-/// refuses every kind refuses, at the same place and in the same words.
-/// It is the reader the library makes the action for a claim's code with
-/// (`psibase::make_verify_of`), which is therefore never the first to
-/// refuse a transaction.
+/// by this, at the door of a block and in the check, a node that runs no
+/// code of a claim too: the bytes one kind refuses every kind refuses,
+/// at the same place and in the same words. It is the reader the library
+/// makes the action for a claim's code with (`psibase::make_verify_of`),
+/// which therefore can never refuse a transaction the check came to a
+/// claim of.
+///
+/// WHAT THIS IS: the check's own reads agree with each other and with
+/// the library's. It is a second line, not what keeps two kinds of node
+/// together on a network. A peer's block is read before the check is
+/// entered (`ForkDb::insert`, by `psibase::exact_pssz`), and that reader
+/// holds each transaction in the block to everything `Transaction`
+/// declares: bytes this reader refuses, every kind of node refuses there
+/// first, as `block: ...`. This reader decides for a transaction that
+/// reaches the check another way: a block handed in as a value
+/// (`ForkDb::insert_block`), a producer's own queue, the tester.
 ///
 /// (The trusted reader holds bytes to nothing their type declares. It
 /// takes the same bytes for as long as `Transaction` and what it holds
-/// declare nothing; with a bound declared there, a node that checks
-/// refused in the library, before any run, a transaction that a node
-/// that runs none took.)
+/// declare nothing; with a bound declared there, and a transaction that
+/// did not come through the block's reader, a node that checks refused
+/// in the library, before any run, what a node that runs none took.)
 pub fn read_transaction(transaction: &[u8]) -> Result<psibase::Transaction> {
     psio::from_pssz::<psibase::Transaction>(transaction)
         .map_err(|e| Error::msg(format!("invalid transaction: {e}")))
@@ -1862,8 +1872,8 @@ impl BlockContext {
     /// (doc/consensus/claims-build.md, 4.3), in its order: that this
     /// context is one a check is made on and the transaction decodes; B1
     /// of a transaction with no claim and no proof; of every other B0,
-    /// B0a and B2. They read the transaction and the chain's state and
-    /// no proof, so EVERY node asks them of every transaction of a block
+    /// B0a, B2 and B2a. They read the transaction and the chain's state
+    /// and no proof, so EVERY node asks them of every transaction of a block
     /// it executes, a node that runs no code of a claim too
     /// ([`check_before_runs`](Self::check_before_runs)). (For a block
     /// that came with its proofs section, the count asked by B0a was
@@ -1907,6 +1917,16 @@ impl BlockContext {
         let pair = claim_gas::in_force(&record, Some(named));
         // B2
         let limit = claim_gas::run_limit(pair, budget, claims).map_err(refused)?;
+        // B2a: the stack setting of the limits a claim's code is run
+        // under, which is what loading the first such code would ask
+        // first (`ExecutionContext::new`). One row and constants of the
+        // engine: asked here, so that a node that loads no code of a
+        // claim asks it too.
+        let limits = self.db.kv_get_or_default::<WasmConfigRow, _>(
+            WasmConfigRow::DB,
+            &WasmConfigRow::key(nt::PROOF_WASM_CONFIG_TABLE),
+        )?;
+        crate::execution_context::check_stack_setting(&limits.vmOptions)?;
         Ok(BeforeRuns::Claims {
             signed,
             pair,
@@ -1943,10 +1963,12 @@ impl BlockContext {
     /// bytes and their admission under the limits for proofs and by the
     /// rules of code version 0, a tail call among them; the draw of the
     /// pages the code is made with, by which a code made with more pages
-    /// than its budget leaves is over it; the stack setting of the limits
-    /// for proofs), and what a run of it says. A node that checks refuses
-    /// a block for each of these, and this one executes it: the declared
-    /// difference between the two.
+    /// than its budget leaves is over it), and what a run of it says. A
+    /// node that checks refuses a block for each of these, and this one
+    /// executes it: the declared difference between the two. (The stack
+    /// setting of the limits for proofs is no such thing, though the
+    /// loading path asks it too: it reads a row and no code, and is B2a,
+    /// asked in `before_runs`.)
     ///
     /// It is made on a context at the state of the start of the block.
     /// `proofs` as for [`before_runs`](Self::before_runs).
@@ -1979,6 +2001,8 @@ impl BlockContext {
     /// * B0a: it has as many proofs as claims;
     /// * B2: the gas it states, under the pair in force at the block it
     ///   names, covers one `setup` for each claim;
+    /// * B2a: the chain's limits for proofs hold a stack the engine allows
+    ///   (it fails only on a state that came in unchecked);
     /// * B3 and B4: each claim's run uses at most what the budget leaves
     ///   after the setups, `R`, and the runs together use at most `R`.
     ///
@@ -2029,7 +2053,7 @@ impl BlockContext {
         let result = (|| -> Result<ProofsChecked> {
             let refused =
                 |refusal: claim_gas::Refusal| Error::caused(Cause::Gas, refusal.to_string());
-            // B1, or B0, B0a and B2
+            // B1, or B0, B0a, B2 and B2a
             let BeforeRuns::Claims {
                 signed,
                 pair,
@@ -2057,6 +2081,12 @@ impl BlockContext {
             let mut left = limit;
             for i in 0..proofs.len() {
                 let Some(act) = psibase::make_verify_of(transaction, proofs, &signed, i) else {
+                    // AN ERROR THAT CANNOT HAPPEN. The library answers
+                    // nothing for bytes its checked reader refuses, for a
+                    // count of proofs that is not the count of claims, and
+                    // for a claim the transaction has not: `before_runs`
+                    // read these bytes with that reader and asked the
+                    // count (B0a), and `i` is under it.
                     return Err(Error::msg("proofs and claims must have same size"));
                 };
                 // What a run that is over what is left is refused as: a

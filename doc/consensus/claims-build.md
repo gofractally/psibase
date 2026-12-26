@@ -4069,12 +4069,12 @@ is held to. (The C++ library's default `setup` is still 100,000: 4.9.)
 ### 4.3 The budget of a transaction: the checks, in their order (BUILT in the Rust node)
 
 One function of the node checks ALL the proofs of one transaction
-(`BlockContext::verify_proofs`; it replaces the check of one claim at a time, which every
-caller made in a loop, and which is gone: a block that is applied, a producer taking a
-transaction from its queue, the door of a chain's first block (4.6), the tester, the
-replay tool). It is made on the state at the start of the block, and for EVERY
-transaction, also one with no claim. In this order, the first that fails refusing the
-transaction:
+(`BlockContext::verify_proofs`; it replaces the check of one claim at a time, which four
+callers made in a loop, and which is gone: a block that is applied, a producer taking a
+transaction from its queue, the tester, the replay tool. A fifth caller asks the one
+function now and made no check of a claim before: the door of a chain's first block,
+4.6). It is made on the state at the start of the block, and for EVERY transaction, also
+one with no claim. In this order, the first that fails refusing the transaction:
 
 | # | Check | Refused with |
 |---|---|---|
@@ -4082,6 +4082,7 @@ transaction:
 | B0 | every other: the block the transaction names is held (2.3) | `the transaction names a block this chain does not hold` |
 | B0a | it has as many proofs as claims | `proofs and claims must have same size` |
 | B2 | `n * setup` is at most `gas`, with `n` the number of claims and `gas` the stated gas under the pair of 4.2 (`run_limit`; the product is taken in more than 64 bits) | `the budget is under the setup of its claims` |
+| B2a | the chain's limits for proofs hold a stack the engine allows: `max_stack_bytes` is at most 16 MiB (below, "B2a") | `max_stack_bytes is larger than the wasmtime engine's native stack allows` |
 | B3 | each claim in the order of the claims: V1 to V5 of 3.2, its run held to `R = gas - n * setup` (4.4) | 3.2's texts; `a run is over the budget` |
 | B4 | what the runs used, added up (in more than 64 bits), is at most `R` | `the runs together are over the budget` |
 
@@ -4115,30 +4116,70 @@ node asks them is below ("What a check costs a node").
   that is held, and a node that asked B0 of them could not boot a chain (found in the
   building, by the tests of the tester and of the state deltas, which failed on it). A
   transaction with a proof and no claim is asked B0 and then refused by B0a.
+- **B2a is of the chain's limits for proofs, not of the transaction** (BUILT in the Rust
+  node: `execution_context::check_stack_setting`, asked in `before_runs`; the rows `a
+  stack over the ceiling` of 25a). The engine's native stack is made for a
+  `max_stack_bytes` of at most 16 MiB (`tail-calls.md`, section 5), and a block's write
+  of a chain's limits is held to that ceiling. So B2a refuses only on a state that came
+  in without that check, as one loaded from a snapshot. It reads one row (the limits for
+  proofs; the default where there is none) and constants of the engine, and no byte of
+  any code. It is asked once for a transaction with claims, after B2 and before V1 of
+  its first claim, by every kind of node; a transaction with no claim is not asked it
+  (B1 ends the check).
+  - As first built the node looked at the setting only where a code is about to be
+    loaded (`ExecutionContext::new`), so a node that loads no code of a claim did not
+    ask it: on such a state a block with a claim was executed by that node, with the
+    proofs section and without, and refused by a node that checks (SEEN SO, by the row
+    `a stack over the ceiling: a claim within its budget`). That was the one rule that
+    reads only the transaction and the chain's rows and was not asked by every kind
+    (found by the reading after).
+  - The loading path asks it still, by the same function, of whatever limits a code is
+    loaded under; for a claim's code it is the row B2a read, so it never refuses there.
+  - What moved with it: a transaction whose claim names no code is refused by B2a on
+    such a state, where it was refused by V1; and a transaction whose claims are all
+    taken by their tokens (4.5), which loads no code, is asked B2a too.
 - **One reader decides: the checked one, for every kind of node** (BUILT in the Rust
   node: `block_context::read_transaction`). The serialization library has two readers
   of a packed value. The CHECKED one holds the bytes to their structure and to
   everything the type DECLARES: a cap on the encoded size, a bound on a member's
   length, an order, an invariant (`from_pssz`). The TRUSTED one holds them to their
   structure only (`try_from_pssz_trusted`); it is for bytes a program wrote itself.
-  The check reads a transaction that came in a block with the checked reader, at the
-  door of the block and where `before_runs` begins, on a node that checks and on one
-  that runs no code of a claim alike. A transaction whose bytes that reader refuses
-  is refused by every kind of node, at the same place, as `invalid transaction:` and
-  the reader's words. It is also the reader the library makes the action for a claim's
-  code with (`make_verify_of`), which is therefore never the first to refuse.
-  - Why it matters. As first built the check read with the trusted reader, and only
-    `make_verify_of`, which a node that runs no code never reaches, with the checked
-    one. `Transaction` and what it holds (`Tapos`, `Action`, `Claim`, the numbers of
-    accounts and methods, the bytes) declare nothing today, so the two readers took
-    the same bytes and no block was judged differently. With a bound declared there
-    they part: a node that checks refuses in the library, before any run and in B0a's
-    words, a transaction that a node that runs none takes. SHOWN ONCE, by a bound of
-    one claim planted on `Transaction` and taken out again: a block of one transaction
-    with two claims within their budget was executed by the node that runs none, with
-    the proofs section and without, and refused by the node that checks (`proofs and
+  The check reads a transaction with the checked reader, at the door of a block and
+  where `before_runs` begins, on a node that checks and on one that runs no code of a
+  claim alike. A transaction whose bytes that reader refuses is refused by every kind of
+  node, at the same place, as `invalid transaction:` and the reader's words. It is also
+  the reader the library makes the action for a claim's code with (`make_verify_of`),
+  which therefore can never refuse: the bytes are ones that reader took, and the count
+  of proofs against claims was asked (B0a). The node keeps the branch for its answering
+  nothing as what it is, an error that cannot happen.
+  - WHAT THIS IS, AND WHAT IT IS NOT: a second line, not a closed gap between nodes. A
+    block that comes from a peer is read before the check is entered
+    (`ForkDb::insert`, by the exact reader of a block, `exact_pssz`), and that reader
+    holds each transaction in the block (`Nested<Transaction>`) to everything
+    `Transaction` declares, under the same switch as the checked reader. So a peer's
+    block with a transaction the checked reader refuses is refused by BOTH kinds of
+    node where the block is read, as `block:` and the reader's words, whichever reader
+    the check uses. What the one reader does is make the check's own reads agree with
+    each other and with the library's, for a transaction that reaches the check by any
+    way other than a peer's block: a block handed to the node as a value
+    (`ForkDb::insert_block`, which packs the block and reads nothing back), a
+    producer's own queue, the tester. On a network the block's reader refuses first.
+  - Why it is built all the same. As first built the check read with the trusted
+    reader, and only `make_verify_of`, which a node that runs no code never reaches,
+    with the checked one. `Transaction` and what it holds (`Tapos`, `Action`, `Claim`,
+    the numbers of accounts and methods, the bytes) declare nothing today, so the two
+    readers took the same bytes and nothing was judged differently. With a bound
+    declared there they part, for a transaction that did not come through the block's
+    reader: a node that checks refuses in the library, before any run and in B0a's
+    words, what a node that runs none takes. SHOWN ONCE, by a bound of one claim
+    planted on `Transaction` and taken out again, with the block GIVEN AS A VALUE (the
+    test's `Chain::apply`, not a peer's bytes): a block of one transaction with two
+    claims within their budget was executed by the node that runs none, with the
+    proofs section and without, and refused by the node that checks (`proofs and
     claims must have same size`); with the one reader, refused by all three as
-    `invalid transaction: pssz: BoundedList overflow`.
+    `invalid transaction: pssz: BoundedList overflow`. That run is kept nowhere in the
+    tree: neither the planted bound nor the test's fast write of the transaction was
+    committed.
   - No test holds this on the tree as it is, and none honest can: what tells the two
     readers apart is a declaration, and there is none. A declaration added to one of
     those types is a change of consensus; the block above is the case to try it with
@@ -4147,9 +4188,11 @@ node asks them is below ("What a check costs a node").
     decides: in the block's execution of it, after the check, on bytes the checked
     reader took (the value is the same: the flags, the budget and the number of claims
     for G6, the form of the node's own transaction at the start of a block, the
-    genesis transaction); and in the count of proofs against claims that a producer's
-    queue and the tester make at their own doors before they enter the check, which
-    reads the transaction again.
+    genesis transaction); and in `BlockContext::signed_hash_of`, which reads the block
+    a transaction names for the tests and is called by no path of the node. (The count
+    of proofs against claims that a producer's queue and the tester make at their own
+    doors, before they enter the check, read with the trusted reader until the reading
+    after: they read with the checked one now.)
 - **What a check costs a node: at most the budget, on every path but one** (BUILT in the
   Rust node; `the_work_for_a_transactions_proofs_is_within_the_budget_it_states`). THE
   WORK A NODE DOES FOR THE PROOFS OF ONE TRANSACTION IS BOUNDED BY THE BUDGET THE
@@ -4193,7 +4236,7 @@ node asks them is below ("What a check costs a node").
   is not run on to find out; the library's `claim_gas::settle`, which is handed what
   every run used, says `a run is over the budget` there). A claim its code refuses
   within what is left: that claim's refusal. The traces are of the claims whose code was
-  run, in their order; a refusal that is no run's (B0 to B2, a claim a remembered run is
+  run, in their order; a refusal that is no run's (B0 to B2a, a claim a remembered run is
   over for) is a trace of its own with the text and no action.
 
 **A node that runs no code of a claim** (BUILT in the Rust node: `check_before_runs`,
@@ -4208,8 +4251,9 @@ node that joins from state deltas or from a snapshot runs no transaction of the 
 behind the state it starts from, and asks this of them as little as it asks anything
 else of them.) Those rules read no proof and no byte of a claim's code:
 
-- B1, or B0 and B2, with the table's texts, by the same function a node that checks
-  asks them with (`before_runs`);
+- B1, or B0, B2 and B2a, with the table's texts, by the same function a node that
+  checks asks them with (`before_runs`). (B2a reads the chain's limits for proofs and
+  constants of the engine: a row, and no code);
 - B0a, where the block came with its proofs section. Of a transaction of such a block
   BOTH kinds of node ask it at the door, before B1 and B0
   (`validate_transaction_signatures`: the count of a transaction's proofs against its
@@ -4236,29 +4280,28 @@ both it takes the producers' word:
   - the first draw of pages: the pages a code's memory is made with are drawn from the
     run before the instance is made (4.1, "Memory"), so a claim whose code is made with
     more pages than its budget leaves is over its budget with nothing of it run;
-  - the stack setting of the limits for proofs, which is looked at where a code is
-    about to be loaded (`max_stack_bytes` against the engine's native stack: it refuses
-    only a setting that came into the state without the check made wherever a chain's
-    limits are written in a block, as with a state loaded from a snapshot);
 - what a RUN says: whether the code accepts (V5), B3, B4, and the two refusals of G6
   that are asked with what the runs left: a run over the budget under the pair
   written, and the runs together over it.
 
 (This text said that such a node "skips the runs, and nothing else", and counted V4
-among what only a run can say. That said too much: the three things loading says need
-no run, but they need the code LOADED, and such a node loads none. Found by the reading
-after.)
+among what only a run can say. That said too much: the two things loading says need no
+run, but they need the code LOADED, and such a node loads none. Found by the reading
+after. It then counted a third thing among what loading says, the stack setting of the
+limits for proofs, because the node looked at it where a code is loaded. That one reads
+a row and no code: it is B2a, asked by every kind. Found by the reading after that.)
 
 - Such a node also takes a block that comes WITHOUT its proofs section. It then has the
   claims and nothing to count against them: a transaction with no claim is taken as one
-  with no proof (B1), and of a transaction with claims B0, B2 and V1 to V3 are asked and
-  B0a is not.
+  with no proof (B1), and of a transaction with claims B0, B2, B2a and V1 to V3 are
+  asked and B0a is not.
 - So, given the same block with its proofs section, THE TWO KINDS OF NODE DIFFER IN
   WHAT LOADING A CLAIM'S CODE SAYS AND IN WHAT A RUN OF IT SAYS: a claim whose code is
   not admitted, or is made with more pages than its budget leaves, or does not accept;
   a run over `R`, a sum over `R`, a put that G6 refuses for what the runs used. Every
   rule of the check that reads only the transaction and the chain's rows is asked by
-  both. (A block without its proofs section a node that checks does not take at all.)
+  both, with no exception (B2a was the one left out, and is asked). (A block without its
+  proofs section a node that checks does not take at all.)
   NO BLOCK THAT A NODE THAT CHECKS APPLIES IS REFUSED BY THIS ONE: each of its
   questions is one the checking node asks of the same transaction on the same state,
   the state at the start of the block for the check and the state of the put for G6,
@@ -4488,9 +4531,9 @@ hands tokens on as bytes, and they are the 32 bytes they were.
   was told not to check the proofs of the transactions in the blocks it receives runs no
   code of a claim and loads none, so it asks neither B3 nor B4: it takes the
   producers' word for what loading a claim's code says (V4, the pages the code is made
-  with, the stack setting of the limits for proofs) and for what a run of it says.
-  What reads only the transaction and the chain's rows (B1, B0, B0a, B2, V1 to V3 of
-  each claim, and of G6 what is asked without the runs) it asks of every block it
+  with) and for what a run of it says.
+  What reads only the transaction and the chain's rows (B1, B0, B0a, B2, B2a, V1 to V3
+  of each claim, and of G6 what is asked without the runs) it asks of every block it
   executes, as every node does (4.3, "A node that runs no code of a claim").
 - **A producer** taking a transaction from its queue makes the same check. Its own time
   limit for proofs (`proof-timeout-ms`), where it has set one, stays: by it a producer
@@ -4507,9 +4550,11 @@ hands tokens on as bytes, and they are the 32 bytes they were.
   and nothing else, and a boot transaction that stated a budget made a first block that
   every RUST node executing it refused by B1 (found by the second reading; seen failing
   so: the boot taken and the block made). That is said of the Rust node only. The
-  native node program written in C++ asks nothing of a transaction with no proof where
-  it applies a block, so it takes such a first block: what it lacks is not this door
-  but the checks of 4.3 themselves, which are not built there (4.9).
+  native node program written in C++ asks one thing of every transaction of a block it
+  applies, that it has as many proofs as claims, and runs a check only where there are
+  proofs; of the budget a transaction with no proof states it asks nothing, so it takes
+  such a first block: what it lacks is not this door but the checks of 4.3 themselves,
+  which are not built there (4.9).
 - **A sign-in** names no block and is held to the pair in force (`in_force` with no
   block): B1 to B4 as for any transaction, the hash signed over 32 zero bytes
   (`claims.md`, section 3), and nobody is billed: it is never in a block. NOT BUILT, and
@@ -4852,7 +4897,7 @@ pages of an instance not drawn, made with and grown by).
     proofs; and with the pages an instance is made with not drawn: the block of a
     transaction over its budget, applied.)
 25a. `a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_run`
-    (4.3): thirty blocks, each made by a producer that did not check its
+    (4.3): thirty-four blocks, each made by a producer that did not check its
     transactions' proofs, and each answered by three nodes built alike: one that takes
     the producers' word, given the block with its proofs section; the same, given it
     without; and one that checks. Each is given to the node's own function for a block's
@@ -4892,6 +4937,12 @@ pages of an instance not drawn, made with and grown by).
       claims within their budget: applied by all three. (The last is the block that
       showed the two readers of 4.3 apart, under a bound planted on `Transaction` for
       the showing: "One reader decides".)
+    - B2a, FOUR BLOCKS ON A STATE THAT CAME IN UNCHECKED: the chains' limits for proofs
+      hold a stack of 16 MiB and 16 bytes, written by the node's own hand (a block's
+      write of it is held to the ceiling). A claim within its budget: refused by all
+      three, in the words of the stack setting. A claim that names no code: the same
+      words, so B2a comes before V1. A claim and the budget 0: B2's words, so B2a comes
+      after B2. No claim: applied by all three.
 
     (Seen failing with the node as it was, which asked only B0a there: the first four
     blocks applied, with the section and without. Then with the node that asked B1, B0,
@@ -4906,7 +4957,11 @@ pages of an instance not drawn, made with and grown by).
     drawn: the first applied by the node that checks, the second refused there with the
     text of its abort. With a node that takes the producers' word made to run the check
     all the same where the block has its section: both refused by it, as are the three
-    blocks that only a run refuses, and the block of two claims in the run's words.)
+    blocks that only a run refuses, and the block of two claims in the run's words.
+    With the stack setting looked at only where a code is loaded, as first built: on
+    the unchecked state the claim within its budget applied by the node that runs no
+    code, with the section and without, and refused by the node that checks; and the
+    claim that names no code refused by all three as V1.)
 25b. `a_node_that_runs_no_code_of_a_claim_holds_a_budget_to_the_pair_at_the_block_named`
     (4.2, 4.3: B2 under a changed pair): on chains whose last block changed the pair, a
     budget that covers one setup of the pair written and not of the pair before. Naming
@@ -4939,8 +4994,13 @@ pages of an instance not drawn, made with and grown by).
     that head, by the function the switch ran for it (`fork_db::execute_block`), after
     the runs were counted. So the test holds THAT the node's own path refused the
     block, and holds the words to the function that path calls, not to the path. (The
-    mark is what lets the node go on: with it left out the switch chose the refused
-    block again and executed it without end, and the test did not come back.)
+    mark is what lets the node go on. With it left out the best block the node holds
+    is the refused block once more, and the switch ends there with an error of its
+    own, `a refused block was offered again: it was not marked invalid`: SEEN SO, the
+    test failing where it asserts that the switch answered without an error. That
+    guard is the node's own, one compare a turn of the switch's loop, and no rule
+    between nodes; before it was built the switch executed the refused block without
+    end, and the test did not come back.)
     In `tests/fork_db.rs`,
     on a state that holds no block:
     `a_node_that_trusts_the_producers_takes_blocks_without_proofs_and_asks_what_needs_none`
