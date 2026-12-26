@@ -15,11 +15,13 @@ node. The detail of each stays in its own file.
 
 **State:** the Rust node implements it, together with index threads
 (branch `claude/rs-index-v2`; section 10 is where the two meet). The
-C++ codec supports the same fields and IDs, including `deploymentRoot`
-and the vectors of section 3. A C++ node still needs deployment tree
-execution and validation before participating in activation. It does
-not yet run index requests. Section 12 describes how it handles chains
-that make those requests.
+codec of the node program written in C++ supports the same fields and
+IDs, including `deploymentRoot` and the vectors of section 3. The node
+program written in C++ has that codec and not the rule of the
+deployment root (section 1, rules 5 and 6; `deployment-directory.md`):
+it keeps no tree, makes no root and checks none, and it gets the rule
+after the Rust node. It does not yet run index requests. Section 12
+describes how it handles chains that make those requests.
 
 Owner, 2026-12-09, on landing index threads and this header as one change:
 "together, index databases are just state their deltas need streamed like
@@ -86,22 +88,33 @@ StateDeltaRef {          // a fixed struct of 40 bytes (definitionWillNotChange)
    hold each case; a twin is read against them, not against this
    paragraph.
 
-5. With `deltaSet` present and `deploymentRoot` absent the fixed part
-   has 168 bytes. With `deploymentRoot` present it has 172 bytes, including
-   a fifth offset. An absent `previousDelta` or `deltaSet` before that offset
-   has no payload. The root is the last 32 bytes. An explicit all-zero
-   root still occupies this slot and changes the ID. Leaving the root
-   absent preserves the prior header bytes and IDs exactly.
-6. The Rust node selects the mode at genesis. A producer can opt a new
-   network in with `PSIBASE_DEPLOYMENT_GENESIS=1`. A follower reads the
-   mode from the genesis header. Subsequent blocks keep that choice.
-   Upgrade consensus participants and exact header readers before
-   creating such a chain. Older exact readers reject the field. Generic
-   readers may skip it to read known members but cannot reproduce the
-   signed bytes by repacking only those members. Codec support alone
-   does not establish that a chain validates deployment roots. Consumers
-   need the chain's activation rule and a finalized header containing a
-   root before relying on a deployment proof.
+5. `deploymentRoot` is the fifth optional place, after `deltaSet`. With
+   it the fixed part has 172 bytes (`ac 00 00 00`): the 152 of rule 1
+   and five places of four bytes. The root is the header's last 32
+   bytes. An absent `newConsensus`, `previousDelta` or `deltaSet` before
+   it takes its place and no bytes; an absent `authCode` takes its place
+   and the one byte `00` (rule 4). A root of 32 zero bytes is a root
+   like any other: it has its 32 bytes and it is in the id. The packed
+   type also reads and writes a header without the member: with
+   `deltaSet` present its fixed part has 168 bytes, and without it the
+   sizes of rule 4. Such bytes are a header to the codec. Rule 6 refuses
+   them as the header of a block.
+6. Every block's header has `deploymentRoot`, 32 bytes: the root of the
+   deployment tree as the block leaves it (`deployment-directory.md`).
+   A header without it is refused. There is no switch: no setting of a
+   node and no row of a chain's state turns the rule on or off, and it
+   holds from a chain's first block. The member stays optional in the
+   packed type; the rule is that every block has it. A node never
+   copies the root of a block it is sent. It makes the root from its own
+   state and the id from its own header, and a block with another id is
+   refused (`rust/node/psinode-native/src/block_context.rs`,
+   `write_revision`; `fork_db.rs`, "blockId does not match"). In
+   `vectors/block-header-v2.json` the seven `cases` have no member: they
+   stay as cases of the codec, each marked as a header the rule refuses.
+   The four `deploymentCases` have the form a block's header has. An
+   exact reader built before the member refuses a header with it. A
+   reader that skips what it does not know reads the members it knows,
+   and cannot make the signed bytes again by packing only those.
 
 ## 2. The id
 
