@@ -400,6 +400,30 @@ class TestFetch(unittest.TestCase):
                 server.more_headers = [('Cache-Control', 'no-store'), (name, 'max-age=60')]
                 self.assertEqual(kept_by({'Authorization': 'Bearer ' + ended}),
                                  (['no-store'], ['Basic realm="up"']), name)
+
+            # TWO `WWW-Authenticate` HEADERS ON ONE ANSWER. The client is
+            # sent the last of them, with a token or without: the earlier
+            # one reached no client before there was a sign, and reaches
+            # none now. The sign joins the last, the one that is sent.
+            #
+            # Passes before and after the mends of this file's other
+            # steps: it holds what the code did already. Fails if the sign
+            # joins another header than the last (the client is sent the
+            # last without it), and if it is added as a header of its own
+            # (the client is sent the sign alone).
+            server.challenge = 'Basic realm="up"'
+            server.more_headers = [('WWW-Authenticate', 'Digest realm="two"')]
+            self.assertEqual(answered({})[0], ['Digest realm="two"'])
+            self.assertEqual(answered({'Authorization': 'Bearer ' + ended})[0],
+                             ['Digest realm="two", Bearer error="invalid_token"'])
+            # Where the last of them holds nothing but a challenge of the
+            # sign's form, that header goes and the one before it is the
+            # last: it is sent, and the sign joins it. Fails if a header
+            # left empty stays in the answer.
+            server.more_headers = [('WWW-Authenticate', 'Bearer error="upstream"')]
+            self.assertEqual(answered({})[0], ['Basic realm="up"'])
+            self.assertEqual(answered({'Authorization': 'Bearer ' + ended})[0],
+                             ['Basic realm="up", Bearer error="invalid_token"'])
         finally:
             server.shutdown()
             t.join()
