@@ -198,12 +198,16 @@ fn replace_code(chain: &mut Chain, account: AccountNumber, code: &[u8]) {
         .kv_get::<CodeRow, _>(DbId::Native, &row.key())
         .unwrap()
         .expect("the account runs a service");
-    row.codeHash = psibase::sha256(code);
+    // Code is stored as one Brotli stream with the size it inflates to,
+    // under the hash of the stream.
+    let stream = psibase::compress_code_quick(code);
+    row.codeHash = psibase::sha256(&stream);
     let by_hash = CodeByHashRow {
         codeHash: row.codeHash.clone(),
         vmType: row.vmType,
         vmVersion: row.vmVersion,
-        code: code.to_vec(),
+        inflatedSize: u32::try_from(code.len()).expect("a module is under 4 GiB"),
+        code: stream,
     };
     chain.kv_put(DbId::Native, &by_hash.key(), &by_hash);
     chain.kv_put(DbId::Native, &row.key(), &row);
