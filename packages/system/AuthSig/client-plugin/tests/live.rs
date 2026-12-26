@@ -20,7 +20,10 @@
 //!
 //! A TIME is compared as the chain's text of it and a key's CHECKER as
 //! lower-case hex, as the file writes both ([`told`]): the answer has a
-//! time as seconds since 1970 and a checker as bytes.
+//! time as seconds since 1970 and a checker as bytes. Bytes are written
+//! ONE way in the text of a response: an array of numbers, one a byte, as
+//! the published schema says of a checker, a list of `Int` ([`bytes`]
+//! takes nothing else).
 
 mod common;
 
@@ -267,17 +270,23 @@ fn time(seconds: &Value) -> Value {
     }
 }
 
-/// Bytes as lower-case hex, whichever way the response's text writes
-/// bytes: as hex, or as an array of numbers.
+/// Bytes as lower-case hex. The text of a response writes bytes one way:
+/// an array of numbers, one a byte. Anything else (a string of hex, a
+/// number that is no byte, null) is not that form and fails here.
 fn bytes(written: &Value) -> Value {
-    match written {
-        Value::String(hex) => json!(hex.to_lowercase()),
-        Value::Array(bytes) => json!(bytes
-            .iter()
-            .map(|byte| format!("{:02x}", byte.as_u64().expect("a byte")))
-            .collect::<String>()),
-        other => other.clone(),
-    }
+    let numbers = written
+        .as_array()
+        .unwrap_or_else(|| panic!("bytes are an array of numbers: {written}"));
+    json!(numbers
+        .iter()
+        .map(|number| {
+            let byte = number
+                .as_u64()
+                .filter(|byte| *byte <= 255)
+                .unwrap_or_else(|| panic!("{number} is no byte: {written}"));
+            format!("{byte:02x}")
+        })
+        .collect::<String>())
 }
 
 // --------------------------------------------------------------- the hosts
@@ -360,6 +369,11 @@ fn the_own_status_is_what_the_sign_in_read_member_by_member() {
         ])
     );
     assert_eq!(stored("frank")["record"]["owner"]["checker"], CHECKER);
+    // (And as the response's text has those 8 bytes: 8 numbers.)
+    assert_eq!(
+        frank["owner"]["checker"],
+        json!([0x98, 0xa7, 0x9e, 0x4e, 0xef, 0x21, 0x5b, 0x72])
+    );
     // As of the block the sign-in's subscription was answered at; changes
     // arrive by themselves; nothing of it waits for the chain.
     assert_eq!((item.block, item.pending, item.followed), (40, false, true));

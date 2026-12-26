@@ -705,12 +705,9 @@ pub struct Prepared {
 
 impl Prepared {
     pub fn new(text: &str) -> Prepared {
-        // (The schema as the plugin publishes it. Until its file is
-        // written, from the plugin itself.)
-        let (bytes, _hash) =
-            psio::graphql::service::published_schema::<auth_sig_client_plugin::query::Root>()
-                .expect("the plugin's schema");
-        let schema = psio::graphql::GqlSchema::from_bytes(&bytes).expect("the published schema");
+        let schema =
+            psio::graphql::GqlSchema::from_bytes(auth_sig_client_plugin::api::live::SCHEMA)
+                .expect("the published schema");
         let query = psio::graphql::Query::prepare(
             &schema,
             text,

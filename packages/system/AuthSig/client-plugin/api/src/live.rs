@@ -1,11 +1,13 @@
 //! What a live query of auth-sig's plugin selects from (`live(query)`,
 //! gofractally/psibase#2712).
 //!
-//! The plugin publishes ONE schema. A view prepares its queries against it
-//! when it is built (psio's `pql_query!`; a page: psio's
-//! `prepareArtifact`), sends the prepared bytes, and reads each answer
-//! with the reader made for that query. Nothing is compiled when it runs,
-//! by anybody.
+//! The plugin publishes ONE schema: [`SCHEMA`], the bytes of the file
+//! `schema.bin` beside this crate's sources; `schema.graphql` there is the
+//! same schema as text, with what the plugin says of every type and field.
+//! A view prepares its queries against it when it is built (psio's
+//! `pql_query!`; a page: psio's `prepareArtifact`), sends the prepared
+//! bytes, and reads each answer with the reader made for that query.
+//! Nothing is compiled when it runs, by anybody.
 //!
 //! ```graphql
 //! type Query {
@@ -50,6 +52,10 @@
 //! says it.
 
 use psio::{GraphqlObject, PsszPack, PsszUnpack, ToPsszSchema};
+
+/// The schema the plugin publishes: what queries are prepared against.
+/// (Kept the plugin's own by a test of the plugin's crate.)
+pub const SCHEMA: &[u8] = include_bytes!("../schema.bin");
 
 /// Nobody is signed in.
 pub const NOT_SIGNED_IN: &str = "not-signed-in";
