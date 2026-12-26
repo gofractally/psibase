@@ -832,6 +832,11 @@ services).
    that runs the code lets go and the code stays; `init` counts the holds again; letting
    go is refused without a hold, and the last holder's removes the code; the zero hash is
    not held, also where `init` has counted an account with flags and no code under it.
+   `setcode_reads_a_stored_codes_size_from_the_head_of_its_row`: the service reads what a
+   stored code inflates to from the first 42 bytes of its row (the size is bytes 38 to
+   42) and unpacks no row (the library's `stored_code_size`; in C++ `storedCodeSize`). A
+   row of exactly those 42 bytes is held and counted by the size it states; a row one
+   byte shorter ends `holdCode`, and `init`, with `CodeByHashRow has invalid format`.
 5. `producers_take_a_proof_only_from_a_checker_that_answers_true`. A candidate's key
    whose checker answers `false` is refused with the text; one whose checker answers
    nothing is refused where the answer is read (`value returned from verifySys was not
@@ -862,8 +867,9 @@ the reading's second round were run against the modules as they were before its 
 and failed the same way: a key was settled with code that anybody had put under the
 name of a checker the chain lacked; the zero hash was held; `producers` took the
 finality key of the checker that answered `false`; a good proof that a key is held was
-answered with nothing. The K1 and K2 refusals are in
-`auth_sig_keys_and_the_states_of_an_account`, as they were.
+answered with nothing. The case of the stored size failed against the module that
+unpacked the whole row: the row of 42 bytes ended the service with the unpacker's words.
+The K1 and K2 refusals are in `auth_sig_keys_and_the_states_of_an_account`, as they were.
 
 Said above and shown by no test yet:
 
@@ -888,8 +894,9 @@ The stored modules were rebuilt in the commits that changed their sources (each
 168,565 (was 162,869), `auth-sig` 229,548 (228,039 before the services moved),
 `producers` 207,397 (207,002 before the services moved), `verify-bls` 137,711 (its
 `verifyPop` answers `true`), and `credentials` 172,851, new among the stored modules
-(`packages/system/Credentials/service/build.sh`). None holds a folder path of the
-machine that built it.
+(`packages/system/Credentials/service/build.sh`). With the stored size read from the
+head of the row: `setcode` 166,827. None holds a folder path of the machine that built
+it.
 
 ### 3.4 The signers (the browser's and the terminal's hosts)
 

@@ -1964,6 +1964,33 @@ pub fn code_by_hash_key(
         vmVersion,
     )
 }
+
+/// What stored code inflates to, as its row states it: read from the head
+/// of the row, without the code (the four bytes at 38 of the packed
+/// `CodeByHashRow`; doc/consensus/claims.md, section 5). `None` where no
+/// code is stored under this hash, type and version. For a service:
+/// `native` is its handle of the `native` database. (C++:
+/// `storedCodeSize`, psibase/nativeTables.hpp.)
+pub fn stored_code_size(
+    native: &crate::KvHandle,
+    codeHash: &Checksum256,
+    vmType: u8,
+    vmVersion: u8,
+) -> Option<u32> {
+    const AT: usize = 4 + 32 + 1 + 1;
+    let mut head = [0u8; AT + 4];
+    let key = psio::to_key(&code_by_hash_key(codeHash, vmType, vmVersion));
+    let size = crate::kv_get_into(native, &key, &mut head, 0)?;
+    if size < head.len() {
+        crate::abort_message("CodeByHashRow has invalid format")
+    }
+    Some(u32::from_le_bytes([
+        head[AT],
+        head[AT + 1],
+        head[AT + 2],
+        head[AT + 3],
+    ]))
+}
 /// The keys of the code of `services`, sorted and without duplicates
 /// (C++ `getCodeKeys`).
 pub fn get_code_keys(

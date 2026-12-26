@@ -407,7 +407,8 @@ pub mod service {
     }
 
     // The size code is stored with, if it is stored: from its count, or
-    // (before `init` has counted it) from the code's own row.
+    // (before `init` has counted it) from the head of the code's own row.
+    // The size is read, not the code (`stored_code_size`).
     fn stored_size(
         refs: &CodeRefCountTable,
         native: &KvHandle,
@@ -417,12 +418,7 @@ pub mod service {
     ) -> Option<u32> {
         match refs.get_index_pk().get(&(code_hash, vm_type, vm_version)) {
             Some(count) => Some(count.inflatedSize),
-            None => kv_get::<CodeByHashRow, _>(
-                native,
-                &code_by_hash_key(&code_hash, vm_type, vm_version),
-            )
-            .unwrap()
-            .map(|stored| stored.inflatedSize),
+            None => psibase::stored_code_size(native, &code_hash, vm_type, vm_version),
         }
     }
 

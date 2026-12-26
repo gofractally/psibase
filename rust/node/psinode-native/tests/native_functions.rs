@@ -757,6 +757,47 @@ fn a_code_row_is_counted_as_four_times_what_it_inflates_to() {
     }
     // Both sides of the rule were among the cases.
     assert!(by_value >= 6 && by_size >= 6, "{by_value} by value, {by_size} by size");
+    // CODE OF THE KIND THE CHAIN RUNS (vmType 0). The rows above are of a
+    // kind it does not run and pass no admission; this one is admitted
+    // before it is counted, which is another path through the write. It
+    // is counted once by its size, and the same row written again, in a
+    // later block, over the row that is there, is counted nothing more.
+    // (The node program written in C++ read the old row's count after the
+    // checks on exactly this path; found by reading, and this is the case
+    // its test is a twin of.) The module is the chain's own service, which
+    // a chain that is not a debug chain admits, compressed the other way:
+    // other bytes, so another id, and a row the first block did not store.
+    let run = psibase::CodeByHashRow::of_code(
+        psibase::compress_code(CONFORMANCE_WASM),
+        CONFORMANCE_WASM.len() as u32,
+        0,
+        1,
+    );
+    let first_block = psibase::CodeByHashRow::of_module(CONFORMANCE_WASM, 0, 1);
+    assert_ne!(run.codeHash, first_block.codeHash);
+    let (key, value) = (psio::to_key(&run.key()), psio::to_pssz(&run));
+    let counted = psibase::storage_cost(
+        key.len() as u64,
+        (value.len() as u64).max(4 * CONFORMANCE_WASM.len() as u64),
+    );
+    let (trace, usage) = chain.run_usage(native_put(&key, &value));
+    assert_eq!(trace.error_text(), None);
+    assert_eq!(
+        usage,
+        psibase::StorageUsage {
+            objectiveAdded: counted,
+            ..none.clone()
+        },
+        "code the chain runs: written"
+    );
+    for _ in 0..2 {
+        let (trace, usage) = chain.run_usage(native_put(&key, &value));
+        assert_eq!(trace.error_text(), None);
+        assert_eq!(usage, none, "code the chain runs: written again");
+    }
+    let (trace, usage) = chain.run_usage(native_remove(&key));
+    assert_eq!(trace.error_text(), None);
+    assert_eq!(usage, none, "code the chain runs: removed");
     // A row that is not code is counted when it is removed, as ever: the
     // account's code row (table 2) beside it.
     let account = psibase::CodeRow {

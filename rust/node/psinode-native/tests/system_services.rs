@@ -2606,6 +2606,71 @@ fn held(chain: &Chain, holder: &str, hash: &psibase::Checksum256) -> bool {
     setcode_row(chain, 4, &psio::to_key(&(account(holder), *hash, 0u8, 1u8))).is_some()
 }
 
+// SETCODE READS WHAT STORED CODE INFLATES TO FROM THE HEAD OF ITS ROW, NOT
+// THE WHOLE ROW (doc/consensus/claims.md, section 5: the size is the four
+// bytes at 38 of the packed row; the C++ library's `storedCodeSize`). A
+// row is megabytes of code and the size is asked at every hold and by
+// `init` for every code. No row too short to hold its size can be written
+// through the node's check; put there under the check, as damage would,
+// setcode says so in the row's own words.
+// FAULT (found by the reading of the C++ half): the Rust service unpacked
+// the whole row to read four bytes, and a row that did not unpack ended
+// the service with the unpacker's words.
+#[test]
+fn setcode_reads_a_stored_codes_size_from_the_head_of_its_row() {
+    let mut chain = Chain::new("setcode-size");
+    let nothing: Result<Vec<u8>, String> = Ok(Vec::new());
+    let of = |hash: &psibase::Checksum256| psio::to_pssz(&(*hash, 0u8, 1u8));
+    let native_put = |chain: &mut Chain, key: &[u8], value: &[u8]| {
+        let bc = chain.block();
+        let session = bc.db.start_write(chain.writer.clone()).unwrap();
+        bc.db.kv_put_raw(DbId::Native, key, value).unwrap();
+        session.commit().unwrap();
+        chain.finish(bc);
+    };
+    let row_of = |hash: &psibase::Checksum256, size: u32| {
+        psio::to_pssz(&psibase::CodeByHashRow {
+            codeHash: *hash,
+            vmType: 0,
+            vmVersion: 1,
+            inflatedSize: size,
+            code: vec![1, 2, 3],
+        })
+    };
+    let at = |hash: &psibase::Checksum256| psio::to_key(&psibase::code_by_hash_key(hash, 0, 1));
+
+    // The head alone, 42 bytes: up to the size and with it, and nothing of
+    // the code, not even where it begins. It does not unpack as a row; the
+    // size is read from it all the same.
+    let head_only = psibase::sha256(b"the head of a row");
+    let whole = row_of(&head_only, 77);
+    assert_eq!(&whole[38..42], &77u32.to_le_bytes());
+    assert!(psio::from_pssz::<psibase::CodeByHashRow>(&whole[..42]).is_err());
+    native_put(&mut chain, &at(&head_only), &whole[..42]);
+    assert_eq!(sc(&mut chain, "keeper", "holdCode", of(&head_only)), nothing);
+    assert_eq!(counted(&chain, &head_only), Some((77, 1)));
+
+    // One byte less: the size is not all there
+    const NO_ROW: &str = "CodeByHashRow has invalid format";
+    let short = psibase::sha256(b"a row too short");
+    native_put(&mut chain, &at(&short), &row_of(&short, 78)[..41]);
+    refused_by("setcode", sc(&mut chain, "keeper", "holdCode", of(&short)), NO_ROW);
+    assert!(!held(&chain, "keeper", &short));
+    // `init` meets it where an account's row names it, and says the same
+    native_put(
+        &mut chain,
+        &psio::to_key(&psibase::code_key(account("ghost"))),
+        &psio::to_pssz(&CodeRow {
+            codeNum: account("ghost"),
+            flags: 0,
+            codeHash: short,
+            vmType: 0,
+            vmVersion: 1,
+        }),
+    );
+    refused_by("setcode", sc(&mut chain, "alice", "init", Vec::new()), NO_ROW);
+}
+
 // CODE THAT AN ACCOUNT HOLDS STAYS STORED (doc/consensus/claims-build.md,
 // 3.3): `holdCode` makes the sender one more holder of code that is
 // stored, without running it. FAULT (found by the second reading of the
