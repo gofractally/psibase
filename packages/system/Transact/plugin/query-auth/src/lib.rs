@@ -8,6 +8,8 @@ use bindings::*;
 
 mod errors;
 use errors::ErrorType::*;
+#[path = "../../shared/packed_claim.rs"]
+mod packed_claim;
 mod sign_in;
 #[path = "../../shared/signing_head.rs"]
 mod signing_head;
@@ -43,15 +45,6 @@ fn action_account(name: &str) -> Result<psibase::AccountNumber, Error> {
         return Err(InvalidActionAccount(name).into());
     }
     Ok(account)
-}
-
-impl From<Claim> for psibase::Claim {
-    fn from(claim: Claim) -> Self {
-        psibase::Claim {
-            service: claim.verify_service.parse().unwrap(),
-            rawData: claim.raw_data,
-        }
-    }
 }
 
 /// The asks of `user_auth`, as this plugin makes them: `accounts` for the
@@ -102,12 +95,10 @@ impl Api for TransactQueryAuth {
         let (sender, service) = (action_account(&user)?, action_account(&app)?);
 
         let user_auth = user_auth::UserAuth::of(&mut Chain, &user)?;
-        let claims: Vec<psibase::Claim> = user_auth
-            .claim()
-            .cloned()
-            .into_iter()
-            .map(Into::into)
-            .collect();
+        // (The auth plugin's claim, with the id of the code that checks it
+        // as the plugin handed it in. One whose checker is not an id: no
+        // sign-in is made and nothing is signed.)
+        let claims = sign_in::claims(user_auth.claim().cloned()).map_err(BadClaim)?;
 
         let now = chrono::Utc::now();
         let expiration =

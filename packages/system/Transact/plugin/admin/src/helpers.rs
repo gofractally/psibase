@@ -7,6 +7,7 @@ use crate::bindings::transact::admin::hook_handlers::*;
 use crate::bindings::transact::plugin::types::Proof;
 use crate::errors::ErrorType::*;
 use crate::open_tx_table::OpenTx;
+use crate::packed_claim;
 use crate::replay;
 use crate::types::Head;
 use crate::user_auth::{self, Asks};
@@ -18,13 +19,28 @@ fn sign_with_claim(claim: &psibase::Claim, tx_hash: &[u8]) -> Result<Vec<u8>, Ho
     HostCrypto::sign(tx_hash, &claim.rawData)
 }
 
-impl From<Claim> for psibase::Claim {
-    fn from(claim: Claim) -> Self {
-        psibase::Claim {
-            service: claim.verify_service.parse().unwrap(),
-            rawData: claim.raw_data.clone(),
-        }
+/// THE CLAIMS OF A TRANSACTION, in the order of their proofs (`get_proofs`,
+/// then the evidence's): the signed-in user's, where its auth plugin gave
+/// one; those added with `add-signature`; those of the evidence.
+///
+/// The user's comes from the auth plugin as the plugins' record, with the
+/// id of the code that checks it, and is packed here with that id as it
+/// came (`packed_claim::of`). Where its checker is not an id there are no
+/// claims at all, and the reason: no transaction is made without it. The
+/// others were packed when they were added and leave as they were kept:
+/// nothing here makes a claim's id, or reads one as an account.
+pub fn transaction_claims(
+    user: Option<Claim>,
+    extra: &[psibase::Claim],
+    evidence: &[(psibase::Claim, Vec<u8>)],
+) -> Result<Vec<psibase::Claim>, String> {
+    let mut claims = Vec::new();
+    if let Some(claim) = user {
+        claims.push(packed_claim::of(claim)?);
     }
+    claims.extend(extra.iter().cloned());
+    claims.extend(evidence.iter().map(|(claim, _)| claim.clone()));
+    Ok(claims)
 }
 
 /// The asks of `user_auth`, as this plugin makes them: `accounts` for the
@@ -103,30 +119,20 @@ impl From<psibase::Action> for SimpleAction {
     }
 }
 
-#[derive(Serialize)]
-struct SimpleClaim {
-    service: String,
-}
-
-impl From<psibase::Claim> for SimpleClaim {
-    fn from(claim: psibase::Claim) -> Self {
-        SimpleClaim {
-            service: claim.service.to_string(),
-        }
-    }
-}
-
+/// What is written to the log of a transaction that is published: its
+/// actions by name, and HOW MANY claims it carries. A claim names code by
+/// its id, which is not an account: it is not written here as a name.
 #[derive(Serialize)]
 struct SimpleTx {
     actions: Vec<SimpleAction>,
-    claims: Vec<SimpleClaim>,
+    claims: usize,
 }
 
 impl From<Transaction> for SimpleTx {
     fn from(tx: Transaction) -> Self {
         SimpleTx {
             actions: tx.actions.into_iter().map(Into::into).collect(),
-            claims: tx.claims.into_iter().map(Into::into).collect(),
+            claims: tx.claims.len(),
         }
     }
 }
@@ -170,19 +176,19 @@ pub fn make_transaction(
 > {
     let extra_claims = OpenTx::take_claims();
     let evidence = OpenTx::take_evidence();
-    let mut claims = Vec::new();
 
     let signed_in = OpenTx::connection_user();
     let user_auth = signed_in
         .as_deref()
         .map(|user| UserAuth::of(&mut Chain, user).expect("Failed to retrieve user auth claim"));
-    if let Some(claim) = user_auth.as_ref().and_then(|auth| auth.claim().cloned()) {
-        claims.push(psibase::Claim::from(claim));
-    }
-
-    claims.extend(extra_claims.iter().cloned());
-
-    claims.extend(evidence.iter().map(|(claim, _)| claim.clone()));
+    // (Before the head is asked for and a sequence is taken: where the
+    // claim is refused nothing is signed and no sequence is remembered.)
+    let claims = transaction_claims(
+        user_auth.as_ref().and_then(|auth| auth.claim().cloned()),
+        &extra_claims,
+        &evidence,
+    )
+    .map_err(|why| TransactionError(format!("{why}: nothing was signed.")))?;
     let head = Head::read()?;
     let first_sender = actions[0].sender.to_string();
     // (The sequence's account by the name it signed in with, not the text
@@ -277,5 +283,103 @@ impl Publish for SignedTransaction {
             endpoint: PUSH_AT_BLOCK.to_string(),
             body: HostTypes::BodyTypes::Bytes(psio::to_pssz(&self)),
         })?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::signing_head::tests::{case, unhex, vectors};
+
+    const TWO_CLAIMS: &str = "two actions, two claims";
+
+    /// A claim as a plugin hands it in.
+    fn handed(checker: &[u8], raw_data: &[u8]) -> Claim {
+        Claim {
+            checker: checker.to_vec(),
+            raw_data: raw_data.to_vec(),
+        }
+    }
+
+    /// A claim as it is kept for the open transaction: packed when it was
+    /// added. `tag` is its data, to tell it from the others.
+    fn kept(tag: u8) -> psibase::Claim {
+        packed_claim::of(handed(&[0xc5; 8], &[tag])).unwrap()
+    }
+
+    /// The vectors' transaction with two claims.
+    fn theirs() -> (Transaction, Vec<u8>) {
+        let bytes = unhex(&case(&vectors(), "transactions", TWO_CLAIMS)["transaction"]);
+        (psio::from_pssz::<Transaction>(&bytes).unwrap(), bytes)
+    }
+
+    /// THE FAULT: the claims in another order than their proofs (the
+    /// evidence's before those of `add-signature`, the user's not first):
+    /// every proof would be checked against another claim.
+    #[test]
+    fn the_claims_are_in_the_order_of_their_proofs() {
+        let (extra, evidence) = ([kept(2), kept(3)], [(kept(4), vec![]), (kept(5), vec![])]);
+        let tags_with = |user: Option<Claim>| {
+            transaction_claims(user, &extra, &evidence)
+                .map(|claims| claims.iter().map(|claim| claim.rawData[0]).collect::<Vec<_>>())
+        };
+        assert_eq!(
+            [tags_with(Some(handed(&[0xc5; 8], &[1]))), tags_with(None)],
+            [Ok(vec![1, 2, 3, 4, 5]), Ok(vec![2, 3, 4, 5])]
+        );
+    }
+
+    /// THE FAULT: an evidence's claim made again on its way into the
+    /// transaction (its id read as an account's number and tidied as one),
+    /// or left out: the claim would name other code than the id it was
+    /// handed in with.
+    ///
+    /// Held to `signed-transaction.json`, "two actions, two claims": the
+    /// first claim as the user's auth plugin hands it in, the second as an
+    /// evidence's was kept; the whole transaction must be the vector's
+    /// bytes.
+    #[test]
+    fn an_evidences_claim_leaves_with_the_id_it_was_kept_with() {
+        let (theirs, bytes) = theirs();
+        let [key, evidence] = &theirs.claims[..] else {
+            panic!("the vector has two claims")
+        };
+        let claims = transaction_claims(
+            Some(handed(&key.service.value.to_le_bytes(), &key.rawData)),
+            &[],
+            &[(evidence.clone(), vec![1, 2, 3])],
+        )
+        .unwrap();
+        let made = Transaction {
+            claims,
+            ..theirs.clone()
+        };
+        assert_eq!(psio::to_pssz(&made), bytes);
+    }
+
+    /// THE FAULT: the refusal of the user's claim passed over, and the
+    /// transaction made with the other claims alone: nothing of the user's
+    /// would sign it.
+    #[test]
+    fn a_users_claim_whose_checker_is_not_an_id_gives_no_claims_at_all() {
+        assert_eq!(
+            [7, 9].map(|length| transaction_claims(
+                Some(handed(&vec![0xc5; length], &[1])),
+                &[kept(2)],
+                &[(kept(3), vec![])]
+            )),
+            [7, 9].map(|length| Err(packed_claim::not_an_id(length)))
+        );
+    }
+
+    /// THE FAULT: a claim's id written to the log as an account's name (as
+    /// it was before gofractally/psibase#3275, when the member was one):
+    /// 8 bytes of a hash printed as a name that nobody has.
+    #[test]
+    fn the_log_of_a_transaction_says_how_many_claims_it_has_and_names_none() {
+        assert_eq!(
+            serde_json::to_value(SimpleTx::from(theirs().0)).unwrap()["claims"],
+            serde_json::json!(2)
+        );
     }
 }
