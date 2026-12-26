@@ -16,16 +16,31 @@
 //! stored row a setter would have refused, it writes the row in the chain's
 //! state directly, between two blocks (`write_raw`).
 
-use super::helpers::assert_error;
+use super::disk::ALICE;
+use super::helpers::{assert_error, billing_events, push_actions};
 use super::query::{get_network_vars, get_server_specs};
 use crate::tables::tables::{
     NetworkSpecs, NetworkSpecsTable, NetworkVariables, NetworkVariablesTable, ServerSpecs,
 };
 use crate::Wrapper;
-use psibase::{tester::PRODUCER_ACCOUNT, Chain, ChainEmptyResult, DbId, Push, Table};
+use psibase::{
+    tester::PRODUCER_ACCOUNT, AccountNumber, Chain, ChainEmptyResult, DbId, Push, ServiceWrapper,
+    Table,
+};
 
 /// A second, in nanoseconds: what a block's CPU capacity is taken out of.
 const SECOND: u64 = 1_000_000_000;
+
+/// THE LEAST CPU CAPACITY A BLOCK MAY HAVE, in nanoseconds, written out
+/// here and not read from the service: a figure changed there fails here.
+const LEAST: u64 = 10_000_000;
+
+/// What a capacity under the least is refused as, where the variables are
+/// set and where the capacity is derived.
+const UNDER_LEAST: &str = "Block CPU capacity must be at least 10000000 ns";
+
+/// What a share of the second that leaves a block nothing is refused as.
+const NONE_LEFT: &str = "per_block_sys_cpu_ns leaves the network no CPU time";
 
 /// The service itself sets the variables (a transaction the producer
 /// stages).
@@ -95,66 +110,107 @@ fn goes_on(chain: &Chain) -> Result<(), psibase::Error> {
     Ok(())
 }
 
-// THE SYSTEM'S SHARE OF THE SECOND LEAVES A BLOCK AT LEAST A NANOSECOND OF
-// CPU. A block's CPU capacity is what is left of the second after
-// `per_block_sys_cpu_ns`, divided by the replay factor. The setter
-// refuses a share that leaves less than 1 ns after the division, with
-// `per_block_sys_cpu_ns leaves the network no CPU time`: one above the
-// second and the largest 64-bit number (the difference would be below
-// zero), the second itself, a nanosecond under it, and one over the
-// largest share taken (each leaves 0 after the division). After each
-// refusal the variables and the capacity are what they were, and the chain
-// makes a block and takes a transaction. The largest share taken is the
-// second less the factor, which leaves exactly 1 ns; it and the one under
-// it are taken, and the chain starts blocks and takes transactions at a
-// capacity of 1.
-// AT A CAPACITY OF 1 NS THE TEST MAKES THREE BLOCKS AND NO MORE. Such a
-// capacity is taken, and it is no working setting. Use is far over it, so
-// the price of CPU rises at the start of every block: by up to some 8,200
-// times a block (by reading `diff-adj`: as many steps of the doubling
-// rate as the use, held at 2^32 - 1 parts per million of the capacity,
-// has target maxima in it). Within five blocks or so the price can be
-// the largest 64-bit number, and there a transaction of more than one
-// billable unit fails with `CPU usage overflow`, until the price has
-// fallen again. After three blocks it is far under that.
-// WHAT A REFUSED SHARE DID BEFORE THE REFUSAL (by reading; this test shows
-// the first): above the second it was taken and the capacity wrapped, to
-// some 3.7e18 ns for one above it; at the second, and under it by less
-// than the factor, it was taken, the capacity was 0, and the start of the
-// next block failed by a division by zero, as every start after it would.
-// FAULT THIS CATCHES: a setter that takes such a share; one that refuses
-// it in other words, or only where the capacity is derived; a bound that
-// is the second and not the second less the factor (a share just under the
-// second would be taken); a bound one too low (the largest share would be
-// refused); a setter anybody may send.
+/// THE PROCESSOR TIME THE SERVICE WAS TOLD the last transaction billed to
+/// `payer` took, in nanoseconds: the figure of the payer's billing event,
+/// which is what `Transact` handed `useCpuSys`. Finishes the block.
+fn told_ns(chain: &Chain, payer: AccountNumber) -> u64 {
+    billing_events(chain)
+        .ui
+        .iter()
+        .rev()
+        .find(|(readers, _)| readers == &vec![payer])
+        .expect("the payer is told")
+        .1
+        .cpu_ns
+}
+
+// THE SYSTEM'S SHARE OF THE SECOND, AND THE REPLAY FACTOR, LEAVE A BLOCK AT
+// LEAST THE LEAST CPU CAPACITY. A block's CPU capacity is what is left of
+// the second after `per_block_sys_cpu_ns`, divided by the replay factor.
+// The setter refuses, each in its own words:
+// * a share that leaves less than 1 ns after the division, with
+//   `per_block_sys_cpu_ns leaves the network no CPU time`: one above the
+//   second and the largest 64-bit number (the difference would be below
+//   zero), the second itself, a nanosecond under it, and the second less
+//   one fewer than the factor (each leaves 0);
+// * a share that leaves a capacity under the least, 10 ms, with `Block
+//   CPU capacity must be at least 10000000 ns`: the second less the
+//   factor, which leaves 1 ns, and one over the largest share taken,
+//   which leaves the least less 1 ns;
+// * a replay factor that does the same at the share the chain has: one
+//   over the largest factor taken.
+// After each refusal the variables and the capacity are what they were,
+// and the chain makes a block and takes a transaction. The largest share
+// taken is the second less the factor times the least: it and the one
+// under it are taken and leave exactly the least; so does the largest
+// factor at the share the chain starts with. At each the chain starts
+// blocks and takes transactions.
+// BILLING IS OFF HERE, so no transaction has a time limit: what the least
+// capacity is FOR is in the three tests after this one.
+// WHAT A REFUSED SHARE DID BEFORE ITS REFUSAL (by reading; the tests of
+// this file showed the first two): above the second it was taken and the
+// capacity wrapped, to some 3.7e18 ns for one above it; at the second, and
+// under it by less than the factor, it was taken, the capacity was 0, and
+// the start of the next block failed by a division by zero, as every
+// start after it would; under the least it was taken, see the last test
+// of this file.
+// FAULT THIS CATCHES: a setter that takes such a share or factor; one
+// that refuses it in other words, or only where the capacity is derived;
+// a least capacity that is another figure than 10 ms, or held one
+// nanosecond off; a setter anybody may send.
 #[psibase::test_case(packages("VirtualServer", "StagedTx"))]
 fn the_systems_share_of_the_second_leaves_a_block_cpu_time(
     chain: Chain,
 ) -> Result<(), psibase::Error> {
-    const REFUSED: &str = "per_block_sys_cpu_ns leaves the network no CPU time";
     let vars = get_network_vars(&chain);
     let factor = vars.block_replay_factor as u64;
     assert!(factor > 1, "{factor}");
     let before = specs(&chain).cpu_ns;
     assert_eq!(before, (SECOND - vars.per_block_sys_cpu_ns) / factor);
-    assert!(before > 1, "{before}");
+    assert!(before > LEAST, "{before}");
     let with = |share: u64| NetworkVariables {
         per_block_sys_cpu_ns: share,
         ..vars.clone()
     };
-
-    // The largest share that leaves a block a nanosecond.
-    let largest = SECOND - factor;
-    for share in [SECOND + 1, u64::MAX, SECOND, SECOND - 1, largest + 1] {
-        assert_error(set_variables(&chain, &with(share)), REFUSED);
+    let refused = |asked: &NetworkVariables, words: &str| -> Result<(), psibase::Error> {
+        assert_error(set_variables(&chain, asked), words);
         assert_eq!(
             figures(&get_network_vars(&chain)),
             figures(&vars),
-            "{share}"
+            "{:?}",
+            figures(asked)
         );
-        assert_eq!(specs(&chain).cpu_ns, before, "{share}");
-        goes_on(&chain)?;
+        assert_eq!(specs(&chain).cpu_ns, before, "{:?}", figures(asked));
+        goes_on(&chain)
+    };
+
+    // The largest share that leaves a block the least capacity.
+    let largest = SECOND - LEAST * factor;
+    assert_eq!((SECOND - largest) / factor, LEAST);
+    assert_eq!((SECOND - (largest + 1)) / factor, LEAST - 1);
+    for share in [
+        SECOND + 1,
+        u64::MAX,
+        SECOND,
+        SECOND - 1,
+        SECOND - factor + 1,
+    ] {
+        refused(&with(share), NONE_LEFT)?;
     }
+    for share in [SECOND - factor, largest + 1] {
+        refused(&with(share), UNDER_LEAST)?;
+    }
+
+    // The same bound by the other figure: the largest replay factor at
+    // the share the chain has.
+    let most = (SECOND - vars.per_block_sys_cpu_ns) / LEAST;
+    assert!(most > factor && most < u8::MAX as u64, "{most}");
+    let with_factor = |factor: u64| NetworkVariables {
+        block_replay_factor: factor as u8,
+        ..vars.clone()
+    };
+    assert!((SECOND - vars.per_block_sys_cpu_ns) / (most + 1) < LEAST);
+    refused(&with_factor(most + 1), UNDER_LEAST)?;
 
     // Not the producer, who pays for the staged transaction that sets it.
     assert_error(
@@ -163,18 +219,23 @@ fn the_systems_share_of_the_second_leaves_a_block_cpu_time(
     );
     assert_eq!(figures(&get_network_vars(&chain)), figures(&vars));
 
-    // One under the bound, and the bound: each is taken and leaves 1 ns.
-    // Each of the three calls is followed by the start of a block at that
-    // capacity (the library starts one after every call): the three
-    // blocks, see above. The second and the third call are taken in such
-    // a block.
-    set_variables(&chain, &with(largest - 1)).get()?;
-    assert_eq!(get_network_vars(&chain).per_block_sys_cpu_ns, largest - 1);
-    assert_eq!(specs(&chain).cpu_ns, 1);
-    set_variables(&chain, &with(largest)).get()?;
-    assert_eq!(get_network_vars(&chain).per_block_sys_cpu_ns, largest);
-    assert_eq!(specs(&chain).cpu_ns, 1);
-    Wrapper::push(&chain).is_billing_enabled().get()?;
+    // One under the bound, and the bound: each is taken and leaves the
+    // least capacity. Then the largest factor, at the share there was.
+    for share in [largest - 1, largest] {
+        set_variables(&chain, &with(share)).get()?;
+        assert_eq!(get_network_vars(&chain).per_block_sys_cpu_ns, share);
+        assert_eq!(specs(&chain).cpu_ns, LEAST);
+        goes_on(&chain)?;
+    }
+    set_variables(&chain, &with_factor(most)).get()?;
+    assert_eq!(
+        figures(&get_network_vars(&chain)),
+        figures(&with_factor(most))
+    );
+    let least = specs(&chain).cpu_ns;
+    assert_eq!(least, (SECOND - vars.per_block_sys_cpu_ns) / most);
+    assert!(least >= LEAST, "{least}");
+    goes_on(&chain)?;
     Ok(())
 }
 
@@ -329,5 +390,177 @@ fn a_replay_factor_of_0_is_refused(chain: Chain) -> Result<(), psibase::Error> {
         before.net_bps
     );
     goes_on(&chain)?;
+    Ok(())
+}
+
+// AT THE LEAST CPU CAPACITY A CHAIN THAT BILLS STILL RUNS TRANSACTIONS, THE
+// ONE THAT SETS THE CAPACITY AMONG THEM. With billing on, a transaction's
+// time limit is what its payer's fuel affords and never more than the
+// block's CPU capacity (`cpu_limit` in the service), and a node that
+// makes blocks stops a transaction at its limit (`transaction timed out`).
+// The tester's node makes blocks: these transactions run under that
+// limit. Here the capacity is set to exactly the least, 10 ms; then
+// another payer's transaction runs, and the setter's own is sent again
+// and takes the capacity back to what it was.
+// THIS TEST IS ON THE CLOCK, and it is meant to be: it is red, with
+// `transaction timed out`, on a machine where one of these transactions
+// takes longer than the least capacity. The least is to be many times
+// what the setter's own transaction takes; the times the service was told
+// are printed, to be read against it.
+// FAULT THIS CATCHES: a least capacity under what a transaction takes; a
+// setter that refuses the least capacity itself.
+#[psibase::test_case(packages("VirtualServer", "StagedTx", "TestStorage"))]
+fn at_the_least_cpu_capacity_billed_transactions_run_and_it_can_be_set_again(
+    chain: Chain,
+) -> Result<(), psibase::Error> {
+    super::disk::setup(&chain);
+    let vars = get_network_vars(&chain);
+    let factor = vars.block_replay_factor as u64;
+    let before = specs(&chain).cpu_ns;
+    assert!(before > LEAST, "{before}");
+    let largest = SECOND - LEAST * factor;
+    let at_least = NetworkVariables {
+        per_block_sys_cpu_ns: largest,
+        ..vars.clone()
+    };
+
+    // The setter's own transaction at the capacity the chain starts with
+    // (the variables as they are), for its time alone.
+    set_variables(&chain, &vars).get()?;
+    let unhurried = told_ns(&chain, PRODUCER_ACCOUNT);
+
+    // Down to the least: this one still runs under the capacity before.
+    set_variables(&chain, &at_least).get()?;
+    assert_eq!(specs(&chain).cpu_ns, LEAST);
+    let lowering = told_ns(&chain, PRODUCER_ACCOUNT);
+
+    // Another payer's transaction, under the least capacity.
+    let another = push_actions(&chain, vec![Wrapper::pack_from(ALICE).conf_buffer(None)]);
+    assert!(
+        another.error.is_none(),
+        "a billed transaction at the least capacity: {:?}",
+        another.error_text()
+    );
+    let another = told_ns(&chain, ALICE);
+
+    // The setter again, under the least capacity: back to what it was.
+    let again = set_variables(&chain, &vars);
+    assert!(
+        again.trace.error.is_none(),
+        "the setter's transaction at the least capacity: {:?}",
+        again.trace.error_text()
+    );
+    let raising = told_ns(&chain, PRODUCER_ACCOUNT);
+    assert_eq!(specs(&chain).cpu_ns, before);
+    assert_eq!(figures(&get_network_vars(&chain)), figures(&vars));
+
+    println!(
+        "THE TIME THE SERVICE WAS TOLD, ns: the setter's transaction {unhurried} and {lowering} \
+         at a capacity of {before}, and {raising} at the least capacity, {LEAST}; another \
+         payer's transaction at the least capacity {another}. The least capacity is {} times \
+         the largest of the setter's three.",
+        LEAST / unhurried.max(lowering).max(raising).max(1)
+    );
+    Ok(())
+}
+
+// A CPU CAPACITY ONE NANOSECOND UNDER THE LEAST IS REFUSED WHERE THE
+// VARIABLES ARE SET AND WHERE THE CAPACITY IS DERIVED, on a chain that
+// bills, and nothing of it is kept. The setter refuses the share that
+// leaves the least less 1 ns, in the words of the least capacity; the
+// variables and the capacity are what they were. With that share in a row
+// no setter wrote, `set_specs`, which derives the capacity again from the
+// row as it is stored, fails in the same words and the capacity is what
+// it was. With the largest share taken in such a row it is taken, and the
+// capacity is exactly the least: the bound is the same figure at both
+// places. The setter then takes the variables back.
+// FAULT THIS CATCHES: the least capacity held at one place only; held at
+// two figures; refused in two different sets of words.
+#[psibase::test_case(packages("VirtualServer", "StagedTx", "TestStorage"))]
+fn a_cpu_capacity_under_the_least_is_refused_where_it_is_set_and_where_it_is_derived(
+    mut chain: Chain,
+) -> Result<(), psibase::Error> {
+    super::disk::setup(&chain);
+    let vars = get_network_vars(&chain);
+    let factor = vars.block_replay_factor as u64;
+    assert!(factor > 1, "{factor}");
+    let before = specs(&chain).cpu_ns;
+    let server = get_server_specs(&chain);
+    let with = |share: u64| NetworkVariables {
+        per_block_sys_cpu_ns: share,
+        ..vars.clone()
+    };
+    let largest = SECOND - LEAST * factor;
+    let under = largest + 1;
+    assert_eq!((SECOND - under) / factor, LEAST - 1);
+
+    assert_error(set_variables(&chain, &with(under)), UNDER_LEAST);
+    assert_eq!(figures(&get_network_vars(&chain)), figures(&vars));
+    assert_eq!(specs(&chain).cpu_ns, before);
+
+    // (Set through the setter first, so that the row the test writes over
+    // is one the service counted.)
+    set_variables(&chain, &vars).get()?;
+    write_raw(&mut chain, &with(under));
+    assert_error(set_specs(&chain, &server), UNDER_LEAST);
+    assert_eq!(specs(&chain).cpu_ns, before);
+
+    write_raw(&mut chain, &with(largest));
+    set_specs(&chain, &server).get()?;
+    assert_eq!(specs(&chain).cpu_ns, LEAST);
+
+    set_variables(&chain, &vars).get()?;
+    assert_eq!(figures(&get_network_vars(&chain)), figures(&vars));
+    assert_eq!(specs(&chain).cpu_ns, before);
+    Ok(())
+}
+
+// AFTER A CPU CAPACITY OF 1 NS IS ASKED, ON A CHAIN THAT BILLS, BILLED
+// TRANSACTIONS STILL RUN. The setter is asked for the share that leaves a
+// block 1 ns. Whatever it answered, the next transaction of another payer
+// runs, and so does the setter's own, sent again; only then is the answer
+// read: the share was refused in the words of the least capacity, and the
+// capacity is what it was.
+// WHAT THIS IS RED BY WHERE THE SHARE IS TAKEN (the service before the
+// least capacity; by reading the node, `set_max_cpu_time` and its
+// watchdog, and not seen where this was written): the capacity is 1 ns,
+// every billed transaction's limit is 1 ns, the tester's node stops each
+// at once, and the first assert below fails with `transaction timed
+// out`: no billed transaction runs from then on, the one that would set
+// the share back among them, while blocks go on being made.
+// FAULT THIS CATCHES: a setter that takes a capacity no transaction can
+// run in.
+#[psibase::test_case(packages("VirtualServer", "StagedTx", "TestStorage"))]
+fn after_a_cpu_capacity_of_1_ns_is_asked_billed_transactions_still_run(
+    chain: Chain,
+) -> Result<(), psibase::Error> {
+    super::disk::setup(&chain);
+    let vars = get_network_vars(&chain);
+    let factor = vars.block_replay_factor as u64;
+    let before = specs(&chain).cpu_ns;
+    let asked = set_variables(
+        &chain,
+        &NetworkVariables {
+            per_block_sys_cpu_ns: SECOND - factor,
+            ..vars.clone()
+        },
+    );
+
+    let another = push_actions(&chain, vec![Wrapper::pack_from(ALICE).conf_buffer(None)]);
+    assert!(
+        another.error.is_none(),
+        "a billed transaction after a CPU capacity of 1 ns was asked: {:?}",
+        another.error_text()
+    );
+    let again = set_variables(&chain, &vars);
+    assert!(
+        again.trace.error.is_none(),
+        "the setter's transaction after a CPU capacity of 1 ns was asked: {:?}",
+        again.trace.error_text()
+    );
+
+    assert_error(asked, UNDER_LEAST);
+    assert_eq!(specs(&chain).cpu_ns, before);
+    assert_eq!(figures(&get_network_vars(&chain)), figures(&vars));
     Ok(())
 }
