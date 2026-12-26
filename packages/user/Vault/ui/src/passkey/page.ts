@@ -76,7 +76,7 @@ import { put, putFor, putOwnLogin, waitingOtk } from "../transit";
 import { sealedGrantFor } from "../enter/make-grant";
 import { LOGIN_SECONDS, type FinaliseCode, type Outcome, asksAgain, createAccount, signedLogin } from "./signup";
 import { type Channel, inviteAddress, inviteOrigin, openChannel, readClaim, readOutcome, signedClaim } from "./invite";
-import { askCheckers, askHead } from "./signing";
+import { askCheckers, askHead, cannotSignHere } from "./signing";
 import { appOnTheWay } from "./app";
 import { carried } from "./held";
 import { activeKeyOf, holdAndDescribe, keepActiveKey, openVaultWith, publicKeys } from "./ops";
@@ -621,6 +621,12 @@ const signUp = async (via: Channel) => {
     const standing = await finaliseWith({});
     // (The invite's page says whether the invite is open and the name free; anything else is its to show.)
     if (standing.created || standing.code !== "not-confirmed") return endInvite(standing.created ? "refused" : standing.code);
+    // AND THIS NETWORK MUST BE ABLE TO CHECK THE ACCOUNT'S KEY AT ALL (signing.ts `cannotSignHere`): where this host's
+    // list of the code that checks a key cannot be read, or has no entry for the key's type, no passkey and no vault
+    // is made, and the invite's page says why. A check only: nothing it read is kept, and each signing below reads
+    // the list again by itself.
+    const cannot = await cannotSignHere(askCheckers);
+    if (cannot) return endInvite(cannot);
 
     // The one-time key of the vault's frame under the app's page: where
     // that frame left it (it stays there until the account exists), or, in

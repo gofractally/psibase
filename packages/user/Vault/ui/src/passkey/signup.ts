@@ -10,7 +10,7 @@ import { methodToNumber } from "../../../../../../external/psio/js/src/compress-
 import { DO_NOT_BROADCAST_FLAG, packLoginData, packSignedTransaction, packTransaction, whatAKeySigns } from "../../../../CommonApi/common/packages/common-lib/src/transaction-bytes";
 import { toB64Url } from "../enter/transport";
 import { hexToBytes, signDigest } from "./account-keys";
-import { type AskCheckers, type AskHead, accountOf, claimChecker, oneSignatureBudget } from "./signing";
+import { ACCOUNT_KEY, type AskCheckers, type AskHead, accountOf, claimChecker, oneSignatureBudget } from "./signing";
 
 export type FinaliseCode =
     | "name-taken"
@@ -112,7 +112,7 @@ export const signedLogin = async (account: string, app: string, activePublicHex:
     const rootHost = named;
     // (The head, then which code checks the key: each once, after everything else that is asked.)
     const claimBudget = oneSignatureBudget(await head());
-    const verifier = claimChecker(await checkers(), "secp256k1");
+    const verifier = claimChecker(await checkers(), ACCOUNT_KEY);
     const now = Date.now();
     const packed = packTransaction({
         tapos: { expiration: BigInt(Math.floor(now / 1000) + LOGIN_SECONDS), flags: DO_NOT_BROADCAST_FLAG, refBlockIndex: 0, claimBudget },

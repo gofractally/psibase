@@ -13,7 +13,7 @@
 // label of a key's type in the derivation (account-keys.ts `TYPE_LABEL`) is a number, for good, and is another
 // type than the 8 bytes here, so neither can be handed where the other is wanted.
 // (These modules of the shared library, from their sources: none imports anything of a page.)
-import { type Checker, checkerOf, fetchCheckers } from "../../../../CommonApi/common/packages/common-lib/src/checkers";
+import { type Checker, cannotCheckHere, checkerOf, fetchCheckers } from "../../../../CommonApi/common/packages/common-lib/src/checkers";
 import { type SigningHead, readSigningHead, signatureBudget } from "../../../../CommonApi/common/packages/common-lib/src/transaction-bytes";
 import { type VerifiedKeyType, verifierForKeyType } from "../../../../CommonApi/common/packages/common-lib/src/verifier";
 import { accountNumber } from "./account-keys";
@@ -64,3 +64,24 @@ export const accountOf = (name: string): bigint => {
  * key, nothing is signed, and nothing stands in for the id (not the account's number, not another entry's).
  */
 export const claimChecker = (checkers: readonly Checker[], type: VerifiedKeyType): Uint8Array => checkerOf(checkers, accountOf(verifierForKeyType(type))).codeId;
+
+/** The type of an account's keys as this page makes them (account-keys.ts): what each of its signings names the checker of. */
+export const ACCOUNT_KEY: VerifiedKeyType = "secp256k1";
+
+/**
+ * THE EARLY CHECK, before a passkey is made for a new account: can this network check an account's key AT ALL? A
+ * passkey made for a name takes the place of the one a passkey manager keeps for that name, so none is made where
+ * the first signing could never be. Nothing where this host's list has the entry of the key type's checker account;
+ * else why not, as the code the person's sentence goes by: `network-cannot` (the host has no such list, or the list
+ * has no entry: pressing again does not mend it) or `no-answer` (the list was not answered as it should be).
+ *
+ * A CHECK ONLY. It answers no id and keeps none: each signing reads the list again by itself (`claimChecker`).
+ */
+export const cannotSignHere = async (checkers: AskCheckers): Promise<"network-cannot" | "no-answer" | undefined> => {
+    try {
+        claimChecker(await checkers(), ACCOUNT_KEY);
+        return undefined;
+    } catch (e) {
+        return cannotCheckHere(e) ? "network-cannot" : "no-answer";
+    }
+};

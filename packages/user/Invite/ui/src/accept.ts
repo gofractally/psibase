@@ -29,7 +29,7 @@
 // of the record: every word of it is set as text.
 import { arrivalPath, askNext, vaultWindow, wayWords } from "./arrival";
 import { drawFailure } from "./failure";
-import { type After, INVITE_KEY_CHECKER, type Node, OUT_OF_FUEL, type Sent, askCheckers, askHead, detailFor, failedReply, failureOf, formOf, pushReader, refusalOf, sendFresh } from "./create";
+import { type After, INVITE_KEY_CHECKER, type Node, OUT_OF_FUEL, type Sent, askCheckers, askHead, detailFor, earlyCheck, failedReply, failureOf, formOf, pushReader, refusalOf, sendFresh, standingOf } from "./create";
 import { identiconElement } from "./identicon";
 import { LABEL, RULE, WORDS, asTyped, leaveField, nameField } from "./name-field";
 import { fromB64url, open, sign, toHex } from "./link";
@@ -356,10 +356,14 @@ const withVault = async (vault: Window, name: string, key: { sign: CryptoKey; pu
     const answer = async (said: { ask?: unknown; n?: unknown; [more: string]: unknown }): Promise<object | undefined> => {
         switch (said.ask) {
             case "standing": {
-                // Is this invite still one that can be used, and the name still free?
-                const [state, standing] = await Promise.all([stateNow(), nameCheck(name)]);
-                if (state !== "open") return { created: false, code: state === "expired" ? "ticket-expired" : "ticket-unknown" };
-                return { created: false, code: standing.ok ? "not-confirmed" : standing.taken ? "name-taken" : "name-invalid" };
+                // Is this invite still one that can be used, can this network check the invite's key at all, and is
+                // the name still free? Asked BEFORE the vault's window makes a passkey: it goes on only for
+                // `not-confirmed` (create.ts `standingOf`). The list is read as a check only (`earlyCheck`): the
+                // creating transaction reads it again when it is signed.
+                const [state, list, standing] = await Promise.all([stateNow(), earlyCheck(askCheckers, INVITE_KEY_CHECKER), nameCheck(name)]);
+                // (Its words, if the list could not be had: shown behind "Details" when the window tells the code back.)
+                last = list;
+                return standingOf(state, list, standing);
             }
             case "create":
                 if (said.name !== name) return { created: false, code: "refused" };

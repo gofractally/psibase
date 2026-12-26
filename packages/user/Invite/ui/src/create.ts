@@ -282,6 +282,15 @@ export const formOf = (name: string, now: { busy: boolean; checked: string; free
     return { press: !stopped && !sameName && !now.busy && now.free && now.checked === name, field: !stopped && !now.busy, reason: stopped || sameName };
 };
 
+/**
+ * What is said where the id of the code that checks a key could not be had (`e`: what reading it threw): one of
+ * the two kinds (common-lib checkers.ts `cannotCheckHere`), with the library's or the browser's own words as `detail`.
+ */
+const notChecked = (e: unknown): { ok: false; why: string; detail?: string } => {
+    const detail = refusalDetail(e instanceof Error ? e.message : String(e), undefined);
+    return { ok: false, why: cannotCheckHere(e) ? NETWORK_CANNOT : NO_ANSWER, ...(detail === undefined ? {} : { detail }) };
+};
+
 /** `name` as an account's number; throws for a name that is none. */
 const accountOf = (name: string): bigint => {
     const account = accountNumber(name);
@@ -337,8 +346,7 @@ export const sendFresh = async (node: Node, action: CreatingAction, claim: Creat
         try {
             verifier = checkerOf(await node.checkers(), checkerAccount).codeId;
         } catch (e) {
-            const detail = refusalDetail(e instanceof Error ? e.message : String(e), undefined);
-            return { ok: false, why: cannotCheckHere(e) ? NETWORK_CANNOT : NO_ANSWER, ...(detail === undefined ? {} : { detail }) };
+            return notChecked(e);
         }
         const packed = packTransaction({
             tapos: { expiration: head.headTime + BigInt(HASH_SIGN_AHEAD_SECONDS), flags: 0, refBlockIndex: head.refBlockIndex, claimBudget },
@@ -446,7 +454,42 @@ export const failedReply = (sent: { why: string; detail?: string }): { created: 
 
 /**
  * The words behind "Details" for a failure the vault's window tells back as `code`: those of THIS page's last
- * creation (`last`: what `failedReply` gave), and only where that creation ended in the same code. A failure the
- * vault's window found by itself has no words here.
+ * creation or early check (`last`: what `failedReply` or `earlyCheck` gave), and only where that ended in the same
+ * code. A failure the vault's window found by itself has no words here.
  */
 export const detailFor = (code: unknown, last: { code: string; detail?: string } | undefined): string | undefined => (last && last.code === code ? last.detail : undefined);
+
+// ------------------------------------------------ before a passkey is made
+//
+// The vault's window makes the passkey, and a passkey made for a name takes the place of the one a passkey manager
+// keeps for that name. So BEFORE it makes one it asks this page where the sign-up stands, and this page says, with
+// the rest, whether THIS NETWORK CAN CHECK THE INVITE'S KEY AT ALL: a creating transaction that could never be
+// signed must not cost the person a passkey.
+
+/**
+ * THE EARLY CHECK of this host's list of the code that checks a key, for the checker account `account`. Nothing
+ * where the list has its entry; else what the vault's window is told, as for a creation that failed for the same
+ * reason (`failedReply`: `network-cannot` or `no-answer`, with the words for "Details"). A CHECK ONLY: it answers
+ * no id and keeps none, and the creating transaction reads the list again when it is signed (`sendFresh`).
+ */
+export const earlyCheck = async (checkers: Node["checkers"], account: string): Promise<ReturnType<typeof failedReply> | undefined> => {
+    const checkerAccount = accountOf(account);
+    try {
+        checkerOf(await checkers(), checkerAccount);
+        return undefined;
+    } catch (e) {
+        return failedReply(notChecked(e));
+    }
+};
+
+/**
+ * Where the sign-up stands, as the vault's window is told before it makes a passkey: it goes on only for
+ * `not-confirmed`. `state`: the invite's, as the chain has it now. `list`: what `earlyCheck` answered. `name`: what
+ * the chain says of the name. An invite that is not open is said first; then a list that could not be had (another
+ * name does not mend that); then the name.
+ */
+export const standingOf = (state: string, list: ReturnType<typeof failedReply> | undefined, name: { ok: boolean; taken: boolean }): ReturnType<typeof failedReply> => {
+    if (state !== "open") return { created: false, code: state === "expired" ? "ticket-expired" : "ticket-unknown" };
+    if (list) return list;
+    return { created: false, code: name.ok ? "not-confirmed" : name.taken ? "name-taken" : "name-invalid" };
+};

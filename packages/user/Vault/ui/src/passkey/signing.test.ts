@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { accountNumber } from "./account-keys";
 import { FILE_HEADS, HOST_CHECKERS, fromHex, headOfCase, idOfCode, packCheckers, toHex } from "./new-form.testkit";
-import { askCheckers, askHead, claimChecker } from "./signing";
+import { askCheckers, askHead, cannotSignHere, claimChecker } from "./signing";
 
 // THE SIGNING HEAD AS THE PAGE ASKS FOR IT (doc/consensus/claims.md, section 8): `GET /common/tapos/head` answers
 // 67 packed bytes; the cases are those of doc/consensus/vectors/signed-transaction.json, read from the file.
@@ -87,5 +87,46 @@ describe("the 8 bytes by which a claim names the checker of a key no auth servic
         expect(() => claimChecker(HOST_CHECKERS, "secp384r1")).toThrow(/^this chain cannot check that type of key$/);
         expect(() => claimChecker([], "secp256k1")).toThrow(/^this chain cannot check that type of key$/);
         expect(() => claimChecker([{ account: accountNumber("verify-k1") + 1n, codeId: idOfCode("another's") }], "secp256k1")).toThrow(/^this chain cannot check that type of key$/);
+    });
+});
+
+// THE EARLY CHECK (gofractally/psibase#3275): before a passkey is made for a new account, the page asks whether this
+// network can check the account's key AT ALL. A check only: its answer is a code or nothing, never an id, and each
+// signing reads the list again by itself (signup.test.ts, invite.test.ts).
+describe("before a passkey is made: can this network check an account's key at all (`cannotSignHere`)", () => {
+    /** A host that answers `bytes` with `status`, as bytes; `asked`: how often it was asked. */
+    const host = (bytes: Uint8Array, status = 200) => {
+        const asked = { times: 0 };
+        vi.stubGlobal("fetch", async () => (asked.times++, new Response(bytes as BodyInit, { status, headers: { "Content-Type": "application/octet-stream" } })));
+        return asked;
+    };
+    afterEach(() => vi.unstubAllGlobals());
+    const without = (name: string) => HOST_CHECKERS.filter((c) => c.account !== accountNumber(name));
+
+    it("a host whose list has the entry of the account key's checker account: nothing stands in the way, asked once", async () => {
+        const asked = host(packCheckers(HOST_CHECKERS));
+        expect([await cannotSignHere(askCheckers), asked.times]).toEqual([undefined, 1]);
+    });
+    it("THE TYPE IS THE ACCOUNT KEY'S, as the signings use it (secp256k1): a list without that type's entry is `network-cannot`, whatever else it has; one that lacks only another type's is not", async () => {
+        host(packCheckers(without("verify-k1")));
+        expect(await cannotSignHere(askCheckers)).toBe("network-cannot");
+        host(packCheckers(without("verify-r1")));
+        expect(await cannotSignHere(askCheckers)).toBeUndefined();
+    });
+    it("a host with no such list (404) is `network-cannot`: pressing again does not mend it", async () => {
+        host(new TextEncoder().encode("Not Found"), 404);
+        expect(await cannotSignHere(askCheckers)).toBe("network-cannot");
+    });
+    it("a list that was not answered as it should be is `no-answer`: another status, a byte short, no answer at all", async () => {
+        const said: unknown[] = [];
+        host(packCheckers(HOST_CHECKERS), 502);
+        said.push(await cannotSignHere(askCheckers));
+        host(packCheckers(HOST_CHECKERS).slice(0, -1));
+        said.push(await cannotSignHere(askCheckers));
+        vi.stubGlobal("fetch", async () => {
+            throw new TypeError("Failed to fetch");
+        });
+        said.push(await cannotSignHere(askCheckers));
+        expect(said).toEqual(["no-answer", "no-answer", "no-answer"]);
     });
 });
