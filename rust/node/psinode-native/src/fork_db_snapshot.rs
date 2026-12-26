@@ -556,6 +556,9 @@ impl ForkDb {
             return Ok(());
         }
         state.check_link(info.header.blockNum, &info.header.previous)?;
+        // Every header has the root of the deployment tree, whatever
+        // blocks lie between it and the one before.
+        crate::header_validation::deployment_root(&info.header)?;
         state.maybe_advance();
         if let Some(new_consensus) = &info.header.newConsensus {
             check(
@@ -984,9 +987,13 @@ impl ForkDb {
         let records = validator.records.clone();
         {
             let status = self.get_status(Some(revision.clone()))?;
+            // (`get_status` held the head to its deployment root: the
+            // header has one and the state's root row names it.)
+            let head = status.head.as_ref().expect("get_status checked the head");
+            check(head.blockId == loader.block_id, "Wrong id in snapshot")?;
             // The last header given, if it is the snapshot's block or the
             // one before it, is that block or the one it builds on.
-            if let (Some((last, last_id)), Some(head)) = (&validator.last_header, &status.head) {
+            if let Some((last, last_id)) = &validator.last_header {
                 let linked = if *last == head.header.blockNum {
                     *last_id == head.blockId
                 } else {

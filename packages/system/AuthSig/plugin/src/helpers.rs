@@ -88,6 +88,56 @@ pub enum Asked<'a> {
     WaitingOn(&'a str),
 }
 
+impl Asked<'_> {
+    /// The method of `queries` that asks this, as the interface file names
+    /// it.
+    pub fn method(&self) -> &'static str {
+        match self {
+            Asked::Account(_) => "get-status",
+            Asked::PartnerOf(_) => "get-partner-accounts",
+            Asked::WaitingOn(_) => "get-partner-requests",
+        }
+    }
+}
+
+/// The app that calls, as the host names it (`host:client/api`,
+/// `get-sender`: "the account name of the caller app"), where it is
+/// auth-sig's own page.
+const OWN_PAGE: &str = "auth-sig";
+
+/// THE THREE READS OF AUTH-SIG'S OWN PAGE (`queries.get-status`,
+/// `get-partner-accounts`, `get-partner-requests`): answered to that page,
+/// and to no other app (gofractally/psibase#3383).
+///
+/// WHO ASKS is the host's word for the app that calls. Any other app is
+/// refused in words (`NotOwnPage`, with the method it asked) BEFORE
+/// anything of what it asked is looked at, before the service is asked,
+/// and with no question put to the person. No trust level opens these: a
+/// read must not be a way to put the prompt for one in front of a person,
+/// and an app that was given trust for something else is not thereby told
+/// which accounts the person is the recovery partner of. The service
+/// answers the two lists to the partner alone, signed in to auth-sig; this
+/// plugin reads as exactly that, so it answers auth-sig's page alone.
+///
+/// The records themselves are `read_records`'s: see there for what is
+/// asked and how a refusal of the service is said.
+pub fn read_for_page(asked: Asked<'_>) -> Result<Vec<Status>, CommonTypes::Error> {
+    for_page_through(&Client::get_sender(), asked, post_pql)
+}
+
+/// `read_for_page` for the app `sender`, asking the service through `post`:
+/// the plugin's own call, or a played host in the tests below.
+fn for_page_through(
+    sender: &str,
+    asked: Asked<'_>,
+    post: impl FnMut(&[u8]) -> Result<Vec<u8>, CommonTypes::Error>,
+) -> Result<Vec<Status>, CommonTypes::Error> {
+    if sender != OWN_PAGE {
+        return Err(NotOwnPage(asked.method()).into());
+    }
+    records_through(asked, post)
+}
+
 /// THE ONE READ OF ACCOUNTS' RECORDS, as plain members: each key with its
 /// checker as the 8 bytes of its code's id.
 ///
@@ -110,7 +160,16 @@ pub enum Asked<'a> {
 /// crate says which page to ask next and when the list is whole, and a
 /// list is handed on whole or not at all. Each account of a list comes
 /// with its sets of new keys as they were read: a list, empty where no set
-/// waits. The service answers a list to the partner's own session alone.
+/// waits.
+///
+/// THE SERVICE ANSWERS A LIST TO THE PARTNER'S OWN SESSION ALONE, and it
+/// refuses anybody else IN ITS ANSWER: the list's field is null there and
+/// is named as the field that failed, in the service's words, which begin
+/// `permission denied`. The crate reads that as what it is
+/// (`NotRecord::Failed`), and here it is `NotSignedIn`, in words for a
+/// person and not the service's (`not_read`). The request is not aborted,
+/// so no host's sentence about a failed request has to be read for what
+/// it means.
 ///
 /// What is no record fails the read, in words (`not_read`): a key whose
 /// stored id is 8 zero bytes (they name no code), a request the service
@@ -119,7 +178,12 @@ pub enum Asked<'a> {
 /// record" and "no account" are said only where the service says so. A
 /// call the host could not make, or that the node did not answer, fails
 /// the read as the host said it, and nothing here reads those words.
-pub fn read_records(asked: Asked<'_>) -> Result<Vec<Status>, CommonTypes::Error> {
+///
+/// WHO IS ANSWERED IS NOT DECIDED HERE, and this is not reachable from
+/// outside this file: the reads of auth-sig's page go through
+/// `read_for_page`, which answers that page alone; the signer's own read of
+/// a sign-in key (`sign_in_key`) is the other caller.
+fn read_records(asked: Asked<'_>) -> Result<Vec<Status>, CommonTypes::Error> {
     records_through(asked, post_pql)
 }
 
@@ -144,7 +208,8 @@ fn records_through(
     let list = match asked {
         Asked::Account(_) => {
             let answer = post(&auth_sig_record::request(account))?;
-            let record = auth_sig_record::read(account, &answer).map_err(not_read)?;
+            let record =
+                auth_sig_record::read(account, &answer).map_err(|why| not_read(why, account))?;
             return Ok(record
                 .map(|record| plain(record, None))
                 .into_iter()
@@ -156,7 +221,10 @@ fn records_through(
     let mut page = auth_sig_record::first_page(list, account, auth_sig_record::PAGE);
     loop {
         let answer = post(page.request())?;
-        match page.answered(&answer).map_err(not_read)? {
+        match page
+            .answered(&answer)
+            .map_err(|why| not_read(why, account))?
+        {
             Listing::More(next) => page = next,
             Listing::Whole(listed) => {
                 return Ok(listed
@@ -168,15 +236,28 @@ fn records_through(
     }
 }
 
-/// Why a record was not read, as this plugin fails: "you may not be told"
-/// (the service's reason begins `permission denied`) is `NotSignedIn`, with
-/// the service's own words; every other refusal is `RecordNotRead`, in the
-/// reader's words, an account written as a person reads one.
-fn not_read(why: auth_sig_record::NotRecord) -> CommonTypes::Error {
-    match why.reason() {
-        Some(reason) if why.permission_denied() => NotSignedIn(reason.to_string()).into(),
-        _ => RecordNotRead(why.words(psibase::AccountNumber::new)).into(),
+/// Why a record was not read, as this plugin fails. `asked`: the account
+/// that was asked about (the account whose record it is, or the partner
+/// whose list it is).
+///
+/// "You may not be told" (the service's reason begins `permission denied`)
+/// is `NotSignedIn`, whose words are FOR A PERSON: the crate's one
+/// sentence with `asked` (errors.rs), and nothing else. The service's
+/// reason decides this and is not handed on: it is a sentence for who
+/// builds a reader, with a service's name in it. Every other refusal is
+/// `RecordNotRead`, in the reader's words. An account is written as a
+/// person reads one.
+///
+/// WHAT IS LOOKED AT IS THE SERVICE'S REASON INSIDE ITS ANSWER, as the
+/// crate read it: the reason of a request it refused, or of a field that
+/// failed (how a list is refused to who is not its partner). This is never
+/// handed a host's sentence: a call the host could not make does not come
+/// here (`records_through` hands its failure on as it is).
+fn not_read(why: auth_sig_record::NotRecord, asked: u64) -> CommonTypes::Error {
+    if why.permission_denied() {
+        return NotSignedIn(psibase::AccountNumber::new(asked).to_string()).into();
     }
+    RecordNotRead(why.words(psibase::AccountNumber::new)).into()
 }
 
 /// A record as its one reader gave it, in this plugin's plain members: an
@@ -311,6 +392,19 @@ mod tests {
             .step_by(2)
             .map(|at| u8::from_str_radix(&text[at..at + 2], 16).expect("hex"))
             .collect()
+    }
+
+    /// WHAT A PERSON READS where the service said that whoever asks may not
+    /// be told: these words and no others, with the account that was asked
+    /// about. They are written out here, not taken from what is tested.
+    fn not_signed_in_as(account: &str) -> String {
+        format!("You are not signed in as {account}.")
+    }
+
+    /// The kind "not signed in" as a failure of this plugin carries its
+    /// kind: the number of `NotSignedIn` among this plugin's errors.
+    fn not_signed_in() -> u32 {
+        CommonTypes::Error::from(NotSignedIn(String::new())).code
     }
 
     /// A key of the file as this plugin hands one on: its text is written
@@ -472,10 +566,12 @@ mod tests {
     /// THE FAULTS THIS CATCHES: something that is no record handed on as
     /// "this account has no record" (then nothing would sign, in the words
     /// "key not found") or as a record; "you may not be told" not told
-    /// apart from the other refusals; a key whose stored id is 8 zero bytes
-    /// handed on as a key (a claim would name no code); and a failure of
-    /// the host said in other words than its own. The service is asked
-    /// once, whatever it answers.
+    /// apart from the other refusals, or told in the service's sentence,
+    /// which is no sentence for a person (the words are this plugin's own:
+    /// `not_signed_in_as`); a key whose stored id is 8 zero bytes handed on
+    /// as a key (a claim would name no code); and a failure of the host
+    /// said in other words than its own. The service is asked once,
+    /// whatever it answers.
     #[test]
     fn what_is_no_record_fails_the_read_in_words() {
         let erin = case("erin");
@@ -494,12 +590,14 @@ mod tests {
                 "{NOT_READ}the id stored with the key `active` is 8 zero bytes, which name no code"
             )
         );
-        // The service refused the request: who asks may not be told.
+        // The service refused the request: who asks may not be told. The
+        // words are for a person: the account that was asked about, and
+        // nothing of the service's sentence.
         assert_eq!(
             refused(Service::Answers(
                 b"\x01permission denied: only the partner is told"
             )),
-            "Not signed in: permission denied: only the partner is told"
+            not_signed_in_as("erin")
         );
         // It refused for another reason; and it has other definitions.
         assert_eq!(
@@ -718,9 +816,10 @@ mod tests {
     /// list when a later page could not be read (a partner would be shown
     /// some of its accounts as all of them); something that is no page
     /// handed on as "no account"; "you may not be told", said by the
-    /// service in an answer, not told apart from the other refusals; and a
-    /// failure of the host said in other words than its own, or read for
-    /// what it means.
+    /// service in an answer, not told apart from the other refusals (its
+    /// kind is `NotSignedIn`) or told in the service's sentence (the words
+    /// are this plugin's own: `not_signed_in_as`); and a failure of the
+    /// host said in other words than its own, or read for what it means.
     #[test]
     fn a_list_that_is_not_read_whole_is_not_handed_on() {
         const NOT_READ: &str = "The account's record cannot be read: ";
@@ -775,16 +874,14 @@ mod tests {
             );
 
             // The first page: the service refused the request, and who
-            // asks may not be told; it refused for another reason.
-            assert_eq!(
-                said(&[Service::Answers(
-                    b"\x01permission denied: only the partner is told"
-                )]),
-                (
-                    "Not signed in: permission denied: only the partner is told".to_string(),
-                    1
-                )
-            );
+            // asks may not be told (the kind says so, and the words are
+            // for a person); it refused for another reason.
+            let may_not_be_told = [Service::Answers(
+                b"\x01permission denied: only the partner is told",
+            )];
+            assert_eq!(said(&may_not_be_told), (not_signed_in_as(partner), 1));
+            let (records, _) = read_in_turn(asked(partner), &may_not_be_told);
+            assert_eq!(records.expect_err("no list was read").code, not_signed_in());
             assert_eq!(
                 said(&[Service::Answers(b"\x01the query is too large")]),
                 (
@@ -793,10 +890,87 @@ mod tests {
                 )
             );
             // The host's failure is handed on as the host said it,
-            // whatever its words are: nothing here reads them.
+            // whatever its words are: nothing here reads them, not even
+            // where they carry a service's `permission denied`. (So a host
+            // worded a list refused by ABORTING the request, which the
+            // service did once; it answers the refusal now.)
             let hosts = "Http request error: permission denied: the accounts of the recovery \
                          partner 'pat' are answered to 'pat' only, signed in to auth-sig";
             assert_eq!(said(&[Service::Fails(hosts)]), (hosts.to_string(), 1));
+        }
+    }
+
+    /// THE FAULTS THIS CATCHES: a list the service refuses to who is not
+    /// its partner handed on as a list, or failed under a kind a page
+    /// cannot tell from "the record cannot be read"; and THE SERVICE'S
+    /// SENTENCE SHOWN TO A PERSON. The service's answer to anybody but the
+    /// partner (`refused` of a list in the file: the session of another
+    /// account, and no session) names the list's field as failed, in words
+    /// that begin `permission denied` and name a service: words for who
+    /// builds a reader. They DECIDE: the failure's kind is `NotSignedIn`,
+    /// and nothing more is asked. They are not handed on: what a person
+    /// reads is this plugin's own `not_signed_in_as` with the partner that
+    /// was asked about, and nothing of the service's sentence.
+    ///
+    /// A case without `answer` has not been run by the service's own test
+    /// yet, and this fails on it in those words.
+    #[test]
+    fn a_list_the_service_refuses_is_not_signed_in_in_words_for_a_person() {
+        for (asked, list) in LISTS {
+            let lists = recovery();
+            let refused = member(&lists, "lists")
+                .as_array()
+                .expect("`lists`")
+                .iter()
+                .find(|part| part["field"] == list.field())
+                .unwrap_or_else(|| panic!("the file has no list `{}`", list.field()))["refused"]
+                .as_array()
+                .expect("`refused`")
+                .clone();
+            // By the session of another account, and with no session.
+            assert_eq!(refused.len(), 2, "{}", list.field());
+            for case in &refused {
+                let said = text(case, "name");
+                let partner = text(case, "partner");
+                let answer = case.get("answer").unwrap_or_else(|| {
+                    panic!(
+                        "`{said}`: the case has no `answer`: the service's own test has not \
+                         written it yet"
+                    )
+                });
+                let answer = unhex(answer.as_str().expect("`answer`"));
+                let (records, posted) = read_in_turn(
+                    asked(partner),
+                    &[
+                        Service::Answers(&answer),
+                        Service::Fails("asked on after a refusal"),
+                    ],
+                );
+                let why = records.expect_err("no list was read");
+                assert_eq!(
+                    (why.code, why.message.as_str()),
+                    (not_signed_in(), not_signed_in_as(partner).as_str()),
+                    "{said}"
+                );
+                // The service's sentence is what the answer carried, and
+                // none of it is in what is handed on.
+                let services = text(member(case, "failed"), "message");
+                assert!(
+                    services.starts_with("permission denied") && services.contains("auth-sig"),
+                    "{said}: {services}"
+                );
+                for shown in [services, "permission denied", "auth-sig"] {
+                    assert!(
+                        !why.message.contains(shown),
+                        "{said}: {:?} shows {shown:?}",
+                        why.message
+                    );
+                }
+                // One request: the first page's, as the maker makes it.
+                let number = psibase::AccountNumber::from_exact(partner).unwrap().value;
+                let first = auth_sig_record::first_page(list, number, auth_sig_record::PAGE);
+                assert_eq!(posted, [first.request().to_vec()], "{said}");
+            }
         }
     }
 
@@ -810,6 +984,197 @@ mod tests {
             Asked::WaitingOn("a\") { x }"),
         ] {
             let (records, posted) = read(asked, Service::Answers(&[2]));
+            let said = records.unwrap_err().message;
+            assert!(said.starts_with("Invalid account name: "), "{said}");
+            assert!(posted.is_empty(), "{asked:?}");
+        }
+    }
+
+    // ------------------------------------------- who is answered a read
+
+    /// WHAT ANOTHER APP IS ANSWERED where it asks one of the three reads of
+    /// auth-sig's own page: these words and no others, with the method it
+    /// asked. They are written out here, not taken from what is tested.
+    fn not_the_own_page(method: &str) -> String {
+        format!(
+            "{method} is for auth-sig's own page (the account's sign-in and security): no other \
+             app is answered"
+        )
+    }
+
+    /// The kind of that refusal: the number of `NotOwnPage` among this
+    /// plugin's errors.
+    fn not_own_page() -> u32 {
+        CommonTypes::Error::from(NotOwnPage("")).code
+    }
+
+    /// The app that calls, as the host names it, where it is auth-sig's
+    /// own page.
+    const THE_OWN_PAGE: &str = "auth-sig";
+
+    /// Callers that are not auth-sig's own page, as the host names the app
+    /// that calls: another app, a sibling, the dock's page, the callers
+    /// this plugin lets in elsewhere (the sign-in page, the host's own
+    /// plugins, transact), nobody, and a name that begins as auth-sig's.
+    const OTHER_APPS: [&str; 8] = [
+        "shop",
+        "auth-multi",
+        "home",
+        "supervisor",
+        "host",
+        "transact",
+        "",
+        "auth-sig2",
+    ];
+
+    /// A read of auth-sig's page asked by the app `sender`, the host
+    /// answering the service's part in turn as `turns` say. With it, every
+    /// request the host was given.
+    fn page_read(
+        sender: &str,
+        asked: Asked<'_>,
+        turns: &[Service],
+    ) -> (Result<Vec<Status>, CommonTypes::Error>, Vec<Vec<u8>>) {
+        let posted = RefCell::new(Vec::new());
+        let records = for_page_through(sender, asked, |request| {
+            let turn = posted.borrow().len();
+            posted.borrow_mut().push(request.to_vec());
+            assert!(turn < 100, "the plugin asks without end");
+            match turns[turn.min(turns.len() - 1)] {
+                Service::Answers(bytes) => Ok(bytes.to_vec()),
+                Service::Fails(message) => Err(CommonTypes::Error {
+                    code: 0,
+                    producer: CommonTypes::PluginId {
+                        service: "host".to_string(),
+                        plugin: "http".to_string(),
+                    },
+                    message: message.to_string(),
+                }),
+            }
+        });
+        (records, posted.into_inner())
+    }
+
+    /// Asks `asked` as every app the read is not for. What was wrong, all
+    /// of it and not the first: an app that was answered, one refused under
+    /// another kind or in other words than the rule's, one for whom the
+    /// service was asked anything.
+    fn asked_by_other_apps(asked: Asked<'_>, method: &str, turns: &[Service]) -> Vec<String> {
+        let mut wrong = Vec::new();
+        for app in OTHER_APPS {
+            let (records, posted) = page_read(app, asked, turns);
+            match records {
+                Ok(_) => wrong.push(format!("{method} was ANSWERED to {app:?}")),
+                Err(why) => {
+                    if (why.code, why.message.as_str())
+                        != (not_own_page(), not_the_own_page(method).as_str())
+                    {
+                        wrong.push(format!(
+                            "{method}, to {app:?}, was refused as {}: {}",
+                            why.code, why.message
+                        ));
+                    }
+                }
+            }
+            if !posted.is_empty() {
+                wrong.push(format!(
+                    "{method}, for {app:?}, asked the service {} time(s)",
+                    posted.len()
+                ));
+            }
+        }
+        wrong
+    }
+
+    /// THE FAULT THIS CATCHES: `get-status` answered to another app (it was:
+    /// its trust level was "none", which every caller has): an account's
+    /// record read out, as the signed-in person reads it, to an app that
+    /// person only has open. And the other way: a rule that refuses
+    /// auth-sig's own page, the one app the read is for.
+    #[test]
+    fn get_status_is_answered_to_auth_sigs_own_page_and_to_no_other_app() {
+        let case = case("alice");
+        let answer = unhex(text(&case, "answer"));
+        let turns = [Service::Answers(&answer)];
+        let asked = Asked::Account("alice");
+
+        let wrong = asked_by_other_apps(asked, "get-status", &turns);
+        assert!(wrong.is_empty(), "{wrong:#?}");
+
+        let (records, posted) = page_read(THE_OWN_PAGE, asked, &turns);
+        let records = records.unwrap_or_else(|e| panic!("the own page: {}", e.message));
+        assert_eq!(records, [record_of(&case).expect("alice has a record")]);
+        assert_eq!(posted, [request_of(&case)]);
+    }
+
+    /// THE FAULT THIS CATCHES: a partner's list answered to another app:
+    /// which accounts the signed-in person is the recovery partner of
+    /// (`get-partner-accounts`), and which of them wait
+    /// (`get-partner-requests`), which the service answers to that person
+    /// alone. Also where the person gave that app trust for something
+    /// else: no trust given to an app opens these. One test a method.
+    fn a_list_is_answered_to_the_own_page_and_to_no_other_app(
+        asked: fn(&str) -> Asked<'_>,
+        list: auth_sig_record::List,
+        method: &str,
+    ) {
+        // The file's first case of the list: all of the partner's accounts
+        // on one page.
+        let case = &list_cases(list.field())[0];
+        let partner = text(case, "partner");
+        let answers = pages_of(case);
+        assert_eq!(answers.len(), 1);
+        let turns = [
+            Service::Answers(&answers[0]),
+            Service::Fails("asked on after the last page"),
+        ];
+
+        let wrong = asked_by_other_apps(asked(partner), method, &turns);
+        assert!(wrong.is_empty(), "{wrong:#?}");
+
+        let (records, posted) = page_read(THE_OWN_PAGE, asked(partner), &turns);
+        let records = records.unwrap_or_else(|e| panic!("the own page: {}", e.message));
+        let expected: Vec<Status> = member(case, "accounts")
+            .as_array()
+            .expect("`accounts`")
+            .iter()
+            .map(|account| entry_of(account.as_str().expect("a name")))
+            .collect();
+        assert!(!expected.is_empty());
+        assert_eq!(records, expected);
+        assert_eq!(posted, asked_by_the_maker(list, partner, &answers));
+    }
+
+    #[test]
+    fn get_partner_accounts_is_answered_to_auth_sigs_own_page_and_to_no_other_app() {
+        let (asked, list) = LISTS[0];
+        assert_eq!(list, auth_sig_record::List::Accounts);
+        a_list_is_answered_to_the_own_page_and_to_no_other_app(asked, list, "get-partner-accounts");
+    }
+
+    #[test]
+    fn get_partner_requests_is_answered_to_auth_sigs_own_page_and_to_no_other_app() {
+        let (asked, list) = LISTS[1];
+        assert_eq!(list, auth_sig_record::List::Waiting);
+        a_list_is_answered_to_the_own_page_and_to_no_other_app(asked, list, "get-partner-requests");
+    }
+
+    /// THE FAULT THIS CATCHES: the rule looked at after something else:
+    /// another app told whether text is an account's name (or anything
+    /// else of the read) before it is told that the read is not for it.
+    #[test]
+    fn another_app_is_refused_before_anything_of_what_it_asked_is_looked_at() {
+        for (asked, method) in [
+            (Asked::Account("No Such"), "get-status"),
+            (Asked::PartnerOf("UPPER"), "get-partner-accounts"),
+            (Asked::WaitingOn("a\") { x }"), "get-partner-requests"),
+        ] {
+            let (records, posted) = page_read("shop", asked, &[Service::Answers(&[2])]);
+            let why = records.expect_err("another app is not answered");
+            assert_eq!(why.message, not_the_own_page(method));
+            assert!(posted.is_empty(), "{asked:?}");
+            // The own page is told what is wrong with what it asked.
+            let (records, posted) = page_read(THE_OWN_PAGE, asked, &[Service::Answers(&[2])]);
             let said = records.unwrap_err().message;
             assert!(said.starts_with("Invalid account name: "), "{said}");
             assert!(posted.is_empty(), "{asked:?}");

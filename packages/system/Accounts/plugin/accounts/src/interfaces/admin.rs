@@ -83,7 +83,7 @@ impl Admin for AccountsPlugin {
 
         for account in &connected_accounts {
             if !valid_account_nums.contains(account) {
-                HostLoginAdmin::disconnect(account, HOST_APP);
+                HostLoginAdmin::disconnect(account, HOST_APP)?;
             }
         }
 

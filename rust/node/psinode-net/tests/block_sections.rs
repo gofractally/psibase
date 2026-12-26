@@ -228,6 +228,7 @@ fn block_of(name: &str, parts: &Parts) -> SignedBlock {
         authCode: None,
         previousDelta: None,
         deltaSet: None,
+        deploymentRoot: None,
     };
     SignedBlock {
         block: Block {
@@ -545,6 +546,7 @@ fn blocks_and_their_hashes_are_as_the_vectors_say() {
             authCode: None,
             previousDelta: None,
             deltaSet: None,
+            deploymentRoot: None,
         };
         assert_eq!(
             hex(&psio::to_pssz(&header)),

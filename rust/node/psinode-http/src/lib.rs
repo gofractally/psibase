@@ -19,6 +19,8 @@
 //! listeners. The caller then runs [`node::Node::run`] on the thread that
 //! owns the database. `NOTES.md` has the rest.
 
+mod deployment;
+pub mod deployment_wire;
 pub mod handle_request;
 pub mod health;
 pub mod init;

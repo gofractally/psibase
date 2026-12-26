@@ -3,6 +3,18 @@
 //! id, for each combination of its optional members
 //! (`doc/consensus/header-v2.md`).
 //!
+//! Two kinds of case, told apart by `use`:
+//!
+//! * `cases` (`"use": "codec"`): the seven headers WITHOUT
+//!   `deploymentRoot`. Each is exactly a packed header, and its id is the
+//!   id of those bytes; a reader is held to both. No block may carry one:
+//!   a node refuses a header without `deploymentRoot` wherever it takes a
+//!   header (`psinode_native::header_validation::deployment_root`).
+//! * `deploymentCases` (`"use": "rule"`): four headers with the member,
+//!   which is what the header of a block has.
+//!
+//! `refused`: bytes that are not a header at all, by exactness alone.
+//!
 //! The file is made here from fixed values:
 //!
 //! ```sh
@@ -79,10 +91,11 @@ fn previous_delta() -> StateDeltaRef {
     }
 }
 
-/// The cases: a name, and which of `newConsensus`, `authCode` and
-/// `previousDelta` the header has. The first is a chain's first block
-/// (block 2); the others are block 7 and differ in nothing but these
-/// members.
+/// The codec cases: a name, and which of `newConsensus`, `authCode` and
+/// `previousDelta` the header has. The first has the members of a chain's
+/// first block (block 2); the others are block 7 and differ in nothing
+/// but these members. None has `deploymentRoot`, so none is the header of
+/// a block: they hold a reader to the packing and to the id.
 const CASES: [(&str, bool, bool, bool); 7] = [
     ("neither", false, false, false),
     ("authCode", false, true, false),
@@ -117,6 +130,7 @@ fn header_of(name: &str, consensus: bool, code: bool, delta: bool) -> BlockHeade
         authCode: code.then(auth_code),
         previousDelta: delta.then(previous_delta),
         deltaSet: None,
+        deploymentRoot: None,
     }
 }
 
@@ -152,92 +166,192 @@ fn with_places(packed: &[u8], extra: &[&[u8]]) -> Vec<u8> {
 fn refused_forms() -> Vec<(&'static str, &'static str, Vec<u8>, Vec<u8>)> {
     let three = psio::to_pssz(&header_of("previousDelta", false, false, true));
     let mut with_set = header_of("previousDelta", false, false, true);
-    with_set.deltaSet = Some(psibase::DeltaSetRef {
-        through: 255,
-        id: sha256(b"psibase header v2 vector delta set"),
-    });
+    with_set.deltaSet = Some(delta_set());
     let four = psio::to_pssz(&with_set);
+    let mut with_root = header_of("previousDelta", false, false, true);
+    with_root.deploymentRoot = Some(deployment_root());
+    let five = psio::to_pssz(&with_root);
     let none = psio::to_pssz(&header_of("neither", false, false, false));
+    // A root is 32 bytes: one byte short, and one byte more.
+    let root = deployment_root();
+    let short = &root[..31];
+    let mut long = root.to_vec();
+    long.push(0);
     let form = |name, what, base: &Vec<u8>, extra: &[&[u8]]| {
         (name, what, base.clone(), with_places(base, extra))
     };
     vec![
-        form("fivePlacesFourthAndFifthEmpty",
-             "the header `previousDelta` with five places: the fourth (deltaSet) and the fifth (a member no node knows) hold nothing",
+        // The fifth place is that of deploymentRoot: it holds 32 bytes, or
+        // the header ends before it.
+        form("fivePlacesDeltaSetAndDeploymentRootEmpty",
+             "the header `previousDelta` with five places: the fourth (deltaSet) and the fifth (deploymentRoot) hold nothing, and a member that is absent at the end has no place",
              &three, &[b"", b""]),
         form("fourPlacesFourthEmpty",
              "the header `previousDelta` with four places: the fourth (deltaSet) holds nothing, and a member that is absent at the end has no place",
              &three, &[b""]),
-        form("unknownFifthAfterAnEmptyFourth",
-             "the header `previousDelta` with five places: deltaSet holds nothing, the fifth holds the byte 2a",
+        form("deploymentRootOfOneByte",
+             "the header `previousDelta` with five places: deltaSet holds nothing, the fifth (deploymentRoot) holds the one byte 2a",
              &three, &[b"", b"\x2a"]),
-        form("unknownFifthHoldsANumber",
-             "the header `previousDelta` as a later program with a fifth member packs it: deltaSet absent, the fifth holds the number 7 in four bytes",
+        form("deploymentRootOfFourBytes",
+             "the same, the fifth holds the four bytes 07 00 00 00",
              &three, &[b"", &[7, 0, 0, 0]]),
-        form("unknownFifthHoldsBytes",
-             "the same, the fifth holds 01 and the bytes 01 02 03 04",
+        form("deploymentRootOfFiveBytes",
+             "the same, the fifth holds the five bytes 01 01 02 03 04",
              &three, &[b"", &[1, 1, 2, 3, 4]]),
-        form("unknownFifthHoldsANumberAfterDeltaSet",
-             "a header with previousDelta and deltaSet (through 255) and a fifth place that holds the number 7 in four bytes",
+        form("deploymentRootOf31Bytes",
+             "the same, the fifth holds the first 31 bytes of the root of `deploymentCases`",
+             &three, &[b"", short]),
+        form("deploymentRootOf33Bytes",
+             "the same, the fifth holds the 32 bytes of that root and one byte 00 more",
+             &three, &[b"", &long]),
+        form("deploymentRootOfFourBytesAfterDeltaSet",
+             "a header with previousDelta and deltaSet (through 255) and a fifth place (deploymentRoot) that holds the four bytes 07 00 00 00",
              &four, &[&[7, 0, 0, 0]]),
-        form("unknownFifthHoldsBytesAfterDeltaSet",
-             "the same, the fifth holds 01 and the bytes 01 02 03 04",
+        form("deploymentRootOfFiveBytesAfterDeltaSet",
+             "the same, the fifth holds the five bytes 01 01 02 03 04",
              &four, &[&[1, 1, 2, 3, 4]]),
-        form("unknownFifthAfterDeltaSet",
-             "a header with previousDelta and deltaSet (through 255) and a fifth place that holds the byte 2a",
+        form("deploymentRootOfOneByteAfterDeltaSet",
+             "the same, the fifth holds the one byte 2a",
              &four, &[b"\x2a"]),
-        form("fifthEmptyAfterDeltaSet",
+        form("deploymentRootEmptyAfterDeltaSet",
              "the same header with a fifth place that holds nothing",
              &four, &[b""]),
+        // A sixth place is a member no node knows.
+        form("sixPlacesLastThreeEmpty",
+             "the header `previousDelta` with empty deltaSet, deploymentRoot and unknown sixth place",
+             &three, &[b"", b"", b""]),
+        form("unknownSixthAfterAnEmptyFourth",
+             "the header `previousDelta` with deltaSet and deploymentRoot absent and the sixth place holding byte 2a",
+             &three, &[b"", b"", b"\x2a"]),
+        form("unknownSixthHoldsANumber",
+             "the same with the number 7 in four bytes in the sixth place",
+             &three, &[b"", b"", &[7, 0, 0, 0]]),
+        form("unknownSixthHoldsBytes",
+             "the same with 01 and the bytes 01 02 03 04 in the sixth place",
+             &three, &[b"", b"", &[1, 1, 2, 3, 4]]),
+        form("unknownSixthHoldsANumberAfterDeltaSet",
+             "a header with previousDelta and deltaSet (through 255), deploymentRoot absent and the sixth place holding the number 7 in four bytes",
+             &four, &[b"", &[7, 0, 0, 0]]),
+        form("unknownSixthHoldsBytesAfterDeltaSet",
+             "the same with 01 and the bytes 01 02 03 04 in the sixth place",
+             &four, &[b"", &[1, 1, 2, 3, 4]]),
+        form("unknownSixthAfterDeltaSet",
+             "the same with the byte 2a in the sixth place",
+             &four, &[b"", b"\x2a"]),
+        form("sixthEmptyAfterDeltaSet",
+             "the same with the sixth place empty",
+             &four, &[b"", b""]),
+        form("unknownSixthAfterDeploymentRoot",
+             "the header `deploymentRoot-previousDelta` as a later program with a sixth member packs it: the sixth place holds the number 7 in four bytes",
+             &five, &[&[7, 0, 0, 0]]),
+        form("sixthEmptyAfterDeploymentRoot",
+             "the same header with a sixth place that holds nothing",
+             &five, &[b""]),
         form("onePlaceEmpty",
              "the header `neither` with one place (newConsensus) that holds nothing",
              &none, &[b""]),
     ]
 }
 
+fn delta_set() -> psibase::DeltaSetRef {
+    psibase::DeltaSetRef {
+        through: 255,
+        id: sha256(b"psibase header v2 vector delta set"),
+    }
+}
+
+fn deployment_root() -> psibase::Checksum256 {
+    sha256(b"psibase deployment root vector")
+}
+
+/// The headers a block may carry: those of `CASES` named here, with
+/// `deploymentRoot`, and the last with `deltaSet` too. The first has a
+/// root of 32 zero bytes: present, not absent.
+fn deployment_headers() -> Vec<(String, BlockHeader)> {
+    [
+        ("neither", false, false, false, false),
+        ("authCode", false, true, false, false),
+        ("previousDelta", false, false, true, false),
+        ("all", true, true, true, true),
+    ]
+    .into_iter()
+    .map(|(name, consensus, code, delta, set)| {
+        let mut header = header_of(name, consensus, code, delta);
+        header.deploymentRoot = Some(if name == "neither" {
+            [0u8; 32]
+        } else {
+            deployment_root()
+        });
+        header.deltaSet = set.then(delta_set);
+        (format!("deploymentRoot-{name}"), header)
+    })
+    .collect()
+}
+
+/// A case of the file: the header's members, its bytes, the bytes its id
+/// is the hash of, and the id. `use`: "rule" for a header a block may
+/// carry (it has `deploymentRoot`), "codec" for one that only holds a
+/// reader to the packing and the id.
+fn case(name: &str, header: &BlockHeader) -> Value {
+    let mut without_code = header.clone();
+    without_code.authCode = None;
+    let hashed = psio::to_pssz(&without_code);
+    let mut id = sha256(&hashed);
+    id[..4].copy_from_slice(&header.blockNum.to_be_bytes());
+    let mut made = json!({
+        "name": name,
+        "use": if header.deploymentRoot.is_some() { "rule" } else { "codec" },
+        "blockNum": header.blockNum,
+        "hasNewConsensus": header.newConsensus.is_some(),
+        "hasAuthCode": header.authCode.is_some(),
+        "hasPreviousDelta": header.previousDelta.is_some(),
+        "hasDeltaSet": header.deltaSet.is_some(),
+        "hasDeploymentRoot": header.deploymentRoot.is_some(),
+        "members": {
+            "previous": hex(&header.previous),
+            "blockNum": header.blockNum,
+            "timeSeconds": header.time.ticks(),
+            "producer": header.producer.to_string(),
+            "term": header.term,
+            "commitNum": header.commitNum,
+            "consensusState": hex(&header.consensusState),
+            "trxHash": hex(&header.trxHash),
+            "eventMerkleRoot": hex(&header.eventMerkleRoot),
+            "newConsensus": header.newConsensus.as_ref().map(|c| hex(&psio::to_pssz(c))),
+            "authCode": header.authCode.as_ref().map(|codes| codes
+                .iter()
+                .map(|c| json!({"vmType": c.vmType, "vmVersion": c.vmVersion, "code": hex(&c.code)}))
+                .collect::<Vec<_>>()),
+            "previousDelta": header.previousDelta.map(|d| json!({"id": hex(&d.id), "size": d.size})),
+            "deltaSet": header.deltaSet.map(|d| json!({"through": d.through, "id": hex(&d.id)})),
+            "deploymentRoot": header.deploymentRoot.map(|root| hex(&root)),
+        },
+        "header": hex(&psio::to_pssz(header)),
+        "hashed": hex(&hashed),
+        "id": hex(&id),
+    });
+    // (beside `members`, as the first readers of these cases take it)
+    if let Some(root) = header.deploymentRoot {
+        made["deploymentRoot"] = json!(hex(&root));
+    }
+    made
+}
+
 fn made() -> Value {
     let cases: Vec<Value> = CASES
         .iter()
-        .map(|&(name, consensus, code, delta)| {
-            let header = header_of(name, consensus, code, delta);
-            let mut without_code = header.clone();
-            without_code.authCode = None;
-            let hashed = psio::to_pssz(&without_code);
-            let mut id = sha256(&hashed);
-            id[..4].copy_from_slice(&header.blockNum.to_be_bytes());
-            json!({
-                "name": name,
-                "blockNum": header.blockNum,
-                "hasNewConsensus": consensus,
-                "hasAuthCode": code,
-                "hasPreviousDelta": delta,
-                "members": {
-                    "previous": hex(&header.previous),
-                    "blockNum": header.blockNum,
-                    "timeSeconds": header.time.ticks(),
-                    "producer": header.producer.to_string(),
-                    "term": header.term,
-                    "commitNum": header.commitNum,
-                    "consensusState": hex(&header.consensusState),
-                    "trxHash": hex(&header.trxHash),
-                    "eventMerkleRoot": hex(&header.eventMerkleRoot),
-                    "newConsensus": header.newConsensus.as_ref().map(|c| hex(&psio::to_pssz(c))),
-                    "authCode": header.authCode.as_ref().map(|codes| codes
-                        .iter()
-                        .map(|c| json!({"vmType": c.vmType, "vmVersion": c.vmVersion, "code": hex(&c.code)}))
-                        .collect::<Vec<_>>()),
-                    "previousDelta": header.previousDelta.map(|d| json!({"id": hex(&d.id), "size": d.size})),
-                },
-                "header": hex(&psio::to_pssz(&header)),
-                "hashed": hex(&hashed),
-                "id": hex(&id),
-            })
-        })
+        .map(|&(name, consensus, code, delta)| case(name, &header_of(name, consensus, code, delta)))
+        .collect();
+    let deployment_cases: Vec<Value> = deployment_headers()
+        .iter()
+        .map(|(name, header)| case(name, header))
         .collect();
     json!({
-        "comment": "doc/consensus/header-v2.md. header: the PSSZ of the BlockHeader. hashed: the PSSZ of the same header with authCode absent and every other member kept (previousDelta too). id: SHA-256(hashed) with blockNum, most significant byte first, over its first four bytes. members.newConsensus is the PSSZ of the Consensus (one CFT producer `prod` with the claim verify-sig a1a2a3, one service verify-sig, the default wasmConfig, no aggregateFinality). Made by rust/node/psinode-net/tests/block_header_v2.rs.",
+        "comment": "doc/consensus/header-v2.md. header: the PSSZ of the BlockHeader. hashed: the PSSZ of the same header with authCode absent and every other member kept (previousDelta, deltaSet and deploymentRoot too). id: SHA-256(hashed) with blockNum, most significant byte first, over its first four bytes. members.newConsensus is the PSSZ of the Consensus (one CFT producer `prod` with the claim verify-sig a1a2a3, one service verify-sig, the default wasmConfig, no aggregateFinality). Made by rust/node/psinode-net/tests/block_header_v2.rs.",
+        "useNote": "`use` of a case. \"codec\" (every one of `cases`): the header has no deploymentRoot. Its bytes are exactly a packed header and its id is the id of those bytes, and a reader is held to both; but NO BLOCK MAY CARRY IT: a node refuses a header without deploymentRoot wherever it takes one (a block, a header alone, a light record, a snapshot, a delta). \"rule\" (every one of `deploymentCases`): the header has deploymentRoot, as the header of every block has. Whether the root is the right one for a state is not a matter of these bytes.",
         "cases": cases,
-        "refusedNote": "L2 of doc/consensus/header-v2.md: bytes are a header only if they are exactly the packing of the header read from them. Each of `refused` is NOT a header: a node that is given it, as a header or inside a block, a record or a proof, refuses it before it takes any hash. `of` is the packed header it was made from by adding places. `aReaderThatSkipsReadsIt`: whether a PSSZ reader that skips places it does not know (psio's plain decode) reads these bytes, and then it reads the header `of`: two byte strings for one header, which is why they are refused. That member is a fact about such a reader, not a rule. `why` is the Rust node's text and is not consensus.",
+        "deploymentCases": deployment_cases,
+        "refusedNote": "L2 of doc/consensus/header-v2.md: bytes are a header only if they are exactly the packing of the header read from them. Each of `refused` is NOT a header: a node that is given it, as a header or inside a block, a record or a proof, refuses it before it takes any hash. `of` is the packed header it was made from by adding places. The fifth place is that of deploymentRoot, which is 32 bytes or absent: a fifth place that holds nothing, or bytes of another length, is not a header. A sixth place is a member no node knows. `aReaderThatSkipsReadsIt`: whether a PSSZ reader that skips places it does not know (psio's plain decode) reads these bytes, and then it reads the header `of`: two byte strings for one header, which is why they are refused. That member is a fact about such a reader, not a rule. `why` is the Rust node's text and is not consensus.",
         "refused": refused_forms().into_iter().map(|(name, what, of, bytes)| {
             let skipped = psio::from_pssz::<BlockHeader>(&bytes).ok();
             json!({
@@ -268,8 +382,10 @@ fn headers_and_their_ids_are_as_the_vectors_say() {
 
     let cases = file["cases"].as_array().unwrap();
     assert_eq!(cases.len(), CASES.len());
+    let deployment_cases = file["deploymentCases"].as_array().unwrap();
+    assert_eq!(deployment_cases.len(), 4);
     let field = |case: &Value, name: &str| unhex(case[name].as_str().unwrap());
-    for case in cases {
+    for case in cases.iter().chain(deployment_cases) {
         let name = case["name"].as_str().unwrap();
         let header_bytes = field(case, "header");
         let hashed = field(case, "hashed");
@@ -300,6 +416,42 @@ fn headers_and_their_ids_are_as_the_vectors_say() {
             case["hasPreviousDelta"].as_bool().unwrap(),
             "{name}"
         );
+        assert_eq!(
+            header.deltaSet.is_some(),
+            case["hasDeltaSet"].as_bool().unwrap(),
+            "{name}"
+        );
+        // The two kinds: a case of `cases` has no root and is for the
+        // codec; a case of `deploymentCases` has one, as a block's header.
+        let of_a_block = deployment_cases.iter().any(|c| c["name"] == name);
+        assert_eq!(header.deploymentRoot.is_some(), of_a_block, "{name}");
+        assert_eq!(case["hasDeploymentRoot"], of_a_block, "{name}");
+        assert_eq!(
+            case["use"],
+            if of_a_block { "rule" } else { "codec" },
+            "{name}"
+        );
+        assert_eq!(
+            case["members"]["deploymentRoot"]
+                .as_str()
+                .map(|root| unhex(root)),
+            header.deploymentRoot.map(|root| root.to_vec()),
+            "{name}"
+        );
+        assert_eq!(
+            case["deploymentRoot"], case["members"]["deploymentRoot"],
+            "{name}"
+        );
+        if let Some(root) = header.deploymentRoot {
+            // The root is 32 bytes, the header's last, and it is in the
+            // id: without it, and with another, the id is another.
+            assert_eq!(header_bytes[header_bytes.len() - 32..], root[..], "{name}");
+            let mut other = header.clone();
+            other.deploymentRoot = None;
+            assert_ne!(block_id(&other).to_vec(), id, "{name}");
+            other.deploymentRoot = Some(sha256(&root));
+            assert_ne!(block_id(&other).to_vec(), id, "{name}");
+        }
 
         // What is hashed is the header without authCode and nothing else
         // changed: previousDelta stays.
@@ -309,6 +461,7 @@ fn headers_and_their_ids_are_as_the_vectors_say() {
         without_code.authCode = None;
         assert_eq!(read, without_code, "{name}");
         assert_eq!(read.previousDelta, header.previousDelta, "{name}");
+        assert_eq!(read.deploymentRoot, header.deploymentRoot, "{name}");
         if header.authCode.is_none() {
             assert_eq!(hashed, header_bytes, "{name}");
         } else {
@@ -326,6 +479,25 @@ fn headers_and_their_ids_are_as_the_vectors_say() {
     }
 
     let by_name = |name: &str| cases.iter().find(|c| c["name"] == name).unwrap();
+    // A header of `deploymentCases` without its deltaSet and its root is
+    // the codec case it is named after, byte for byte.
+    for case in deployment_cases {
+        let name = case["name"].as_str().unwrap();
+        let mut header: BlockHeader = psibase::exact_pssz(&field(case, "header")).unwrap();
+        header.deploymentRoot = None;
+        header.deltaSet = None;
+        assert_eq!(
+            psio::to_pssz(&header),
+            field(
+                by_name(name.strip_prefix("deploymentRoot-").unwrap()),
+                "header"
+            ),
+            "{name}"
+        );
+    }
+    // (the first has a root of zeros, which is a root and not its absence)
+    assert_eq!(deployment_cases[0]["deploymentRoot"], hex(&[0; 32]));
+    assert_eq!(deployment_cases[3]["hasDeltaSet"], true);
     // authCode is not in the id; previousDelta and newConsensus are.
     assert_eq!(by_name("both")["id"], by_name("previousDelta")["id"]);
     assert_eq!(
@@ -380,10 +552,12 @@ fn headers_and_their_ids_are_as_the_vectors_say() {
 fn bytes_that_are_not_exactly_a_packed_header_are_refused() {
     let file: Value = serde_json::from_str(&std::fs::read_to_string(path()).unwrap()).unwrap();
     let refused = file["refused"].as_array().unwrap();
-    assert_eq!(refused.len(), 10);
+    assert_eq!(refused.len(), 22);
     let mut skipped = 0;
+    let mut names = std::collections::BTreeSet::new();
     for form in refused {
         let name = form["name"].as_str().unwrap();
+        assert!(names.insert(name), "{name}: twice");
         let bytes = unhex(form["bytes"].as_str().unwrap());
         let of = unhex(form["of"].as_str().unwrap());
         assert_ne!(bytes, of, "{name}");
@@ -415,8 +589,11 @@ fn bytes_that_are_not_exactly_a_packed_header_are_refused() {
             assert!(psio::from_pssz::<BlockHeader>(&bytes).is_err(), "{name}");
         }
     }
-    // (the forms with a place nobody knows are the ones a plain reader takes)
-    assert!(skipped >= 7, "{skipped}");
+    // The forms with a sixth place, which nobody knows, are the ones a
+    // plain reader takes. A fifth place is that of deploymentRoot: such a
+    // reader knows it and takes neither an empty one at the end nor one
+    // that is not 32 bytes.
+    assert_eq!(skipped, 10);
 }
 
 /// What the rule costs on a block of 1,000 transactions (a transfer's

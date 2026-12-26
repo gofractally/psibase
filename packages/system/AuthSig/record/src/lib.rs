@@ -25,6 +25,14 @@
 //! `recovery.requests` of the same file: what is asked by whoever shows how
 //! many wait.
 //!
+//! THE RECORD WITH THE IDS OF THE SETS THAT WAIT, IN ONE REQUEST, is a
+//! third ([`with_ids_request`], [`read_with_ids`]), held to
+//! `recovery.recordWithRequests` of the same file: what is asked by whoever
+//! shows an account's record and how many sets wait. Its record is read by
+//! the text that reads every record here (`record_of!`) and its ids by the
+//! text that reads them where they are asked alone (`ids_of!`): neither is
+//! read a second way.
+//!
 //! A RECOVERY PARTNER'S TWO LISTS are asked and read here too, page after
 //! page ([`first_page`], [`Page`]): every account of a partner, and those
 //! of them that wait for it, each with its record and its sets of new keys.
@@ -306,7 +314,13 @@ impl NotRecord {
 
     /// The service said that whoever asks may not be told: its reason
     /// begins `permission denied` (what it answers a session that is not
-    /// the one a field is answered to).
+    /// the one a field is answered to: a partner's list, asked by anybody
+    /// else, is answered with the list's field failed in such words). The
+    /// reason is the service's own, read out of its answer; no host's
+    /// sentence is looked at here.
+    ///
+    /// The reason DECIDES and is not shown: what a person is then told is
+    /// [`not_signed_in_as`].
     pub fn permission_denied(&self) -> bool {
         self.reason()
             .is_some_and(|why| why.starts_with("permission denied"))
@@ -347,6 +361,20 @@ impl NotRecord {
             }
         }
     }
+}
+
+/// WHAT A PERSON IS TOLD where the service said that whoever asks may not
+/// be told ([`NotRecord::permission_denied`]): the one sentence, for every
+/// reader that shows a person something. `account`: the account that was
+/// asked about, written as a person reads it (this crate knows no names).
+/// A partner's list is answered to the partner's own session alone, so
+/// whoever was refused is not signed in as that account.
+///
+/// The service's own reason is a sentence for who builds a reader: it
+/// names a service and quotes accounts. It decides that this is said, and
+/// is itself not shown to a person.
+pub fn not_signed_in_as(account: impl Display) -> String {
+    format!("You are not signed in as {account}.")
 }
 
 // -------------------------------------------------------------- the reader
@@ -390,8 +418,8 @@ where
 /// selected them. Every prepared query has types of its own for what it
 /// selects (the same members, under other type names), so no function
 /// takes them all: the reading is written once, here, and stands in each
-/// place a record is read, for one account ([`read`]) and for the accounts
-/// of a partner's lists (`lists.rs`).
+/// place a record is read, for one account ([`read`], [`read_with_ids`])
+/// and for the accounts of a partner's lists (`lists.rs`).
 ///
 /// `$record` names the value the query's reader gave. The record is taken
 /// whole or refused whole: a refusal leaves the function this stands in.
@@ -492,6 +520,19 @@ psio_pql_macros::pql_query! {
     query = "query ($name: AccountNumber!) { account(name: $name) { recoveryRequests { id } } }",
 }
 
+/// THE ONE TEXT THAT READS THE IDS OF AN ACCOUNT'S SETS OF NEW KEYS,
+/// whichever prepared query selected them (`recoveryRequests { id }`, of a
+/// type of its own in each): in the service's order, every one of them.
+/// It stands where the ids are asked alone ([`read_ids`]) and where they
+/// are asked with the record ([`read_with_ids`]).
+///
+/// `$sets` names the list the query's reader gave.
+macro_rules! ids_of {
+    ($sets:expr) => {
+        $sets.iter().map(|set| set.id).collect::<Vec<u32>>()
+    };
+}
+
 /// THE ONE MAKER OF THE REQUEST FOR AN ACCOUNT'S SETS OF NEW KEYS BY ID:
 /// the body of the `POST /pql` that asks auth-sig's query service which
 /// sets of new keys wait for the recovery partner of `account` (its
@@ -513,7 +554,79 @@ pub fn ids_request(account: u64) -> Vec<u8> {
 /// definitions are each a refusal, never "no set waits".
 pub fn read_ids(answer: &[u8]) -> Result<Option<Vec<u32>>, NotRecord> {
     let data: ids::Data = data_of(answer, ids::FIELDS)?;
-    Ok(data
-        .account
-        .map(|record| record.recovery_requests.iter().map(|set| set.id).collect()))
+    Ok(data.account.map(|record| ids_of!(record.recovery_requests)))
+}
+
+// ------------------------- the record, with the ids of the sets that wait
+
+psio_pql_macros::pql_query! {
+    mod whole_with_ids,
+    schema = "../schema.bin",
+    scalars(
+        AccountNumber = u64,
+        SubjectPublicKeyInfo = Vec<u8>,
+        AccountState = u8,
+        ChangeKind = u8,
+        DateTimeSeconds = i64,
+    ),
+    query = "query ($name: AccountNumber!) { account(name: $name) { account \
+             owner { checker key seq } active { checker key seq } \
+             partner pauseSeconds freezeSeconds state stateSince stateUntil \
+             pending { kind owner { checker key seq } active { checker key seq } \
+             partner pauseSeconds freezeSeconds requested } \
+             priorOwners { checker key seq expires paused } nextRequestId \
+             recoveryRequests { id } } }",
+}
+
+/// An account's record, and with it which sets of new keys wait for its
+/// recovery partner: both as of one block, read out of one answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WithIds {
+    pub record: Record,
+    /// The ids of the sets of new keys that wait, in the service's order;
+    /// none of them: no set waits (an account that is not frozen has
+    /// none). They need not be in a row: a set the partner turned down is
+    /// gone.
+    pub ids: Vec<u32>,
+}
+
+/// THE ONE MAKER OF THE REQUEST FOR AN ACCOUNT'S RECORD WITH THE IDS OF
+/// ITS SETS OF NEW KEYS: the body of the one `POST /pql` that asks
+/// auth-sig's query service for both. What it selects of the record is
+/// what [`request`] selects, member for member and in its order, and after
+/// it the ids ([`ids_request`]'s selection). The account is the query's one
+/// parameter: its number follows the query. The service answers it to
+/// anybody.
+pub fn with_ids_request(account: u64) -> Vec<u8> {
+    whole_with_ids::Variables { name: account }
+        .request()
+        .expect("an account's number fits a request")
+}
+
+/// THE ONE READER OF ITS ANSWER. `Ok(None)`: the service holds no record
+/// of the account. The record is read as [`read`] reads one and the ids as
+/// [`read_ids`] reads them, by the same two texts.
+///
+/// The answer is taken whole or refused whole, as [`read`] takes one: the
+/// record is of the account that was asked and every key in it has an id
+/// that names code. A request the service refused, a field it could not
+/// answer and other definitions are each a refusal, never "no record" and
+/// never a record of which no set waits; and so is the answer to
+/// [`request`], which says nothing of the sets.
+pub fn read_with_ids(account: u64, answer: &[u8]) -> Result<Option<WithIds>, NotRecord> {
+    let data: whole_with_ids::Data = data_of(answer, whole_with_ids::FIELDS)?;
+    let Some(record) = data.account else {
+        return Ok(None);
+    };
+    if record.account != account {
+        return Err(NotRecord::AnotherAccount {
+            asked: account,
+            answered: record.account,
+        });
+    }
+    let ids = ids_of!(record.recovery_requests);
+    Ok(Some(WithIds {
+        record: record_of!(record),
+        ids,
+    }))
 }

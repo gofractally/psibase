@@ -175,6 +175,21 @@ impl std::fmt::Display for ProducerSet {
     }
 }
 
+/// A state that is taken as the state of `head` (a store that is opened, a
+/// snapshot, a state that is signed): the head's header has the root of
+/// the deployment tree (`header_validation::deployment_root`), the head's
+/// id is that header's, and the root row of the state's tree names that
+/// root. The root row is all that is compared: the tree's other rows are
+/// not walked here.
+pub fn check_deployment_head(db: &Database, head: &BlockInfo) -> Result<()> {
+    let root = crate::header_validation::deployment_root(&head.header)?;
+    check(
+        psibase::block_id(&head.header) == head.blockId,
+        "deployment header differs from head id",
+    )?;
+    crate::deployments::check_root(db, root)
+}
+
 fn read_status(db: &Database) -> Result<Option<StatusRow>> {
     Ok(db.kv_get::<StatusRow, _>(StatusRow::DB, &nt::status_key())?)
 }
@@ -414,6 +429,7 @@ impl BlockHeaderState {
         // Reads the active producer set from the database
         let db = Database::new(system_context.shared_database.clone(), revision.clone());
         let _session = db.start_read()?;
+        check_deployment_head(&db, &info)?;
         let mut result = BlockHeaderState {
             info,
             revision: Some(revision),
@@ -442,6 +458,9 @@ impl BlockHeaderState {
         info: BlockInfo,
         revision: Option<ConstRevisionPtr>,
     ) -> Result<BlockHeaderState> {
+        // Every header has the root of the deployment tree, the first
+        // block's too: a block without it is not held.
+        crate::header_validation::deployment_root(&info.header)?;
         let mut result = BlockHeaderState {
             info,
             revision,
@@ -1877,6 +1896,7 @@ impl ForkDb {
                 while let Some(rev) = revision {
                     // Initialize state
                     let info = this.read_head(&rev)?;
+                    crate::header_validation::deployment_root(&info.header)?;
                     let id = info.blockId;
                     let num = info.header.blockNum;
                     let previous = info.header.previous;
@@ -4246,7 +4266,11 @@ impl ForkDb {
         let Some(status) = read_status(&db)? else {
             return Err(Error::msg("Missing status row"));
         };
-        check(status.head.is_some(), "StatusRow missing head")?;
+        let head = status
+            .head
+            .as_ref()
+            .ok_or_else(|| Error::msg("StatusRow missing head"))?;
+        check_deployment_head(&db, head)?;
         Ok(status)
     }
 

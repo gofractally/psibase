@@ -16,6 +16,7 @@ pub mod cli;
 mod crypto;
 mod db;
 mod depgraph;
+pub mod deployments;
 /// The format of the Files app (`ipfs`): content ids, file trees, folders.
 /// THE SAME SOURCE FILE as the crate `ipfs-core` (`packages/user/Ipfs/core`),
 /// taken by path and not as a dependency: a package's site is chunked and

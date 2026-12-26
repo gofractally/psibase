@@ -9,6 +9,24 @@ add_test(
 )
 set_tests_properties(pins-agree PROPERTIES LABELS rust-node)
 
+# A collision can silently dispatch another table's state deltas to the
+# wrong validator. Check the two registries before compiling either node.
+set(native_table_check ${CMAKE_SOURCE_DIR}/tools/check-native-tables.py)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    ${native_table_check}
+    ${CMAKE_SOURCE_DIR}/rust/psibase/src/native_tables.rs
+    ${CMAKE_SOURCE_DIR}/libraries/psibase/common/include/psibase/nativeTables.hpp
+)
+execute_process(
+    COMMAND ${Python3_EXECUTABLE} -I ${native_table_check} ${CMAKE_SOURCE_DIR}
+    COMMAND_ERROR_IS_FATAL ANY
+)
+add_test(
+    NAME native-tables-agree
+    COMMAND ${Python3_EXECUTABLE} -I ${native_table_check} ${CMAKE_SOURCE_DIR}
+)
+set_tests_properties(native-tables-agree PROPERTIES LABELS rust-node)
+
 add_test(
     NAME rs-test-psibase-macros
     COMMAND ${PSIBASE_CARGO_PSIBASE} test --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/test_psibase_macros/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR} --psitest=${PSIBASE_TESTER_EXECUTABLE}
@@ -760,6 +778,23 @@ add_test(
         --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/Cargo.toml
         --target-dir ${CMAKE_CURRENT_BINARY_DIR}/plugin-tests
         -p login-prompt --test invited
+)
+
+# host:login's own tests (packages/user/Host/plugin/login/tests). kept_token.rs: a log-in where
+# the node no longer takes the token kept for the app (the token dropped, the log-in signed anew
+# once), where it refuses the new one too, and where the app's cookie door answers otherwise or
+# is not reached. sign_out.rs: a log-out, a disconnect, the forgetting of an account and the
+# login prompt's `remove-account` where the app's cookie could not be taken away (an error in
+# words, nothing changed; the several-app calls stop at the first such app). They include
+# `src/kept_token.rs`, `src/sign_out.rs`, host:auth's `src/cookie.rs` and the login prompt's
+# `src/remove_account.rs` and link nothing of the components' bindings, so the two test targets
+# are named, as for the login prompt above. No entry ran either plugin before.
+add_test(
+    NAME plugin-host-login-tests
+    COMMAND cargo test -r
+        --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/Cargo.toml
+        --target-dir ${CMAKE_CURRENT_BINARY_DIR}/plugin-tests
+        -p host-login --test kept_token --test sign_out
 )
 
 # ---------------------------------------------------------------------------
