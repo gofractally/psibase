@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 import { compilerJobs } from "./build-jobs.mjs";
-import { basename, join, resolve, sep } from "node:path";
+import { createRequire } from "node:module";
+import { existsSync } from "node:fs";
+import { isAbsolute, basename, join, resolve, sep } from "node:path";
 import { constants } from "node:fs";
 import {
   realpath,
@@ -160,6 +162,9 @@ async function verifyApp(path, opts) {
 }
 
 const usage = `PsiDE   Psi Development Environment
+  pside test [DIR] [--list | --suite NAME [--case NAME] | --all | --ui] [--browser chromium|webkit] [--json]
+  pside audit [DIR] [--json] [--migrate-deployed]
+  pside audit --standards [--json]
   pside agent [--project DIR] [--output NEW_DIR] [--network ORIGIN] [--model studio] [--tool apps|api|docs|list|read|search|build|test] [PROMPT]
   pside agent --project DIR --tool git-status|git-branches|git-log|git-show [--ref REV] [--path FILE]
   pside agent --project DIR --tool git-diff [--from REV] [--to REV] [--path FILE]
@@ -184,6 +189,37 @@ Additional deployment options include --psibase PATH, --ca PATH, --proxy URL and
 Set OPENAI_API_KEY in the terminal for --ai-model. Up to 12 billable requests per server session. This mode cannot deploy.
 Set EDITOR to an editor executable. Use Node 22+.`;
 async function main() {
+  if (process.argv[2] === "audit" || process.argv[2] === "test") {
+    const args = process.argv.slice(3);
+    const read = async (dir) => {
+      // Do not walk an unrelated directory or follow a project symlink.
+      if (!(await lstat(dir).catch(() => null))?.isDirectory() ||
+          !(await lstat(join(dir, "pside.json")).catch(() => null))?.isFile())
+        throw Error("Choose a project with pside.json in its root.");
+      return readTree(dir);
+    };
+    const result = process.argv[2] === "audit"
+      ? await (await import("./audit-cli.mjs")).auditCLI(args, read)
+      : await (await import("./test-cli.mjs")).testCLI(args, {
+          read, serve, env:process.env,
+          progress: (line) => { if (process.stderr.isTTY) console.error(line); },
+          encode: (data) => Buffer.from(data).toString("base64"),
+          drivers() {
+            // Only resolve the driver from the SDK, its packaged runtime or
+            // an absolute directory explicitly chosen by the operator.
+            const own = join(home,"node_modules/playwright-core");
+            const packaged = join(home,"../node_modules/playwright-core");
+            const chosen = process.env.PLAYWRIGHT_CORE ||
+              (existsSync(own) ? own : home.endsWith("/Contents/Resources/lib/PsiDE/") ? packaged : own);
+            if (!isAbsolute(chosen)) throw Error("Expected an absolute driver directory.");
+            return createRequire(import.meta.url)(chosen);
+          },
+        });
+    process.exitCode = result.code;
+    if (result.stderr) console.error(result.text);
+    else console.log(result.text);
+    return;
+  }
   if (process.argv[2] === "deps") return (await import("./dependencies-cli.mjs")).main(process.argv.slice(3));
   if(process.argv[2]==="agent") return (await import("./ai-cli.mjs")).main(process.argv.slice(3));
   if (process.argv[2] === "schema") {

@@ -350,3 +350,23 @@ Use `typecheck` for project diagnostics and `intellisense` for symbol queries. P
 "$SDK/bin/clpsi" pside agent --sdk "$SDK" --project . --tool intellisense \
   --query '{"kind":"diagnostics","path":"ui/desk.mts"}'
 ```
+
+## Run project tests from a terminal
+
+From the checkout, use a matching local SDK with the browser test driver. The native host selects the SDK and runs its existing Node adapter. Both entry points run the same test session as the editor’s Tests tab.
+
+```sh
+clpsi pside test .
+clpsi pside test . --list
+clpsi pside test . --browser webkit --json
+clpsi pside test . --all
+clpsi pside test . --ui
+clpsi pside audit .
+pside test .
+```
+
+Use `--suite NAME` or `--suite NAME --case NAME` with exact names from `--list`. Use `--all` for nested project suites. Run `--ui` separately for a project with a Home or UI script. The default engine is Chromium. Use `--json` or `--report json` for automation. A test command returns 0 for success, 1 for failed checks and 2 for configuration or runner errors.
+
+Use an SDK with Playwright Core and an installed matching browser, or set `PLAYWRIGHT_CORE` to the absolute directory of a trusted installation and `CHROME` or `WEBKIT` to a trusted executable. The test command downloads nothing. For another trusted SDK, add `--sdk /absolute/path/to/ide` to the native command. Never select an unreviewed project directory as the SDK. A bare app name in the native test command may resolve to a legacy plugin scenario. Use an explicit directory for local projects.
+
+Each run starts a disposable browser. Project checks use the editor’s test sandbox and its local Wasm ledger. The UI scenario drives a separate editor context. Browser requests are restricted to local SDK reads, with privileged routes blocked. This is a development tool, not a system-wide network isolation boundary. Tests need no sign-in, wallet, chain, model provider or deployment authority. Agent tools do not automatically acquire control of this browser.

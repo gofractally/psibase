@@ -39,6 +39,8 @@ import { signingOptions, attachGitApp } from "./git-app.mjs";
 import { attachGitHubOpen } from "./github-open.mjs";
 import { attachGitHub } from "./github-panel.mjs";
 import { createProject, localInput } from "./project.mjs";
+import { attachTests } from "./test-panel.mjs";
+import { attachAudit } from "./audit-panel.mjs";
 import { attachChainPanel } from "./chain-panel.mjs";
 import { profile, record, recordText } from "./provenance.mjs";
 import { safePath, textFile, byteCount } from "./files.mjs";
@@ -957,16 +959,19 @@ function openFile(path: string, switchPane = true, generated = false, at = 0) {
   $("badge").textContent = path ? language(path) : "";
   $("badge").className = "type " + ext(path || "");
   $("read-only").hidden = !generated;
-  edit.readOnly = generated || !path || !textFile(path);
+  // The project auditor also handles module and C++ extensions outside
+  // the default web build profile. Open those as editable project text.
+  const editable = textFile(path) || (!generated && /\.(?:[cm]?[jt]sx?|cxx|cc|h|cpp|hpp|rs)$/i.test(path));
+  edit.readOnly = generated || !path || !editable;
   edit.value = !path
     ? "Choose a file or create one."
-    : textFile(path)
+    : editable
       ? text(data)
       : "Binary " +
         (generated ? "output" : "asset") +
         " · " +
         size(data?.length ?? 0);
-  if (generated && !textFile(path)) {
+  if (generated && !editable) {
     const header = edit.value;
     binaryDetails(path, data)
       .then((details) => {
@@ -980,9 +985,10 @@ function openFile(path: string, switchPane = true, generated = false, at = 0) {
   $("rename").disabled = $("remove").disabled = !path || generated;
   edit.scrollTop = edit.scrollLeft = 0;
   edit.setSelectionRange(at, at);
-  openEditor();
+  const ready = openEditor();
   highlightFile(true);
   if (switchPane) pane("code");
+  return ready;
 }
 const intelligence = attachIntelliSense({
   source: edit,
@@ -1728,7 +1734,73 @@ function downloadBlob(blob: Blob, name: string) {
 $("save").onclick = () => download(files, projectName() + "-source");
 $("export").onclick = () =>
   built && download(built.files, built.account + "-" + built.hash.slice(0, 12));
+attachAudit({
+  current() {
+    if (!workspace) return null;
+    checkOwner(workspace);
+    return { key: workspace, name: projectName(), files: new Map(files) };
+  },
+  async jump(path: string, line: number) {
+    if (!workspace) return;
+    checkOwner(workspace);
+    const bytes = files.get(path);
+    if (!bytes || !Number.isSafeInteger(line) || line < 1) return;
+    // CodeMirror and the textarea both use LF and UTF-16 offsets.
+    const source = text(bytes).replace(/\r\n?/g, "\n");
+    let start = 0;
+    for (let n = 1; n < line; n++) {
+      const end = source.indexOf("\n", start);
+      if (end < 0) return;
+      start = end + 1;
+    }
+    if (path !== active || generatedPath) {
+      const ready = openFile(path, true, false, start);
+      const turn = vimRevision;
+      await ready;
+      if (turn !== vimRevision || files.get(path) !== bytes) return;
+    } else {
+      closeAccountApi();
+      pane("code");
+      highlightFile(true);
+    }
+    if (vimEditor) {
+      vimEditor.reveal(start);
+      vimEditor.focus();
+    } else {
+      const end = source.indexOf("\n", start);
+      edit.focus({ preventScroll: true });
+      edit.setSelectionRange(start, end < 0 ? source.length : end, "backward");
+      const style = getComputedStyle(edit);
+      const y = (line - 1) * parseFloat(style.lineHeight) + parseFloat(style.paddingTop);
+      edit.scrollTop = Math.max(0, y - edit.clientHeight / 3);
+      edit.scrollLeft = 0;
+      sync();
+    }
+    showCursor(start);
+  },
+});
+const openTests = attachTests({
+  stored,
+  downloadBlob,
+  current() {
+    if (!workspace) return null;
+    checkOwner(workspace);
+    return {name: projectName(), key: workspace, files: new Map(files), artifacts: built?.files};
+  },
+  source: (path: string) => openFile(path),
+  chain: (path: string) => showChain(path),
+  preview() {
+    if (built) $("ui-test").click();
+    else if (!pending) run(true, () => $("ui-test").click());
+  },
+});
 document.onkeydown = (e) => {
+  if (document.querySelector("#test-center[open], #audit-center[open]")) return;
+  if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase()==="u" && !document.querySelector("dialog[open]")) {
+    e.preventDefault();
+    void openTests();
+    return;
+  }
   if ($("developer").open || $("dev-import").open || $("review").open || $("ai-dialog").open || $("repository").open) return;
   if (e.metaKey || e.ctrlKey) {
     if (e.key === "Enter") {

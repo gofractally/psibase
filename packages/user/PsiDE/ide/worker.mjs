@@ -20,6 +20,12 @@ onmessage = async (e) => {
     if (files || e.data.verify || e.data.buildThreads != null)
         setBuildThreads(e.data.buildThreads ?? "auto");
     try {
+        if (e.data.compileTests) {
+            const { compileTests } = await import("./test-compiler.mjs");
+            const result = await compileTests(requireSource(files), e.data.compileTests, (line) => postMessage({ line }));
+            postMessage({ result });
+            return;
+        }
         if (e.data.debug) {
             if (e.data.debug.action === "launch") {
                 const { debugSession } = await import("./debug-session.mjs");

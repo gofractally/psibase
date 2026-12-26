@@ -26,7 +26,7 @@
         Prompt lab
       </button>
       <button
-        id="chain"
+        id="chain" hidden
         class="plain"
         title="Run local service tests with simulated accounts"
         aria-haspopup="dialog"
@@ -38,6 +38,12 @@
           <path d="M10 6.5h5a2.5 2.5 0 0 1 2.5 2.5v5M14 17.5H9A2.5 2.5 0 0 1 6.5 15v-5" />
         </svg>
         Test chain
+      </button>
+      <button id="open-tests" class="plain" title="Tests (⌘/Ctrl + Shift + U)" aria-haspopup="dialog" aria-controls="test-center">
+        <svg viewBox="0 0 24 24"><path d="M9 3h6M10 3v7L4 19q-1 2 2 2h12q3 0 2-2l-6-9V3M8 14h8"/></svg>Tests
+      </button>
+      <button id="open-audit" class="plain" title="Audit project source" aria-haspopup="dialog" aria-controls="audit-center">
+        <svg viewBox="0 0 24 24"><path d="M12 2.7 20 6v6c0 4.4-4.6 8.1-8 9.4C8.6 20.1 4 16.4 4 12V6Z"/><path d="m8.6 11.8 2.3 2.3 4.9-5"/></svg>Audit
       </button>
       <span class="quiet" id="saved"></span>
       <span class="spacer"></span>
@@ -69,7 +75,7 @@
       <button data-pane="files">Files</button
       ><button data-pane="code">Editor</button
       ><button data-pane="preview">Preview</button
-      ><button id="mobile-chain" aria-haspopup="dialog" aria-controls="chain-dialog">Test chain</button>
+      ><button id="mobile-tests" aria-haspopup="dialog" aria-controls="test-center">Tests</button><button id="mobile-audit" aria-haspopup="dialog" aria-controls="audit-center">Audit</button><button hidden id="mobile-chain" aria-haspopup="dialog" aria-controls="chain-dialog">Test chain</button>
     </nav>
     <main data-pane="code">
       <aside>
@@ -401,6 +407,58 @@
       <p>Builds and AI checks reuse up to 256 MiB in this browser across projects. Verify always builds from source.</p>
       <button id="clean-build">Clean build</button>
       <button id="clear-cache">Clear cache and rebuild</button>
+    </dialog>
+    <dialog id="audit-center" aria-labelledby="audit-heading">
+      <div class="au-head">
+        <svg class="au-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2.7 20 6v6c0 4.4-4.6 8.1-8 9.4C8.6 20.1 4 16.4 4 12V6Z"/><path d="m8.6 11.8 2.3 2.3 4.9-5"/></svg>
+        <h2 id="audit-heading">Audit</h2><span id="audit-project"></span>
+        <button class="plain" id="audit-standards" aria-pressed="false">Coding standards</button>
+        <button id="audit-run" class="primary" hidden>Run again</button>
+        <button class="icon" id="audit-close" aria-label="Close audit">×</button>
+      </div>
+      <div id="audit-filter" hidden>
+        <div class="au-switch" role="group" aria-label="Filter audit findings">
+          <button data-severity="all" aria-pressed="true">All</button>
+          <button data-severity="blocking" aria-pressed="false">Violations</button>
+          <button data-severity="warning" aria-pressed="false">Warnings</button>
+        </div>
+        <input type="search" id="audit-search" placeholder="Find a file or rule" aria-label="Search audit findings" spellcheck="false" />
+      </div>
+      <div id="audit-status" role="status"></div>
+      <div id="audit-list" tabindex="0" aria-label="Audit results"></div>
+      <div id="audit-reasons" hidden tabindex="0" aria-label="Coding standards"></div>
+      <div class="au-foot">
+        <span id="audit-hint">Checks the current project locally.</span>
+        <label id="audit-migration" hidden><input id="audit-deployed" type="checkbox" autocomplete="off"> I confirm deployed records need migration</label>
+      </div>
+    </dialog>
+    <dialog id="test-center" aria-labelledby="tc-heading">
+      <div class="tc-title">
+        <h2 id="tc-heading">Tests</h2>
+        <span id="tc-mode"></span><span class="spacer"></span>
+        <button id="tc-close" class="icon" aria-label="Close tests">×</button>
+      </div>
+      <div class="tc-shell">
+        <aside id="tc-side" aria-label="Projects with tests"></aside>
+        <div class="tc-content">
+          <div class="tc-title">
+            <h3 id="tc-name"></h3><span class="spacer"></span>
+            <button id="tc-discover">Discover</button>
+            <button id="tc-run" class="primary">Run all</button>
+          </div>
+          <div id="tc-status" role="status" aria-live="polite"></div>
+          <div id="tc-summary"></div>
+          <div id="tc-tools">
+            <input id="tc-find" type="search" placeholder="Filter tests" aria-label="Filter tests" />
+            <select id="tc-state" aria-label="Filter by result"><option value="">All results</option><option value="failed">Failed</option><option value="passed">Passed</option><option value="skipped">Skipped</option></select>
+            <button id="tc-retry">Rerun failed</button>
+            <button id="tc-history">History</button>
+            <button id="tc-export">Export</button>
+          </div>
+          <div id="tc-list"></div>
+          <div id="tc-extra"></div>
+        </div>
+      </div>
     </dialog>
     <dialog id="chain-dialog" aria-labelledby="chain-title">
       <div class="chain-head">

@@ -1,1 +1,12 @@
-{"type":"module","private":true,"name":"pside","version":"0.1.0","bin":{"pside":"./pside.mjs"}}
+{
+  "type": "module",
+  "private": true,
+  "name": "pside",
+  "version": "0.1.0",
+  "bin": {
+    "pside": "./pside.mjs"
+  },
+  "optionalDependencies": {
+    "playwright-core": "1.65.1"
+  }
+}

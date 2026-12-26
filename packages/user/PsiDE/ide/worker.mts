@@ -43,6 +43,7 @@ export interface WorkerRequest {
   verify?: VerifyInput;
   lab?: LabCommand;
   runChain?: boolean;
+  compileTests?: {discover?: boolean; artifacts?: SourceFiles};
   script?: string | null;
   clean?: boolean;
   clearCache?: boolean;
@@ -80,6 +81,13 @@ onmessage = async (e: MessageEvent<WorkerRequest>) => {
   const { seq, files } = e.data;
   if (files || e.data.verify || e.data.buildThreads != null) setBuildThreads(e.data.buildThreads ?? "auto");
   try {
+    if (e.data.compileTests) {
+      const { compileTests } = await import("./test-compiler.mjs");
+      const result = await compileTests(requireSource(files), e.data.compileTests,
+        (line?: string) => postMessage({line}));
+      postMessage({ result });
+      return;
+    }
     if (e.data.debug) {
       if (e.data.debug.action === "launch") {
         const { debugSession } = await import("./debug-session.mjs");
