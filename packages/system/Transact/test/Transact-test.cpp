@@ -1013,8 +1013,8 @@ TEST_CASE("The head a signer reads names a block of the record, and what is sign
    REQUIRE(budget.has_value());
    trx.tapos.claimBudget = *budget;
    trx.actions           = {accounts.setAuthServ(AuthAny::service)};
-   trx.claims            = {{.service = verifysig,
-                             .rawData = {aliceKeys.first.data.begin(), aliceKeys.first.data.end()}}};
+   // (the claim names the checker's code by its id, read from the chain)
+   trx.claims = {t.keyClaim(aliceKeys.first.data)};
    SignedTransaction signedTrx;
    signedTrx.transaction = psio::shared_pssz<Transaction>{trx};
    const auto  id        = sha256(signedTrx.transaction.data(), signedTrx.transaction.size());

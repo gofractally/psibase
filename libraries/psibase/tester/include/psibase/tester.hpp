@@ -5,6 +5,7 @@
 #include <psibase/Actor.hpp>
 #include <psibase/Rpc.hpp>
 #include <psibase/UiEvent.hpp>
+#include <psibase/claims.hpp>
 #include <psibase/fileUtil.hpp>
 #include <psibase/nativeTables.hpp>
 #include <psibase/printedBytes.hpp>
@@ -607,8 +608,33 @@ namespace psibase
       Transaction makeTransaction(std::vector<Action>&& actions    = {},
                                   uint32_t              expire_sec = 2) const;
 
+      /// The id of the code `account` holds on this chain now: the first 8
+      /// bytes of the hash its code row names (psibase/claims.hpp,
+      /// `codeId`). Nothing where the account holds no code. It is read
+      /// from the chain, and never worked out from a module. The twin of
+      /// the Rust tester's `Chain::code_id_of`.
+      std::optional<CodeId> codeIdOf(AccountNumber account);
+
+      /// THE CLAIM A TRANSACTION CARRIES FOR A PUBLIC KEY, as whoever signs
+      /// reads it from this chain: the id of the code that the default
+      /// checker account of the key's type holds now (psibase/verifier.hpp,
+      /// `requireVerifierFor`), and the key, the DER bytes of its
+      /// SubjectPublicKeyInfo.
+      ///
+      /// NEVER THE CHECKER ACCOUNT'S NUMBER: a claim that names the account
+      /// counts for no key (doc/consensus/claims-build.md, 3.3 and 3.4).
+      /// `signTransaction` and `signLogin` form their claims here, and a
+      /// test that builds a transaction by hand takes its claims from here.
+      ///
+      /// Aborts where no verify service takes the key, or the checker's
+      /// account holds no code on this chain. The twin of the Rust tester's
+      /// `Chain::key_claim`.
+      Claim keyClaim(std::span<const unsigned char> key);
+      Claim keyClaim(std::span<const char> key);
+
       /**
-       * Signs a transaction with the provided keys.
+       * Signs a transaction with the provided keys. Each key's claim is
+       * `keyClaim` of it.
        */
       SignedTransaction signTransaction(Transaction trx, const KeyList& keys = {});
 

@@ -1395,10 +1395,10 @@ Said above and shown by no test yet:
   since the keys go through a member team they carry the keys behind the team's own
   proposal (two there), and the assertions say that now: by reading as well, and later
   than the change that made them wrong. They cannot be run where this part was built: the
-  first whole build of the joined tree on the Linux build machine runs them. By reading,
-  the packages the tester boots carry the C++ builds of `setcode` (no `holdCode`: every
-  record with a key ends there) and of `auth-sig` (not moved to ids: the key of a member
-  that is an account), so these tests wait for those two as well ("Before it joins").
+  first whole build of the joined tree on the Linux build machine runs them. The packages
+  the tester boots carry the Rust builds of `setcode` (which has `holdCode`) and of
+  `auth-sig` (which goes by the id stored with a key): CMakeLists.txt builds the services
+  of both packages from `service-rs`. So these tests wait for no C++ build of either.
 
 The tests' helper `run_naming` puts a transaction to the chain whatever the node said of
 its proofs, so that the auth service's own answer shows beside the node's. No node does
@@ -2000,6 +2000,18 @@ alike. It takes the id of the code the default checker account holds at that mom
 the id in the auth service's record (3.4 has a signer read the record): the two are the
 same until the checker's account is given other code, and from then on the account's
 auth service refuses the node's claim until the key is set again there.
+
+**The other C++ signers of a transaction** (WRITTEN, NOT BUILT OR RUN). The hand-over of
+x-admin (`XAdmin/src/Handover.cpp`) forms the claim of the transaction it has the vault
+sign the same way, by `checkerId` and `keyClaim`, read when it asks; where the checker's
+account holds no code the chain runs as a checker it answers 503 in words and makes no
+transaction (never a claim of 8 zero bytes). The C++ tester library forms the claim of
+every transaction and sign-in it signs with `TestChain::keyClaim`, the twin of the Rust
+tester's `Chain::key_claim`: the id of the code the key type's default checker account
+holds on the test's chain, read each time (`codeIdOf`), and the key; it aborts in words
+where that account holds no code. `signTransaction` and `signLogin` have no other form.
+A producer's claim and the claim of a snapshot's own signature (`programs/snapshot`)
+still name a verify service's account: they move with step 5.
 
 Tests (C++; WRITTEN, NOT BUILT OR RUN, the first whole build runs them, on the Rust
 tester). `Transact-test.cpp`, two cases that a sign-in is had with the key and is not had

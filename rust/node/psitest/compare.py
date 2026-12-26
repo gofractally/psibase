@@ -107,7 +107,7 @@ RUN_DEPENDENT_LINES = {
     ("Transact-test.wasm", "push_transaction: a transaction this node knows to be in a block is answered at once"):
         (r'"[0-9a-f]{64}"',
          "the id of a transaction the test builds, printed by the check of the answer's id against it "
-         "(Transact-test.cpp:2199): the transaction refers to the head block (TestChain::fillTapos), "
+         "(Transact-test.cpp, `checkDuplicate`): the transaction refers to the head block (TestChain::fillTapos), "
          "whose id is another in every run"),
 }
 

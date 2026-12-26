@@ -3,6 +3,7 @@
 #include <psibase/HttpHeaders.hpp>
 #include <psibase/api.hpp>
 #include <psibase/base64.hpp>
+#include <psibase/checker.hpp>
 #include <psibase/crypto.hpp>
 #include <psibase/nativeTables.hpp>
 #include <psibase/verifier.hpp>
@@ -490,12 +491,23 @@ namespace LocalService::Handover
          if (!budget)
             return refusal(HttpStatus::serviceUnavailable,
                            "the chain's limit for proofs does not cover one signature");
+         // The claim names the checker's CODE by its id, read from the
+         // chain's state now (psibase/checker.hpp): a transaction's claim
+         // that names the checker's account counts for no key, and the
+         // node refuses it. Where that account holds no code the chain runs
+         // as a checker, no transaction is made: never a claim of 8 zero
+         // bytes.
+         const AccountNumber checker = requireVerifierFor(claimKey.bytes);
+         const auto          codeNow = checkerId(checker);
+         if (!codeNow)
+            return refusal(HttpStatus::serviceUnavailable,
+                           "`" + checker.str() +
+                               "` holds no code on this chain: no claim is formed for its keys");
          Transaction       trx{.tapos   = {.expiration    = hashExpiration(head.time),
                                            .refBlockIndex = naming.refBlockIndex,
                                            .claimBudget   = *budget},
                                .actions = std::move(actions),
-                               .claims  = {Claim{.service = requireVerifierFor(claimKey.bytes),
-                                                 .rawData = claimKey.bytes}}};
+                               .claims  = {keyClaim(*codeNow, claimKey.bytes)}};
          SignedTransaction signedTrx{.transaction{trx}};
          auto              id = sha256(signedTrx.transaction.data(), signedTrx.transaction.size());
          // What the key signs: not the id alone but the hash over it and

@@ -582,13 +582,38 @@ psibase::Transaction psibase::TestChain::makeTransaction(std::vector<Action>&& a
    return t;
 }
 
+std::optional<psibase::CodeId> psibase::TestChain::codeIdOf(AccountNumber account)
+{
+   const auto code = kvGet<CodeRow>(CodeRow::db, codeKey(account));
+   if (!code || code->codeHash == Checksum256{})
+      return std::nullopt;
+   return codeId(code->codeHash);
+}
+
+psibase::Claim psibase::TestChain::keyClaim(std::span<const unsigned char> key)
+{
+   const AccountNumber checker = requireVerifierFor(key);
+   const auto          id      = codeIdOf(checker);
+   check(id.has_value(),
+         "`" + checker.str() + "` holds no code on this chain: no claim is formed for its keys");
+   // The id's 8 bytes where an account's number was, the first the lowest
+   // (psibase/checker.hpp, `keyClaim`, for a service)
+   std::uint64_t number = 0;
+   for (std::size_t i = 0; i < id->size(); ++i)
+      number |= std::uint64_t{(*id)[i]} << (8 * i);
+   return Claim{AccountNumber{number}, std::vector<char>(key.begin(), key.end())};
+}
+
+psibase::Claim psibase::TestChain::keyClaim(std::span<const char> key)
+{
+   return keyClaim(std::span<const unsigned char>{
+       reinterpret_cast<const unsigned char*>(key.data()), key.size()});
+}
+
 psibase::SignedTransaction psibase::TestChain::signTransaction(Transaction trx, const KeyList& keys)
 {
    for (auto& [pub, priv] : keys)
-      trx.claims.push_back({
-          .service = requireVerifierFor(pub.data),
-          .rawData = {pub.data.begin(), pub.data.end()},
-      });
+      trx.claims.push_back(keyClaim(pub.data));
    // The budget for its proofs: one check of a signature for each claim,
    // in the default pair (the chain keeps none of its own yet)
    if (!trx.claims.empty())
@@ -623,10 +648,7 @@ psibase::Checksum256 psibase::TestChain::hashToSign(const SignedTransaction& trx
 psibase::SignedTransaction psibase::TestChain::signLogin(Transaction trx, const KeyList& keys)
 {
    for (auto& [pub, priv] : keys)
-      trx.claims.push_back({
-          .service = requireVerifierFor(pub.data),
-          .rawData = {pub.data.begin(), pub.data.end()},
-      });
+      trx.claims.push_back(keyClaim(pub.data));
    // (a sign-in reads the head for the pair only)
    if (!trx.claims.empty())
    {
