@@ -174,9 +174,10 @@ pub fn check_room_for_claimed_code(limits: &WasmConfigRow) -> Result<()> {
 /// THE SET IS THE SET OF RUNS BY CONSTRUCTION. A code is entered by an
 /// entry point of the engine and by nothing else: every function of the
 /// node that begins a run names its `EntryPoint`, none takes the name of
-/// an export as text. (The engine has a function that enters an export
-/// by its name, `Instance::call_void`, which its own tests and scenarios
-/// use. This crate calls it nowhere.) And this is asked of every entry
+/// an export as text. (The engine has four functions that enter an
+/// export by a name, for its own tests and scenarios. They are behind
+/// its feature `testing`, which no build of the node has: a call of
+/// one here does not compile.) And this is asked of every entry
 /// point there is ([`entries_under`] goes over `EntryPoint::ALL`), with
 /// no arm for "the rest": an entry point added to the engine does not
 /// compile here until it is said what it is to the runs of each table.

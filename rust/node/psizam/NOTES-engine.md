@@ -133,6 +133,17 @@ the C++ one, and `host_imports` refuses a table that is not exactly
 `cpp-reference/vm_reference.cpp`, with a table of its behaviour in the first.
 It is not the node's native functions.
 
+**The test double and the by-name functions are behind the feature
+`testing`.** `engine::testing` and the four functions that enter an export by
+a name the caller gives (`Instance::call_void`, `Instance::call_dynamic`, the
+same two of `HostContext`) are compiled only with it. The crate's own tests
+and its example have it without naming it: the crate is a dev-dependency of
+itself with that feature (`Cargo.toml`), so the commands below are unchanged,
+and a run over the whole workspace builds the engine's tests as before. No
+other crate turns it on; `tests/no_dependencies.rs` holds the builds of the
+node's workspace to that. `Cargo.lock` lists the crate among its own
+dependencies for it, which is that dev-dependency and nothing else.
+
 **The C++ reference links the real pieces, standalone** (acceptance offered
 `psitest` as a fallback; it was not needed). Real: `PsizamPolicy.cpp` (the
 costs), the wrapper, WH, and the shim library the psibase build tree already

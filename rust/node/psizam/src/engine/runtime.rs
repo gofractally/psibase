@@ -895,6 +895,10 @@ unsafe fn call_raw_in<T: 'static>(
     finish(cx, outcome)
 }
 
+/// An export by a name the caller gives: with the three functions below,
+/// for this crate's own tests and its scenario runner alone (the feature
+/// `testing`). The node enters a module by an entry point ([`enter_in`]).
+#[cfg(any(test, feature = "testing"))]
 fn func_named<T: 'static>(
     cx: &mut StoreContextMut<'_, StoreData<T>>,
     name: &str,
@@ -906,6 +910,7 @@ fn func_named<T: 'static>(
 
 /// `instance::call<void>(name)`: an export that takes nothing and returns
 /// nothing, looked up by name.
+#[cfg(any(test, feature = "testing"))]
 fn call_void_in<T: 'static>(
     mut cx: StoreContextMut<'_, StoreData<T>>,
     name: &str,
@@ -921,6 +926,7 @@ fn call_void_in<T: 'static>(
     unsafe { call_raw_in(cx, func, &mut [ValRaw::i64(0)]) }
 }
 
+#[cfg(any(test, feature = "testing"))]
 fn call_dynamic_in<T: 'static>(
     mut cx: StoreContextMut<'_, StoreData<T>>,
     name: &str,
@@ -1149,14 +1155,19 @@ impl<T: 'static> Instance<T> {
         )
     }
 
-    /// Calls an export that takes nothing and returns nothing, by name
-    /// (`ExecutionContextImpl::exec`: a callback named by the caller).
+    /// Calls an export that takes nothing and returns nothing, by a name
+    /// the caller gives. For this crate's tests and its scenario runner
+    /// (the feature `testing`): the node enters a module through
+    /// [`enter`](Instance::enter) and has no function that takes a name.
+    #[cfg(any(test, feature = "testing"))]
     pub fn call_void(&mut self, name: &str) -> Result<(), CallError> {
         call_void_in(self.store.as_context_mut(), name)
     }
 
-    /// Calls any export with numeric parameters and results. For tests and
-    /// tools; the node enters services through [`enter`](Instance::enter).
+    /// Calls any export with numeric parameters and results, by a name the
+    /// caller gives. As [`call_void`](Instance::call_void): the feature
+    /// `testing`.
+    #[cfg(any(test, feature = "testing"))]
     pub fn call_dynamic(&mut self, name: &str, args: &[Value]) -> Result<Vec<Value>, CallError> {
         call_dynamic_in(self.store.as_context_mut(), name, args)
     }
@@ -1522,12 +1533,16 @@ impl<'a, T: 'static> HostContext<'a, T> {
         outcome.map(Some)
     }
 
-    /// Re-enters the calling instance through a `() -> ()` export.
+    /// Re-enters the calling instance through a `() -> ()` export, by a
+    /// name the caller gives (the feature `testing`).
+    #[cfg(any(test, feature = "testing"))]
     pub fn call_void(&mut self, name: &str) -> Result<(), CallError> {
         call_void_in(self.caller.as_context_mut(), name)
     }
 
-    /// Re-enters the calling instance through any export (tests and tools).
+    /// Re-enters the calling instance through any export, by a name the
+    /// caller gives (the feature `testing`).
+    #[cfg(any(test, feature = "testing"))]
     pub fn call_dynamic(&mut self, name: &str, args: &[Value]) -> Result<Vec<Value>, CallError> {
         call_dynamic_in(self.caller.as_context_mut(), name, args)
     }

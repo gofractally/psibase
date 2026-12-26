@@ -4320,9 +4320,18 @@ node asks them is below ("What a check costs a node").
       mistake: `a_code_is_entered_by_an_entry_point_and_by_no_other_name`.) And which
       entry points begin a run under which table is asked of EVERY entry point there
       is, with no case for "the rest" (`transaction_context::enters_a_run_under`): an
-      entry point added to the engine does not compile until that is said. (The engine
-      itself still has a function that enters an export by its name, for its own tests
-      and scenarios; the node program calls it nowhere, and nothing but that holds it.)
+      entry point added to the engine does not compile until that is said. THE ENGINE
+      HAS FOUR FUNCTIONS THAT ENTER AN EXPORT BY A NAME THE CALLER GIVES
+      (`Instance::call_void`, `Instance::call_dynamic`, and the same two of
+      `HostContext`), and a module that uses them (`engine::testing`: the test double
+      and the scenario runner of its own tests). THEY ARE NOT IN A BUILD OF THE NODE:
+      they are behind the engine crate's feature `testing`, which the crate's own
+      tests and its example turn on and no other crate does, so a call of one in the
+      node does not compile
+      (`no_build_of_the_node_has_the_engines_test_feature`, over the normal and build
+      dependencies of every crate of the node's workspace). When this was first
+      written the text named one of the four, all four and the module were in every
+      build, and nothing but the node not calling them held it. Found by a reader.
     - What the node enters BESIDES the entry does not lower the floor: the function a
       module's start section names (16 at the least), its export `start` (24),
       `psibase_alloc` for the entry's arguments (20). A run that enters them still has
