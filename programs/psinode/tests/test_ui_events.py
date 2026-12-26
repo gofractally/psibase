@@ -1054,12 +1054,14 @@ class TestUiEvents(unittest.TestCase):
     @testutil.psinode_test
     async def test_token_message_the_node_does_not_take_closes_with_invalid_token(self, cluster):
         # A `token` message that carries a value the node does not take as a
-        # session closes the socket (it is not read as nobody instead). The
-        # close says which close it is, by the same code and word as the
-        # close at a query on a socket whose token has ended: 4401,
-        # "invalid_token". Nothing else is said on the socket first: no
-        # `subscribed` for a subscription asked in the same message, no
-        # answer to a query in it.
+        # session, and no query, closes the socket (it is not read as nobody
+        # instead). The close says which close it is, by the same code and
+        # word as the close at a query on a socket whose token has ended:
+        # 4401, "invalid_token". Nothing else is said on the socket first:
+        # no `subscribed` for a subscription asked in the same message.
+        #
+        # (Where such a message carries a QUERY the socket is not closed:
+        # the query is answered 401. The next case holds that.)
         #
         # Before this: the socket was closed as any socket is (1000, no
         # reason), which a client could not tell from a close for any other
@@ -1100,15 +1102,12 @@ class TestUiEvents(unittest.TestCase):
         a.wait(new_block())
 
         subscribe = filters([{'service': EMITTER}])
-        query = Query(1, emitter, target='/common/tapos/head', method='GET')
         # A value that is no token at all, and the token that has ended
         for token in ('not-a-token', ended):
             self.assertEqual(await sent(request(token=token)), (INVALID_TOKEN, []))
             # With a subscription asked in the same message: nothing is said of it
             self.assertEqual(await sent(request(token=token, subscribe=subscribe)),
                              (INVALID_TOKEN, []))
-            # With a query in the same message: it is not answered
-            self.assertEqual(await sent(request(token=token, query=query)), (INVALID_TOKEN, []))
 
         # A token the node takes: the socket stays, and is told `subscribed`
         async with connect() as ws:
@@ -1119,6 +1118,113 @@ class TestUiEvents(unittest.TestCase):
         async with connect() as ws:
             await ws.send(request(token=''))
             await Listener(ws).subscribe([{'service': EMITTER}])
+
+    @testutil.psinode_test
+    async def test_query_with_a_token_the_node_does_not_take_is_answered_401(self, cluster):
+        # One socket serves every app of a page: each app's own token is
+        # sent before that app's query. A message whose `token` the node
+        # does not take is REFUSED WHOLE, and where it carries a QUERY the
+        # socket is not closed for it: the query is answered in the
+        # ordinary answer frame, under its own number, read at the head,
+        # with status 401 and the body `invalid_token`. Nothing of the
+        # message is applied. The socket keeps whom it was signed in as
+        # and what it was subscribed to (an `unsubscribe` in the message is
+        # not done), and no subscription is made for the query. So one
+        # app's ended token does not take the other apps' feed with it.
+        #
+        # The values not taken here: text that is no token, an account's
+        # token its holder gave up, and a guest's token that has expired.
+        #
+        # Before this: such a message closed the socket (4401).
+        (a,) = cluster.complete(*testutil.generate_names(1))
+        a.boot(packages=['Minimal', 'Explorer', 'TestUsers'])
+        a.install(sources=[testutil.test_packages()], packages=['UiEmitter'])
+        a.install_local(['XEvents'])
+        a.wait(new_block())
+        transact = Transact(a)
+        url = websocket_url(a, '/subscribe', service='x-events')
+        emitter = account_to_number(EMITTER)
+        def connect():
+            return websockets.unix_connect(a.socketpath, url)
+        def push(method, data):
+            return asyncio.to_thread(transact.push_action, 'bob', EMITTER, method, data)
+        async def result(ws):
+            # The next message, a packed QueryResult: (sub, block, status, body)
+            message = await asyncio.wait_for(ws.recv(), 15)
+            kind, fixed, sub, block, status, at = struct.unpack_from('<BIIIHI', message, 0)
+            self.assertEqual((kind, fixed, at), (RESULT, 14, 14))
+            return sub, block, status, bytes(message[5 + at:])
+        async def events(ws):
+            # The next message, a packed EventsOfBlock: (sub, [text])
+            message = await asyncio.wait_for(ws.recv(), 15)
+            kind, fixed, _, sub, at = struct.unpack_from('<BIIII', message, 0)
+            self.assertEqual((kind, fixed, at), (EVENTS, 12, 12))
+            return sub, [data.decode() for _, _, data in parse(message)[2]]
+        async def head():
+            # The block an answer is read at now: what a query that is
+            # answered says, on a socket of its own
+            async with connect() as ws:
+                await ws.send(request(
+                    query=Query(1, emitter, target='/common/tapos/head', method='GET')))
+                _, block, status, _ = await result(ws)
+                self.assertEqual(status, 200)
+                return block
+        async def refused(ws, token):
+            # One message: this token, an unsubscribe of the emitter, and a
+            # query under the number 7. It is answered under 7, with the
+            # block any answer has, 401 and `invalid_token`
+            low = await head()
+            await ws.send(request(
+                token=token, unsubscribe=[emitter],
+                query=Query(7, emitter, target='/common/tapos/head', method='GET')))
+            sub, block, status, body = await result(ws)
+            self.assertEqual((sub, status, body), (7, 401, b'invalid_token'))
+            self.assertTrue(0 < low <= block <= await head(), block)
+        async def who(ws, sub):
+            # Whom a query WITHOUT a token on this socket is read as
+            await ws.send(request(
+                query=Query(sub, emitter, target='/common/whoami', method='GET')))
+            got, _, status, body = await result(ws)
+            self.assertEqual((got, status), (sub, 200))
+            return json.loads(body)['account']
+
+        alice_token = transact.login('alice')
+        given_up = transact.login('bob')
+        with a.post('/logout', 'transact',
+                    headers={'Authorization': 'Bearer ' + given_up}) as reply:
+            reply.raise_for_status()
+        expired_guests = guests_token(alice_token, token_key(a), 'g1', seconds=-600)
+        not_taken = ('not-a-token', given_up, expired_guests)
+
+        # ON A SOCKET THAT IS SIGNED IN AND SUBSCRIBED: alice's, to the
+        # emitter's events
+        async with connect() as ws:
+            alice = Listener(ws)
+            await alice.sign_in(alice_token)
+            await alice.subscribe([{'service': EMITTER}])
+            for n, token in enumerate(not_taken):
+                await refused(ws, token)
+                # ONE frame, and the socket is open and as it was. The next
+                # thing on it is an event for alice alone, under the
+                # subscription the socket had (number 0): the unsubscribe
+                # was not done, the socket is alice's still, and nothing
+                # comes under the query's number
+                text = 'still told %d' % n
+                await push('priv', {'bit': 0, 'audience': ['alice'], 'text': text})
+                self.assertEqual(await events(ws), (0, [text]))
+            # A query WITHOUT a token is read as alice, as before
+            self.assertEqual(await who(ws, 8), 'alice')
+
+        # AS THE FIRST MESSAGE OF A CONNECTION, which is nobody's yet
+        for n, token in enumerate(not_taken):
+            async with connect() as ws:
+                await refused(ws, token)
+                # No subscription was made for the query: a public event of
+                # the emitter brings this socket nothing, and the next
+                # thing on it is the answer to its next query, which is
+                # read as nobody
+                await push('pub', {'bit': 0, 'text': 'public %d' % n})
+                self.assertIsNone(await who(ws, 8))
 
     @testutil.psinode_test
     async def test_a_guests_token_the_node_does_not_take_closes_its_socket_like_an_accounts(
