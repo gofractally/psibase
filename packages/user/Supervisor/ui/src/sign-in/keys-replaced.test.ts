@@ -66,7 +66,7 @@ describe("from the record to what the page does: a kept key that was replaced, a
         expect(onceMore(false, keyKeptNow(true, replaced()))).toBe("goes-on");
     });
     it("and no screen of the page says that the passkey is not needed", () => {
-        expect(refusedWords("tokens.example.org", keyKeptNow(true, replaced()))).not.toContain("passkey");
+        expect(refusedWords("tokens.example.org", keyKeptNow(true, replaced()))).toBe("tokens.example.org did not accept the sign-in and sent you back here.");
     });
     const unread = () => keptKeyReplaced(true, accounts, "alice1", undefined);
     it("WHERE THE PAGE CANNOT SAY (the key record was not read): as before, the login is made anew on the vault's answer alone", () => {
