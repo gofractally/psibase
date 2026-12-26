@@ -135,10 +135,17 @@ pub fn block_summary() -> &'static BlockSummary {
 }
 
 /// What a signer reads before it signs (`psibase::SigningHead`), from the
-/// status row and the node's record of recent blocks. Before there is a
-/// head: the record of no block, usable for the transactions of the
-/// genesis block (index 0, nothing named). Until the chain keeps a pair of
-/// its own the pair is the default one.
+/// status row, the node's record of recent blocks and the chain's claim
+/// gas record (native table 32; no row is the default record). Before
+/// there is a head: the record of no block, usable for the transactions of
+/// the genesis block (index 0, nothing named).
+///
+/// THE PAIR IS THE ONE IN FORCE FOR THE BLOCK THE ANSWER NAMES
+/// (`claim_gas::in_force`), which is what a transaction that names that
+/// block is held to (doc/consensus/claims-build.md, 4.2): the pair before
+/// the last change where the block named is before the block that changed
+/// it. That block is not always the head: the newest final block is named
+/// while the record of recent blocks holds it.
 pub fn signing_head() -> SigningHead {
     let Some(head) = optional_status()
         .as_ref()
@@ -146,18 +153,29 @@ pub fn signing_head() -> SigningHead {
     else {
         return SigningHead::default();
     };
-    SigningHead::of_chain(
+    let native = native(KvMode::Read);
+    let record = kv_get::<ClaimGasRow, _>(&native, &claim_gas_key())
+        .unwrap()
+        .unwrap_or_default()
+        .record();
+    let named = SigningHead::of_chain(
         head.header.blockNum,
         &head.blockId,
         seconds_of(head.header.time),
         head.header.commitNum,
-        claim_gas::DEFAULT_PAIR,
+        record.current,
         |slot| {
-            kv_get::<RecentBlockRow, _>(&native(KvMode::Read), &recent_block_key(slot))
+            kv_get::<RecentBlockRow, _>(&native, &recent_block_key(slot))
                 .unwrap()
                 .map(|row| row.blockId)
         },
-    )
+    );
+    let pair = claim_gas::in_force(&record, Some(named.refBlockNum));
+    SigningHead {
+        claimGasLimit: pair.limit,
+        claimGasSetup: pair.setup,
+        ..named
+    }
 }
 
 // ---------------------------------------------------------------------
