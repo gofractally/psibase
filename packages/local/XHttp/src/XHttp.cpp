@@ -448,6 +448,17 @@ namespace
    // has the sign's form taken off it, the sign put on where it is due.
    // The caller gives the reply up (it is moved in and moved out), so
    // nothing of it is copied here, whatever the size of its body.
+   //
+   // The callers are the two actions that take a reply by value
+   // (sendReply, accept). THAT THEIR PARAMETER IS ITSELF MOVED INTO, AND
+   // NOT COPIED, RESTS ON THE SERIALIZATION LIBRARY, which unpacks an
+   // action's arguments and makes the call (psio, `invoke_method_pssz`:
+   // the arguments are one tuple that is given up to the call, so a
+   // parameter taken by value is constructed from an rvalue). That is how
+   // the library reads at the commit this tree pins. It was not measured,
+   // and nothing here holds the library to it: were the arguments handed
+   // over as lvalues, every reply, signed or not, would be copied once,
+   // body and all, on its way into the action.
    HttpReply signedReply(HttpReply reply, bool tokenPassedOver)
    {
       signPassedOver(reply, tokenPassedOver);
