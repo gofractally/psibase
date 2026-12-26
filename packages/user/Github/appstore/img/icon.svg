@@ -1,7 +1,29 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" role="img" aria-label="GitHub">
-  <rect width="96" height="96" rx="22" fill="#151526"/>
-  <path fill="#fff" d="M23 34c-2-6-2-12 0-18 6 1 11 4 16 8a57 57 0 0 1 19 0c5-4 10-7 16-8 2 7 2 13-1 19 4 4 6 9 6 15 0 14-8 21-24 23 4 3 5 7 5 14H36c0-7 1-11 5-14-16-2-24-9-24-23 0-6 2-12 6-16Z"/>
-  <path d="M41 82c-10 3-15-1-18-8-2-4-4-6-8-7" fill="none" stroke="#fff" stroke-linecap="round" stroke-width="5"/>
-  <path fill="#151526" d="M48 42c7 0 10-2 15 0 5 2 7 6 7 11 0 10-9 13-22 13s-22-3-22-13c0-5 2-9 7-11 5-2 8 0 15 0Z"/>
-  <g fill="#fff"><ellipse cx="38" cy="54" rx="3.5" ry="5.5"/><ellipse cx="58" cy="54" rx="3.5" ry="5.5"/></g>
+  <!-- GitHub mark, @primer/octicons 19.15.3
+MIT License
+
+Copyright (c) 2025 GitHub Inc.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+  -->
+  <rect width="96" height="96" rx="22" fill="#17191f"/>
+  <g transform="translate(8 8) scale(3.3333333)" fill="#fff">
+    <path d="M12 1C5.923 1 1 5.923 1 12c0 4.867 3.149 8.979 7.521 10.436.55.096.756-.233.756-.522 0-.262-.013-1.128-.013-2.049-2.764.509-3.479-.674-3.699-1.292-.124-.317-.66-1.293-1.127-1.554-.385-.207-.936-.715-.014-.729.866-.014 1.485.797 1.691 1.128.99 1.663 2.571 1.196 3.204.907.096-.715.385-1.196.701-1.471-2.448-.275-5.005-1.224-5.005-5.432 0-1.196.426-2.186 1.128-2.956-.111-.275-.496-1.402.11-2.915 0 0 .921-.288 3.024 1.128a10.193 10.193 0 0 1 2.75-.371c.936 0 1.871.123 2.75.371 2.104-1.43 3.025-1.128 3.025-1.128.605 1.513.221 2.64.111 2.915.701.77 1.127 1.747 1.127 2.956 0 4.222-2.571 5.157-5.019 5.432.399.344.743 1.004.743 2.035 0 1.471-.014 2.654-.014 3.025 0 .289.206.632.756.522C19.851 20.979 23 16.854 23 12c0-6.077-4.922-11-11-11Z"/>
+  </g>
 </svg>
