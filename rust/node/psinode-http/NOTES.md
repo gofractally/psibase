@@ -755,6 +755,27 @@ form fails the call where the send is one the node holds for its block
 This node's half holds it: `websocket.rs`,
 `a_close_payload_sent_in_a_blocks_callback_is_refused_at_the_call`.
 
+**Seen and left as they are** (gofractally/psibase#2817):
+- The sign of a token that was passed over, which `x-http` puts on a reply
+  in both node programs (`doc/src/default-apps/x-http.md`), and an upstream
+  `WWW-Authenticate` value it is joined to. A value in which a second
+  challenge follows the first with no comma between
+  (`Basic realm="up" Bearer error="x"`) is passed on whole: only the first
+  word of a list member names a scheme, so nothing there is read as a
+  challenge of the sign's form. No test holds this value.
+- The same, for a value that ends inside a quoted string that is never
+  closed (`Basic realm="up`): the sign is joined after it, and a reader
+  that holds the value to the grammar takes the sign for part of that
+  string. Whoever writes such a value can already keep the sign off its own
+  answers by the cache rule.
+- `../psinode/NOTES.md` says "code 1000" of the close frame of a peer
+  connection in two places ("Stopping", and "Close frames" under "Judgment
+  calls", where it says "always"). That holds for a peer connection
+  as things are: `x-peers` gives its sockets no close payload, and the code
+  the peer manager closes with is not passed on. It is no rule of every
+  WebSocket: one whose service gave a payload carries that (above). Those
+  two places are left as written.
+
 **Tests**: `send_request::tests` (the request's bytes, the handshake check,
 where a request goes, replies read against a small server: length, chunks,
 end of stream, `101` with bytes after it, limits and failures);
