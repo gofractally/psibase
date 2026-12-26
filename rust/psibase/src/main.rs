@@ -369,6 +369,11 @@ struct UploadArgs {
 
 #[derive(Args, Debug)]
 struct FilesArgs {
+    /// Space large chunk transactions on metered networks. A positive delay
+    /// sends one per batch and waits before signing the next transaction.
+    #[arg(long, default_value_t = 0)]
+    chunk_delay_ms: u32,
+
     #[command(flatten)]
     node_args: NodeArgs,
 
@@ -1993,7 +1998,11 @@ async fn upload_steps(
     let account = args.sender;
     let plan = &folder.plan;
     // Chunks: any order, each action (at most two chunks) a transaction of its own.
-    for group in upload.chunks.chunks(4) {
+    let parallelism = if args.chunk_delay_ms == 0 { 4 } else { 1 };
+    for group in upload.chunks.chunks(parallelism) {
+        if args.chunk_delay_ms > 0 && *chunks_done > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(args.chunk_delay_ms.into())).await;
+        }
         try_join_all(
             group
                 .iter()
