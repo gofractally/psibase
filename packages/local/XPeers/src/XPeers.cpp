@@ -7,6 +7,7 @@
 #include <services/local/XDb.hpp>
 #include <services/local/XHttp.hpp>
 #include <services/local/XTimer.hpp>
+#include <services/system/HttpServerRequest.hpp>
 #include <services/system/RTransact.hpp>
 
 using namespace psibase;
@@ -487,7 +488,10 @@ namespace
       std::optional<AccountNumber> user;
       if (chainIsBooted())
       {
-         user = to<RTransact>().getUser(req);
+         // A peer is a node and sends a token. A cookie that a browser adds
+         // to a socket another host's page opens is nobody's (sessionUser).
+         auto session = to<RTransact>().getSession(req);
+         user         = http_detail::sessionUser(session.user, session.bearer, req);
       }
       bool okay;
       PSIBASE_SUBJECTIVE_TX
