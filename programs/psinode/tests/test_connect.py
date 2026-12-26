@@ -62,8 +62,10 @@ class TestConnect(unittest.TestCase):
         # takes as a peer.
         #
         # Fails if the opening request's session is taken as it comes
-        # (`getUser(request)`, not passed through `sessionUser`): the last
-        # socket below then opens.
+        # (`getUser(request)`, not passed through `nodeSessionUser` or
+        # `sessionUser`): the socket of another host's page below then
+        # opens, and the one that names "null" is then refused for its
+        # origin (400) and no longer as nobody (401).
         a = cluster.make_node('a', p2p=False)
         a.boot(packages=['Minimal', 'Explorer'])
         with a.post('/users', service='x-peers', json={"account":"a","accept":True}) as reply:
@@ -91,11 +93,44 @@ class TestConnect(unittest.TestCase):
         # The account by its token in a header, from wherever it is sent
         self.assertTrue(await opens(bearer))
         self.assertTrue(await opens({**bearer, **page}))
-        # The cookie on a request that names no other host is the account
-        # (`sessionUser`, services/system/HttpServerRequest.hpp:406-423)
+        # The cookie on a request that names no page at all (a program that
+        # is no browser, as this test is) is the account: `nodeSessionUser`,
+        # the rule of a host of the node's own services, beside
+        # `sessionUser` in services/system/HttpServerRequest.hpp
         self.assertTrue(await opens(cookie))
         # The cookie with a socket that a page of another host opens: nobody
         self.assertEqual(await refused({**cookie, **page}), 401)
+        # ... and one opened by a page that has no origin to name (a
+        # sandboxed frame: a browser writes "null"), which is not this
+        # host's own page either
+        self.assertEqual(await refused({**cookie, 'Origin': 'null'}), 401)
+
+    @testutil.psinode_test
+    def test_p2p_asked_without_a_handshake_is_told_so_first(self, cluster):
+        # /p2p is a socket's address. A request there that is no socket's
+        # handshake can open nothing, and is told so (426) before anything
+        # is asked about who sent it: no session is read for it, and its
+        # answer does not depend on one (gofractally/psibase#3386, second
+        # reading).
+        #
+        # Fails if who sent the request is looked at first: on a node that
+        # takes no peer it does not know, a plain request is then answered
+        # 401 where it names nobody and 403 where it names an account that
+        # is no peer. Every answer that is not the 426 is listed.
+        a = cluster.make_node('a', p2p=False)
+        a.boot(packages=['Minimal', 'Explorer'])
+        token = Transact(a).login('a')
+        page = {'Origin': 'https://explorer.' + a.hostname}
+        senders = [('nobody', {}),
+                   ('a token', {'Authorization': 'Bearer ' + token}),
+                   ('a cookie', {'Cookie': '__Host-SESSION=' + token}),
+                   ("a cookie, from another host's page", {'Cookie': '__Host-SESSION=' + token, **page})]
+        told = []
+        for who, headers in senders:
+            with a.get('/p2p', 'x-peers', headers=headers) as reply:
+                if reply.status_code != 426:
+                    told.append((who, reply.status_code, reply.text[:60]))
+        self.assertEqual(told, [])
 
 if __name__ == '__main__':
     testutil.main()

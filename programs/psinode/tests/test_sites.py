@@ -843,8 +843,18 @@ class TestSites(unittest.TestCase):
         # reads a host as it is written too: a Host in other letters
         # (X-Events.<network>) names no service, is given to no service, the
         # doors among them, and is answered by x-http itself, which sends
-        # the asker on to the network's own name. (Both node programs hand
-        # x-http the Host as it came; a browser writes it in small letters.)
+        # the asker on to the network's own name.
+        #
+        # What x-http is handed, read on the native side of both node
+        # programs: the Host as it was written, its port taken off and no
+        # letter changed. In the node program written in C++
+        # (libraries/psibase_http/handle_request.cpp): `parse_request_target`
+        # takes the Host field, `split_port` takes the port off, and that is
+        # the request's `data.host`. In the node program written in Rust
+        # (rust/node/psinode-http/src/handle_request.rs): the functions of
+        # the same two names, and that is the `host` of the request it
+        # builds. (A browser writes the name in small letters; these
+        # requests are a program's.)
         #
         # Fails if a request whose Host is in other letters reaches a door
         # (any answer but that redirect), or sets a cookie.
@@ -858,6 +868,36 @@ class TestSites(unittest.TestCase):
                     self.assertEqual(reply.status_code, 302, (written, path, reply.text))
                     self.assertEqual(reply.headers['Location'].split('://', 1)[1], a.hostname + path, (written, path))
                     self.assertNotIn('Set-Cookie', reply.headers, (written, path))
+
+    @testutil.psinode_test
+    def test_no_session_at_a_node_service_name_this_node_has_no_service_for(self, cluster):
+        # THE DOORS REFUSE BY THE HOST'S NAME, whether or not this node has
+        # a service of that name (gofractally/psibase#3386, second reading).
+        # A name that begins with "x-" is a name of the node's services, and
+        # the chain holds no account so named. Where this node has no
+        # service for it (one it has not installed: x-intro is not in a
+        # node's first set; or a name nobody has: x-nothing), x-http finds
+        # nothing of its own to answer and hands the request to the chain's
+        # HTTP service, whose own copy of the doors (common-api) answers
+        # /common/ at any well-formed name. That copy set the session: a
+        # cookie that would be waiting at the host for a service installed
+        # later, or for another node behind the same name that has it.
+        #
+        # Fails if a door sets the session at such a host: each of the three
+        # did, at both names.
+        t = self.session_doors(cluster)
+        refused = "No session is set at a host of the node's own services"
+        set_there = []
+        for host in ['x-intro', 'x-nothing']:
+            for door in (t.enter, t.accept, t.set_cookie):
+                status, cookies, text = door(host)
+                if (status, cookies, text) != (403, '', refused):
+                    set_there.append((host, door.__name__, status, cookies, text[:80]))
+        self.assertEqual(set_there, [])
+        # (and what stays answered there, as at every host: a session taken away)
+        status, cookies, text = t.set_cookie('x-intro', 0)
+        self.assertEqual(status, 200, text)
+        self.assertIn('__Host-SESSION=;', cookies)
 
     @testutil.psinode_test
     def test_visitor_cookie_at_a_node_service_host(self, cluster):

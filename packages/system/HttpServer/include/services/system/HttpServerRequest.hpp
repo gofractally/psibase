@@ -415,10 +415,94 @@ namespace SystemService::http_detail
    /// anything else a session holds (the guest of a passkey that has no
    /// account, `SessionInfo::guest`) asks this, and takes the session as
    /// none where the answer is false.
+   ///
+   /// WHAT THIS DOES NOT COVER: a request that names no origin. A cookie
+   /// counts on a request of the host's own page, and on one that names no
+   /// page at all: a program that is no browser, and also what a page of
+   /// another host has a browser ask without an Origin (a picture, a
+   /// script, a frame, a link, a fetch in `no-cors` mode). An app's host
+   /// has to take those: every entry into an app is a navigation from the
+   /// sign-in page's host, and the supervisor's page fetches apps' files
+   /// ahead in `no-cors` mode, both with the cookie and no Origin. What a
+   /// page of another app may ask of an app's host at all is
+   /// `betweenHosts`'. A host of the node's own services is held to more:
+   /// `nodeSessionSpeaks`.
    template <typename Request>
    bool sessionSpeaks(bool bearer, const Request& req)
    {
       return bearer || !crossOrigin(req);
+   }
+
+   /// A REQUEST THAT A PAGE OF ANOTHER HOST CAUSED WITHOUT NAMING ITSELF, as
+   /// far as the browser says. It labels every request with where the page
+   /// that caused it stands to the host asked (Sec-Fetch-Site), and a
+   /// page's script can neither set nor remove the label: `same-site` and
+   /// `cross-site` are a page of another host.
+   ///
+   /// A top-level navigation by GET is left out (a link, or `location`:
+   /// Sec-Fetch-Mode `navigate` with Sec-Fetch-Dest `document`). Its answer
+   /// goes to the person's own tab, and the page that linked reads nothing.
+   /// A frame is a navigation too, and is not left out: the page that
+   /// holds the frame put it there.
+   ///
+   /// False for a request that names an Origin (`crossOrigin` judges that
+   /// one); for the labels `same-origin` (the host's own page) and `none`
+   /// (the address bar, a bookmark); and where there is no label: a
+   /// program that is no browser, or something between the browser and the
+   /// node that took the label off.
+   template <typename Request>
+   bool unnamedFromAnotherPage(const Request& req)
+   {
+      if (req.getHeader("origin"))
+         return false;
+      auto site = req.getHeader("sec-fetch-site");
+      if (!site || !(psibase::iequal(*site, "same-site") || psibase::iequal(*site, "cross-site")))
+         return false;
+      auto mode     = req.getHeader("sec-fetch-mode");
+      auto dest     = req.getHeader("sec-fetch-dest");
+      bool topLevel = req.method == "GET" && mode && psibase::iequal(*mode, "navigate") && dest &&
+                      psibase::iequal(*dest, "document");
+      return !topLevel;
+   }
+
+   /// WHETHER A REQUEST'S SESSION SPEAKS FOR THE REQUEST AT A HOST OF THE
+   /// NODE'S OWN SERVICES (x-usage, x-signup, x-peers, ...): the rule of
+   /// `sessionSpeaks`, and one look more. A session cookie is nobody there
+   /// also on a request that names no origin and that the browser labels
+   /// as caused by a page of another host (`unnamedFromAnotherPage`). So a
+   /// cookie counts on a request of the host's own page, on a link the
+   /// person followed, and on one that names no page at all (a program
+   /// that is no browser).
+   ///
+   /// ONLY A NODE SERVICE THAT ANSWERS ITS OWN HOST ASKS THIS. An app's
+   /// host cannot be held to the label (`sessionSpeaks` says why), so this
+   /// is a second function and not a look inside the first: no request to
+   /// an app's host passes through here. The service that asks knows that
+   /// it is one of the node's own; nothing here reads that out of the
+   /// host's name.
+   ///
+   /// x-admin has a narrower rule of its own for its cookie (AdminLogin,
+   /// `fromAdminPage` and `cookieMayAct`): a request with no Origin counts
+   /// there only where the browser says that the host's own page asked,
+   /// or, for a page on the admin host, the address bar. A program that is
+   /// no browser and a link from another host's page do not count there.
+   template <typename Request>
+   bool nodeSessionSpeaks(bool bearer, const Request& req)
+   {
+      return bearer || !(crossOrigin(req) || unnamedFromAnotherPage(req));
+   }
+
+   /// `nodeSessionSpeaks` for the account of a session, as `sessionUser`
+   /// is `sessionSpeaks` for it.
+   template <typename Request>
+   std::optional<psibase::AccountNumber> nodeSessionUser(
+       std::optional<psibase::AccountNumber> user,
+       bool                                  bearer,
+       const Request&                        req)
+   {
+      if (!nodeSessionSpeaks(bearer, req))
+         return std::nullopt;
+      return user;
    }
 
    /// THE ACCOUNT A REQUEST IS SERVED AS: the one its session names

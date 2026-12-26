@@ -648,47 +648,54 @@ main:has(#status:empty) .mark, main:has(#ways:not([hidden])) .mark { display: no
 
       // NO SESSION AT A HOST OF THE NODE'S OWN SERVICES
       // (gofractally/psibase#3386). The doors that set a host's session
-      // answer at every host that has a server, and so at the hosts of the
-      // node's own services (x-events, x-peers, x-usage, ...). No page
-      // there says who its visitor is by that cookie, and a browser sends
-      // a host's cookie with every request that a page of any app makes of
-      // the host. So no door sets one there. What stays answered at every
-      // host: the network-wide billing identity (`visitorOnly`), and
-      // taking a session away (a max age of 0, /common/end-session).
+      // answer at every host, and so at the hosts of the node's own
+      // services (x-events, x-peers, x-usage, ...). No page there says who
+      // its visitor is by that cookie, and a browser sends a host's cookie
+      // with every request that a page of any app makes of the host. So no
+      // door sets one there. What stays answered at every host: the
+      // network-wide billing identity (`visitorOnly`), and taking a
+      // session away (a max age of 0, /common/end-session).
       //
       // x-admin's host is left as it was: an account listed as an
       // administrator acts by that cookie there.
       //
-      // How this code knows where it answers, by two things that both have
-      // to hold. It runs as x-common only where x-http gave it a request
-      // for a host with a server registered on this node: a host of the
-      // chain is answered by the chain's own copy (common-api), whatever
-      // its account is named. And the host's first label begins with "x-",
-      // as the names of the node's services do: an app's host that an
-      // operator routes through x-proxy is answered here too, and is an
-      // app's host all the same. (The label as it is written, not an
-      // account's number turned back into a name: a name too long for a
-      // number is kept as a hash, which spells nothing.)
+      // HOW A HOST OF THE NODE'S SERVICES IS KNOWN: BY ITS NAME, in both
+      // copies of this code (x-common, with which the node answers the
+      // hosts it has a server for, and common-api, the chain's). The
+      // host's label under the network's name begins with "x-", which is
+      // how the node's services are named, and which the chain's account
+      // service reserves: it lets nobody but itself make an account so
+      // named (Accounts.cpp). Not by whether this node has a service of
+      // the name: where it has none (a service it has not installed; a
+      // name nobody has), x-http hands the request to the chain's HTTP
+      // service, the chain's copy answers /common/ at any well-formed
+      // name, and a session set there would wait for the service to be
+      // installed, or reach another node behind the same name that has
+      // it. And not by which copy runs: nothing here checks who called.
       //
-      // THE LETTERS. The host's service is found by the function x-http
-      // routes with (XHttp::getService), on the host as it came: a label
-      // in other letters (X-Events) is no account's name there, so x-http
-      // gives such a request to no service and it never comes here. What
-      // does come here is written as the service is named, and "x-" as
-      // written is the whole of the comparison.
+      // An app's host that an operator routes through x-proxy is answered
+      // by the node's copy too, and is an app's host all the same: its
+      // label does not begin with "x-". (The label as it is written, not
+      // an account's number turned back into a name: a name too long for
+      // a number is kept as a hash, which spells nothing.)
+      //
+      // THE LETTERS. x-http reads a host as it is written: a label in
+      // other letters (X-Events) is no account's name there, is given to
+      // no service, and never comes here. Should one come all the same,
+      // the prefix is taken in either case, and the one exception is
+      // "x-admin" as written.
       constexpr std::string_view noSessionWords =
           "No session is set at a host of the node's own services";
       bool takesNoSession(const HttpRequest& request)
       {
-         if (getReceiver() != XHttp::commonService)
+         std::string      root{to<XHttp>().rootHost(request.host)};
+         std::string_view host{request.host};
+         if (root.empty() || host.size() <= root.size() + 1 || !host.ends_with(root) ||
+             host[host.size() - root.size() - 1] != '.')
             return false;
-         std::string root{to<XHttp>().rootHost(request.host)};
-         auto        service = XHttp::getService(request.host, root);
-         if (service == AccountNumber{} || service == AccountNumber{"x-admin"})
-            return false;
-         std::string_view label{request.host};
-         label.remove_suffix(root.size() + 1);
-         return label.starts_with("x-");
+         auto label = host.substr(0, host.size() - root.size() - 1);
+         return label.size() >= 2 && (label[0] == 'x' || label[0] == 'X') && label[1] == '-' &&
+                label != "x-admin";
       }
 
       // How much may be in transit on one host at once, in characters of
