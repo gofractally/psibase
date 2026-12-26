@@ -47,10 +47,14 @@ and `404`). The fact goes with the request while its reply is kept back.
 - A service cannot set the header and is not shown that it will be added.
 - A `Bearer` challenge with an `error` parameter that a reply already carries is taken off first,
   whoever wrote it: a node-local service, or a server behind `x-proxy`.
+- Any other challenge stays. A client is sent one `WWW-Authenticate` header, so where the reply
+  carries one the sign joins its value, as one more challenge of the list:
+  `Basic realm="up", Bearer error="invalid_token"`.
 - The header is on no answer a cache may keep: not on a `304`, not with `ETag`, `Last-Modified`
   or `Expires`, not where `Cache-Control` lacks `no-store`. Where an answer has no
   `Cache-Control`, the header comes with `Cache-Control: no-store`.
-- Where the header is added, its name is added to `Access-Control-Expose-Headers`.
+- Where the header is added, its name is added to `Access-Control-Expose-Headers`: to the last
+  list the reply names, which is the one a client is sent, or as a list of its own.
 
 What counts as a token that was passed over, and what does not, is in
 [transact](transact.md#how-the-holder-of-a-token-is-told-that-it-was-passed-over).

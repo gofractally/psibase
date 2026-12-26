@@ -638,13 +638,16 @@ namespace SystemService
    /// not taken: ended with the account's authority, expired, given up,
    /// made for another host name, or signed by another key than this
    /// node's (each node signs with its own, so a token made by another
-   /// node that answers for the same name is one of these).
+   /// node that answers for the same name is one of these). The token
+   /// that names a browser nobody is signed in on is one too, where a
+   /// request carries it as a session: it has the form and is no session.
    ///
    /// WHAT DOES NOT: a value that is no token of this service at all
-   /// (other services take bearers of their own on the same header); the
-   /// visitor cookie and the id of a browser nobody is signed in on,
-   /// which are not sign-ins; a cookie that was not looked at because the
-   /// request's bearer was taken.
+   /// (other services take bearers of their own on the same header); what
+   /// the visitor cookie carries, and what the cookie of a browser nobody
+   /// is signed in on carries (`__Secure-ANON`), which are not sign-ins:
+   /// those two cookies are never spoken of; a cookie that was not looked
+   /// at because the request's bearer was taken.
    ///
    /// The two are told apart because they are not carried alike. A bearer
    /// was attached by the caller. A cookie is sent by a browser with what

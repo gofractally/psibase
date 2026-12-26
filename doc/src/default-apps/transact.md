@@ -110,6 +110,9 @@ taken as a session:
   next (https://github.com/gofractally/psibase/issues/3382), and its holder signs in again too;
 - a guest's token, by the same rule. (A change of an account's keys never ends a guest's token:
   it names no account.)
+- the token that names a browser nobody is signed in on (what the cookie `__Secure-ANON` holds),
+  where a request carries it as its bearer or in `__Host-SESSION`: it has the form, and it is no
+  session.
 
 **What is not said.**
 
@@ -117,8 +120,9 @@ taken as a session:
 - A value that has not the form: anything at all, the bearer of another service of the node (the
   file store's is hex, the admin's begins `padm.`), and a value of three parts whose middle part
   is not this service's token data.
-- The cookies that are no sign-in: `__Secure-VISITOR` (whom to bill) and `__Secure-ANON` (a
-  browser nobody is signed in on), ended or not.
+- What the cookies that are no sign-in carry: `__Secure-VISITOR` (whom to bill) and
+  `__Secure-ANON` (a browser nobody is signed in on), ended or not. Those two cookies are never
+  spoken of.
 - An ended cookie on a request that names another origin (an `Origin` header that is not the
   host's own). A browser sends a host's cookie with what a page of another origin asks of that
   host; such a cookie is not the visitor speaking, a good one names nobody there, and the answer
@@ -144,13 +148,15 @@ token.
 header and nowhere else, joining what the answer already names. Nobody can read an answer for
 that who could not read it before.
 
-**Which answers.** Every answer that leaves the node after the lookup: a chain service's, at once
+**Which answers.** Every answer that `x-http` sends after the lookup: a chain service's, at once
 or kept back (a pushed transaction that waits for its block is answered by another run than the
 one that read the token, and says it all the same); a node-local service's, on the `x-` hosts;
 the answer that opens a socket; `x-http`'s own redirect to the network's name and its own `404`.
 Not the two answers `x-http` gives before it asks whose the request is (a host name that is none
 of this node's; the redirect of a plain connection to `https`), and nothing on a node that is
-not yet part of a network, where no token is looked up.
+not yet part of a network, where no token is looked up. And not what the node program answers
+itself, in no service's name: its `500` where the run that serves a request fails, and what it
+answers under `/native/` on the admin's host (`x-admin`).
 
 A reply that already carries a `Bearer` challenge with an `error` parameter in
 `WWW-Authenticate` has that header taken off before the answer is sent, whoever wrote it: a
@@ -197,9 +203,15 @@ in again and asks again on the same socket.
 headers and cookies off a request before any service is asked (`stripAuthenticationHeaders`)
 and tells the service the account instead. `/common/...` on every host is answered by
 `common-api`, never by the host's own service. So the doors that take a token as a VALUE are
-`common-api`'s, and each asks the same lookup of it: at `/common/set-host-cookie` a token that
-has ended is refused as any value that is no session (`403`, "Not a session of this network",
-for the cookie `SESSION` with a max age above 0). Removing that cookie needs no session.
+`common-api`'s. Two of them ask the same lookup of it before they set anything. At
+`/common/set-host-cookie` a token that has ended is refused as any value that is no session
+(`403`, "Not a session of this network", for the cookie `SESSION` with a max age above 0). At
+`/common/enter`, where the form switches the account a host is entered as (`mode=switch`), it is
+refused as any value that is no account's session (`403`, "Not an account's session"). The other
+forms posted to `/common/enter`, and `/common/accept-session`, ask nothing: they set the cookies
+from any value that has a token's form. A token that has ended signs nobody in that way, since
+the cookie is looked up at every request that carries it afterwards. Removing the session cookie
+needs no session.
 
 **What moves the number.** The rule of thumb: whatever makes a NEW sign-in under the old keys
 refused also ends the sign-ins made before.
