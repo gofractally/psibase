@@ -1064,6 +1064,7 @@ version = "0.29.0"
 dependencies = [
  "ethbridge",
  "ethrelay",
+ "ethrelay-core",
  "psibase",
  "psibase_macros",
  "psibase_service",
@@ -1100,15 +1101,24 @@ dependencies = [
 name = "ethereum-client-plugin"
 version = "0.29.0"
 dependencies = [
+ "anyhow",
+ "bip32",
  "ethbridge",
+ "ethbridge-core",
  "ethereum-client-api",
+ "ethrelay-client-api",
  "ethrelay-core",
+ "hex",
+ "hmac",
+ "k256",
  "psibase",
  "psibase_client_plugin",
  "psio",
  "psio-pql-macros",
+ "secp256k1 0.29.100",
  "serde",
  "serde_json",
+ "sha2",
  "tokens-client-api",
 ]
 
@@ -1123,6 +1133,14 @@ dependencies = [
  "psio",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "ethrelay-client-api"
+version = "0.29.0"
+dependencies = [
+ "psibase_client_plugin",
+ "psio",
 ]
 
 [[package]]

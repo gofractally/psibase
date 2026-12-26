@@ -1,0 +1,1 @@
+query($token: Int) { hasPermission(token: $token) { read deposit } }

@@ -1,8 +1,9 @@
 # The block header with `trxHash` and `previousDelta`
 
 Two changes to a block's header were built apart and are one definition
-here: block sections (`block-sections.md`: `trxHash` in place of the
-Merkle root of transactions, the body in three sections, the stored block)
+here: block sections (`block-sections.md`: `trxHash`, over a tree of the
+body and a hash of the proofs, in place of the Merkle root of
+transactions, the body in three sections, the stored block)
 and state deltas (`state-deltas.md`: `previousDelta`, the canonical bytes,
 merging). This file is what the two have in common: the header, the id,
 where a header is held and in which bytes, what the C++ node has to build,
@@ -52,8 +53,9 @@ StateDeltaRef {          // a fixed struct of 40 bytes (definitionWillNotChange)
    order they had: 152 bytes of fixed part (156 while `time` was 8
    bytes; it is 4 since gofractally/psibase#2581). `trxHash` is where
    `trxMerkleRoot` was (bytes 88 to 120 of the fixed part) and as long.
-2. `trxHash = SHA-256(executionHash ‖ proofHash)`, 64 bytes hashed
-   (`block-sections.md`, section 2).
+2. `trxHash = SHA-256(executionRoot ‖ proofHash)`: the root of the tree
+   over the block's leaves (no bytes, 32 or 16), then the proof hash, so
+   32, 64 or 48 bytes hashed (`block-sections.md`, section 2).
 3. `previousDelta` names the state delta of the block before
    (`state-deltas.md`, sections 1 and 4): absent in a chain's first block
    (block 2), present in every other block of a node that has state
@@ -239,8 +241,8 @@ taken over; **received** is a slice of the bytes that came.
 | `execute` of a block the fork database holds (`ForkDb::execute_block`) | the id of the block's state | **received**: the state made at insert, whose id is of the bytes that came, is the one executed; the id the executor computes from the header it built is compared with it. The free function `execute_block` (replay, tests) and `create_snapshot.rs` take the id of a header this node holds as a value: REMAINS a repack, of a header that was held to L3 when it came in | (inside) |
 | The head of a state a joiner made from a delta or a set (`state_deltas.rs`: `apply_block_deltas`, `apply_set`) | the id the applied status row gives its head, held against the id of the head's header | **received**: the header's bytes as they lie in the status row that was applied (`packed_status_head`), and `packed_header_block_id` of them; bytes that are not exactly a header's are refused with the same text ("the state's head has another id than its header"). WAS a repack (`block_id` of the header read from the row) | the status row is read with a reader that skips; its head's header is held to L3 by the id check |
 | A snapshot file (`load_snapshot.rs`) | ids of the blocks in it; the state signature | REMAINS a repack, equal by L3 | each block, the `StateChecksum`, each `StateSignature`, the `BlockConfirm` |
-| A transaction (`transaction_id`; `trxHash`'s leaves; the proofs over it) | the transaction id, the leaves of `trxHash`, what its signatures are over | **received**, always was: the carried bytes of `Nested<Transaction>` | the lists around the transactions; the inside of one by `Nested`'s own validation |
-| `trxHash`, the part of commits, of a block that is received (`ForkDb::insert`: `received_body_matches_header`, R7) | the digest of `deltaCommits` | **received**: the part's bytes as they lie in the block's bytes (`packed_block_parts`). WAS a repack. When a block is executed without that check having been made on these very bytes (a block read from the block log; `block_context.rs`), the commits are packed again: REMAINS a repack, of a row held to L3 when it was read | the list of commits |
+| A transaction (`transaction_id`; its leaf of the tree under `trxHash`; the proofs over it) | the transaction id, the leaf (which is over the id), what its signatures are over | **received**, always was: the carried bytes of `Nested<Transaction>` | the lists around the transactions; the inside of one by `Nested`'s own validation |
+| `trxHash`, the part of commits, of a block that is received (`ForkDb::insert`: `received_body_matches_header`, R7) | the leaf of `deltaCommits` in the tree | **received**: the part's bytes as they lie in the block's bytes (`packed_block_parts`). WAS a repack. When a block is executed without that check having been made on these very bytes (a block read from the block log; `block_context.rs`), the commits are packed again: REMAINS a repack, of a row held to L3 when it was read | the list of commits |
 | Signed peer messages (prepare, commit, view change, confirm, leave: `node.rs` `check_signature`; `SignedMessage::unpack`) | the signature of the sender | **received**, always was: the type byte and the message's bytes as carried (`data`) | the frame in the serializer, and `data` where the message is read (`SignedMessage::unpack`). WAS a reader that skips for `data`: a prepare with a place no node knows verified as a message over its bytes as carried, and could not verify again inside a `BlockConfirm`, where the message is packed from its members (D3) |
 | `auxConsensusData` (`bft.rs`, `snapshot.rs`, `load_snapshot.rs`), stored in the block's data row and record 96 | the producers' signatures inside it | a derived form, D3 | the `BlockConfirm`. WAS a reader that skips; the bytes were stored as they came |
 | `DeltaCommit` (48) and a block's commits | the producer's signature | a derived form, D2. Nothing is hashed from a commit's packing except the `trxHash` part above | the message; the list in a block |
@@ -261,7 +263,7 @@ packing enters it.
 | D4 | The id of a block that came as parts (message 47) | The parts come compressed; the header's bytes in the row ARE the header's, and the id is taken from them once the row is stored. On receipt the node inflates the parts and packs the `SignedBlock` once, and from then on that is the block's bytes |
 | D5 | What a state signature signs: SHA-256 of the packing of `StateSignatureInfo` (a prefix and the `StateChecksum`'s two hashes, fixed size) | Joins a domain prefix and members; the object has no variable part |
 | D6 | What a block signature signs: the packing of `BlockSignatureInfo` (a prefix and the block id) | The same |
-| D7 | `trxHash` (`block-sections.md`): hashes of the parts, each over its list packed | A block's parts come as separate compressed parts or inside one `SignedBlock`; the digest is defined over each list's packing. Its leaves for transactions are the carried bytes |
+| D7 | `trxHash` (`block-sections.md`, section 2): the root of a tree with a leaf for each transaction and for each section after the proofs, and a hash over the proofs | A block's parts come as separate compressed parts or inside one `SignedBlock`; a transaction's leaf is over its id (of the carried bytes) and its subjective data as a list, a section's leaf over the section's bytes, the proof hash over each transaction's proofs as a list |
 
 **What remains a repack** (the rows above that say REMAINS): L3 makes
 each equal to the received bytes, so no id or digest can differ today.
@@ -523,9 +525,11 @@ In the order a received block meets them:
    (`execute_checked_block_state`): on a node that has state deltas, the
    header's `previousDelta` is compared with the node's own delta of the
    block before (`state-deltas.md`, section 1, rule 5), and the block is
-   refused if they differ. The body is not hashed a second time.
+   refused if they differ. The tree of the body is not made a second
+   time.
 3. A producer sets `previousDelta` when it starts the block and `trxHash`
-   when it finishes it.
+   when it finishes it. The tree under `trxHash` is started with the
+   block, on the header's `previous`.
 
 A node without proofs sections (`block-proofs = none`) makes and checks
 state deltas as any node does: no proof is read by a transaction, so the
@@ -560,7 +564,8 @@ One list; the section named has the rule and its vectors.
 **Block sections (`block-sections.md`).**
 
 - `Block`: `transactions`, `subjectiveData`, `proofHash`, `proofs`
-  (section 1); `executionHash`, `proofHash`, `trxHash` (section 2); the
+  (section 1); the tree, `executionRoot`, `proofHash`, `trxHash` and a
+  path (section 2); the
   checks R1 to R7 (section 9), R7 at arrival.
 - `InitMessage` version 2 with `proofs` and `compressed` (section 4), and
   what is sent to whom; a node without proofs never signs (section 5).
@@ -767,7 +772,7 @@ requests, the root service's `endBlock` and the removal of erased rows.
 1. The join happens when the block is closed, before anything of the
    header is decided.
 2. After the join, in this order: the record of failed events is known
-   (M2); `executionHash` and `trxHash` are finished (M3);
+   (M2); its leaf is fed to the tree and `trxHash` is finished (M3);
    `eventMerkleRoot` is set; the id is computed; the block is signed.
 3. The writes of the index threads enter the block's write log after the
    join and before the block's delta is closed (M5).
@@ -814,29 +819,32 @@ Block {
 
 ### M3. What in the header commits to it
 
-`executionHash` (`block-sections.md`, section 2) covers the section.
-With `F` the bytes of `failedEvents`:
+The tree under `trxHash` (`block-sections.md`, section 2) has a leaf for
+the section. With `F` the bytes of `failedEvents`:
 
 ```
-executionHash = SHA-256(
-    for i in 0 .. n-1:  le32(length of T[i])  T[i]  list(S[i])
-    then, if failedEvents is present:  ff ff ff ff  le32(length of F)  F
-)
-proofHash = SHA-256( for i in 0 .. n-1:  list(P[i]) )        // unchanged
-trxHash   = SHA-256( executionHash  proofHash )              // unchanged
+the section's leaf = SHA-256( 02 ‖ F )
 ```
 
-1. With the section absent nothing is added: `executionHash`, `trxHash`
+It comes after the leaf of the last transaction, and before the leaf of
+`deltaCommits` where the block has commits
+(`delta-set-attestation.md`, section 9). `proofHash` and the way
+`trxHash` is made of the root and `proofHash` are as for any block.
+
+1. With the section absent there is no such leaf: the root, `trxHash`
    and the id are those of the block without index requests.
-2. The four bytes `ff ff ff ff` stand where the length of a further
-   transaction would stand. No transaction is 4,294,967,295 bytes long (a
-   block is at most 16 MiB), so no body with the section hashes the bytes
-   of a body without it.
-3. The hash is still fed in order. A producer feeds each transaction as
-   it joins the block and feeds the section once, after the join (M1).
-4. `proofHash` does not cover the section. The section is needed to
+2. A section that is there has its leaf, even if the record has no
+   bytes.
+3. The leaf's first byte is `02`. A transaction's leaf hashes a first
+   byte `00` and a node `01`, so the section is not taken for a
+   transaction, and no body with the section has the tree of a body
+   without it.
+4. The tree is still fed in order. A producer feeds each transaction's
+   leaf as the transaction joins the block and feeds the section's leaf
+   once, after the join (M1).
+5. `proofHash` does not cover the section. The section is needed to
    compute the state, the proofs are not.
-5. The header has no new member.
+6. The header has no new member.
 
 ### M4. Where the section is held, sent and checked
 
@@ -881,14 +889,14 @@ The order of the checks, for a block a node is given:
 
 | When | Check | Refused with |
 |---|---|---|
-| Arrival (R7, step 3) | `executionHash` is computed with the section as M3 says, and `trxHash` must be the header's | `block body does not match trxHash` |
+| Arrival (R7, step 3) | The tree is made with the section's leaf as M3 says, and `trxHash` must be the header's | `block body does not match trxHash` |
 | Before the block's first transaction runs | The section, if present, is a valid record: the one record of what it says (INDEX-THREADS.md, `unpack_record`) | `the block's record of failed events is not valid` |
 | At the join | The record's count is the number of index requests the block made; an absent section on a block where an index request failed here, a marked request that was indexed here, an unmarked request that failed here, and a marked request of the thread that cannot fail each refuse the block | `the block's record of failed events does not match its index requests`, or the index thread's own message |
 | After the join | The header the node built (with `eventMerkleRoot`) must have the block's id | as before |
 
-A node does not hash the body twice (R7): the hash checked at arrival
-covers the section, and execution holds the node's own failures to the
-section.
+A node does not make the tree twice (R7): the tree checked at arrival
+has the section's leaf, and execution holds the node's own failures to
+the section.
 
 ### M5. The events databases are state like any other
 

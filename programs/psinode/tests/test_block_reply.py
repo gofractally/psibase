@@ -8,7 +8,15 @@
 # no `after`, no Psibase-At-Least-Block and no second try.
 #
 # On the node that produces the block, and on a node that is sent it.
+#
+# The same reply carries the proof that the transaction is in that block
+# (gofractally/psibase#3278; PUSH-LEVELS.md, "The proof"). It is checked
+# here by a reader of its own, written from the issue's text, against the
+# block's id as the NEXT block's header names it. The follower stores its
+# blocks from the bytes it was sent, so both ways a row is written are
+# read by the service.
 
+from hashlib import sha256
 from predicates import *
 from psibase import Transaction, Action
 from psinode import push_reply_trace
@@ -21,6 +29,57 @@ import unittest
 NUM = 'Psibase-Block'
 ID = 'Psibase-Block-Id'
 ROUNDS = 20
+
+def le32(n):
+    return n.to_bytes(4, 'little')
+
+def path_steps(index, count):
+    '''The nodes over leaf `index` of a tree of `count` leaves, from the
+    leaf up: (level, index of the node, whether the leaf's side is the
+    left, the length of the other side). The tree of RFC 6962: a node
+    over the leaves [a, b) splits at the largest power of two below b - a.'''
+    def below(a, b):
+        if b - a == 1:
+            return []
+        k = 1
+        level = 1
+        while k * 2 < b - a:
+            k *= 2
+            level += 1
+        if index < a + k:
+            return below(a, a + k) + [(level, a >> level, True, 32 if b - (a + k) == 1 else 16)]
+        return below(a + k, b) + [(level, a >> level, False, 32 if k == 1 else 16)]
+    return below(0, count)
+
+def proven_block(tx_id, proof):
+    '''The id of the block `proof` shows the transaction to be in, or
+    None. `proof` is the reply's member as JSON: bytes are hex.'''
+    header = bytes.fromhex(proof['header'])
+    # The members before the header's optional ones lie at fixed places:
+    # four bytes of length, then previous (32), blockNum (4), time (8),
+    # producer (8), term (4), commitNum (4), consensusState (32), trxHash
+    previous = header[4:36]
+    number = int.from_bytes(header[36:40], 'little')
+    trx_hash = header[92:124]
+    items = [bytes.fromhex(item) for item in proof['subjective']]
+    listed = le32(len(items)) + b''.join(le32(len(item)) + item for item in items)
+    value = sha256(b'\x00' + tx_id + sha256(listed).digest()).digest()
+    siblings = bytes.fromhex(proof['siblings'])
+    if proof['place'] >= proof['leaves']:
+        return None
+    at = 0
+    for (level, index, left, size) in path_steps(proof['place'], proof['leaves']):
+        other = siblings[at:at + size]
+        if len(other) != size:
+            return None
+        at += size
+        (a, b) = (value, other) if left else (other, value)
+        value = sha256(b'\x01' + previous + le32(level) + le32(index) + a + b).digest()[:16]
+    if at != len(siblings):
+        return None
+    if sha256(value + bytes.fromhex(proof['proofHash'])).digest() != trx_hash:
+        return None
+    return (number, (number.to_bytes(4, 'big') + sha256(header).digest()[4:]).hex())
 
 class TestBlockReply(unittest.TestCase):
     @testutil.psinode_test
@@ -35,13 +94,17 @@ class TestBlockReply(unittest.TestCase):
             asker = node.new_api()
             self.exists(asker, 'root')
             waited = []
+            proved = 0
             for i in range(ROUNDS):
                 # anywhere in the block interval
                 time.sleep(random.uniform(0, 1))
                 name = 'inblock%s%s' % (which[0], chr(ord('a') + i))
-                packed = node.pack_signed_transaction(Transaction(node.get_tapos(), actions=[
+                trx = Transaction(node.get_tapos(), actions=[
                     Action('root', 'accounts', 'newAccount', {'name': name, 'authService': 'auth-any', 'mode': 2})],
-                    claims=[]), [])
+                    claims=[])
+                # (its id: the hash of the bytes that are signed)
+                tx_id = sha256(node.pack_transaction(trx)).digest()
+                packed = node.pack_signed_transaction(trx, [])
                 if node is a:
                     answer = self.push_then_ask(node, asker, name, packed)
                 else:
@@ -78,8 +141,21 @@ class TestBlockReply(unittest.TestCase):
                 # which is the block the chain has at that number
                 header = self.header_after(node, block['number'])
                 self.assertEqual(header['previous'].lower(), block['id'])
-            print('%s: %d pushes answered at the level block, each read by a query sent on receipt; the reply came after %.2f to %.2f s'
-                  % (which, ROUNDS, min(waited), max(waited)))
+                # The reply proves it: the proof folds to the header's
+                # trxHash, and the header's hash is that block's id
+                self.assertEqual(body['id'], tx_id.hex())
+                proof = body.get('proof')
+                self.assertIsNotNone(proof, '%s, %s: the reply at the level block has no proof' % (which, name))
+                self.assertEqual(proven_block(tx_id, proof), (block['number'], block['id']))
+                # and not another transaction, another place, or other costs
+                other = bytes([tx_id[0] ^ 1]) + tx_id[1:]
+                self.assertIsNone(proven_block(other, proof))
+                self.assertIsNone(proven_block(tx_id, dict(proof, place=proof['place'] + 1)))
+                self.assertIsNone(proven_block(tx_id, dict(proof, subjective=proof['subjective'] + ['00'])))
+                self.assertIsNone(proven_block(tx_id, dict(proof, proofHash='00' * 32)))
+                proved += 1
+            print('%s: %d pushes answered at the level block, each read by a query sent on receipt; the reply came after %.2f to %.2f s; %d proofs checked'
+                  % (which, ROUNDS, min(waited), max(waited), proved))
 
     def push_then_ask(self, node, asker, name, packed):
         '''Pushes at the level block and, on receipt of the reply, asks for

@@ -11,8 +11,13 @@
 //! What it is not: there is no consensus (nobody attests to these blocks;
 //! the relay's TEST beacon chain is wrapped around them), no withdrawals and
 //! no network.
+//!
+//! A transaction somebody else signed is taken too ([`Chain::mine_raw`]:
+//! the bytes a node is sent, read by [`decode`]), and a call is run without
+//! being kept ([`Chain::simulate`]): what the development node
+//! (`offchain/devnode`) serves. Neither is used in making the test evidence.
 use crate::{rlp, trie};
-use k256::ecdsa::SigningKey;
+use k256::ecdsa::{RecoveryId, Signature, SigningKey, VerifyingKey};
 use revm::{
     context::{BlockEnv, TxEnv},
     context_interface::result::{ExecutionResult, Output},
@@ -215,17 +220,10 @@ impl Chain {
             let nonce = self.nonce(tx.from.address);
             let raw = sign(self.chain_id, nonce, &tx);
             let chain_id = self.chain_id;
-            let mut evm = Context::mainnet()
-                .with_db(&mut self.db)
-                .modify_cfg_chained(|cfg| {
-                    cfg.chain_id = chain_id;
-                    cfg.set_spec_and_mainnet_gas_params(SpecId::SHANGHAI);
-                })
-                .with_block(block.clone())
-                .build_mainnet();
             assert!(gas + tx.gas <= BLOCK_GAS, "the block is full");
-            let result = evm
-                .transact_commit(
+            let result = self
+                .transact(
+                    &block,
                     TxEnv::builder()
                         .tx_type(Some(2))
                         .caller(tx.from.address)
@@ -249,15 +247,101 @@ impl Chain {
         self.head()
     }
 
-    /// What a call of `to` by `from` returns now, or the data of its revert.
-    /// Nothing is kept, and no fee is asked.
-    pub fn call(
+    /// Runs one transaction in the EVM and keeps what it changed. `Err`: it
+    /// is not valid (a nonce that is not the sender's next, a fee it cannot
+    /// pay or that is under the block's, more gas than a block has), in the
+    /// EVM's words; nothing was changed.
+    fn transact(&mut self, block: &BlockEnv, tx: TxEnv) -> Result<ExecutionResult, String> {
+        let chain_id = self.chain_id;
+        let mut evm = Context::mainnet()
+            .with_db(&mut self.db)
+            .modify_cfg_chained(|cfg| {
+                cfg.chain_id = chain_id;
+                cfg.set_spec_and_mainnet_gas_params(SpecId::SHANGHAI);
+            })
+            .with_block(block.clone())
+            .build_mainnet();
+        evm.transact_commit(tx).map_err(|e| e.to_string())
+    }
+
+    /// Runs ONE TRANSACTION SOMEBODY ELSE SIGNED (`raw`: the bytes a node is
+    /// sent, an EIP-1559 transaction) in a new block at `timestamp`, with
+    /// the fees it offers. `Err`: it cannot be read ([`decode`]) or is not
+    /// valid, in words; no block was made. A transaction that reverts is in
+    /// the block, with a failed receipt.
+    pub fn mine_raw(&mut self, timestamp: u64, raw: &[u8]) -> Result<&Block, String> {
+        let tx = decode(raw)?;
+        let parent = self.head();
+        if timestamp <= parent.timestamp {
+            return Err("a block is later than its parent".to_string());
+        }
+        if tx.chain_id != self.chain_id {
+            return Err(format!(
+                "the transaction is for chain {}, and this is chain {}",
+                tx.chain_id, self.chain_id
+            ));
+        }
+        if tx.gas > BLOCK_GAS {
+            return Err("the transaction asks for more gas than a block has".to_string());
+        }
+        // The EVM here counts a fee in 128 bits; no real fee is near that.
+        let fee = |fee: U256| u128::try_from(fee).map_err(|_| "the fee offered is beyond counting");
+        let (tip, max_fee) = (fee(tx.tip)?, fee(tx.max_fee)?);
+        let (number, parent_hash) = (parent.number + 1, parent.hash);
+        let base_fee = next_base_fee(parent.gas_used, parent.base_fee);
+        let block = self.env(number, timestamp, base_fee);
+        let result = self.transact(
+            &block,
+            TxEnv::builder()
+                .tx_type(Some(2))
+                .caller(tx.from)
+                .kind(tx.to.map_or(TxKind::Create, TxKind::Call))
+                .value(tx.value)
+                .data(Bytes::from(tx.data.clone()))
+                .nonce(tx.nonce)
+                .chain_id(Some(tx.chain_id))
+                .gas_limit(tx.gas)
+                .max_fee_per_gas(max_fee)
+                .gas_priority_fee(Some(tip))
+                .build()
+                .map_err(|e| format!("{e:?}"))?,
+        )?;
+        let receipts = vec![receipt(tx.hash, &result, result.tx_gas_used())];
+        self.seal(
+            number,
+            timestamp,
+            parent_hash,
+            base_fee,
+            vec![raw.to_vec()],
+            receipts,
+        );
+        Ok(self.head())
+    }
+
+    /// What a transaction of `from` (to `to`, or creating a contract) would
+    /// do now: run on a copy, with all of a block's gas and no fee asked.
+    /// Nothing is kept. `Err`: it cannot be run at all (more is sent than
+    /// `from` has), in the EVM's words.
+    pub fn simulate(
         &self,
         from: Address,
-        to: Address,
+        to: Option<Address>,
         value: U256,
         data: Vec<u8>,
-    ) -> Result<Vec<u8>, Vec<u8>> {
+    ) -> Result<ExecutionResult, String> {
+        self.simulate_with(from, to, value, data, BLOCK_GAS)
+    }
+
+    /// [`Chain::simulate`], with `gas` as the transaction's limit: what it
+    /// would do if it brought that much and no more.
+    pub fn simulate_with(
+        &self,
+        from: Address,
+        to: Option<Address>,
+        value: U256,
+        data: Vec<u8>,
+        gas: u64,
+    ) -> Result<ExecutionResult, String> {
         let head = self.head();
         let (mut db, chain_id) = (self.db.clone(), self.chain_id);
         let mut evm = Context::mainnet()
@@ -268,25 +352,39 @@ impl Chain {
             })
             .with_block(self.env(head.number + 1, head.timestamp + 12, 0))
             .build_mainnet();
-        let result = evm
+        Ok(evm
             .transact(
                 TxEnv::builder()
                     .tx_type(Some(2))
                     .caller(from)
-                    .kind(TxKind::Call(to))
+                    .kind(to.map_or(TxKind::Create, TxKind::Call))
                     .value(value)
                     .data(Bytes::from(data))
                     .nonce(self.nonce(from))
                     .chain_id(Some(chain_id))
-                    .gas_limit(BLOCK_GAS)
+                    .gas_limit(gas)
                     .max_fee_per_gas(0)
                     .gas_priority_fee(Some(0))
                     .build()
-                    .unwrap(),
+                    .map_err(|e| format!("{e:?}"))?,
             )
+            .map_err(|e| e.to_string())?
+            .result)
+    }
+
+    /// What a call of `to` by `from` returns now, or the data of its revert.
+    /// Nothing is kept, and no fee is asked.
+    pub fn call(
+        &self,
+        from: Address,
+        to: Address,
+        value: U256,
+        data: Vec<u8>,
+    ) -> Result<Vec<u8>, Vec<u8>> {
+        match self
+            .simulate(from, Some(to), value, data)
             .expect("a call that can run")
-            .result;
-        match result {
+        {
             ExecutionResult::Success { output, .. } => Ok(output.into_data().to_vec()),
             ExecutionResult::Revert { output, .. } => Err(output.to_vec()),
             ExecutionResult::Halt { .. } => Err(vec![]),
@@ -455,7 +553,7 @@ impl Chain {
 }
 
 /// EIP-1559: a block's base fee, from its parent's gas and base fee.
-fn next_base_fee(parent_gas_used: u64, parent_base_fee: u64) -> u64 {
+pub fn next_base_fee(parent_gas_used: u64, parent_base_fee: u64) -> u64 {
     let (used, base, target) = (
         u128::from(parent_gas_used),
         u128::from(parent_base_fee),
@@ -469,8 +567,119 @@ fn next_base_fee(parent_gas_used: u64, parent_base_fee: u64) -> u64 {
     next as u64
 }
 
+/// A signed EIP-1559 transaction, read: who signed it, and what it says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Signed {
+    /// Who signed it: recovered from its signature.
+    pub from: Address,
+    pub chain_id: u64,
+    pub nonce: u64,
+    /// The most it pays a gas beyond the block's base fee, in wei.
+    pub tip: U256,
+    /// The most it pays a gas in all, in wei.
+    pub max_fee: U256,
+    pub gas: u64,
+    /// None: it creates a contract.
+    pub to: Option<Address>,
+    pub value: U256,
+    pub data: Vec<u8>,
+    /// Its signature: the parity of the point's y (0 or 1), r and s.
+    pub parity: u8,
+    pub r: U256,
+    pub s: U256,
+    /// Its hash: the keccak-256 of its bytes.
+    pub hash: B256,
+}
+
+/// Reads a signed EIP-1559 transaction as a node is sent it: the type `02`
+/// and the RLP of its twelve fields. `Err`: why it is not one, in words (a
+/// type other than 2, a number written with a leading zero, an access list
+/// that is not empty, a signature with a high `s` or of no key).
+pub fn decode(raw: &[u8]) -> Result<Signed, String> {
+    use alloy_rlp::Header;
+    /// The next field, a byte string.
+    fn item<'a>(fields: &mut &'a [u8], what: &str) -> Result<&'a [u8], String> {
+        Header::decode_bytes(fields, false).map_err(|e| format!("{what}: {e}"))
+    }
+    fn number(bytes: &[u8], what: &str) -> Result<U256, String> {
+        if bytes.first() == Some(&0) || bytes.len() > 32 {
+            return Err(format!("{what} is not a number as RLP writes one"));
+        }
+        Ok(U256::from_be_slice(bytes))
+    }
+    fn small<T: TryFrom<U256>>(bytes: &[u8], what: &str) -> Result<T, String> {
+        T::try_from(number(bytes, what)?).map_err(|_| format!("{what} is too large"))
+    }
+    let Some((&2, mut body)) = raw.split_first() else {
+        return Err("not an EIP-1559 transaction (its first byte is not 02)".to_string());
+    };
+    let bad = |e: alloy_rlp::Error| format!("the transaction's encoding: {e}");
+    let whole = Header::decode_bytes(&mut body, true).map_err(bad)?;
+    if !body.is_empty() {
+        return Err("bytes follow the transaction".to_string());
+    }
+    let mut fields = whole;
+    let chain_id: u64 = small(item(&mut fields, "the chain id")?, "the chain id")?;
+    let nonce: u64 = small(item(&mut fields, "the nonce")?, "the nonce")?;
+    let tip = number(item(&mut fields, "the tip")?, "the tip")?;
+    let max_fee = number(item(&mut fields, "the fee")?, "the fee")?;
+    let gas: u64 = small(item(&mut fields, "the gas")?, "the gas")?;
+    let to = match item(&mut fields, "the recipient")? {
+        [] => None,
+        to if to.len() == 20 => Some(Address::from_slice(to)),
+        _ => return Err("the recipient is not an address".to_string()),
+    };
+    let value = number(item(&mut fields, "the value")?, "the value")?;
+    let data = item(&mut fields, "the data")?.to_vec();
+    let access = Header::decode_bytes(&mut fields, true).map_err(bad)?;
+    if !access.is_empty() {
+        return Err("a transaction with an access list is not taken here".to_string());
+    }
+    // What was signed: the type and the list of the nine fields so far.
+    let unsigned = &whole[..whole.len() - fields.len()];
+    let parity: u8 = small(item(&mut fields, "the parity")?, "the signature's parity")?;
+    let r = number(item(&mut fields, "the signature")?, "the signature")?;
+    let s = number(item(&mut fields, "the signature")?, "the signature")?;
+    if !fields.is_empty() {
+        return Err("the transaction has more than twelve fields".to_string());
+    }
+    let mut signed = vec![2];
+    Header {
+        list: true,
+        payload_length: unsigned.len(),
+    }
+    .encode(&mut signed);
+    signed.extend_from_slice(unsigned);
+    let signature = Signature::from_scalars(r.to_be_bytes::<32>(), s.to_be_bytes::<32>())
+        .map_err(|_| "the signature is not one".to_string())?;
+    if signature.normalize_s().is_some() {
+        return Err("the signature's s is in the upper half (EIP-2)".to_string());
+    }
+    let id = RecoveryId::from_byte(parity)
+        .filter(|_| parity < 2)
+        .ok_or("the signature's parity is 0 or 1")?;
+    let key = VerifyingKey::recover_from_prehash(keccak256(&signed).as_slice(), &signature, id)
+        .map_err(|_| "the signature is of no key".to_string())?;
+    let point = key.to_encoded_point(false);
+    Ok(Signed {
+        from: Address::from_slice(&keccak256(&point.as_bytes()[1..])[12..]),
+        chain_id,
+        nonce,
+        tip,
+        max_fee,
+        gas,
+        to,
+        value,
+        data,
+        parity,
+        r,
+        s,
+        hash: keccak256(raw),
+    })
+}
+
 /// The signed EIP-1559 transaction, as a block's body holds it.
-fn sign(chain_id: u64, nonce: u64, tx: &Tx) -> Vec<u8> {
+pub fn sign(chain_id: u64, nonce: u64, tx: &Tx) -> Vec<u8> {
     let mut fields = vec![
         rlp::uint(chain_id),
         rlp::uint(nonce),

@@ -27,6 +27,14 @@ use std::str::FromStr;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::mpsc;
 
+/// What `view` asked of the client is put with what the terminal's other
+/// views asked: one ask of each view, its last (so a view that asks over
+/// and over takes no more room than one that asks once).
+fn asked_by(asked: &mut Vec<(String, String)>, view: &str, what: String) {
+    asked.retain(|(asker, _)| asker != view);
+    asked.push((view.to_string(), what));
+}
+
 /// A file the user named to a view, read for it: a plain file, at most
 /// `term::MAX_FILE` bytes. `~/` is the user's home.
 fn read_user_file(path: &str) -> Result<Vec<u8>> {
@@ -1244,10 +1252,13 @@ pub struct Terminal {
     pub hints: HashMap<String, String>,
     /// The view that said it is done, until the terminal acts on it.
     pub view_done: Option<String>,
-    /// A view asked for an app to be opened, or for the client's sign-in
-    /// screen (with the app to open afterwards): until the terminal acts.
-    pub open_request: Option<String>,
-    pub sign_in_request: Option<String>,
+    /// Views asked for an app to be opened, or for the client's sign-in
+    /// screen (with the app to open afterwards): each view that asked,
+    /// with what it asked for last, until the terminal next settles. The
+    /// terminal hears at most one of them and drops the rest
+    /// (`tui::App::heard`).
+    pub open_asked: Vec<(String, String)>,
+    pub sign_in_asked: Vec<(String, String)>,
     /// The apps the terminal can open, and those it has opened: what a
     /// view is told when it asks (`apps`). The terminal keeps them.
     pub listed: Vec<String>,
@@ -3065,8 +3076,10 @@ impl Driver {
                 return Ok(psio::to_pssz(&entries));
             }
             "open" => {
+                // (WHO asked is kept with it: the terminal hears one view.
+                // The answer is the same whether it will be heard or not.)
                 if let Ok(a) = psio::from_pssz::<screen::open>(body) {
-                    terminal.open_request = Some(a.app);
+                    asked_by(&mut terminal.open_asked, app, a.app);
                 }
                 return Ok(vec![]);
             }
@@ -3074,7 +3087,7 @@ impl Driver {
                 let then = psio::from_pssz::<screen::sign_in>(body)
                     .map(|a| a.then)
                     .unwrap_or_default();
-                terminal.sign_in_request = Some(then);
+                asked_by(&mut terminal.sign_in_asked, app, then);
                 return Ok(vec![]);
             }
             "switch_to" | "sign_out" => {

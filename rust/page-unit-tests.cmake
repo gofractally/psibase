@@ -6,6 +6,8 @@
 # All of them passed on the gate machine at f4f4d366e5 (19 Dec) before they
 # were entered here. A page whose tests need a built module finds it where the
 # build leaves it, as the entries before these do: they run after the build.
+# (Ex-ui-tests came with its package on 20 Dec: it passed by this command on
+# the machine it was written on, and needs no built module.)
 #
 # PAGE_UNIT_TESTS_PACKAGES: the `packages` folder (set by rust/CMakeLists.txt).
 
@@ -40,6 +42,7 @@ add_page_unit_tests(Chat-ui-tests          user/Chat/ui)
 add_page_unit_tests(Cli-ui-tests           user/Cli/ui)
 add_page_unit_tests(Config-ui-tests        user/Config/ui)
 add_page_unit_tests(Escrow-ui-tests        user/Escrow/ui)
+add_page_unit_tests(Ex-ui-tests            user/Ex/ui)
 add_page_unit_tests(Forum-ui-tests         user/Forum/ui)
 add_page_unit_tests(Invite-ui-tests        user/Invite/ui)
 add_page_unit_tests(Ipfs-ui-tests          user/Ipfs/ui)

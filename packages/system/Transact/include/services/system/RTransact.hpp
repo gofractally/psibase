@@ -5,6 +5,7 @@
 #include <psibase/Table.hpp>
 #include <psibase/block.hpp>
 #include <psibase/trace.hpp>
+#include <services/system/InclusionProof.hpp>
 #include <services/system/PushRefusal.hpp>
 
 #include <cstdint>
@@ -262,6 +263,10 @@ namespace SystemService
       /// (doc/consensus/host-api.md, section 16). The same object as the
       /// body of a status 500, in the JSON reply and in the packed one.
       std::optional<PushRefusal> refusal;
+      /// block, final, outcome "ok": the proof that the transaction is in
+      /// `block` (InclusionProof.hpp; gofractally/psibase#3278). Absent
+      /// where the node could not make it; the reply is the same without.
+      std::optional<InclusionProof> proof;
    };
    PSIO_REFLECT(PushReply,
                 attr(level, utf8),
@@ -271,7 +276,8 @@ namespace SystemService
                 block,
                 trace,
                 error,
-                refusal)
+                refusal,
+                proof)
 
    using ReversibleBlocksTable =
        psibase::Table<ReversibleBlocksRow, &ReversibleBlocksRow::blockNum>;
@@ -297,8 +303,12 @@ namespace SystemService
       // too, for whoever waits for `speculative`. Empty otherwise.
       std::vector<char>        trial;
       std::optional<PushBlock> trialHead;
+      // The time of this node's head when it took the first push somebody
+      // waits for: where the time the record is kept is counted from
+      // (TxKeptRecord)
+      psibase::TimePointSec accepted = {};
    };
-   PSIO_REFLECT(TraceClientRow, id, expiration, clients, trial, trialHead)
+   PSIO_REFLECT(TraceClientRow, id, expiration, clients, trial, trialHead, accepted)
 
    using TraceClientTable = psibase::Table<TraceClientRow, &TraceClientRow::id>;
    PSIO_REFLECT_TYPENAME(TraceClientTable)
@@ -439,11 +449,14 @@ namespace SystemService
       psibase::Checksum256      id;
       psibase::BlockNum         blockNum;  // The block in which the tx was applied
       psibase::TransactionTrace trace;
+      // Until when the node goes on knowing which block the transaction
+      // is in, after that block is final (TxKeptRecord)
+      std::optional<psibase::TimePointSec> keepUntil;
 
       using ByBlockNum = psibase::CompositeKey<&TxSuccessRecord::blockNum, &TxSuccessRecord::id>;
       auto byBlockNum() const { return ByBlockNum{}(*this); }
    };
-   PSIO_REFLECT(TxSuccessRecord, id, blockNum, trace)
+   PSIO_REFLECT(TxSuccessRecord, id, blockNum, trace, keepUntil)
    using TxSuccessTable =
        psibase::Table<TxSuccessRecord, &TxSuccessRecord::id, TxSuccessRecord::ByBlockNum{}>;
    PSIO_REFLECT_TYPENAME(TxSuccessTable)
@@ -453,8 +466,80 @@ namespace SystemService
       psibase::Checksum256                        id;
       psibase::BlockNum                           blockNum;
       psio::pssz_view<psibase::TransactionTrace> trace;
+      std::optional<psibase::TimePointSec>        keepUntil;
    };
-   PSIO_REFLECT(TxSuccessView, id, blockNum, trace)
+   PSIO_REFLECT(TxSuccessView, id, blockNum, trace, keepUntil)
+
+   /// The most accounts a record keeps of those a transaction's top-level
+   /// actions were sent as. One of a transaction sent as more is answered
+   /// /tx_proof when it names the block, and not by the id alone.
+   inline constexpr std::size_t maxKeptSenders = 16;
+
+   /// WHICH BLOCK A TRANSACTION IS IN, KEPT PAST FINAL
+   /// (gofractally/psibase#3278). The record of an application
+   /// (TxSuccessRecord) is dropped when its block is final. What is left
+   /// of it is this: no trace, the block's number, and the accounts the
+   /// transaction was sent as, so that /tx_proof can be asked by the id
+   /// alone by one of them. The same node has it that had the record: one
+   /// where somebody waited for the transaction. Write-only state: it
+   /// follows forks, as the record does.
+   ///
+   /// Kept until `keepUntil`: for as long again after the transaction's
+   /// expiration as it had to live when this node took the push
+   /// (keepUntilOf). Rows whose time has passed are removed at the end of
+   /// a block, oldest first.
+   struct TxKeptRecord
+   {
+      psibase::Checksum256                id;
+      psibase::BlockNum                   blockNum;
+      psibase::TimePointSec               keepUntil;
+      std::vector<psibase::AccountNumber> senders;
+
+      using ByKeepUntil = psibase::CompositeKey<&TxKeptRecord::keepUntil, &TxKeptRecord::id>;
+   };
+   PSIO_REFLECT(TxKeptRecord, id, blockNum, keepUntil, senders)
+   using TxKeptTable = psibase::Table<TxKeptRecord, &TxKeptRecord::id, TxKeptRecord::ByKeepUntil{}>;
+   PSIO_REFLECT_TYPENAME(TxKeptTable)
+
+   /// The body of /tx_proof (PUSH-LEVELS.md, "Asking for the proof")
+   struct TxProofQuery
+   {
+      /// The transaction
+      psibase::Checksum256 id;
+      /// The block to look in, where this node has no record of the id
+      std::optional<psibase::BlockNum> block;
+      /// The id of the block the asker's proof is of
+      std::optional<psibase::Checksum256> have;
+   };
+   PSIO_REFLECT(TxProofQuery, id, block, have)
+
+   /// A block as an answer to /tx_proof names it
+   struct TxProofBlock
+   {
+      psibase::BlockNum    number = 0;
+      psibase::Checksum256 id     = {};
+      friend bool operator==(const TxProofBlock&, const TxProofBlock&) = default;
+   };
+   PSIO_REFLECT(TxProofBlock, number, id)
+
+   /// The answer to /tx_proof
+   struct TxProofAnswer
+   {
+      /// "proof", "unchanged", "no_proof", "over_limit", "unknown" or
+      /// "not_held"
+      std::string outcome;
+      /// proof, unchanged: the block the transaction is in. no_proof,
+      /// over_limit: the block that was looked in, when the asker named it
+      /// or (over_limit) the record of the id did.
+      std::optional<TxProofBlock> block;
+      /// proof, unchanged: whether that block is irreversible on this
+      /// node as it answers
+      std::optional<bool> final;
+      /// proof
+      std::optional<InclusionProof> proof;
+      friend bool operator==(const TxProofAnswer&, const TxProofAnswer&) = default;
+   };
+   PSIO_REFLECT(TxProofAnswer, attr(outcome, utf8), block, final, proof)
 
    struct TxFailedRecord
    {
@@ -605,7 +690,9 @@ namespace SystemService
                                                                ReversibleBlocksTable,
                                                                TxSuccessTable,
                                                                VerifyIdTable,
-                                                               BlockSizeTable>;
+                                                               BlockSizeTable,
+                                                               // New tables go last.
+                                                               TxKeptTable>;
 
       std::optional<psibase::SignedTransaction>                    next();
       std::optional<std::vector<std::optional<psibase::RunToken>>> preverify(

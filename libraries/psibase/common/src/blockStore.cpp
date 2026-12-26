@@ -284,6 +284,12 @@ namespace psibase
       }
    }  // namespace
 
+   std::optional<std::vector<char>> inflatedStoredPart(std::span<const char> deflated,
+                                                       std::size_t           size)
+   {
+      return inflated(deflated, size);
+   }
+
    std::vector<char> toStored(const Block& block)
    {
       std::vector<char> out;
@@ -308,7 +314,8 @@ namespace psibase
    {
       void putHead(std::vector<char>& out, const PackedBlockParts& parts)
       {
-         out.push_back(static_cast<char>(storedBlockForm));
+         // `out` is empty. assign, not push_back: GCC 15 warns there (-Wfree-nonheap-object)
+         out.assign(1, static_cast<char>(storedBlockForm));
          putLe32(out, parts.header.size());
          out.insert(out.end(), parts.header.begin(), parts.header.end());
          out.insert(out.end(), parts.proofHash.begin(), parts.proofHash.end());

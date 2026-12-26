@@ -14,10 +14,11 @@ suites read, so neither implementation can change a format alone.
 | `events-of-block.json` | `libraries/psibase/native/tests/UiEventsTests.cpp` (target `UiEventsTests`), test case `the events message is the packed EventsOfBlock, written without building it` | `rust/node/psinode-native/src/ui_events.rs` (`the_events_message_is_the_packed_events_of_block_written_without_building_it`). Not consensus: the message a node sends a subscribed socket (gofractally/psibase#2659: its last member is the block's time). The hosts that read it use the same file. |
 | `leaving.json` | `libraries/net/test/test_vectors.cpp`, test case `leaving vectors: the leave message` (`../leaving.md`) | `rust/node/psinode-net/tests/golden.rs` (`the_leave_message_is_as_the_vectors_say`, which also makes the file). One leave message, native type 46, made with a fixed key |
 | `block-header-v2.json` | `libraries/psibase/common/tests/block_header_v2.cpp` (target `psibase-common-tests`), test cases `block header v2: the vectors` and `block header v2: bytes that are not a header are refused`; `exact_pssz.cpp` beside it, its five test cases `exact bytes: ...` (the headers of `cases` and the strings of `refused`, through the check every reader of a header makes; `../header-v2.md`) | `rust/node/psinode-net/tests/block_header_v2.rs` (which also makes the file: `PSIBASE_WRITE_BLOCK_HEADER_V2_VECTORS=1`) and `rust/node/psinode/tests/light_records.rs`. The header with each combination of `newConsensus`, `authCode` and `previousDelta`: its bytes, the bytes its id is the hash of, the id. `refused`: ten byte strings that are NOT a header (L3 of `../header-v2.md`: a place no node knows holding a number, bytes or nothing; a place at the end that holds nothing), held by `bytes_that_are_not_exactly_a_packed_header_are_refused` |
-| `block-sections.json` | `libraries/psibase/common/tests/block_sections.cpp` (target `psibase-common-tests`), test cases `block sections: the vectors`, `block sections: the stored block`, `block sections: a member's bytes in a packed block are the member's own packing`, `block sections: the body check of a packed block is the body check of the block` and `block sections: the record of failed events`; `libraries/net/test/test_block_parts.cpp` (target `test_consensus`), test cases `block parts: the InitMessage vectors`, `block parts: the BlockPartsMessage vectors` and `block parts: the record of failed events, the vectors`; `exact_pssz.cpp` of the first target, test case `exact bytes: the guard says what read-pack-compare says` (`blocks`). The `Db` service's test holds a copy of `storedPlain`, `storedPlainWithoutProofs`, `stored` and `notStored` (`packages/system/Db/test/StoredRowVectors.hpp`), which is not read from the file (`../block-sections.md`) | `rust/node/psinode-net/tests/block_sections.rs` (which also makes the file). Three blocks, each with and without its proofs section, the hashes of their bodies and their ids; the two `InitMessage` frames; `failedEvents`: a block with its section of failed events (`../header-v2.md`, section 10) |
+| `block-sections.json` | `libraries/psibase/common/tests/block_sections.cpp` (target `psibase-common-tests`), test cases `block sections: the vectors`, `block sections: the stored block`, `block sections: a member's bytes in a packed block are the member's own packing`, `block sections: the body check of a packed block is the body check of the block` and `block sections: the record of failed events`; `libraries/net/test/test_block_parts.cpp` (target `test_consensus`), test cases `block parts: the InitMessage vectors`, `block parts: the BlockPartsMessage vectors` and `block parts: the record of failed events, the vectors`; `exact_pssz.cpp` of the first target, test case `exact bytes: the guard says what read-pack-compare says` (`blocks`). The `Db` service's test holds a copy of `storedPlain`, `storedPlainWithoutProofs`, `stored` and `notStored` (`packages/system/Db/test/StoredRowVectors.hpp`), which is not read from the file (`../block-sections.md`) | `rust/node/psinode-net/tests/block_sections.rs` (which also makes the file). Three blocks, each with and without its proofs section, the leaves and the root of their trees (`leaves`, `executionRoot`), their hashes and their ids; the two `InitMessage` frames; `failedEvents`: a block with its section of failed events (`../header-v2.md`, section 10) |
+| `transaction-tree.json` | `libraries/psibase/common/tests/transaction_tree_vectors.cpp` (target `psibase-common-tests`), test case `transaction tree: the vectors` (`psibase/TransactionTree.hpp`; gofractally/psibase#3278) | `rust/psibase/tests/transaction_tree.rs` (`the_tree_is_as_the_vectors_say`, which also makes the file: `PSIBASE_WRITE_TRANSACTION_TREE_VECTORS=1 cargo test -p psibase --test transaction_tree`). The tree under a header's `trxHash` (`../block-sections.md`, section 2): trees of 0 to 11 leaves and of 812 to 814, on a block and as a chain's first block, with every leaf's inputs, the nodes, the root, `trxHash`, and paths; `folds`: what folding gives for paths that are and are not a leaf's own. Described below |
 | `state-deltas.json` | `libraries/psibase/native/tests/StateDeltaTests.cpp` (target `StateDeltaTests`), test case `a block's delta: the canonical bytes and the id` (every case, and the form of `refusedWhenApplied`); `libraries/psibase/native/tests/PsitriDatabaseTests.cpp` (target `PsitriDatabaseTests`), test case `the deltas of the vectors with events0 are refused when they are applied` (`refusedWhenApplied`, applied to a store; `../state-deltas.md`) | `rust/node/psinode-native/src/state_delta.rs` (`tests::the_vectors`, which also makes the file: `PSIBASE_WRITE_STATE_DELTA_VECTORS=1`). For each case the rows a block changed (before and after), the canonical bytes of its delta, the kinds of its records, its size, its id and its content id. `refusedWhenApplied`: deltas of the right form that hold database 2 (`events0`), which a node refuses to apply (`rust/node/psinode-native/tests/state_deltas.rs`, `a_delta_with_events0_is_refused_when_applied`) |
 | `state-delta-merge.json` | `libraries/psibase/native/tests/StateDeltaTests.cpp` (target `StateDeltaTests`), test case `the merge: the vectors both nodes read` (`../state-deltas.md`, section 10) | `rust/node/psinode-native/src/state_delta_merge.rs` (`tests::the_vectors`, which also makes the file: `PSIBASE_WRITE_STATE_DELTA_VECTORS=1`). For each case: `inputs`, deltas oldest first; `toBase`; `refused`; and the merged delta's `output` bytes, `size` and `id` (null when refused). The worked examples of the design, every refusal, the cases into the base, and deltas with events databases (numbers 2 to 5). A database number is the delta's: 0 native, 1 service, 2 to 5 events0 to events3 |
-| `delta-attest.json` | `libraries/psibase/common/tests/delta_attest.cpp` (target `psibase-common-tests`), test cases `delta attest: a commit, packed`, `delta attest: the commit's hash and what its proof signs`, `delta attest: DeltaSetRef, packed`, `delta attest: headers with deltaSet`, `delta attest: the rows of native`, `delta attest: blocks with commits` and `delta attest: bytes that are not exactly a commit are refused`; `libraries/net/test/test_delta_attest.cpp` (target `test_consensus`), test cases `delta attest: DeltaCommitMessage, the vector` and `delta attest: DeltaRevealMessage, the vector` (the frames of messages 48 and 49); `libraries/net/test/test_exact_bytes.cpp` (the same target), test case `exact bytes: message 48 with a commit that is not exactly one is refused` (`notExact` in message 48); `exact_pssz.cpp` of the first target, test case `exact bytes: the guard says what read-pack-compare says` (`commit`, `notExact`). The `Db` service's test holds a copy of the `stored` rows of `blocks` and of `notStored` (`packages/system/Db/test/StoredRowVectors.hpp`), which is not read from the file (`../delta-set-attestation.md`, section 9) | `rust/node/psinode-net/tests/delta_attest_vectors.rs` (which also makes the file: `PSIBASE_WRITE_DELTA_ATTEST_VECTORS=1`). The commit hash and the bytes a commit's proof signs; the packed `DeltaCommit` and `DeltaSetRef`; headers with `deltaSet` (bytes, the bytes the id is the hash of, the id), one of them without `previousDelta`; blocks with `deltaCommits`, with and without failed events (execution hash, `trxHash`, PSSZ, the row of the block log); three rows that are refused; the keys and rows of `native` tables 25 and 26; the frames of messages 48 and 49. `notExact`: a commit with a second place, as itself, in message 48 and in a stored block row, each refused |
+| `delta-attest.json` | `libraries/psibase/common/tests/delta_attest.cpp` (target `psibase-common-tests`), test cases `delta attest: a commit, packed`, `delta attest: the commit's hash and what its proof signs`, `delta attest: DeltaSetRef, packed`, `delta attest: headers with deltaSet`, `delta attest: the rows of native`, `delta attest: blocks with commits` and `delta attest: bytes that are not exactly a commit are refused`; `libraries/net/test/test_delta_attest.cpp` (target `test_consensus`), test cases `delta attest: DeltaCommitMessage, the vector` and `delta attest: DeltaRevealMessage, the vector` (the frames of messages 48 and 49); `libraries/net/test/test_exact_bytes.cpp` (the same target), test case `exact bytes: message 48 with a commit that is not exactly one is refused` (`notExact` in message 48); `exact_pssz.cpp` of the first target, test case `exact bytes: the guard says what read-pack-compare says` (`commit`, `notExact`). The `Db` service's test holds a copy of the `stored` rows of `blocks` and of `notStored` (`packages/system/Db/test/StoredRowVectors.hpp`), which is not read from the file (`../delta-set-attestation.md`, section 9) | `rust/node/psinode-net/tests/delta_attest_vectors.rs` (which also makes the file: `PSIBASE_WRITE_DELTA_ATTEST_VECTORS=1`). The commit hash and the bytes a commit's proof signs; the packed `DeltaCommit` and `DeltaSetRef`; headers with `deltaSet` (bytes, the bytes the id is the hash of, the id), one of them without `previousDelta`; blocks with `deltaCommits`, with and without failed events (`leaves`, `executionRoot`, `trxHash`, PSSZ, the row of the block log); three rows that are refused; the keys and rows of `native` tables 25 and 26; the frames of messages 48 and 49. `notExact`: a commit with a second place, as itself, in message 48 and in a stored block row, each refused |
 | `snapshot-own-rows.json` | not yet (`rust/node/psinode/SNAPSHOT-AND-BLOCKLOG.md`, "Rows of 65: the rule of the format"; gofractally/psibase#2284) | `rust/node/psinode/tests/snapshot_own_rows_vector.rs` (which also makes the file: `PSIBASE_WRITE_SNAPSHOT_OWN_ROWS_VECTORS=1`). Which rows of the node's own database (65) the loader of a snapshot file takes. Each case: `name`, `logIds` (the ids of the blocks of the file's block log, hex), `key`, `value` (hex), `taken`. A file with a row that is not taken is refused whole; `refusal` is the text, which is followed by the key in upper-case hex |
 | `state-delta-reference.json` | `libraries/psibase/native/tests/StorageLayoutTests.cpp` (target `StorageLayoutTests`), test case `storage layout: the reference of a block's state delta, as state-delta-reference.json has it` (`../state-deltas.md`, sections 6 and 6a) | `rust/node/psinode-native/tests/state_deltas.rs` (`a_node_loaded_from_a_snapshot_refuses_a_block_that_names_another_delta`, which also makes the file: `PSIBASE_WRITE_STATE_DELTA_VECTORS=1`). Every key of the fork database of a store as a snapshot load leaves it, with the bytes of the head's key and of the reference of the head's delta (`01 <block id> 21`); the same entry on a node that ran the block; what such a store does not have |
 | `state-checksum.json` | `libraries/psibase/common/tests/state_checksum.cpp` (target `psibase-common-tests`), test cases `state checksum: the vectors` and `state checksum: the form that is refused` (`../state-deltas.md`, section 6a) | `rust/node/psinode-native/tests/index_vectors.rs` (`index_bytes_vectors`, which also makes the file: `PSINODE_WRITE_INDEX_VECTORS=1`, and reads it back). `StateChecksum` in its four packed forms: one checksum each of the forms of 65 and 107 bytes (no `eventsRoots`), three each of the forms of 162 and 203 bytes (eight in all): the members, `packed`, and `signed` (the 36 bytes a producer signs); `refused`: packed bytes that are not a checksum's one form |
@@ -259,6 +260,7 @@ must find in it:
 | `payload` | the payload of that slot: what the encoder gives for the state |
 | `chain` | the chain id |
 | `records` | for each producer: `producer`, `term`, `votedFor`, `bestConfirm` and `bestPrepared` (`term`, `blockNum`, `id`), `prepares` and `nextPrepares` (`producer`, `signature`; `nextPrepares` may be `null`) |
+| `inclusion-proof.json` | `libraries/psibase/common/tests/inclusion_proof.cpp` (target `psibase-common-tests`), its three test cases tagged `[inclusion-proof]` (which also write the file: `PSIBASE_WRITE_INCLUSION_PROOF_VECTORS=1`). The proof that a transaction is in a block (`packages/system/Transact/include/services/system/InclusionProof.hpp`): for each of eighteen blocks (trees of up to 40 leaves; headers with each optional member a hashed header can have) the packed record, the header's bytes, the block's id, the bytes hashed for the leaf, each step of the fold, the root and the bytes hashed to `trxHash`; `refused`: nineteen byte strings that prove nothing, ten of them records that are changed and nine bytes that are not exactly a record's packing. The record is declared never to change: its packing has no leading length | `rust/psibase/tests/inclusion_proof.rs`, tests `every_record_of_the_vectors_proves_its_block_and_every_step_is_the_files` and `every_refused_record_of_the_vectors_proves_nothing` (`psibase::inclusion_proof`, the reader the command-line client holds every push's reply to: `rpc.rs`, `check_push_reply_proof`). It reads the file and does not write it |
 
 Each side reads the file with the reader its node uses, compares with the
 list, and encodes the state back to `payload`. The Rust test also fails when
@@ -270,6 +272,131 @@ cd rust/node
 PSIBASE_WRITE_RECORD_VECTOR=1 cargo test --offline --locked --release -p psinode --test consensus_record_vector
 cargo test --offline --locked --release -p psinode --test consensus_record_vector
 ```
+
+## `transaction-tree.json`
+
+The tree under a block header's `trxHash`. The rule is `../block-sections.md`,
+section 2; its names (`leaf`, `node`, `list`, `le32`, level, index, place,
+path, folding) are used here as they are defined there.
+
+One JSON object with three members: `description` (text), `cases` (a list)
+and `folds` (a list).
+
+How values are written, everywhere in the file:
+
+- Bytes are text in lower-case hex, two digits a byte, nothing before or
+  between them. The empty text `""` is no bytes.
+- A hash is its bytes: 64 digits for a hash of 32 bytes, 32 digits for a
+  hash of 16 bytes. Nothing else says which of the two a hash is. A leaf, an
+  id, `previous`, `proofHash` and `trxHash` are always 32 bytes. A node is
+  always 16 bytes: the first 16 bytes of its SHA-256.
+- Numbers (`level`, `index`, `place`, and the numbers of transactions and of
+  leaves) are JSON numbers.
+- `null` is "not there", which is not the same as no bytes.
+
+### `cases`
+
+One object for each tree. A case is not a whole block: it is what the tree is
+made from.
+
+| Member | |
+|---|---|
+| `name` | text, the case's own |
+| `previous` | the header's `previous`, 32 bytes. 64 zeros in the cases named `the first block, ...` |
+| `numberOfTransactions` | the number of transactions, `n` |
+| `transactions` | for each transaction in order, the inputs of its leaf: `id` (32 bytes), `subjectiveData` (the list of byte strings `S[i]`, each hex; `[]` is the empty list) and `subjectiveDataHash` (`SHA-256( list(S[i]) )`, 32 bytes). Not there in the cases of 812 transactions, whose inputs follow the rule below |
+| `failedEvents` | the bytes `F` of the record of failed events, or `null` if the block has none. `""` is a record of no bytes, which has its leaf |
+| `deltaCommits` | the bytes `P`, the PSSZ of the list of commits, or `null` if the block has none |
+| `numberOfLeaves` | `n`, plus one for each of the two sections that is there |
+| `leaves` | the leaves in their order, each 32 bytes: the `n` of the transactions, then that of `failedEvents` if it is there, then that of `deltaCommits` if it is there. Not there in the cases of 812 transactions |
+| `nodes` | every node of the tree, ordered by `level` and then by `index` (so the top node is the last): `level`, `index`, `left` and `right` (what the node hashes after `index`, each 32 bytes for a leaf or 16 for a node) and `value` (the node, 16 bytes). `[]` for a tree of no leaf or of one. Not there in the cases of 812 transactions |
+| `executionRoot` | the root: `""` for no leaf, the leaf (32 bytes) for one, the top node (16 bytes) for more |
+| `proofHash` | 32 bytes; the same in every case (below) |
+| `trxHash` | `SHA-256( executionRoot ‖ proofHash )`, 32 bytes: the hash of 32, 64 or 48 bytes |
+| `paths` | for a leaf: `place` (its number among the leaves, from 0), `leaf` (the leaf, 32 bytes) and `path`. Every leaf in turn, but in the cases of 812 transactions, which have places 0, 1, 511, 512, 810, 811 and those of the leaves of the sections |
+
+`path` is the list of the other sides, from the leaf up: the first entry is
+what the leaf is hashed with in the first node above it, the last is the other
+child of the top node. For each node on the way the entry is that node's
+`left` if the path comes up on its right, and its `right` otherwise; which of
+the two it is follows from `place` and `numberOfLeaves` and is not written. An
+entry of 32 bytes is a leaf, one of 16 bytes a node. The path of the one leaf
+of a tree is `[]`.
+
+The inputs follow one rule in every case, so that a reader can make those of
+the cases of 812 transactions. With the text taken as its ASCII bytes, without
+an end mark:
+
+```
+id(i)     = SHA-256( "psibase transaction tree vector transaction" ‖ le32(i) )
+S[i]      = the empty list                          where i mod 5 = 3
+            two items otherwise: the 8 bytes of the number 1000 + i, least
+            significant first, and an item of no bytes
+proofHash = SHA-256( "psibase transaction tree vector proofs" )
+```
+
+No transaction has these ids and no proofs have this hash: the tree takes an
+id and a proof hash as they are. `failedEvents` and `deltaCommits` are given
+in every case that has them. `previous`, where it is not zeros, is the
+SHA-256 of `psibase transaction tree vector` with its first four bytes
+replaced by `00 00 00 29`.
+
+The cases: 0 to 9 transactions and 812, each without a section, with
+`failedEvents`, with `deltaCommits` and with both; a chain's first block with
+0, 1, 2 and 5 transactions; and 2 transactions with a `failedEvents` of no
+bytes.
+
+### `folds`
+
+One object for each folding of a path.
+
+| Member | |
+|---|---|
+| `what` | text: what is folded, and what was changed |
+| `of` | the `name` of the case the leaf and the path were taken from; `null` for an entry that is of no case (below) |
+| `previous` | the `previous` to fold with, 32 bytes |
+| `leaf` | the leaf to fold from, 32 bytes |
+| `place`, `numberOfLeaves` | the place and the number of leaves to fold with |
+| `path` | the hashes to fold with, as in `paths`. An entry can have the wrong length for its place on purpose |
+| `folded` | what folding gives: a hash (32 bytes if `path` is empty, 16 otherwise), or `null` when folding gives no root: `place` is not below `numberOfLeaves`, `path` has another number of entries than a path of that place and number has, or an entry has another length than its place in the path gives |
+| `executionRoot` | the root of the case `of`; `null` where `of` is `null` |
+| `isTheRoot` | `true` if `folded` is `executionRoot`, else `false` (also when `folded` is `null`, and where `of` is `null`) |
+
+The entries: a leaf's own path; a path folded with another number of leaves,
+where the form of the path is the same (it folds to the root) and where it is
+not; a path folded at another place; one bit changed in a hash of a path; a
+hash of the other length; a hash less and a hash more; another `previous`;
+another leaf; and the one leaf of a block, whose path is empty and whose root
+does not depend on `previous`.
+
+The last four entries are of no case: `of` and `executionRoot` are `null` and
+`isTheRoot` is `false`. Their place and number of leaves need the 32nd bit.
+No block has so many leaves, but whoever hands over a path names the two
+numbers, and folding gives what the rule gives for any two 32-bit numbers: a
+level goes up to 32, and no number on the way may wrap at 32 bits. `place`
+and `numberOfLeaves` are JSON numbers up to 4294967295.
+`previous` is that of the cases. The leaf and the path are fixed bytes:
+
+```
+leaf    = SHA-256( "psibase transaction tree vector fold leaf" )
+path[i] = the first 16 or 32 bytes of
+          SHA-256( "psibase transaction tree vector fold path" ‖ le32(i) )
+```
+
+with `i` from 0, from the leaf up, and the length the form of the path gives
+that entry. The four:
+
+| `place` of `numberOfLeaves` | `path` | `folded` |
+|---|---|---|
+| 2147483648 of 2147483649 (the last leaf of 2^31 + 1) | 1 entry of 16 bytes | the node at level 32, index 0, with `path[0]` on its left and the leaf on its right |
+| 4294967294 of 4294967295 (the last leaf of 2^32 - 1) | 31 entries of 16 bytes | the node at level 32, index 0. The nodes on the way are at levels 2 to 32, the node at level `l` at index `2^(32-l) - 1`, each with the entry on its left |
+| 0 of 4294967295 | 32 entries: 32 bytes, then 31 of 16 bytes | the node at level 32, index 0. The nodes on the way are at levels 1 to 32, each at index 0, each with the entry on its right |
+| 2147483648 of 2147483649 | 2 entries of 16 bytes (`path[0]`, `path[1]`), where the path of that place has one | `null` |
+
+A reader makes every leaf from its inputs, every node from `left`, `right`,
+`level`, `index` and the case's `previous`, the root, `trxHash` and every
+path, folds every path to the root, and for every entry of `folds` finds
+`folded`.
 
 ## Regenerating `peer-messages.json`
 

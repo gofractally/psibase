@@ -30,6 +30,9 @@ use psibase::services::tokens::Wrapper as Tokens;
 use psibase::*;
 use std::str::FromStr;
 
+/// History as rows, and its clean-up.
+mod history;
+
 const APP: AccountNumber = Wrapper::SERVICE;
 const NOW: i64 = 1_700_000_000;
 const FIRST: u32 = 1_699_990_000;
@@ -292,8 +295,10 @@ fn the_bridge_is_set_up_once_by_its_own_account_on_the_keys_the_providers_publis
     );
     // The token is the bridge's, with the bridge's own account name as its
     // name, so that it is called `btc` and nothing longer; eight places (a
-    // unit is a satoshi); and the bridge gave up taking funds back by its
-    // right as issuer, and routes nothing of the token to itself.
+    // unit is a satoshi); and the bridge gave up all three of an issuer's
+    // rights over what others hold (to take it back, to freeze it, to
+    // cancel the token: spelled out here, not the service's own constant),
+    // and routes nothing of the token to itself.
     use psibase::services::tokens::{Proxies, TokenSettings};
     let row = Tokens::push_from(&chain, world.alice)
         .getToken(token)
@@ -303,7 +308,10 @@ fn the_bridge_is_set_up_once_by_its_own_account_on_the_keys_the_providers_publis
         (row.issuer, row.precision, row.issued, row.retired),
         (APP, 8, 0, 0)
     );
-    assert!(row.flags.has(TokenSettings::UNRECALLABLE));
+    let every_issuer_right = TokenSettings::UNRECALLABLE
+        .with(TokenSettings::UNFREEZABLE)
+        .with(TokenSettings::UNCANCELLABLE);
+    assert!(row.flags.has(every_issuer_right), "{:?}", row.flags);
     assert_eq!((row.proxies, row.may_proxy), (Proxies::NONE, Proxies::NONE));
     let named = Tokens::push_from(&chain, world.alice)
         .getName(token)
@@ -316,6 +324,31 @@ fn the_bridge_is_set_up_once_by_its_own_account_on_the_keys_the_providers_publis
     assert_eq!(
         psibase::services::token_types::label(APP, Some(named.name), token),
         "btc"
+    );
+    // WHAT A WALLET SHOWS OF IT, as the token service answers anybody (the
+    // words spelled out here, not the service's own constants): what the
+    // token is, with no display name and nothing for a coin's rim; and the
+    // name of what the bridge holds for an account, its one kind.
+    let shown: serde_json::Value = chain.graphql_auth(
+        Tokens::SERVICE,
+        &format!(
+            "query {{ tokensDisplay(ids: [{token}]) {{ tokenId displayName description rim }} \
+             kindNames(trustees: [\"btc\"]) {{ trustee kind name }} }}"
+        ),
+        &chain.login(world.alice, Tokens::SERVICE)?,
+    )?;
+    assert_eq!(
+        shown["data"],
+        serde_json::json!({
+            "tokensDisplay": [{
+                "tokenId": token,
+                "displayName": "",
+                "description": "Bitcoin, kept 1 for 1 by the bridge",
+                "rim": "",
+            }],
+            "kindNames": [{ "trustee": "btc", "kind": 16, "name": "Held for you" }],
+        }),
+        "{shown}"
     );
     assert!(refused(
         Wrapper::push_from(&chain, APP)
@@ -646,6 +679,9 @@ fn a_withdrawal_is_locked_signed_by_two_providers_proven_and_retired(
 /// the node; HERE a real query service is asked those texts and its
 /// answers are read by that reader, so a field it no longer answers, or a
 /// number it writes another way, fails here.
+// (The reader is the plugin's, whole: it holds fields the page shows and
+// these tests never look at, which the compiler would call dead code here.)
+#[allow(dead_code)]
 #[path = "../../client-plugin/src/queries.rs"]
 mod plugin;
 /// What the plugin makes of an answer: its own reader's data.

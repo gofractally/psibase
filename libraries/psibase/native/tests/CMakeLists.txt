@@ -31,6 +31,10 @@ target_link_directories(LightRecordsTests PRIVATE ${ICU_LIBRARY_DIR})
 target_link_libraries(LightRecordsTests PRIVATE psibase Catch2::Catch2WithMain)
 add_test(NAME LightRecordsTests COMMAND LightRecordsTests)
 
+# False positives of GCC 15: an append to a std::vector.
+set_source_files_properties(StateDeltaTests.cpp IndexRefusalTests.cpp PROPERTIES
+    COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:GNU>:-Wno-stringop-overflow>")
+
 # State deltas: the canonical form, the merge, the delta set, the schedule
 # (doc/consensus/state-deltas.md and its vectors, which the Rust node reads too).
 add_executable(StateDeltaTests StateDeltaTests.cpp StateDeltaPruneTests.cpp)

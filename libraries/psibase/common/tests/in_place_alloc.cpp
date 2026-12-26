@@ -59,7 +59,9 @@ void* operator new(std::size_t n)
       peak = live;
    return reinterpret_cast<char*>(p) + 16;
 }
-void operator delete(void* p) noexcept
+// Not inlined: GCC takes the pointer for the start of what `operator new`
+// returned, and then reads the header before it as out of bounds.
+[[gnu::noinline]] void operator delete(void* p) noexcept
 {
    if (!p)
       return;

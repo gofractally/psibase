@@ -10,7 +10,7 @@
 //   - The field is a search field that no password manager has a reason to fill (its attributes; what Safari's
 //     own list does with them CANNOT be seen in a headless browser, and is not claimed here).
 //   - The pictures: <TAG>-<engine>-<wide|narrow>-<light|dark>-<what>.png in
-//     ~/agents/app/forum-build/chat/logs/group-info/.
+//     SHOTS, or the system's temporary folder under chat-e2e/group-info.
 //
 // WHAT WEBKIT IS GIVEN: the Chat frame's document as Chromium has it (its markup, with the scripts taken out) and
 // the page's own stylesheet, at the same size. WebKit cannot sign in here (the virtual passkey is Chromium's), so
@@ -18,12 +18,18 @@
 //
 // Two NEW accounts each run. PASS / FAIL lines; exit 1 on any FAIL.
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
 
-import { launch, newDevice, signUp, openApp, appFrame, testName, until, sleep, originOf } from "/Users/dlarimer/agents/app/forum-build/chat/notes/e2e/chat-lib.mjs";
+// The scratch chain's e2e library is not in this repository: CHAT_LIB names it (as Home/ui/e2e/peer.mjs does).
+const libPath = process.env.CHAT_LIB;
+if (!libPath) throw new Error("CHAT_LIB: the path of the scratch chain's e2e library (chat-lib.mjs)");
+const { launch, newDevice, signUp, openApp, appFrame, testName, until, sleep, originOf } = await import(libPath);
+// (Asked before anything runs: the WebKit half at the end needs it.)
+if (!process.env.PLAYWRIGHT_CORE) throw new Error("PLAYWRIGHT_CORE: a folder that holds node_modules/playwright-core");
 
-const SHOTS = process.env.SHOTS ?? "/Users/dlarimer/agents/app/forum-build/chat/logs/group-info";
+const SHOTS = process.env.SHOTS ?? path.join(os.tmpdir(), "chat-e2e", "group-info");
 const TAG = process.env.TAG ?? "after";
 fs.mkdirSync(SHOTS, { recursive: true });
 
@@ -214,7 +220,8 @@ try {
 }
 
 // ------------------------------------------------------------------ the same, drawn by WebKit
-const require = createRequire("/Users/dlarimer/agents/social/demo/e2e/node_modules/");
+// playwright-core is found from PLAYWRIGHT_CORE: a folder that holds node_modules/playwright-core.
+const require = createRequire(path.join(process.env.PLAYWRIGHT_CORE, "node_modules") + path.sep);
 const { webkit } = require("playwright-core");
 const there = (() => {
     try {

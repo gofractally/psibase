@@ -543,13 +543,24 @@ const refusedHeard = (path: string, why: unknown) => {
     }
 };
 
-/** This app's own address as a path, or undefined: an address of another origin, or not an address. */
+/**
+ * This app's own address as a path, or undefined: an address of another origin, or not an address.
+ *
+ * `samePage`: a place on the page that is shown now, which a browser goes to without loading anything: the same
+ * path and query WITH A FRAGMENT. AN EMPTY FRAGMENT IS ONE (`href="#"`: the page's first view, or its top): the
+ * address then ends in `#`, which `hash` does not say (it is "" for that address and for one with no fragment at
+ * all), so the address's own text is read, and the path of such a place keeps the `#`. Without it the address
+ * names the page loaded afresh, which is another load. (What the dock is asked for is as it always was: an empty
+ * fragment after ANOTHER page's path is not sent.)
+ */
 const ownPath = (href: string): { path: string; samePage: boolean } | undefined => {
     try {
         const at = window.location;
         const to = new URL(href, `${at.origin}${at.pathname}${at.search}${at.hash}`);
         if (to.origin !== at.origin) return undefined;
-        return { path: `${to.pathname}${to.search}${to.hash}`, samePage: to.pathname === at.pathname && to.search === at.search && to.hash !== "" };
+        const fragment = to.hash || (to.href.endsWith("#") ? "#" : "");
+        const samePage = to.pathname === at.pathname && to.search === at.search && fragment !== "";
+        return { path: `${to.pathname}${to.search}${samePage ? fragment : to.hash}`, samePage };
     } catch {
         return undefined;
     }

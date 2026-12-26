@@ -284,11 +284,56 @@ pub enum Event {
         /// day's own.
         retired: Amount,
     },
+    // UI, public: the display data (gofractally/psibase#2987)
+    /// THE TOKEN'S ISSUER SAID WHAT IT IS, or took its words away
+    /// (`describe`). The event names the token and says none of the
+    /// words: whoever shows the token reads them (the query service's
+    /// `tokensDisplay`). Emitted only where a text changed.
+    Described {
+        /// The number of the token whose words changed.
+        token: Tid,
+    },
+    /// AN ACCOUNT'S MARK IS THIS FILE NOW (`setMark`): the back of the
+    /// coins of the tokens it issues. Emitted only where the handle
+    /// changed.
+    MarkSet {
+        /// The account whose mark it is.
+        issuer: Account,
+        /// The handle of the image file in the content store: 36 bytes
+        /// (`crate::Handle`).
+        handle: Handle,
+    },
+    /// The account has no mark now (`removeMark`).
+    MarkRemoved {
+        /// The account that has no mark now.
+        issuer: Account,
+    },
+    /// A TRUSTEE NAMED ONE OF ITS KINDS OF ACCOUNT (`nameKind`), or took
+    /// the name away. Emitted only where the name changed.
+    KindNamed {
+        /// The account that keeps accounts of this kind.
+        trustee: Account,
+        /// The kind, 16 to 255.
+        kind: u8,
+        /// What the trustee calls it, at most 24 bytes; empty: it has no
+        /// name now.
+        name: String,
+    },
+    /// THE TWO TOKENS A TOKEN STANDS FOR (`setHalves`: a pool's share),
+    /// or that it stands for none now. Emitted only where they changed.
+    HalvesSet {
+        /// The number of the token that stands for the two.
+        token: Tid,
+        /// The first half's token number; 0 with `b` 0: none now.
+        a: Tid,
+        /// The second half's token number.
+        b: Tid,
+    },
 }
 
 /// How many kinds of event there are: their numbers are 0 to one less,
 /// with none left out. A service may have at most 56.
-pub const EVENT_COUNT: u8 = 17;
+pub const EVENT_COUNT: u8 = 22;
 
 fn put_addr(w: &mut Writer, a: &Addr) {
     w.u64(a.trustee).u64(a.beneficiary).u8(a.kind).u64(a.tag);
@@ -325,6 +370,11 @@ impl Event {
             Event::TokenRemoved { .. } => 14,
             Event::NameSet { .. } => 15,
             Event::DayClosed { .. } => 16,
+            Event::Described { .. } => 17,
+            Event::MarkSet { .. } => 18,
+            Event::MarkRemoved { .. } => 19,
+            Event::KindNamed { .. } => 20,
+            Event::HalvesSet { .. } => 21,
         }
     }
 
@@ -470,6 +520,26 @@ impl Event {
                     .u32(*holders);
                 w.u64(*issued).u64(*retired);
             }
+            Event::Described { token } => {
+                w.u32(*token);
+            }
+            Event::MarkSet { issuer, handle } => {
+                w.u64(*issuer);
+                crate::wire::put_handle(&mut w, handle);
+            }
+            Event::MarkRemoved { issuer } => {
+                w.u64(*issuer);
+            }
+            Event::KindNamed {
+                trustee,
+                kind,
+                name,
+            } => {
+                w.u64(*trustee).u8(*kind).str(name);
+            }
+            Event::HalvesSet { token, a, b } => {
+                w.u32(*token).u32(*a).u32(*b);
+            }
         }
         w.0
     }
@@ -573,6 +643,22 @@ impl Event {
                 holders: r.u32()?,
                 issued: r.u64()?,
                 retired: r.u64()?,
+            },
+            17 => Event::Described { token: r.u32()? },
+            18 => Event::MarkSet {
+                issuer: r.u64()?,
+                handle: crate::wire::handle(&mut r)?,
+            },
+            19 => Event::MarkRemoved { issuer: r.u64()? },
+            20 => Event::KindNamed {
+                trustee: r.u64()?,
+                kind: r.u8()?,
+                name: r.str()?,
+            },
+            21 => Event::HalvesSet {
+                token: r.u32()?,
+                a: r.u32()?,
+                b: r.u32()?,
             },
             _ => return None,
         };

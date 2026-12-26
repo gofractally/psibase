@@ -21,9 +21,12 @@ pub struct Shown {
     /// A host's sign-up made it, not a person: `inviter` is then the
     /// account that host signs people up as, and is named to nobody.
     pub from_host: bool,
-    /// The amounts with the token's label (`100 psi`); the favor likewise.
+    /// The amounts with the token's label (`100 psi`).
     pub fuel: String,
     pub gift: String,
+    /// The favor as a person reads it, with its unit's letters (`200.00
+    /// PSI`): written by Favor's one rule (`crate::favor_read`), not as an
+    /// amount of the token is.
     pub favor: String,
     /// `open`, `used`, `expired`, `cancelled`; `unknown` for no record.
     pub state: String,
@@ -279,7 +282,7 @@ mod tests {
             from_host: false,
             fuel: "100 psi".into(),
             gift: "100 psi".into(),
-            favor: "200 PSI".into(),
+            favor: "200.00 PSI".into(),
             state: state.into(),
             account: String::new(),
             expires: 1_797_465_600,

@@ -3,7 +3,7 @@
   "classification": "JIT1 CONTROL: review/reference checkpoint, not shipped LLVM replacement or final engine performance input",
   "qualified_source_commit": "c4149d599e6064670654a0c0793f146000bd7f87",
   "source_commit": "c4149d599e6064670654a0c0793f146000bd7f87",
-  "source_checkout": "/home/dlarimer/psibase-psizam-native-20261121/source",
+  "source_checkout": "<home>/psibase-psizam-native-20261121/source",
   "engine_commit": "4da50574dfeecece12bfc75e0f204031835d9db8",
   "ucc_commit": "cd2e2e305363588e8c9c8eb8b23572cd56952ce7",
   "backend": "PSIZAM JIT1",
@@ -184,8 +184,8 @@
     "free_bytes_after": 22063276032
   },
   "evidence": {
-    "remote_directory": "/home/dlarimer/psibase-migration-20261121/evidence/psizam-full/20261121T222310Z-integrated-full-sdk-core",
-    "local_directory": "/Users/dlarimer/Documents/ChatGPT/Exchange/artifacts/psibase-migration/psizam-native-checkpoint/full-linux/20261121T222310Z-integrated-full-sdk-core",
+    "remote_directory": "<home>/psibase-migration-20261121/evidence/psizam-full/20261121T222310Z-integrated-full-sdk-core",
+    "local_directory": "<home>/Documents/ChatGPT/Exchange/artifacts/psibase-migration/psizam-native-checkpoint/full-linux/20261121T222310Z-integrated-full-sdk-core",
     "result_sha256": "ff8cdf4f019fe1662c2757285cf4eb433e9a24e597887611f8b3ffd5fbe7f9eb",
     "strict_validation_passed": true,
     "toolchain_sha256": "ca9eadd31262b58ab76ac7ca5c9bed1826fb77ebf7abd78e5c9622f9b79c6614"

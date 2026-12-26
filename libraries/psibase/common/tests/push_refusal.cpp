@@ -67,14 +67,14 @@ namespace
       for (std::size_t i = 0; i < result.trx.actions.size(); ++i)
       {
          const auto& action = result.trx.actions[i];
-         top.innerTraces.push_back({ConsoleTrace{"checking"}});
-         top.innerTraces.push_back(
-             {called(act("transact", "auth-sig", "checkAuthSys", static_cast<char>(i)),
-                     i == failAt && authFails ? std::optional{error} : std::nullopt)});
+         top.innerTraces.emplace_back(ConsoleTrace{"checking"});
+         top.innerTraces.emplace_back(
+             called(act("transact", "auth-sig", "checkAuthSys", static_cast<char>(i)),
+                    i == failAt && authFails ? std::optional{error} : std::nullopt));
          if (i == failAt && authFails)
             break;
-         top.innerTraces.push_back(
-             {called(action, i == failAt ? std::optional{error} : std::nullopt)});
+         top.innerTraces.emplace_back(
+             called(action, i == failAt ? std::optional{error} : std::nullopt));
          if (i == failAt)
             break;
       }
@@ -294,7 +294,7 @@ TEST_CASE("push refusal: the reply of a failed trial, a duplicate", "[push_refus
                      "\"refusal\":{\"cause\":\"service\",\"error\":{\"trxId\":\"" +
                      idHex + "\"," + noAction +
                      "\"bytes\":\"6475706c6963617465207472616e73616374696f6e\"},"
-                     "\"text\":\"duplicate transaction\"}}");
+                     "\"text\":\"duplicate transaction\"},\"proof\":null}");
    const auto packed = psio::to_pssz(reply);
    std::printf("    the same, packed (%zu bytes): %s\n", packed.size(),
                push_refusal_detail::hex(packed).c_str());
@@ -334,7 +334,7 @@ TEST_CASE("push refusal: the reply of a failed trial, with its trace", "[push_re
        idHex +
        "\",\"actionIndex\":1,\"service\":\"tokens\",\"method\":\"transfer\","
        "\"bytes\":\"696e73756666696369656e742062616c616e6365\"},"
-       "\"text\":\"insufficient balance\"}}"));
+       "\"text\":\"insufficient balance\"},\"proof\":null}"));
    const auto packed = psio::to_pssz(reply);
    const auto back   = psio::from_pssz<PushReply>(packed);
    REQUIRE(back.refusal.has_value());

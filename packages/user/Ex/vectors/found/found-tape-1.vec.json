@@ -1,0 +1,179 @@
+{
+  "v": 1,
+  "name": "found-tape-1",
+  "rules": ["stress"],
+  "note": "FOUND by the stress driver, strategy `tape`, seed 1: one's own level printed a last price of 4416.000000 with the pool at 4096.000000 before and 4096.000000 after it (+7.8%), a take of 1 base atoms, for 2.0 quote atoms; no buy moves the pool there (it holds one base atom). Shrunk from 3 steps to 3.",
+  "config": { "max_levels": 32, "min_take": "1" },
+  "tokens": [
+    { "id": 1, "precision": 0, "listable": true },
+    { "id": 2, "precision": 0, "listable": true }
+  ],
+  "accounts": ["alice", "bob", "carol", "victor", "mallory", "mallet"],
+  "funds": [
+    { "account": "alice", "token": 1, "spot": "1000000000000000" },
+    { "account": "alice", "token": 2, "spot": "1000000000000000" },
+    { "account": "bob", "token": 1, "spot": "1000000000000000" },
+    { "account": "bob", "token": 2, "spot": "1000000000000000" },
+    { "account": "carol", "token": 1, "spot": "1000000000000000" },
+    { "account": "carol", "token": 2, "spot": "1000000000000000" },
+    { "account": "victor", "token": 1, "spot": "1000000000000000" },
+    { "account": "victor", "token": 2, "spot": "1000000000000000" },
+    { "account": "mallory", "token": 1, "spot": "1000000000000000" },
+    { "account": "mallory", "token": 2, "spot": "1000000000000000" },
+    { "account": "mallet", "token": 1, "spot": "1000000000000000" },
+    { "account": "mallet", "token": 2, "spot": "1000000000000000" }
+  ],
+  "steps": [
+    {
+      "time": 1000,
+      "sender": "alice",
+      "action": "createMarket",
+      "args": { "base": 1, "quote": 2, "baseAmount": "1", "quoteAmount": "4096", "feePpm": 300 },
+      "expect": {
+        "refused": null,
+        "result": 1,
+        "transfers": [
+          { "token": 1, "from": "ex.alice.16.0", "to": "ex.ex.18.1", "amount": "1", "memo": "Pool entry", "data": { "v": 1, "w": "enter", "mk": 1, "b": "1", "q": "4096" } },
+          { "token": 2, "from": "ex.alice.16.0", "to": "ex.ex.18.1", "amount": "4096", "memo": "Pool entry", "data": { "v": 1, "w": "enter", "mk": 1, "b": "1", "q": "4096" } },
+          { "token": 3, "from": "ex.ex.0.0", "to": "ex.alice.16.0", "amount": "1", "memo": "Pool entry", "data": { "v": 1, "w": "enter", "mk": 1, "b": "1", "q": "4096" } }
+        ],
+        "events": [
+          {
+            "name": "marketCreated",
+            "fields": [1, 1, 2, 300, 3, 0, 0, 0]
+          },
+          {
+            "name": "poolChanged",
+            "fields": [1, "1", "4096", "1", "0", "0", 1000]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1001,
+      "sender": "mallet",
+      "action": "placeLimit",
+      "args": {
+        "order": { "market": 1, "mode": 0, "side": 1, "amount": "1", "limit": { "quote": "4416", "base": "1" }, "kind": 1 }
+      },
+      "expect": {
+        "refused": null,
+        "result": { "order": "1", "base": "0", "quote": "0", "fee": "0", "restsAt": { "m": 552, "x": 3 }, "rested": "1", "returned": "0" },
+        "transfers": [
+          { "token": 1, "from": "ex.mallet.16.0", "to": "ex.ex.19.4316135976", "amount": "1", "memo": "Order placed", "data": { "v": 1, "w": "place", "mk": 1, "s": 1, "m": 552, "x": 3, "o": "1" } }
+        ],
+        "events": [
+          {
+            "name": "levelChanged",
+            "fields": [1, 1, 552, 3, 0, "1", "1", "0", true, "0", 1]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["mallet", "1", 1, 1, 552, 3, 0, "1", "0", 1, true]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1002,
+      "sender": "mallory",
+      "action": "take",
+      "args": { "market": 1, "mode": 0, "side": 0, "amount": "1", "worstPrice": { "quote": "4416", "base": "1" }, "atLeast": "0" },
+      "expect": {
+        "refused": null,
+        "result": { "base": "1", "quote": "4416", "fee": "2", "levels": 1 },
+        "transfers": [
+          { "token": 1, "from": "ex.ex.19.4316135976", "to": "ex.mallory.16.0", "amount": "1", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 552, "x": 3, "o": "0", "b": "1", "q": "4416", "t": "12884901888" } },
+          { "token": 2, "from": "ex.mallory.16.0", "to": "ex.ex.22.1", "amount": "4416", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "1", "q": "4416", "t": "12884901888" } },
+          { "token": 2, "from": "ex.mallory.16.0", "to": "ex.ex.18.1", "amount": "2", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "1", "q": "4416", "f": "2", "t": "12884901888" } }
+        ],
+        "events": [
+          {
+            "name": "poolChanged",
+            "fields": [1, "1", "4096", "1", "0", "2", 1002]
+          },
+          {
+            "name": "levelChanged",
+            "fields": [1, 1, 552, 3, 0, "0", "1", "81460821829501379936256", false, "4416", 1]
+          },
+          {
+            "name": "traded",
+            "fields": [
+              1,
+              0,
+              "1",
+              "4416",
+              "2",
+              "0",
+              1,
+              { "m": 2315255808, "x": -19 },
+              1002,
+              "12884901888"
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "found": { "strategy": "tape", "seed": "1", "what": "one's own level printed a last price of 4416.000000 with the pool at 4096.000000 before and 4096.000000 after it (+7.8%), a take of 1 base atoms, for 2.0 quote atoms; no buy moves the pool there (it holds one base atom)", "onTheCorrectModel": true },
+  "final": {
+    "rows": [
+      { "address": "ex.alice.16.0", "token": 1, "amount": "999999999999999", "terms": 35 },
+      { "address": "ex.alice.16.0", "token": 2, "amount": "999999999995904", "terms": 35 },
+      { "address": "ex.alice.16.0", "token": 3, "amount": "1", "terms": 35 },
+      { "address": "ex.bob.16.0", "token": 1, "amount": "1000000000000000", "terms": 35 },
+      { "address": "ex.bob.16.0", "token": 2, "amount": "1000000000000000", "terms": 35 },
+      { "address": "ex.carol.16.0", "token": 1, "amount": "1000000000000000", "terms": 35 },
+      { "address": "ex.carol.16.0", "token": 2, "amount": "1000000000000000", "terms": 35 },
+      { "address": "ex.ex.18.1", "token": 1, "amount": "1", "terms": 33 },
+      { "address": "ex.ex.18.1", "token": 2, "amount": "4098", "terms": 33 },
+      { "address": "ex.ex.22.1", "token": 2, "amount": "4416", "terms": 33 },
+      { "address": "ex.mallet.16.0", "token": 1, "amount": "999999999999999", "terms": 35 },
+      { "address": "ex.mallet.16.0", "token": 2, "amount": "1000000000000000", "terms": 35 },
+      { "address": "ex.mallory.16.0", "token": 1, "amount": "1000000000000001", "terms": 35 },
+      { "address": "ex.mallory.16.0", "token": 2, "amount": "999999999995582", "terms": 35 },
+      { "address": "ex.victor.16.0", "token": 1, "amount": "1000000000000000", "terms": 35 },
+      { "address": "ex.victor.16.0", "token": 2, "amount": "1000000000000000", "terms": 35 }
+    ],
+    "queries": [
+      {
+        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares product } } }",
+        "answer": {
+          "public": {
+            "market": { "pool": { "base": "1", "quote": "4096", "feeBase": "0", "feeQuote": "2", "shares": "1", "product": "4096" } }
+          }
+        }
+      },
+      {
+        "query": "public { market(id: 1) { last { m x } } }",
+        "answer": {
+          "public": {
+            "market": { "last": { "m": 2315255808, "x": -19 } }
+          }
+        }
+      },
+      {
+        "query": "public { audit(market: 1) { summed { base quote } unclaimed { base quote } held { base quote } complete } }",
+        "answer": {
+          "public": {
+            "audit": { "summed": { "base": "0", "quote": "4416" }, "unclaimed": { "base": "0", "quote": "4416" }, "held": { "base": "0", "quote": "4416" }, "complete": true }
+          }
+        }
+      },
+      {
+        "query": "me(user: \"mallet\") { orders { edges { node { id market side kind price { m x } generation shares acc0 remaining claimable open } } } }",
+        "answer": {
+          "me": {
+            "orders": {
+              "edges": [
+                {
+                  "node": { "id": "1", "market": 1, "side": "SELL", "kind": "POST_ONLY", "price": { "m": 552, "x": 3 }, "generation": 0, "shares": "1", "acc0": "0", "remaining": "0", "claimable": "4416", "open": false }
+                }
+              ]
+            }
+          }
+        }
+      }
+    ]
+  }
+}

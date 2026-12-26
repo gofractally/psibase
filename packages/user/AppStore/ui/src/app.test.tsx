@@ -260,3 +260,134 @@ describe("a visitor", () => {
         expect(plugin.calls).toEqual([]);
     });
 });
+
+describe("an app the store does not list (gofractally/psibase#3172)", () => {
+    const card = (app: string) => document.querySelector(`[data-testid="app-card"][data-app="${app}"]`);
+    /** Where the page is, the line that names an app the store does not list (null: none), and the cards shown. */
+    const now = () => ({ at: window.location.pathname, line: find("not-in-store") ? said("not-in-store") : null, cards: cards() });
+    const FRONT = ["chat", "todo", "tokens"];
+    /** Why an app's page could not be read, as the page says it ("": it says no such thing). */
+    const why = () => (find("page-error")?.querySelector("span")?.textContent ?? "").replace(/\s+/g, " ").trim();
+
+    // THE FAULTS THIS CATCHES: the page of such an app left as a dead end (one sentence and nothing to use: the
+    // dock opens the store where it was, so a person came back to it at every opening); the address left saying
+    // the app's page; a step of the history added and not replaced (Back would come to the dead end again); the
+    // line not naming what was asked for, or naming it in an element of its own.
+    it("has no page: the front page is shown at its own address, one line names the account, and no step is added", async () => {
+        const steps = window.history.length;
+        await show(store(), "/app/minewasm");
+        expect(window.location.pathname).toBe("/");
+        expect(window.history.length).toBe(steps);
+        expect(cards()).toEqual(FRONT);
+        expect(find("not-in-store")?.textContent).toBe("minewasm is not in the store.");
+        expect(find("not-in-store")?.childElementCount).toBe(0);
+    });
+
+    // THE FAULT THIS CATCHES: the terms' page of such an app left out (`route.terms` asked first).
+    it("has no page of terms either", async () => {
+        await show(store(), "/app/minewasm/terms");
+        expect(now()).toEqual({ at: "/", line: "minewasm is not in the store.", cards: FRONT });
+    });
+
+    // THE FAULT THIS CATCHES: only the first answer looked at: an app that leaves the store while its page is open
+    // would leave the person on a page that reads "Reading…" for ever.
+    it("that leaves the store while its page is open: the front page, and the line", async () => {
+        const plugin = store();
+        await show(plugin, "/app/todo");
+        expect(said("add-app")).toBe("Add app");
+        plugin.cards = plugin.cards.filter((one) => one.account !== "todo");
+        await act(async () => plugin.tell());
+        await settle();
+        expect(now()).toEqual({ at: "/", line: "todo is not in the store.", cards: ["chat", "tokens"] });
+    });
+
+    // THE FAULTS THIS CATCHES: the line kept once said: it would stand over the page of an app that is there, or
+    // over the list again after the person had gone to such an app and come back.
+    it("is said until the person opens an app's page, and not again after", async () => {
+        await show(store(), "/app/minewasm");
+        expect(find("not-in-store")).not.toBeNull();
+        await press(card("chat"));
+        expect(now()).toEqual({ at: "/app/chat", line: null, cards: [] });
+        await press(find("back"));
+        expect(now()).toEqual({ at: "/", line: null, cards: FRONT });
+    });
+
+    // THE FAULT THIS CATCHES: the answer about ONE app read as the answer about the NEXT (the last answer kept
+    // while the next is on its way): after an app the store does not list, an app that IS listed would be said
+    // not to be, and the person taken off its page.
+    it("is not what the answer about another app says: a listed app opened next is shown, while its answer is on its way and after", async () => {
+        const plugin = store();
+        await show(plugin, "/app/minewasm");
+        expect(now().line).toBe("minewasm is not in the store.");
+        plugin.hold = true;
+        await press(card("chat"));
+        expect({ ...now(), reading: document.body.textContent?.includes("Reading") }).toEqual({ at: "/app/chat", line: null, cards: [], reading: true });
+        plugin.hold = false;
+        await act(async () => plugin.tell());
+        await settle();
+        expect({ ...now(), page: said("add-app") }).toEqual({ at: "/app/chat", line: null, cards: [], page: "Add app" });
+    });
+
+    // THE FAULT THIS CATCHES: the same, between two apps the store does not list: the second named before the
+    // store had answered about it, or the line left naming the first.
+    it("names the app asked for last: a second unlisted app is named once the store has answered about it", async () => {
+        const plugin = store();
+        await show(plugin, "/app/minewasm");
+        plugin.hold = true;
+        // (Asked for by its address: a link, or Back and Forward.)
+        await act(async () => {
+            window.history.pushState(null, "", "/app/oldgame");
+            window.dispatchEvent(new PopStateEvent("popstate"));
+        });
+        await settle();
+        expect({ ...now(), reading: document.body.textContent?.includes("Reading") }).toEqual({ at: "/app/oldgame", line: null, cards: [], reading: true });
+        plugin.hold = false;
+        await act(async () => plugin.tell());
+        await settle();
+        expect(now()).toEqual({ at: "/", line: "oldgame is not in the store.", cards: FRONT });
+    });
+
+    // THE FAULT THIS CATCHES: a read the store REFUSED taken for "not listed" (the answer's `app: null` read
+    // without its error): an app that is in the store would be said not to be, and the person taken off its page.
+    it("is not what a refused read says: the person stays at the app's page, with the reason", async () => {
+        const plugin = store();
+        plugin.failing.app = "the app store refused: the node is not answering";
+        await show(plugin, "/app/todo");
+        expect({ ...now(), why: why() }).toEqual({ at: "/app/todo", line: null, cards: [], why: "This app could not be read: the app store refused: the node is not answering" });
+    });
+
+    // THE FAULT THIS CATCHES: a read that FAILED taken for "not listed" (a plugin that could not be started): every
+    // app's page would turn into the front page, which then could not be read either.
+    it("is not what a read that failed says", async () => {
+        const plugin = store();
+        plugin.unreachable = "the client plugin of appstore could not be loaded: 503";
+        await show(plugin, "/app/todo");
+        expect({ ...now(), why: why() }).toEqual({ at: "/app/todo", line: null, cards: [], why: "This app could not be read: the client plugin of appstore could not be loaded: 503" });
+    });
+
+    // THE FAULT THIS CATCHES: "no answer yet" taken for "not listed": every app's page would turn into the front
+    // page before the store had said anything.
+    it("is not what an answer still on its way says", async () => {
+        const plugin = store();
+        plugin.hold = true;
+        await show(plugin, "/app/todo");
+        expect({ ...now(), reading: document.body.textContent?.includes("Reading") }).toEqual({ at: "/app/todo", line: null, cards: [], reading: true });
+    });
+
+    // THE FAULT THIS CATCHES: the line drawn from whatever text the address carries (a link is something a stranger
+    // can hand a person): text taken from the address unread by `routeOf`, or drawn as markup, would let a link put
+    // words or an element of its maker's on the store's page.
+    it("is named only by an account's name: an address that carries anything else is the front page, with no line and nothing of it drawn", async () => {
+        const plugin = store();
+        const tried = ["/app/%3Cimg%20id%3D%22planted%22%3E", "/app/free%20psi%20at%20evil.example", "/app/Todo", "/app/a.b", `/app/${"a".repeat(25)}`];
+        const seen = [];
+        for (const address of tried) {
+            await show(plugin, address);
+            seen.push({ address, line: now().line, planted: !!document.getElementById("planted"), words: !!document.body.textContent?.includes("evil.example"), cards: cards(), asked: plugin.asked("app").length });
+            await act(async () => root?.unmount());
+            root = undefined;
+            document.body.innerHTML = "";
+        }
+        expect(seen).toEqual(tried.map((address) => ({ address, line: null, planted: false, words: false, cards: FRONT, asked: 0 })));
+    });
+});

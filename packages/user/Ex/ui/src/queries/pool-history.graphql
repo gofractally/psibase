@@ -1,0 +1,1 @@
+query($market: Int!, $interval: Int!, $last: Int, $before: Int) { poolHistory(market: $market, interval: $interval, last: $last, before: $before) { start base quote shares feeBase feeQuote sizeQuote shareQuote { quote base } shareBase { quote base } } }

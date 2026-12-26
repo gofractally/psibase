@@ -1,5 +1,12 @@
 add_compile_options( -Wall -Wstrict-aliasing -fstrict-aliasing )
 
+# False positives of GCC 15: an append to a std::vector, and a std::string
+# member of a row that its initializer sets.
+set_source_files_properties(block_sections.cpp PROPERTIES
+    COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:GNU>:-Wno-stringop-overflow>")
+set_source_files_properties(tables.cpp PROPERTIES
+    COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:GNU>:-Wno-maybe-uninitialized>")
+
 if(DEFINED IS_NATIVE)
     link_directories(${ICU_LIBRARY_DIR})
     find_package(Threads REQUIRED)
@@ -15,7 +22,12 @@ if(DEFINED IS_NATIVE)
         block_sections.cpp
         delta_attest.cpp
         state_checksum.cpp
+        transaction_tree.cpp
+        transaction_tree_vectors.cpp
+        block_tree.cpp
+        inclusion_proof.cpp
         push_refusal.cpp
+        tx_proof_vectors.cpp
         zip.cpp
     )
     # wif.cpp reads the vectors that the Rust, TypeScript and Python tests
@@ -26,17 +38,31 @@ if(DEFINED IS_NATIVE)
         PSIBASE_BLOCK_HEADER_V2_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/../../../../doc/consensus/vectors/block-header-v2.json"
         PSIBASE_BLOCK_SECTIONS_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/../../../../doc/consensus/vectors/block-sections.json"
         PSIBASE_DELTA_ATTEST_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/../../../../doc/consensus/vectors/delta-attest.json"
+        PSIBASE_TRANSACTION_TREE_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/../../../../doc/consensus/vectors/transaction-tree.json"
+        PSIBASE_INCLUSION_PROOF_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/../../../../doc/consensus/vectors/inclusion-proof.json"
+        PSIBASE_TX_PROOF_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/../../../../packages/system/Transact/test/tx-proof-vectors.json"
         PSIBASE_STATE_CHECKSUM_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/../../../../doc/consensus/vectors/state-checksum.json"
         PSIBASE_FILES_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/../../../../packages/user/Ipfs/vectors"
         PSIBASE_HOST_API_TABLE="${CMAKE_CURRENT_SOURCE_DIR}/../../../../doc/consensus/host-api.json")
     # push_refusal.cpp makes the answer to a refused push with the maker
-    # RTransact answers with (a header that calls no host function).
+    # RTransact answers with (a header that calls no host function);
+    # inclusion_proof.cpp makes and checks the proof RTransact answers with;
+    # tx_proof_vectors.cpp packs the request and the answer of /tx_proof.
     target_include_directories(psibase-common-tests PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/../../../../packages/system/Transact/include
         ${CMAKE_CURRENT_SOURCE_DIR}/../../../../packages/system/Accounts/include)
     target_link_libraries(psibase-common-tests psibase Catch2::Catch2WithMain Threads::Threads )
     set_target_properties(psibase-common-tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${ROOT_BINARY_DIR})
     native_test(psibase-common-tests)
+
+    # proof_memory.cpp counts what the proofs of a block take from the
+    # allocator, by replacing operator new: a program of its own.
+    add_executable(psibase-proof-memory-tests proof_memory.cpp)
+    target_include_directories(psibase-proof-memory-tests PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../../../packages/system/Transact/include)
+    target_link_libraries(psibase-proof-memory-tests psibase Catch2::Catch2WithMain Threads::Threads )
+    set_target_properties(psibase-proof-memory-tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${ROOT_BINARY_DIR})
+    native_test(psibase-proof-memory-tests)
 
     # rust_twins.cpp is native only: it compares the fixture that the Rust
     # tests read (rust/psibase/tests/psio_twins.rs) with the C++ declarations.

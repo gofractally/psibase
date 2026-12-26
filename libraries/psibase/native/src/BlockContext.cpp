@@ -363,7 +363,8 @@ namespace psibase
             indexRecordCount.reset();
             indexRecordFailed.clear();
          }
-         hashes          = {};
+         // (under this block's `previous`, which is set above)
+         hashes          = BlockHashes{current.header.previous};
          receivedBody    = false;
          uiEvents.reset();
          if (keepUiEvents && systemContext.uiEvents)
@@ -1232,7 +1233,7 @@ namespace psibase
          // The record of failed events is a section of the block
          // (Block::failedEvents; doc/consensus/header-v2.md, section 10),
          // written here by the node that produces the block and covered
-         // by the execution hash. Present exactly when an index request
+         // by the transaction tree. Present exactly when an index request
          // of the block failed.
          if (isProducing)
          {
@@ -1327,7 +1328,7 @@ namespace psibase
          if (current.proofs)
             current.proofHash = Block::proofHashOf(*current.proofs);
          status->current.trxHash = current.header.trxHash =
-             BlockHashes::trxHashOf(current.executionHash(), current.proofHash);
+             BlockHashes::trxHashOf(current.executionRoot(), current.proofHash);
       }
       else
       {
