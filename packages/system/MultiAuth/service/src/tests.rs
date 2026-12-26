@@ -3139,7 +3139,10 @@ fn the_accounts_own_rejection_is_final_and_no_method_asks_for_every_action(
     let of_one = account!("ownwordone");
     role_with(&chain, of_one, approvers(&[ALICE, BOB]), 1, 1, false);
     // one of three for a send, all three for a change of control
-    let of_three = account!("ownwordthree");
+    // (The name must be one its number spells back: `role_with` makes the
+    // account by its number, and a name that does not fit in the number is
+    // hashed there, which only the spelling can register.)
+    let of_three = account!("ownwordall");
     role_with(
         &chain,
         of_three,
