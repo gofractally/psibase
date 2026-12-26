@@ -310,6 +310,9 @@ impl NotRecord {
     /// else, is answered with the list's field failed in such words). The
     /// reason is the service's own, read out of its answer; no host's
     /// sentence is looked at here.
+    ///
+    /// The reason DECIDES and is not shown: what a person is then told is
+    /// [`not_signed_in_as`].
     pub fn permission_denied(&self) -> bool {
         self.reason()
             .is_some_and(|why| why.starts_with("permission denied"))
@@ -350,6 +353,20 @@ impl NotRecord {
             }
         }
     }
+}
+
+/// WHAT A PERSON IS TOLD where the service said that whoever asks may not
+/// be told ([`NotRecord::permission_denied`]): the one sentence, for every
+/// reader that shows a person something. `account`: the account that was
+/// asked about, written as a person reads it (this crate knows no names).
+/// A partner's list is answered to the partner's own session alone, so
+/// whoever was refused is not signed in as that account.
+///
+/// The service's own reason is a sentence for who builds a reader: it
+/// names a service and quotes accounts. It decides that this is said, and
+/// is itself not shown to a person.
+pub fn not_signed_in_as(account: impl Display) -> String {
+    format!("You are not signed in as {account}.")
 }
 
 // -------------------------------------------------------------- the reader

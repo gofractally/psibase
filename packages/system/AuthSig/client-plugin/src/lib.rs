@@ -137,9 +137,9 @@ pub enum Asked<'a> {
 /// is named as the field that failed, in the service's words, which begin
 /// `permission denied`. The crate reads that as what it is
 /// (`NotRecord::Failed`), and here it is the failure
-/// [`kind::NOT_SIGNED_IN`] with those words ([`not_read`]). The request
-/// is not aborted, so no host's sentence about a failed request has to be
-/// read for what it means.
+/// [`kind::NOT_SIGNED_IN`], in words for a person and not the service's
+/// ([`not_read`]). The request is not aborted, so no host's sentence
+/// about a failed request has to be read for what it means.
 ///
 /// What is no record fails the read, in words ([`not_read`]): a key whose
 /// stored id is 8 zero bytes (they name no code), a request the service
@@ -158,7 +158,8 @@ async fn read_records(asked: Asked<'_>) -> Result<Vec<Record>> {
     let list = match asked {
         Asked::Account(_) => {
             let answer = host::query_as(host::PQL, auth_sig_record::request(account)).await?;
-            let record = auth_sig_record::read(account, &answer).map_err(not_read)?;
+            let record =
+                auth_sig_record::read(account, &answer).map_err(|why| not_read(why, account))?;
             return Ok(record
                 .map(|record| plain(record, None))
                 .into_iter()
@@ -170,7 +171,10 @@ async fn read_records(asked: Asked<'_>) -> Result<Vec<Record>> {
     let mut page = auth_sig_record::first_page(list, account, auth_sig_record::PAGE);
     loop {
         let answer = host::query_as(host::PQL, page.request().to_vec()).await?;
-        match page.answered(&answer).map_err(not_read)? {
+        match page
+            .answered(&answer)
+            .map_err(|why| not_read(why, account))?
+        {
             Listing::More(next) => page = next,
             Listing::Whole(listed) => {
                 return listed
@@ -186,25 +190,35 @@ async fn read_records(asked: Asked<'_>) -> Result<Vec<Record>> {
     }
 }
 
-/// Why a record was not read, as this plugin fails: "you may not be told"
-/// (the service's reason begins `permission denied`) is the failure
-/// [`kind::NOT_SIGNED_IN`], in the service's own words; every other
-/// refusal is said in the reader's words, an account written as a person
-/// reads one.
+/// Why a record was not read, as this plugin fails. `asked`: the account
+/// that was asked about (the account whose record it is, or the partner
+/// whose list it is).
+///
+/// "You may not be told" (the service's reason begins `permission denied`)
+/// is the failure [`kind::NOT_SIGNED_IN`], and its words are FOR A PERSON:
+/// the crate's one sentence ([`auth_sig_record::not_signed_in_as`]) with
+/// `asked`, and nothing else. The service's reason decides this and is
+/// not handed on: it is a sentence for who builds a reader, with a
+/// service's name in it. Every other refusal is said in the reader's
+/// words. An account is written as a person reads one.
 ///
 /// WHAT IS LOOKED AT IS THE SERVICE'S REASON INSIDE ITS ANSWER, as the
 /// crate read it: the reason of a request it refused, or of a field that
 /// failed (how a list is refused to who is not its partner). This is never
 /// handed a host's sentence: a call the host could not make does not come
 /// here ([`read_records`] hands its failure on as it is, with its kind).
-fn not_read(why: auth_sig_record::NotRecord) -> Error {
-    match why.reason() {
-        Some(reason) if why.permission_denied() => Error::of(kind::NOT_SIGNED_IN, reason),
-        _ => Error::new(format!(
-            "the account's record cannot be read: {}",
-            why.words(|account| AccountNumber::new(account).text())
-        )),
+fn not_read(why: auth_sig_record::NotRecord, asked: u64) -> Error {
+    let name = |account| AccountNumber::new(account).text();
+    if why.permission_denied() {
+        return Error::of(
+            kind::NOT_SIGNED_IN,
+            auth_sig_record::not_signed_in_as(name(asked)),
+        );
     }
+    Error::new(format!(
+        "the account's record cannot be read: {}",
+        why.words(name)
+    ))
 }
 
 /// A record as its one reader gave it, in this plugin's plain members: an

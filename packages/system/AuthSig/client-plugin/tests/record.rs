@@ -70,6 +70,13 @@ fn unhex(text: &str) -> Vec<u8> {
         .collect()
 }
 
+/// WHAT A PERSON READS where the service said that whoever asks may not be
+/// told: these words and no others, with the account that was asked about.
+/// They are written out here, not taken from what is tested.
+fn not_signed_in_as(account: &str) -> String {
+    format!("You are not signed in as {account}.")
+}
+
 fn number(name: &str) -> u64 {
     AccountNumber::from_text(name).unwrap().value
 }
@@ -376,9 +383,11 @@ fn without_id(answer: &[u8], id: &str) -> Vec<u8> {
 
 /// THE FAULTS THIS CATCHES: something that is no record told as "this
 /// account has no record" or as a record; "you may not be told" not told
-/// apart from the other refusals (it is the failure `not-signed-in`, in
-/// the service's own words); a key whose stored id is 8 zero bytes shown
-/// as a key; and a failure of the host said in other words than its own.
+/// apart from the other refusals (it is the failure `not-signed-in`), or
+/// told in the service's sentence, which is no sentence for a person (the
+/// words are the plugin's own: [`not_signed_in_as`]); a key whose stored
+/// id is 8 zero bytes shown as a key; and a failure of the host said in
+/// other words than its own.
 /// After a refusal nothing more is asked: not the list of checkers, and
 /// not the same question by another door.
 #[test]
@@ -403,16 +412,15 @@ fn what_is_no_record_fails_the_read_in_words() {
         )
     );
 
-    // The service refused the request: who asks may not be told.
+    // The service refused the request: who asks may not be told. The
+    // kind says so, and the words are for a person: the account that was
+    // asked about, and nothing of the service's sentence.
     let why = refused(Service::Answers(
         b"\x01permission denied: only the partner is told",
     ));
     assert_eq!(
         said(&why),
-        (
-            kind::NOT_SIGNED_IN.to_string(),
-            "permission denied: only the partner is told".to_string()
-        )
+        (kind::NOT_SIGNED_IN.to_string(), not_signed_in_as("erin"))
     );
     // It refused for another reason; and it has other definitions.
     let why = refused(Service::Answers(b"\x01the query is too large"));
@@ -664,9 +672,10 @@ fn a_partners_lists_are_read_to_their_end_and_told_as_the_vector_has_them() {
 /// a later page could not be read (a partner would be shown some of its
 /// accounts as all of them); something that is no page told as "no
 /// account"; "you may not be told", said by the service in an answer, not
-/// told apart from the other refusals (it is the failure `not-signed-in`,
-/// in the service's own words); a failure of the host said in other words
-/// or under another kind than its own, or read for what it means; and
+/// told apart from the other refusals (it is the failure `not-signed-in`)
+/// or told in the service's sentence (the words are the plugin's own:
+/// [`not_signed_in_as`]); a failure of the host said in other words or
+/// under another kind than its own, or read for what it means; and
 /// anything asked after a refusal (the list of checkers is not).
 #[test]
 fn a_list_that_is_not_read_whole_is_not_told() {
@@ -745,7 +754,7 @@ fn a_list_that_is_not_read_whole_is_not_told() {
             )]),
             (
                 kind::NOT_SIGNED_IN.to_string(),
-                "permission denied: only the partner is told".to_string(),
+                not_signed_in_as(partner),
                 1
             ),
             "{method}"
@@ -778,20 +787,23 @@ fn a_list_that_is_not_read_whole_is_not_told() {
     }
 }
 
-/// THE FAULT THIS CATCHES: a list the service refuses told as a list, or
+/// THE FAULTS THIS CATCHES: a list the service refuses told as a list, or
 /// failed under a kind a screen cannot tell from "the record cannot be
-/// read". The service's answer to anybody but the partner (`refused` of a
-/// list in the file: the session of another account, and no session) names
-/// the list's field as failed, in words that begin `permission denied`:
-/// the plugin fails as `not-signed-in` with those words, and asks nothing
-/// more. (The plugin asks for who is signed in HERE; the file's answers are
-/// what a node says whose session for that request is another's or
-/// nobody's.)
+/// read"; and THE SERVICE'S SENTENCE SHOWN TO A PERSON. The service's
+/// answer to anybody but the partner (`refused` of a list in the file: the
+/// session of another account, and no session) names the list's field as
+/// failed, in words that begin `permission denied` and name a service:
+/// words for who builds a reader. They DECIDE: the plugin fails as
+/// `not-signed-in`, and asks nothing more. They are not handed on: what a
+/// person reads is the plugin's own [`not_signed_in_as`] with the partner
+/// that was asked about, and nothing of the service's sentence. (The
+/// plugin asks for who is signed in HERE; the file's answers are what a
+/// node says whose session for that request is another's or nobody's.)
 ///
 /// A case without `answer` has not been run by the service's own test yet,
 /// and this fails on it in those words.
 #[test]
-fn a_list_the_service_refuses_is_the_failure_not_signed_in_in_its_words() {
+fn a_list_the_service_refuses_is_not_signed_in_in_words_for_a_person() {
     for (method, body, list) in lists() {
         let lists = recovery();
         let refused = member(&lists, "lists")
@@ -827,9 +839,23 @@ fn a_list_the_service_refuses_is_the_failure_not_signed_in_in_its_words() {
             let why = told.expect_err("no list was read");
             assert_eq!(
                 (why.kind(), why.text()),
-                (kind::NOT_SIGNED_IN, text(member(case, "failed"), "message")),
+                (kind::NOT_SIGNED_IN, not_signed_in_as(partner).as_str()),
                 "{said}"
             );
+            // The service's sentence is what the answer carried, and none
+            // of it is in what is handed on.
+            let services = text(member(case, "failed"), "message");
+            assert!(
+                services.starts_with("permission denied") && services.contains("auth-sig"),
+                "{said}: {services}"
+            );
+            for shown in [services, "permission denied", "auth-sig"] {
+                assert!(
+                    !why.text().contains(shown),
+                    "{said}: {:?} shows {shown:?}",
+                    why.text()
+                );
+            }
             // One query: the first page's, as the maker makes it.
             let first = auth_sig_record::first_page(list, number(partner), auth_sig_record::PAGE);
             assert_eq!(
