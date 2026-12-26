@@ -108,6 +108,17 @@ impl ExecutionContext {
                 Cause::Refused,
                 &format!("service account {service} cannot be used in verify mode"),
             )?;
+            // The code that checks a claim has no tail calls, whatever
+            // version a chain stores code under by default
+            // (doc/consensus/tail-calls.md, section 1).
+            check_as(
+                !psizam::admission::admits_tail_calls(code.vmVersion),
+                Cause::Refused,
+                &format!(
+                    "service account {service} cannot be used in verify mode: \
+                     its code version admits tail calls"
+                ),
+            )?;
             // Ignore all other flags
             code.flags &= CodeRow::IS_VERIFY;
         }

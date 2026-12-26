@@ -33,7 +33,10 @@ and what each must do; section 9 says how to read it.
   with `service account NAME cannot be used in verify mode: its code version admits tail calls`
   (after the check that the account is flagged for verify mode, which has the text it had).
   So the code that checks a claim is never code with tail calls, whatever version a chain's
-  default becomes.
+  default becomes. What follows for a chain that makes 2 its default: code for an account that
+  is flagged for verify mode must then be stored naming version 1 (`setcode` reads a named 0 as
+  "the default"); stored without a version it would be of version 2, and that account would be
+  refused in verify mode until its code is stored again.
 
 ## 2. Admission
 
