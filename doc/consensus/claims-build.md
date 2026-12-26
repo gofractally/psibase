@@ -118,9 +118,10 @@ The numbers are constants of the libraries: a signer reads the pair from the hea
 takes what a proof needs from its library. They are PROVISIONAL DEFAULTS FROM MEASUREMENT
 ON ONE MACHINE (4.1, "The numbers"). In the Rust library: `claimGasLimit` 4,294,967,296 and
 `claimGasSetup` 1,000,000 for a chain that has written no pair, and what a check needs as a
-number for each verifier. The C++, the TypeScript and the Python library, and the Rust
-signers that 4.1 lists as not moved, have the numbers of before step 4: a `claimGasSetup`
-of 100,000 (the C++ library's default) and 50,000,000 for every check.
+number for each verifier, which a signer asks by the type of its key. The C++, the
+TypeScript and the Python library, and the Rust signers that 4.1 lists as not moved, have
+the numbers of before step 4: a `claimGasSetup` of 100,000 (the C++ library's default) and
+50,000,000 for every check.
 
 ### 2.7 Tests, failing first
 
@@ -521,8 +522,9 @@ Changed and compiled, NOT run: the checkers `verify-384`, `verify-fn5` (Falcon) 
 (`checkAuthSys`), and `auth-recover`. Their own tests run in the tester, which moves with
 the other node's half, and those tests still form claims that name an account: they move
 with it. Of `auth-multi` the service is built; everything else of its package that forms
-or shows a member's key (its plugin, its terminal side, its pages, its query service, the
-service's own tests in the tester) has NOT moved (below). Not built: `verify-br1` (it has
+or shows a member's key (its plugin, its terminal side, its pages, its query service) has
+NOT moved (below); its own tests in the tester are mended, compiled and not run. Not
+built: `verify-br1` (it has
 a C++ build only), the relay (below, with step 5), and every service in C++. (Names: the
 package `Credentials` is the account `credential`, and `AuthRecover` is the account
 `auth-rcovr`; this text says `credentials` and `auth-recover` for the two services.)
@@ -565,6 +567,7 @@ a transaction's claims and of the claims handed to `checkAuthSys`:
 |---|---|---|
 | `auth-sig`: `checkAuthSys` and its own actions that need a key | which key of the account signed | the id stored with that key (below) |
 | `auth-multi`: a member that is a key | whether that member approved | the id stored with that key; for a key in a definer's answer, a current checker of the key's type as well (below) |
+| `auth-multi`: `propose` and `approve` | which keys brought an approval: one number for each claim of its transaction (`claim_number`, over the key's bytes alone); not who approved | none asked, and none in the number. NOT CLOSED YET: the count of a proposal's approvals is not held to one key, one approver ("on a proposal", below) |
 | `credentials`: `checkAuthSys` | whether a transaction sent as `cred-sys` carries a credential's key | a current checker of the key's type (below) |
 | `credentials`: `get_active` | which credential the transaction carries (`invite` accepts an invite by it) | the same |
 | `auth-recover`: `checkAuthSys` | whether the account's key, the key being set or the recovery key signed | the same |
@@ -720,10 +723,11 @@ Whoever may replace that code replaces the check of every open credential and, f
 account under `auth-recover`, of all three of its keys (the account's key, a key being
 set, the recovery key). That is the chain's authority, as before this set, and it is NOT
 the pair rule: "no upload by anyone can reach a stored key" is true of `auth-sig` and of
-a key in an `auth-multi` record, not of these two (nor of a key in a definer's answer to
-`auth-multi`, below).
+a key in an `auth-multi` record that this build of the service wrote (nothing made
+before it is carried over: this set starts on a new chain), not of these two (nor of a
+key in a definer's answer to `auth-multi`, below).
 
-**`auth-multi`: THE SERVICE IS BUILT AND RUN BY THE NODE'S TESTS (8 to 13 below); ITS
+**`auth-multi`: THE SERVICE IS BUILT AND RUN BY THE NODE'S TESTS (8 to 16 below); ITS
 CLIENTS HAVE NOT MOVED.** A member that is a key is stored as a whole claim
 (`Member.key`), and a transaction's claim counts for it where the two are equal. Before
 this part `setRecord` checked only the length of the key's bytes, and the clients form
@@ -751,6 +755,72 @@ could be made for on purpose ("Before it joins"). The rule, as the service has i
   - a stored key moves to the code its checker's account holds now by a `setRecord` that
     names it with that id (other 8 bytes: a new key), and from then it cannot be given
     the id it had.
+- The bound and the three costs written for `auth-sig`'s holds (above) hold for
+  `auth-multi`'s too. Any account can make it hold whatever a flagged checker of a key's
+  type holds now, by a first record on itself, at most 32 keys an action; the hold stays
+  when the key leaves the record or a definer is named; nothing is released. And a
+  stored key under code its checker's account holds no more moves only by the control
+  rule (the `setRecord` just said), not by its one holder.
+- A LIST OF MEMBERS NEVER HOLDS ONE KEY TWICE: no two members that are keys have the
+  same key bytes, whatever code each names (`validate`; refused with `the same key is a
+  member twice`). A claim is an id and a key, so one key under two ids is two claims,
+  and its one holder would be two approvals. FOUND by the second reading: members were
+  told apart by whole claims, so a key came in a second time under the id of a second
+  checker of its type, or, once its checker's account held other code, under the id of
+  that code beside the id it was stored with. A DEFINER's answer that holds a key twice
+  is refused WHOLE: it does not become the record (`setDefiner` aborts, as for every
+  answer `validate` refuses), and while the definer is named no claims meet it, also not
+  those of its other members (`claims_meet`: the answer is no, not an abort, so an
+  account that has this one as a member is still decided by its other members).
+  NOT CLOSED YET: that STOPS THE ACCOUNT for every transaction of its own until its
+  definer answers otherwise, so a definer that builds its answer from what others
+  register must not let one party repeat another's key. The approvals of a proposal are
+  of members that are accounts: next.
+- "ONE KEY" IN THESE RULES IS THE SAME KEY BYTES. NOT CLOSED YET: a key has two forms
+  that the checkers take, the compressed and the uncompressed point, and they are two
+  keys to `validate`, to the pairing in `claims_meet` and to `claim_number` today. Two
+  members that hold one key, one in each form (as two members that are keys, or as two
+  accounts' own keys), are two approvals by its one holder.
+- ONE KEY IS ONE APPROVER, WHATEVER IDS IT IS CLAIMED UNDER: the rule. It is BUILT FOR
+  A TRANSACTION OF THE ACCOUNT (the direct path) and NOT YET FOR A PROPOSAL. A member is
+  met only by its own whole claim, the id and the key; what is COUNTED is keys, told
+  apart by their bytes alone (two keys taken for one would be fewer approvals, never
+  more).
+  - In a transaction of the account, ONE KEY IS ONE MEMBER. The claims are taken key by
+    key (`claims_meet`): the claims with the same key bytes are one thing a member is
+    paired with, and a member is met by a key where one of that key's claims is the
+    member's. So no claim that is rightly there is dropped, wherever in the list it
+    stands.
+  - ON A PROPOSAL the count is NOT held to one key, one approver: NOT CLOSED YET. Each
+    claim of the transaction that brought an approval is kept with it as a number over
+    its key's bytes alone (`claim_number`), and approvals are paired with distinct
+    numbers. That counts two approvals once only where the two transactions carried the
+    same keys. Two ways around it, found by the second reading of this part:
+    (a) an approval keeps the numbers of ALL claims of its transaction, so an approver
+    that adds a claim of any other key (a key of nobody's; any bytes under code that
+    accepts everything) has a number of its own, and is a second approval by the one
+    key it shares;
+    (b) an approval brought with no key counts on its own, and a member that is itself
+    an account under this service approves through its own proposal with no key kept:
+    a key that is one member's, and also the sole approver's of such a member, is two
+    approvals.
+
+  On the direct path it closes two faults, both FOUND while the mend above was built:
+  - A CLAIM A TRANSACTION LISTS TWICE. Nothing refuses such a transaction (the node
+    checks each claim with its proof, and the one proof serves both), and the service
+    paired the claims with the members as they were listed. Where two members that are
+    accounts answer to one key, its one holder listed the claim twice and was two
+    approvals, for a send and for the control rule. By reading this was there before
+    this set. Test 15, whose three members are accounts; the same holds by reading where
+    one member is the key and another an account with that key, which no test shows.
+  - ONE KEY UNDER TWO IDS. Two members that are accounts, whose own auth service has the
+    same key stored under two ids (of two checkers of its type; or one settled before
+    the checker's account was given other code and one after), were two approvals by
+    that key's one holder: in a transaction of the account that lists both claims, and
+    as two approvals of a proposal. Both told claims apart by the 8 bytes and the key
+    together. Test 16: closed for a transaction of the account; for a proposal closed
+    only where each approver's transaction carries that key's claim and no other, which
+    is the test's case (not closed yet: "on a proposal", above).
 - A key in a DEFINER's answer was never settled by this service: it counts only where
   the transaction's claim equals it AND its id is a current checker of the key's type
   (`claims_meet`; the code rows are read only for a claim that equals the key, at most
@@ -761,10 +831,10 @@ could be made for on purpose ("Before it joins"). The rule, as the service has i
 - Whoever forms such a member's key takes the id from the list of 3.4 (`/common/checkers`)
   for a new key, and from the record for one that stays. NOT MOVED: the package's plugin
   and its terminal side form a member's key from a checker account's NAME, its query
-  service answers a key's 8 bytes as an account's name, its pages carry that text, and
-  the service's own tests in the tester form keys and claims the same way. Against this
-  service every key they form is refused with the rule's text, so through them no key
-  can be made a member, and nothing wrong is stored, until they move with 3.4.
+  service answers a key's 8 bytes as an account's name, and its pages carry that text.
+  Against this service every key they form is refused with the rule's text, so through
+  them no key can be made a member, and nothing wrong is stored, until they move with
+  3.4. (The service's own tests in the tester are mended: "shown by no test yet".)
 
 **The library (Rust; the C++ library has none of it yet).** `checker_code(account)`: the
 code row of an account, where it holds code the chain runs (K3); a service reads it from
@@ -784,8 +854,10 @@ still goes by the account. So every reader of a claim's 8 bytes has moved, or re
 outright, before this set joins:
 
 - the other node's half of 3.1 and 3.2, and the C++ builds of the services above;
-- `setcode` with `holdCode`: `auth-sig` can settle no key on a chain whose `setcode` has
-  none, and the C++ build has none yet;
+- `setcode` with `holdCode`: on a chain whose `setcode` has none `auth-sig` can settle no
+  key, and `auth-multi` can take no member that is a key (no record with a key can be
+  set, an account's first record included: `settle_keys` ends in `holdCode`). The C++
+  build has none yet;
 - `auth-multi` by the rule above (its service has moved; its clients, which have not,
   are with the last item of this list);
 - the relay's four places (below), or the relay refusing every claim until step 5;
@@ -890,7 +962,7 @@ services).
    `a_proof_is_checked_against_the_block_the_transaction_names`,
    `auth_sig_keys_and_the_states_of_an_account`, signed the same way.
 
-`auth-multi` (8 to 13), on a chain with the Rust `transact`, `accounts`, `setcode` and
+`auth-multi` (8 to 16), on a chain with the Rust `transact`, `accounts`, `setcode` and
 verify services. What the service calls beside those has no stored module and is stood
 in by a module that answers one packed value: `roles`, the registry it tells an
 account's members to (it answers who was told before: nobody), and a definer (it answers
@@ -924,19 +996,51 @@ one set of members to every `authSet`).
     change of the record; another key under the stored id, and no claim, approve
     nothing. Two of two keys: one claim is not enough, both are.
 12. `auth_multi_counts_a_definers_key_only_under_the_id_of_a_current_checker`. A definer
-    answers three keys. The one under the code `verify-k1` holds approves. The one under
+    answers four keys. The one under the code `verify-k1` holds approves. The one under
     code that accepts everything, and a P-256 key under the code of the unflagged
-    `verify-br1`, pass the node's check and approve nothing. After `verify-k1` is given
-    other code the first key approves no more, under the id the definer answers (its
-    code is still stored, held for the key the record once had) or under the new one.
+    `verify-br1`, pass the node's check and approve nothing. A K1 key under the code of
+    `verify-r1`, which is a checker of this chain and of another type of key, approves
+    nothing (that code takes no proof for such a key, so the node refuses the proof too;
+    what is shown is the service's answer). After `verify-k1` is given other code the
+    first key approves no more, under the id the definer answers (its code is still
+    stored, held for the key the record once had) or under the new one.
 13. `auth_multi_takes_the_members_back_from_a_definer_by_the_rule_of_set_record`. Three
     definers in turn, each handing the account to the next. The answer with a key under
     code that accepts everything is refused with the rule's text; so is the answer with
     the key the record had before a definer was named, under the id it had then, once
     `verify-k1` holds other code; the answer with keys under the code `verify-k1` and
     `verify-r1` hold now becomes the record, both codes are held, and the key signs.
+14. `auth_multi_refuses_one_key_as_two_members_whatever_code_each_names`. On this chain
+    `verify-br1` carries the flag (here a module that accepts everything), so a P-256 key
+    has two checkers; the key under the second one's code alone is taken and that code
+    held. The one key under both ids is refused with `the same key is a member twice`,
+    as an account's first record and beside the stored key by the control rule. A
+    definer that answers it twice, beside a key it answers once: that key's claim
+    approves nothing, and the answer does not become the record; handed to a definer
+    that answers the same without the second of the two, the key approves. Then
+    `verify-k1` is given other code, and the stored key named again under the id of
+    that code, beside itself, is refused. Nothing of it is stored or held.
+15. `auth_multi_counts_a_claim_a_transaction_carries_twice_once`. Three accounts under
+    the service are the members of a team that needs two of them; the first two have the
+    same key. That key's claim is one approval, also where the transaction lists it
+    twice (the node takes both proofs), for an ordinary action and for a change of the
+    record. With the third member's key it is two, also where it is listed twice.
+16. `auth_multi_counts_one_key_as_one_approver_whatever_ids_it_is_claimed_under`. On a
+    chain where a P-256 key has two checkers (as in 14), three accounts under the
+    service are the members of a team that needs two of them. The first two have the
+    same key, one stored under each checker's id; each is met by its own claim and not
+    by the other's. In a transaction of the team that key's two claims (the node takes
+    both proofs) are one approval, for an ordinary action and for a change of the
+    record; with the third member's key they are two. As approvals of a proposal, each
+    brought by a transaction that carries that key's claim and no other: the
+    first member proposes, the second approves by the same key, and a member's send is
+    refused with `proposal is not approved: 1 of 2 approvals`; the third approves by
+    another key and it is sent. Then the first member leaves the record: the second's
+    claim, listed after the claim of the same key under the other id, is still met; and
+    the key under the id no member has it stored with is nobody's.
 
-How each of 8 to 13 was seen to fail. Run against the module built from the service as
+How each of 8 to 13 was seen to fail (14 and the fourth key of 12: after them). Run
+against the module built from the service as
 it was before this part: 8, no hold (`held(.., "auth-multi", ..)` false); 9, all six
 stored, twice each; 10, the node refused the stored key's proof after the change, `the
 claim names code this chain does not hold`; 12, the definer's key under code that
@@ -945,6 +1049,21 @@ fail there: the service compared whole claims before too. It fails, with 10 and 
 where a fault is put into the service that counts a claim by its key alone. A second
 fault, every key asked for a current checker whether it is in the record or not, fails
 10 alone, where the record is set again with the key as it is.
+
+14 was run against the module as it was before its rule (the module of 8 to 13): the key
+under both ids was stored, as a first record and beside the stored key; the definer's
+answer that holds it twice approved by the key it holds once, and became the record; the
+stored key was taken a second time under the id of the code held now. The fourth key of
+12 did NOT fail there: the id was asked for the key's own type from the start. It fails
+where a fault is put into the service that asks whether the id is that of ANY checker's
+code, of whatever type of key. 15 was run against the module before its mend (the one of
+14): the claim listed twice approved as two members. 16 was run against the module of
+15: the key's two claims approved the team's action and its change of the record, and
+the second member's approval by the same key made the proposal's approvals two, so that
+a member's send of it went through. Its last case but one, a member's claim listed
+after the claim of the same key under another id, did NOT fail there (claims were paired
+one by one): it fails, alone, where a fault is put into the service that lets the first
+claim of a key stand for the key.
 
 How each was seen to fail. 1, 2 and 7 failed on the services as they were before this
 part (a checker that returned nothing: `the claim's code did not accept the proof`; a key
@@ -977,8 +1096,21 @@ Said above and shown by no test yet:
 - of `auth-multi`: a member that is an ACCOUNT whose own auth service is `auth-multi`
   with a definer (the same function, entered again; not run); a P-384 key (`verify-384`
   has no stored module); a hold taken in a chain's first block, before `init` (shown for
-  `setcode` and `auth-sig`); the service's own tests, which run in the tester and still
-  form a member's key and a claim from the checker account's name: they move with it.
+  `setcode` and `auth-sig`); a definer's key counting again under the new id once the
+  definer answers the id of the code its checker's account holds now; a `setRecord` that
+  is proposed and carried out later (its keys are settled when it runs, by what the
+  checkers' accounts hold then);
+- `auth-multi`'s own tests, which run in the tester
+  (`packages/system/MultiAuth/service/src/tests.rs`, `tests/invites.rs`): MENDED BY
+  READING AND COMPILED, NOT RUN. Their `claim(chain, key)` takes the id of the code the
+  key type's checker account holds on the test chain, read from the chain's code row as
+  a signer reads it, for a transaction's claim and for a member that is a key alike.
+  Before, it took the checker account's number, and every `setRecord` with a member that
+  is a key was refused by the rule. They cannot be run where this part was built: the
+  first whole build of the joined tree on the Linux build machine runs them. By reading,
+  the packages the tester boots carry the C++ builds of `setcode` (no `holdCode`: every
+  record with a key ends there) and of `auth-sig` (not moved to ids: the key of a member
+  that is an account), so these tests wait for those two as well ("Before it joins").
 
 The tests' helper `run_naming` puts a transaction to the chain whatever the node said of
 its proofs, so that the auth service's own answer shows beside the node's. No node does
@@ -993,13 +1125,24 @@ The stored modules were rebuilt in the commits that changed their sources (each
 (`packages/system/Credentials/service/build.sh`). With the stored size read from the
 head of the row: `setcode` 166,827. With `auth-multi`'s part: `auth-multi` 305,811 bytes
 (299,827 built from the service as it was), new among the stored modules
-(`packages/system/MultiAuth/service/build.sh`). None holds a folder path of the machine
-that built it.
+(`packages/system/MultiAuth/service/build.sh`). With the second reading's mend of it
+(one key, one member): 306,074. With a claim listed twice taken once: 306,327. With one
+key counted as one approver: 306,513. None holds a folder path of the machine that
+built it.
 
 ### 3.4 The signers (the browser's and the terminal's hosts)
 
-WRITTEN, NOT BUILT. Read twice against the browser's and the terminal's hosts by the
-session that builds them. No byte of the chain changes here but one path (below): this is
+BUILT IN PART. Built: the Rust library's readers of the two readings below and its signing
+seam (a signer is given each key's id; `rust/psibase/src/checkers.rs`, `rpc.rs`,
+`crypto.rs`), and the Rust tools that sign through it: `psibase`, `cargo-psibase`,
+`burst-transfer`, `psibase-load`, `psibase-bank`, the mining proxy, the relay's carrier and
+the Ethereum relayer. They are held by tests against bytes and against a played node. NOT
+done: no tool has been run against a node. NOT built: the pages' side (the browser's hosts,
+the plugins, the vault's pages, the terminal's vault daemon), which this section was read
+twice against by the session that builds them. What the tools do beyond the table is under
+"The terminal's tools, as built" below.
+
+No byte of the chain changes here but one path (below): this is
 what whoever forms a transaction must put into a claim's 8 bytes, and where it reads them.
 It joins the happy-path branch together with 3.2 and 3.3, because a chain of 3.2 takes no
 claim that names an account. Which app may attach which proof (row 3) stays by account,
@@ -1010,7 +1153,7 @@ with one added refusal by id (rule 4), unless the owner says otherwise (board as
 
 | The claim is for | Its 8 bytes are | Who puts them there, reading what |
 |---|---|---|
-| 1. a key an auth service has stored for the account (`auth-sig`: `owner`, `active`, a prior owner key; a role's keys) | the id stored WITH that key | whoever forms the claim reads the account's record, the pair (`verifier`, `key`), and takes its id. Never worked out from the checker account's name: the stored id may be of code that account no longer holds |
+| 1. a key an auth service has stored for the account (`auth-sig`: `owner`, `active`, a prior owner key; a role's keys) | the id stored WITH that key | whoever forms the claim reads the account's record, the pair (`checker`, `key`), and takes its id (`checker`: the 8 bytes of the id, as the record's query answers them; a member `verifier`, an account's name in text, is not read). Never worked out from the checker account's name: the stored id may be of code that account no longer holds |
 | 2. a key no auth service has stored: a credential's key, a recovery key, a key proven for the first time (sign-up, an invite) | the id of the code that the key type's default checker account holds NOW (the first 8 bytes of its `codeHash`; the rule `is_current_checker` of 3.3 takes it) | whoever forms the claim reads it from the chain when the transaction is formed, each time |
 | 3. a proof an app attaches with a checker of its own (evidence) | the id of the code the checker account the app's plugin NAMED holds now | the HOST, never the plugin: the plugin names an account, as today; the host decides by that account, reads its code's id and writes it into the claim |
 
@@ -1111,6 +1254,23 @@ The readers of the two are held to one vector file.
 - The terminal's tools that sign (`psibase`, the test tools, the Python tests' signer)
   follow rows 1 and 2.
 
+**The terminal's tools, as built** (rows 1 and 2; the choices the table leaves open):
+
+- Whose records are read: the accounts a person names as the holders of the keys
+  (`--key-of ACCOUNT`), then the senders of the transaction's actions. For a key a named
+  account holds, that record decides and the senders' are not looked at. Two accounts of one
+  group that hold one key under different ids stop the signing: one claim names one id.
+- A key one record holds twice under two ids (as the active key and as a replaced owner
+  key): for a transaction whose actions are only `auth-sig`'s `pause`, `freeze` and
+  `proposeRecovery`, the id is taken in the service's order (owner, replaced owners,
+  active); for any other, owner, active, replaced owners. A claim counts only for the roles
+  stored under the id it names, and the active key may send none of the three.
+- A key in no record that was read takes the list's id. If the push is then refused, the
+  tool names the key and the option `--key-of` in one more line.
+- Limits: only `auth-sig`'s records are read. Records of `auth-multi` are not, and naming
+  an account does not reach them. A record `auth-sig` still holds for an account that has
+  since chosen another auth service is read like any other.
+
 **What the chain offers for this:** the auth service's record with the stored pair (built
 in Rust, 3.3); `setcode`'s `code` query (there today); `GET /common/checkers` (not built);
 the holds of rule 4 (built in Rust; their query not built).
@@ -1122,6 +1282,472 @@ when the person forms it again; evidence whose account holds a copy of a key che
 code is refused, for today's code and for code a key was once stored with; evidence from
 an account with no flag is taken; no interface of rows 1 and 2 carries a checker as text;
 the three readers of an id give the vector's bytes.
+
+### 3.5 A service has a claim checked: `call` in the run mode `verify`
+
+BUILT IN RUST: in the Rust node, the flag value, the rules below and the tests at the end
+(the ten of this text and one with a real checker); in the Rust library, the one function
+that asks and reads the answer (`checker_accepts`), with a stand-in service the node's
+tests run (test 12). NOT built: the node program written in C++ and the C++ library's function,
+which follow this text; the move of the services named under "Who moves to it". A
+hard-fork addition: one more value of `call`'s `flags`. No new call of the node and no new
+byte of a transaction or a row.
+
+**Why it is needed.** A key is stored with the id of its checker's code (3.3), and that code
+need not be what any account holds now. A service that has a signature to check for itself
+(a sign-in, a sign-up, a node's own question to a key, a producer's proof that it holds its
+key) cannot find an account to call, and where it found one, the account's code could be
+other code than the node would run for a transaction's claim of the same id. So the service
+asks the node to run the code the id names, by the rules of 3.2.
+
+```
+call(sender, service, method, args, argsLen, flags = 3, dest, destSize) -> i64
+
+flags: 0 none, 1 runModeRpc, 2 runModeCallback (as today), 3 runModeVerify (new)
+```
+
+- `service` is a code id as a number (3.2). `sender` is the caller's own account, as for
+  any call (another sender: the rule of any call). `method` and `args` are the caller's to
+  choose: `verifySys` with a packed `VerifyArgs` for a claim; another action of a checker
+  where the caller knows it (`verifyPop` of `verify-bls`).
+- **What runs.** The code is found by V1 to V3 on the state the caller runs on, as it is at
+  the call (a transaction's own writes so far included); loaded by V4 under the limits for
+  proofs of that state and the strict profile; entered as in 3.2 with `sender` 0, whoever
+  asked. It runs by every rule of 3.2: no account, no flag, no database, the same table of
+  what it may ask of the node, calls to verify code by id as itself, the count of codes.
+  It cannot tell a service's question from a node's check of a transaction's claim: one
+  id, one behaviour of the code. That is not one OUTCOME for the two runs: "What an answer
+  means", below.
+- **New instances for each such call.** Every code it runs is instantiated for this call
+  and let go at its end, so nothing a checker keeps in its memory reaches the next
+  question. (The node's check of a transaction's claim does the same for each claim.)
+- **What comes back.** As for any call: the size of the value the callee returned, or an
+  abort (`-size - 1`, its bytes at the destination). The node decides nothing: `01` is the
+  checker's yes, and the caller reads it ("The library's function", below, is how a
+  service reads it).
+- **An abort made by the code is an answer, not the end of the asking run; nothing else
+  is an answer.** The checkers refuse a bad signature by aborting, and a service that
+  asks has to be able to say "no" in its own words, to count a failed attempt, or to try
+  a second key. So for this value of `flags`, and for no other, an abort that the code
+  which was asked made ITSELF (it called `abortMessage`: for itself, or in its turn after
+  code it called aborted) is given to the caller as any abort is, and the caller's run
+  GOES ON: nothing is aborting, the caller may make any call, and what it does afterwards
+  is kept. The code wrote nothing and its instances are gone, so nothing is left half
+  done.
+  Everything the NODE refuses inside the call ends the run of the service that asked, as
+  it ends any run and as a call to an account with no code does: V1 to V4, for the code
+  that is asked and for a code it calls; the counts; a trap; memory, the stack, the call
+  depth, gas or time used up inside the call; a call of the node the code may not make;
+  and code that goes on after it was told of an abort (point 13). None of these is given
+  to the caller as an abort, and none could be: time used up, for one, is not a thing two
+  nodes agree on.
+  So a service that asks code named by another party trusts that code NOT TO END ITS
+  TRANSACTION, and trusts it for nothing else: the code reads nothing, writes nothing and
+  reaches no one. (What its answer is worth is another matter: "Where the id comes
+  from".) The code can end the run by any of the refusals above whenever it chooses, a
+  trap being the shortest, and by using up the room of the asker's count (the same
+  place).
+  Whether the code aborted, and the bytes it aborted with, are the same on every node:
+  they are part of the outcome of a transaction that asked, where an abort was no part of
+  any outcome before (`host-api.md`, section 4, which also says how long an abort may
+  be).
+- **Where it may be made.** From a transaction's run and from a node's own runs (a query, a
+  callback, a node-local service). Refused from verify code of either kind (`Can only
+  change run mode in a transaction`, the text of the other two values there: verify code
+  calls verify code with no flag) and on an index thread (`an index service cannot call
+  another service`).
+- **What it costs.** The time is the caller's, as for any call: a transaction is billed for
+  it, a node's own run is held to its own limit. The codes are counted with the services
+  of the caller's run ("The count", below). The call depth goes on from the caller's.
+- **Nothing is recorded.** Unlike the two other values, the answer is the same on every
+  node, so a block carries nothing for it.
+
+**The count.** (`service-count.md` has it among the other counts.) Every code such a call
+runs, the code that is asked and each code it calls by id, is counted in two places
+before it is looked for:
+
+1. In the call's own count. It starts at nothing with each such call and is held to
+   `numExecutionMemories` of the limits for proofs as they are at the call (at most 64),
+   as the check of a transaction's claim is. No room: `exceeded maximum number of running
+   services`.
+2. In the group of the service that asks. That is the execution's own group where the
+   service runs in the execution's own mode, and the group of the other run modes where a
+   transaction called the service in one of them. An id is counted there ONCE IN AN
+   EXECUTION, however often it is asked or called, and it stays counted when the call
+   ends (the instances do not stay). The names the group has entered and the ids counted
+   for it are together at most the group's limit: `maxServicesPerTransaction` for a
+   transaction's own group, the node's bound for every other. No room: the words the
+   group's count has for a service, `service limit exceeded: at most N services in one
+   transaction` for a transaction's own group, `exceeded maximum number of running
+   services` for every other.
+
+The first is asked first. A code refused by either is counted in neither. A service the
+run enters is held to the same sum: once names and ids together are at the limit, no new
+service is entered and no new id is run, and what was counted is called or asked again
+freely. An id and an account's name are counted apart, even where the numbers are equal.
+
+So: no call has more instances than the limits for proofs allow, nor more than the room
+its group has left; a group's instances and those of its open call are never more than
+the group's limit; and one thread of a node never has more than the 128 instances that
+`service-count.md` gives the two groups ("The ceilings"). The service that asks is
+counted itself, so one call runs at most one code less than its group's limit: 63 at the
+largest limit, where the limits for proofs alone would allow 64. No constant, table or
+assertion changes; the pool's own check of the 128 now sees the instances a call keeps
+aside, which it did not. For a transaction's own group the count is a consensus number,
+as the count of its services is: every node makes the call and counts the same.
+
+The codes that the asked code calls are counted in the group as well as the asked code
+(decided in the building: a code that calls whatever id it is handed would otherwise
+stand for any number of codes under one count). So the number of different codes one
+execution can have run, and so compiled, by asking is capped as the number of services it
+can enter is: by the same limit, and they share it.
+
+**What an answer means.** The code behaves alike wherever it is run, but a service's
+question is not the node's check of a transaction's claim of the same id, and the two can
+end differently:
+
+- the state: here the code is found, and the limits for proofs are read, on the state as
+  it is at the call; a transaction's claims are checked on the state at the start of the
+  block (3.2). Code that is stored or removed, an id that is bound, limits that are
+  written in between: each can make one run and refuse the other;
+- the stack and the call depth go on from the caller's here (point 5), and a claim's check
+  starts with all of both: a run can end here by `stack overflow` or by the depth and go
+  through there;
+- the count: here the room of the caller's group counts as well;
+- the arguments are what the caller packed; the node packs a claim's own.
+
+So "my question was answered yes" does not mean the node will take a transaction's claim
+of that id, and a refusal here does not mean it will refuse one. A service that decides by
+a transaction's claim reads the claims the node has checked (3.3); a service that asks
+decides for itself, by the answer it was given at that moment.
+
+**Where the id comes from.** The node runs whatever stored code an id names, and code that
+accepts everything is one upload away (3.3). So the answer is worth exactly as much as the
+caller's reason for asking THAT id, and a service that has a key checked asks the id the
+chain's record gives for the key at the time of asking:
+
+- for a key a service stored with the id of its checker's code: the id stored beside the
+  key (`auth-sig`'s record of the account's key);
+- for a key no service stored: an id that `is_current_checker` accepts for the key's type
+  (3.3, K3), which reads the chain's state as it is then.
+
+Never an id handed in by whoever makes the request, on that requester's word. A node-local
+service reads the id from the chain's state each time it asks; it does not keep an id in
+its node-local data, where nothing replaces it when the chain's record changes.
+
+The id decides more than the answer. The asked code decides how many places of the
+asker's group one call takes: each new code it calls stays counted there ("The count"),
+so a call takes from one place up to all the room that is left. After a call that was
+answered, the asker's next new service or new id can therefore be refused, and its
+transaction fails; the asker cannot see how many places a call took and cannot bound it.
+
+**The library's function (Rust; the C++ library has none yet).**
+`checker_accepts(id, signed_hash, key, proof) -> bool` (`rust/psibase`, beside the rules
+for verifiers) is the one way the library makes this call. It forms the claim of the key
+with the id, packs `VerifyArgs`, calls `verifySys` of the code with the flag value 3 as
+the calling service, and answers `true` only where the call returned with EXACTLY the one
+byte `01`. An abort by the code, no value, `00`, `01 00`, any other value or size: `false`.
+It reads the answer into a buffer of its own, zeroed for each question, and goes by the
+full size the node states, so a longer value cut to the buffer is not taken and an abort
+whose first byte is `01` is not taken. The node's refusals end the caller's run and never
+come back as `false`.
+
+No other way of the library reaches the value 3: `call` and `call_into`, and with them
+every typed wrapper of a service's actions (whose reading of a returned `bool` is the
+ordinary one), abort where they are handed it (`the run mode verify is asked through
+checker_accepts`). (The raw import `native_raw::call` is the node's call itself, `unsafe`,
+and takes any value: it is not a way of the library's, and a service that uses it reads
+the answer on its own account.) A service that asks another action of a checker than
+`verifySys` (`verifyPop`) has to wait for a function of its own for that action; none is
+built.
+
+**Settled in the building.** The text above left these open. Each is decided by what 3.2
+and a call of any kind already do.
+
+1. **The checks of the call, in their order.** On an index thread the service pays the
+   gas of a call and of the bytes of its arguments, as for its one call, and the node then
+   asks whether this is that one call, which it answers itself: `open` of the service
+   `db`, and with no flag. A call with the flag value 3 fails the first of the two, or
+   the second where the id's number and the method happen to be those, and is refused
+   with the text above; nothing else of it is looked at (not the sender, not the id).
+   Everywhere else: a caller that was told of an abort makes no call, as always; room on
+   the stack and the chain's call depth, as for any call; the flag (from verify code of
+   either kind: the refusal above); the sender (the rule of any call, `service is not
+   authorized to call as another sender` without the privilege: it is held to it although
+   the callee is not told who asked); V1, V2, V3; the limits for proofs are read; the
+   count, in its two places; V4; the entry.
+2. **The texts of V1 to V3 are 3.2's, word for word**, though no transaction's claim is
+   there: `a transaction's claim names no code`, `the claim names code this chain does not
+   hold`. Code the callee calls and the chain does not hold: `verify code calls code this
+   chain does not hold`. The count: the two texts under "The count". V4: the engine's
+   words.
+3. **The flag is the value 3, not a bit.** 4 and above stay `Invalid call flags: N`.
+4. **The limits for proofs are read at each such call**, from the state as it is then: all
+   of the row (what a module is admitted and compiled under, the stack, the call's own
+   count). An execution's own limits are read once, at its start (`service-count.md`,
+   which names this exception); "of that state" above is taken to mean the state at the
+   call, so a transaction that wrote the row is held to what it wrote in its later calls
+   of this kind. The limit of the caller's GROUP is the execution's, read once.
+5. **The stack.** The callee has the stack the caller has left after the call's own charge,
+   or the `max_stack_bytes` of the limits for proofs where that is less. The call depth
+   goes on from the caller's, as said. So the callee may be stopped here where a claim's
+   check would let it go on (`stack overflow`, `call depth exceeded: at most N nested
+   calls`): that is the node's refusal and ends the caller's run. It cannot ask how much
+   it has of either, so the one behaviour holds for every run that ends.
+6. **Handles.** What the caller had exported for its next call is dropped when this call is
+   made and reaches no one, as with the two other values. The callee has no handle to
+   export, so the caller imports an empty list after it.
+7. **The value that comes back** is the callee's by "The entry" of 3.2: the last
+   `setRetval` of its own action, one made in its start function or in `start` included.
+   Nothing returned: `call` answers 0.
+8. **Inside a call of the two other values** (a service that a transaction called in
+   another run mode asks): allowed, as in a node's own run. Nothing more is recorded: its
+   answer is part of what the outer call returns, which a block carries already. Its
+   codes are counted in the group of the other run modes.
+9. **No token.** A service's question is run every time. The node's shortcut of 3.2 is
+   for a transaction's claim alone.
+10. **The trace** (where a node keeps one) has the callee's action in the caller's, as any
+    called action is: `sender` 0, `service` the id as a number, the method and the
+    arguments as the caller gave them; where the code aborted, the action has the abort's
+    text as its error, in a run that may have none.
+11. **After the call the caller's run is what it was**, however the call ended: its mode,
+    its own instances (those of calls in the two other run modes included), its limits,
+    and what the node keeps of the run (that the code of a claim made a call is kept of a
+    claim's run, not of the caller's). Its count has the ids of the call more. The node
+    restores all of it in one place that every end of the call passes, a failure that a
+    node drops included (a node that applies a block drops the failure of a call in the
+    callback mode: the transaction goes on there, as itself).
+12. **An abort inside the call is the call's.** While the call is open, an abort is told
+    to callers as in any run: code that the asked code called aborts, the asked code is
+    told, and may only abort in its turn. When the call ends, what it was told of aborts
+    is forgotten with it: the service that asked is told of the asked code's abort as of
+    an answer, goes on, and an abort later in its run begins there and not at the answer.
+    The bytes of an answered abort are the caller's result as the bytes of any call's
+    answer are: written to its destination, and its result for `getResult` until its next
+    one. The node keeps them nowhere else: no later abort is named by them.
+13. **The asked code goes on after it was told of an abort.** That is the node's refusal,
+    not an abort of the code's, and it ends the run of the service that asked, as every
+    refusal of the node does (the principle at "An abort made by the code is an answer").
+    The service is told of an abort only where the asked code itself aborted. The texts:
+    where the code returns, or makes a call of the node other than `abortMessage` and
+    `emitEvent`, the node ends it as it ends any service that does (`a service went on
+    after it was told of an abort`); where it sends an event for the user interface,
+    which a service that was told may do, it is refused as verify code is refused every
+    event, by its mode and with that text (`events can only be emitted by a transaction`,
+    3.2's table). The same holds at every depth of the call: for a code under the asked
+    code that goes on after a code it called aborted.
+14. **A producer that defers.** Where a node that produces has put the run off (its code is
+    not ready), no abort is told to any caller, as before: the run is given up and made
+    again.
+
+**Open: found in the building, not settled by it.**
+
+- **Compiling is outside the caller's time.** A code the node does not hold compiled for
+  the limits for proofs is compiled when a call needs it, and that is unbilled and outside
+  any time limit: exactly as for the first entry of any service by its account, and as
+  3.2 says of a claim ("What bounds a claim's run"). A query can cause it, as a query
+  that calls services can. What one execution can cause is capped by "The count": as many
+  different codes as it could enter services. What stands, and is not of this part: a
+  thread keeps 128 compiled modules and the process's map starts over at 4,096, so
+  executions that between them ask for more codes than that make a node compile the same
+  code again and again; the limits for proofs are one more set a code is compiled for.
+  Metering the time of compiling is not built here. Step 4's `setup` is written for a
+  claim; it has to cover this way in too. Until then this is one more reason the branch
+  does not go on a chain that takes strangers' transactions.
+- **The second half of test 6 passes without this part**: an index service was refused
+  every call but its one already. The test holds the text and the place of the check.
+
+**What a hostile service can do with it.** Run stored code that can read nothing, write
+nothing, call nothing but other such code, and learn nothing about who asked; within the
+time the service's own run is allowed and pays for (but see "Compiling", above), and
+within the count of its own services. It can do most of that by bringing the same code as
+its own. What asking by id gives beyond that: the code runs under the limits for proofs
+and the strict profile and not under those the service's own code has; it is entered with
+`sender` 0 and its own id, at any method the service names, as the node enters it; it has
+new instances each time; and its abort does not end the service's run. What the service
+gets is the answer the code gives, which is the node's answer for a claim only as far as
+"What an answer means" says.
+
+**Who moves to it. NOT BUILT, none has moved.** Each asks through the library's function,
+with an id from the chain's state at the time of asking:
+
+| Who | What it has checked | Where its id comes from |
+|---|---|---|
+| sign-in (`RTransact`'s sign-in, and its check of a kept key) | that the request is signed by a key of the account | the id stored beside that key in the record of the account's auth service (`auth-sig`), read when the request is checked |
+| sign-up (`XSignup`'s list write) | that the request is signed by the key it brings, which no service has stored | an id `is_current_checker` accepts for the key's type (K3) |
+| the node's own keys (`XKeys::askAs`) | a signature by a key the node holds | an id `is_current_checker` accepts for the key's type (K3), read from the chain's state when it asks: not an id kept with the key in the node's own data |
+| node administration (the administrator's key) | that a request to administer the node is signed by the administrator's key | the same: a current checker of the key's type by the chain's state when it asks, never an id kept in node-local data or sent with the request |
+| `Producers`, with step 5 | a candidate's proof of its key, and `verifyPop` | the id it settles for the key as `auth-sig` does (3.3); `verifyPop` needs a function of the library for that action |
+
+`XRun::verify` posts a run in the mode `verify` already: its action's `service` becomes
+the id, as the node's pre-check has it (3.2).
+
+Tests (Rust node, `native_functions`; the caller is the conformance module under its
+account, or a small module written as text; the callees are small modules written as
+text, or the conformance module named by the id of its code). 1 to 7 were written before
+the node had the value and seen to fail without it, at their first question, because the
+node refused the value (`Invalid call flags: 3`); in 6 that was verify code being told
+that text and not the one of a run mode. 8 and 9, and what the second round changed in 1,
+7 and 11, were written before the two rules they hold ("An abort made by the code is an
+answer", "The count") and seen to fail on the node as it was: said with each. The second
+function of 9 was parted from the first after the rule was built, and 10 holds what the
+node did already: each of their parts was seen to fail by a fault put into the node (the
+table after the list). 12 was seen to fail by faults put into the library (the second
+table).
+
+1. `a_service_has_a_claim_checked_by_the_code_an_id_names`: a checker that reads its
+   proof answers `01` for a good one, `00` for a bad one, two bytes, or nothing, and the
+   caller is given each as it is; the checker's abort reaches the caller as `-size - 1`
+   with its bytes and the caller's run is taken; a caller that aborts in its turn ends
+   its run with its own text, and one that goes on and returns is taken. (Before the
+   rule: the run ended with `a service went on after it was told of an abort: no`.)
+2. `the_code_a_service_asks_sees_no_sender_and_its_own_id`: the conformance module, asked
+   by its id, returns the words it was entered with (op 8): `sender` 0, its id, the
+   caller's method and the size of the arguments; the same for a caller with the
+   privilege that names another sender, and in a node's own run; a caller without the
+   privilege that names another sender is refused. The trace has the same action.
+3. `the_checks_of_a_claims_code_end_the_run_of_the_service_that_asks`: the zero id, an id
+   never bound, code that was removed, code of `vmType` 1; a module the limits for proofs
+   do not admit; a checker that calls another with room for one code, and with room for
+   two. Each ends the caller's run with the node's text and not as an abort. On the state
+   at the call: code stored, code removed, and limits written earlier in the same run.
+4. `the_code_a_service_asks_is_held_to_what_verify_code_may_ask`: a caller with the
+   privilege, in a transaction and in a node's own run: the callee is refused each call
+   of 3.2's table that the conformance module can make, imports no handle where the
+   caller had exported one (the same callee called with no flag imports it), and calls
+   its own id with no flag. After the call the caller opens a database and writes as
+   before, reads the clock in a query, and calls an account it had not called. The same
+   for a caller that a transaction called in another run mode (point 8): after the call
+   it is in that mode and among its own instances.
+5. `each_call_in_the_run_mode_verify_has_new_instances`: two calls in one run to code that
+   counts its entries in its memory and in a global: both see 1. Inside one call the same
+   code entered twice sees 2 (one instance for the whole call), and the call after sees 2
+   again, not 4.
+6. `verify_code_and_an_index_service_cannot_ask`: from the code a claim names and from a
+   listed verify service, with the text of a run mode; on an index thread, with its text.
+7. `a_block_with_a_call_in_the_run_mode_verify_replays_the_same`: a `transact` written as
+   text asks in its `processTransaction` and stores what it was told. A node that applies
+   the blocks comes to the same block ids and the same row as the node that produced
+   them, and the blocks hold no subjective data for the transactions. The last block's
+   transaction is answered an abort and stores it: it is in the block, and the node that
+   applies the block stores the same. (Before the rule: the producer could not put that
+   transaction in a block.)
+8. `an_abort_by_the_code_a_service_asks_is_an_answer`: told of the abort, the caller
+   writes a row and returns, and the row is there; the same with a second question that
+   is accepted and a third that is refused again; an abort with no bytes, and one made
+   in the code's start function; in a node's own runs; the trace has the abort's text at
+   the call, in a run with no error. After an answer, the abort of an ordinary callee
+   names itself and not the answer, and the caller's own abort has its own text and
+   cause. Point 12: the asked code aborts in its turn after code it called did, and the
+   caller is told its bytes and goes on. Point 13: the asked code returns, or makes a
+   call of the node, after it was told: the run ends with the node's text. A trap in the
+   code, and a write to memory it was refused: the run ends, with the engine's text.
+   (Before the rule, at its first run: `a service went on after it was told of an abort:
+   no`.)
+9. `the_codes_a_service_asks_are_counted_with_the_services_it_enters`: with room for 16,
+   15 names and an id are taken and a new service is then refused with the transaction's
+   words; a service already entered and an id already asked are free; an id asked twice
+   counts once and a second id counts; 16 names leave no room for an id; a code that
+   calls a second needs room for two, and both stay counted; the call's own count is
+   asked first; in a query the node's bound and its words. (Before the rule: the 17th
+   was taken.)
+   And `two_groups_and_the_codes_they_ask_have_no_more_than_128_instances` ("9 at 64" in
+   the table): the same at the largest limits a chain can have (64 for a transaction, 64
+   for the other run modes, 64 codes for a proof). 64 services entered by a transaction,
+   64 in another run mode, and there one call that runs 64 codes (a code that calls 63
+   others): refused at the call's first code. A service by itself asks a call of 63
+   codes: taken, and a new service is then refused; a call of 64 codes: refused at the
+   last of them, inside the call. 64 and 64 entered and one id asked, on either side:
+   refused. 63 and an id on each side: the run is taken, and one code more on either side
+   is refused. (Run against the node as the first round left it, the first of these went
+   through: 64 and 64 and the 64 of one call, 192 instances at once in a context that has
+   room for 128.)
+10. `a_call_in_the_run_mode_verify_leaves_the_callers_run_as_it_was`: after a call under
+    limits for proofs of one page the caller enters a new service of two pages; a node
+    that applies a block makes a call in the callback mode in which the question is
+    refused, drops the failure, and the transaction then enters that service, asks and
+    writes; the run of a service whose asked code made a call has no mark of it; a
+    recursion that has room in the caller's stack is stopped by a smaller
+    `max_stack_bytes` of the limits for proofs; a value set in the start function, or in
+    `start`, is the answer, and the last value set counts.
+11. (beside the ten, in `system_services`)
+    `a_service_has_a_signature_checked_by_the_code_of_verify_k1`: an account without the
+    privilege asks the stored code of `verify-k1`, by its id, about a real signature: `01`
+    for the signature of the hash by the key; for another hash and for a changed signature
+    it is told of the checker's abort (`-18`, the first bytes of `signature invalid`) and
+    its run is taken. (Before the rule: `a service went on after it was told of an abort:
+    signature invalid`.)
+12. (in `system_services`) `the_library_asks_a_code_and_takes_only_true`: the stand-in
+    service (`rust/node/conformance/asker`, built with the Rust library; its module is
+    stored with the node's test data) hands a question to `checker_accepts` and returns
+    its answer, for codes that return `01`, `00`, `01 00`, `02` and nothing, and for
+    codes that abort with the byte `01` and with a text: true, and false six times. Two
+    questions in one action, the second after an abort, after a `01` and before one: each
+    has its own answer. The stored code of `verify-k1`, asked about a real signature:
+    true; false for another hash, for a changed signature and for the key named as one of
+    another curve. An id bound to nothing ends the service's run with the node's text.
+    The library's `call` and `call_into`, handed the value 3, abort.
+
+Faults put into the node after the change was committed, one at a time, each caught by
+the test named and by no test of another thing but where said. The first ten rows are the
+first round's. Nine of them were put again into the second round's code and caught as
+before; the tenth is of a line that is gone (the caller's count is no longer set aside
+for the call). The other rows are the second round's, each run with all of the tests
+above in place.
+
+| The fault | Caught by | With |
+|---|---|---|
+| the instances of one such call are kept for the next | 5 (and 4) | the counts 1, 2, 4, 6, 7 where 1, 1, 2, 2, 1 are right |
+| the caller's exported handle is left for the callee | 4 | the callee imported handle 0 |
+| the callee is told who asked | 2 | the caller's account where 0 is right |
+| V1 to V3 are not made for the code that is asked | 3 | `verify code calls code this chain does not hold` for the zero id |
+| verify code may ask | 6 | the call was made and answered `01` |
+| the answer is recorded in the block, as for the two other values | 7 | the block held `01` as subjective data |
+| the node refuses an answer that is not `01`, as V5 does | 1 (and 2, 4, 5, 7, 10) | `the claim's code did not accept the proof` for the checker's `00` |
+| the caller's limits stand in place of those for proofs | 3 (and 10) | a module of two pages ran where the limits for proofs admit one |
+| after the call the caller is among the transaction's own instances | 4 | `Invalid bucket`: its handle was closed in another instance |
+| after the call the caller is held to the count of the limits for proofs (the first round's code only) | 4 | `service limit exceeded: at most 1 services in one transaction` |
+| an id is run for a service whatever room its group has | 9 and 9 at 64 | 16 names and then an id were taken; a service by itself had a call of 64 codes run. (64 and 64 and a call of 64 codes was still refused: by the pool's own check, next row) |
+| the same, and the pool's check does not see the instances a call keeps aside | 9 at 64 (and 9) | the run of 64 and 64 and 64 went through |
+| the ids asked do not count against the services a run enters | 9 and 9 at 64 | the 17th was entered; a service was entered after a call of 63 codes |
+| the count is given back when the call ends | 9 and 9 at 64 | the same two |
+| the names the caller's group had counted are lost with the call | 9 and 9 at 64 | the same two |
+| an id the group has counted is asked for room again | 9 | an id asked a second time, at the limit, was refused |
+| the call's own count is not asked | 9 and 3 | a code that calls a second ran with room for one |
+| after the call the caller is still told of the abort inside it | 8 | `a service went on after it was told of an abort`, after the nested abort was answered |
+| where an abort began is kept from the call | 8 | the later abort was named `no`, the answer, where `b` is right |
+| asked code that returns after it was told of an abort is not stopped | 8 | the caller was answered and went on |
+| every failure of the asked code is told to the caller as an abort | 8 and 3, 4, 6, 9, 9 at 64, 10 | the zero id, a refused module, the count's refusals and the refusal of asked code that asks in its turn were answers, and the runs went on |
+| after the call the caller runs under the limits for proofs | 10 | `native WASM exceeds max_pages: 2 is more than 1` for the service of two pages |
+| the asked code has all the stack its caller has left | 10 | the recursion of 10,000 ran |
+| the caller's context is not given back where the call was refused | 10 | the same text on the node that applies the block, after the dropped failure |
+| that the asked code made a call is kept of the caller's run | 10 | the mark was set |
+| a value set while a code starts is dropped before `called` | 10 (and 3.2's test) | answered nothing where `01` is right |
+
+Faults put into the library after the function was committed, one at a time, the stand-in
+service built again with each. Each was caught by test 12, at the question named:
+
+| The fault | Test 12 saw |
+|---|---|
+| a longer answer, cut to the buffer, is taken | `true` for `01 00` |
+| the bytes of an abort are read as a value | `true` for the abort with the byte `01` |
+| any byte but `00` is a yes (the ordinary reading of a `bool`) | `true` for `02` |
+| any value returned is a yes | `true` for `00` |
+| no value is a yes | `true` for the code that returns nothing |
+| the buffer is kept from one question to the next, and a value of no bytes is read from it | in one action, `true` for the code that returns nothing, asked after a `01` |
+| `call` takes the value 3 | `byCall` was answered `01` and returned |
+| `call_into` takes the value 3 | `byCallInto` was answered `01` and returned |
+| the hash that was signed is not handed on | `false` for the real signature |
+
+(The zeroed buffer has no fault of its own that a test can see: while the size is read
+exactly, the one byte that is read is one the node wrote. So it is faulted together with
+a reading that takes a value of no bytes.)
+
+Not tested: the call depth going on from the caller's (the same counter as for any call);
+the time being the caller's, and a run that times out inside such a call; gas, which only
+an index thread counts and where the call is refused; a producer that defers (point 14);
+the pool's check of 128 by itself (no run reaches it while the count is in place: the
+table has it with the count taken out).
 
 ## Step 4: the budget, metered and billed
 
@@ -1347,8 +1973,10 @@ before: 4.9). Each can change as is said with it.
    | `verify-r1` | 9,488,520 | 12,000,000 | 26% |
    | `verify-bls` (`verifySys`, one key) | 299,540,819 | 330,000,000 | 10% |
 
-   `check_need(verifier)` is the number; `check_needs`, those of a transaction's claims in
-   their order; `signature_budget(pair, verifiers)`, the budget that covers them. One
+   `check_need(verifier)` is the number; `key_check_need(key)`, the number of the default
+   verifier of a key's type, which is what the library's signer states for each key it
+   signs with; `check_needs`, those of several verifiers in their order;
+   `signature_budget(pair, verifiers)`, the budget that covers them. One
    figure for every check (50,000,000, as it was) covers K1 ten times over and R1 five
    times AND DOES NOT COVER BLS, which uses six times it; one figure that covered BLS
    would have every K1 signer state, and be billed for, sixty times what its check uses.
@@ -1356,6 +1984,26 @@ before: 4.9). Each can change as is said with it.
    - **A signer's statement, not consensus.** A node holds a transaction to the budget
      its header states, whatever its signer went by. These numbers change with the
      library, and no rule between nodes changes with them.
+   - **By the type of the key, never by the id. DECIDED.** A transaction's claim names
+     code by its id (3.2), and a signer is handed the id with the key (3.4). The need a
+     signer states for a key is the number of the DEFAULT VERIFIER OF THE KEY'S TYPE
+     (`verifier_for(key)`, the function that also picks the checker whose id a key no
+     record holds is given: `Checkers::for_key`). The id is opaque here and is never
+     looked up for a need: the numbers are of the code that was measured, kept under its
+     verifier's account, and nothing holds a number for an id. So the number is the need
+     of the code the claim names where the id is the measured code's, and a statement the
+     node holds the transaction to where it is not:
+     - the id of code the default verifier held before, stored with the key (3.4, row 1):
+       such a key still states its type's number;
+     - the id of code the verifier was given since the measurement (the OPEN point below);
+     - on a chain that has `verify-br1`, the id of its code stored with a P-256 key: the
+       key states `verify-r1`'s number.
+
+     Where the number is under what the code uses the transaction is refused (`a run is
+     over the budget`) and nothing else follows. A claim that is no signature of a key of
+     a known type (an app's evidence, a caller's own claim) has its need stated by the
+     caller (`sign_transaction_stating`), and so has a key whose code the caller knows to
+     need another number.
    - **The room** is for what was not measured: the keys and hashes not tried (K1 and R1
      moved by one part in a hundred over 32 of them, BLS not at all over 8). It is NOT
      room for a verifier built again: that is other code, with another id and another
@@ -1365,26 +2013,32 @@ before: 4.9). Each can change as is said with it.
      the old need fail (`a run is over the budget`) until the library's number follows
      and the signers are built with it. That is the price of one table in a library. (A
      need belongs to a code id, which is what a claim names; the table goes by the
-     verifier's account because that is what a signer's claim names until 3.4 is built.
+     verifier's account, and a signer by the type of its key, because a library holds a
+     number only for code that was measured.
      `claims.md`, section 9: "how a wallet learns what a proof needs".)
    - **Not measured, and given no number:** `verify-br1` (a C++ build only), and
      `verify-384`, `verify-fn5`, `verify-mld` (Rust builds that are not among the modules
      the Rust node's tests store; the last two are in no table of key types either). No
-     number is made up for them. The library's signer signs nothing with a key whose
-     claim names one of them: `what a check by verify-br1 needs is not measured yet`. For
-     an account that is no verifier it knows: `<account> is no verifier whose check has a
-     need stated`. SO THE `psibase` COMMAND LINE DOES NOT SIGN WITH A P-384 KEY, NOR WITH
-     A KEY GIVEN AS `verify-br1=KEY`, UNTIL THOSE CHECKS ARE MEASURED. A caller that knows
-     what its checks need states it itself (`sign_transaction_stating`).
+     number is made up for them: `check_need` answers each with `what a check by
+     verify-br1 needs is not measured yet`, an account that is no verifier it knows with
+     `<account> is no verifier whose check has a need stated`, and `key_check_need`
+     answers bytes that are no key of a known type with `no verify service takes this
+     kind of key`. The library's signer signs nothing with a key of a type whose default
+     verifier is one of them. SO THE `psibase` COMMAND LINE DOES NOT SIGN WITH A P-384 KEY
+     UNTIL THAT CHECK IS MEASURED. (`verify-br1` is the default of no type, and a key is
+     no longer given to a signer as `verify-br1=KEY`: 3.4.) A caller that knows what its
+     checks need states it itself (`sign_transaction_stating`).
      TWO TESTS OF THE COMMAND LINE SIGN WITH A P-384 KEY AND FAIL ON THIS until
      `verify-384` is measured: `test_sign_p384` and `test_p384_needs_its_verifier` of
      `programs/psinode/tests/test_psibase.py` (the test `rust-node-sign-p384` of the
      build). What measuring it takes: the Rust build of `verify-384` stored among the
      modules of the Rust node's tests, and its line in `what_the_stored_checkers_use`.
    - **Who asks the table** (BUILT): the library's signer (`sign_transaction`,
-     `sign_login`, and with them the `psibase` command line and the load tools), the
-     library's tester (`Chain::signature_budget(verifiers)`) and the six package tests
-     that state a budget for the keys they sign with.
+     `sign_login`, by the type of each key, and with them the `psibase` command line and
+     the load tools), the library's tester (`Chain::signature_budget(verifiers)`) and the
+     six package tests that state a budget for the keys they sign with (five by the
+     account their claims still name; `auth-multi`'s, whose claims name ids, by the
+     verifier of each key's type).
    - **Who does not yet.** These state one figure for every claim
      (`claim_gas::SIGNATURE_CHECK`, 50,000,000, by `SigningHead::signature_budget(count)`
      and `hash_tapos_for(count)`; the three are marked GOING in the library):
@@ -1697,9 +2351,8 @@ hands tokens on as bytes and needs no change for the 8 more.
   block): B1 to B4 as for any transaction, the hash signed over 32 zero bytes
   (`claims.md`, section 3), and nobody is billed: it is never in a block. NOT BUILT, and
   it cannot be built in the node alone: a sign-in is checked by a node-local service
-  (`RTransact`), which today calls a checker's account itself and by id needs "a checker
-  run by id from a service" (3.3, "Not in this part"). When that part is written, a
-  sign-in's claims are checked by the function of 4.3 with no block named. What the
+  (`RTransact`), which today calls a checker's account itself and by id asks the node
+  (3.5, built in the Rust node; the service has not moved to it). What the
   node's part can show until then: the pair in force for no block is the current pair
   after a change (the library's `in_force`, held to the vector file's `inForce`).
 
@@ -1770,14 +2423,16 @@ BUILT, what a signer states (4.1, "The numbers"). The library:
 
 4a. `a_signer_states_what_the_verifier_of_each_claim_needs` (`src/verifier.rs`): the three
     numbers; the four verifiers that are not measured, and an account that is no
-    verifier, each refused with its text; the needs of a transaction's claims in their
-    order; the budget, which is the smallest that covers them; 12 BLS claims within the
-    default limit and 13 not.
+    verifier, each refused with its text; by a key, the number of the default verifier
+    of its type, and bytes that are no key refused; the needs of several verifiers in
+    their order; the budget, which is the smallest that covers them; 12 BLS claims within
+    the default limit and 13 not.
 4b. `the_budget_stated_covers_what_each_keys_verifier_needs_and_no_more`
-    (`tests/sign_for_block.rs`): the signer, with a K1 key, a P-256 key and both.
+    (`tests/sign_for_block.rs`): the signer, with a K1 key, a P-256 key and both; the same
+    budget whatever id a key's claim names and wherever the id was read.
 4c. `a_key_whose_verifiers_check_is_not_measured_signs_only_with_a_need_stated` (the same
-    file): a key for `verify-br1`, alone and among others, as a transaction and as a
-    sign-in; the same keys with the needs stated by the caller.
+    file): a P-384 key, alone and among others, as a transaction and as a sign-in; the
+    same keys with the needs stated by the caller.
 
 BUILT, table 32 (4.2). The library, `rust/psibase/tests/claims_vectors.rs`:
 
@@ -1874,7 +2529,8 @@ step, from this text and the vector files:
 
 - **Step 3.** Native table 31, the node's alone: code id to full hash (3.1 above, built in
   the Rust node). A claim names its checker by id: 3.2 above for the node, 3.3 and 3.4 for
-  the services and the signers. Code is one Brotli stream whose uploader states what it
+  the services and the signers, 3.5 for a service that has a claim checked for itself.
+  Code is one Brotli stream whose uploader states what it
   inflates to; the node
   holds the row to it when the row is written (in a transaction, in a state delta, in the
   first block), and counts it once, never at its removal (`claims.md`, section 5, which

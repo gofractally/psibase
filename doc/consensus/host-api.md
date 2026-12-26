@@ -136,8 +136,16 @@ Each such call takes `(dest, destSize)`, `destSize` a SIGNED 32-bit number (the 
 
 ### `call(sender, service, method, args, argsLen, flags, dest, destSize) -> i64`
 - No packed envelope. `sender` other than the calling service is refused unless the caller is
-  privileged (Transact runs a user's action as the user), as today. `flags` as today (run
-  modes).
+  privileged (Transact runs a user's action as the user), as today.
+- `flags` is one value, not bits: 0 none; 1 `runModeRpc` and 2 `runModeCallback`, as today;
+  3 `runModeVerify`, a hard-fork addition (`claims-build.md`, 3.5). With 3, `service` is the
+  id of stored code as a number and the node runs that code as it runs the code a
+  transaction's claim names: no account, no flag, no database, `sender` 0, new instances for
+  the call. Nothing is recorded for it. Each code it runs is counted with the services of
+  the caller's run, once for an id in an execution (`service-count.md`, rule 5). An abort
+  the code makes is an answer: the caller is told as of any abort and its run goes on
+  (section 4). Refused from verify code (`Can only change run mode in a transaction`) and
+  on an index thread. Any other value: `Invalid call flags: N`.
 - Returns the size of the callee's return value, or `-size(error) - 1` if the callee aborted
   (section 4).
 
@@ -178,9 +186,12 @@ instance's current action. Database reads never set or clear it.
 
 ### The host call
 - `abort(ptr, len)` takes bytes and keeps them as bytes: the node does not prefix, wrap, parse,
-  check or log them in a release build, nor put them where a block's consumers read. One
-  maximum length (`MAX_ABORT_BYTES`, to set), the same on both nodes; above it the call fails
-  with the node's own cause.
+  check or log them in a release build, nor put them where a block's consumers read.
+- NOT BUILT YET, AND NOT YET A NUMBER: one maximum length (`MAX_ABORT_BYTES`), the same on
+  both nodes. Today no node enforces one: an abort has as many bytes as the service's memory
+  holds. The number and what happens to a longer abort are being set in the next commit of
+  the part that made an abort's bytes consensus (`claims-build.md`, 3.5; the Rust node), and
+  are written here with it.
 
 ### Returning to the caller (always; today an option that is off on nodes)
 - A service's own abort ends its action and returns to its caller: `call` answers
@@ -198,6 +209,25 @@ instance's current action. Database reads never set or clear it.
   returns to no service and ends the transaction at once.
 - INVARIANT: an execution that is aborting never succeeds, whatever its callers do or return
   (transaction, callback, verify run, index event alike). So none of this is consensus.
+- ONE ABORT DOES NOT MAKE AN EXECUTION ABORTING: the abort of code a service asked with
+  `call`'s flag value 3 (`claims-build.md`, 3.5; in the Rust node, the node program
+  written in C++ follows). The caller is told in the same way (`-size - 1`, the bytes in
+  its `dest`) and then runs on as after a return: any host call, any write, a return. The
+  code wrote nothing. Inside that call the rules above hold as they are (code that the
+  asked code called aborts: the asked code is told and must itself abort; if it goes on,
+  the node ends the execution); what the call was told of aborts ends with the call. This
+  IS consensus: that the code aborted, the size and the bytes are the same on every node
+  and decide how the caller goes on, so the bytes a checker aborts with are bytes of its
+  answer. A failure the node raises inside that call ends the execution as anywhere.
+  AS BUILT TODAY THE SIZE IS NOT PINNED: with no maximum length (above), the Rust node
+  decides "abort or value" by the sign of a 32-bit number formed from the size. That is
+  right for every answer shorter than 2^31 bytes and for no longer one: an abort of 2^31
+  bytes or more would reach the caller as a value, and a value that long as an abort (at
+  exactly 2^31 a build that checks its arithmetic stops instead).
+  Only a chain whose limits for proofs admit 32,768 pages of memory or more (the default
+  is 512) can have such an answer. The next commit of that part sets the maximum and
+  takes the decision out of the number; until it has, this text claims the size and the
+  bytes as consensus only for an abort shorter than 2^31 bytes.
 - For index services and callbacks the abort bytes go nowhere.
 
 ### Types
@@ -304,7 +334,7 @@ that imports anything outside this definition is refused when its code is set (w
 `writeConsole` by section 6). One rule, the same on both nodes.
 
 ## 10. Named, shape unchanged
-The subjective set (`call`'s run-mode flags, checkout / commit / abort of subjective state),
+The subjective set (`call`'s flag values 1 and 2, checkout / commit / abort of subjective state),
 sockets, files, `emitEvent` and the index calls, `clockTimeGet` / `getRandom` (with their run
 modes), `setMaxCpuTime`. Where one of them answers with bytes it follows section 1.
 

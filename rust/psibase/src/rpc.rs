@@ -1,9 +1,9 @@
 use crate::{
-    check_inclusion_proof, get_block_num, inclusion_proof_block, next_sequence,
-    services::{packages, transact},
-    transaction_id, AccountNumber, Action, ActionFormatter, Checksum256, InclusionProof,
-    SchemaFetcher, ServiceSchema, SignedTransaction, SigningHead, Tapos, Transaction,
-    TransactionTrace,
+    check_inclusion_proof, get_block_num, inclusion_proof_block, key_claim, next_sequence,
+    services::{auth_sig, packages, transact},
+    transaction_id, AccountNumber, Action, ActionFormatter, AnyPrivateKey, CheckedKey, Checkers,
+    Checksum256, Claim, ClaimIds, InclusionProof, SchemaFetcher, ServiceSchema, SignedTransaction,
+    SigningHead, SignsFor, StoredKeys, StoredKeysQuery, Tapos, Transaction, TransactionTrace,
 };
 use anyhow::Context;
 use async_trait::async_trait;
@@ -269,6 +269,208 @@ pub async fn get_signing_head(
     head_of_reply(status, content_type.as_deref(), &body).context(FAILED)
 }
 
+/// The list a reply of `/common/checkers` gives, or why it gives none
+/// (doc/consensus/claims-build.md, 3.4). There is no other source of the
+/// id a claim names for a key that no auth service stored: a node that
+/// does not give the list there is an error, not a reason to name the
+/// checker's account.
+pub fn checkers_of_reply(
+    status: u16,
+    content_type: Option<&str>,
+    body: &[u8],
+) -> Result<Checkers, anyhow::Error> {
+    const NO_LIST: &str =
+        "the node's /common/checkers does not give the checkers of this chain's keys";
+    if status != 200 {
+        anyhow::bail!(
+            "{NO_LIST} (HTTP {status}: {})",
+            refusal_words(String::from_utf8_lossy(body).trim())
+        );
+    }
+    if content_type != Some("application/octet-stream") {
+        anyhow::bail!(
+            "{NO_LIST} (its reply is {}, not application/octet-stream)",
+            content_type.unwrap_or("of no stated type")
+        );
+    }
+    Checkers::of_bytes(body).map_err(|why| anyhow::anyhow!("{NO_LIST} ({why})"))
+}
+
+/// Reads which code checks each type of key on this chain now
+/// (`GET /common/checkers`), from the node a transaction is then sent to.
+/// Read each time a transaction is formed with a key that no auth service
+/// stored; never kept.
+pub async fn get_checkers(
+    base_url: &Url,
+    client: reqwest::Client,
+) -> Result<Checkers, anyhow::Error> {
+    const FAILED: &str = "Failed to read the checkers of this chain's keys";
+    let response = client
+        .get(base_url.join("common/checkers")?)
+        .send()
+        .await
+        .context(FAILED)?;
+    let status = response.status().as_u16();
+    let content_type = response
+        .headers()
+        .get("Content-Type")
+        .and_then(|ty| ty.to_str().ok())
+        .map(str::to_owned);
+    let body = response.bytes().await.context(FAILED)?;
+    checkers_of_reply(status, content_type.as_deref(), &body).context(FAILED)
+}
+
+/// The body of a reply that is bytes; a refusal is the error, in the
+/// node's words.
+async fn as_bytes(builder: reqwest::RequestBuilder) -> Result<Vec<u8>, anyhow::Error> {
+    let response = builder.send().await?;
+    if response.status() == reqwest::StatusCode::UNAUTHORIZED {
+        return Err(unauthorized(response).await);
+    }
+    if !response.status().is_success() {
+        return Err(refused(response).await);
+    }
+    Ok(response.bytes().await?.to_vec())
+}
+
+/// Reads the keys `auth-sig` holds for each of `accounts`, each key with
+/// the id of its checker, from the service's query service by pql
+/// ([`StoredKeysQuery`]). An account `auth-sig` has no record of gives
+/// nothing. No account: nothing is asked.
+pub async fn get_stored_keys(
+    base_url: &Url,
+    client: &reqwest::Client,
+    accounts: &[AccountNumber],
+) -> Result<Vec<StoredKeys>, anyhow::Error> {
+    const FAILED: &str = "Failed to read the keys `auth-sig` holds for the accounts that sign";
+    if accounts.is_empty() {
+        return Ok(vec![]);
+    }
+    let service = auth_sig::SERVICE.url(base_url)?;
+    let schema = as_bytes(client.get(service.join("pql-schema")?))
+        .await
+        .context(FAILED)?;
+    let query = StoredKeysQuery::of_schema(&schema).context(FAILED)?;
+    let mut stored = Vec::new();
+    for account in accounts {
+        let answer = as_bytes(
+            client
+                .post(service.join("pql")?)
+                .header("Content-Type", "application/octet-stream")
+                .body(query.request(*account).context(FAILED)?),
+        )
+        .await
+        .context(FAILED)?;
+        stored.extend(query.read(*account, &answer).context(FAILED)?);
+    }
+    Ok(stored)
+}
+
+/// The readings a signer makes of the node it then sends to. A node is
+/// read through [`Node`]; the order and the number of the readings are
+/// held by tests through another.
+#[async_trait]
+trait Readings: Sync {
+    /// The keys `auth-sig` holds for each of `accounts`.
+    async fn stored_keys(
+        &self,
+        accounts: &[AccountNumber],
+    ) -> Result<Vec<StoredKeys>, anyhow::Error>;
+    /// The node's list of the chain's key checkers.
+    async fn checkers(&self) -> Result<Checkers, anyhow::Error>;
+    /// The head to sign for.
+    async fn head(&self) -> Result<SigningHead, anyhow::Error>;
+}
+
+struct Node<'a> {
+    base_url: &'a Url,
+    client: &'a reqwest::Client,
+}
+
+#[async_trait]
+impl Readings for Node<'_> {
+    async fn stored_keys(
+        &self,
+        accounts: &[AccountNumber],
+    ) -> Result<Vec<StoredKeys>, anyhow::Error> {
+        get_stored_keys(self.base_url, self.client, accounts).await
+    }
+    async fn checkers(&self) -> Result<Checkers, anyhow::Error> {
+        get_checkers(self.base_url, self.client.clone()).await
+    }
+    async fn head(&self) -> Result<SigningHead, anyhow::Error> {
+        get_signing_head(self.base_url, self.client.clone()).await
+    }
+}
+
+/// Reads, from the node a transaction is then sent to, the id each of
+/// `keys` names in its claim, and gives the keys as they sign
+/// ([`crate::sign_transaction`]). `signs_for` says whose records are read
+/// ([`SignsFor`]): a key `auth-sig` holds for one of them takes the id
+/// stored with it; any other takes the id of the code its type's checker
+/// account holds now (`/common/checkers`, asked only if such a key is
+/// there). Called each time a transaction is formed. No key: nothing is
+/// read.
+///
+/// A node that does not answer either reading is an error: nothing falls
+/// back to a checker account's number.
+pub async fn get_checked_keys(
+    base_url: &Url,
+    client: &reqwest::Client,
+    keys: &[AnyPrivateKey],
+    signs_for: &SignsFor,
+) -> Result<Vec<CheckedKey>, anyhow::Error> {
+    checked_keys(&Node { base_url, client }, keys, signs_for).await
+}
+
+async fn checked_keys<R: Readings>(
+    node: &R,
+    keys: &[AnyPrivateKey],
+    signs_for: &SignsFor,
+) -> Result<Vec<CheckedKey>, anyhow::Error> {
+    let public: Vec<Vec<u8>> = keys.iter().map(|key| key.public_key()).collect();
+    Ok(claim_ids(node, &public, signs_for).await?.keys(keys)?)
+}
+
+/// The same for a program that holds its keys some other way (a
+/// [`crate::Signer`]): the claim of each of `keys`, public keys, in their
+/// order. No key: nothing is read.
+pub async fn get_key_claims(
+    base_url: &Url,
+    client: &reqwest::Client,
+    keys: &[Vec<u8>],
+    signs_for: &SignsFor,
+) -> Result<Vec<Claim>, anyhow::Error> {
+    let ids = claim_ids(&Node { base_url, client }, keys, signs_for).await?;
+    keys.iter()
+        .map(|key| Ok(key_claim(ids.checker_of(key)?, key)))
+        .collect()
+}
+
+/// What the node says of the ids the claims of `keys` (public keys) name:
+/// the one reading both functions above are made of. The records of
+/// `signs_for.accounts()` are asked, in that order; the list of checkers
+/// only where some key is in no record that decides for it.
+async fn claim_ids<R: Readings>(
+    node: &R,
+    keys: &[Vec<u8>],
+    signs_for: &SignsFor,
+) -> Result<ClaimIds, anyhow::Error> {
+    if keys.is_empty() {
+        return Ok(ClaimIds::default());
+    }
+    let stored = node.stored_keys(&signs_for.accounts()).await?;
+    let records = ClaimIds::of(signs_for, stored.clone(), Checkers::default());
+    let mut none_stored = false;
+    for key in keys {
+        none_stored |= records.stored_checker(key)?.is_none();
+    }
+    if !none_stored {
+        return Ok(records);
+    }
+    Ok(ClaimIds::of(signs_for, stored, node.checkers().await?))
+}
+
 /// The value of a tool's option that gives the life of its hash-mode
 /// transactions in seconds after the head block's time: 1 to
 /// [`Tapos::HASH_SIGN_AHEAD_SECONDS`]. More is refused, with the limit
@@ -424,17 +626,27 @@ where
     }
 }
 
-/// Reads the node's head, has `make` build and sign a transaction for it,
-/// and pushes it to the same node, waiting until it is final
-/// ([`push_transaction`]) or, with `optimistic`, in a block. Signs again
-/// once if the node says the expiration is outside its window
-/// ([`with_one_resign`]).
+/// Reads the node's head and the ids the claims of `keys` name
+/// ([`get_checked_keys`]; `signs_for` says whose records are read), has
+/// `make` build and sign a transaction for them, and pushes it to the same
+/// node, waiting until it is final ([`push_transaction`]) or, with
+/// `optimistic`, in a block. Signs again once if the node says the
+/// expiration is outside its window ([`with_one_resign`]); the ids are
+/// read again with the head. A transaction refused because the code a
+/// claim names is gone or is no longer the key's checker is refused:
+/// nothing signs again for that.
+///
+/// A refused push says, in one more line, which key signed as a key no
+/// account holds, if any did, and how to name its account
+/// ([`crate::key_of_hint`]).
 ///
 /// What an online tool uses: nothing is signed before the moment it is
 /// sent, so a hash-mode transaction's few seconds are not spent waiting.
 pub async fn push_at_head<'a, F, M>(
     base_url: &Url,
     client: &reqwest::Client,
+    keys: &[AnyPrivateKey],
+    signs_for: &SignsFor,
     make: M,
     optimistic: bool,
     fmt: TraceFormat,
@@ -444,31 +656,68 @@ pub async fn push_at_head<'a, F, M>(
 ) -> Result<(), anyhow::Error>
 where
     F: SchemaFetcher + 'a,
-    M: Fn(&SigningHead) -> Result<SignedTransaction, anyhow::Error>,
+    M: Fn(&SigningHead, &[CheckedKey]) -> Result<SignedTransaction, anyhow::Error>,
 {
-    let make = &make;
-    with_one_resign(move || async move {
-        let head = get_signing_head(base_url, client.clone()).await?;
-        let packed = psio::to_pssz(&make(&head)?);
-        let wait_for = if optimistic {
-            PUSH_LEVEL_BLOCK
-        } else {
-            PUSH_LEVEL_FINAL
-        };
-        push_transaction_impl(
-            base_url,
-            client.clone(),
-            packed,
-            fmt,
-            console,
-            progress,
-            wait_for,
-            afmt,
-        )
-        .await
-        .context("Failed to push transaction")
-    })
+    let wait_for = if optimistic {
+        PUSH_LEVEL_BLOCK
+    } else {
+        PUSH_LEVEL_FINAL
+    };
+    sign_and_send(
+        &Node { base_url, client },
+        keys,
+        signs_for,
+        make,
+        |packed| {
+            push_transaction_impl(
+                base_url,
+                client.clone(),
+                packed,
+                fmt,
+                console,
+                progress,
+                wait_for,
+                afmt,
+            )
+        },
+    )
     .await
+}
+
+/// [`push_at_head`], with the node's readings and the push given: the ids,
+/// then the head (its few seconds are not spent on the other reading),
+/// then `make`, then `send`. All of it again, once, on a refusal of the
+/// expiration.
+async fn sign_and_send<R, M, S, Fut>(
+    node: &R,
+    keys: &[AnyPrivateKey],
+    signs_for: &SignsFor,
+    make: M,
+    send: S,
+) -> Result<(), anyhow::Error>
+where
+    R: Readings,
+    M: Fn(&SigningHead, &[CheckedKey]) -> Result<SignedTransaction, anyhow::Error>,
+    S: Fn(Vec<u8>) -> Fut,
+    Fut: std::future::Future<Output = Result<(), anyhow::Error>>,
+{
+    // What the push of the last attempt is called if it was refused; none
+    // while an attempt has not reached its push.
+    let refused_as = std::sync::Mutex::new(None::<String>);
+    let (make, send, refused_as) = (&make, &send, &refused_as);
+    let result = with_one_resign(move || async move {
+        *refused_as.lock().unwrap() = None;
+        let keys = checked_keys(node, keys, signs_for).await?;
+        let head = node.head().await?;
+        let packed = psio::to_pssz(&make(&head, &keys)?);
+        *refused_as.lock().unwrap() = Some(crate::failed_push(&keys));
+        send(packed).await
+    })
+    .await;
+    result.map_err(|refusal| match refused_as.lock().unwrap().take() {
+        Some(failed) => refusal.context(failed),
+        None => refusal,
+    })
 }
 
 /// A block named in a [`PushReply`].
@@ -1067,5 +1316,279 @@ mod tapos_tests {
         ] {
             assert!(!outside_hash_window(other), "{other}");
         }
+    }
+}
+
+/// How a tool puts its readings together before it signs: whose records it
+/// asks, when it asks the list, and that it reads again when it signs
+/// again. The node is played; nothing here is sent.
+#[cfg(test)]
+mod claim_id_tests {
+    use super::*;
+    use crate::{
+        claimed_code_id, key_ending, sign_transaction, CodeId, StoredKey, StoredKeys, VERIFY_K1,
+    };
+    use std::str::FromStr;
+    use std::sync::Mutex;
+
+    const OLD: CodeId = [0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef];
+    const NEW: CodeId = [0xfe, 0xdc, 0xba, 0x98, 0x76, 0x54, 0x32, 0x10];
+    const NOW: CodeId = [0x93, 0xa4, 0x4b, 0xbb, 0x96, 0xc7, 0x51, 0x21];
+
+    fn account(name: &str) -> AccountNumber {
+        AccountNumber::from_exact(name).unwrap()
+    }
+
+    fn a_key() -> AnyPrivateKey {
+        let key = crate::generate_k1_private_key();
+        AnyPrivateKey::from_str(
+            &crate::wif_encode(&key.secret, key.compressed, key.network).unwrap(),
+        )
+        .unwrap()
+    }
+
+    /// `account`'s record with `key` as its owner key and its active key,
+    /// stored with `id`.
+    fn holds(account_name: &str, key: &AnyPrivateKey, id: CodeId) -> StoredKeys {
+        let stored = StoredKey {
+            key: key.public_key(),
+            checker: id,
+        };
+        StoredKeys {
+            account: account(account_name),
+            owner: stored.clone(),
+            active: stored,
+            prior_owners: vec![],
+        }
+    }
+
+    fn sent_by(sender: &str) -> Action {
+        crate::login_action(account(sender), account("tokens"), "x", 0)
+    }
+
+    /// A node: the records it holds at each reading of them (the last one
+    /// from then on), and what it was asked, in order.
+    struct Played {
+        records: Vec<Vec<StoredKeys>>,
+        asked: Mutex<Vec<String>>,
+    }
+
+    impl Played {
+        fn holding(records: Vec<Vec<StoredKeys>>) -> Self {
+            Self {
+                records,
+                asked: Mutex::new(vec![]),
+            }
+        }
+        fn asked(&self) -> Vec<String> {
+            self.asked.lock().unwrap().clone()
+        }
+    }
+
+    #[async_trait]
+    impl Readings for Played {
+        async fn stored_keys(
+            &self,
+            accounts: &[AccountNumber],
+        ) -> Result<Vec<StoredKeys>, anyhow::Error> {
+            let mut asked = self.asked.lock().unwrap();
+            let reading = asked.iter().filter(|what| what.starts_with("keys")).count();
+            let names: Vec<String> = accounts.iter().map(|a| a.to_string()).collect();
+            asked.push(format!("keys of {}", names.join(" ")));
+            let held = &self.records[reading.min(self.records.len() - 1)];
+            Ok(held
+                .iter()
+                .filter(|record| accounts.contains(&record.account))
+                .cloned()
+                .collect())
+        }
+        async fn checkers(&self) -> Result<Checkers, anyhow::Error> {
+            self.asked.lock().unwrap().push("the list".into());
+            let entry = [VERIFY_K1.value.to_le_bytes(), NOW].concat();
+            Ok(Checkers::of_bytes(&entry).unwrap())
+        }
+        async fn head(&self) -> Result<SigningHead, anyhow::Error> {
+            self.asked.lock().unwrap().push("the head".into());
+            let mut id = [0x5a; 32];
+            id[..4].copy_from_slice(&387u32.to_be_bytes());
+            Ok(SigningHead {
+                headNum: 390,
+                headTime: "2027-01-15T08:00:00Z".parse().unwrap(),
+                refBlockIndex: 3,
+                refBlockNum: 387,
+                refBlockId: id,
+                isFinal: true,
+                claimGasLimit: crate::claim_gas::DEFAULT_LIMIT,
+                claimGasSetup: crate::claim_gas::DEFAULT_SETUP,
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn the_records_of_the_named_and_the_senders_are_asked_and_the_list_only_if_needed() {
+        let (alices, prods, nobodys) = (a_key(), a_key(), a_key());
+        let records = vec![holds("alice", &alices, OLD), holds("prod", &prods, NEW)];
+        let actions = [sent_by("root"), sent_by("alice"), sent_by("root")];
+        let signs_for = SignsFor::of_actions(&actions, &[account("prod")]);
+
+        // Every key is in a record: the records of the account named and
+        // of each sender are asked, once, and the list is not.
+        let node = Played::holding(vec![records.clone()]);
+        let keys = checked_keys(&node, &[alices.clone(), prods.clone()], &signs_for)
+            .await
+            .unwrap();
+        assert_eq!(node.asked(), ["keys of prod root alice"]);
+        assert_eq!(
+            keys.iter().map(|key| key.checker()).collect::<Vec<_>>(),
+            [OLD, NEW]
+        );
+        assert!(keys.iter().all(|key| !key.from_the_list()));
+
+        // One key is in none: the list is asked, after the records, and
+        // only that key takes its id.
+        let node = Played::holding(vec![records.clone()]);
+        let keys = checked_keys(&node, &[prods.clone(), nobodys.clone()], &signs_for)
+            .await
+            .unwrap();
+        assert_eq!(node.asked(), ["keys of prod root alice", "the list"]);
+        assert_eq!(
+            keys.iter()
+                .map(|key| (key.checker(), key.from_the_list()))
+                .collect::<Vec<_>>(),
+            [(NEW, false), (NOW, true)]
+        );
+
+        // The account that holds the key was not named and does not send:
+        // its record is not asked, and the key is one no account holds.
+        let node = Played::holding(vec![records.clone()]);
+        let unnamed = SignsFor::of_actions(&actions[..1], &[]);
+        let keys = checked_keys(&node, &[prods.clone()], &unnamed)
+            .await
+            .unwrap();
+        assert_eq!(node.asked(), ["keys of root", "the list"]);
+        assert_eq!((keys[0].checker(), keys[0].from_the_list()), (NOW, true));
+
+        // No key signs: the node is asked nothing.
+        let node = Played::holding(vec![records]);
+        assert!(checked_keys(&node, &[], &signs_for)
+            .await
+            .unwrap()
+            .is_empty());
+        assert_eq!(node.asked(), [""; 0]);
+    }
+
+    /// The ids of the claims of each transaction `send` was given.
+    fn pushed_ids(pushed: &Mutex<Vec<Vec<u8>>>) -> Vec<Vec<CodeId>> {
+        pushed
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|packed| {
+                let signed: SignedTransaction = psio::from_pssz(packed).unwrap();
+                let transaction: Transaction = signed.transaction.decode().unwrap();
+                transaction.claims.iter().map(claimed_code_id).collect()
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn the_ids_are_read_again_when_a_transaction_is_signed_again() {
+        let key = a_key();
+        // The account's key is stored again, under other code, between the
+        // first signing and the second.
+        let node = Played::holding(vec![
+            vec![holds("alice", &key, OLD)],
+            vec![holds("alice", &key, NEW)],
+        ]);
+        let actions = vec![sent_by("alice")];
+        let signs_for = SignsFor::of_actions(&actions, &[]);
+        let pushed = Mutex::new(Vec::new());
+        sign_and_send(
+            &node,
+            std::slice::from_ref(&key),
+            &signs_for,
+            |head, keys| {
+                Ok(sign_transaction(
+                    head.transaction(ReplayMode::Hash, actions.clone()),
+                    head,
+                    keys,
+                )?)
+            },
+            |packed| {
+                let mut pushed = pushed.lock().unwrap();
+                pushed.push(packed);
+                let first = pushed.len() == 1;
+                async move {
+                    if first {
+                        anyhow::bail!("transaction has expired")
+                    }
+                    Ok(())
+                }
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            node.asked(),
+            ["keys of alice", "the head", "keys of alice", "the head"]
+        );
+        assert_eq!(pushed_ids(&pushed), [[OLD], [NEW]]);
+    }
+
+    /// What a person reads when a node refuses the transaction `root`
+    /// sends, signed with `key`.
+    async fn refused(records: Vec<StoredKeys>, key: AnyPrivateKey, named: &[&str]) -> String {
+        let node = Played::holding(vec![records]);
+        let actions = vec![sent_by("root")];
+        let named: Vec<AccountNumber> = named.iter().map(|name| account(name)).collect();
+        let signs_for = SignsFor::of_actions(&actions, &named);
+        let refusal = sign_and_send(
+            &node,
+            std::slice::from_ref(&key),
+            &signs_for,
+            |head, keys| {
+                Ok(sign_transaction(
+                    head.transaction(ReplayMode::Hash, actions.clone()),
+                    head,
+                    keys,
+                )?)
+            },
+            |_| async { anyhow::bail!("Authorization for root failed") },
+        )
+        .await
+        .unwrap_err();
+        format!("{refusal:?}")
+    }
+
+    #[tokio::test]
+    async fn a_refused_push_names_the_key_that_signed_as_a_key_no_account_holds() {
+        let prods = a_key();
+        let records = vec![holds("prod", &prods, OLD)];
+
+        // `root` sends and has no record; the producer's was not named.
+        // The node's reason is there, and one line more: the key and the
+        // option.
+        let words = refused(records.clone(), prods.clone(), &[]).await;
+        assert!(words.contains("Authorization for root failed"), "{words}");
+        let line = words
+            .lines()
+            .find(|line| line.contains("--key-of ACCOUNT"))
+            .unwrap_or_else(|| panic!("no line names the option: {words}"));
+        assert!(
+            line.contains(&key_ending(&prods.public_key())),
+            "{line}: the key is not named"
+        );
+        assert_eq!(
+            words.matches("--key-of").count(),
+            1,
+            "{words}: more than one line"
+        );
+
+        // Named: the id came from the producer's record, and a refusal
+        // says nothing of the option.
+        let words = refused(records, prods, &["prod"]).await;
+        assert!(words.contains("Authorization for root failed"), "{words}");
+        assert!(words.contains("Failed to push transaction"), "{words}");
+        assert!(!words.contains("--key-of"), "{words}");
     }
 }

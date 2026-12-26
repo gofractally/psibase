@@ -37,11 +37,15 @@ impl KvMode {
 /// C++ `KvHandle`: an index into the calling service's table.
 pub type KvHandle = u32;
 
-/// C++ `CallFlags`.
+/// C++ `CallFlags`: one value, not bits.
 pub mod call_flags {
     pub const NONE: u64 = 0;
     pub const RUN_MODE_RPC: u64 = 1;
     pub const RUN_MODE_CALLBACK: u64 = 2;
+    /// A service has a claim checked (doc/consensus/claims-build.md, 3.5):
+    /// `service` is the id of stored code, as a number, and the node runs
+    /// that code as it runs the code a transaction's claim names.
+    pub const RUN_MODE_VERIFY: u64 = 3;
 }
 
 /// C++ `Bucket`: one open handle.

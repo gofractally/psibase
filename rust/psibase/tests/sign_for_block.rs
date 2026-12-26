@@ -8,10 +8,19 @@
 use psibase::*;
 use std::str::FromStr;
 
+/// The id these tests give a key's claim (what it is, and where a tool
+/// reads it, is tests/claim_ids.rs).
+const CHECKER: CodeId = [0x93, 0xa4, 0x4b, 0xbb, 0x96, 0xc7, 0x51, 0x21];
+
+/// The keys as they sign: each with the id its claim names.
+fn signing(keys: &[AnyPrivateKey]) -> Vec<CheckedKey> {
+    keys.iter().map(|key| key.checked_by(CHECKER)).collect()
+}
+
 /// What verify code does with a claim, the 32 bytes and a proof.
 fn verifies(key: &AnyPrivateKey, hash: &Checksum256, proof: &[u8]) -> bool {
     // The claim's data is a DER SubjectPublicKeyInfo; the point is its tail.
-    let spki = &key.claim().rawData;
+    let spki = &key.public_key();
     let Ok(public) = secp256k1::PublicKey::from_slice(&spki[spki.len() - 33..]) else {
         return false;
     };
@@ -87,7 +96,9 @@ fn the_bytes_to_sign_are_given_only_under_a_header_that_names_the_heads_block() 
 fn a_signature_is_for_one_block_and_no_other() {
     let key = a_key();
     let head = head_at(&block_id(387, 0x11));
-    let signed = sign_transaction(a_transaction(&head), &head, std::slice::from_ref(&key)).unwrap();
+    let signed =
+        sign_transaction(a_transaction(&head), &head, &signing(std::slice::from_ref(&key)))
+            .unwrap();
     let transaction: Transaction = psio::from_pssz(signed.transaction.bytes()).unwrap();
     let id = sha256(signed.transaction.bytes());
     let proof: Vec<u8> = signed.proofs[0].clone().into();
@@ -95,7 +106,7 @@ fn a_signature_is_for_one_block_and_no_other() {
     // The header names the head's block; the claim is the key's.
     assert_eq!(transaction.tapos.refBlockIndex, (387u32 & 0x7f) as u8);
     assert_eq!(named_block(head.headNum, transaction.tapos.refBlockIndex), Some(387));
-    assert_eq!(transaction.claims, vec![key.claim()]);
+    assert_eq!(transaction.claims, vec![key_claim(CHECKER, &key.public_key())]);
     assert_eq!(signed.proofs.len(), 1);
 
     // What the node's verify code is given, and accepts
@@ -115,9 +126,12 @@ fn a_signature_is_for_one_block_and_no_other() {
 
     // The same transaction signed for that other block has the same id
     // and another signature's hash.
-    let on_fork =
-        sign_transaction(a_transaction(&head), &head_at(&other), std::slice::from_ref(&key))
-            .unwrap();
+    let on_fork = sign_transaction(
+        a_transaction(&head),
+        &head_at(&other),
+        &signing(std::slice::from_ref(&key)),
+    )
+    .unwrap();
     assert_eq!(on_fork.transaction.bytes(), signed.transaction.bytes());
     let fork_proof: Vec<u8> = on_fork.proofs[0].clone().into();
     assert!(verifies(&key, &signed_hash(&other, &id), &fork_proof));
@@ -132,10 +146,52 @@ fn an_r1_key(dir: &std::path::Path, name: &str) -> AnyPrivateKey {
     AnyPrivateKey::from_str(path.to_str().unwrap()).unwrap()
 }
 
-/// The budget a signer states: for each key a setup and what a check by
-/// the verifier its claim names needs (`psibase::check_need`), in the
-/// smallest pattern that covers them. (The faults: one figure for every
-/// verifier; a budget the keys' verifiers do not need.)
+/// A P-384 key in a file. The library uses such a key through its
+/// verifier's signer module; here a stand-in made of the `p384` crate does
+/// the module's two jobs (tests/p384.rs runs the module the build made).
+fn a_p384_key(dir: &std::path::Path, name: &str) -> AnyPrivateKey {
+    use p384::ecdsa::signature::Signer;
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let module = std::sync::Arc::new(SignerModule {
+            public_key_of_secret: Box::new(|secret| {
+                let key = p384::ecdsa::SigningKey::from_slice(secret)?;
+                let point = key.verifying_key().to_encoded_point(true);
+                // SEQUENCE { AlgorithmIdentifier { id-ecPublicKey,
+                // secp384r1 }, BIT STRING point }
+                let mut spki = vec![
+                    0x30, 0x46, 0x30, 0x10, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01,
+                    0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x22, 0x03, 0x32, 0x00,
+                ];
+                spki.extend_from_slice(point.as_bytes());
+                Ok(spki)
+            }),
+            sign_with_secret: Box::new(|secret, id| {
+                let key = p384::ecdsa::SigningKey::from_slice(secret)?;
+                let signature: p384::ecdsa::Signature = key.sign(id);
+                Ok(signature
+                    .normalize_s()
+                    .unwrap_or(signature)
+                    .to_bytes()
+                    .to_vec())
+            }),
+        });
+        assert!(set_signer_modules(Box::new(move |verifier| {
+            assert_eq!(verifier, VERIFY_384);
+            Ok(module.clone())
+        })));
+    });
+    let path = dir.join(name);
+    std::fs::write(&path, p384_private_key_pem(&[0x5a; 48], true).unwrap()).unwrap();
+    AnyPrivateKey::from_str(path.to_str().unwrap()).unwrap()
+}
+
+/// The budget a signer states: for each key a setup and what the check of
+/// a key of its type needs (`psibase::key_check_need`: the need of the
+/// type's default verifier), in the smallest pattern that covers them,
+/// whatever id each claim names. (The faults: one figure for every type of
+/// key; a budget the keys' checks do not need; a need that goes by the
+/// claim's 8 bytes, which hold an id and no account.)
 #[test]
 fn the_budget_stated_covers_what_each_keys_verifier_needs_and_no_more() {
     let head = head_at(&block_id(1_000, 0x33));
@@ -143,14 +199,15 @@ fn the_budget_stated_covers_what_each_keys_verifier_needs_and_no_more() {
     let dir = tempfile::tempdir().unwrap();
     let k1 = a_key();
     let r1 = an_r1_key(dir.path(), "r1.pem");
-    assert_eq!(k1.claim().service, VERIFY_K1);
-    assert_eq!(r1.claim().service, VERIFY_R1);
-    let pattern_of = |keys: &[AnyPrivateKey]| {
+    assert_eq!(verifier_for(&k1.public_key()), Some(VERIFY_K1));
+    assert_eq!(verifier_for(&r1.public_key()), Some(VERIFY_R1));
+    let budget_of = |keys: &[CheckedKey]| {
         let signed = sign_transaction(a_transaction(&head), &head, keys).unwrap();
         assert_eq!(signed.proofs.len(), keys.len());
         let transaction: Transaction = psio::from_pssz(signed.transaction.bytes()).unwrap();
         transaction.tapos.claimBudget
     };
+    let pattern_of = |keys: &[AnyPrivateKey]| budget_of(&signing(keys));
     // A transaction with no claim states 0
     assert_eq!(pattern_of(&[]), 0);
     for (keys, needs) in [
@@ -179,8 +236,19 @@ fn the_budget_stated_covers_what_each_keys_verifier_needs_and_no_more() {
         );
         assert_eq!(Some(pattern), claim_gas::budget(pair, &needs), "{needs:?}");
     }
-    // A check by verify-r1 is stated as more than one by verify-k1.
+    // The check of a P-256 key is stated as more than that of a K1 key.
     assert!(pattern_of(std::slice::from_ref(&r1)) > pattern_of(std::slice::from_ref(&k1)));
+
+    // By the key's type, whatever id its claim names and wherever the id
+    // was read: the 8 bytes of a claim hold an id, and no number goes by
+    // one. (Read as an account's number, these are no verifier's.)
+    let other_id: CodeId = [0x4f, 0x11, 0xd2, 0x07, 0xa8, 0x30, 0x6c, 0xe5];
+    for key in [&k1, &r1] {
+        let stated = pattern_of(std::slice::from_ref(key));
+        assert_eq!(budget_of(&[key.checked_by(other_id)]), stated);
+        assert_eq!(budget_of(&[key.checked_by_the_list(other_id)]), stated);
+        assert_eq!(budget_of(&[key.checked_by_the_list(CHECKER)]), stated);
+    }
 
     // More signatures than the chain's whole limit pays for: refused here,
     // not signed with a budget the chain would refuse.
@@ -189,17 +257,18 @@ fn the_budget_stated_covers_what_each_keys_verifier_needs_and_no_more() {
         ..head
     };
     let keys: Vec<AnyPrivateKey> = (0..3).map(|_| a_key()).collect();
-    assert!(sign_transaction(a_transaction(&small), &small, &keys[..2]).is_ok());
-    let refused = sign_transaction(a_transaction(&small), &small, &keys).unwrap_err();
+    assert!(sign_transaction(a_transaction(&small), &small, &signing(&keys[..2])).is_ok());
+    let refused = sign_transaction(a_transaction(&small), &small, &signing(&keys)).unwrap_err();
     assert_eq!(
         refused.to_string(),
         "3 signatures need more than the chain allows one transaction's proofs"
     );
 }
 
-/// A key whose verifier has no need stated in the library's table signs
-/// nothing: the signer says that the need is not measured yet, and guesses
-/// none. A caller that knows what its checks need states it itself.
+/// A key of a type whose verifier has no need stated in the library's
+/// table signs nothing: the signer says that the need is not measured yet,
+/// and guesses none. A caller that knows what its checks need states it
+/// itself.
 #[test]
 fn a_key_whose_verifiers_check_is_not_measured_signs_only_with_a_need_stated() {
     let head = head_at(&block_id(1_000, 0x33));
@@ -207,35 +276,45 @@ fn a_key_whose_verifiers_check_is_not_measured_signs_only_with_a_need_stated() {
     let dir = tempfile::tempdir().unwrap();
     let k1 = a_key();
     let r1 = an_r1_key(dir.path(), "r1.pem");
-    // The same P-256 key for an account that chose the second verifier
-    let br1 = r1.with_verifier(VERIFY_BR1).unwrap();
-    assert_eq!(br1.claim().service, VERIFY_BR1);
-    assert_eq!(br1.claim().rawData, r1.claim().rawData);
+    // A P-384 key: verify-384's check is not measured.
+    let p384 = a_p384_key(dir.path(), "p384.pem");
+    assert_eq!(verifier_for(&p384.public_key()), Some(VERIFY_384));
+    assert_eq!(
+        check_need(VERIFY_384),
+        Err(NoCheckNeed::NotMeasured(VERIFY_384))
+    );
     for keys in [
-        vec![br1.clone()],
-        vec![k1.clone(), br1.clone()],
-        vec![br1.clone(), r1.clone()],
+        vec![p384.clone()],
+        vec![k1.clone(), p384.clone()],
+        vec![p384.clone(), r1.clone()],
     ] {
+        let keys = signing(&keys);
         let refused = sign_transaction(a_transaction(&head), &head, &keys).unwrap_err();
         assert_eq!(
             refused.to_string(),
-            "what a check by verify-br1 needs is not measured yet"
+            "what a check by verify-384 needs is not measured yet"
         );
         // A sign-in is signed by the same rule.
         let refused = sign_login(a_transaction(&head), pair, &keys).unwrap_err();
         assert_eq!(
             refused.to_string(),
-            "what a check by verify-br1 needs is not measured yet"
+            "what a check by verify-384 needs is not measured yet"
         );
     }
 
     // Stated by the caller, one need for each key in the keys' order: the
     // budget covers those, and the table is not asked.
-    let keys = [k1.clone(), br1.clone()];
+    let keys = signing(&[k1.clone(), p384.clone()]);
     let needs = [VERIFY_K1_NEED, 20_000_000];
     let signed = sign_transaction_stating(a_transaction(&head), &head, &keys, &needs).unwrap();
     let transaction: Transaction = psio::from_pssz(signed.transaction.bytes()).unwrap();
-    assert_eq!(transaction.claims, vec![k1.claim(), br1.claim()]);
+    assert_eq!(
+        transaction.claims,
+        vec![
+            key_claim(CHECKER, &k1.public_key()),
+            key_claim(CHECKER, &p384.public_key())
+        ]
+    );
     assert_eq!(
         Some(transaction.tapos.claimBudget),
         claim_gas::budget(pair, &needs)
@@ -271,7 +350,7 @@ fn a_sign_in_names_no_block_and_is_no_transaction() {
     // Its header may say anything in the index: a sign-in's is 0.
     let mut trx = a_transaction(&head);
     trx.tapos.flags = Tapos::DO_NOT_BROADCAST_FLAG;
-    let signed = sign_login(trx, head.pair(), std::slice::from_ref(&key)).unwrap();
+    let signed = sign_login(trx, head.pair(), &signing(std::slice::from_ref(&key))).unwrap();
     let transaction: Transaction = psio::from_pssz(signed.transaction.bytes()).unwrap();
     assert_eq!(transaction.tapos.refBlockIndex, 0);
     assert_eq!(transaction.tapos.flags, Tapos::DO_NOT_BROADCAST_FLAG);

@@ -205,6 +205,70 @@ pub fn is_current_checker(id: CodeId, spki: &[u8]) -> bool {
         .any(|verifier| checker_id(*verifier) == Some(id))
 }
 
+/// `call`'s flag value for the run mode `verify`
+/// (doc/consensus/claims-build.md, 3.5): the node runs the code an id
+/// names as it runs the code a transaction's claim names. [checker_accepts]
+/// is the library's one use of it; [crate::call] and [crate::call_into]
+/// refuse it.
+pub(crate) const RUN_MODE_VERIFY: u64 = 3;
+
+/// HAS A KEY'S CHECKER ASKED ABOUT A PROOF, for a service that checks a
+/// signature for itself (a sign-in; not a transaction's claim, which the
+/// node checks). The node runs the code `id` names, whichever account
+/// holds it or none, as it runs the code a transaction's claim names, and
+/// this answers whether that code ACCEPTED: `true` only where it returned
+/// exactly the one byte 01. `false` where the code aborted (this service
+/// runs on), returned nothing, or returned any other value of any size.
+/// Where the node itself refuses the question (the chain does not hold
+/// the code, a limit, a trap), this service's run ends, as after a call
+/// to an account with no code.
+///
+/// `id` MUST COME FROM THE CHAIN'S RECORD OF THE KEY, read at the time of
+/// asking: the id a service stored beside the key (`auth-sig`), or, for a
+/// key no service stored, an id [is_current_checker] accepts. Never an id
+/// handed in by whoever asks to be let in: the node runs whatever stored
+/// code an id names, and code that accepts everything is one upload away.
+/// A node-local service reads the id from the chain's state each time;
+/// it does not keep one in its own data.
+///
+/// `signed_hash`: the 32 bytes that were signed. `key`: the key as a
+/// claim holds it. An answer here is this run's: it does not say what the
+/// node will answer for a transaction's claim of the same id (the state,
+/// the stack and the count differ: 3.5). For a service.
+pub fn checker_accepts(
+    id: CodeId,
+    signed_hash: &crate::Checksum256,
+    key: &[u8],
+    proof: &[u8],
+) -> bool {
+    let code = AccountNumber::new(u64::from_le_bytes(id));
+    let args = psio::to_pssz(&crate::VerifyArgs {
+        transactionHash: *signed_hash,
+        claim: crate::Claim {
+            service: code,
+            rawData: key.to_vec(),
+        },
+        proof: proof.to_vec(),
+    });
+    // A buffer of this question's own, zeroed. The node states the full
+    // size of what the code returned, whatever fits here, and a negative
+    // number for an abort, whose bytes it writes here in place of a value.
+    let mut answer = [0u8; 1];
+    let size = unsafe {
+        crate::native_raw::call(
+            crate::get_service().value,
+            code.value,
+            crate::MethodNumber::from("verifySys").value,
+            args.as_ptr(),
+            args.len() as u32,
+            RUN_MODE_VERIFY,
+            answer.as_mut_ptr(),
+            answer.len() as i32,
+        )
+    };
+    size == 1 && answer[0] == 1
+}
+
 /// KEEPS THE CODE A STORED KEY IS CHECKED BY. A service that stores a key
 /// with the id of its checker's code calls this when it settles the id:
 /// `setcode` then counts the service as one more holder of that code, and
@@ -276,6 +340,8 @@ pub enum NoCheckNeed {
     NotMeasured(AccountNumber),
     /// An account that is no verifier with a need here.
     NotAVerifier(AccountNumber),
+    /// Bytes that are no public key of a type the table above names.
+    NoKeyType,
 }
 
 impl core::fmt::Display for NoCheckNeed {
@@ -287,6 +353,7 @@ impl core::fmt::Display for NoCheckNeed {
             NoCheckNeed::NotAVerifier(account) => {
                 write!(f, "{account} is no verifier whose check has a need stated")
             }
+            NoCheckNeed::NoKeyType => f.write_str("no verify service takes this kind of key"),
         }
     }
 }
@@ -315,6 +382,26 @@ pub fn check_needs(verifiers: &[AccountNumber]) -> Result<Vec<u64>, NoCheckNeed>
         .iter()
         .map(|verifier| check_need(*verifier))
         .collect()
+}
+
+/// What a signer states for ONE check of a signature of the key whose DER
+/// SubjectPublicKeyInfo is `spki`, beyond the chain's `setup`: the need of
+/// the default verifier of the key's type ([`verifier_for`]).
+///
+/// BY THE KEY'S TYPE, NOT BY THE ID ITS CLAIM NAMES. A transaction's claim
+/// names code by its id, and the numbers above are of the code that was
+/// measured, kept under its verifier's account: nothing here has a number
+/// for an id. The id a signer is handed is that of the code the type's
+/// default verifier holds now, or the one stored with the key: the code a
+/// verifier allowed for the type held when the key was stored. So this is
+/// the need of the code the claim names where that is the measured code,
+/// and a statement the node holds the transaction to where it is not
+/// (code the default verifier held before or was given since; on a chain
+/// that has verify-br1, its code stored with a P-256 key, which the id
+/// alone does not tell from verify-r1's). A caller that knows better
+/// states the need itself.
+pub fn key_check_need(spki: &[u8]) -> Result<u64, NoCheckNeed> {
+    check_need(verifier_for(spki).ok_or(NoCheckNeed::NoKeyType)?)
 }
 
 /// Why a signer states no budget for its claims.
@@ -421,6 +508,33 @@ mod tests {
                     "{verifier}"
                 );
             }
+        }
+
+        // By a key: the need of the default verifier of its type, whatever
+        // id its claim names. (The faults: one figure for every type; a
+        // figure for a type whose verifier was not measured.)
+        let k1 = spki(KeyType::Secp256k1, &[2; 33]);
+        let r1 = spki(KeyType::Secp256r1, &[2; 33]);
+        let p384 = spki(KeyType::Secp384r1, &[2; 49]);
+        assert_eq!(key_check_need(&k1), Ok(VERIFY_K1_NEED));
+        assert_eq!(key_check_need(&r1), Ok(VERIFY_R1_NEED));
+        assert_eq!(
+            key_check_need(&p384),
+            Err(NoCheckNeed::NotMeasured(VERIFY_384))
+        );
+        for no_key in [&[][..], &k1[..k1.len() - 1], b"verify-k1"] {
+            assert_eq!(key_check_need(no_key), Err(NoCheckNeed::NoKeyType));
+        }
+        assert_eq!(
+            NoCheckNeed::NoKeyType.to_string(),
+            "no verify service takes this kind of key"
+        );
+        for key_type in KEY_TYPES {
+            let point = vec![2; key_type.coordinate_size() + 1];
+            assert_eq!(
+                key_check_need(&spki(key_type, &point)),
+                check_need(key_type.verifier())
+            );
         }
 
         // The needs of a transaction's claims, in the claims' order; one

@@ -75,7 +75,12 @@ struct PKCS8PrivateKeyK1 {
 
 #[cfg(not(target_family = "wasm"))]
 pub trait Signer: std::fmt::Debug + Sync + Send {
-    fn get_claim(&self) -> crate::Claim;
+    /// The public key: the DER bytes of its SubjectPublicKeyInfo. A signer
+    /// knows its key and how to sign with it, not which code checks its
+    /// signatures on a chain: the id a transaction's claim names is given
+    /// by whoever forms the transaction ([`CheckedKey`];
+    /// doc/consensus/claims-build.md, 3.4).
+    fn public_key(&self) -> Vec<u8>;
     fn sign(&self, data: &[u8]) -> Vec<u8>;
     /// Whether signing is done by a device or a person (a PKCS #11 token, a
     /// hardware key), which may ask for a PIN or a touch and take longer
@@ -95,11 +100,8 @@ const OID_NIST_P256: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.10
 
 #[cfg(not(target_family = "wasm"))]
 impl Signer for PKCS8PrivateKeyK1 {
-    fn get_claim(&self) -> crate::Claim {
-        crate::Claim {
-            service: claim_service(&self.pubkey),
-            rawData: self.pubkey.clone().into(),
-        }
+    fn public_key(&self) -> Vec<u8> {
+        self.pubkey.clone()
     }
     fn sign(&self, data: &[u8]) -> Vec<u8> {
         let digest = secp256k1::Message::from_hashed_data::<secp256k1::hashes::sha256::Hash>(data);
@@ -108,13 +110,6 @@ impl Signer for PKCS8PrivateKeyK1 {
             .serialize_compact()
             .into()
     }
-}
-
-/// The verifier for a key that a signer holds. Signers are only created for
-/// keys that have one (see `check_supported`).
-#[cfg(not(target_family = "wasm"))]
-fn claim_service(pubkey: &[u8]) -> AccountNumber {
-    crate::verifier_for(pubkey).expect("signer holds a key that no verifier accepts")
 }
 
 /// Refuses a key that no verifier accepts, so that it fails where it is
@@ -193,11 +188,8 @@ fn get_system_random() -> &'static ring::rand::SystemRandom {
 
 #[cfg(not(target_family = "wasm"))]
 impl Signer for EcdsaPrivateKey {
-    fn get_claim(&self) -> crate::Claim {
-        crate::Claim {
-            service: claim_service(&self.pubkey),
-            rawData: self.pubkey.clone(),
-        }
+    fn public_key(&self) -> Vec<u8> {
+        self.pubkey.clone()
     }
     fn sign(&self, data: &[u8]) -> Vec<u8> {
         let signature = self
@@ -324,11 +316,8 @@ fn p384_point(
 /// the signer module.
 #[cfg(not(target_family = "wasm"))]
 impl Signer for P384PrivateKey {
-    fn get_claim(&self) -> crate::Claim {
-        crate::Claim {
-            service: crate::VERIFY_384,
-            rawData: self.pubkey.clone().into(),
-        }
+    fn public_key(&self) -> Vec<u8> {
+        self.pubkey.clone()
     }
     fn sign(&self, data: &[u8]) -> Vec<u8> {
         let id: [u8; 32] = Sha256::digest(data).into();
@@ -392,11 +381,8 @@ fn lookup_public_key(session: &Session, key: ObjectHandle) -> Result<ObjectHandl
 
 #[cfg(not(target_family = "wasm"))]
 impl Signer for PKCS11PrivateKey {
-    fn get_claim(&self) -> crate::Claim {
-        crate::Claim {
-            service: claim_service(&self.pubkey),
-            rawData: self.pubkey.clone(),
-        }
+    fn public_key(&self) -> Vec<u8> {
+        self.pubkey.clone()
     }
     fn sign(&self, data: &[u8]) -> Vec<u8> {
         let digest = Sha256::digest(data);
@@ -927,27 +913,92 @@ pub struct AnyPrivateKey {
     key: Arc<dyn Signer>,
 }
 
-/// A signer whose claims name a verifier other than the default for its key
+/// A key that signs a transaction, with the id of the code that checks
+/// its signature there: the 8 bytes its claim names. The id is not the
+/// key's to know. Whoever forms the transaction read it from the chain
+/// (`psibase::ClaimIds`, `psibase::get_checked_keys`): the id stored with
+/// the key for the account that signs, or the id of the code the key
+/// type's checker account holds now (doc/consensus/claims-build.md, 3.4).
 #[cfg(not(target_family = "wasm"))]
-#[derive(Debug)]
-struct WithVerifier {
-    key: Arc<dyn Signer>,
-    verifier: AccountNumber,
+#[derive(Debug, Clone)]
+pub struct CheckedKey {
+    key: AnyPrivateKey,
+    checker: crate::CodeId,
+    from_the_list: bool,
 }
 
 #[cfg(not(target_family = "wasm"))]
-impl Signer for WithVerifier {
-    fn get_claim(&self) -> crate::Claim {
-        crate::Claim {
-            service: self.verifier,
-            rawData: self.key.get_claim().rawData,
-        }
+impl CheckedKey {
+    /// The claim the key's signature is the proof of.
+    pub fn claim(&self) -> crate::Claim {
+        crate::key_claim(self.checker, &self.key.public_key())
     }
-    fn sign(&self, data: &[u8]) -> Vec<u8> {
-        self.key.sign(data)
+
+    pub fn key(&self) -> &AnyPrivateKey {
+        &self.key
     }
-    fn confirmed_by_device(&self) -> bool {
-        self.key.confirmed_by_device()
+
+    pub fn checker(&self) -> crate::CodeId {
+        self.checker
+    }
+
+    /// Whether the id is the one the key type's checker account holds
+    /// now, taken from the node's list because no record that was read
+    /// holds the key: the key signs as a key no account holds.
+    pub fn from_the_list(&self) -> bool {
+        self.from_the_list
+    }
+}
+
+/// The ending of a public key (the DER bytes of its SubjectPublicKeyInfo)
+/// as a person sees the key: the last 8 characters of its PEM text, which
+/// is what `psibase key public` prints and a public key file holds.
+#[cfg(not(target_family = "wasm"))]
+pub fn key_ending(spki: &[u8]) -> String {
+    let pem = public_key_pem(spki);
+    let body: Vec<char> = pem
+        .lines()
+        .filter(|line| !line.starts_with("-----"))
+        .flat_map(str::chars)
+        .collect();
+    body[body.len().saturating_sub(8)..].iter().collect()
+}
+
+/// One line for a person whose transaction a node refused, where a key
+/// signed as a key no account holds ([`CheckedKey::from_the_list`]): the
+/// key, and how to name the account that holds it. `None` where every
+/// key's id came from a record.
+///
+/// The usual reason for such a refusal: the key is the key of an account
+/// that is not a sender (the account that owns the sender), and it was
+/// stored with the id of code its checker's account no longer holds.
+#[cfg(not(target_family = "wasm"))]
+pub fn key_of_hint(keys: &[CheckedKey]) -> Option<String> {
+    let endings: Vec<String> = keys
+        .iter()
+        .filter(|key| key.from_the_list)
+        .map(|key| format!("`...{}`", key_ending(&key.key.public_key())))
+        .collect();
+    let (which, each) = match endings.len() {
+        0 => return None,
+        1 => ("The key ending in", "it is"),
+        _ => ("The keys ending in", "one is"),
+    };
+    Some(format!(
+        "{which} {} signed as a key no account holds: if {each} an account's key, name that \
+         account with --key-of ACCOUNT",
+        endings.join(", ")
+    ))
+}
+
+/// What a refused push is called, with [`key_of_hint`]'s line under it
+/// where there is one.
+#[cfg(not(target_family = "wasm"))]
+pub fn failed_push(keys: &[CheckedKey]) -> String {
+    const FAILED: &str = "Failed to push transaction";
+    match key_of_hint(keys) {
+        Some(hint) => format!("{FAILED}\n{hint}"),
+        None => FAILED.to_string(),
     }
 }
 
@@ -966,25 +1017,29 @@ fn split_verifier(s: &str) -> (Option<AccountNumber>, &str) {
 
 #[cfg(not(target_family = "wasm"))]
 impl AnyPrivateKey {
-    /// The same key, signing for an account that chose `verifier` for it
-    /// (the verifier stored with the key in auth-sig): its claims name `verifier` instead of
-    /// the default for the key's type. Fails unless `verifier` is one of the
-    /// verifiers allowed for the key.
-    pub fn with_verifier(&self, verifier: AccountNumber) -> Result<Self, Error> {
-        let claim = self.key.get_claim();
-        if !crate::is_allowed_verifier(verifier, &claim.rawData) {
-            return Err(Error::VerifierNotAllowed);
-        }
-        Ok(Self {
-            key: Arc::new(WithVerifier {
-                key: self.key.clone(),
-                verifier,
-            }),
-        })
+    /// The public key: the DER bytes of its SubjectPublicKeyInfo.
+    pub fn public_key(&self) -> Vec<u8> {
+        self.key.public_key()
     }
 
-    pub fn claim(&self) -> crate::Claim {
-        self.key.get_claim()
+    /// The key as it signs a transaction whose claim names the code of id
+    /// `checker` ([`CheckedKey`]).
+    pub fn checked_by(&self, checker: crate::CodeId) -> CheckedKey {
+        CheckedKey {
+            key: self.clone(),
+            checker,
+            from_the_list: false,
+        }
+    }
+
+    /// The same, `checker` being the id the key type's checker account
+    /// holds now, taken from the node's list because no record that was
+    /// read holds the key ([`CheckedKey::from_the_list`]).
+    pub fn checked_by_the_list(&self, checker: crate::CodeId) -> CheckedKey {
+        CheckedKey {
+            from_the_list: true,
+            ..self.checked_by(checker)
+        }
     }
 
     /// Whether the key is held by a device (given as a PKCS #11 URI): see
@@ -1010,21 +1065,24 @@ impl crate::ReplayMode {
 }
 
 /// `KEY` is a PKCS #11 URI, the path of a PEM or DER private key file, or a
-/// secp256k1 private key in WIF (the string, or a file holding it).
-/// `VERIFIER=KEY` is the same key for an account that chose that verify
-/// service for it, e.g. `verify-br1=alice.pem`.
+/// secp256k1 private key in WIF (the string, or a file holding it). The
+/// key alone: which code checks its signatures is read from the chain when
+/// a transaction is formed, and is not said with the key.
 #[cfg(not(target_family = "wasm"))]
 impl FromStr for AnyPrivateKey {
     type Err = anyhow::Error;
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        let (verifier, s) = split_verifier(s);
-        let key = Self {
-            key: load_private_key(s)?,
-        };
-        match verifier {
-            Some(verifier) => Ok(key.with_verifier(verifier)?),
-            None => Ok(key),
+        // (The key's own text is not repeated: it may be the key.)
+        if let (Some(verifier), _) = split_verifier(s) {
+            anyhow::bail!(
+                "`{verifier}=KEY` is not a key to sign with: give the key alone. The checker \
+                 of its signatures is read from the chain, from the record of the account \
+                 that signs"
+            );
         }
+        Ok(Self {
+            key: load_private_key(s)?,
+        })
     }
 }
 
@@ -1112,25 +1170,31 @@ impl FromStr for AnyPublicKey {
 
 /// Signs `trx` with `keys` for the block that `head` names
 /// (`doc/consensus/claims.md`, section 8). The transaction's claims become
-/// the keys' claims; its header names the head's block and states the
+/// the keys' claims, each naming the id its key was given
+/// ([`CheckedKey::claim`]); its header names the head's block and states the
 /// budget for those claims; each key signs [`crate::signed_hash`] of that
 /// block's whole id and the transaction's id. The header's other members
 /// (its expiration or sequence, its flags) are the caller's.
 ///
 /// THE BUDGET is the smallest that covers, for each key, a setup and what
-/// a check by the verifier its claim names needs ([`crate::check_need`]).
-/// A key whose verifier has no need there signs nothing: the error says
-/// that the need is not measured yet, and no figure is guessed
-/// ([`sign_transaction_stating`] is for a caller that knows one).
+/// the check of a key of its type needs: the need of the type's default
+/// verifier ([`crate::key_check_need`]). A key of a type whose verifier
+/// has no need there signs nothing: the error says that the need is not
+/// measured yet, and no figure is guessed ([`sign_transaction_stating`] is
+/// for a caller that knows one). The need goes by the key's TYPE and not
+/// by the id its claim names: the library has a number for the code of a
+/// verifier that was measured and none for an id, and an id stored with a
+/// key may be that of other code (doc/consensus/claims-build.md, 4.1).
 ///
-/// `head` is what the node the transaction goes to answered just before
-/// ([`crate::get_signing_head`]): a signature made for one block is not
-/// one for another.
+/// `head` and the keys' ids are what the node the transaction goes to
+/// answered just before ([`crate::get_signing_head`],
+/// [`crate::get_checked_keys`]): a signature made for one block is not one
+/// for another, and an id is read each time a transaction is formed.
 #[cfg(not(target_family = "wasm"))]
 pub fn sign_transaction(
     trx: crate::Transaction,
     head: &crate::SigningHead,
-    keys: &[AnyPrivateKey],
+    keys: &[CheckedKey],
 ) -> Result<crate::SignedTransaction, K1Error> {
     sign_naming(
         trx,
@@ -1144,13 +1208,14 @@ pub fn sign_transaction(
 
 /// [`sign_transaction`] by a caller that states itself what the check of
 /// each key's signature needs beyond its setup: `needs`, one for each key
-/// in the keys' order. For a key whose verifier the library's table has no
-/// need for; the table is not asked.
+/// in the keys' order. For a key of a type whose verifier the library's
+/// table has no need for, and for a key whose id names code the caller
+/// knows to need another number; the table is not asked.
 #[cfg(not(target_family = "wasm"))]
 pub fn sign_transaction_stating(
     trx: crate::Transaction,
     head: &crate::SigningHead,
-    keys: &[AnyPrivateKey],
+    keys: &[CheckedKey],
     needs: &[u64],
 ) -> Result<crate::SignedTransaction, K1Error> {
     sign_naming(
@@ -1172,7 +1237,7 @@ pub fn sign_transaction_stating(
 pub fn sign_login(
     trx: crate::Transaction,
     pair: crate::claim_gas::Pair,
-    keys: &[AnyPrivateKey],
+    keys: &[CheckedKey],
 ) -> Result<crate::SignedTransaction, K1Error> {
     sign_naming(trx, 0, &crate::NO_BLOCK_ID, pair, keys, None)
 }
@@ -1183,13 +1248,14 @@ fn sign_naming(
     ref_block_index: u8,
     block_id: &crate::Checksum256,
     pair: crate::claim_gas::Pair,
-    keys: &[AnyPrivateKey],
+    keys: &[CheckedKey],
     stated: Option<&[u64]>,
 ) -> Result<crate::SignedTransaction, K1Error> {
-    trx.claims = keys.iter().map(|k| k.key.get_claim()).collect();
+    trx.claims = keys.iter().map(CheckedKey::claim).collect();
     trx.tapos.refBlockIndex = ref_block_index;
     // What the check of each key's signature needs: what the caller
-    // states, or else the need of the verifier the key's claim names.
+    // states, or else the need of the default verifier of the key's type.
+    // (The claim names an id, and no number goes by an id.)
     let needs = match stated {
         Some(needs) if needs.len() == keys.len() => needs.to_vec(),
         Some(needs) => {
@@ -1197,11 +1263,12 @@ fn sign_naming(
                 s: format!("{} needs are stated for {} keys", needs.len(), keys.len()),
             })
         }
-        None => {
-            let verifiers: Vec<AccountNumber> =
-                trx.claims.iter().map(|claim| claim.service).collect();
-            crate::check_needs(&verifiers).map_err(|why| K1Error::Msg { s: why.to_string() })?
-        }
+        None => trx
+            .claims
+            .iter()
+            .map(|claim| crate::key_check_need(&claim.rawData))
+            .collect::<Result<Vec<u64>, _>>()
+            .map_err(|why| K1Error::Msg { s: why.to_string() })?,
     };
     trx.tapos.claimBudget =
         crate::claim_gas::budget(pair, &needs).ok_or_else(|| K1Error::Msg {
@@ -1214,7 +1281,10 @@ fn sign_naming(
     // A key signs the SHA-256 of what it is given: given the 86 bytes, it
     // signs `signed_hash`.
     let signed = crate::signed_hash_preimage(block_id, &crate::sha256(&transaction));
-    let proofs = keys.iter().map(|k| k.key.sign(&signed).into()).collect();
+    let proofs = keys
+        .iter()
+        .map(|k| k.key.key.sign(&signed).into())
+        .collect();
     Ok(crate::SignedTransaction {
         transaction: psio::pssz::Nested::unchecked(transaction),
         proofs,
@@ -1384,11 +1454,8 @@ mod tests {
         device: bool,
     }
     impl super::Signer for KeyOfKind {
-        fn get_claim(&self) -> crate::Claim {
-            crate::Claim {
-                service: crate::AccountNumber::new(0),
-                rawData: vec![].into(),
-            }
+        fn public_key(&self) -> Vec<u8> {
+            vec![]
         }
         fn sign(&self, _data: &[u8]) -> Vec<u8> {
             vec![]
@@ -1426,14 +1493,9 @@ mod tests {
             ReplayMode::for_keys(true, &[file.clone()]),
             ReplayMode::Sequenced
         );
-        // The verifier named for a key does not change who confirms
-        let wrapped = super::AnyPrivateKey {
-            key: std::sync::Arc::new(super::WithVerifier {
-                key: token.key.clone(),
-                verifier: crate::AccountNumber::new(0),
-            }),
-        };
-        assert!(wrapped.confirmed_by_device());
+        // The id a key's claim names does not change who confirms
+        assert!(token.checked_by([7; 8]).key().confirmed_by_device());
+        assert!(!file.checked_by([7; 8]).key().confirmed_by_device());
     }
 
     use super::*;
@@ -1523,7 +1585,7 @@ mod tests {
         let file = tempfile::NamedTempFile::new().unwrap();
         std::fs::write(file.path(), private).unwrap();
         let signer = load_private_key(file.path().to_str().unwrap()).unwrap();
-        let pubkey = signer.get_claim().rawData;
+        let pubkey = signer.public_key();
         for i in 0u32..128 {
             let data = i.to_le_bytes();
             let signature = signer.sign(&data);
@@ -1609,7 +1671,7 @@ mod tests {
                 "pkcs11:token=psibase-test;object={label}?module-path={module}&pin-value={PIN}"
             );
             let signer = load_private_key(&uri).unwrap();
-            let pubkey = signer.get_claim().rawData;
+            let pubkey = signer.public_key();
             for i in 0u32..64 {
                 let data = i.to_le_bytes();
                 let signature = signer.sign(&data);

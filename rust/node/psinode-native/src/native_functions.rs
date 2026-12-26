@@ -1481,6 +1481,15 @@ fn call_impl(
                 Cause::Refused,
                 "Can only change run mode in a transaction",
             )?;
+        } else if flags_raw == call_flags::RUN_MODE_VERIFY {
+            // A service has a claim checked (claims-build.md, 3.5): from a
+            // transaction's run and from a node's own runs. Verify code of
+            // either kind calls verify code with no flag.
+            check_as(
+                !db_mode_of(tc).verify_only,
+                Cause::Refused,
+                "Can only change run mode in a transaction",
+            )?;
         } else if flags_raw != call_flags::NONE {
             return Err(Error::caused(
                 Cause::Argument,
@@ -1499,9 +1508,9 @@ fn call_impl(
         (act, caller_flags)
     };
 
-    // Runs the call. True if the called service aborted, or returned after
-    // something below it had: the caller is then told, with what the
-    // service passed to abortMessage (nothing, if it only returned).
+    // Runs the call. True if the called service itself aborted: the caller
+    // is then told, with what the service passed to abortMessage. A callee
+    // that only returned after something below it had aborted ends the run.
     let (trace, aborted) = {
         tc.service_abort.set(false);
         let (trace, outcome) = nested(cx, || {
@@ -1517,7 +1526,15 @@ fn call_impl(
                     Err(error)
                 } else {
                     tc.service_abort.set(false);
-                    tc.aborting.set(true);
+                    // The abort of code a service had asked
+                    // (claims-build.md, 3.5) is an answer: the caller is
+                    // told and its run goes on. The code wrote nothing and
+                    // its instances are gone. The abort of any other
+                    // callee fails the transaction whatever the caller
+                    // does next.
+                    if flags_raw != call_flags::RUN_MODE_VERIFY {
+                        tc.aborting.set(true);
+                    }
                     Ok(true)
                 }
             }
@@ -1548,7 +1565,12 @@ fn call_impl(
     if aborted? {
         // -size(error) - 1: negative says this is the error and not the
         // result, and an empty error (-1) is not an empty result (0).
-        let error = tc.abort_error.borrow().clone();
+        let error = if flags_raw == call_flags::RUN_MODE_VERIFY {
+            // (an answer: nothing of it is kept for a later abort)
+            std::mem::take(&mut *tc.abort_error.borrow_mut())
+        } else {
+            tc.abort_error.borrow().clone()
+        };
         let size = host.set_result(error);
         return Ok((-(size as i32) - 1) as u32);
     }

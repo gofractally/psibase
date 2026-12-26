@@ -56,9 +56,20 @@ struct Args {
     )]
     api: url::Url,
 
-    /// Sign with this key (repeatable)
+    /// Sign with this key (repeatable). Which code checks its signature
+    /// is read from the chain with the head: from the record of --funder
+    /// or of a --key-of account that holds the key, otherwise from the
+    /// node's list of the chain's key checkers.
     #[clap(short = 's', long, value_name = "KEY")]
     sign: Vec<AnyPrivateKey>,
+
+    /// An account whose key a --sign key is, beside --funder: the account
+    /// whose key authorizes `root`, which creates the accounts (the
+    /// producer's). Repeatable. For a key it holds its record decides,
+    /// before --funder's. Records of auth-multi (a shared account's member
+    /// keys) are not read, and this option does not reach them.
+    #[clap(long, value_name = "ACCOUNT", value_parser = psibase::AccountNumber::from_exact)]
+    key_of: Vec<psibase::AccountNumber>,
 
     /// Token id
     #[clap(required = true)]
@@ -133,6 +144,21 @@ fn account_names(accounts: &[psibase::AccountName]) -> String {
         .join(", ")
 }
 
+/// What is read from the node before a transaction is formed: the head to
+/// sign for, and each --sign key with the id its claim names
+/// (doc/consensus/claims-build.md, 3.4). The id is the one stored with
+/// the key for --funder or a --key-of account, else the one the key
+/// type's checker account holds now. Read with every head, never kept.
+async fn read_signing(
+    args: &Args,
+    client: &reqwest::Client,
+) -> Result<(psibase::SigningHead, Vec<psibase::CheckedKey>), anyhow::Error> {
+    let signs_for = psibase::SignsFor::of_accounts(&[args.funder], &args.key_of);
+    let keys = psibase::get_checked_keys(&args.api, client, &args.sign, &signs_for).await?;
+    let head = psibase::get_signing_head(&args.api, client.clone()).await?;
+    Ok((head, keys))
+}
+
 // Hash mode (gofractally/psibase#2512): the tapos is read just before each
 // burst and the expiration is that head's time + 8 seconds.
 fn build_transaction(
@@ -150,6 +176,7 @@ async fn push_setup(
     args: &Args,
     new_accounts: &[psibase::AccountName],
     ref_block: &psibase::SigningHead,
+    keys: &[psibase::CheckedKey],
     client: &reqwest::Client,
     afmt: &ActionFormatter<'_, HttpSchemaFetcher<'_>>,
 ) -> Result<(), anyhow::Error> {
@@ -166,7 +193,7 @@ async fn push_setup(
     psibase::push_transaction(
         &args.api,
         client.clone(),
-        psio::to_pssz(&psibase::sign_transaction(trx, ref_block, &args.sign)?),
+        psio::to_pssz(&psibase::sign_transaction(trx, ref_block, keys)?),
         args.trace,
         args.console,
         None,
@@ -198,7 +225,7 @@ async fn push_setup(
     psibase::push_transaction(
         &args.api,
         client.clone(),
-        psio::to_pssz(&psibase::sign_transaction(trx, ref_block, &args.sign)?),
+        psio::to_pssz(&psibase::sign_transaction(trx, ref_block, keys)?),
         args.trace,
         args.console,
         None,
@@ -213,6 +240,7 @@ async fn transfer_impl(
     token_id: u32,
     counter: &AtomicI32,
     ref_block: &psibase::SigningHead,
+    keys: &[psibase::CheckedKey],
     client: &reqwest::Client,
     afmt: &ActionFormatter<'_, HttpSchemaFetcher<'_>>,
 ) -> Result<(), anyhow::Error> {
@@ -243,7 +271,7 @@ async fn transfer_impl(
     psibase::push_transaction_optimistic(
         &args.api,
         client.clone(),
-        psio::to_pssz(&psibase::sign_transaction(trx, ref_block, &args.sign)?),
+        psio::to_pssz(&psibase::sign_transaction(trx, ref_block, keys)?),
         args.trace,
         args.console,
         None,
@@ -259,6 +287,7 @@ async fn transfer(
     token_id: u32,
     counter: &AtomicI32,
     ref_block: &psibase::SigningHead,
+    keys: &[psibase::CheckedKey],
     repeat: bool,
     client: &reqwest::Client,
     afmt: &ActionFormatter<'_, HttpSchemaFetcher<'_>>,
@@ -267,18 +296,19 @@ async fn transfer(
         if quota_exhausted() {
             return Err(anyhow!("stopped after {} errors", MAX_ERRORS));
         }
-        let transferred =
-            match transfer_impl(args, accounts, token_id, counter, ref_block, client, afmt)
-                .await
-                .context("Failed to push transaction")
-            {
-                Ok(()) => true,
-                Err(e) => {
-                    println!("Transfer error | {:?}", e);
-                    record_error()?;
-                    false
-                }
-            };
+        let transferred = match transfer_impl(
+            args, accounts, token_id, counter, ref_block, keys, client, afmt,
+        )
+        .await
+        .context(psibase::failed_push(keys))
+        {
+            Ok(()) => true,
+            Err(e) => {
+                println!("Transfer error | {:?}", e);
+                record_error()?;
+                false
+            }
+        };
         if !repeat {
             return Ok(usize::from(transferred));
         }
@@ -324,20 +354,27 @@ async fn main() -> Result<(), anyhow::Error> {
     let mut accounts: Vec<psibase::AccountNumber> = Vec::with_capacity(args.account_count);
 
     while accounts.len() < args.account_count {
-        let ref_block = psibase::get_signing_head(&args.api, client.clone())
+        let signing = read_signing(&args, &client)
             .await
             .context("Failed to get tapos");
-        match ref_block {
+        match signing {
             Err(e) => {
                 println!("TAPOS error | {:?}", e);
                 record_error()?;
             }
-            Ok(ref_block) => {
+            Ok((ref_block, keys)) => {
                 let n = std::cmp::min(ACCOUNTS_PER_SETUP, args.account_count - accounts.len());
                 let new_accounts: Vec<_> = (0..n).map(|_| random_account_name()).collect();
-                match push_setup(&args, &new_accounts, &ref_block, &client, &afmt)
+                // The setup is sent as `root`, by the producer's key: a
+                // refusal names a key that signed as no account's
+                // (--key-of was not given)
+                let failed = match psibase::key_of_hint(&keys) {
+                    Some(hint) => format!("Failed to push setup transaction\n{hint}"),
+                    None => "Failed to push setup transaction".to_string(),
+                };
+                match push_setup(&args, &new_accounts, &ref_block, &keys, &client, &afmt)
                     .await
-                    .context("Failed to push setup transaction")
+                    .context(failed)
                 {
                     Err(e) => {
                         println!("Setup error | {:?}", e);
@@ -362,20 +399,21 @@ async fn main() -> Result<(), anyhow::Error> {
 
     loop {
         let batch_start = tokio::time::Instant::now();
-        let ref_block = psibase::get_signing_head(&args.api, client.clone())
+        let signing = read_signing(&args, &client)
             .await
             .context("Failed to get tapos");
-        match ref_block {
+        match signing {
             Err(e) => {
                 println!("TAPOS error | {:?}", e);
                 record_error()?;
             }
-            Ok(ref_block) => {
+            Ok((ref_block, keys)) => {
                 let repeat = args.delay == 0;
                 let mut transfers = Vec::new();
                 for _ in 0..args.burst_size {
                     transfers.push(transfer(
-                        &args, &accounts, tok.id, &counter, &ref_block, repeat, &client, &afmt,
+                        &args, &accounts, tok.id, &counter, &ref_block, &keys, repeat, &client,
+                        &afmt,
                     ));
                 }
                 if repeat {

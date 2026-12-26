@@ -742,9 +742,11 @@ each point with its exact refusal texts and says what of it is built):
 What one proof needs is published with each standard checker (to begin with as constants of
 the libraries, measured on the one engine that meters). It is a signer's statement and no
 rule between nodes: a node holds a transaction to the budget it states. The Rust library
-has one number for each verifier it has measured, in its table of verifiers, and signs
-nothing with a key whose verifier it has no number for (`claims-build.md`, 4.1, "The
-numbers", with the signers that still state one figure for every check). A verifier whose
+has one number for each verifier it has measured, in its table of verifiers. For a key it
+states the number of the default verifier of the key's type, whatever id the claim names
+(no number goes by an id), and it signs nothing with a key of a type whose verifier it has
+no number for (`claims-build.md`, 4.1, "The numbers", with the signers that still state
+one figure for every check). A verifier whose
 code is replaced by costlier code makes transactions that state the old number fail until
 the libraries follow: an open point.
 
