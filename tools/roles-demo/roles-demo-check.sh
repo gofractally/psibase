@@ -345,7 +345,7 @@ ask() {
     curl -sS --max-time "$left" --unix-socket "$CHAIN/socket" -H @"$ANS/auth" -H "Content-Type: application/graphql" \
         --data-binary "$3" -o "$ANS/$2.json" -w '%{http_code}' "http://$1.$HOST/graphql" > "$ANS/$2.http" 2>&1 || true
 }
-ask auth-multi record '{ record(account: "acme") { account membersHidden approvalsNeeded members { account keyService key level label } } }'
+ask auth-multi record '{ record(account: "acme") { account membersHidden approvalsNeeded members { account checker key level label } } }'
 ask auth-multi open '{ proposalsOf(account: "acme") { id proposer reason expired control approved { member } } }'
 ask auth-multi history '{ history(account: "acme") { id outcome by proposer reason control approved { member } } }'
 # What the mint left. nft lists an account's NFTs for that account alone, and
@@ -463,11 +463,13 @@ what = f"{ACCOUNT}'s record: no key member is left"
 if unreadable:
     bad(what, unreadable, "no member that is a key")
 else:
-    keys = [m for m in members if m["account"] is None or m["key"] is not None or m["keyService"] is not None]
+    keys = [m for m in members if m["account"] is None or m["key"] is not None or m["checker"] is not None]
     if not keys:
         ok(what)
     else:
-        told = ", ".join(f'{m["keyService"]} {str(m["key"])[:16]}... ({m["level"]})' for m in keys)
+        # (A key's checker is the id of the code that checks it: 8 bytes, a list of numbers in the answer, null for
+        # an account. Shown in hex: an id is no account's name.)
+        told = ", ".join(f'key {str(m["key"])[:16]}... checked by code {bytes(m["checker"] or []).hex()} ({m["level"]})' for m in keys)
         bad(what, f"{len(keys)} member that is a key: {told}", "no member that is a key")
 
 # ------------------------------------------------------------ the four proposals
