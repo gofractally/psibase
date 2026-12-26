@@ -4413,6 +4413,24 @@ fn asks_code(ops: Ops, id: u64) -> Ops {
     ops.call(conf().value, id, 0, &[], RUN_MODE_VERIFY, 8)
 }
 
+/// A checker that calls the code of each of these ids in turn, as itself,
+/// and then returns `true`: asking it runs one code more than `callees`.
+fn calls_codes(callees: &[u64]) -> Vec<u8> {
+    let calls: String = callees
+        .iter()
+        .map(|callee| {
+            format!(
+                "(drop (call $call (local.get $service) (i64.const {}) (local.get $method) \
+                 (i32.const 0) (i32.const 0) (i64.const 0) (i32.const 512) (i32.const 16)))",
+                *callee as i64
+            )
+        })
+        .collect();
+    checker(&format!(
+        "{calls} (call $setRetval (i32.const 0) (i32.const 1))"
+    ))
+}
+
 /// What a transaction's run of the script ended with. A refusal is the
 /// node's: no abort of a service.
 fn run_counted(chain: &mut Chain, script: Ops) -> Option<String> {
@@ -4531,8 +4549,8 @@ fn the_codes_a_service_asks_are_counted_with_the_services_it_enters() {
 /// transaction, 64 for its calls in another run mode, 64 codes in the
 /// check of a claim. THE SUM NEVER PASSES A GROUP'S LIMIT, so a context,
 /// which has room for 128 instances, never has more. (Before the codes
-/// asked were counted in their caller's group, such a run had 64 and 64
-/// and as many again as it asked.)
+/// asked were counted in their caller's group, a run could have 64 and 64
+/// and the 64 of one call: 192.)
 #[test]
 fn two_groups_and_the_codes_they_ask_have_no_more_than_128_instances() {
     const TRANSACTIONS_64: &str = "service limit exceeded: at most 64 services in one transaction";
@@ -4550,6 +4568,49 @@ fn two_groups_and_the_codes_they_ask_have_no_more_than_128_instances() {
     let in_rpc = |ops: Ops, inner: Ops| {
         ops.call(conf().value, conf().value, run_method, &inner.done(), 1, 8)
     };
+    // One call that runs as many codes as the limits for proofs allow: a
+    // code that calls 63 others (and one that calls 62 of them).
+    chain.set_privileged(true);
+    let leaves: Vec<u64> = (2..65)
+        .map(|i| {
+            let body = format!(
+                "(call $setRetval (i32.const 0) (i32.const 1)) {}",
+                "(nop)".repeat(i)
+            );
+            id_number(&store_code(&mut chain, &checker(&body), 0))
+        })
+        .collect();
+    let sixty_four_codes = id_number(&store_code(&mut chain, &calls_codes(&leaves), 0));
+    let sixty_three_codes = id_number(&store_code(&mut chain, &calls_codes(&leaves[..62]), 0));
+    chain.set_privileged(false);
+    // 64 AND 64 AND 64. 64 services entered by the transaction, 64 in the
+    // other run mode, and there a call of 64 codes: 192 instances at once,
+    // in a context that has room for 128. Refused at the call's first code,
+    // with the words of that group.
+    assert_eq!(
+        run(
+            &mut chain,
+            in_rpc(
+                enters(o(), &idle[..63]),
+                asks(enters(o(), &idle[..63]), sixty_four_codes)
+            )
+        )
+        .as_deref(),
+        Some(NODES)
+    );
+    // The most one call can run for a service: the room its group has
+    // left, which is one less than the limit, for the service that asks is
+    // counted itself. 63 codes are taken and fill the count; the 64 are
+    // refused at the last of them, inside the call, and that ends the run.
+    assert_eq!(run(&mut chain, asks(o(), sixty_three_codes)), None);
+    assert_eq!(
+        run(&mut chain, enters(asks(o(), sixty_three_codes), &idle[..1])).as_deref(),
+        Some(TRANSACTIONS_64)
+    );
+    assert_eq!(
+        run(&mut chain, asks(o(), sixty_four_codes)).as_deref(),
+        Some(TRANSACTIONS_64)
+    );
     // 64 services entered by the transaction, and 64 in the other run mode,
     // where an id is then asked: refused, with the words of that group.
     assert_eq!(
