@@ -958,8 +958,11 @@ const start = async () => {
     // WHICH OF THE TWO IS ASKED FOR FIRST (way-asked.ts): the sender's word, and where it said nothing, what the record
     // of this account's vault says opened it last. A word that is none of the three is no address of ours. (A vault a
     // sign-up left here says nothing of the account that is being made now.)
-    kept = what !== "create" && what !== "invite" && ACCOUNT_NAME.test(account) ? await store.load(await idOf(account)) : undefined;
-    const way = wayAsked(query.get("other"), kept);
+    const vault = what !== "create" && what !== "invite" && ACCOUNT_NAME.test(account) ? await idOf(account) : undefined;
+    kept = vault ? await store.load(vault) : undefined;
+    // (No vault here yet, and one read from its backup file waits for this unlock: what the file says opened the vault
+    // it was saved from stands in the record's place, for this one question. store.ts `markOf`.)
+    const way = wayAsked(query.get("other"), vault ? await store.markOf(vault) : undefined);
     if (!way) return nothing();
     asked = way;
     if (!window.PublicKeyCredential || !navigator.credentials) {

@@ -479,15 +479,38 @@ interface Restoring {
     iv: Uint8Array;
     data: ArrayBuffer;
     state?: VaultRecord["state"];
+    /**
+     * The file said the vault it was saved from was last opened with the account's secret key (session.ts
+     * `BackupFile.byKey`). A HINT and nothing else: it decides only which of the two the unlock that follows asks for
+     * first (`heldRestore`). The record that unlock makes is marked from what was used there (`noteOpenedBy`).
+     */
+    byKey?: true;
     until: number;
 }
 
-export const holdRestore = async (id: string, v: Uint8Array, state?: VaultRecord["state"]) => {
+export const holdRestore = async (id: string, v: Uint8Array, state?: VaultRecord["state"], byKey = false) => {
     const key = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
     const iv = crypto.getRandomValues(new Uint8Array(12));
     const data = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, v as BufferSource);
-    await run("readwrite", (s) => s.put({ id: `restore:${id}`, key, iv, data, state, until: Date.now() + PROVED_MS }));
+    const held: Restoring = { id: `restore:${id}`, key, iv, data, state, ...(byKey ? { byKey: true as const } : {}), until: Date.now() + PROVED_MS };
+    await run("readwrite", (s) => s.put(held));
 };
+
+/**
+ * WHAT A VAULT HELD FROM ITS BACKUP FILE SAYS OPENED THE VAULT IT WAS SAVED FROM, read without taking it: it stands
+ * in a record's place for the one reader (`opensByKey`) where the account has no vault here yet. None where nothing
+ * is held, where what is held has run out, and where the file said nothing.
+ */
+export const heldRestore = async (id: string): Promise<Pick<VaultRecord, "byKey"> | undefined> => {
+    const found = (await run<unknown>("readonly", (s) => s.get(`restore:${id}`))) as Restoring | undefined;
+    return found && found.until > Date.now() && found.byKey === true ? { byKey: true } : undefined;
+};
+
+/**
+ * WHAT SAYS WHICH OF THE TWO OPENS THE VAULT `id`, for the question its pages ask first: its record; and where the
+ * account has no vault here yet, a vault held from its backup file, in the record's place.
+ */
+export const markOf = async (id: string): Promise<Pick<VaultRecord, "byKey"> | undefined> => (await load(id)) ?? (await heldRestore(id));
 
 export const takeRestore = async (id: string): Promise<{ v: Uint8Array; state?: VaultRecord["state"] } | undefined> => {
     const found = (await run<unknown>("readonly", (s) => s.get(`restore:${id}`))) as Restoring | undefined;
