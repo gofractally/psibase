@@ -194,6 +194,7 @@
   "rule": [
    "this part is a chain of its own: when its queries are asked, what is stored is `records` and nothing of `cases`",
    "`records` are accounts: `record` as in `cases`, and `recoveryRequests`, the sets of new keys stored for the account while it is frozen, in the order of their ids and in plain members (`signedBy` is the owner key, current or replaced, that signed the request). The ids of an account need not be in a row: a request the partner turned down is gone",
+   "`requests` is the query that asks an account's recovery requests alone, by their ids: what a reader asks that is shown how many sets of new keys wait and nothing of them. Its `query` names no account: the account is the variable `$name`, as in `narrow` of `cases`, and the request ends with the account's number. A case is asked by nobody (no session). `ids` are the ids stored for `account`, in their order, as `records` has them; null: the account has no record. `request` and `answer` are as in `cases`",
    "`lists` are the two lists the service answers to a recovery partner: `field` is the field of the query root that is asked and `query` its text, which names no partner. The partner, the size of a page and the place a page starts after are its variables `$partner`, `$first` and `$after`, parameters of the compiled query, whose values follow the query in every `request`",
    "a case is one whole read of a list, page after page. `partner` and `first` are given with every page; `after` is not given with the first page (not given: it is not null either), and with each later page it is `endCursor` of the page before; the page whose `hasNextPage` is false is the last. `pages` are those requests and their answers, in order",
    "`accounts` is what the pages of a case list, in their order, which is that of the accounts' numbers: every one of `records` whose `partner` is the case's (`accountsByPartner`), and of those the ones whose `state` is not `normal` (`requestsForPartner`)",
@@ -332,6 +333,29 @@
     ]
    }
   ],
+  "requests": {
+   "query": "query ($name: AccountNumber!) { account(name: $name) { recoveryRequests { id } } }",
+   "cases": [
+    {
+     "name": "no record for the account",
+     "account": "nobody",
+     "ids": null
+    },
+    {
+     "name": "a record, and no recovery request",
+     "account": "heidi",
+     "ids": []
+    },
+    {
+     "name": "a frozen account with two requests whose ids are not in a row",
+     "account": "frank",
+     "ids": [
+      1,
+      3
+     ]
+    }
+   ]
+  },
   "lists": [
    {
     "field": "accountsByPartner",

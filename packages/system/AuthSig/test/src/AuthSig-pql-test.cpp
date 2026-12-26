@@ -285,13 +285,37 @@ namespace
       std::vector<FileListCase> cases;
    };
    PSIO_REFLECT(FileList, field, query, cases)
+   // One case of the query that asks an account's recovery requests alone
+   struct FileIdsCase
+   {
+      std::string   name;
+      AccountNumber account;
+      // The ids stored for the account, in their order. Nothing: the
+      // account has no record
+      std::optional<std::vector<std::uint32_t>> ids;
+      // As `request` and `answer` of a case of `cases`: hex, written by a
+      // run with PSIO_WRITE_FIXTURES=1, never by hand.
+      std::optional<std::string> request;
+      std::optional<std::string> answer;
+   };
+   PSIO_REFLECT(FileIdsCase, name, account, ids, request, answer)
+   struct FileIds
+   {
+      // Written by hand. It names no account: the account is its variable
+      // `$name`.
+      std::string              query;
+      std::vector<FileIdsCase> cases;
+   };
+   PSIO_REFLECT(FileIds, query, cases)
    struct FilePartnerPart
    {
       std::vector<std::string> rule;
       std::vector<FileHeld>    records;
-      std::vector<FileList>    lists;
+      // Nothing: the part has no such query, and its test fails for it
+      std::optional<FileIds> requests;
+      std::vector<FileList>  lists;
    };
-   PSIO_REFLECT(FilePartnerPart, rule, records, lists)
+   PSIO_REFLECT(FilePartnerPart, rule, records, requests, lists)
 
    struct File
    {
@@ -819,6 +843,33 @@ namespace
          sameKeyAs(at((*requests)[i], {"owner"}), asked.owner, answer);
          sameKeyAs(at((*requests)[i], {"active"}), asked.active, answer);
       }
+   }
+
+   // The accounts of the partner's part, stored as the Rust build stores
+   // them: each record with the rows of the two indexes a partner's lists
+   // are read through, and its recovery requests.
+   void storeAll(Fixture& f, const FilePartnerPart& part)
+   {
+      for (const auto& held : part.records)
+      {
+         INFO(held.record.account.str());
+         // The service answers the recovery requests of a frozen account,
+         // and of no other.
+         REQUIRE((held.recoveryRequests.empty() || held.record.state == AccountState::frozen));
+         f.storeListed(rowOf(held.record));
+         for (const auto& request : held.recoveryRequests)
+            f.store(rowOf(held.record.account, request));
+      }
+   }
+
+   // An account's number as a request gives it: 8 bytes, least significant
+   // first.
+   std::vector<char> numberOf(AccountNumber account)
+   {
+      std::vector<char> number;
+      for (int i = 0; i < 8; ++i)
+         number.push_back(static_cast<char>((account.value >> (8 * i)) & 0xff));
+      return number;
    }
 }  // namespace
 
@@ -1545,16 +1596,7 @@ TEST_CASE("auth-sig answers a recovery partner's lists as record-pql.json has th
    // built.
    f.t.finishBlock();
 
-   for (const auto& held : part.records)
-   {
-      INFO(held.record.account.str());
-      // The service answers the recovery requests of a frozen account, and
-      // of no other.
-      REQUIRE((held.recoveryRequests.empty() || held.record.state == AccountState::frozen));
-      f.storeListed(rowOf(held.record));
-      for (const auto& request : held.recoveryRequests)
-         f.store(rowOf(held.record.account, request));
-   }
+   storeAll(f, part);
    auto schema = f.schema();
 
    // The account of the part that `accounts` of a case names
@@ -1672,6 +1714,125 @@ TEST_CASE("auth-sig answers a recovery partner's lists as record-pql.json has th
                CHECK(pages[i].answer == (*c.pages)[i].answer);
             }
          }
+      }
+   }
+
+   if (writing())
+   {
+      auto laidOut = psio::format_json(psio::to_ijson(file), psio::json_layout{.indent = 1});
+      laidOut += '\n';
+      writeFile(vectorPath, laidOut);
+      FAIL("PSIO_WRITE_FIXTURES=1: wrote " << vectorPath << "; run again without it to compare");
+   }
+}
+
+// AN ACCOUNT'S RECOVERY REQUESTS BY THEIR IDS, AND NOTHING ELSE OF THEM
+// (`recovery.requests` of the vector file): what a reader asks that is
+// shown how many sets of new keys wait for an account's partner and shows
+// no key of them. The text names no account. The query is prepared once,
+// with the account as its parameter, and is asked by nobody (no session) of
+// the accounts of `recovery.records`, stored as for the partner's lists.
+//
+// Fails when the request or the answer of a case changes by one byte, when
+// the answer lists other ids than are stored for the account, or in another
+// order (two requests whose ids are not in a row: 1 and 3), when an account
+// with no record is not answered as none, when `ids` of a case is not what
+// `records` say, when the text has an account written into it, or when a
+// case has no bytes. A run with PSIO_WRITE_FIXTURES=1 writes the bytes into
+// the file and fails.
+TEST_CASE("auth-sig answers an account's recovery requests by id as record-pql.json has them")
+{
+   auto bytes = readFile(vectorPath);
+   INFO(vectorPath);
+   REQUIRE(bytes.has_value());
+   auto file = psio::from_ijson<File>(*bytes);
+   {
+      INFO("the file has no `recovery.requests`: its query and its cases are written by hand, "
+           "and their bytes are made by a run of this test with PSIO_WRITE_FIXTURES=1");
+      REQUIRE(file.recovery.has_value());
+      REQUIRE(file.recovery->requests.has_value());
+   }
+   auto& part = *file.recovery;
+   auto& byId = *part.requests;
+   // no record; a record and no request; two requests whose ids are not in
+   // a row
+   REQUIRE(byId.cases.size() == 3);
+
+   Fixture f;
+   storeAll(f, part);
+   auto schema = f.schema();
+
+   for (auto& c : byId.cases)
+   {
+      INFO(c.name);
+      // `ids` is what `records` say of the account.
+      auto held = std::find_if(part.records.begin(), part.records.end(),
+                               [&](const FileHeld& h) { return h.record.account == c.account; });
+      if (held == part.records.end())
+      {
+         REQUIRE(!c.ids.has_value());
+         REQUIRE(!f.t.kvGet<stored::AuthRecord>(
+                       DbId::service, std::tuple{AuthService::service, std::uint16_t{0},
+                                                 std::uint8_t{0}, c.account})
+                      .has_value());
+      }
+      else
+      {
+         std::vector<std::uint32_t> kept;
+         for (const auto& request : held->recoveryRequests)
+            kept.push_back(request.id);
+         REQUIRE(c.ids.has_value());
+         REQUIRE(*c.ids == kept);
+      }
+
+      pql::compiled_query compiled;
+      auto                request = f.preparedRequest(
+          schema, byId.query, "{\"name\":\"" + c.account.str() + "\"}", compiled);
+      // The account is the query's one parameter, and it is given as its
+      // number: the request ends with the number's 8 bytes.
+      REQUIRE(compiled.parameters.size() == 1);
+      const auto number = numberOf(c.account);
+      REQUIRE(request.size() >= number.size());
+      CHECK(hex(std::span<const char>(request).last(number.size())) == hex(number));
+
+      auto reply = f.t.post(AuthService::service, "/pql", OctetBody{request});
+      REQUIRE(reply.status == HttpStatus::ok);
+      const auto& answer = reply.body;
+      REQUIRE(!answer.empty());
+      REQUIRE(answer[0] == 0);
+
+      // The answer lists the ids the file says (whatever the bytes of the
+      // file are, and before any are written into it).
+      auto response = f.read(schema, compiled, answer);
+      CHECK(!hasErrors(response));
+      const auto& account = at(response, {"data", "account"});
+      CHECK(account.is_null() == !c.ids.has_value());
+      if (c.ids && !account.is_null())
+      {
+         auto requests = at(account, {"recoveryRequests"}).as_array();
+         REQUIRE(requests != nullptr);
+         std::vector<std::string> listed;
+         for (const auto& shown : *requests)
+            listed.push_back(psio::to_ijson(at(shown, {"id"})));
+         std::vector<std::string> said;
+         for (auto id : *c.ids)
+            said.push_back(std::to_string(id));
+         CHECK(listed == said);
+      }
+
+      if (writing())
+      {
+         c.request = hex(request);
+         c.answer  = hex(answer);
+      }
+      else
+      {
+         INFO("the file has no bytes for this case: they are made by a run of this test with "
+              "PSIO_WRITE_FIXTURES=1");
+         REQUIRE(c.request.has_value());
+         REQUIRE(c.answer.has_value());
+         CHECK(hex(request) == *c.request);
+         CHECK(hex(answer) == *c.answer);
       }
    }
 
