@@ -1938,9 +1938,30 @@ tests depend on nothing more for them.
   OF 32 IS NO BOUND: nothing here says what the most costly key and hash use.
 - A refused check uses what an accepted one does: a signature that does not verify is
   checked to the end.
-- THE COUNT IS OF THIS CODE. A checker built again, by another compiler or from other
-  sources, is other code with another id and another count. The checkers the C++
-  services build are not measured: their modules are not among the stored test modules.
+- THE COUNT IS OF THIS CODE, AND EVERY NUMBER HERE IS OF ONE BUILD: the Rust build of
+  the verifier as this tree stores it for the Rust node's tests
+  (`tests/data/verify-{k1,r1,bls,384}-service.wasm`, each made by the `build.sh` beside
+  its service's Rust sources). A checker built again, by another compiler, on another
+  machine or from other sources, is other code with another id and perhaps another
+  count. The packages a build makes hold Rust builds of the same sources for all four
+  (K1, R1 and BLS since the packages took the Rust builds of six system services;
+  `verify-384` has no other build), and NOTHING HOLDS A PACKAGE'S MODULE TO THE STORED
+  BYTES: the numbers are of what a chain runs only where a build's own modules are
+  measured, as below. The C++ builds of K1, R1 and BLS are in no package now and are not
+  measured. `verify-br1` has a C++ build only and is not measured here.
+- A BUILD MEASURES THE MODULES OF ITS OWN PACKAGES by naming them to the test in the
+  environment: `CLAIM_GAS_VERIFY_K1`, `_R1`, `_BLS` and `_384` are each the path of a
+  module that takes the stored one's place, and `CLAIM_GAS_VERIFY_BR1` is the module of
+  `verify-br1`, which is then measured with the keys and the signatures of R1. Nothing
+  is pinned for a module that was named. WHAT A SIGNER STATES MUST COVER IT ALL THE
+  SAME, or the test fails; for `verify-br1`, which has no number, the test prints the
+  largest seen and what the rule of the numbers makes of it. A package is a zip archive
+  that holds its module as `service/<account>.wasm`. The one line, in `rust/node`, with
+  `B` the folder of a whole build (NOT RUN HERE: this machine has no whole build):
+
+  ```
+  for v in K1:k1 R1:r1 Bls:bls P384:384 Br1:br1; do unzip -p $B/share/psibase/packages/Verify${v%:*}.psi service/verify-${v#*:}.wasm > /tmp/verify-${v#*:}.wasm; done; CLAIM_GAS_VERIFY_K1=/tmp/verify-k1.wasm CLAIM_GAS_VERIFY_R1=/tmp/verify-r1.wasm CLAIM_GAS_VERIFY_BLS=/tmp/verify-bls.wasm CLAIM_GAS_VERIFY_384=/tmp/verify-384.wasm CLAIM_GAS_VERIFY_BR1=/tmp/verify-br1.wasm cargo test --locked -p psinode-native --test claim_gas_checkers -- --nocapture
+  ```
 - With its one call to the node (501), the largest seen: K1 5,051,522, R1 9,488,520, BLS
   299,540,819, P-384 96,333,284.
 

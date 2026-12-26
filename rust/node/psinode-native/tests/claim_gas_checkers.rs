@@ -6,7 +6,14 @@
 //! transaction's proofs and what a signer states are set from them.
 //!
 //! The modules are `tests/data/verify-{k1,r1,bls,384}-service.wasm`, the
-//! Rust builds of the four verify services. A count is the engine's: the
+//! Rust builds of the four verify services as this tree stores them. ANOTHER
+//! BUILD OF A CHECKER IS OTHER CODE, with another id and perhaps another
+//! count: a build measures the modules of its own packages by naming them
+//! in the environment (`CLAIM_GAS_VERIFY_K1`, `_R1`, `_BLS`, `_384`: each
+//! the path of a module that takes the stored one's place; `_BR1`: the
+//! module of verify-br1, which has no Rust build and is measured only so).
+//! Nothing is pinned for a module that was named, and what a signer states
+//! must cover it all the same. A count is the engine's: the
 //! module's `start` export, `psibase_alloc` for the arguments, and the
 //! check itself. It holds nothing for the calls to the node (4.1: 500 and
 //! the bytes, which the node does not charge yet); an accepted check makes
@@ -65,8 +72,45 @@ fn account(name: &str) -> AccountNumber {
     name.parse().unwrap()
 }
 
-/// A chain whose first block stored the four verify services, and a
-/// second system context over the same state whose modules count gas.
+/// A module that is measured.
+struct Module {
+    bytes: Vec<u8>,
+    /// Whether it is the module stored with these tests, whose counts are
+    /// pinned; not where the environment named another.
+    stored: bool,
+}
+
+/// The module `variable` names in the environment (the path of a file), or
+/// the stored one where it names none.
+fn module(variable: &str, stored: Option<&'static [u8]>) -> Option<Module> {
+    match std::env::var_os(variable) {
+        Some(path) => {
+            let path = std::path::PathBuf::from(path);
+            let bytes = std::fs::read(&path)
+                .unwrap_or_else(|e| panic!("{variable}={}: {e}", path.display()));
+            println!("{variable}: {} bytes, not the stored module", bytes.len());
+            Some(Module {
+                bytes,
+                stored: false,
+            })
+        }
+        None => stored.map(|bytes| Module {
+            bytes: bytes.to_vec(),
+            stored: true,
+        }),
+    }
+}
+
+/// What a signer would state for a check whose largest count seen, with
+/// its call to the node, is `largest`, BY THE RULE new numbers are made
+/// with: 30% more, to the next 500,000 above (claims-build.md, 4.1, "The
+/// numbers").
+fn need_by_the_rule(largest: u64) -> u64 {
+    (largest + (largest * 3).div_ceil(10)).div_ceil(500_000) * 500_000
+}
+
+/// A chain whose first block stored the verify services, and a second
+/// system context over the same state whose modules count gas.
 struct Chain {
     _scratch: Scratch,
     /// Its module cache is [`WasmCache::for_claims`].
@@ -76,7 +120,8 @@ struct Chain {
 }
 
 impl Chain {
-    fn new(name: &str) -> Chain {
+    /// `checkers`: the account and the module of each verify service.
+    fn new(name: &str, checkers: &[(&str, &[u8])]) -> Chain {
         let scratch = Scratch::new(name);
         let shared = SharedDatabase::open(
             &scratch.join("node"),
@@ -94,24 +139,24 @@ impl Chain {
         ));
         let writer = shared.create_writer();
         let revision = shared.get_head();
-        let service = |name: &str, flags: u64, code: &[u8]| {
-            GenesisService::of_module(account(name), flags, 1, code)
-        };
+        let mut services = vec![GenesisService::of_module(
+            psibase::TRANSACTION_SERVICE,
+            CodeRow::IS_PRIVILEGED,
+            1,
+            &wat::parse_str(TRANSACT_WAT).unwrap(),
+        )];
+        for (name, code) in checkers {
+            services.push(GenesisService::of_module(
+                account(name),
+                CodeRow::IS_VERIFY,
+                1,
+                code,
+            ));
+        }
         let data = GenesisActionData {
             debug: None,
             memo: String::new(),
-            services: vec![
-                GenesisService::of_module(
-                    psibase::TRANSACTION_SERVICE,
-                    CodeRow::IS_PRIVILEGED,
-                    1,
-                    &wat::parse_str(TRANSACT_WAT).unwrap(),
-                ),
-                service("verify-k1", CodeRow::IS_VERIFY, VERIFY_K1_WASM),
-                service("verify-r1", CodeRow::IS_VERIFY, VERIFY_R1_WASM),
-                service("verify-bls", CodeRow::IS_VERIFY, VERIFY_BLS_WASM),
-                service("verify-384", CodeRow::IS_VERIFY, VERIFY_384_WASM),
-            ],
+            services,
         };
         let transaction = Transaction {
             tapos: Default::default(),
@@ -282,9 +327,9 @@ fn p384_signatures() -> Vec<([u8; 32], Vec<u8>, Vec<u8>)> {
 }
 
 /// One line of the table: the checks of one action of one checker.
-struct Line {
+struct Line<'a> {
     name: &'static str,
-    module: &'static [u8],
+    module: &'a Module,
     mode: DbMode,
     accepted: Action,
     /// What an accepted check returns.
@@ -292,7 +337,7 @@ struct Line {
     refused: Action,
     /// What the run of an accepted check uses, with the instance's
     /// `start`; the same check on the instance once it is made; what the
-    /// run of the refused check uses.
+    /// run of the refused check uses. Of the stored module.
     pinned: [u64; 3],
 }
 
@@ -356,14 +401,22 @@ fn what_the_stored_checkers_use() {
     // (what the second vector's key signed: no signature of the first's)
     let p384_other_hash = p384_signed[1].0;
 
-    let k1 = checker(VERIFY_K1_WASM);
-    let r1 = checker(VERIFY_R1_WASM);
-    let bls = checker(VERIFY_BLS_WASM);
-    let p384 = checker(VERIFY_384_WASM);
-    let lines = [
+    let k1_module = module("CLAIM_GAS_VERIFY_K1", Some(VERIFY_K1_WASM)).unwrap();
+    let r1_module = module("CLAIM_GAS_VERIFY_R1", Some(VERIFY_R1_WASM)).unwrap();
+    let bls_module = module("CLAIM_GAS_VERIFY_BLS", Some(VERIFY_BLS_WASM)).unwrap();
+    let p384_module = module("CLAIM_GAS_VERIFY_384", Some(VERIFY_384_WASM)).unwrap();
+    // verify-br1 takes the keys and the proofs verify-r1 takes. It has no
+    // Rust build and no stored module: it is measured where one is named.
+    let br1_module = module("CLAIM_GAS_VERIFY_BR1", None);
+    let k1 = checker(&k1_module.bytes);
+    let r1 = checker(&r1_module.bytes);
+    let bls = checker(&bls_module.bytes);
+    let p384 = checker(&p384_module.bytes);
+    let br1 = br1_module.as_ref().map(|module| checker(&module.bytes));
+    let mut lines = vec![
         Line {
             name: "K1 verifySys",
-            module: VERIFY_K1_WASM,
+            module: &k1_module,
             mode: DbMode::verify(),
             accepted: verify_sys(k1, &HASH, &k1_key, &k1_proof),
             returns: vec![1],
@@ -372,7 +425,7 @@ fn what_the_stored_checkers_use() {
         },
         Line {
             name: "R1 verifySys",
-            module: VERIFY_R1_WASM,
+            module: &r1_module,
             mode: DbMode::verify(),
             accepted: verify_sys(r1, &HASH, &r1_key, &r1_proof),
             returns: vec![1],
@@ -381,7 +434,7 @@ fn what_the_stored_checkers_use() {
         },
         Line {
             name: "BLS verifySys",
-            module: VERIFY_BLS_WASM,
+            module: &bls_module,
             mode: DbMode::verify(),
             accepted: verify_sys(bls, &HASH, &bls_key, &bls_proof),
             returns: vec![1],
@@ -392,7 +445,7 @@ fn what_the_stored_checkers_use() {
         // the verify service for it, by its account.
         Line {
             name: "BLS verifyPop",
-            module: VERIFY_BLS_WASM,
+            module: &bls_module,
             mode: DbMode::verify_listed(),
             accepted: verify_pop(who),
             returns: vec![1],
@@ -401,7 +454,7 @@ fn what_the_stored_checkers_use() {
         },
         Line {
             name: "P-384 verifySys",
-            module: VERIFY_384_WASM,
+            module: &p384_module,
             mode: DbMode::verify(),
             accepted: verify_sys(p384, &p384_hash, &p384_key, &p384_proof),
             returns: vec![1],
@@ -409,8 +462,29 @@ fn what_the_stored_checkers_use() {
             pinned: PINNED[4],
         },
     ];
+    if let (Some(module), Some(br1)) = (&br1_module, br1) {
+        lines.push(Line {
+            name: "BR1 verifySys",
+            module,
+            mode: DbMode::verify(),
+            accepted: verify_sys(br1, &HASH, &r1_key, &r1_proof),
+            returns: vec![1],
+            refused: verify_sys(br1, &OTHER_HASH, &r1_key, &r1_proof),
+            // (not stored: nothing is pinned for it)
+            pinned: [0; 3],
+        });
+    }
 
-    let chain = Chain::new("claim-gas-checkers");
+    let mut checkers = vec![
+        ("verify-k1", &k1_module.bytes[..]),
+        ("verify-r1", &r1_module.bytes),
+        ("verify-bls", &bls_module.bytes),
+        ("verify-384", &p384_module.bytes),
+    ];
+    if let Some(module) = &br1_module {
+        checkers.push(("verify-br1", &module.bytes));
+    }
+    let chain = Chain::new("claim-gas-checkers", &checkers);
     let mut measured = Vec::new();
     println!(
         "{:<14} {:>9} {:>13} {:>13} {:>13} {:>7} | {:>9} {:>9} {:>9} {:>9} {:>7}",
@@ -464,7 +538,7 @@ fn what_the_stored_checkers_use() {
         println!(
             "{:<14} {:>9} {:>13} {:>13} {:>13} {:>7} | {:>9.1} {:>9.1} {:>9.1} {:>9.3} {:>7.3}   (compiled in {:.0} ms)",
             line.name,
-            line.module.len(),
+            line.module.bytes.len(),
             accepted.gas,
             again,
             refused.gas,
@@ -489,8 +563,19 @@ fn what_the_stored_checkers_use() {
                 .wrapping_add((i as u8).wrapping_mul(7))
         })
     };
-    let mut spread = Vec::new();
-    for (name, named, keys) in [("K1", k1, 32u8), ("R1", r1, 32), ("BLS", bls, 8)] {
+    // (for each: its name, the least and the most, and whether the module
+    // is the stored one)
+    let mut spread: Vec<(&str, u64, u64, bool)> = Vec::new();
+    let mut over_keys = vec![
+        ("K1", k1, 32u8, k1_module.stored),
+        ("R1", r1, 32, r1_module.stored),
+        ("BLS", bls, 8, bls_module.stored),
+    ];
+    if let Some(br1) = br1 {
+        // (the keys and the signatures of R1)
+        over_keys.push(("BR1", br1, 32, false));
+    }
+    for (name, named, keys, stored) in over_keys {
         let mut used = Vec::new();
         for seed in 1..=keys {
             let hash = other_hash(seed);
@@ -509,7 +594,7 @@ fn what_the_stored_checkers_use() {
                         signature.to_bytes().to_vec(),
                     )
                 }
-                "R1" => {
+                "R1" | "BR1" => {
                     use p256::ecdsa::signature::hazmat::PrehashSigner;
                     use p256::ecdsa::{Signature, SigningKey};
                     let key = SigningKey::from_slice(&[seed; 32]).unwrap();
@@ -540,7 +625,7 @@ fn what_the_stored_checkers_use() {
             "{name}: {keys} other keys and hashes, accepted: {least} to {most} ({:+.2}% around the middle)",
             (most - least) as f64 * 50.0 / ((most + least) / 2) as f64
         );
-        spread.push((least, most));
+        spread.push((name, least, most, stored));
     }
     // P-384: the eight signatures of the vector file, each by its own
     // key over its own 32 bytes.
@@ -559,51 +644,74 @@ fn what_the_stored_checkers_use() {
         used.len(),
         (most - least) as f64 * 50.0 / ((most + least) / 2) as f64
     );
-    spread.push((least, most));
+    spread.push(("P-384", least, most, p384_module.stored));
     println!("spread: {spread:?}");
     // (after everything is printed: a module built again shows all its
     // numbers in one run)
+    // THE COUNTS OF THE STORED MODULES ARE PINNED. A module the
+    // environment named is another build: nothing is pinned for it.
     for (line, measured) in lines.iter().zip(&measured) {
-        assert_eq!(*measured, line.pinned, "{}", line.name);
+        if line.module.stored {
+            assert_eq!(*measured, line.pinned, "{}", line.name);
+        } else {
+            println!("{}: not the stored module, nothing pinned", line.name);
+        }
     }
-    assert_eq!(spread, SPREAD);
+    for (name, least, most, stored) in &spread {
+        if *stored {
+            let pinned = SPREAD.iter().find(|pinned| pinned.0 == *name).unwrap();
+            assert_eq!((*least, *most), (pinned.1, pinned.2), "{name}");
+        }
+    }
 
     // WHAT A SIGNER STATES FOR A CHECK BY EACH OF THE FOUR
     // (`psibase::check_need`, the library's table of verifiers) covers the
     // largest seen, with the one call to the node an accepted check makes
-    // (500 and a byte). A stored checker that is built again and uses more
-    // than its number fails here, before a signer states too little. (One
-    // figure for every check, as it was, does not cover BLS.)
+    // (500 and a byte). A checker that is built again and uses more than
+    // its number fails here, before a signer states too little: the stored
+    // module, and as much a module the environment named, which is what a
+    // build's own packages hold. (One figure for every check, as it was,
+    // does not cover BLS.)
     let need = |most: u64| most + 501;
-    for ((name, verifier), (_, most)) in [
-        ("K1", psibase::VERIFY_K1),
-        ("R1", psibase::VERIFY_R1),
-        ("BLS", psibase::VERIFY_BLS),
-        ("P-384", psibase::VERIFY_384),
-    ]
-    .into_iter()
-    .zip(&spread)
-    {
-        let stated = psibase::check_need(verifier).unwrap();
+    for (name, _, most, _) in &spread {
         let largest = need(*most);
+        let verifier = match *name {
+            "K1" => psibase::VERIFY_K1,
+            "R1" => psibase::VERIFY_R1,
+            "BLS" => psibase::VERIFY_BLS,
+            "P-384" => psibase::VERIFY_384,
+            _ => {
+                // verify-br1: the library has no number for it. What the
+                // rule makes of this measurement, for whoever gives it one.
+                assert!(psibase::check_need(psibase::VERIFY_BR1).is_err());
+                println!(
+                    "{name}: the largest seen with its call is {largest}; by the rule a signer would state {}",
+                    need_by_the_rule(largest)
+                );
+                continue;
+            }
+        };
+        let stated = psibase::check_need(verifier).unwrap();
         assert!(
             stated >= largest,
             "{name}: a signer states {stated}, and a check used {largest}"
         );
         println!(
-            "{name}: a signer states {stated}, {:.0}% above the largest seen with its call, {largest}",
-            (stated - largest) as f64 * 100.0 / largest as f64
+            "{name}: a signer states {stated}, {:.0}% above the largest seen with its call, {largest}; by the rule {}",
+            (stated - largest) as f64 * 100.0 / largest as f64,
+            need_by_the_rule(largest)
         );
     }
 }
 
-/// The least and the most an accepted `verifySys` used over the other
-/// keys and hashes: K1, R1, BLS; and P-384 over the vector file's eight.
-const SPREAD: [(u64, u64); 4] = [
-    (4_958_923, 5_051_021),
-    (9_407_844, 9_488_019),
-    (299_540_318, 299_540_318),
-    (96_332_783, 96_332_783),
+/// The least and the most an accepted `verifySys` of each stored module
+/// used over the other keys and hashes: K1, R1, BLS; and P-384 over the
+/// vector file's eight.
+const SPREAD: [(&str, u64, u64); 4] = [
+    ("K1", 4_958_923, 5_051_021),
+    ("R1", 9_407_844, 9_488_019),
+    ("BLS", 299_540_318, 299_540_318),
+    ("P-384", 96_332_783, 96_332_783),
 ];
 
 /// What each line of the table used when this was last measured: an
