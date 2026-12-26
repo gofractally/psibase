@@ -249,9 +249,10 @@ pub struct BlockContext {
     pub is_read_only: bool,
     pub is_genesis_block: Cell<bool>,
     /// The root of the deployment tree in the header of the block before
-    /// this one (`start`): what the tree's root row holds when the end of
-    /// this block reads it.
-    deployment_previous: Cell<Option<Checksum256>>,
+    /// this one (`start`): what the tree's root row names when the end of
+    /// this block reads it. For a chain's first block, the root of the
+    /// tree with no leaf.
+    deployment_previous: Cell<Checksum256>,
     /// In the genesis block: the debug status of the genesis record, once
     /// a genesis action has run.
     pub genesis_debug: Cell<Option<bool>>,
@@ -513,7 +514,7 @@ impl BlockContext {
             is_producing: Cell::new(is_producing),
             is_read_only,
             is_genesis_block: Cell::new(false),
-            deployment_previous: Cell::new(None),
+            deployment_previous: Cell::new(psibase::deployments::empty()),
             genesis_debug: Cell::new(None),
             need_genesis_action: Cell::new(false),
             started: Cell::new(false),
@@ -786,15 +787,20 @@ impl BlockContext {
                 blockNum: current.header.blockNum,
             });
         }
-        // Genesis selects the protocol. A follower takes that decision
-        // from the received genesis below. No later block can enable or
-        // drop the commitment, regardless of local process settings.
-        let previous = match &status.head {
-            Some(head) => head.header.deploymentRoot,
-            None => (std::env::var("PSIBASE_DEPLOYMENT_GENESIS").as_deref() == Ok("1"))
-                .then(psibase::deployments::empty),
-        };
-        self.deployment_previous.set(previous);
+        // The deployment tree this block's end starts from: the one the
+        // head's header names, and for a chain's first block the tree with
+        // no leaf. Every chain has the tree from its first block; nothing
+        // of this node's settings is asked. A head without a root is in no
+        // state this node made or took (`fork_db::check_deployment_head`):
+        // it is this node's state that is wrong, and no block's.
+        self.deployment_previous.set(match &status.head {
+            Some(head) => head.header.deploymentRoot.ok_or_else(|| {
+                Error::Storage(
+                    "deployment tree: the head of this node's state has no deploymentRoot".into(),
+                )
+            })?,
+            None => psibase::deployments::empty(),
+        });
         status.current = current.header.clone();
         if !self.is_read_only {
             self.db.kv_put(StatusRow::DB, &nt::status_key(), &status)?;
@@ -867,6 +873,11 @@ impl BlockContext {
 
     /// C++ `start(Block&&)`: a received block.
     pub fn start_block(&self, src: Block) -> Result<()> {
+        // A block whose header has no root of the deployment tree is
+        // refused before anything of it is applied, whoever hands it in.
+        // (Which root it must have is not asked here: the end of the
+        // block computes it, and the block's id is of the header with it.)
+        crate::header_validation::deployment_root(&src.header)?;
         // What the block says of attesting delta sets is held to the
         // rules in `start`, before anything else of the block is applied.
         *self.delta_attest.borrow_mut() = Some(DeltaAttest::Receive {
@@ -879,18 +890,6 @@ impl BlockContext {
             src.header.term,
             src.header.commitNum,
         )?;
-        if self.is_genesis_block.get() {
-            self.deployment_previous.set(
-                src.header
-                    .deploymentRoot
-                    .map(|_| psibase::deployments::empty()),
-            );
-        } else {
-            check(
-                self.deployment_previous.get().is_some() == src.header.deploymentRoot.is_some(),
-                "deployment commitment mode changed",
-            )?;
-        }
         self.active.set(false);
         {
             let mut current = self.current.borrow_mut();
@@ -1504,11 +1503,11 @@ impl BlockContext {
 
         // Kept in this revision and its delta before hashing/signing. The
         // received value is never copied: the executor recomputes the ID.
-        current.header.deploymentRoot = crate::deployments::finish(
+        current.header.deploymentRoot = Some(crate::deployments::finish(
             &self.db,
             self.deployment_previous.get(),
             &self.db.take_deployment_candidates(),
-        )?;
+        )?);
         status.current.deploymentRoot = current.header.deploymentRoot;
         // Also calculates blockId
         let mut head = BlockInfo::new(current.header.clone());

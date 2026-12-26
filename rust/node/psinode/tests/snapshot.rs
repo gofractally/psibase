@@ -2112,6 +2112,8 @@ fn a_fast_forward_header_dated_ahead_is_refused() {
         header.blockNum += 1000;
         header.previous = [7; 32];
         header.consensusState = validator.state_hash;
+        // (a header a node takes has a root; which one is not asked here)
+        header.deploymentRoot = Some(psibase::deployments::empty());
         header.time = psibase::BlockTime::from_ticks(NOW as u32 + ahead);
         harness.recv(0, header_message(header, None).0).unwrap();
         let error = harness.node.stats.last_peer_error.clone();

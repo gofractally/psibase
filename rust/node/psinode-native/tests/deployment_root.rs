@@ -2,7 +2,9 @@
 //! doc/consensus/deployment-directory.md), on real block contexts and real
 //! fork databases: what the node makes of the code row and the row of
 //! code entries of each account a block wrote, what it does when a row of
-//! its own tree is damaged, and what the end of a block looks at and costs.
+//! its own tree is damaged, what the end of a block looks at and costs, the
+//! order it takes the accounts in, and that a block whose header has no
+//! root is not taken.
 //!
 //! The chain: a first block whose one service is a `transact` with the
 //! privilege that puts and removes the rows of the `native` database a
@@ -31,9 +33,12 @@ use psibase::{
     sha256, AccountNumber, Action, BlockTime, Checksum256, CodeEntriesRow, CodeEntry, CodeRow,
     DbId, GenesisActionData, GenesisService, SignedBlock, SignedTransaction, Tapos, Transaction,
 };
+use psinode_native::block_context::BlockContext;
 use psinode_native::db::{Database, SharedDatabase};
 use psinode_native::deployments::{work, Work};
 use psinode_native::fork_db::{ForkDb, ForkError};
+use psinode_native::state_delta::{self, Record};
+use psinode_native::state_deltas::StateDeltas;
 use psinode_native::system_context::SystemContext;
 use psinode_native::vm_engine::WasmCache;
 use psinode_native::Error;
@@ -50,14 +55,6 @@ type Table = BTreeMap<Vec<u8>, Vec<u8>>;
 const CODE: [u8; 2] = [0, 2];
 const TREE: [u8; 2] = [0, 33];
 const ENTRIES: [u8; 2] = [0, 34];
-
-/// Until the rule holds on every chain from its first block (the step
-/// after this one), a chain has it when its first block was made with this
-/// set.
-fn rule_on() {
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| std::env::set_var("PSIBASE_DEPLOYMENT_GENESIS", "1"));
-}
 
 // ── The rule, from the rows upward ──────────────────────────────────────────
 
@@ -727,7 +724,6 @@ fn open(scratch: &Scratch, mode: OpenMode) -> (SharedDatabase, Rc<SystemContext>
 
 impl Node {
     fn new(name: &str) -> Node {
-        rule_on();
         let scratch = Scratch::new(name);
         let (shared, system_context, db) = open(&scratch, OpenMode::CreateNew);
         Node {
@@ -1395,4 +1391,203 @@ fn the_end_of_a_block_is_bounded_by_the_accounts_it_wrote() {
         "{did:?}"
     );
     check(&node, &eighth, "five accounts in one block");
+}
+
+// ── The order the accounts of a block are taken in ──────────────────────────
+
+/// The records a block's state delta has of the rows of table 33, by key:
+/// `put`, `remove` or `part`.
+fn tree_records(deltas: &StateDeltas, block: &SignedBlock) -> BTreeMap<String, &'static str> {
+    let bytes = deltas
+        .bytes(&id_of(block))
+        .unwrap()
+        .expect("the block's delta");
+    let mut reader = state_delta::Reader::new(&bytes).unwrap();
+    let mut records = BTreeMap::new();
+    while let Some(record) = reader.next().unwrap() {
+        let (database, key, kind) = match record {
+            Record::Put { database, key, .. } => (database, key, "put"),
+            Record::Remove { database, key } => (database, key, "remove"),
+            Record::Part { database, key, .. } => (database, key, "part"),
+        };
+        if database == state_delta::NATIVE && key.len() >= 2 && key[..2] == TREE {
+            records.insert(hex(key), kind);
+        }
+    }
+    records
+}
+
+/// THE ACCOUNTS A BLOCK WROTE ARE TAKEN IN RISING ORDER OF THEIR NUMBERS,
+/// WHATEVER ORDER THE BLOCK WROTE THEM IN. The tree a block leaves is the
+/// same in any order. The rows written on the way are not: a fork made for
+/// one account and removed for the next is a row the block wrote, so the
+/// block's state delta has a record of it (the removal of a row that was
+/// not there), and the header of the next block names that delta. Two
+/// nodes that took the accounts in different orders would make different
+/// headers.
+///
+/// Two accounts that part at the lowest bit, `low` and `low + 1`, beside
+/// the first block's one service, which is far from both. The fork of the
+/// two is the node `(63, low)`.
+///
+/// A block that puts the higher one's code row and then removes the lower
+/// one's. In rising order the lower leaf goes first, and the fork above
+/// it with it; the higher leaf then takes the place it had. The fork of
+/// the two is never made, and four rows of the tree are written. Falling
+/// order, the order of the writes and "puts first" would each make that
+/// fork and remove it again.
+///
+/// Then a block that removes the higher one's row and puts the lower
+/// one's back. In rising order the lower leaf is put while the higher one
+/// is there, so the fork of the two is made, and the removal of the higher
+/// leaf takes it away: five rows, that fork among them as a removal.
+/// Falling order, the order of the writes and "removals first" would none
+/// of them write it.
+#[test]
+fn the_accounts_of_a_block_are_taken_in_rising_order() {
+    let mut node = Node::new("order");
+    let deltas = Rc::new(StateDeltas::new(node.shared.share(), None).unwrap());
+    *node.system_context.state_deltas.borrow_mut() = Some(deltas.clone());
+    node.produce(Vec::new());
+
+    let service = psibase::TRANSACTION_SERVICE.value;
+    let (low, high) = (0x1000_u64, 0x1001_u64);
+    let len = (service ^ low).leading_zeros() as u8;
+    assert!(
+        (1..63).contains(&len) && (service ^ high).leading_zeros() as u8 == len,
+        "the service parts from both accounts at one bit, above their last"
+    );
+    // The fork that parts the service from the two accounts, the fork of
+    // the two, and the root row.
+    let above = node_key(len, service >> (64 - len) << (64 - len));
+    let both = node_key(63, low);
+    let root_row = vec![TREE[0], TREE[1], 0];
+    let records = |rows: &[(&[u8], &'static str)]| -> BTreeMap<String, &'static str> {
+        rows.iter().map(|(key, kind)| (hex(key), *kind)).collect()
+    };
+
+    let third = node.produce(vec![script(1, &[put_code(low, [0x11; 32], 0, 1)])]);
+    assert_eq!(scripts(&third), 1);
+    check(&node, &third, "the lower account");
+    assert_eq!(hex(&node.top_fork().0), hex(&above));
+
+    let fourth = node.produce(vec![script(
+        2,
+        &[put_code(high, [0x22; 32], 0, 1), remove_code(low)],
+    )]);
+    assert_eq!(scripts(&fourth), 1);
+    check(&node, &fourth, "the higher put, then the lower removed");
+    assert_eq!(
+        tree_records(&deltas, &fourth),
+        records(&[
+            (&node_key(64, low), "remove"),
+            (&above, "part"),
+            (&node_key(64, high), "put"),
+            (&root_row, "part"),
+        ]),
+        "the lower account first: the fork of the two is never made"
+    );
+
+    let fifth = node.produce(vec![script(
+        3,
+        &[remove_code(high), put_code(low, [0x11; 32], 0, 1)],
+    )]);
+    assert_eq!(scripts(&fifth), 1);
+    check(&node, &fifth, "the higher removed, then the lower put");
+    assert_eq!(
+        tree_records(&deltas, &fifth),
+        records(&[
+            (&node_key(64, low), "put"),
+            (&both, "remove"),
+            (&above, "part"),
+            (&node_key(64, high), "remove"),
+            (&root_row, "part"),
+        ]),
+        "the lower account first: the fork of the two is made, and removed"
+    );
+
+    // Each of those deltas is what the header of the next block names.
+    let sixth = node.produce(Vec::new());
+    for (block, next) in [(&fourth, &fifth), (&fifth, &sixth)] {
+        let bytes = deltas.bytes(&id_of(block)).unwrap().expect("the delta");
+        assert_eq!(
+            next.block.header.previousDelta,
+            Some(state_delta::reference(&bytes)),
+            "the next header names the delta"
+        );
+    }
+}
+
+// ── Every header has the root ───────────────────────────────────────────────
+
+/// What a node says of a header without the member.
+const NO_ROOT: &str = "the header has no deploymentRoot";
+
+/// EVERY CHAIN HAS THE RULE FROM ITS FIRST BLOCK, AND A BLOCK WHOSE HEADER
+/// HAS NO ROOT IS NOT TAKEN. Nothing is set for the node that makes the
+/// chain here: its first block has the root of the tree that block's own
+/// writes leave. A node that is sent a block with the member taken out of
+/// its header refuses it where the header is read, before the block is
+/// held: the first block of a chain and a later one alike. And the code
+/// that executes a block refuses such a block itself, whoever hands it
+/// one, before it applies anything of it.
+#[test]
+fn a_block_whose_header_has_no_root_is_not_taken() {
+    let mut a = Node::new("rule-producer");
+    let first = a.produce(Vec::new());
+    let root = check(&a, &first, "the first block");
+    let own = leaves(&a.native());
+    assert_eq!(own.len(), 1, "the first block's one service");
+    assert_eq!(
+        first.block.header.deploymentRoot,
+        Some(own.values().next().unwrap().0),
+        "the first block has the root of the tree its writes leave"
+    );
+    assert_eq!(hex(&root), hex(&own.values().next().unwrap().0));
+    let third = a.produce(vec![script(1, &[put_code(1, [0x11; 32], 0, 1)])]);
+    check(&a, &third, "a leaf more");
+
+    let without = |block: &SignedBlock| {
+        let mut block = block.clone();
+        block.block.header.deploymentRoot = None;
+        block
+    };
+    let refused = |node: &mut Node, block: &SignedBlock, what: &str| {
+        let head = node.head();
+        let result = node.receive(block);
+        let Err(ForkError::Other(error)) = &result else {
+            panic!("{what}: the block was taken: {result:?}");
+        };
+        assert!(error.to_string().contains(NO_ROOT), "{what}: {error}");
+        assert_eq!(node.head(), head, "{what}");
+        assert!(
+            node.db.get_state(&id_of(block)).is_none(),
+            "{what}: the block is not held"
+        );
+    };
+    // Where a block is executed: a block context given such a block.
+    let executes = |node: &Node, block: &SignedBlock, what: &str| {
+        let context = BlockContext::new(
+            &node.system_context,
+            node.db.get_head_revision(),
+            node.db.writer().clone(),
+            false,
+        )
+        .unwrap();
+        let error = context
+            .start_block(block.block.clone())
+            .expect_err("the block was started");
+        assert!(matches!(error, Error::Other(_)), "{what}: {error:?}");
+        assert!(error.to_string().contains(NO_ROOT), "{what}: {error}");
+    };
+
+    let mut b = Node::new("rule-follower");
+    executes(&b, &without(&first), "the first block, executed");
+    refused(&mut b, &without(&first), "the first block");
+    assert_eq!(b.receive(&first), Ok(Some(id_of(&first))));
+    check(&b, &first, "the first block, as it was made");
+    executes(&b, &without(&third), "a later block, executed");
+    refused(&mut b, &without(&third), "a later block");
+    assert_eq!(b.receive(&third), Ok(Some(id_of(&third))));
+    check(&b, &third, "the later block, as it was made");
 }

@@ -534,8 +534,16 @@ namespace psibase
       // (doc/consensus/delta-set-attestation.md): absent in every other
       // block, and then the header has the bytes it had.
       std::optional<DeltaSetRef> deltaSet;
-      // The deployment commitment when enabled, included in the block id.
-      // A trailing optional so earlier headers retain their exact bytes.
+      // The root of the deployment tree as this block leaves it
+      // (doc/consensus/deployment-directory.md): of every account's code
+      // and code entries. It IS in the block hash, in a light record
+      // too. The last member, and optional in the bytes, so this type
+      // reads and packs a header without it. The rule is a node's: every
+      // header of every chain has it, a chain's first block included,
+      // and a block whose header has none is refused. (No switch turns
+      // the rule on or off. The node program written in C++ does not
+      // keep the tree or hold the rule yet: the document says what it
+      // lacks.)
       std::optional<Checksum256> deploymentRoot;
       PSIO_REFLECT(BlockHeader,
                    previous,
