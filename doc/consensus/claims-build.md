@@ -523,8 +523,11 @@ Changed and compiled, NOT run: the checkers `verify-384`, `verify-fn5` (Falcon) 
 the other node's half. The tests of `verify-384` and of `auth-recover` that sign a
 transaction form its claim with the id of the checker's code (`Chain::key_claim` of the
 tester library, which reads the id from the test's chain); they are not run yet either.
-The checkers' tests that run `verifySys` by itself still hand it a claim that names the
-account: an action run alone, not a transaction's claim. Of `auth-multi` the service is
+The tests of `verify-384`, `verify-fn5` and `verify-mld` that run `verifySys` by itself
+name the id of the checker's code too, in the action and in the claim they hand it
+(`Chain::code_id_of`, `psibase::key_claim`): the tester runs such an action as the node
+runs a claim's code, by id, and an account's number there is refused (V2) before any
+code runs. Of `auth-multi` the service is
 built; everything else of its package that forms
 or shows a member's key (its plugin, its terminal side, its pages, its query service) has
 NOT moved (below); its own tests in the tester are mended, compiled and not run.
@@ -686,9 +689,9 @@ keeps the order and follows.
 **The key service keeps the code.** A stored key can be used only while the code of its
 id is stored, and `setcode` removes a code's row when its last holder lets go. A
 checker's account lets go whenever it is given other code: a new version, or the same
-module compressed by another encoder or with another setting (which is other bytes and
-another id). FOUND by the second reading: nothing kept the code, so such an install would
-have left every key unable to sign, also to move itself. (When it was found a boot
+module compressed by another encoder or with another setting (as a rule other bytes, and
+then another id). FOUND by the second reading: nothing kept the code, so such an install
+would have left every key unable to sign, also to move itself. (When it was found a boot
 compressed the first block's code with one setting and an install with another, so any
 later install of a checker's package was such an install. A boot now stores what an
 install stores: "An id names the stored bytes, not the program", below.) The rule:
@@ -1087,6 +1090,29 @@ compares it with what the id is bound to here, or the relay's checker brings the
 signature rule with it and calls nothing. To be decided and written with step 5, before
 the relay's four places are built. Until then the relay's proofs are refused on a chain
 of this branch (its claim names an account).
+
+SO TWO ENTRIES OF THE FULL TEST RUN ARE RED ON THIS BRANCH, by this plan and not by a
+fault, until the relay's four places are built. Neither is skipped or marked as ignored:
+they stay in every run and stay red. Each ends at its first test that sends a relay
+proof: in `register` of the relay's test library (`packages/user/Relay/testing`), whose
+transaction carries the claim of place 1, with the node's words for V2, `the claim names
+code this chain does not hold`:
+
+- `rs-test-Relay`, at `tests::a_block_is_proven_by_the_commits_of_a_later_block`;
+- `rs-test-Bridge`, at
+  `real_tests::a_lock_that_expires_is_voided_by_the_real_relay_and_refunded_from_the_vault_once`.
+
+What else would end the same way, BY READING and not by a run (an entry ends at its
+first red test). Of the 33 tests of `rs-test-Relay`, the 30 that call `register`, which
+sends a Descent proof itself, before their Checkpoint and Block proofs: every test but
+`a_range_root_is_made_only_for_a_range_with_an_event`,
+`the_producers_authority_follows_the_producers_account` and
+`the_producers_account_key_acts_for_root_and_for_every_account_root_owns`. Of
+`rs-test-Bridge`, the four tests of `real_tests.rs`, each of which begins with
+`register`; its eight other tests have a stand-in for the relay and send no relay proof.
+No other entry sends one. `rs-test-Ipfs` takes a chain and its keys from the relay's
+test library (`TestChain::boot`, `push_signed`, whose claims name ids) and sends no
+relay proof.
 
 Tests (Rust; the node's `system_services` and `consensus_sim`, which run the built
 services).

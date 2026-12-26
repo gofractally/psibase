@@ -176,6 +176,97 @@ fn a_module_compressed_here_is_code_of_its_own_length_at_either_quality() {
     unsafe { psibase_code_free(std::ptr::null_mut(), 0) };
 }
 
+/// THE WINDOW A STREAM STATES IS FITTED TO THE MODULE, as its vector file
+/// says (doc/consensus/vectors/code-window.json; the tools' choice, no rule
+/// of the chain): the smallest of 2^16 and 2^18 to 2^24 that reaches back
+/// the module's whole length, at every edge; never 2^17; the widest for
+/// what none reaches. What this interface hands out, at either setting,
+/// begins with the bits the file gives for that window, and inflates back
+/// to the module.
+/// (The faults: every module in the widest window, where the encoder asks
+/// for 160 MiB whatever the module's size; a window counted as reaching
+/// back 2^n bytes and not 2^n - 16; 2^17 among the windows.)
+#[test]
+fn the_window_a_stream_states_is_the_one_the_vector_file_gives() {
+    let file: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../doc/consensus/vectors/code-window.json"
+    ))
+    .unwrap();
+    let windows: Vec<u64> = file["windows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n.as_u64().unwrap())
+        .collect();
+    assert_eq!(windows, [16, 18, 19, 20, 21, 22, 23, 24]);
+    let cases = file["cases"].as_array().unwrap();
+    assert!(cases.len() >= 25, "{} cases", cases.len());
+    let (mut published, mut quick, mut in_a_stream) = (0, 0, Vec::new());
+    for case in cases {
+        let number = |member: &str| case[member].as_u64().unwrap();
+        let (len, bits) = (number("length") as usize, number("windowBits") as u8);
+        let (header_bits, header) = (number("headerBits") as u32, number("header") as u8);
+        assert_eq!(psibase_code::code_window_bits(len), bits, "{len} bytes");
+        // How a stream states that window (RFC 7932, section 9.1).
+        let states = if bits == 16 {
+            (1, 0)
+        } else {
+            (4, 1 | (bits - 17) << 1)
+        };
+        assert_eq!((header_bits, header), states, "{len} bytes");
+        // The streams. The published setting is the slow one in a test
+        // build: at the edges of 2^16 and of 2^18. The quick one: up to a
+        // module of 1 MiB, and the first case of 2^22 and of 2^23, so
+        // that each window up to 2^23 is in a real stream. (2^24 is in
+        // none here: the least module of it is 8 MiB.)
+        let mut settings = Vec::new();
+        if len <= 70_000 || (262_128..=262_129).contains(&len) {
+            settings.push(0);
+            published += 1;
+        }
+        if len <= 1_100_000 || len == 2_097_137 || len == 4_194_289 {
+            settings.push(1);
+            quick += 1;
+            in_a_stream.push(bits);
+        }
+        if settings.is_empty() {
+            continue;
+        }
+        // (a module-like run of bytes: it compresses, and not to nothing)
+        let module: Vec<u8> = (0..len)
+            .map(|i| ((i * 31) ^ (i / 97) ^ (i >> 11)) as u8)
+            .collect();
+        for setting in settings {
+            let (mut code, mut code_len) = (std::ptr::null_mut(), usize::MAX);
+            let answer = unsafe {
+                psibase_code_compress(
+                    module.as_ptr(),
+                    module.len(),
+                    setting,
+                    &mut code,
+                    &mut code_len,
+                )
+            };
+            assert_eq!(answer, OK);
+            let stream = unsafe { std::slice::from_raw_parts(code, code_len) }.to_vec();
+            unsafe { psibase_code_free(code, code_len) };
+            assert_eq!(
+                stream[0] & ((1u8 << header_bits) - 1),
+                header,
+                "{len} bytes, setting {setting}"
+            );
+            let (answer, back) = stored(&stream, len as u32);
+            assert_eq!(answer, OK, "{len} bytes, setting {setting}");
+            assert_eq!(back.as_deref(), Some(&module[..]), "{len} bytes");
+        }
+    }
+    assert!(published >= 7 && quick >= 19, "{published} and {quick}");
+    in_a_stream.dedup();
+    assert_eq!(in_a_stream, [16, 18, 19, 20, 21, 22, 23]);
+    // (and past every case of the file)
+    assert_eq!(psibase_code::code_window_bits(usize::MAX), 24);
+}
+
 #[test]
 fn the_header_names_this_crates_numbers_and_functions() {
     let header = include_str!("../include/psibase_code.h");

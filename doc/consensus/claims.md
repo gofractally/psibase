@@ -481,7 +481,8 @@ counted.
 
 **Who compresses.** Whoever forms the upload. A package holds each service's module as it
 was built, not compressed: the tool that installs a package compresses each module (the
-encoder's highest quality) and states its length; whoever boots a chain from packages
+encoder's highest quality, in a window fitted to the module: "The window", below) and
+states its length; whoever boots a chain from packages
 does the same for the first block, with the same setting, so that the same package
 installed again by the same tool stores nothing twice. A package that holds its code
 already compressed would be a change of tooling, not of these rules, and is not part of
@@ -494,17 +495,47 @@ bytes and so another id, and that is accepted (above, "The compressed form": wha
 hold is that two different codes never answer to one id). To compare deployed code with a
 build, inflate both and compare the programs, never the ids.
 
+**The window** the tools' compressor states, at either of its settings. This is the tools'
+choice and no rule: a node takes any window up to 2^24. An encoder asks for its memory by
+the window before it reads a byte (at the highest quality about 160 MiB in a window of
+2^24, for a module of any size), and a wasm keeps what it asked for: a boot from a browser
+runs this compressor as wasm. A Brotli stream states its window as n, for a window of 2^n
+bytes, and such a window reaches back 2^n - 16 bytes (RFC 7932, section 9.1). The window
+stated is the smallest of 2^16, 2^18, 2^19, 2^20, 2^21, 2^22, 2^23 and 2^24 that reaches
+back at least the module's length:
+
+| the module's length, in bytes | window |
+|---|---|
+| 0 to 65,520 | 2^16 |
+| 65,521 to 262,128 | 2^18 |
+| 262,129 to 524,272 | 2^19 |
+| 524,273 to 1,048,560 | 2^20 |
+| 1,048,561 to 2,097,136 | 2^21 |
+| 2,097,137 to 4,194,288 | 2^22 |
+| 4,194,289 to 8,388,592 | 2^23 |
+| 8,388,593 and more | 2^24 |
+
+2^17 is never stated: a stream states that one window in 7 bits, where 2^16 takes 1 bit
+and each of the others 4, and the code was seen a byte longer there than in a wider
+window. The edges are in `vectors/code-window.json`, with the bits a stream begins with
+for each window. The file holds no compressed bytes and no id: what an encoder makes of a
+module is not pinned anywhere.
+
 A SERVICE that makes a module, or hands one on, inside a transaction runs no compressor
 there. It puts the module in a stream as it is: meta-blocks that are not compressed, 3
 bytes before every 64 KiB and one byte at the end (`code_not_compressed` of
-`rust/psibase_code`; for no bytes, the one byte `06`). That is code like any other, with
-other bytes than a compressor gives and so another hash and id, and its row is counted the
-same (4 times the module). Two services do so today: the file store's `deploy`, which sets
-an app's code from the code file of its folder, and PowerPlay, whose miners compare the
-hash of the same form. Two plugins send that form in a transaction too, where a module
-comes from a file on the device: Accounts' (a file the person chose) and Workshop's. The
-hash an app's account consents to for a deploy is therefore of that stream
-(`app_deploy::deployed_code_hash`).
+`rust/psibase_code`; for no bytes, the one byte `06`). That is code like any other, and
+its row is counted the same (4 times the module). Of a module that compresses, a
+compressor gives other bytes, and so another hash and id. Not of every module: the tools'
+compressor keeps a module as it is too when compressing gains nothing, and where it then
+states the same window (2^16: a module of up to 65,520 bytes) it can give these very
+bytes, which are then one code with one id (a test of `rust/psibase_code` holds that both
+settings do for bytes that do not compress, at six sizes from 1 to 65,520 bytes). Two
+services do so today: the file store's `deploy`, which sets an app's code from the code
+file of its folder, and PowerPlay, whose miners compare the hash of the same form. Two
+plugins send that form in a transaction too, where a module comes from a file on the
+device: Accounts' (a file the person chose) and Workshop's. The hash an app's account
+consents to for a deploy is therefore of that stream (`app_deploy::deployed_code_hash`).
 C++ code that runs as a wasm and forms code (a test chain's first block and package
 install, the node's admin service installing a module) writes the same few lines in C++:
 no compressor, no decoder, and nothing of the other language. So that every writer of this
@@ -757,7 +788,9 @@ ever carries. Checks of producers' signatures are not metered.
 | `vectors/claim-gas.json` | the pattern; the pair in force; when it may change; the sums |
 | `vectors/code-id.json` | the id of code; the binding rule; the row of the table and its key |
 | `vectors/stored-code.json` | code as one Brotli stream; the stated size; the limit; the row; its count |
+| `vectors/code-window.json` | no rule of the chain: the window the tools' compressor states |
 
 They are written by `vectors/claim_vectors.py`, which packs by itself and imports neither
 node's code: a third reading of the rules. Both nodes' tests and the browser library read the
-files.
+files (the last, which states no rule, is read by the tests of the tools' compressor only:
+`rust/psibase_code_c/tests/c_interface.rs`).

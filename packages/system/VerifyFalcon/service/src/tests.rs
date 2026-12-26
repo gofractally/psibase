@@ -10,7 +10,7 @@ use fn_dsa_sign::{
     sign_key_size, signature_size, vrfy_key_size, SigningKey, SigningKey512, DOMAIN_NONE,
     HASH_ID_RAW,
 };
-use psibase::{account, AccountNumber, Action, Claim, MethodNumber, RunMode};
+use psibase::{account, AccountNumber, Action, MethodNumber, RunMode};
 
 const SERVICE: AccountNumber = account!("verify-fn5");
 const ID: [u8; 32] = [0x5a; 32];
@@ -53,24 +53,26 @@ fn signed(seed: &[u8], message: &[u8]) -> (Vec<u8>, Vec<u8>) {
     (vk, sig)
 }
 
-/// What the service answered: nothing, or the text it refused with
+/// What the service answered: nothing, or the text it refused with.
+///
+/// In verify mode the node finds code by its id and never by an account
+/// (a claim's code, doc/consensus/claims-build.md, 3.2): so the action and
+/// the claim name the id of the code the service's account holds on this
+/// chain, read from the chain. The account's number in that place is
+/// refused before any code runs.
 fn verify(chain: &psibase::Chain, id: &[u8; 32], key: &[u8], proof: &[u8]) -> Option<String> {
+    let checker = chain
+        .code_id_of(SERVICE)
+        .expect("the verify service holds code on this chain");
+    let claim = psibase::key_claim(checker, key);
     let trace = chain.run_action(
         RunMode::VERIFY,
         true,
         Action {
             sender: AccountNumber::default(),
-            service: SERVICE,
+            service: claim.service,
             method: MethodNumber::from("verifySys"),
-            rawData: psio::to_pssz(&(
-                *id,
-                Claim {
-                    service: SERVICE,
-                    rawData: key.to_vec(),
-                },
-                proof.to_vec(),
-            ))
-            .into(),
+            rawData: psio::to_pssz(&(*id, claim, proof.to_vec())).into(),
         },
     );
     trace

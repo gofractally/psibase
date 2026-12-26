@@ -1,0 +1,209 @@
+{
+ "about": "gofractally/psibase#3275: the window that the tools' compressor states for a module (`compress_code` and `compress_code_quick` of `rust/psibase_code`). NOT A RULE OF THE CHAIN: a node takes a stream that states any window the rules of stored code allow (`stored-code.json`), and code that states another window than this is code like any other. It is written down so that whoever compresses for a chain can keep the encoder's memory as small: an encoder asks for its memory by the window.",
+ "rule": [
+  "a Brotli stream states its window as n, for a window of 2^n bytes, which reaches back 2^n - 16 bytes (RFC 7932, section 9.1)",
+  "the window is the smallest of 2^16, 2^18, 2^19, 2^20, 2^21, 2^22, 2^23 and 2^24 that reaches back at least the module's length in bytes: `windowBits` is the least n of `windows` with 2^n - 16 >= `length`",
+  "2^17 is never stated: a stream states it in 7 bits, where 2^16 takes 1 bit and each of the others 4",
+  "a module longer than 2^24 - 16 bytes has 2^24 (no module within the limit of stored code is that long)",
+  "`headerBits` and `header`: how the stream states the window, as the lowest `headerBits` bits of its first byte",
+  "no case holds compressed bytes or an id: what an encoder makes of a module, at any setting, is not pinned"
+ ],
+ "windows": [
+  16,
+  18,
+  19,
+  20,
+  21,
+  22,
+  23,
+  24
+ ],
+ "cases": [
+  {
+   "length": 0,
+   "windowBits": 16,
+   "headerBits": 1,
+   "header": 0
+  },
+  {
+   "length": 1,
+   "windowBits": 16,
+   "headerBits": 1,
+   "header": 0
+  },
+  {
+   "length": 65519,
+   "windowBits": 16,
+   "headerBits": 1,
+   "header": 0
+  },
+  {
+   "length": 65520,
+   "windowBits": 16,
+   "headerBits": 1,
+   "header": 0
+  },
+  {
+   "length": 65521,
+   "windowBits": 18,
+   "headerBits": 4,
+   "header": 3
+  },
+  {
+   "length": 131055,
+   "windowBits": 18,
+   "headerBits": 4,
+   "header": 3
+  },
+  {
+   "length": 131056,
+   "windowBits": 18,
+   "headerBits": 4,
+   "header": 3
+  },
+  {
+   "length": 131057,
+   "windowBits": 18,
+   "headerBits": 4,
+   "header": 3
+  },
+  {
+   "length": 262127,
+   "windowBits": 18,
+   "headerBits": 4,
+   "header": 3
+  },
+  {
+   "length": 262128,
+   "windowBits": 18,
+   "headerBits": 4,
+   "header": 3
+  },
+  {
+   "length": 262129,
+   "windowBits": 19,
+   "headerBits": 4,
+   "header": 5
+  },
+  {
+   "length": 524271,
+   "windowBits": 19,
+   "headerBits": 4,
+   "header": 5
+  },
+  {
+   "length": 524272,
+   "windowBits": 19,
+   "headerBits": 4,
+   "header": 5
+  },
+  {
+   "length": 524273,
+   "windowBits": 20,
+   "headerBits": 4,
+   "header": 7
+  },
+  {
+   "length": 1048559,
+   "windowBits": 20,
+   "headerBits": 4,
+   "header": 7
+  },
+  {
+   "length": 1048560,
+   "windowBits": 20,
+   "headerBits": 4,
+   "header": 7
+  },
+  {
+   "length": 1048561,
+   "windowBits": 21,
+   "headerBits": 4,
+   "header": 9
+  },
+  {
+   "length": 2097135,
+   "windowBits": 21,
+   "headerBits": 4,
+   "header": 9
+  },
+  {
+   "length": 2097136,
+   "windowBits": 21,
+   "headerBits": 4,
+   "header": 9
+  },
+  {
+   "length": 2097137,
+   "windowBits": 22,
+   "headerBits": 4,
+   "header": 11
+  },
+  {
+   "length": 4194287,
+   "windowBits": 22,
+   "headerBits": 4,
+   "header": 11
+  },
+  {
+   "length": 4194288,
+   "windowBits": 22,
+   "headerBits": 4,
+   "header": 11
+  },
+  {
+   "length": 4194289,
+   "windowBits": 23,
+   "headerBits": 4,
+   "header": 13
+  },
+  {
+   "length": 8388591,
+   "windowBits": 23,
+   "headerBits": 4,
+   "header": 13
+  },
+  {
+   "length": 8388592,
+   "windowBits": 23,
+   "headerBits": 4,
+   "header": 13
+  },
+  {
+   "length": 8388593,
+   "windowBits": 24,
+   "headerBits": 4,
+   "header": 15
+  },
+  {
+   "length": 15728640,
+   "windowBits": 24,
+   "headerBits": 4,
+   "header": 15
+  },
+  {
+   "length": 15728641,
+   "windowBits": 24,
+   "headerBits": 4,
+   "header": 15
+  },
+  {
+   "length": 16777199,
+   "windowBits": 24,
+   "headerBits": 4,
+   "header": 15
+  },
+  {
+   "length": 16777200,
+   "windowBits": 24,
+   "headerBits": 4,
+   "header": 15
+  },
+  {
+   "length": 16777201,
+   "windowBits": 24,
+   "headerBits": 4,
+   "header": 15
+  }
+ ]
+}

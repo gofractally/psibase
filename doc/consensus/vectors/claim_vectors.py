@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Reference for the bytes of gofractally/psibase#3275 (changes 1 to 3) and the generator of
-four vector files beside it:
+five vector files beside it:
 
     signed-transaction.json   the transaction's header, its id, what a key signs, the one byte
                               that names a block
@@ -8,6 +8,8 @@ four vector files beside it:
                               transaction's claims
     code-id.json              the 64-bit id of verify code and the rule that binds it
     stored-code.json          code as one Brotli stream, and the size its uploader states
+    code-window.json          the window the tools' compressor states for a module of a length
+                              (the tools' choice, no rule of the chain)
 
     claim_vectors.py OUTPUT_DIRECTORY
 
@@ -1133,6 +1135,74 @@ def stored_code_file():
     }
 
 
+# ---------------------------------------------------------------------------------------------
+# The window the tools' compressor states. No rule of the chain: a node takes any window the
+# rules of stored code allow. No compressed bytes and no id are in this file: what an encoder
+# makes of a module is not pinned anywhere.
+# ---------------------------------------------------------------------------------------------
+
+WINDOWS = (16, 18, 19, 20, 21, 22, 23, 24)   # as exponents; never 17
+
+
+def code_window(length):
+    """The n of the window of 2^n bytes that the tools' compressor states for a module of
+    `length` bytes. A window of 2^n reaches back 2^n - 16 bytes (RFC 7932, section 9.1), and
+    the window is the smallest of WINDOWS that reaches back at least `length` bytes; a longer
+    module has the widest."""
+    for n in WINDOWS:
+        if (1 << n) - 16 >= length:
+            return n
+    return WINDOWS[-1]
+
+
+def window_header(n):
+    """How a stream states a window of 2^n in its first bits (RFC 7932, section 9.1), as (how
+    many bits, their value): they are the lowest bits of the stream's first byte."""
+    if n == 16:
+        return (1, 0)
+    assert 18 <= n <= 24
+    return (4, 1 | (n - 17) << 1)
+
+
+def code_window_file():
+    lengths = [0, 1]
+    for n in range(16, 25):                 # 17 too: its edges show that it is passed over
+        lengths += [(1 << n) - 17, (1 << n) - 16, (1 << n) - 15]
+    lengths += [MAX_MODULE, MAX_MODULE + 1]
+    cases = []
+    for length in sorted(set(lengths)):
+        n = code_window(length)
+        (bits, header) = window_header(n)
+        cases.append({"length": length, "windowBits": n, "headerBits": bits, "header": header})
+    assert [c["windowBits"] for c in cases if c["length"] in (65520, 65521, 131056, 131057,
+                                                              262128, 262129)] \
+        == [16, 18, 18, 18, 18, 19]
+    return {
+        "about": "gofractally/psibase#3275: the window that the tools' compressor states for a "
+                 "module (`compress_code` and `compress_code_quick` of `rust/psibase_code`). "
+                 "NOT A RULE OF THE CHAIN: a node takes a stream that states any window the "
+                 "rules of stored code allow (`stored-code.json`), and code that states "
+                 "another window than this is code like any other. It is written down so that "
+                 "whoever compresses for a chain can keep the encoder's memory as small: an "
+                 "encoder asks for its memory by the window.",
+        "rule": ["a Brotli stream states its window as n, for a window of 2^n bytes, which "
+                 "reaches back 2^n - 16 bytes (RFC 7932, section 9.1)",
+                 "the window is the smallest of 2^16, 2^18, 2^19, 2^20, 2^21, 2^22, 2^23 and "
+                 "2^24 that reaches back at least the module's length in bytes: `windowBits` "
+                 "is the least n of `windows` with 2^n - 16 >= `length`",
+                 "2^17 is never stated: a stream states it in 7 bits, where 2^16 takes 1 bit "
+                 "and each of the others 4",
+                 "a module longer than 2^24 - 16 bytes has 2^24 (no module within the limit of "
+                 "stored code is that long)",
+                 "`headerBits` and `header`: how the stream states the window, as the lowest "
+                 "`headerBits` bits of its first byte",
+                 "no case holds compressed bytes or an id: what an encoder makes of a module, "
+                 "at any setting, is not pinned"],
+        "windows": list(WINDOWS),
+        "cases": cases,
+    }
+
+
 def main():
     out_dir = sys.argv[1]
     checked = check_named_block()
@@ -1142,7 +1212,8 @@ def main():
     for name, make in (("signed-transaction.json", signed_transaction_file),
                        ("claim-gas.json", claim_gas_file),
                        ("code-id.json", code_id_file),
-                       ("stored-code.json", stored_code_file)):
+                       ("stored-code.json", stored_code_file),
+                       ("code-window.json", code_window_file)):
         with open(os.path.join(out_dir, name), "w") as f:
             json.dump(make(), f, indent=1)
             f.write("\n")
