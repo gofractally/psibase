@@ -518,6 +518,11 @@ export async function cargoDriver(project, log = () => {}, attempt = {}, cache, 
 // Use the same sandbox, toolchain verification, proc-macro host and linker
 // for additional SDK profiles. The trusted profile resolves the unit graph
 // and selects the files visible to rustc before calling this entry point.
+export function canShareCompiler(host) {
+  return !!host.process?.versions?.v8 ||
+    /\b(?:Chrome|Chromium)\/\d+/.test(host.navigator?.userAgent ?? "");
+}
+
 export async function lockedDriver({
   project, projectRoot, graph, units, tools, log, attempt = {}, cache, debugCrates,
   account, source = isCargoSource,
@@ -538,6 +543,11 @@ export async function lockedDriver({
       return b;
     }),
   ]);
+  // V8 can safely reuse the compiled compiler within a pass. On WebKit,
+  // sharing one module across LLVM jobs can crash the worker during linking,
+  // even before the second API pass. Give other engines their own module
+  // per crate, keeping the exact same verified bytes, flags and file system.
+  const reuseModule = canShareCompiler(globalThis);
   let compiler, dispatch = false;
   let width = debugCrates || attempt.observe ? 1 : buildThreads();
   const workspace = tools.manifests([
@@ -636,7 +646,9 @@ export async function lockedDriver({
     const env = Object.entries(kv).map((a) => a.join("="));
     const compile = async () => {
       log("rustc  " + name + " · " + type + (!debugCrates && type === "cdylib" ? " · linker LTO" : ""));
-      const module = await (compiler ??= WebAssembly.compile(compilerBytes));
+      const module = await (reuseModule
+        ? (compiler ??= WebAssembly.compile(compilerBytes))
+        : WebAssembly.compile(compilerBytes));
       let result;
       try {
         if (dispatch && width > 1) {
@@ -672,8 +684,7 @@ export async function lockedDriver({
     units,
     fs,
     tools,
-    // A new module per pass avoids a WebKit LLVM SSAUpdater trap on the
-    // second API compilation. Keep the exact checked bytes and the VFS.
+    // Release the previous pass before compiling the regenerated API.
     nextPass() {
       compiler = undefined;
     },

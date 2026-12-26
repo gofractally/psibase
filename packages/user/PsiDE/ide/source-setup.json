@@ -64,7 +64,7 @@
     },
     "sdk/cargo.lock": {
       "bytes": 161,
-      "sha256": "26b54626a35b93546db330de6110f60844c33c1c0f5e7f647331b1080855ddb9"
+      "sha256": "f4e3e1cc9bd8453dec432c6ef926ae9c72579f021788dd98f925bc503c308b1c"
     },
     "sdk/cargo/app-rust.json": {
       "bytes": 12854,
@@ -1792,7 +1792,7 @@
     },
     "sdk/self.lock": {
       "bytes": 160,
-      "sha256": "e009d5fb52f2af2f8006747db14eeed5b5a37941a3562a302f6a89246a53c5ed"
+      "sha256": "2dbf6ec08f301ab17ee854645f42fc82df489bdb8d29dea281051976994f5c2c"
     },
     "sdk/store-rust/0710f3f1958e7154a2846a24c55cc735ecbd35c49333989212930f6cad2bd2b6": {
       "bytes": 9385106,

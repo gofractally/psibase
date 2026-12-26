@@ -10,6 +10,7 @@ import {
   resolveUnits,
   isCargoSource,
   compilerVolume,
+  canShareCompiler,
   unsignedWasiArgs,
   volume,
 } from "../cargo-driver.mjs";
@@ -23,6 +24,15 @@ const graph = json(await localInput("sdk/cargo/manifest.json"));
 const tools = await cargoTools();
 const desc = json(files.get("pside.json")),
   app = json(files.get("psibase.json"));
+
+test("isolate LLVM jobs on WebKit and unknown hosts", () => {
+  const browser = userAgent => canShareCompiler({ navigator: { userAgent } });
+  assert.equal(canShareCompiler({}), false);
+  assert.equal(browser("AppleWebKit/605.1.15 Version/27.2 Safari/605.1.15"), false);
+  assert.equal(browser("AppleWebKit/605.1.15 CriOS/137.0 Mobile/15E148"), false);
+  assert.equal(browser("AppleWebKit/537.36 Chrome/159.0.0.0 Safari/537.36"), true);
+  assert.equal(canShareCompiler({ process: { versions: { v8: "12" } } }), true);
+});
 
 test("WASI preserves addresses above 2 GiB and signed 64-bit offsets", () => {
   // A wasm32 pointer crosses the JS boundary as a signed i32. Verify the

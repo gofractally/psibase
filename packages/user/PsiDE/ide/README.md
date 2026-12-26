@@ -165,6 +165,8 @@ To compare both Tickets implementations run the following command from a prepare
 node test/tickets-lto-benchmark.mjs "$PWD" /path/to/new-results
 ```
 
+Use a separate output directory and set `PSIDE_TEST_ENGINE=webkit` to repeat the comparison with Playwright WebKit. Set `WEBKIT` only when selecting an external WebKit installation matching your Playwright version. PsiDE uses a fresh compiler module for each Rust crate in WebKit. The compiler bytes, job arguments and output checks remain identical.
+
 The destination must be new. The runner records clean build times, worker counts, module sizes, hashes and complete releases. It compares every file from the editor and clpsi, then packs the CLI folder with the editor’s fixed ZIP settings and checks that archive against the browser download. Use each kit’s own matching lock when measuring changes to the compiler. Compare the application sources separately from the SDK pin.
 
 ## Compiler cache

@@ -2,6 +2,7 @@
 // SDK_DIR is a trusted prepared ide/ folder. Uses only loopback, Chromium,
 // clpsi and the SDK's own built-in Tickets example, without signing or publishing.
 // PLAYWRIGHT_CORE and CHROME select external installs. CLPSI_BIN overrides bin/clpsi.
+// PSIDE_TEST_ENGINE=webkit uses WebKit instead. WEBKIT may override its executable.
 // Serial wall times include the CLI process or editor build action up to success,
 // excluding the browser launch, project import, ZIP export and byte comparisons.
 import { strict as assert } from "node:assert";
@@ -28,7 +29,11 @@ const { serve, readTree, createTree } = await load("host");
 const { selectImplementation } = await load("app-view");
 const { unpack } = await load("archive");
 const { fingerprint } = await load("files");
-const { chromium } = createRequire(
+const browserEngine = process.env.PSIDE_TEST_ENGINE || "chromium";
+assert(["chromium", "webkit"].includes(browserEngine));
+const isWebKit = browserEngine === "webkit";
+const browserName = isWebKit ? "WebKit" : "Chromium";
+const playwright = createRequire(
   process.env.PLAYWRIGHT_CORE
     ? resolve(process.env.PLAYWRIGHT_CORE, "package.json")
     : import.meta.url,
@@ -112,7 +117,9 @@ async function browser(lang) {
   let engine, page;
   try {
     const origin = "http://127.0.0.1:" + server.address().port;
-    engine = await chromium.launch({ executablePath: process.env.CHROME });
+    engine = await playwright[browserEngine].launch({
+      executablePath: isWebKit ? process.env.WEBKIT : process.env.CHROME,
+    });
     const ctx = await engine.newContext({
       viewport: { width: 1450, height: 990 },
     });
@@ -141,7 +148,7 @@ async function browser(lang) {
     await page.setInputFiles("#directory", join(dir, "project"));
     await page.waitForSelector('#project:has(option[value^="user-"]:checked)');
     await page.click("#settings");
-    console.log(lang, "Chromium clean build", engine.version());
+    console.log(lang, browserName + " clean build", engine.version());
     const start = performance.now();
     await page.click("#clean-build");
     await page.waitForSelector("#state.ok, #state.error", { timeout: 900000 });
@@ -154,7 +161,7 @@ async function browser(lang) {
     );
     assert.match(log, /Cache  Clean build/);
     assert.doesNotMatch(log, /Cache  Hit|Reusing the unchanged/);
-    console.log(lang, "Chromium", ms, "ms");
+    console.log(lang, browserName, ms, "ms");
     const [file] = await Promise.all([
       page.waitForEvent("download"),
       page.click("#export"),
@@ -185,7 +192,7 @@ async function browser(lang) {
     assert.deepEqual(errors, []);
     await save(join(dir, "browser.json"), {
       ms,
-      chromium: engine.version(),
+      [browserEngine]: engine.version(),
       modules,
     });
   } finally {
@@ -265,7 +272,7 @@ async function compare(lang) {
   const report = {
     language: lang,
     node: process.version,
-    chromium: browserData.chromium,
+    [browserEngine]: browserData[browserEngine],
     sdk: JSON.parse(a.get("source/pside.lock")).sdk,
     clpsiBuildMs: cliData.ms,
     browserBuildMs: browserData.ms,
