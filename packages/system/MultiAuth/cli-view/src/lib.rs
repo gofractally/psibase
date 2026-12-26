@@ -38,8 +38,10 @@ pub struct Account {
     pub level: String,
     /// The role it is reached through; empty: the person's own.
     pub via: String,
-    /// None: not shown to this person.
-    pub record: Option<Record>,
+    /// Its rule. `Ok(None)`: the service does not show it to this person.
+    /// An error: it could not be read, in the words of whoever failed.
+    /// The two are never said as one another.
+    pub record: std::result::Result<Option<Record>, String>,
     /// Its open proposals; an error: the service's sentence.
     pub open: std::result::Result<Vec<Proposal>, String>,
 }
@@ -223,15 +225,17 @@ fn proposal_lines(p: &Proposal, user: &str, selected: bool, details: bool) -> Ve
 /// One shared account, as lines. `at` counts the proposals shown before it.
 pub fn account_lines(a: &Account, m: &Model, at: &mut usize) -> Vec<String> {
     let rule = match &a.record {
-        Some(r) => format!(
-            "{} of its {} must approve",
+        Ok(Some(r)) => format!(
+            "; {} of its {} must approve",
             r.approvals_needed,
             count(r.approvers as u64, "approver")
         ),
-        None => "its rule is not shown to you".to_string(),
+        Ok(None) => "; its rule is not shown to you".to_string(),
+        // Not "not shown to you": it was not read. Said below, with why.
+        Err(_) => String::new(),
     };
     let mut out = vec![format!(
-        "{}   {}{}; {rule}",
+        "{}   {}{}{rule}",
         a.name,
         level_words(&a.level),
         if a.via.is_empty() {
@@ -240,7 +244,14 @@ pub fn account_lines(a: &Account, m: &Model, at: &mut usize) -> Vec<String> {
             format!(" (through {})", a.via)
         }
     )];
-    if a.record.as_ref().is_some_and(|r| r.public) {
+    let record = match &a.record {
+        Ok(record) => record.as_ref(),
+        Err(why) => {
+            out.push(format!("! Its rule could not be read: {why}"));
+            None
+        }
+    };
+    if record.is_some_and(|r| r.public) {
         out.push(format!("  Public. {}", api::PUBLIC_MEANS));
     }
     let open = match &a.open {
@@ -276,7 +287,7 @@ pub fn account_lines(a: &Account, m: &Model, at: &mut usize) -> Vec<String> {
         }
     }
     if m.details {
-        if let Some(r) = &a.record {
+        if let Some(r) = record {
             out.push(format!(
                 "  Governed by auth service {}; {} to change who controls it; a proposal stays open {} seconds",
                 api::SERVICE,
@@ -410,7 +421,11 @@ async fn load() {
     };
     let mut accounts = Vec::new();
     for row in &rows {
-        let record = plugin().record(row.account.clone()).await.ok().flatten();
+        // (A failed read is kept with its words: it is not "no rule is shown to you".)
+        let record = plugin()
+            .record(row.account.clone())
+            .await
+            .map_err(|e| e.text().to_string());
         let open = plugin()
             .proposals_of(row.account.clone())
             .await

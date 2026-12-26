@@ -35,6 +35,9 @@ platforms = [
 #
 # psibase_code and psibase_code_c: the C++ node links them as a static library, which must hold
 # the decoder of stored code and nothing else.
+#
+# psibase_checker_list: the reader of a node's list of key checkers, which a client plugin built
+# for wasm32-unknown-unknown links. It has no dependencies at all and must get none here.
 [final-excludes]
 workspace-members = [
     "psibase_broker",
@@ -43,6 +46,7 @@ workspace-members = [
     "psibase_client_plugin",
     "psibase_code",
     "psibase_code_c",
+    "psibase_checker_list",
 ]
 
 # Crates of the host tools that do not build for wasm32-wasip1. hakari works out each platform as

@@ -65,12 +65,17 @@ mod service {
             .ticks() as u32
     }
 
-    /// One member: an account, or a key (its verifier service and the
-    /// public key as hex text).
+    /// One member: an account, or a key (its checker and the public key
+    /// as hex text).
     #[derive(Debug, Clone, psio::GraphqlObject)]
     struct MemberView {
         account: Option<AccountNumber>,
-        keyService: Option<AccountNumber>,
+        /// A key's checker: the id of the code that checks its signatures,
+        /// as its 8 bytes (the 8 bytes a claim for the key names). Null
+        /// for an account. It is bytes and never an account: an id is no
+        /// account's number, and the code it names may be code that no
+        /// account holds any more.
+        checker: Option<Vec<u8>>,
         key: Option<String>,
         /// `view`, `propose` or `approve`.
         level: String,
@@ -561,7 +566,7 @@ mod service {
                         .iter()
                         .map(|m| MemberView {
                             account: m.account,
-                            keyService: m.key.as_ref().map(|k| k.service),
+                            checker: m.key.as_ref().map(|k| claimed_code_id(k).to_vec()),
                             key: m.key.as_ref().map(|k| psio::to_hex(&k.rawData)),
                             level: level_word(m.level).to_string(),
                             label: m.label.clone(),

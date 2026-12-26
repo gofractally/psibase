@@ -143,7 +143,8 @@ impl Api for HostHttp {
 
     fn get_bytes(endpoint: String) -> Result<Vec<u8>, Error> {
         let res = do_get(CallContext::get_sender(), endpoint, Get::Bytes)?;
-        Get::bytes(res.body).map_err(make_error)
+        // (The status is looked at: an answer that is not 2xx is a failure in words, get.rs.)
+        Get::bytes_of(res.status, res.body).map_err(|why| make_error(&why))
     }
 
     fn get_ws_ticket(service: String, path: String) -> Result<String, Error> {

@@ -24,13 +24,16 @@ fn name(text: &str) -> AccountNumber {
 type Proposed = (AccountNumber, Vec<Action>, String, Option<u32>);
 type SetRecord = (AccountNumber, Vec<PackedMember>, u8, u8, bool, u32);
 
+/// A key's checker as a record holds one: the 8 bytes of a code's id. They are no account's name.
+const CHECKER: [u8; 8] = [0x8f, 0x11, 0xc0, 0x00, 0xff, 0x01, 0x7a, 0x3d];
+
 #[test]
 fn a_record_is_read_as_the_service_wrote_it() {
     let record = read_record(&json!({
         "account": "larimerllc", "status": "active",
         "members": [
-            { "account": "alice", "keyService": "", "key": "", "level": "approve", "label": "Alice" },
-            { "account": "", "keyService": "verify-sig", "key": "0aff10", "level": "view", "label": "auditor" },
+            { "account": "alice", "checker": null, "key": null, "level": "approve", "label": "Alice" },
+            { "account": null, "checker": CHECKER, "key": "0aff10", "level": "view", "label": "auditor" },
         ],
         "membersHidden": true, "definedBy": "auth-multi",
         "invited": [{ "person": "erin", "level": 3, "by": "alice" }, { "person": "frank", "level": 1, "by": "bob" }],
@@ -64,18 +67,21 @@ fn a_record_is_read_as_the_service_wrote_it() {
             record.members[0].account.as_str(),
             record.members[0].level.as_str(),
             record.members[0].label.as_str(),
-            record.members[0].key.len()
+            record.members[0].key.len(),
+            record.members[0].checker.len()
         ),
-        ("alice", "approve", "Alice", 0)
+        ("alice", "approve", "Alice", 0, 0)
     );
+    // A key: its checker is the 8 bytes the service answered, as bytes. The read gives it no name.
     assert_eq!(
         (
             record.members[1].account.as_str(),
-            record.members[1].key_service.as_str(),
+            record.members[1].checker.as_slice(),
+            record.members[1].checker_account.as_deref(),
             record.members[1].key.as_slice(),
             record.members[1].level.as_str()
         ),
-        ("", "verify-sig", &[0x0a, 0xff, 0x10][..], "view")
+        ("", &CHECKER[..], None, &[0x0a, 0xff, 0x10][..], "view")
     );
     assert_eq!(
         (
@@ -104,8 +110,157 @@ fn a_record_is_read_as_the_service_wrote_it() {
         )
     );
     // A key that is not hex is not read as no key.
-    assert!(read_record(&json!({ "members": [{ "key": "0g" }] })).is_err());
-    assert!(read_record(&json!({ "members": [{ "key": "abc" }] })).is_err());
+    for key in ["0g", "abc"] {
+        let said =
+            read_record(&json!({ "members": [{ "checker": CHECKER, "key": key }] })).unwrap_err();
+        assert!(said.text().contains("not hex"), "{key}: {}", said.text());
+    }
+}
+
+/// THE FAULT THIS CATCHES: a key's checker taken from anything but the 8 bytes of an id. The service
+/// answers the id as its 8 bytes. Text (an account's name, hex digits), a list of another length, and
+/// a number that is no byte are no id, and the record is not read with one made up from them; nor is
+/// half a key (a key with no checker, a checker with no key) read as a member.
+#[test]
+fn a_keys_checker_is_read_only_as_the_8_bytes_of_an_id() {
+    let with = |checker: serde_json::Value, key: serde_json::Value| {
+        read_record(
+            &json!({ "members": [{ "checker": checker, "key": key, "level": "approve", "label": "" }] }),
+        )
+    };
+    let read = with(json!(CHECKER), json!("0aff10")).unwrap();
+    assert_eq!(read.members[0].checker, CHECKER);
+    for (what, checker) in [
+        ("an account's name", json!("verify-k1")),
+        ("hex digits", json!("8f11c000ff017a3d")),
+        ("7 bytes", json!(&CHECKER[..7])),
+        ("9 bytes", json!([1, 2, 3, 4, 5, 6, 7, 8, 9])),
+        ("no bytes", json!([])),
+        (
+            "a number that is no byte",
+            json!([1, 2, 3, 4, 5, 6, 7, 256]),
+        ),
+        ("a number", json!(7)),
+    ] {
+        let said = with(checker, json!("0aff10"))
+            .err()
+            .map(|e| e.text().to_string());
+        assert_eq!(
+            said.as_deref(),
+            Some("the shared-account service's answer: a checker that is not 8 bytes"),
+            "{what}"
+        );
+    }
+    for (what, checker, key) in [
+        ("a key with no checker", json!(null), json!("0aff10")),
+        ("a checker with no key", json!(CHECKER), json!(null)),
+    ] {
+        let said = with(checker, key).err().map(|e| e.text().to_string());
+        assert_eq!(
+            said.as_deref(),
+            Some("the shared-account service's answer: a key without its checker, or a checker without a key"),
+            "{what}"
+        );
+    }
+}
+
+fn key_member(checker: &[u8], key: &[u8]) -> Member {
+    Member {
+        checker: checker.to_vec(),
+        key: key.to_vec(),
+        level: "approve".to_string(),
+        ..Member::default()
+    }
+}
+
+/// The ids of the code `verify-k1` holds, and of the code `verify-r1` and `verify-br1` both hold, in the
+/// case of the vectors below.
+const K1_NOW: [u8; 8] = [0x93, 0xa4, 0x4b, 0xbb, 0x96, 0xc7, 0x51, 0x21];
+const R1_NOW: [u8; 8] = [0x98, 0xa7, 0x9e, 0x4e, 0xef, 0x21, 0x5b, 0x72];
+
+/// The node's list of checkers: what a node answers `GET /common/checkers` in one case of the vectors
+/// that hold every reader of it (doc/consensus/vectors/checkers.json), read by the library's reader,
+/// the one reader of those bytes. Here: `verify-k1` with one code, `verify-r1` and `verify-br1` with one
+/// and the same other code, `verify-384` with a third.
+fn checkers() -> psibase::Checkers {
+    let vectors: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../doc/consensus/vectors/checkers.json"
+    ))
+    .unwrap();
+    let case = vectors["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["name"] == "two accounts holding the same id (verify-r1 and verify-br1)")
+        .expect("the case of the vectors");
+    let packed = case["packed"].as_str().unwrap();
+    let bytes: Vec<u8> = (0..packed.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(&packed[at..at + 2], 16).unwrap())
+        .collect();
+    psibase::Checkers::of_bytes(&bytes).unwrap()
+}
+
+/// THE FAULT THIS CATCHES: a key's checker shown under a name that the node's list does not give for
+/// its id. The name is that of the entry whose id is the key's checker, and of nothing else: not of an
+/// entry whose ACCOUNT NUMBER is those 8 bytes (an id is no account's number), not of the first entry,
+/// and none where no entry has the id (the key is checked by code no checker account holds any more).
+#[test]
+fn a_keys_checker_is_named_by_the_account_that_holds_its_code_now() {
+    let list = checkers();
+    assert_eq!(list.entries().len(), 4);
+    assert_eq!(checker_account(&list, &K1_NOW), Some(name("verify-k1")));
+    // Two accounts hold the same code: the first of the list, which is in the order of the table of
+    // verifiers (the default checker of a type of key before another that is allowed for it).
+    assert_eq!(checker_account(&list, &R1_NOW), Some(name("verify-r1")));
+    // Code that no account of the list holds: no name.
+    assert_eq!(checker_account(&list, &CHECKER), None);
+    // The NUMBER of a checker's account, as 8 bytes, is not the id of its code.
+    assert_eq!(
+        checker_account(&list, &name("verify-k1").value.to_le_bytes()),
+        None
+    );
+    // What is no id names nobody: nothing, 7 bytes of an id, an id and one byte more.
+    assert_eq!(checker_account(&list, &[]), None);
+    assert_eq!(checker_account(&list, &K1_NOW[..7]), None);
+    let mut nine = K1_NOW.to_vec();
+    nine.push(0);
+    assert_eq!(checker_account(&list, &nine), None);
+    // A chain with no checker of keys: nobody holds anything.
+    assert_eq!(
+        checker_account(&psibase::Checkers::default(), &K1_NOW),
+        None
+    );
+
+    // A record's members, for a page: each key with the name, an account with none, and a name that
+    // came with a member is not kept.
+    let mut members = vec![
+        key_member(&K1_NOW, &[4, 5, 6]),
+        key_member(&R1_NOW, &[7, 8, 9]),
+        Member {
+            checker_account: Some("verify-k1".to_string()),
+            ..key_member(&CHECKER, &[1, 1, 1])
+        },
+        Member {
+            account: "alice".to_string(),
+            checker_account: Some("verify-k1".to_string()),
+            level: "approve".to_string(),
+            ..Member::default()
+        },
+    ];
+    name_checkers(&mut members, &list);
+    let named: Vec<Option<&str>> = members
+        .iter()
+        .map(|m| m.checker_account.as_deref())
+        .collect();
+    assert_eq!(
+        named,
+        [Some("verify-k1"), Some("verify-r1"), Some(""), Some("")]
+    );
+    // Naming changes nothing that is handed back: the 8 bytes and the key are as they were.
+    assert_eq!(members[0].checker, K1_NOW);
+    assert_eq!(members[2].checker, CHECKER);
+    assert_eq!(members[1].key, [7, 8, 9]);
 }
 
 fn proposal() -> serde_json::Value {
@@ -341,7 +496,7 @@ fn a_change_of_the_people_is_packed_as_set_record_takes_it() {
             ..Member::default()
         },
         Member {
-            key_service: "verify-sig".to_string(),
+            checker: CHECKER.to_vec(),
             key: vec![4, 5, 6],
             level: "view".to_string(),
             label: "auditor".to_string(),
@@ -365,18 +520,72 @@ fn a_change_of_the_people_is_packed_as_set_record_takes_it() {
     );
     assert_eq!(packed[0].label, "Alice");
     assert_eq!((packed[1].account, packed[1].level), (None, 1));
+    // The key is packed as a claim that names its checker BY ID: the 8 bytes handed in, as they are
+    // (the library reads the id of a claim back from them).
     let key = packed[1].key.as_ref().unwrap();
-    assert_eq!(key.service, name("verify-sig"));
+    assert_eq!(psibase::claimed_code_id(key), CHECKER);
     assert_eq!(key.rawData, vec![4, 5, 6]);
     assert_eq!(packed[2].level, 2);
 
     let mut owner = members.to_vec();
     owner[0].level = "owner".to_string();
     assert!(set_record_args("larimerllc", &owner, 2, 3, true, 0).is_err());
-    let mut nobody = members.to_vec();
-    nobody[1].key_service = String::new();
-    assert!(set_record_args("larimerllc", &nobody, 2, 3, true, 0).is_err());
     assert!(set_record_args("Not An Account", &members, 2, 3, true, 0).is_err());
+}
+
+/// THE FAULT THIS CATCHES: a member's key sent with something for a checker that is not the 8 bytes
+/// of an id, or a member that is half a key. Each is refused here, in words that say what is wrong,
+/// and nothing is packed: the service would store none of them, and an account's name written as
+/// bytes must never reach it as an id.
+#[test]
+fn a_key_is_packed_only_with_the_8_bytes_of_its_checker() {
+    let refusal = |member: Member| {
+        set_record_args("acme-llc", &[member], 1, 1, false, 86_400)
+            .err()
+            .map(|e| e.text().to_string())
+    };
+    assert_eq!(refusal(key_member(&CHECKER, &[4, 5, 6])), None);
+    assert_eq!(
+        refusal(key_member(&[], &[4, 5, 6])).as_deref(),
+        Some("a key was listed without its checker: the 8 bytes that name the code that checks it")
+    );
+    assert_eq!(
+        refusal(key_member(&CHECKER, &[])).as_deref(),
+        Some("a checker was listed without a key")
+    );
+    assert_eq!(
+        refusal(key_member(&CHECKER[..7], &[4, 5, 6])).as_deref(),
+        Some("a key's checker is 8 bytes, and this one is 7")
+    );
+    // (The letters of a checker account's name, as bytes: 9 of them.)
+    assert_eq!(
+        refusal(key_member(b"verify-k1", &[4, 5, 6])).as_deref(),
+        Some("a key's checker is 8 bytes, and this one is 9")
+    );
+    assert_eq!(
+        refusal(Member {
+            account: "alice".to_string(),
+            ..key_member(&CHECKER, &[4, 5, 6])
+        })
+        .as_deref(),
+        Some("alice is listed as an account and as a key: a member is one of the two")
+    );
+    assert_eq!(
+        refusal(Member {
+            account: "alice".to_string(),
+            ..key_member(&CHECKER, &[])
+        })
+        .as_deref(),
+        Some("alice is listed as an account and as a key: a member is one of the two")
+    );
+    assert_eq!(
+        refusal(Member {
+            level: "approve".to_string(),
+            ..Member::default()
+        })
+        .as_deref(),
+        Some("a member is an account or a key, and this one is neither")
+    );
 }
 
 #[test]
@@ -415,6 +624,40 @@ fn a_proposal_holds_only_the_accounts_own_actions() {
         None
     )
     .is_err());
+}
+
+/// THE FAULT THIS CATCHES: the `wrap` answer packed with a member beside
+/// its three (a list of keys to sign with, a count of them: this plugin
+/// answers neither, and nothing reads either). A host reads the answer by
+/// the plugin's schema: `kind`, `actions`, `reason`, in that order, and
+/// nothing else.
+#[test]
+fn a_wrap_answer_is_its_kind_its_actions_and_its_reason_and_nothing_else() {
+    let no = refused("There is nothing to send.");
+    assert_eq!(
+        psio::to_pssz(&no),
+        psio::to_pssz(&(
+            "refused".to_string(),
+            Vec::<Act>::new(),
+            "There is nothing to send.".to_string()
+        ))
+    );
+    let ask = WrapAsk {
+        account: "acme-llc".to_string(),
+        proposer: "alice".to_string(),
+        actions: vec![act("acme-llc", "tokens", "credit", &[1])],
+        ..WrapAsk::default()
+    };
+    let yes = wrapped(&ask, "posters", 3600).unwrap();
+    assert_eq!(yes.actions.len(), 1);
+    assert_eq!(
+        psio::to_pssz(&yes),
+        psio::to_pssz(&(
+            "parent-actions".to_string(),
+            yes.actions.clone(),
+            String::new()
+        ))
+    );
 }
 
 #[test]

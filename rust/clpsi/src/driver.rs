@@ -5972,8 +5972,16 @@ pub(crate) mod tests {
                 );
             }
         }
-        // (`verify-sig` stays in the list though no such service is installed on head today.)
-        assert!(psibase_client_plugin::host::KEY_VERIFIERS.contains(&"verify-sig"));
+        // And the list has no other name: each one in it verifies some type of key.
+        for name in psibase_client_plugin::host::KEY_VERIFIERS {
+            assert!(
+                every.iter().any(|key_type| key_type
+                    .allowed_verifiers()
+                    .iter()
+                    .any(|verifier| verifier.to_string() == *name)),
+                "{name} is in KEY_VERIFIERS and verifies no type of key"
+            );
+        }
     }
 
     // -----------------------------------------------------------------

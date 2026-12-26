@@ -65,7 +65,7 @@ struct AuthMulti;
 
 // ------------------------------------------------- query text and parsing
 
-pub const RECORD_FIELDS: &str = "account status members { account keyService key level label } membersHidden invited { person level by } definedBy approvalsNeeded approvers public controlNeeded lifetime changes changed yourLevel";
+pub const RECORD_FIELDS: &str = "account status members { account checker key level label } membersHidden invited { person level by } definedBy approvalsNeeded approvers public controlNeeded lifetime changes changed yourLevel";
 pub const PROPOSAL_FIELDS: &str = "id account onBehalfOf pointsAt proposer reason proposed expires expired control approved { member when } rejected { member when reason } canStillApprove approvalsNeeded approvals complete steps { account have needed proposal } sentAs actions { sender service method rawData }";
 pub const CLOSED_FIELDS: &str = "id account outcome by when proposer reason closeReason proposed control approved { member when } rejected { member when reason } methods { service method }";
 
@@ -161,16 +161,53 @@ pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// What is said of an id of 8 zero bytes: in a claim they mean "no code",
+/// so no key is checked by them. The node's list is refused for such an
+/// entry by its reader in the same words.
+pub const ZERO_ID: &str = "8 zero bytes, which name no code";
+
+/// A key's checker as the service answers it: the 8 bytes of the id of
+/// the code that checks the key (a list of 8 numbers in the answer's
+/// text, as every list of bytes is there), and nothing for an account.
+/// Empty: none. Anything else is no checker, and the record is not read:
+/// text is never taken for an id, and 8 ZERO BYTES are none (a record
+/// cannot hold them for a key: they name no code).
+fn read_checker(value: &Value) -> Result<Vec<u8>> {
+    match value {
+        Value::Null => Ok(Vec::new()),
+        Value::Array(bytes) if bytes.len() == 8 => {
+            let id = bytes
+                .iter()
+                .map(|byte| byte.as_u64().and_then(|byte| u8::try_from(byte).ok()))
+                .collect::<Option<Vec<u8>>>()
+                .ok_or_else(|| bad("a checker that is not 8 bytes"))?;
+            if id == [0; 8] {
+                return Err(bad(&format!("a checker of {ZERO_ID}")));
+            }
+            Ok(id)
+        }
+        _ => Err(bad("a checker that is not 8 bytes")),
+    }
+}
+
+/// The record as the service answers it. A key's checker is its 8 bytes;
+/// no name is given to it here ([`name_checkers`] does that, for a page).
 pub fn read_record(value: &Value) -> Result<Record> {
     let mut members = Vec::new();
     for m in list(value, "members") {
-        members.push(Member {
+        let member = Member {
             account: text(m, "account"),
-            key_service: text(m, "keyService"),
+            checker: read_checker(&m["checker"])?,
+            checker_account: None,
             key: unhex(m["key"].as_str().unwrap_or_default())?,
             level: text(m, "level"),
             label: text(m, "label"),
-        });
+        };
+        // A key has both, an account neither: half a key is not shown as anything.
+        if member.checker.is_empty() != member.key.is_empty() {
+            return Err(bad("a key without its checker, or a checker without a key"));
+        }
+        members.push(member);
     }
     Ok(Record {
         account: text(value, "account"),
@@ -331,25 +368,166 @@ pub fn level_number(word: &str) -> Result<u8> {
     }
 }
 
+/// A member's key as the record keeps it: a claim that names the key's
+/// checker BY ID. The 8 bytes of `checker` go into the claim as they are
+/// (the place that held an account's number holds the id, least
+/// significant byte first: `psibase::claimed_code_id` reads them back).
+/// THE LIBRARY'S DEFINITION, and no copy of it: this plugin links the
+/// library already.
+pub use psibase::key_claim;
+
+/// Whether `member` is a NEW key: a key handed in with no checker.
+pub fn is_new_key(member: &Member) -> bool {
+    member.account.is_empty() && member.checker.is_empty() && !member.key.is_empty()
+}
+
+/// EVERY NEW KEY OF `members` IS GIVEN ITS CHECKER: the id of the code
+/// that the default checker account of the key's type holds now, by
+/// `checkers` (the node's list, as the library read it). The rule is the
+/// library's one function for a key that no auth service has stored yet
+/// (`psibase::Checkers::for_key`: the `credentials` and `auth-recover`
+/// plugins form their claims by it). It is called here, and there is no
+/// copy of it.
+///
+/// A KEY THAT CAME WITH A CHECKER STAYS AS IT WAS READ: it is not touched,
+/// whatever the list says of its type (the service takes a key under
+/// other 8 bytes for a new key, and a key moved to the code its checker
+/// account holds now can never be given back the id it had). Where the
+/// list has no checker for a new key, nothing is settled: the words say
+/// why, and no id is made up.
+pub fn settle_new_keys(members: &mut [Member], checkers: &psibase::Checkers) -> Result<()> {
+    let mut settled = Vec::new();
+    for (at, member) in members.iter().enumerate() {
+        if !is_new_key(member) {
+            continue;
+        }
+        let checker = checkers
+            .for_key(&member.key)
+            .map_err(|why| Error::new(format!("a new key cannot be made a member: {why}")))?;
+        settled.push((at, checker));
+    }
+    for (at, checker) in settled {
+        members[at].checker = checker.to_vec();
+    }
+    Ok(())
+}
+
+/// A member as `setRecord` takes it. An account has no key and no checker.
+/// A key has both: its checker is exactly the 8 bytes of an id, handed in
+/// as bytes (a key that stays) or given to it from the node's list before
+/// this ([`settle_new_keys`]: a new key). Anything else is refused here,
+/// in words a person can act on, and nothing is sent.
+///
+/// `checker_account` IS NOT READ HERE, whether it is there or not and
+/// whatever it says: it is a name for showing, a page does not hand it
+/// back, and no id is made of a name.
 pub fn packed_member(member: &Member) -> Result<PackedMember> {
     let level = level_number(&member.level)?;
-    Ok(if member.account.is_empty() {
-        PackedMember {
-            account: None,
-            key: Some(Claim {
-                service: account(&member.key_service)?,
-                rawData: member.key.clone().into(),
-            }),
-            level,
-            label: member.label.clone(),
+    let key = match (
+        member.account.is_empty(),
+        member.checker.is_empty(),
+        member.key.is_empty(),
+    ) {
+        (false, true, true) => None,
+        (false, _, _) => {
+            return Err(Error::new(format!(
+                "{} is listed as an account and as a key: a member is one of the two",
+                member.account
+            )))
         }
-    } else {
-        PackedMember {
-            account: Some(account(&member.account)?),
-            key: None,
-            level,
-            label: member.label.clone(),
+        (true, true, true) => {
+            return Err(Error::new(
+                "a member is an account or a key, and this one is neither",
+            ))
         }
+        (true, true, false) => return Err(Error::new(
+            "a key was listed without its checker: the 8 bytes that name the code that checks it",
+        )),
+        (true, false, true) => return Err(Error::new("a checker was listed without a key")),
+        (true, false, false) => {
+            let checker: [u8; 8] = member.checker.as_slice().try_into().map_err(|_| {
+                Error::new(format!(
+                    "a key's checker is 8 bytes, and this one is {}",
+                    member.checker.len()
+                ))
+            })?;
+            if checker == [0; 8] {
+                return Err(Error::new(format!("a key's checker is {ZERO_ID}")));
+            }
+            Some(key_claim(checker, &member.key))
+        }
+    };
+    Ok(PackedMember {
+        account: match key {
+            Some(_) => None,
+            None => Some(account(&member.account)?),
+        },
+        key,
+        level,
+        label: member.label.clone(),
+    })
+}
+
+// ------------------------------------------------ a key's checker, by name
+//
+// A KEY'S CHECKER IS AN ID: the first 8 bytes of the hash of the code that
+// checks the key's signatures (doc/consensus/claims-build.md, 3.3 and 3.4).
+// It is read, held and handed on as those 8 bytes. An id is no account's
+// number and is never written as a name: the text of 8 arbitrary bytes
+// does not in general read back to the same number.
+//
+// What a person is SHOWN is the account that holds that code now, where
+// one of the chain's checker accounts does. The node lists them
+// (`GET /common/checkers`: an account's number and the id of its code, 16
+// bytes each). The name is looked up there by the id, and is for showing
+// only.
+
+/// The account of `checkers` (the node's list, as the library read it)
+/// that holds the code of the id `checker` now: the first entry with that
+/// id, in the list's order (two accounts may hold the same code). None: no
+/// entry has it (the key is checked by code that no checker account holds
+/// any more), or `checker` is no id (not 8 bytes).
+pub fn checker_account(checkers: &psibase::Checkers, checker: &[u8]) -> Option<AccountNumber> {
+    checkers
+        .entries()
+        .iter()
+        .find(|entry| entry.code_id.as_slice() == checker)
+        .map(|entry| entry.account)
+}
+
+/// Each key of `members` is given the name of the account that holds its
+/// checker's code now (`Member::checker_account`: for showing only); empty
+/// where none does. An account's is empty. Every member has the name
+/// afterwards, as a page is answered it; whatever it came with is gone.
+pub fn name_checkers(members: &mut [Member], checkers: &psibase::Checkers) {
+    for member in members {
+        member.checker_account = Some(
+            checker_account(checkers, &member.checker)
+                .map_or_else(String::new, |account| account.to_string()),
+        );
+    }
+}
+
+/// THE ONE READ OF THE NODE'S LIST OF CHECKERS (`GET /common/checkers`).
+///
+/// The host hands over the bytes of the node's answer and reads nothing
+/// of them (`host::key_checkers`: one request a call, as nobody, nothing
+/// kept). They have ONE reader, the crate `psibase_checker_list`; the
+/// library's `psibase::Checkers::of_bytes`, which this plugin links, is
+/// that reader with the library's types. It is called here, and nothing
+/// else in this plugin reads those bytes.
+///
+/// A call that fails (the node could not be read; a host without the
+/// call) fails this in the call's own words, and an answer the reader
+/// refuses fails it in the reader's: then a record with a key is not
+/// answered, and no key's checker is shown under a guessed name, or as if
+/// no account held its code.
+async fn current_checkers() -> Result<psibase::Checkers> {
+    let answer = host::key_checkers().await?;
+    psibase::Checkers::of_bytes(&answer).map_err(|why| {
+        Error::new(format!(
+            "the node's list of this chain's checkers cannot be read: {why}"
+        ))
     })
 }
 
@@ -768,8 +946,17 @@ pub fn wrap_id(account_name: &str, proposer: &str, actions: &[Act]) -> String {
     hex(&psibase::sha256(&bytes).as_ref()[..12])
 }
 
+/// What is said where an account's record could not be read while its
+/// send was wrapped (`WrapAsk::unread`, `Wrapped::reason`): `why` is the
+/// words that read failed with.
+pub fn record_unread(account_name: &str, why: &str) -> String {
+    format!("{account_name}'s record could not be read: {why}")
+}
+
 /// What the proposer sends instead: one `propose`, the proposer's own.
-/// (An Approve member's proposal carries its approval.)
+/// (An Approve member's proposal carries its approval.) `reason` is the
+/// person's, for the proposal. What could not be read while the send was
+/// wrapped (`ask.unread`) goes with the answer, as `Wrapped::reason`.
 pub fn wrapped(ask: &WrapAsk, reason: &str, lifetime: u32) -> Result<Wrapped> {
     Ok(Wrapped {
         kind: "parent-actions".to_string(),
@@ -784,7 +971,7 @@ pub fn wrapped(ask: &WrapAsk, reason: &str, lifetime: u32) -> Result<Wrapped> {
                 (lifetime != 0).then_some(lifetime),
             )?,
         }],
-        ..Wrapped::default()
+        reason: ask.unread.clone(),
     })
 }
 
@@ -959,7 +1146,20 @@ impl ApiHandler for AuthMulti {
 
     async fn record(&self, account: String) -> Result<Option<Record>> {
         own_view_only()?;
-        record_of(&account).await
+        let Some(mut record) = record_of(&account).await? else {
+            return Ok(None);
+        };
+        // A key's checker is shown by the name of the account that holds
+        // its code now. The node's list is asked only where the record has
+        // a key; where it cannot be read, the record is not shown with a
+        // name missing as if no account held the code.
+        let checkers = if record.members.iter().any(|m| !m.checker.is_empty()) {
+            current_checkers().await?
+        } else {
+            psibase::Checkers::default()
+        };
+        name_checkers(&mut record.members, &checkers);
+        Ok(Some(record))
     }
 
     async fn awaiting(&self, person: String) -> Result<Vec<Proposal>> {
@@ -1136,6 +1336,14 @@ impl ApiHandler for AuthMulti {
     ) -> Result<u64> {
         own_view_only()?;
         let person = signed_in()?;
+        // A NEW KEY (handed in with no checker) is given the id of the
+        // code its type's checker account holds now. The node's list is
+        // asked only where there is one; a key that came with its checker
+        // is taken as it was read.
+        let mut members = members;
+        if members.iter().any(is_new_key) {
+            settle_new_keys(&mut members, &current_checkers().await?)?;
+        }
         let change = Act {
             sender: account.clone(),
             service: api::SERVICE.to_string(),
@@ -1276,7 +1484,15 @@ impl ApiHandler for AuthMulti {
         if let Some(reason) = level_refusal(&level, &account) {
             return Ok(refused(reason));
         }
-        let record = record_of(&account).await.ok().flatten();
+        // The record's numbers, for the person to read. Where the record
+        // COULD NOT BE READ (not: is not shown to this person), the send
+        // still goes by proposal, and the words of the failed read go with
+        // it: to the page (`WrapAsk::unread`), which then shows no number
+        // as if it were the rule, and to the host (`Wrapped::reason`).
+        let (record, unread) = match record_of(&account).await {
+            Ok(record) => (record, String::new()),
+            Err(e) => (None, record_unread(&account, e.text())),
+        };
         // What each action says, its accounts by name: asked of the host for all of them together.
         let headlines = kept::worded_now(|| {
             actions
@@ -1301,6 +1517,7 @@ impl ApiHandler for AuthMulti {
             approvers: record.as_ref().map_or(0, |r| r.approvers),
             level,
             lifetime: record.as_ref().map_or(0, |r| r.lifetime),
+            unread,
         };
         WAITING.with(|w| {
             w.borrow_mut()

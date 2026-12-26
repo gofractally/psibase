@@ -6,11 +6,24 @@ interface api {
     use host:types/types.{error};
     use supervisor:roles/types.{action};
 
-    /// A member as `setRecord` takes it: an account, or a key (its verify service and
-    /// the key as that service reads it). `level` is `view`, `propose` or `approve`.
+    /// A member as `setRecord` takes it: an account, or a key. `level` is `view`,
+    /// `propose` or `approve`.
+    ///
+    /// A KEY'S CHECKER IS BYTES: `checker` is the id of the code that checks the key's
+    /// signatures, EXACTLY 8 BYTES (what a claim for the key names), and `key` is the
+    /// key as that code reads it. An account has neither.
+    ///
+    /// A KEY THAT STAYS in the record is handed in with the 8 bytes that were read with
+    /// it: they are taken as they were read and never replaced. A NEW KEY is handed in
+    /// with NO checker (`none`): no page works out an id. This plugin gives the key the
+    /// id of the code that the checker account of the key's type holds now, from the
+    /// node's list, and refuses in words where that list has no checker for the type.
+    ///
+    /// An id is never handed in as an account's name. Refused: a checker of another
+    /// length, a checker of 8 zero bytes (they name no code), a checker without a key.
     record member {
         account: option<string>,
-        key-service: option<string>,
+        checker: option<list<u8>>,
         key: option<list<u8>>,
         level: string,
         label: string,
@@ -81,15 +94,18 @@ interface api {
         /// record as it is now says what it is now.
         sections: list<section>,
         /// What an approver must be told before approving; empty for most. For a `setRecord` that leaves the
-        /// account public: what public opens.
+        /// account public: what public opens. For an action that changes a record whose present state COULD
+        /// NOT BE READ (the read failed; not: it is not shown): that nothing was compared, and the words the
+        /// read failed with.
         cautions: list<string>,
         /// Words somebody wrote that the action carries (a reason). THEIRS: never the title, never a line.
         quoted: option<string>,
         /// The line another service's own plugin says of its action (the host's `render-action`), where it
         /// says one. THAT SERVICE'S words, never this page's description.
         says: option<string>,
-        /// False: the action changes a record and that record as it is now could not be read (it is not shown
-        /// to whoever is signed in), so no line says what differs.
+        /// False: the action changes a record and that record as it is now was not there to compare with, so
+        /// no line says what differs: it is not shown to whoever is signed in, or it could not be read (then a
+        /// caution says so, and why).
         compared: bool,
     }
 

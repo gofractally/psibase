@@ -1,8 +1,15 @@
 //! What the plugin decides and packs, with no host in it: the tests ask
 //! these directly (`tests/logic.rs` includes this file).
 
-use psibase::{AccountNumber, Action, Claim, MethodNumber};
+use psibase::{AccountNumber, Action, Checkers, Claim, CodeId, MethodNumber};
 use serde_json::Value;
+
+/// A member's key as the record keeps it: a claim that names the key's checker BY ID. The 8 bytes go into
+/// the claim as they are (the place that held an account's number holds the id, least significant byte
+/// first: `psibase::claimed_code_id` reads them back). An id is no account's number, and none is made
+/// from a name anywhere in this plugin. THE LIBRARY'S DEFINITION, and no copy of it: this plugin links the
+/// library already.
+pub use psibase::key_claim;
 
 /// One action: who sends it, the service, the method, the packed arguments.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,15 +29,62 @@ pub struct PackedMember {
     pub label: String,
 }
 
-/// A member as a page names one.
+/// A member as a page names one: an account, or a key.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewMember {
     pub account: Option<String>,
-    /// The verify service and the key as that service reads it.
-    pub key: Option<(String, Vec<u8>)>,
+    /// A key's checker: the id of the code that checks its signatures.
+    ///
+    /// 8 BYTES: A KEY THAT STAYS. The page read the id with the key in the record and hands both back.
+    /// It is taken as it was read, exactly 8 bytes (`set_record_proposal`), and is never replaced: not
+    /// by the id of the code a checker account holds now.
+    ///
+    /// NONE, WITH A KEY: A NEW KEY. No page works out an id. The plugin gives the key the id of the code
+    /// that the checker account of the key's type holds now (`settle_new_keys`), before anything is
+    /// packed.
+    pub checker: Option<Vec<u8>>,
+    /// The key as that code reads it.
+    pub key: Option<Vec<u8>>,
     pub level: String,
     pub label: String,
 }
+
+/// Whether `member` is a NEW key: a key handed in with no checker.
+pub fn is_new_key(member: &NewMember) -> bool {
+    member.account.is_none()
+        && member.checker.is_none()
+        && member.key.as_ref().is_some_and(|key| !key.is_empty())
+}
+
+/// EVERY NEW KEY OF `members` IS GIVEN ITS CHECKER: the id of the code that the default checker account
+/// of the key's type holds now, by `checkers` (the node's list, `GET /common/checkers`, as the library
+/// read it). The rule is the library's one function for a key that no auth service has stored yet
+/// (`psibase::Checkers::for_key`: the `credentials` and `auth-recover` plugins form their claims by it);
+/// it is called here, and there is no copy of it.
+///
+/// A key that came with a checker is not touched, whatever the list says of its type. Where the list has
+/// no checker for a new key, nothing is settled: the words say why, and no id is made up.
+pub fn settle_new_keys(members: &mut [NewMember], checkers: &Checkers) -> Result<(), String> {
+    let mut settled = Vec::new();
+    for (at, member) in members.iter().enumerate() {
+        if !is_new_key(member) {
+            continue;
+        }
+        let key = member.key.as_deref().unwrap_or_default();
+        let checker = checkers
+            .for_key(key)
+            .map_err(|why| format!("A new key cannot be made a member: {why}."))?;
+        settled.push((at, checker));
+    }
+    for (at, checker) in settled {
+        members[at].checker = Some(checker.to_vec());
+    }
+    Ok(())
+}
+
+/// What is said of an id of 8 zero bytes: in a claim they mean "no code", so no key is checked by them.
+/// The node's list is refused for such an entry by its reader in the same words.
+pub const ZERO_ID: &str = "8 zero bytes, which name no code";
 
 pub const SERVICE_NAME: &str = "auth-multi";
 
@@ -256,8 +310,8 @@ pub fn set_record_proposal(
     for member in members {
         let level = level_number(&member.level)
             .ok_or_else(|| format!("{:?} is not a level", member.level))?;
-        packed.push(match (&member.account, &member.key) {
-            (Some(name), None) => PackedMember {
+        packed.push(match (&member.account, &member.checker, &member.key) {
+            (Some(name), None, None) => PackedMember {
                 account: Some(
                     account_number(name).ok_or_else(|| format!("{name:?} is not an account"))?,
                 ),
@@ -265,16 +319,32 @@ pub fn set_record_proposal(
                 level,
                 label: member.label.clone(),
             },
-            (None, Some((service, key))) => PackedMember {
-                account: None,
-                key: Some(Claim {
-                    service: account_number(service)
-                        .ok_or_else(|| format!("{service:?} is not an account"))?,
-                    rawData: key.clone().into(),
-                }),
-                level,
-                label: member.label.clone(),
-            },
+            // A KEY: with its checker, which is the 8 bytes of an id and nothing else.
+            (None, Some(checker), Some(key)) => {
+                let checker: CodeId = checker.as_slice().try_into().map_err(|_| {
+                    format!("A key's checker is 8 bytes; this one is {}.", checker.len())
+                })?;
+                if checker == [0; 8] {
+                    return Err(format!("A key's checker is {ZERO_ID}."));
+                }
+                if key.is_empty() {
+                    return Err("A member's key is empty.".to_string());
+                }
+                PackedMember {
+                    account: None,
+                    key: Some(key_claim(checker, key)),
+                    level,
+                    label: member.label.clone(),
+                }
+            }
+            // (A new key has its checker by now: `settle_new_keys`. One that reaches this has none.)
+            (None, None, Some(_)) => {
+                return Err(
+                    "A key needs its checker: the 8 bytes that name the code that checks it."
+                        .to_string(),
+                )
+            }
+            (None, Some(_), None) => return Err("A checker was given without a key.".to_string()),
             _ => return Err("A member is a key or an account, one of the two.".to_string()),
         });
     }
@@ -401,21 +471,139 @@ pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// The members of a record that are keys: (verify service, key).
-pub fn key_members(record: &Value) -> Vec<(String, Vec<u8>)> {
-    record["members"]
+/// A key's checker as the query service answers it: the id of the code that checks the key, its 8 bytes
+/// (a list of 8 numbers in the answer's text, as every list of bytes is there). Anything else is refused,
+/// in words: nothing, text (text is never taken for an id), a list of another length, a number that is
+/// no byte; and 8 ZERO BYTES, which a record cannot hold for a key (they name no code).
+pub fn checker_of(value: &Value) -> Result<CodeId, String> {
+    let not_8 = || "its checker is not 8 bytes".to_string();
+    let bytes = value.as_array().ok_or_else(not_8)?;
+    let mut id = [0u8; 8];
+    if bytes.len() != id.len() {
+        return Err(not_8());
+    }
+    for (byte, said) in id.iter_mut().zip(bytes) {
+        *byte = said
+            .as_u64()
+            .and_then(|said| u8::try_from(said).ok())
+            .ok_or_else(not_8)?;
+    }
+    if id == [0; 8] {
+        return Err(format!("its checker is {ZERO_ID}"));
+    }
+    Ok(id)
+}
+
+/// A member's key as the query service answers it, if the member is a key: (its checker's id, its
+/// bytes). `Ok(None)`: an account (no checker and no key). Anything else is no member that can be read,
+/// and the words say what is wrong with it: half a key, a checker that is no id, a key that is no bytes.
+pub fn member_key(member: &Value) -> Result<Option<(CodeId, Vec<u8>)>, String> {
+    let key = match &member["key"] {
+        Value::Null => "",
+        Value::String(key) => key.as_str(),
+        _ => return Err("its key is not bytes".to_string()),
+    };
+    match (&member["checker"], key.is_empty()) {
+        (Value::Null, true) => Ok(None),
+        (Value::Null, false) => Err("it is a key without its checker".to_string()),
+        (_, true) => Err("it has a checker and no key".to_string()),
+        (checker, false) => Ok(Some((
+            checker_of(checker)?,
+            unhex(key).ok_or_else(|| "its key is not bytes".to_string())?,
+        ))),
+    }
+}
+
+/// The members of a record that are keys and may approve: (the checker's id, the key).
+///
+/// A MEMBER THAT CANNOT BE READ IS NOT SKIPPED. A key that is left out is a key this device is then
+/// thought not to hold, and the send goes by proposal as if that had been looked at. The record is
+/// refused whole instead, and the words say which member (counted from 1, in the record's order) and
+/// what is wrong with it.
+pub fn key_members(record: &Value) -> Result<Vec<(CodeId, Vec<u8>)>, String> {
+    let mut keys = Vec::new();
+    for (at, member) in record["members"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|m| m["level"] == "approve")
-        .filter_map(|m| {
-            Some((
-                m["keyService"].as_str()?.to_string(),
-                unhex(m["key"].as_str()?)?,
-            ))
-        })
-        .filter(|(service, key)| !service.is_empty() && !key.is_empty())
-        .collect()
+        .enumerate()
+    {
+        let said = |why: String| format!("member {}: {why}", at + 1);
+        match member["level"].as_str() {
+            Some("approve") => {}
+            // Whoever may not approve is no key to sign with, whatever it is.
+            Some(level) if level_number(level).is_some() => continue,
+            _ => return Err(said("its level cannot be read".to_string())),
+        }
+        if let Some(key) = member_key(member).map_err(said)? {
+            keys.push(key);
+        }
+    }
+    Ok(keys)
+}
+
+/// What `wrap` refuses with where the send goes by proposal and no account is there to make it. Where
+/// something of the account's own keys could not be read (`unread`, of `own_keys`), that is said too: the
+/// person may be at the bottom with a device that holds the keys.
+pub fn nobody_proposes(account: &str, unread: Option<&str>) -> String {
+    let said = format!("{account} sends by proposal, and nobody is there to propose it.");
+    match unread {
+        Some(unread) => format!("{said} ({unread}.)"),
+        None => said,
+    }
+}
+
+/// What `wrap` does about the account's own keys.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OwnKeys {
+    /// This device holds enough of them: the send ends here, signed with at least `needed` of `keys`.
+    Sign {
+        keys: Vec<(CodeId, Vec<u8>)>,
+        needed: u8,
+    },
+    /// By proposal. `unread` is none where everything was read and the keys are not enough (the record
+    /// has too few, or this device holds too few). Otherwise it says WHAT COULD NOT BE READ, in the
+    /// words it failed with: the send still goes by proposal, and those words go with it.
+    Propose { unread: Option<String> },
+}
+
+/// Whether what `account` sends is signed with its own keys or goes by proposal.
+///
+/// `record`: the account's record as the query service answered it, or the words the read failed with.
+/// `vault_holds`: how many of the keys it is handed this device holds, or the words that read failed
+/// with; it is asked only where the record has enough keys.
+///
+/// NOTHING THAT FAILED IS TAKEN FOR AN ANSWER. A record that was not read is not a record without keys,
+/// a member that cannot be read is not a member that is no key, and a vault that did not answer is not a
+/// vault that holds none. Each of them still ends in a proposal (the person can go on), and each is said.
+pub fn own_keys(
+    account: &str,
+    record: Result<&Value, &str>,
+    actions: &[Act],
+    vault_holds: impl FnOnce(&[(CodeId, Vec<u8>)]) -> Result<u8, String>,
+) -> OwnKeys {
+    let unread = |what: &str, why: &str| OwnKeys::Propose {
+        unread: Some(format!(
+            "{account} sends by proposal here: {what} could not be read ({why})"
+        )),
+    };
+    let record = match record {
+        Ok(record) => record,
+        Err(why) => return unread("its record", why),
+    };
+    let keys = match key_members(record) {
+        Ok(keys) => keys,
+        Err(why) => return unread("its record", &why),
+    };
+    let needed = needed_for(record, actions);
+    if needed == 0 || keys.len() < needed as usize {
+        return OwnKeys::Propose { unread: None };
+    }
+    match vault_holds(&keys) {
+        Ok(held) if held >= needed => OwnKeys::Sign { keys, needed },
+        Ok(_) => OwnKeys::Propose { unread: None },
+        Err(why) => unread("which of its keys this device holds", &why),
+    }
 }
 
 /// What `working(account, hash)` is asked with: 64 hex digits of
@@ -670,12 +858,13 @@ pub fn duration_words(seconds: u32) -> String {
     }
 }
 
-/// Who a member is: an account, a key (its verify service and the key as that service reads it), or what the
-/// service would refuse (both, or neither).
+/// Who a member is: an account, a key (the id of its checker's code and the key as that code reads it), or
+/// what the service would refuse (both, or neither). A key is the same member only under the same id: the
+/// same bytes under another checker's id are another key to the service, and are told as one here.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Who {
     pub account: Option<String>,
-    pub key: Option<(String, Vec<u8>)>,
+    pub key: Option<(CodeId, Vec<u8>)>,
 }
 
 impl Who {
@@ -722,7 +911,7 @@ pub struct RecordNow {
 }
 
 /// The fields `record_now` reads: what the plugin asks the query service for.
-pub const RECORD_NOW_FIELDS: &str = "members { account keyService key level label } membersHidden definedBy approvalsNeeded approvers public controlNeeded lifetime";
+pub const RECORD_NOW_FIELDS: &str = "members { account checker key level label } membersHidden definedBy approvalsNeeded approvers public controlNeeded lifetime";
 
 /// The record of `account` as the query service gave it (`RECORD_NOW_FIELDS`). None where it is not whole: no
 /// answer, the people hidden from whoever asks, a member or a number that cannot be read. Nothing is compared
@@ -737,11 +926,9 @@ pub fn record_now(account: &str, record: &Value) -> Option<RecordNow> {
         .as_array()?
         .iter()
         .map(|member| {
-            let key = match (text(&member["keyService"]), member["key"].as_str()) {
-                (Some(service), Some(key)) => Some((service, unhex(key)?)),
-                (None, None) | (None, Some("")) => None,
-                _ => return None,
-            };
+            // A key: its checker's 8 bytes and its bytes, both. An account: neither. Half a key, or a
+            // checker that is not the 8 bytes of an id, and the record is not whole.
+            let key = member_key(member).ok()?;
             let who = Who {
                 account: text(&member["account"]),
                 key,
@@ -837,6 +1024,28 @@ pub const TAKEN_OUT: &str = "Taken out";
 /// Who names the members where no service does.
 pub const OWN_LIST: &str = "Its own list";
 
+/// THE RECORD AN ACTION IS COMPARED WITH, from what the query service was asked for it: `answer` is the
+/// `record` of its answer (`RECORD_NOW_FIELDS`), or the words the read failed with.
+///
+/// The record, where it was answered whole. Else none, and nothing is compared (`Described::compared`). Of
+/// the reasons for none, ONE IS A FAILURE and is said: the read itself failed. Its words come back beside,
+/// as a caution for whoever approves. A record that is not shown to this person is no failure, and nothing
+/// is said of it here.
+pub fn record_to_compare(
+    account: &str,
+    answer: Result<&Value, &str>,
+) -> (Option<RecordNow>, Option<String>) {
+    match answer {
+        Ok(record) => (record_now(account, record), None),
+        Err(why) => (
+            None,
+            Some(format!(
+                "{account}'s record as it is now could not be read ({why}): what this would change is not compared with it."
+            )),
+        ),
+    }
+}
+
 /// The account whose record an action of this service changes, and so is compared with; none: no record is.
 pub fn compared_account(act: &Act) -> Option<String> {
     if act.service != SERVICE_NAME {
@@ -868,7 +1077,7 @@ fn person_of(member: &PackedMember) -> Person {
             key: member
                 .key
                 .as_ref()
-                .map(|key| (key.service.to_string(), key.rawData.to_vec())),
+                .map(|key| (psibase::claimed_code_id(key), key.rawData.to_vec())),
         },
         level: member.level,
         label: member.label.clone(),

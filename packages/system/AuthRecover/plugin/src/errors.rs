@@ -7,4 +7,8 @@ pub enum ErrorType<'a> {
     JsonDecodeError(String),
     #[error("Invalid account name: {0}")]
     InvalidAccountName(&'a str),
+    #[error("The node's list of this chain's checkers cannot be read: {0}")]
+    CheckersNotRead(String),
+    #[error("No claim can be made for the key: {0}")]
+    NoChecker(String),
 }
