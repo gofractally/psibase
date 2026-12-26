@@ -4,9 +4,9 @@
 //! code entries of each account a block wrote, what it does when a row of
 //! its own tree is damaged, what the end of a block looks at and costs, the
 //! order it takes the accounts in, what a node has that was brought to a
-//! state by state deltas and what a node has that left a fork, that the
-//! numbers whose primary is 0 are no account, and that a block whose header
-//! has no root is not taken.
+//! state by state deltas or by a snapshot, what a node has that left a
+//! fork, that the numbers whose primary is 0 are no account, and that a
+//! block whose header has no root is not taken.
 //!
 //! The chain: a first block whose one service is a `transact` with the
 //! privilege that puts and removes the rows of the `native` database a
@@ -33,14 +33,16 @@ mod common;
 use common::Scratch;
 use psibase::deployments::{Deployment, Proof};
 use psibase::{
-    sha256, AccountNumber, Action, BlockTime, Checksum256, Claim, CodeEntriesRow, CodeEntry,
+    sha256, AccountNumber, Action, Block, BlockTime, Checksum256, Claim, CodeEntriesRow, CodeEntry,
     CodeRow, DbId, GenesisActionData, GenesisService, SignedBlock, SignedTransaction,
     StateChecksum, StateSignature, StatusRow, Tapos, Transaction,
 };
 use psinode_native::block_context::BlockContext;
 use psinode_native::db::{Database, SharedDatabase};
 use psinode_native::deployments::{work, Proved, Work};
-use psinode_native::fork_db::{ForkDb, ForkError};
+use psinode_native::fork_db::{
+    build_state_checksum, ForkDb, ForkError, SnapshotPart, SnapshotSender,
+};
 use psinode_native::state_delta::{self, Record};
 use psinode_native::state_delta_merge;
 use psinode_native::state_deltas::{self, StateDeltas};
@@ -2874,6 +2876,197 @@ fn a_node_that_leaves_a_fork_has_the_tree_of_the_fork_it_is_on() {
     check(&c, &sixth, "a block on the longer fork");
     assert!(c.native() == b.native());
     assert_eq!(c.db.store_failed(), None);
+}
+
+// ── A tree that came by a snapshot ──────────────────────────────────────────
+
+/// A node that has state deltas, as the producer of [`served`] has. What
+/// the producers of such a chain sign of a state names the state delta of
+/// the state's block, and a node that has state deltas takes no snapshot
+/// whose signed checksum does not.
+fn with_deltas(name: &str) -> Node {
+    let node = Node::new(name);
+    let deltas = StateDeltas::new(node.shared.share(), None).unwrap();
+    *node.system_context.state_deltas.borrow_mut() = Some(Rc::new(deltas));
+    node
+}
+
+/// What a node gives of its head to a node that joins by a snapshot.
+#[derive(Clone)]
+struct Sent {
+    /// The block the state is of: the sender's head.
+    head: Checksum256,
+    /// Each block of its block log from the chain's first, the header
+    /// alone.
+    headers: Vec<SignedBlock>,
+    /// The state of its head, as the sender of a snapshot gives it.
+    parts: Vec<SnapshotPart>,
+    /// What the producers sign of that state: its checksum, with what
+    /// names the state delta of its block.
+    hash: StateChecksum,
+}
+
+fn sent(source: &Node) -> Sent {
+    let head = source.head();
+    let headers = (2..=source.db.get_head_state().block_num())
+        .map(|number| {
+            let stored = source.db.get_block_by_num(number).unwrap();
+            let stored = stored.unwrap_or_else(|| panic!("the sender has no block {number}"));
+            SignedBlock {
+                block: Block::header_only(stored.block.block.header.clone()),
+                signature: stored.block.signature.clone(),
+                auxConsensusData: stored.block.auxConsensusData.clone(),
+            }
+        })
+        .collect();
+    let revision = source.db.get_head_revision();
+    let mut sender = SnapshotSender::new(&source.system_context, revision.clone());
+    let mut parts = Vec::new();
+    while let Some(part) = sender.next().unwrap() {
+        parts.push(part);
+    }
+    let hash = build_state_checksum(&source.system_context, &revision)
+        .unwrap()
+        .with_head_delta(source.db.head_delta_of(&head).unwrap());
+    Sent {
+        head,
+        headers,
+        parts,
+        hash,
+    }
+}
+
+/// A new node is given what was [`sent`], as a node takes it from a peer:
+/// the headers through its light check, the parts through the loader, and
+/// then the snapshot is applied with the signed checksum and the one
+/// producer's signature. The node, and what applying the snapshot gave.
+///
+/// (The check of the header that ends a change of the producers belongs
+/// to the consensus algorithm, above the fork database. Here it answers
+/// what the algorithm of this chain answers for a producer that has no
+/// key: the block the header commits.)
+fn takes(name: &str, sent: &Sent) -> (Node, Result<Option<Checksum256>, ForkError>) {
+    let mut node = with_deltas(name);
+    let mut validator = Box::new(node.db.light_validate().unwrap());
+    for header in &sent.headers {
+        let number = header.block.header.blockNum;
+        if let Err(error) = node.db.push_light_header(
+            &mut validator,
+            header,
+            &psio::to_pssz(header),
+            &mut |_, _, info, _| Ok(info.header.commitNum),
+        ) {
+            panic!("the header of block {number}: {error}");
+        }
+    }
+    let mut loader = node.db.start_snapshot(validator, &sent.head);
+    for part in &sent.parts {
+        let rows = part
+            .rows
+            .iter()
+            .map(|(key, value)| (key.as_slice(), value.as_slice()));
+        node.db
+            .add_to_snapshot(
+                &mut loader,
+                part.db as u32,
+                part.low.clone(),
+                part.high.clone(),
+                rows,
+            )
+            .unwrap();
+    }
+    let taken = node
+        .db
+        .apply_snapshot(loader, &sent.hash, &[a_state_signature()]);
+    (node, taken)
+}
+
+/// A NODE THAT JOINED BY A SNAPSHOT HAS THE TREE ROW FOR ROW, AND ENDS THE
+/// NEXT BLOCK WITH ITS ROOT. The rows of the tree travel in a snapshot as
+/// any row of `native` does. Where a snapshot is applied two rows are
+/// read first, the status row and the root row, which must name the root
+/// of the head's header; the forks and the leaves are not walked. What
+/// holds them is the checksum of the whole state that the producers
+/// signed.
+///
+/// A node that ran the blocks 2 to 4 of [`served`] gives what a sender
+/// gives: the headers of its block log, the parts of the state of its
+/// head from the sender of a snapshot, and the checksum it computes of
+/// that state. The state has the fork of `LOW` and `HIGH`. A new node
+/// takes them through its light check, the loader and `apply_snapshot`.
+/// Its state is then the producer's at block 4 row for row, and its rows
+/// of table 33 are the tree its own code rows give, with the root of
+/// block 4's header. It is sent the blocks 5 to 8 and runs them on the
+/// rows that came: block 5 changes bob's leaf under forks that came and
+/// removes two leaves, and with them the fork of the two; block 7 makes
+/// that fork again and changes the leaf beside it, which came; block 8
+/// removes it. Each is taken with the root of its header.
+///
+/// The same snapshot with one byte changed in the row of that fork (in
+/// the hash by which it names its left child) is refused, for the
+/// checksum, as what a peer sent: it is not the store's failure, and the
+/// node is as it was, at no block and with no row.
+#[test]
+fn a_node_joined_by_a_snapshot_has_the_tree_and_ends_the_next_block_with_its_root() {
+    const AT: usize = 2;
+    let served = served("snapshot-served");
+    let block = &served.blocks[AT];
+    let mut source = with_deltas("snapshot-source");
+    for given in &served.blocks[..=AT] {
+        assert_eq!(source.receive(given), Ok(Some(id_of(given))));
+    }
+    assert!(source.native() == served.natives[AT]);
+    let sent = sent(&source);
+    assert_eq!(sent.head, id_of(block));
+    assert_eq!(
+        sent.hash.headDelta,
+        Some(state_delta::reference(&served.deltas[AT])),
+        "what is signed names the delta of block 4"
+    );
+    // What travels of the tree: every row of table 33 of that state, the
+    // fork of the two among them.
+    let fork = node_key(63, LOW);
+    let travelled: Table = sent
+        .parts
+        .iter()
+        .filter(|part| part.db == DbId::Native)
+        .flat_map(|part| part.rows.iter().cloned())
+        .collect();
+    assert_eq!(table(&travelled), table(&served.natives[AT]));
+    assert!(travelled.contains_key(&fork));
+
+    let (node, taken) = takes("snapshot-joined", &sent);
+    assert_eq!(taken, Ok(Some(id_of(block))), "the snapshot");
+    came(
+        &node.native(),
+        block,
+        &served.natives[AT],
+        "after the snapshot",
+    );
+    runs_the_blocks_after(node, &served, AT, "joined by a snapshot");
+
+    // One byte of the fork's row is another.
+    let mut changed = sent.clone();
+    let row = changed
+        .parts
+        .iter_mut()
+        .flat_map(|part| part.rows.iter_mut())
+        .find(|row| row.0 == fork)
+        .expect("the fork's row");
+    assert_eq!(row.1.len(), 82);
+    row.1[40] ^= 1;
+    let (node, taken) = takes("snapshot-changed", &changed);
+    let Err(ForkError::Other(error)) = taken else {
+        panic!("a snapshot with a changed row of the tree: {taken:?}");
+    };
+    assert!(
+        error.to_string().contains("State checksum does not match"),
+        "{error}"
+    );
+    assert!(matches!(error, Error::Other(_)), "{error:?}");
+    assert_eq!(node.db.store_failed(), None);
+    assert_eq!(node.db.get_head_state().block_num(), 1);
+    assert!(node.native().is_empty());
 }
 
 // ── The numbers that are no account ─────────────────────────────────────────
