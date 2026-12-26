@@ -853,6 +853,7 @@ dependencies = [
  "psibase_client_plugin",
  "psibase_vault",
  "psio",
+ "psio-pql-macros",
  "reqwest",
  "ring",
  "rpassword",
@@ -4073,6 +4074,16 @@ name = "psio-macros"
 version = "0.1.0"
 dependencies = [
  "proc-macro2",
+ "quote",
+ "syn 1.0.109",
+]
+
+[[package]]
+name = "psio-pql-macros"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "psio",
  "quote",
  "syn 1.0.109",
 ]
