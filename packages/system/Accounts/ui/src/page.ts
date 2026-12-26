@@ -81,6 +81,7 @@ import {
     type TrustedApp,
     why,
 } from "./hooks";
+import { fingerprintWords } from "../../../../shared-ui/lib/fingerprint.ts";
 
 export const TABS = ["profile", "security", "services"] as const;
 export type Tab = (typeof TABS)[number];
@@ -89,8 +90,8 @@ const TAB_NAME: Record<Tab, string> = { profile: "Profile", security: "Security"
 /** A size for a person: "512 bytes", "47.1 KB", "2.4 MB". */
 export const sizeWords = (bytes: number): string =>
     bytes < 1024 ? `${bytes} ${bytes === 1 ? "byte" : "bytes"}` : bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
-/** A fingerprint as it is read aloud and compared: in fours. */
-export const fingerprintWords = (hex: string): string => hex.replace(/(.{4})(?=.)/g, "$1 ");
+/** A fingerprint as it is read aloud and compared: in fours. The pages' one function for it (packages/shared-ui/lib/fingerprint.ts). */
+export { fingerprintWords };
 /** A name as the network writes one, whatever was typed: small letters, digits and hyphens. */
 export const cleanName = (typed: string): string =>
     typed
