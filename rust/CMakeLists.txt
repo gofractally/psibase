@@ -134,11 +134,12 @@ add_test(
 # Exit 3 is "not a git checkout": shown as skipped, never as passed.
 set_tests_properties(no-home-paths no-home-paths-unit PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 3)
 
-# No Rust service or plugin under packages/ or apps/ names the node's kvOpen,
-# kvOpenAt or kvClose as code: a database handle is opened through the
-# library's KvHandle, which closes it when it is dropped
-# (gofractally/psibase#2725). Reads the tracked sources, so it needs no
-# build. -unit is the reader's own cases.
+# No Rust source outside the library and the node names the node's calls
+# that give or close a database handle, or the library's ways to a bare one,
+# as code or as a link_name: a handle is opened through the library's
+# KvHandle, which closes it when it is dropped (gofractally/psibase#2725;
+# the names and the folders left out are in the script). Reads the tracked
+# sources, so it needs no build. -unit is the reader's own cases.
 add_test(
     NAME service-handles-close
     COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/check-service-handles.py ${CMAKE_SOURCE_DIR}
