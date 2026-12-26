@@ -15,10 +15,11 @@ five vector files beside it:
     claim_vectors.py --check [DIRECTORY]
 
 The first writes the five files into OUTPUT_DIRECTORY. The second WRITES NOTHING: it makes the
-five in memory and compares each with the file of that name in DIRECTORY (without one: the
-folder this script is in, where the committed files are), names every file that differs or is
-not there, and ends with status 1 where there is one. It is what holds this script to the
-files beside it: a change to the script that changes a file, or a file changed by hand, fails.
+five in memory and compares each, byte for byte, with the file of that name in DIRECTORY
+(without one: the folder this script is in, where the committed files are), names every file
+that differs or is not there, and ends with status 1 where there is one. It is what holds
+this script to the files beside it: a change to the script that changes a file, or a file
+changed by hand (its line endings too), fails.
 
 It packs the few records it needs by itself (it imports neither node's library), so that the
 files are a third reading of the rules, not a copy of one implementation.
@@ -1545,12 +1546,17 @@ def files():
 
 
 def differing(directory):
-    """The names of the files in `directory` that are not what this script writes."""
+    """The names of the files in `directory` that are not what this script writes.
+
+    BYTES are compared, not text: a file read as text has its line endings made one, so a
+    copy with CR before each LF read as the same, and a byte that is no text ended the
+    check with a traceback and no name.
+    """
     names = []
     for name, text in files():
         try:
-            with open(os.path.join(directory, name)) as f:
-                same = f.read() == text
+            with open(os.path.join(directory, name), "rb") as f:
+                same = f.read() == text.encode()
         except OSError:
             same = False
         if not same:
@@ -1577,9 +1583,10 @@ def main():
             sys.exit(1)
         sys.stderr.write("the five files in %s are what this script writes\n" % beside)
         return
+    # (written as the bytes the check compares: no platform's line ending is put in)
     for name, text in files():
-        with open(os.path.join(arguments[0], name), "w") as f:
-            f.write(text)
+        with open(os.path.join(arguments[0], name), "wb") as f:
+            f.write(text.encode())
 
 
 if __name__ == "__main__":
