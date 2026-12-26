@@ -87,26 +87,26 @@
 //! who paid for its send.
 //!
 //! Approvals of a proposal: over distinct Approve members that are
-//! accounts, and NO TWO OF THEM BY THE SAME ONE KEY. AN APPROVAL CARRIES
-//! EXACTLY THE KEYS THAT MADE THE APPROVER'S AUTHORIZATION, never a key
-//! that added nothing (`approval_keys`):
+//! accounts, and NO TWO OF THEM BY THE SAME ONE KEY. An approval is kept
+//! with keys (`approval_keys`, which says each case and their order):
 //!
-//! - of the keys of its transaction, those the approver's own auth
-//!   service takes for it. A key made for the purpose, and any bytes
-//!   claimed under code that accepts everything, add nothing. (The
-//!   transaction carries at most `MAX_CLAIMS` claims, or the approval is
-//!   refused.)
-//! - given by a member that is itself an account of this service, by a
-//!   proposal of its own: the keys of the approvals that passed THAT
-//!   proposal, however deep. A key that is one member's and also the key
-//!   of the approver inside a member team is one approval.
+//! - while this service runs a proposal of the approver's own (a member
+//!   that is itself an account of this service): the keys of the
+//!   approvals that passed THAT proposal, however deep. A key that is
+//!   one member's and also the key of the approver inside a member team
+//!   is one approval.
+//! - where the approver sends one of the transaction's actions: of the
+//!   transaction's keys, every key its own auth service takes alone for
+//!   it; if it takes none alone, one set it takes together of which no
+//!   key can be left out. A key made for the purpose, and any bytes
+//!   claimed under code that accepts everything, add nothing.
 //!
-//! An approval that no key made (its sender needs none) carries none and
-//! counts alone. NOT CLOSED YET: an approval that reaches this service
-//! neither in a transaction of the approver's own nor by a proposal of its
-//! own (a service acts for the account, as staged-tx does;
-//! `transact::runAs` by an account that stands behind it) carries every
-//! key of the transaction that runs it, whoever's they are, as before.
+//! An approval kept with no key counts alone: no claim was read, or its
+//! approver's auth service needs none or takes none. A transaction of
+//! more than `MAX_CLAIMS` claims: refused. NOT CLOSED YET: where the
+//! approver sends none of the transaction's actions (a service acts for
+//! it, as staged-tx does; `transact::runAs`), the approval carries every
+//! key of that transaction, whoever's they are.
 //!
 //! A MEMBER'S KEY IS A CLAIM BY THE ID OF ITS CHECKER'S CODE
 //! (doc/consensus/claims-build.md, 3.3), in the action and in the record
@@ -451,8 +451,8 @@ impl MemberSet {
 
     /// How many approvals `proposal` has that count now: of Approve
     /// members that are accounts, each once, and no two of them by the
-    /// same one key. (An approval that carries no key was made by no key,
-    /// and counts alone: `Approval::keys`.)
+    /// same one key. (An approval that is kept with no key counts alone,
+    /// whatever made it: `Approval::keys`.)
     pub fn approvals_of(&self, proposal: &tables::Proposal) -> usize {
         let mut free = 0;
         let mut keyed: Vec<&Vec<u64>> = Vec::new();
@@ -689,13 +689,13 @@ pub mod tables {
         pub member: AccountNumber,
         /// Block time, seconds.
         pub when: u32,
-        /// THE KEYS THAT MADE THIS APPROVAL, as numbers (`claim_number`,
+        /// THE KEYS THIS APPROVAL IS KEPT WITH, as numbers (`claim_number`,
         /// over the key alone, in its one form): what keeps one key from
-        /// counting twice. Those of its transaction's keys that are the member's own
-        /// by its auth service, or, given by running a proposal of the
-        /// member's own, the keys behind that proposal (`approval_keys`,
-        /// which also says what is not held to this yet). Empty: no key
-        /// made it, and it counts alone.
+        /// counting twice. Of its transaction's keys those its member's own
+        /// auth service takes, or, given while a proposal of the member's
+        /// own is run, the keys behind that proposal (`approval_keys`,
+        /// which says each case, and what is not held to this yet). Empty:
+        /// it counts alone, whatever made it.
         pub keys: Vec<u64>,
     }
 
@@ -992,7 +992,7 @@ pub mod read {
     /// The members of `record`'s account: the stored ones, or the
     /// definer's answer, read to `MAX_DEFINED` members. A definer's
     /// answer is taken as it is; counts that cannot be met are never met,
-    /// and an answer that holds one key twice is met by no claims
+    /// and a key that an answer holds twice counts once, for one member
     /// (`claims_meet`).
     pub fn set_of(record: &Record) -> MemberSet {
         match record.definer {
@@ -1277,47 +1277,47 @@ pub mod service {
         transact::Wrapper::call().getTransaction().claims
     }
 
-    /// THE KEYS AN APPROVAL OF `sender` CARRIES (`Approval::keys`), given
-    /// by the action `method` that runs now: EXACTLY THE KEYS THAT MADE THE
-    /// SENDER'S AUTHORIZATION, never a key that added nothing.
+    /// THE KEYS AN APPROVAL OF `sender` IS KEPT WITH (`Approval::keys`),
+    /// given by the action `method` that runs now. Decided in this order:
     ///
-    /// - GIVEN BY RUNNING A PROPOSAL OF THE SENDER'S OWN (a member that is
-    ///   an account of this service approves, or proposes, by a proposal of
-    ///   its own): the keys behind THAT proposal (`Running::keys`). So the
-    ///   keys go through a member team, however deep: a key that is one
-    ///   member's and also the key of the approver inside a member team is
-    ///   one approval.
-    /// - GIVEN IN A TRANSACTION OF THE SENDER'S OWN (the sender of one of
-    ///   its actions, so its auth service answered for these claims): THE
-    ///   TRANSACTION'S KEYS, AS FAR AS THE SENDER'S AUTH SERVICE TAKES THEM
-    ///   FOR IT. It is asked about this action for the sender, as the
-    ///   direct path asks about a member:
-    ///   - with no claim. Taken so, the sender needs no key, and no key is
-    ///     carried;
-    ///   - key by key, with one key's claims alone. The keys it takes are
-    ///     the sender's, and are carried;
-    ///   - if it takes none alone, with all of them (a sender that needs
-    ///     several keys together). Taken so, each key is left out in turn,
-    ///     and stays out where the rest are still taken: what is carried
-    ///     is needed, every key of it.
+    /// 1. THIS SERVICE IS RUNNING A PROPOSAL OF THE SENDER'S OWN (the
+    ///    innermost such run): the keys behind THAT proposal
+    ///    (`Running::keys`). The match is BY ACCOUNT, any approval sent as
+    ///    the account while such a run is on, however it reaches here; not
+    ///    "the approval is an action of that proposal". So the keys go
+    ///    through a member team, however deep: a key that is one member's
+    ///    and also the key of the approver inside a member team is one
+    ///    approval.
+    /// 2. NO CLAIM IS READ (`every_claim`: the transaction has none, or a
+    ///    member's send is running a proposal's actions): no key. So an
+    ///    approval of ANOTHER account from inside a run has no key where a
+    ///    member sent the run, and goes on below where the account sent it
+    ///    in a transaction that has claims.
+    /// 3. MORE THAN `MAX_CLAIMS` CLAIMS: refused, before anything is asked
+    ///    about the sender, on both ways below. Counted as listed: a claim
+    ///    repeated, and bytes that are no key, each count. (The sender's
+    ///    key could stand behind them, unread here and read by its auth
+    ///    service.)
+    /// 4. THE SENDER SENDS NONE OF THE TRANSACTION'S ACTIONS (a service
+    ///    acts for it, as staged-tx does; `transact::runAs` by an account
+    ///    that stands behind it; its own code): NOT HELD TO THE RULE.
+    ///    EVERY KEY OF THE TRANSACTION, whoever's. Its auth service is not
+    ///    asked: one that answers only a transaction of its account's own
+    ///    may abort, and an account under it acts in no other way.
+    /// 5. THE SENDER SENDS ONE OF THE TRANSACTION'S ACTIONS, this one or
+    ///    ANY OTHER: its auth service is asked about this action for it,
+    ///    with no flag, as the direct path asks about a member:
+    ///    - with no claim. Taken so: no key;
+    ///    - key by key, one key's claims alone: EVERY KEY TAKEN ALONE;
+    ///    - if none is taken alone, all together. Not taken (the auth
+    ///      service takes nothing here for this action): no key. Taken:
+    ///      each key is left out in turn, from the front, and stays out
+    ///      where the rest are still taken: ONE SET OF WHICH NO KEY CAN BE
+    ///      LEFT OUT (where several sets would do, a key of the sender's
+    ///      own may be the one left out: fewer keys, never more approvals).
     ///
-    ///   A key made for the purpose, and any bytes claimed under code that
-    ///   accepts everything, are no key of the sender's: they add no
-    ///   number.
-    /// - GIVEN ANY OTHER WAY (a service that acts for the account, as
-    ///   staged-tx does; `transact::runAs` by an account that stands
-    ///   behind it; the account's own code): NOT HELD TO THE RULE. The
-    ///   keys of the transaction made somebody's authorization, and this
-    ///   service cannot tell whose: the sender's auth service is not asked
-    ///   (one that answers only a transaction of its account's own may
-    ///   abort, and an account under it acts in no other way), and the
-    ///   approval carries every key of the transaction, as it did before.
-    ///
-    /// THE TRANSACTION CARRIES AT MOST `MAX_CLAIMS` CLAIMS, or the approval
-    /// is refused: the sender's own key could stand behind them, unread
-    /// here and read by its auth service. So the auth service is asked at
-    /// most `2 * MAX_CLAIMS + 2` times, each within the direct path's own
-    /// limits.
+    ///    A key made for the purpose, and bytes under code that accepts
+    ///    everything, add no number. At most `2 * MAX_CLAIMS + 2` questions.
     fn approval_keys(sender: AccountNumber, method: &str) -> Vec<u64> {
         if let Some(run) = running()
             .iter()
