@@ -50,3 +50,13 @@ apps/btc-relay/
 apps/eth-relay/
 apps/bitcoin/
 apps/ethereum/
+
+## own repository: app packages that nothing kept builds from, boots or tests
+# Workshop: the developers' dashboard (a page and a plugin).
+packages/user/Workshop/
+# Ex: the exchange (services, client plugin, terminal view, page, model, stress driver).
+packages/user/Ex/
+# Psi: the network token as its issuer runs it (bonds, the daily pool, the budget), and
+# the script that installs and starts it on a test chain.
+packages/user/Psi/
+tools/landing/psi-setup.sh

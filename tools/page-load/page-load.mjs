@@ -250,18 +250,6 @@ const PAGES = [
         what: "head block number",
     },
     {
-        id: "workshop",
-        title: "Workshop",
-        signedIn: true,
-        app: "workshop",
-        path: () => "/",
-        // "Add an app to continue" replaces "Login to continue" when the
-        // supervisor has answered who is signed in (Workshop pages/loader.tsx);
-        // an account that owns apps is sent on to /app/<name> instead.
-        marker: { text: "Add an app to continue|Support requests|Settings" },
-        what: "signed-in state from the supervisor (the app list is empty on a new account)",
-    },
-    {
         id: "docs",
         title: "Docs",
         signedIn: true,

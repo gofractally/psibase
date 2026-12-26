@@ -160,11 +160,6 @@ if(DEFINED IS_WASM)
     # The app store: who is listed, adding and removing, its queries over HTTP.
     add_usr_cargo_psibase_test(AppStore)
     add_usr_cargo_psibase_test(Profiles)
-    # psi, the network's token as its issuer runs it, with the real token
-    # service: every action and who may send it, the reserves-then-issue
-    # order, the events against the queries, and the package's own site and
-    # store listing.
-    add_usr_cargo_psibase_test(Psi)
     # PowerPlay: a round's program installed and called as ordinary code and
     # compared with its reference, wins and what refuses them, the pot shared
     # by weight, the events against the queries, and the package's own site
@@ -226,12 +221,6 @@ if(DEFINED IS_WASM)
     # SKIPPED without FAVOR_TEST_OLD_DIR.) The tests are compiled by the
     # user workspace's build step, so the two are in ITS environment, below.
     add_usr_cargo_psibase_test(Favor)
-    # Ex, the new exchange: the shared vectors played on a chain with the
-    # real token service, the direct tests (who may do what, custody, the
-    # queries) and the index service's (tape, candles, the worst record
-    # within its gas). The vector tests are listed when the crate is built
-    # (Ex/service/build.rs reads Ex/vectors).
-    add_usr_cargo_psibase_test(Ex)
     # Four services whose chain tests had no entry (found by a count of the
     # crates with tests and no ctest entry; they pass under the tester).
     add_usr_cargo_psibase_test(Contacts)

@@ -712,7 +712,7 @@ ExternalProject_Add(VerifyP384Signer
 # Each app's `/client/client-plugin.wasm`: built for wasm32-wasip1 (the `psibase`
 # crate needs it) and put where the app's package takes its site's files
 # from, `<App>/client-plugin/dist/client/client-plugin.wasm`.
-set(CLIENT_PLUGIN_APPS Tokens:tokens Nft:nft Sites:sites Profiles:profiles Ipfs:ipfs AppStore:appstore Contacts:contacts Relay:relay Bridge:bridge Forum:forum Invite:invite Favor:favor Home:home Mining:mining Hosts:hosts Mailbox:mailbox Chat:chat Teams:teams Mail:mail KeyRoots:key-roots KeyNotes/notes-x:notes-x KeyNotes/notes-y:notes-y Psi:psi PowerPlay:powerplay ../system/Accounts:accounts)
+set(CLIENT_PLUGIN_APPS Tokens:tokens Nft:nft Sites:sites Profiles:profiles Ipfs:ipfs AppStore:appstore Contacts:contacts Relay:relay Bridge:bridge Forum:forum Invite:invite Favor:favor Home:home Mining:mining Hosts:hosts Mailbox:mailbox Chat:chat Teams:teams Mail:mail KeyRoots:key-roots KeyNotes/notes-x:notes-x KeyNotes/notes-y:notes-y PowerPlay:powerplay ../system/Accounts:accounts)
 set(CLIENT_PLUGIN_BUILD cargo build -r --target wasm32-wasip1 --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET})
 set(CLIENT_PLUGIN_COPIES "")
 set(CLIENT_PLUGIN_FILES "")
@@ -750,7 +750,7 @@ set(IPFS_CLI_VIEW_FILE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Ipfs/client-plu
 # each app's site, and what the web terminal (`cli`, below) runs, the same
 # file. Each goes beside its app's client plugin
 # (gofractally/psibase#2439).
-set(CLI_VIEW_APPS Tokens:tokens Profiles:profiles Psi:psi Bridge:bridge Forum:forum Invite:invite Favor:favor Hosts:hosts Mailbox:mailbox Chat:chat Teams:teams Mail:mail ../system/Accounts:accounts)
+set(CLI_VIEW_APPS Tokens:tokens Profiles:profiles Bridge:bridge Forum:forum Invite:invite Favor:favor Hosts:hosts Mailbox:mailbox Chat:chat Teams:teams Mail:mail ../system/Accounts:accounts)
 set(CLI_VIEW_BUILD cargo build -r --target wasm32-unknown-unknown --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET})
 set(CLI_VIEW_COPIES "")
 set(CLI_VIEW_FILES "")
@@ -866,7 +866,6 @@ add_rs_component_workspace(packages/:Plugins
     transact
     transact-admin
     transact-query-auth
-    workshop
     config
     producers
 )
@@ -1334,21 +1333,6 @@ cargo_psibase_package(
 # `ninja Bridge` packed whatever plugin an earlier build had left there.
 add_dependencies(Bridge_ext ClientPlugins)
 
-# psi, the network's token as its issuer runs it: the `psi` service (bond
-# pools, the daily pool for btc, the budget) and its query service, with its
-# client plugin, its terminal view, its page (a view of the plugin:
-# packages/user/Psi/ui) and its store listing as its site's files. In the
-# package index; in no default set.
-cargo_psibase_package(
-    OUTPUT ${SERVICE_DIR}/Psi.psi
-    PATH packages/user/Psi
-    TARGET_DIR ${USER_WORKSPACE_TARGET}
-    DEPENDS ${Psi_js_DEP} ClientPlugins
-)
-# The package takes `/client/client-plugin.wasm` from Psi/client-plugin/dist
-# (as for the Bridge above).
-add_dependencies(Psi_ext ClientPlugins)
-
 # PowerPlay (gofractally/psibase#3116): mining in the browser with a program
 # that changes every round. The `pwp` service and its query service, with
 # its client plugin, the page's miner, its page (a view of the plugin:
@@ -1372,50 +1356,6 @@ cargo_psibase_package(
     PATH packages/user/Tokens/test-issuers
     TARGET_DIR ${USER_WORKSPACE_TARGET}
 )
-
-# Ex, the new exchange (stage 1): the service `ex`, its query service `ex+1`
-# and its index service `ex+2`. In the package index, so `psibase install Ex`
-# finds it; in none of the default packages a chain boots with.
-#
-# Its site (in Files) is the page, the client plugin and the terminal view.
-# What they are built from is declared HERE, beside the package, and not in
-# the lists further up (CLIENT_PLUGIN_APPS, CLI_VIEW_APPS, web-apps.cmake's
-# UI_PROJECTS), whose steps these follow:
-# - the page, a yarn workspace built as every page of UI_PROJECTS is;
-# - `/client/client-plugin.wasm` (wasm32-wasip1: it packs the service's
-#   actions with the `psibase` crate) and `/cli/cli.wasm`
-#   (wasm32-unknown-unknown), two crates of packages/user's workspace, put
-#   where the package takes its site's files from, Ex/client-plugin/dist.
-set(EX_DIR ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Ex)
-add_page_build(Ex_js ${EX_DIR}/ui
-    BYPRODUCTS ${EX_DIR}/ui/dist/index.html
-    DEPENDS ${YARN_INSTALL_STAMP} CommonApiCommonLib_js
-    COMMAND yarn build
-)
-set(Ex_js_DEP Ex_js ${EX_DIR}/ui/dist/index.html)
-set(EX_CLIENT_PLUGIN_FILE ${EX_DIR}/client-plugin/dist/client/client-plugin.wasm)
-set(EX_CLI_VIEW_FILE ${EX_DIR}/client-plugin/dist/cli/cli.wasm)
-ExternalProject_Add(ExClientPlugin
-    SOURCE_DIR          ${CMAKE_CURRENT_SOURCE_DIR}/packages/user
-    CONFIGURE_COMMAND   ""
-    BUILD_COMMAND       cargo build -r --target wasm32-wasip1 --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET} -p ex-client-plugin
-    COMMAND             cargo build -r --target wasm32-unknown-unknown --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET} -p ex-cli-view
-    COMMAND             ${CMAKE_COMMAND} -E make_directory ${EX_DIR}/client-plugin/dist/client ${EX_DIR}/client-plugin/dist/cli
-    COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${USER_WORKSPACE_TARGET}/wasm32-wasip1/release/ex_client_plugin.wasm ${EX_CLIENT_PLUGIN_FILE}
-    COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${USER_WORKSPACE_TARGET}/wasm32-unknown-unknown/release/ex_cli_view.wasm ${EX_CLI_VIEW_FILE}
-    BUILD_BYPRODUCTS    ${EX_CLIENT_PLUGIN_FILE} ${EX_CLI_VIEW_FILE}
-    BUILD_ALWAYS        1
-    INSTALL_COMMAND     ""
-)
-cargo_psibase_package(
-    OUTPUT ${SERVICE_DIR}/Ex.psi
-    PATH packages/user/Ex
-    TARGET_DIR ${USER_WORKSPACE_TARGET}
-    DEPENDS ${Ex_js_DEP} ExClientPlugin
-)
-# As for Bridge above: the package takes the two modules from
-# Ex/client-plugin/dist, so it is packed after they are built.
-add_dependencies(Ex_ext ExClientPlugin)
 
 
 cargo_psibase_package(
@@ -2407,34 +2347,6 @@ psibase_package(
 
 
 psibase_package(
-    OUTPUT ${SERVICE_DIR}/Workshop.psi
-    NAME Workshop
-    VERSION ${PSIBASE_VERSION}.0
-    DESCRIPTION "A dashboard for developers to create and manage apps"
-    PACKAGE_DEPENDS 
-        "AuthDelegate(^${PSIBASE_VERSION}.0)"
-        "Host(^${PSIBASE_VERSION}.0)"
-        "HttpServer(^${PSIBASE_VERSION}.0)" 
-        "Ipfs(^${PSIBASE_VERSION}.0)" "Sites(^${PSIBASE_VERSION}.0)" 
-        "Accounts(^${PSIBASE_VERSION}.0)" 
-        "CommonApi(^${PSIBASE_VERSION}.0)" 
-        "Registry(^${PSIBASE_VERSION}.0)" 
-        "StagedTx(^${PSIBASE_VERSION}.0)" 
-        "Transact(^${PSIBASE_VERSION}.0)"
-        "SetCode(^${PSIBASE_VERSION}.0)"
-        "ClientData(^${PSIBASE_VERSION}.0)"
-        "Permissions(^${PSIBASE_VERSION}.0)"
-    SERVICE workshop
-        # The site is kept in Files (the folder `site` of the account's files; packages/user/Ipfs/SITES.md).
-        # Its settings are files of that folder, word for word what `sites` was told in postinstall.
-        SITE GLOB ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Workshop/ui/dist/* /
-        SITE ${Plugins_OUTPUT_FILE_workshop} /plugin.wasm
-        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Workshop/site-settings/_spa /_spa
-    DEPENDS ${Workshop_js_DEP}
-    DEPENDS ${Plugins_DEP}
-)
-
-psibase_package(
     OUTPUT ${SERVICE_DIR}/Config.psi
     NAME Config
     VERSION ${PSIBASE_VERSION}.0
@@ -2766,7 +2678,7 @@ psibase_package(
     # VerifyP384 and VerifyP384Listing: as in ProdDefault.
     PACKAGE_DEPENDS Accounts Aes AuthAny AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliCodec BrotliSvc ClientData CommonApi Config Contacts CpuLimit Credentials Db Merkle Relay
                     Docs DiffAdjust Evaluations Events Explorer Favor Host HostLoginPrompt HttpServer Identity Invite Ipfs Kdf KeyRoots Nft Packages Permissions Producers Profiles Registry ReservedNames
-                    Sites SetCode StagedTx Subgroups Supervisor Vault Tokens Transact VirtualServer WebCrypto Workshop WsAuth Www Cli Home Genesis AppStore Mining Roles MultiAuth UnionVote
+                    Sites SetCode StagedTx Subgroups Supervisor Vault Tokens Transact VirtualServer WebCrypto WsAuth Www Cli Home Genesis AppStore Mining Roles MultiAuth UnionVote
                     Chat Teams Mail Forum VerifyP384 VerifyP384Listing
 )
 
@@ -2803,7 +2715,7 @@ psibase_package(
     # AuthAny is NOT here and must not be: an account on it is anybody's.
     PACKAGE_DEPENDS Accounts Aes AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliCodec BrotliSvc ClientData CommonApi Config Contacts CpuLimit Credentials Db
                     Docs DiffAdjust Evaluations Events Explorer Favor Host HostLoginPrompt HttpServer Invite Ipfs Kdf KeyRoots Nft Packages Permissions Producers Profiles Registry ReservedNames
-                    Sites SetCode StagedTx Subgroups Supervisor Vault Tokens Transact VirtualServer WebCrypto Workshop WsAuth Www Cli Home Genesis AppStore Mining Roles MultiAuth
+                    Sites SetCode StagedTx Subgroups Supervisor Vault Tokens Transact VirtualServer WebCrypto WsAuth Www Cli Home Genesis AppStore Mining Roles MultiAuth
                     Chat Teams Mail Forum VerifyP384 VerifyP384Listing
 )
 
@@ -2816,7 +2728,7 @@ psibase_package(
     # Favor and Contacts as in ProdDefault, and no AuthAny.
     PACKAGE_DEPENDS Accounts Aes AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliCodec BrotliSvc ClientData CommonApi Config Contacts CpuLimit Credentials Db
                     Docs DiffAdjust Events Explorer Favor Host HostLoginPrompt HttpServer Invite Ipfs Kdf KeyRoots Nft Packages Permissions Producers Profiles Registry ReservedNames
-                    Sites SetCode StagedTx Supervisor Vault Tokens Transact VirtualServer WebCrypto Workshop WsAuth Www Cli Home SingleProd AppStore
+                    Sites SetCode StagedTx Supervisor Vault Tokens Transact VirtualServer WebCrypto WsAuth Www Cli Home SingleProd AppStore
 )
 
 psibase_package(
@@ -2888,8 +2800,8 @@ endfunction()
 
 write_package_index(package-index ${SERVICE_DIR} 1
     Accounts AccountsService Aes AuthAny AuthNone AuthDyn AuthDelegate AuthDelegateService AuthRecover AuthSig AuthSigService Base64 Branding BrotliCodec BrotliSvc ClientData CommonApi Contacts CpuLimit Credentials Db DevDefault ProdDefault PrivDefault
-    Docs DiffAdjust DynLd Events EventsService Evaluations Ex Favor Forum Chat Teams Mail KeyRoots KeyNotes Genesis Explorer Host HostLoginPrompt Identity Invite InviteService Ipfs Kdf Kvtests Merkle MultiAuth Nft Nop Minimal Packages Permissions PowerPlay Producers Profiles Psi Hosts Mailbox Relay RelayTest SingleProd TestDefault HttpServer Registry Roles
-    Sites SetCode StagedTx Subgroups Supervisor TestUsers Tokens TestIssuers TestStorage TestDefiner UnionVote Escrow AppStore Mining Bridge Transact TransactService VerifyBls VerifyBr1 VerifyK1 VerifyP384 VerifyP384Listing VerifyR1 VirtualServer WebCrypto Workshop Home WsAuth Www Cli Activity Vault Config
+    Docs DiffAdjust DynLd Events EventsService Evaluations Favor Forum Chat Teams Mail KeyRoots KeyNotes Genesis Explorer Host HostLoginPrompt Identity Invite InviteService Ipfs Kdf Kvtests Merkle MultiAuth Nft Nop Minimal Packages Permissions PowerPlay Producers Profiles Hosts Mailbox Relay RelayTest SingleProd TestDefault HttpServer Registry Roles
+    Sites SetCode StagedTx Subgroups Supervisor TestUsers Tokens TestIssuers TestStorage TestDefiner UnionVote Escrow AppStore Mining Bridge Transact TransactService VerifyBls VerifyBr1 VerifyK1 VerifyP384 VerifyP384Listing VerifyR1 VirtualServer WebCrypto Home WsAuth Www Cli Activity Vault Config
     XAdmin XCommonApi XDb XDefault XEvents XIndex XIntro XHttp XIpfs XKeys XPackages XPeers XProxy XRun XSignup XSites XTimer XTransact XUsage)
 
 install(
@@ -2925,7 +2837,6 @@ install(
           ${SERVICE_DIR}/Events.psi
           ${SERVICE_DIR}/EventsService.psi
           ${SERVICE_DIR}/Evaluations.psi
-          ${SERVICE_DIR}/Ex.psi
           ${SERVICE_DIR}/Explorer.psi
           ${SERVICE_DIR}/Tokens.psi
           ${SERVICE_DIR}/Ipfs.psi
@@ -2956,7 +2867,6 @@ install(
           ${SERVICE_DIR}/Permissions.psi
           ${SERVICE_DIR}/Producers.psi
           ${SERVICE_DIR}/Profiles.psi
-          ${SERVICE_DIR}/Psi.psi
           ${SERVICE_DIR}/PowerPlay.psi
           ${SERVICE_DIR}/Forum.psi
           ${SERVICE_DIR}/Chat.psi
@@ -2989,7 +2899,6 @@ install(
           ${SERVICE_DIR}/VerifyR1.psi
           ${SERVICE_DIR}/VirtualServer.psi
           ${SERVICE_DIR}/WebCrypto.psi
-          ${SERVICE_DIR}/Workshop.psi
           ${SERVICE_DIR}/WsAuth.psi
           ${SERVICE_DIR}/Config.psi
           ${SERVICE_DIR}/XAdmin.psi

@@ -122,7 +122,6 @@ set(UI_PROJECTS
     system/Accounts/ui:Accounts_js
     system/AuthDelegate/ui:AuthDelegate_js
     user/Profiles/ui:Profiles_js
-    user/Psi/ui:Psi_js
     user/PowerPlay/ui:PowerPlay_js
     user/Forum/ui:Forum_js
     user/Chat/ui:Chat_js
@@ -136,7 +135,6 @@ set(UI_PROJECTS
     user/Identity/ui:Identity_js
     user/Permissions/ui:Permissions_js
     user/Supervisor/ui:Supervisor_js
-    user/Workshop/ui:Workshop_js
     user/Config/ui:Config_js
     local/XAdmin/ui:XAdmin_js
     local/XProxy/ui:XProxy_js
@@ -432,15 +430,6 @@ psibase_page_queries(AppStore_js
     SDL ${APPSTORE_DIR}/client-plugin/api/schema.graphql
     QUERIES ${APPSTORE_DIR}/ui/src/queries
     OUT ${APPSTORE_DIR}/ui/src/generated
-)
-# psi's page: its live queries (packages/user/Psi/ui/src/queries), prepared the
-# same way against the schema psi's client plugin publishes.
-set(PSI_DIR ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Psi)
-psibase_page_queries(Psi_js
-    SCHEMA ${PSI_DIR}/client-plugin/api/schema.bin
-    SDL ${PSI_DIR}/client-plugin/api/schema.graphql
-    QUERIES ${PSI_DIR}/ui/src/queries
-    OUT ${PSI_DIR}/ui/src/generated
 )
 # PowerPlay's page: its two live queries (packages/user/PowerPlay/ui/src/queries),
 # prepared the same way against the schema PowerPlay's client plugin publishes.

@@ -12,6 +12,9 @@
 #   cmake -DSERVICE_DIR=<folder> -P cmake/RetiredPackages.cmake   by hand
 set(PSIBASE_RETIRED_PACKAGES
     Exchange
+    Ex
+    Psi
+    Workshop
 )
 
 if(NOT DEFINED SERVICE_DIR OR SERVICE_DIR STREQUAL "")

@@ -33,10 +33,8 @@
             "packages/user/Mining/ui",
             "packages/user/PowerPlay/ui",
             "packages/user/Profiles/ui",
-            "packages/user/Psi/ui",
             "packages/user/Forum/ui",
             "packages/user/Chat/ui",
-            "packages/user/Ex/ui",
             "packages/user/Mail/ui",
             "packages/user/Www/ui",
             "packages/user/Cli/ui",
@@ -47,7 +45,6 @@
             "packages/user/Identity/ui",
             "packages/user/Packages/ui",
             "packages/user/Permissions/ui",
-            "packages/user/Workshop/ui",
             "packages/local/XAdmin/ui",
             "packages/local/XProxy/ui"
         ]
