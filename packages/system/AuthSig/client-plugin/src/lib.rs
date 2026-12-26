@@ -155,6 +155,17 @@ pub fn checker_account(checkers: &[Checker], checker: &[u8; 8]) -> Option<u64> {
 /// its entries. Until then the list cannot be read and this says so: a
 /// record with a key is not answered, and no key's checker is shown under
 /// a guessed name.
+///
+/// HOW THE READER IS REACHED THEN. This module is built for
+/// wasm32-unknown-unknown with no chain crate in it, and imports `psi`
+/// alone. With the library linked in for that target it builds, but
+/// imports four functions of the JavaScript binding layer as well
+/// (`__wbindgen_placeholder__`, `__wbindgen_externref_xform__`: the
+/// library's random numbers and clock on that target), which no host of
+/// a client plugin supplies. So either this plugin is built for
+/// wasm32-wasip1 with the library in it, as the client plugins that pack
+/// actions are, or the reader moves into a crate with no dependencies
+/// that the library and this plugin both use. It is not copied here.
 async fn current_checkers() -> Result<Vec<Checker>> {
     Err(Error::new(
         "the list of this chain's checkers could not be read",
