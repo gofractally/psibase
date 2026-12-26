@@ -20,9 +20,10 @@
 //! THE THREE AFTER THEM hold what none of those would notice. Their
 //! figures were first asked of the old service itself, on a chain, by a
 //! test that stood in `adjuster_inside.rs` while this package still
-//! brought that service to its chains (`what_the_old_service_gives_where_
-//! its_own_tests_do_not_look`, in this file's history), and are the
-//! figures it gave.
+//! brought that service to its chains, and are the figures it gave. (The
+//! test is in that file's history, at the commit that pinned the old
+//! service's figures:
+//! `what_the_old_service_gives_where_its_own_tests_do_not_look`.)
 //!
 //! Every figure goes in and comes out through `black_box`, so that the
 //! arithmetic is done when the test runs, by the code a service runs,
