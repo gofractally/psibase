@@ -789,16 +789,22 @@ pub fn validate_transaction_signatures(
         if !system_context.verifies_transaction_proofs() {
             continue;
         }
-        if !proofs.is_empty() {
-            // Both parts are borrowed from the block's sections.
-            let verify_tokens = bc.call_preverify(transaction, proofs)?;
-            for (i, token) in verify_tokens.iter().enumerate().take(proofs.len()) {
-                let (trace, result) =
-                    verify_bc.verify_proof_of(transaction.bytes(), proofs, i, None, None, token);
-                traces.push(trace);
-                result?;
-            }
-        }
+        // ALL THE PROOFS OF THE TRANSACTION, UNDER ITS BUDGET
+        // (doc/consensus/claims-build.md, 4.3), also where it has no
+        // claim (it then states the budget 0). No time limit: gas ends
+        // every run, the same on every node. Both parts are borrowed from
+        // the block's sections.
+        let verify_tokens = if proofs.is_empty() {
+            Vec::new()
+        } else {
+            bc.call_preverify(transaction, proofs)?
+        };
+        let (ran, checked) =
+            verify_bc.verify_proofs(transaction.bytes(), proofs, None, None, &verify_tokens);
+        traces.extend(ran);
+        // What the check left is the transaction's when the block's
+        // transactions are executed (G6).
+        bc.proofs_checked(checked?);
     }
     Ok(traces)
 }
@@ -5430,22 +5436,28 @@ impl ForkDb {
         // One transaction, shared by the verification of its proofs and
         // its execution, and moved into the block when it is applied.
         let trx = Rc::new(trx);
-        if !trx.proofs.is_empty() {
-            let verify_tokens = bc.call_preverify(&trx.transaction, &trx.proofs)?;
-            for (i, token) in verify_tokens.iter().enumerate().take(trx.proofs.len()) {
-                let (_trace, result) = proof_bc.verify_proof_limited(
-                    &trx,
-                    i,
-                    self.proof_watchdog_limit,
-                    Some(&bc),
-                    token,
-                );
-                if result.is_err() {
-                    // The trace has the error and the rejection was
-                    // notified ("Don't give a false positive").
-                    return Ok(None);
-                }
-            }
+        // All its proofs, under its budget (claims-build.md, 4.3): the
+        // check a node that applies the block makes, also where the
+        // transaction has no claim. This producer's own time limit for a
+        // proof, where it has set one, declines a transaction it could
+        // have taken and is no rule of the chain.
+        let verify_tokens = if trx.proofs.is_empty() {
+            Vec::new()
+        } else {
+            bc.call_preverify(&trx.transaction, &trx.proofs)?
+        };
+        let (_traces, checked) = proof_bc.verify_proofs(
+            trx.transaction.bytes(),
+            &trx.proofs,
+            self.proof_watchdog_limit,
+            Some(&bc),
+            &verify_tokens,
+        );
+        match checked {
+            Ok(checked) => bc.proofs_checked(checked),
+            // The trace has the error and the rejection was notified
+            // ("Don't give a false positive").
+            Err(_) => return Ok(None),
         }
         // A failure is in the trace, and the rejection was notified.
         match bc.push_shared(trx, true, true) {

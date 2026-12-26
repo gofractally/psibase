@@ -84,7 +84,8 @@ mod tests {
             claims,
         };
         chain.fill_tapos(&mut tx, 2);
-        tx.tapos.claimBudget = chain.signature_budget(keys.len());
+        let verifiers: Vec<_> = tx.claims.iter().map(|claim| claim.service).collect();
+        tx.tapos.claimBudget = chain.signature_budget(&verifiers);
         let transaction = psio::to_pssz(&tx);
         // The keys sign for the block the header names (the head), by its
         // whole id (gofractally/psibase#3275)

@@ -54,12 +54,16 @@ fn a_transaction_is_taken_only_on_the_fork_that_has_the_block_it_was_signed_for(
         service: verify_k1_id(),
         rawData: own.rawData.clone(),
     };
+    // The budget one check by `verify-k1` needs under the pair this chain
+    // is held to: a transaction with a claim states one
+    let budget =
+        psibase::signature_budget(psibase::claim_gas::DEFAULT_PAIR, &[psibase::VERIFY_K1]).unwrap();
     let transaction = |index: u8| Transaction {
         tapos: Tapos {
             expiration: TimePointSec::from_ticks(i64::from(fork1.info().header.time.ticks()) + 60),
             flags: 0,
             refBlockIndex: index,
-            claimBudget: 0,
+            claimBudget: budget,
         },
         actions: Vec::new(),
         claims: vec![claim.clone()],

@@ -1207,6 +1207,16 @@ impl FromStr for AnyPublicKey {
 /// block's whole id and the transaction's id. The header's other members
 /// (its expiration or sequence, its flags) are the caller's.
 ///
+/// THE BUDGET is the smallest that covers, for each key, a setup and what
+/// the check of a key of its type needs: the need of the type's default
+/// verifier ([`crate::key_check_need`]). A key of a type whose verifier
+/// has no need there signs nothing: the error says that the need is not
+/// measured yet, and no figure is guessed ([`sign_transaction_stating`] is
+/// for a caller that knows one). The need goes by the key's TYPE and not
+/// by the id its claim names: the library has a number for the code of a
+/// verifier that was measured and none for an id, and an id stored with a
+/// key may be that of other code (doc/consensus/claims-build.md, 4.1).
+///
 /// `head` and the keys' ids are what the node the transaction goes to
 /// answered just before ([`crate::get_signing_head`],
 /// [`crate::get_checked_keys`]): a signature made for one block is not one
@@ -1217,7 +1227,36 @@ pub fn sign_transaction(
     head: &crate::SigningHead,
     keys: &[CheckedKey],
 ) -> Result<crate::SignedTransaction, K1Error> {
-    sign_naming(trx, head.refBlockIndex, &head.refBlockId, head.pair(), keys)
+    sign_naming(
+        trx,
+        head.refBlockIndex,
+        &head.refBlockId,
+        head.pair(),
+        keys,
+        None,
+    )
+}
+
+/// [`sign_transaction`] by a caller that states itself what the check of
+/// each key's signature needs beyond its setup: `needs`, one for each key
+/// in the keys' order. For a key of a type whose verifier the library's
+/// table has no need for, and for a key whose id names code the caller
+/// knows to need another number; the table is not asked.
+#[cfg(not(target_family = "wasm"))]
+pub fn sign_transaction_stating(
+    trx: crate::Transaction,
+    head: &crate::SigningHead,
+    keys: &[CheckedKey],
+    needs: &[u64],
+) -> Result<crate::SignedTransaction, K1Error> {
+    sign_naming(
+        trx,
+        head.refBlockIndex,
+        &head.refBlockId,
+        head.pair(),
+        keys,
+        Some(needs),
+    )
 }
 
 /// Signs a SIGN-IN with `keys`: a transaction that is never put in a
@@ -1231,7 +1270,7 @@ pub fn sign_login(
     pair: crate::claim_gas::Pair,
     keys: &[CheckedKey],
 ) -> Result<crate::SignedTransaction, K1Error> {
-    sign_naming(trx, 0, &crate::NO_BLOCK_ID, pair, keys)
+    sign_naming(trx, 0, &crate::NO_BLOCK_ID, pair, keys, None)
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -1241,10 +1280,27 @@ fn sign_naming(
     block_id: &crate::Checksum256,
     pair: crate::claim_gas::Pair,
     keys: &[CheckedKey],
+    stated: Option<&[u64]>,
 ) -> Result<crate::SignedTransaction, K1Error> {
     trx.claims = keys.iter().map(CheckedKey::claim).collect();
     trx.tapos.refBlockIndex = ref_block_index;
-    let needs = vec![crate::claim_gas::SIGNATURE_CHECK; keys.len()];
+    // What the check of each key's signature needs: what the caller
+    // states, or else the need of the default verifier of the key's type.
+    // (The claim names an id, and no number goes by an id.)
+    let needs = match stated {
+        Some(needs) if needs.len() == keys.len() => needs.to_vec(),
+        Some(needs) => {
+            return Err(K1Error::Msg {
+                s: format!("{} needs are stated for {} keys", needs.len(), keys.len()),
+            })
+        }
+        None => trx
+            .claims
+            .iter()
+            .map(|claim| crate::key_check_need(&claim.rawData))
+            .collect::<Result<Vec<u64>, _>>()
+            .map_err(|why| K1Error::Msg { s: why.to_string() })?,
+    };
     trx.tapos.claimBudget =
         crate::claim_gas::budget(pair, &needs).ok_or_else(|| K1Error::Msg {
             s: format!(

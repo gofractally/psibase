@@ -36,14 +36,16 @@ pub mod stack_meter;
 pub mod testing;
 
 pub use cache::{
-    artifact_key, ArtifactCache, ArtifactStore, CacheStats, CodeKey, Compiled, ModuleCache,
-    ObtainError, Runtimes,
+    artifact_key, artifact_key_under, ArtifactCache, ArtifactStore, CacheStats, CodeKey, Compiled,
+    ModuleCache, ObtainError, Runtimes,
 };
+pub use config::claim_draws;
 pub use config::{
-    build_identity, engine_config, EngineHandle, EngineOptions, DEFAULT_POOL_INSTANCES,
-    ENTRY_NATIVE_BYTES_PER_BUDGET, ENTRY_NATIVE_STACK_BYTES, FRAME_NATIVE_BYTES_PER_BUDGET,
-    MAX_STACK_BYTES_CEILING, NATIVE_BYTES_PER_BUDGET, SERVICE_NATIVE_STACK_BYTES,
-    STACK_USAGE_FOR_CALL, TAIL_CALL_NATIVE_BYTES_PER_BUDGET, WASMTIME_REVISION,
+    build_identity, engine_config, every_operator_cost, Costs, EngineHandle, EngineOptions,
+    DEFAULT_POOL_INSTANCES, ENTRY_NATIVE_BYTES_PER_BUDGET, ENTRY_NATIVE_STACK_BYTES,
+    FRAME_NATIVE_BYTES_PER_BUDGET, MAX_STACK_BYTES_CEILING, NATIVE_BYTES_PER_BUDGET,
+    SERVICE_NATIVE_STACK_BYTES, STACK_USAGE_FOR_CALL, TAIL_CALL_NATIVE_BYTES_PER_BUDGET,
+    WASMTIME_REVISION,
 };
 pub use error::{classify, CallError, HostError, HostMemoryError, TrapKind};
 pub use host::{host_imports, Host, HostArg, HostResult, HostRet, Import};

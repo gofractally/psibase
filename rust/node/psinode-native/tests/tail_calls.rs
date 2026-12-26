@@ -333,9 +333,17 @@ impl Chain {
             .unwrap()
             .unwrap();
         let head = status.head.expect("a head").header.blockNum;
+        // The transaction states a budget for its one claim
+        // (doc/consensus/claims-build.md, 4.3): room for 100,000,000 units
+        // beyond the claim's setup under the default pair, which holds the
+        // setup of a code the claim's code calls and the pages of both.
+        // What a check costs is not what these tests are about.
+        let budget =
+            psibase::claim_gas::budget(psibase::claim_gas::DEFAULT_PAIR, &[100_000_000]).unwrap();
         let transaction = Transaction {
             tapos: Tapos {
                 refBlockIndex: psibase::recent_block_slots(head).0,
+                claimBudget: budget,
                 ..Default::default()
             },
             actions: vec![Action {
@@ -353,8 +361,14 @@ impl Chain {
             proofs: vec![b"a proof".to_vec()],
             subjectiveData: None,
         });
-        let (_trace, result) = self.block().verify_proof(&trx, 0, None, &[0u8; 32]);
-        result.map_err(|e| e.what())
+        let (_traces, result) = self.block().verify_proofs(
+            trx.transaction.bytes(),
+            &trx.proofs,
+            None,
+            None,
+            &[[0u8; 32]],
+        );
+        result.map(|_| ()).map_err(|e| e.what())
     }
 
     /// The service `asker` (the module [`asker`]) has a claim checked by
@@ -369,9 +383,13 @@ impl Chain {
         )
     }
 
-    /// How many modules this chain's node has compiled so far.
+    /// How many modules this chain's node has compiled so far: by the
+    /// cache of its services, and by the one of the engines that count a
+    /// claim's gas, on which code named by its id is compiled and run
+    /// (`WasmCache::claims`).
     fn compiled(&self) -> u64 {
-        self.system_context.wasm_cache.stats().compiled
+        let cache = &self.system_context.wasm_cache;
+        cache.stats().compiled + cache.claims().unwrap().stats().compiled
     }
 }
 

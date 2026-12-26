@@ -94,7 +94,8 @@ fn signed(key: &AnyPrivateKey) -> (Claim, [u8; 32], Vec<u8>) {
     let transaction = psio::to_pssz(&Transaction {
         tapos: Tapos {
             refBlockIndex: head.refBlockIndex,
-            claimBudget: head.signature_budget(1).unwrap(),
+            // (a setup, and what the check of a P-384 signature needs)
+            claimBudget: claim_gas::budget(head.pair(), &[VERIFY_384_NEED]).unwrap(),
             ..Tapos::default()
         },
         claims: vec![claim.clone()],

@@ -565,7 +565,7 @@ HTTP jobs, `new_producer`, `async_shutdown`), `src/http.rs` (one line:
 `start_block`, `finish_block`, `push_transaction`, `next_transaction`,
 `sign`, the pending block in `async_switch_fork`, `on_state_checksum`
 signs), `block_context.rs` (`call_next_transaction`,
-`verify_proof_limited`), `prover.rs` (`CheckedProver`).
+`verify_proofs`), `prover.rs` (`CheckedProver`).
 
 ## Steps
 

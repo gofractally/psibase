@@ -32,6 +32,15 @@ pub struct ExecutionContext {
     vm_options: psizam::admission::VmOptions,
     key: CodeKey,
     compiled: Compiled,
+    /// The cache the code was compiled by and its instance is made by: the
+    /// thread's, or for verify code named by its id the cache of the
+    /// engines that count a claim's gas (`WasmCache::claims`).
+    cache: crate::vm_engine::WasmCache,
+    /// In a counted run of verify code: how many 64 KiB pages of this
+    /// code's instance the run has paid for. The pages its memory is made
+    /// with are drawn before the instance is made (`new`), those it grows
+    /// by when the entry that grew it ends (`pay_grown`).
+    pages_paid: Cell<u64>,
     /// Made by the first call (`init`). Borrowed for as long as wasm of the
     /// service is on the stack.
     instance: RefCell<Option<Instance<NativeFunctions>>>,
@@ -164,10 +173,14 @@ fn get_code(tc: &TransactionContext, service: AccountNumber) -> Result<(CodeRow,
 impl ExecutionContext {
     /// C++ `ExecutionContextImpl`'s constructor: finds the code and its
     /// compiled module. Nothing runs.
+    ///
+    /// `called`: in verify mode by id, the code is one the code that was
+    /// named called (it draws its `setup` from the run, below).
     pub fn new(
         tc: &Rc<TransactionContext>,
         options: &VMOptions,
         service: AccountNumber,
+        called: bool,
     ) -> Result<Rc<ExecutionContext>> {
         let database = &tc.block_context.db;
         let (mut code, db, stored_version) = get_code(tc, service)?;
@@ -231,7 +244,23 @@ impl ExecutionContext {
         let vm_options = vm_options(options);
         let by_id = tc.db_mode.get().verify_by_id();
         let key = CodeKey::new(code.codeHash, &vm_options, code.vmVersion);
-        let cache = &tc.block_context.system_context.wasm_cache;
+        // VERIFY CODE NAMED BY ITS ID RUNS COUNTED, WHOEVER ASKED
+        // (doc/consensus/claims-build.md, 4.4): on the engines that count a
+        // claim's gas, where a run has the gas it was given and no other.
+        let cache = &if by_id {
+            tc.block_context.system_context.wasm_cache.claims()?
+        } else {
+            tc.block_context.system_context.wasm_cache.clone()
+        };
+        let draws = tc.claim_draws.get().filter(|_| by_id);
+        if let (Some(draws), true) = (draws, called) {
+            // A CODE THE RUN CALLS DRAWS `setup` the first time the check
+            // enters it (4.1): here, after the code was found (V2, V3) and
+            // before it is loaded. A run that cannot pay is over its
+            // budget, and nothing is loaded for it.
+            tc.claim_called.set(tc.claim_called.get() + 1);
+            tc.draw(u128::from(draws.setup))?;
+        }
         let compiled = match cache.get(&key) {
             Some(compiled) => compiled,
             None => {
@@ -297,12 +326,24 @@ impl ExecutionContext {
                 compiled
             }
         };
+        // THE PAGES AN INSTANCE IS MADE WITH ARE PAID BEFORE IT IS MADE
+        // (4.1, "Memory"): for each 64 KiB page the module's memory
+        // declares, the chain's page, drawn from the run here, before a
+        // byte of a data segment is copied and before anything runs. The
+        // number is the module's own, the same on every host.
+        let pages = compiled.module.memory_pages();
+        if let Some(draws) = draws {
+            tc.claim_pages.set(tc.claim_pages.get() + pages);
+            tc.draw(u128::from(pages) * u128::from(draws.page))?;
+        }
         Ok(Rc::new_cyclic(|this| ExecutionContext {
             transaction_context: Rc::downgrade(tc),
             code,
             vm_options,
             key,
             compiled,
+            cache: cache.clone(),
+            pages_paid: Cell::new(pages),
             instance: RefCell::new(None),
             active: Cell::new(std::ptr::null_mut()),
             initializing: Cell::new(false),
@@ -320,6 +361,7 @@ impl ExecutionContext {
             result_value: Vec::new(),
             buckets: Default::default(),
             in_alloc: false,
+            claim_gas: self.cache.is_for_claims(),
             index_service: self
                 .transaction_context
                 .upgrade()
@@ -361,6 +403,15 @@ impl ExecutionContext {
         // context is the instance's while it does.
         let args: Vec<u8> = ac.action.rawData.to_vec();
         let index_service = tc.db_mode.get().index.is_some();
+        // What the instance is given for this entry: what the run has left,
+        // where it is counted. ON THE ENGINES THAT COUNT A CLAIM'S GAS A RUN
+        // THAT STATES NO AMOUNT HAS NONE: not what an earlier run left in
+        // the instance (the engine makes an instance with none).
+        let given = || {
+            tc.fuel
+                .get()
+                .or_else(|| self.cache.is_for_claims().then_some(0))
+        };
         let enter_instance = |instance: &mut Instance<NativeFunctions>| match name {
             Some(name) => instance.call_void(name),
             None => {
@@ -416,6 +467,13 @@ impl ExecutionContext {
             // While the nested wasm runs, no host function is suspended at
             // this level; one that calls out again sets its own context.
             self.active.set(std::ptr::null_mut());
+            // The instance entered again is the one whose call is
+            // suspended. In a run that is counted its gas went with that
+            // call (`call_impl`): it is given what the run has left, and
+            // what it leaves is the run's.
+            if let Some(fuel) = given() {
+                cx.set_fuel(fuel);
+            }
             let outcome = cx.run(stack, |cx| match name {
                 Some(name) => cx.call_void(name),
                 None => {
@@ -443,28 +501,34 @@ impl ExecutionContext {
                     cx.enter(entry, &entry_args(entry, words, ptr, args.len()))
                 }
             });
+            if tc.fuel.get().is_some() {
+                tc.fuel.set(cx.fuel());
+            }
+            let outcome = self.pay_grown(tc, cx.memory_size(), outcome.map_err(Error::from));
             self.active.set(active);
             let ac = cx.host_mut().act_stack.pop().expect("pushed above");
-            (ac, outcome.map_err(Error::from))
+            (ac, outcome)
         } else {
             let mut guard = self.instance.borrow_mut();
             match guard.as_mut() {
                 Some(instance) => {
                     instance.host_mut().act_stack.push(ac);
-                    if let Some(fuel) = tc.fuel.get() {
+                    if let Some(fuel) = given() {
                         instance.set_fuel(fuel);
                     }
                     let outcome = instance.run(stack, enter_instance);
                     if tc.fuel.get().is_some() {
                         tc.fuel.set(instance.fuel());
                     }
+                    let outcome =
+                        self.pay_grown(tc, instance.memory().len(), outcome.map_err(Error::from));
                     let ac = instance.host_mut().act_stack.pop().expect("pushed above");
-                    (ac, outcome.map_err(Error::from))
+                    (ac, outcome)
                 }
                 None => {
                     // init: instantiate, the module's start function, the
                     // `start` export, then the entry point.
-                    let cache = &tc.block_context.system_context.wasm_cache;
+                    let cache = &self.cache;
                     // Nothing runs while the instance is made (the start
                     // function is held back), so the host object gets the
                     // action once the instance exists.
@@ -486,9 +550,17 @@ impl ExecutionContext {
                         Err(e) => (ac, Err(Error::from(e))),
                         Ok(mut instance) => {
                             tc.watch_instance(&mut instance);
-                            if let Some(fuel) = tc.fuel.get() {
-                                // (the module's start function and its
-                                // `start` export are the action's too)
+                            // THE ORDER (doc/consensus/claims-build.md,
+                            // 4.4): the instance is made, THEN given the
+                            // gas, and only then does anything of the
+                            // module run (`init`: the function its start
+                            // section names, its `start` export). What a
+                            // module runs while it starts is the action's
+                            // too, and code that never ends there stops
+                            // when the gas is used. What the engine counted
+                            // while it made the instance is thrown away
+                            // here: it is in no count.
+                            if let Some(fuel) = given() {
                                 instance.set_fuel(fuel);
                             }
                             instance.host_mut().act_stack.push(ac);
@@ -505,11 +577,16 @@ impl ExecutionContext {
                             if tc.fuel.get().is_some() {
                                 tc.fuel.set(instance.fuel());
                             }
+                            let outcome = self.pay_grown(
+                                tc,
+                                instance.memory().len(),
+                                outcome.map_err(Error::from),
+                            );
                             let ac = instance.host_mut().act_stack.pop().expect("pushed above");
                             if initialized {
                                 *guard = Some(instance);
                             }
-                            (ac, outcome.map_err(Error::from))
+                            (ac, outcome)
                         }
                     }
                 }
@@ -526,6 +603,45 @@ impl ExecutionContext {
             other => other,
         };
         (ac, outcome)
+    }
+
+    /// THE PAGES AN ENTRY GREW THE MEMORY BY ARE PAID WHEN THE ENTRY ENDS
+    /// (doc/consensus/claims-build.md, 4.1, "Memory"), however it ended:
+    /// for each 64 KiB page the instance's memory has now beyond those the
+    /// run has paid for, the chain's page, drawn from what the run has
+    /// left. A memory does not shrink, so its size at the end is the most
+    /// it had. A run that cannot pay is over its budget, whatever else the
+    /// entry did.
+    ///
+    /// Not at the `memory.grow` itself: the engine's own charge for a page
+    /// is taken before or after the grow by what its compiler sees of the
+    /// operand (4.1), and its limiter, which is asked at every grow, cannot
+    /// reach the gas. The size is read from the instance here, which hangs
+    /// on no host; the total a run is held to is the same wherever the
+    /// draw is made.
+    ///
+    /// `outcome`: what the entry ended with; `memory_bytes`: the size of
+    /// the instance's memory now. Called after what the instance left is
+    /// in the context's `fuel`.
+    fn pay_grown(
+        &self,
+        tc: &TransactionContext,
+        memory_bytes: usize,
+        outcome: Result<()>,
+    ) -> Result<()> {
+        let Some(draws) = tc.claim_draws.get().filter(|_| self.cache.is_for_claims()) else {
+            return outcome;
+        };
+        let pages = (memory_bytes as u64).div_ceil(psizam::engine::claim_draws::PAGE_BYTES);
+        let paid = self.pages_paid.get();
+        if pages <= paid {
+            return outcome;
+        }
+        self.pages_paid.set(pages);
+        let grown = pages - paid;
+        tc.claim_pages.set(tc.claim_pages.get() + grown);
+        tc.draw(u128::from(grown) * u128::from(draws.page))
+            .and(outcome)
     }
 
     /// C++ `onTransferControl`: what a caller exported is what the callee

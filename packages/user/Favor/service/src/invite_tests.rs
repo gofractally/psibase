@@ -338,7 +338,8 @@ impl World {
                 .collect(),
         };
         self.chain.fill_tapos(&mut trx, 2);
-        trx.tapos.claimBudget = self.chain.signature_budget(keys.len());
+        let verifiers: Vec<_> = trx.claims.iter().map(|claim| claim.service).collect();
+        trx.tapos.claimBudget = self.chain.signature_budget(&verifiers);
         let packed = psio::to_pssz(&trx);
         // The keys sign for the block the header names (the head)
         let digest = self.chain.signed_hash(&packed);
@@ -1796,7 +1797,11 @@ impl World {
                 expiration: TimePointSec::epoch() + Seconds::from_ticks(now + 10 + n as i64),
                 flags: Tapos::DO_NOT_BROADCAST_FLAG,
                 refBlockIndex: 0,
-                claimBudget: self.chain.signature_budget(key.iter().count()),
+                claimBudget: self.chain.signature_budget(
+                    &key.iter()
+                        .map(|key| psibase::verifier_for(&key.public).unwrap())
+                        .collect::<Vec<_>>(),
+                ),
             },
             actions: vec![psibase::login_action(account, app, "psibase.io", n)],
             // (a sign-in's claim names its checker's code by id too)

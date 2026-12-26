@@ -955,3 +955,355 @@ fn measure_a_new_instance_from_the_pool() {
         );
     }
 }
+
+/// AN INSTANCE OF A CLAIM ENGINE HAS NO GAS UNTIL IT IS GIVEN SOME
+/// (doc/consensus/claims-build.md, 4.4, "The order of calls"). The engine
+/// counts while it makes an instance, and has to have gas for that; what
+/// is left of it is no gas of the module's. So nothing of a module runs on
+/// such an engine unless the host said how much it may use: a module that
+/// loops for ever ends at once, in its start section's function too.
+#[test]
+fn an_instance_of_a_claim_engine_has_no_gas_until_it_is_given_some() {
+    let seven = wat::parse_str(
+        r#"(module (memory (export "memory") 1)
+             (data (i32.const 0) "0123456789abcdef")
+             (func (export "run") (result i32) (i32.const 7)))"#,
+    )
+    .unwrap();
+    let for_ever = wat::parse_str(
+        r#"(module (memory (export "memory") 1)
+             (func $begin (loop $again (br $again)))
+             (start $begin)
+             (func (export "run") (result i32) (i32.const 7)))"#,
+    )
+    .unwrap();
+    let runtime_of = |options: EngineOptions| {
+        if options.pool_instances != 0 {
+            Runtime::<()>::with_engine(EngineHandle::new(options).unwrap(), &[]).unwrap()
+        } else {
+            Runtime::<()>::new(options, &[]).unwrap()
+        }
+    };
+    for options in [
+        EngineOptions::unpooled(FloatProfile::Strict, false),
+        EngineOptions::pooled(FloatProfile::Strict, false, 4),
+    ] {
+        let options = options.metered_every_operator();
+        let runtime = runtime_of(options);
+        let module = runtime
+            .engine()
+            .compile_metered(&seven, &costs(&seven), None)
+            .unwrap();
+        let mut instance = runtime.instantiate(&module, (), limits()).unwrap();
+        assert_eq!(instance.fuel(), Some(0), "{options:?}");
+        instance.init_without_start(1 << 20).unwrap();
+        assert!(instance.call_dynamic("run", &[]).is_err(), "{options:?}");
+        assert_eq!(instance.fuel(), Some(0));
+        // Given some, it runs: the function, and its one operator
+        instance.set_fuel(10);
+        assert_eq!(instance.call_dynamic("run", &[]).unwrap(), [Value::I32(7)]);
+        assert_eq!(instance.fuel(), Some(8));
+
+        let module = runtime
+            .engine()
+            .compile_metered(&for_ever, &costs(&for_ever), None)
+            .unwrap();
+        let mut instance = runtime.instantiate(&module, (), limits()).unwrap();
+        assert_eq!(instance.fuel(), Some(0), "{options:?}");
+        assert!(instance.init_without_start(1 << 20).is_err(), "{options:?}");
+    }
+
+    // The engines of the index threads are as they were: every run on
+    // them is given its gas by the node.
+    let runtime = runtime_of(EngineOptions::unpooled(FloatProfile::Strict, false).metered());
+    let module = runtime
+        .engine()
+        .compile_metered(&seven, &costs(&seven), None)
+        .unwrap();
+    let instance = runtime.instantiate(&module, (), limits()).unwrap();
+    assert!(instance.fuel().unwrap() > 1 << 62);
+    // And an engine that counts nothing has none to give.
+    let runtime = runtime_of(EngineOptions::unpooled(FloatProfile::Strict, false));
+    let module = runtime
+        .engine()
+        .compile_metered(&seven, &costs(&seven), None)
+        .unwrap();
+    let mut instance = runtime.instantiate(&module, (), limits()).unwrap();
+    assert_eq!(instance.fuel(), None);
+    instance.init_without_start(1 << 20).unwrap();
+    assert_eq!(instance.call_dynamic("run", &[]).unwrap(), [Value::I32(7)]);
+}
+
+/// THE KEY OF A CLAIM ENGINE'S ARTIFACT NAMES THE COST TABLE ITSELF: a
+/// digest of every entry of it. Code compiled under another table counts
+/// otherwise and is not this table's artifact, whatever else of the key is
+/// the same. (The table changed once with the key as it was: a grow lost
+/// its units for each page and element, and only the engine's own check of
+/// an artifact it loads kept the old code out.)
+#[test]
+fn an_artifact_compiled_under_another_cost_table_is_not_reused() {
+    use psizam::engine::{artifact_key_under, every_operator_cost};
+    let options = VmOptions::default();
+    let wasm = corpus("host.wat");
+    let key = key_of(&wasm, &options, 0);
+    let claims = EngineOptions::pooled(FloatProfile::Strict, false, 4).metered_every_operator();
+    let table = every_operator_cost();
+    // The key in use is the key under the table in use.
+    assert_eq!(
+        artifact_key(&key, &claims),
+        artifact_key_under(&key, &claims, &table)
+    );
+    // The table as it was while a grow cost a unit for each page and
+    // element, and a table with one operator's entry changed: other keys.
+    let mut grow_by_size = table.clone();
+    grow_by_size.variable.memory_grow_per_page = 1;
+    grow_by_size.variable.table_grow_per_element = 1;
+    let mut free_nop = table.clone();
+    free_nop.Nop = 0;
+    let before = artifact_key_under(&key, &claims, &grow_by_size);
+    assert_ne!(before, artifact_key(&key, &claims));
+    assert_ne!(
+        artifact_key_under(&key, &claims, &free_nop),
+        artifact_key(&key, &claims)
+    );
+    assert_ne!(artifact_key_under(&key, &claims, &free_nop), before);
+    // The table is no part of the key of an engine that does not use it:
+    // those keys are as they were.
+    for other in [
+        EngineOptions::pooled(FloatProfile::Strict, false, 4),
+        EngineOptions::pooled(FloatProfile::Strict, false, 4).metered(),
+    ] {
+        assert_eq!(
+            artifact_key_under(&key, &other, &table),
+            artifact_key_under(&key, &other, &free_nop)
+        );
+        assert_ne!(artifact_key(&key, &other), artifact_key(&key, &claims));
+    }
+
+    // In a store: what a cache of the claim engines compiled is kept under
+    // the key of its table, and found again there...
+    let runtimes =
+        Runtimes::metered_every_operator(false, 4, &host_imports::<Double>().unwrap()).unwrap();
+    let cache_over = |store: &Arc<MemoryStore>| {
+        ModuleCache::new(
+            &runtimes,
+            8,
+            Some(ArtifactCache::new(Box::new(Shared(store.clone())))),
+        )
+    };
+    let store = Arc::new(MemoryStore::default());
+    let cache = cache_over(&store);
+    cache
+        .obtain(
+            &key,
+            &options,
+            Scope::DebugChain,
+            || Ok::<_, String>(wasm.clone()),
+            None,
+        )
+        .unwrap();
+    assert_eq!((cache.stats().compiled, cache.stats().loaded), (1, 0));
+    let stored: [u8; 32] = *store.0.lock().unwrap().keys().next().unwrap();
+    assert_eq!(stored, artifact_key(&key, &claims));
+    let cache = cache_over(&store);
+    cache
+        .obtain(&key, &options, Scope::DebugChain, no_code, None)
+        .unwrap();
+    assert_eq!((cache.stats().compiled, cache.stats().loaded), (0, 1));
+    // ...and the same artifact, kept under the key of the other table, is
+    // not this table's: nothing is loaded, and the code is asked for.
+    let artifact = ArtifactCache::new(Box::new(Shared(store.clone())))
+        .load(&stored)
+        .unwrap();
+    let other_store = Arc::new(MemoryStore::default());
+    ArtifactCache::new(Box::new(Shared(other_store.clone()))).store(&before, &artifact);
+    let cache = cache_over(&other_store);
+    assert!(matches!(
+        cache.obtain(&key, &options, Scope::DebugChain, no_code, None),
+        Err(ObtainError::Code(_))
+    ));
+    assert_eq!(cache.stats().loaded, 0);
+}
+
+/// WHAT THE LARGEST INSTANCE THE LIMITS FOR PROOFS ALLOW TAKES TO MAKE, TO
+/// DIRTY AND TO END (doc/consensus/claims-build.md, 4.1, "The numbers":
+/// what `setup` stands for). On an engine that counts a claim's gas, with
+/// a pool as the node has it, under the default limits a claim's code is
+/// held to: 512 pages of memory, 8,192 table elements, a module and a data
+/// segment of 8 MiB.
+/// `cargo test -p psizam --features engine --test engine measure_the_largest_instance -- --ignored --nocapture`.
+/// The times are of this build and this machine, and nothing is pinned.
+/// What the engine does to make an instance is in no count (4.4); what a
+/// module runs is counted, and `gas` is what the run used here.
+#[test]
+#[ignore]
+fn measure_the_largest_instance_the_proof_limits_allow() {
+    const ROUNDS: usize = 201;
+    let limit = VmOptions::default();
+    let (pages, elements) = (limit.max_pages, limit.max_table_elements);
+    assert_eq!((pages, elements), (512, 8192));
+    // A data segment as large as the limit on a module leaves room for.
+    let data_bytes =
+        (limit.max_module_bytes as usize).min(limit.max_data_segment_bytes as usize) - 4096;
+    let touch = |stride: u32| {
+        format!(
+            r#"(func (export "touch")
+                 (local $at i32)
+                 (loop $next
+                   (i32.store8 (local.get $at) (i32.const 1))
+                   (local.set $at (i32.add (local.get $at) (i32.const {stride})))
+                   (br_if $next (i32.lt_u (local.get $at) (i32.const {})))))"#,
+            pages * 65536
+        )
+    };
+    let modules: Vec<(&str, String, bool)> = vec![
+        (
+            "one page, nothing in it",
+            r#"(module (memory (export "memory") 1))"#.to_string(),
+            false,
+        ),
+        (
+            "512 pages, never written",
+            format!(r#"(module (memory (export "memory") {pages}))"#),
+            false,
+        ),
+        (
+            "512 pages and a table of 8,192 filled by a segment",
+            format!(
+                r#"(module (memory (export "memory") {pages})
+                     (table {elements} funcref)
+                     (func $f)
+                     (elem (i32.const 0) {}))"#,
+                "$f ".repeat(elements as usize)
+            ),
+            false,
+        ),
+        (
+            "512 pages and a data segment of 8 MiB",
+            format!(
+                r#"(module (memory (export "memory") {pages})
+                     (data (i32.const 0) "{}"))"#,
+                "a".repeat(data_bytes)
+            ),
+            false,
+        ),
+        (
+            "512 pages, a byte written in every 16 KiB",
+            format!(
+                r#"(module (memory (export "memory") {pages}) {})"#,
+                touch(16384)
+            ),
+            true,
+        ),
+        (
+            "512 pages, a byte written in every 4 KiB",
+            format!(
+                r#"(module (memory (export "memory") {pages}) {})"#,
+                touch(4096)
+            ),
+            true,
+        ),
+        (
+            "1 page grown to 512, a byte written in every 4 KiB",
+            format!(
+                r#"(module (memory (export "memory") 1)
+                     (func $grow (drop (memory.grow (i32.const {}))))
+                     (start $grow)
+                     {})"#,
+                pages - 1,
+                touch(4096)
+            ),
+            true,
+        ),
+    ];
+    let runtime = Runtime::<()>::with_engine(
+        EngineHandle::new(
+            EngineOptions::pooled(FloatProfile::Strict, false, 64).metered_every_operator(),
+        )
+        .unwrap(),
+        &[],
+    )
+    .unwrap();
+    println!(
+        "{:<52} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9}   what the whole is worth at 0.045 and at 0.02 ns a unit",
+        "instance", "make us", "start us", "run us", "end us", "whole us", "gas"
+    );
+    for (name, text, touches) in &modules {
+        let wasm = wat::parse_str(text).unwrap();
+        let module = runtime
+            .engine()
+            .compile_metered(&wasm, &costs(&wasm), None)
+            .unwrap();
+        let mut times: Vec<[Duration; 4]> = Vec::new();
+        let mut gas = 0;
+        for _ in 0..ROUNDS {
+            let began = Instant::now();
+            let mut instance = runtime.instantiate(&module, (), limits()).unwrap();
+            let made = began.elapsed();
+            instance.set_fuel(1 << 40);
+            let began = Instant::now();
+            instance.init_without_start(1 << 20).unwrap();
+            let started = began.elapsed();
+            let began = Instant::now();
+            if *touches {
+                instance.call_void("touch").unwrap();
+            }
+            let ran = began.elapsed();
+            gas = (1 << 40) - instance.fuel().unwrap();
+            let began = Instant::now();
+            drop(instance);
+            times.push([made, started, ran, began.elapsed()]);
+        }
+        let median = |part: usize| {
+            let mut of: Vec<Duration> = times.iter().map(|time| time[part]).collect();
+            of.sort();
+            of[of.len() / 2].as_secs_f64() * 1e6
+        };
+        let mut whole: Vec<Duration> = times.iter().map(|time| time.iter().sum()).collect();
+        whole.sort();
+        let whole = whole[whole.len() / 2].as_secs_f64() * 1e6;
+        println!(
+            "{name:<52} {:>9.1} {:>9.1} {:>9.1} {:>9.1} {whole:>9.1} {gas:>9}   {:>11.0} {:>11.0}",
+            median(0),
+            median(1),
+            median(2),
+            median(3),
+            whole * 1e3 / 0.045,
+            whole * 1e3 / 0.02,
+        );
+    }
+}
+
+/// WHAT A MODULE'S MEMORY IS MADE WITH IS READ FROM THE MODULE
+/// (doc/consensus/claims-build.md, 4.1, "Memory"): the node draws a charge
+/// for each 64 KiB page of an instance of verify code before the instance
+/// is made, so the number has to be known from the compiled module, be the
+/// module's own (the least size its memory declares, whatever the greatest
+/// and whether or not the memory is exported) and be what the instance
+/// then has.
+#[test]
+fn a_module_says_how_many_pages_its_memory_is_made_with() {
+    let runtime =
+        Runtime::<()>::new(EngineOptions::unpooled(FloatProfile::Strict, false), &[]).unwrap();
+    for (memory, pages) in [
+        ("", 0),
+        ("(memory 1)", 1),
+        (r#"(memory (export "memory") 1)"#, 1),
+        (r#"(memory (export "memory") 3 17)"#, 3),
+        ("(memory 17 17)", 17),
+        ("(memory 0 4)", 0),
+    ] {
+        let wasm = wat::parse_str(format!("(module {memory} (func (export \"f\")))")).unwrap();
+        let module = runtime
+            .engine()
+            .compile_metered(&wasm, &costs(&wasm), None)
+            .unwrap();
+        assert_eq!(module.memory_pages(), pages, "{memory}");
+        let instance = runtime.instantiate(&module, (), limits()).unwrap();
+        assert_eq!(
+            instance.memory().len() as u64,
+            pages * 65536,
+            "{memory}: the instance"
+        );
+    }
+}

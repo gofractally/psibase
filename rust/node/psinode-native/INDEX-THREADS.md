@@ -1989,7 +1989,7 @@ function has no check of the run's mode.
   chain's `transact` (every transaction of a block hashes), an index
   service on thread 3, and a service called in each of the five modes a
   call can be in; for proof verification also through the node's own
-  entry (`verify_proof_limited`, a transaction's claim). A second module
+  entry (`verify_proofs`, a transaction's claim). A second module
   that expects another digest fails in every one of these, so the
   comparison is made everywhere. A node that follows takes the block.
 - Thread 1: the vector `thread-1-sha256-1100-bytes`, and every

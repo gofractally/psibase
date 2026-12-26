@@ -5,7 +5,7 @@ five vector files beside it:
     signed-transaction.json   the transaction's header, its id, what a key signs, the one byte
                               that names a block
     claim-gas.json            the 16-bit budget, the limit in force, the sum over a
-                              transaction's claims
+                              transaction's claims, the row that keeps the limit
     code-id.json              the 64-bit id of verify code and the rule that binds it
     stored-code.json          code as one Brotli stream, and the size its uploader states
     code-window.json          the window the tools' compressor states for a module of a length
@@ -232,6 +232,89 @@ def may_change(record, block):
 def changed(record, block, new_limit, new_setup):
     limit, setup, _, _, _ = record
     return (new_limit, new_setup, limit, setup, block)
+
+
+CLAIM_GAS_TABLE = 32
+# PROVISIONAL DEFAULTS FROM MEASUREMENT ON ONE MACHINE (claims-build.md, 4.1, "The numbers"), as
+# in the Rust library: the pair of a chain that never set one, which a chain changes by
+# writing table 32. The record of a chain with no row in table 32 is this pair as both pairs
+# and the change block 0.
+DEFAULT_LIMIT, DEFAULT_SETUP = 4_294_967_296, 1_000_000
+DEFAULT_RECORD = (DEFAULT_LIMIT, DEFAULT_SETUP, DEFAULT_LIMIT, DEFAULT_SETUP, 0)
+
+ROW_FORMAT = "ClaimGasRow has invalid format"
+ROW_KEY = "ClaimGasRow has incorrect key"
+ROW_WITHOUT_PAIR = "ClaimGasRow changes its record without its pair"
+ROW_TOO_SOON = "the claim gas pair changed less than 1,048,576 blocks ago"
+ROW_NOT_RECORDED = "ClaimGasRow does not record its change"
+ROW_REMOVED = "the claim gas record is not removed"
+ROW_NO_CLAIM = "a transaction with no claim does not change the claim gas pair"
+ROW_NOT_ACCEPTED = ("this transaction's proofs are not accepted under the claim gas pair it "
+                    "writes: ")
+
+
+def claim_gas_key():
+    """The one key of native table 32: the table (2 bytes, most significant first) and the
+    index (zero)."""
+    return CLAIM_GAS_TABLE.to_bytes(2, "big") + bytes(1)
+
+
+def claim_gas_row(record):
+    """The row: limit, setup, previousLimit, previousSetup (8 bytes each) and changeBlock (4),
+    least significant byte first, one after the other: 36 bytes. Its definition will not
+    change."""
+    return struct.pack("<QQQQI", *record)
+
+
+def claim_gas_put(before, block, key, value):
+    """What a service's put of `value` under `key` in block `block` is refused with, or None.
+    `before` is the record there: the default record where there is no row."""
+    if len(value) != 36:
+        return ROW_FORMAT
+    if key != claim_gas_key():
+        return ROW_KEY
+    row = struct.unpack("<QQQQI", value)
+    if row[:2] == before[:2]:
+        # The pair that is in force already: the record is put again, and nothing else of it
+        # may differ.
+        return None if row == before else ROW_WITHOUT_PAIR
+    if not may_change(before, block):
+        return ROW_TOO_SOON
+    if row != changed(before, block, row[0], row[1]):
+        return ROW_NOT_RECORDED
+    return None
+
+
+PAGES_A_SETUP = 4
+
+
+def page(setup):
+    """What one 64 KiB page of memory that an instance of verify code holds costs: the setup
+    divided by 4, rounded down."""
+    return setup // PAGES_A_SETUP
+
+
+def run_used(setup, counted, called, pages):
+    """What a claim's run used under a pair: what it counted, the setup of each code it called,
+    and the charge of each page its instances held."""
+    return counted + called * setup + pages * page(setup)
+
+
+def claim_gas_changed_by(written, pattern, counted, called, pages):
+    """What a put that CHANGES the pair to `written` is refused with for the transaction that
+    makes it, or None: the transaction's own proofs have to be accepted under the pair it
+    writes. `pattern` is its claimBudget; for each of its claims, `counted` is what the claim's
+    run used but for what hangs on the pair, `called` how many codes it called (each drew one
+    setup) and `pages` how many pages of memory its instances held (each drew a quarter of the
+    setup). The runs are not made again: under `written` a run used
+    counted + called * setup + pages * (setup // 4)."""
+    if not counted:
+        return ROW_NO_CLAIM
+    used = [run_used(written[1], c, k, g) for c, k, g in zip(counted, called, pages)]
+    _, outcome = budget_outcome(written[0], written[1], pattern, used)
+    if outcome != "accepted":
+        return ROW_NOT_ACCEPTED + outcome[len("refused: "):]
+    return None
 
 
 def budget_outcome(limit, setup, pattern, used):
@@ -489,6 +572,232 @@ def claim_gas_file():
         budget.append({"name": name, "limit": str(TOP), "setup": "50", "claimBudget": pattern,
                        "gas": str(g2), "used": [str(u) for u in used], "outcome": outcome,
                        "billed": str(g2) if outcome == "accepted" else None})
+
+    # Where the record lives: native table 32. What a service's put of its one row is held
+    # to, and what a row in a state delta is held to.
+    key = claim_gas_key()
+    row = claim_gas_row
+    none = DEFAULT_RECORD
+    first = changed(none, 7, 2_000_000_000, 60_000)
+    at_reach = 5_000 + REACH
+    assert rec2 == changed(rec1, at_reach, 3_000_000_000, 60_000)
+    puts = []
+
+    def put(name, before, block, value, why=None, under=key):
+        """`why` is written by hand; the function above has to give the same."""
+        got = claim_gas_put(none if before is None else before, block, under, value)
+        assert got == why, (name, got, why)
+        case = {"name": name, "before": None if before is None else hx(row(before)),
+                "block": block, "key": hx(under), "value": hx(value),
+                "outcome": "refused" if why else "accepted"}
+        if why:
+            case["why"] = why
+        puts.append(case)
+
+    # No row: the record before is the default record.
+    put("no row: the default record, put as it is", None, 7, row(none))
+    put("no row: the first change", None, 7, row(first))
+    put("no row: the default pair with a change block", None, 7, row(none[:4] + (7,)),
+        ROW_WITHOUT_PAIR)
+    put("no row: the default pair with another previous pair", None, 7,
+        row((DEFAULT_LIMIT, DEFAULT_SETUP, DEFAULT_LIMIT, DEFAULT_SETUP + 1, 0)),
+        ROW_WITHOUT_PAIR)
+    put("no row: a change whose previous pair is not the default pair", None, 7,
+        row((2_000_000_000, 60_000, 1_000_000_000, 50_000, 7)), ROW_NOT_RECORDED)
+    put("no row: a change recorded one block back", None, 7, row(first[:4] + (6,)),
+        ROW_NOT_RECORDED)
+    put("no row: a change recorded one block on", None, 7, row(first[:4] + (8,)),
+        ROW_NOT_RECORDED)
+    put("no row: a change recorded in block 0", None, 7, row(first[:4] + (0,)),
+        ROW_NOT_RECORDED)
+    # A row: the record changed in block 5,000.
+    put("the same row again, in the block of its change", rec1, 5_000, row(rec1))
+    put("the same row again, one block later", rec1, 5_001, row(rec1))
+    put("the same pair, the change block moved to this block", rec1, 5_001,
+        row(rec1[:4] + (5_001,)), ROW_WITHOUT_PAIR)
+    put("the same pair, the previous pair made equal to it (the record would read as never "
+        "changed, and could change at once)", rec1, 5_001,
+        row((rec1[0], rec1[1], rec1[0], rec1[1], rec1[4])), ROW_WITHOUT_PAIR)
+    put("another pair in the block of the change", rec1, 5_000,
+        row(changed(rec1, 5_000, 3_000_000_000, 60_000)), ROW_TOO_SOON)
+    put("another pair one block after the change", rec1, 5_001,
+        row(changed(rec1, 5_001, 3_000_000_000, 60_000)), ROW_TOO_SOON)
+    put("back to the pair before, one block after the change", rec1, 5_001,
+        row(changed(rec1, 5_001, rec1[2], rec1[3])), ROW_TOO_SOON)
+    put("only the setup differs, one block after the change", rec1, 5_001,
+        row(changed(rec1, 5_001, rec1[0], 70_000)), ROW_TOO_SOON)
+    put("another pair one block short of the reach", rec1, at_reach - 1,
+        row(changed(rec1, at_reach - 1, 3_000_000_000, 60_000)), ROW_TOO_SOON)
+    put("another pair in a block before the change block (no chain has one)", rec1, 4_999,
+        row(changed(rec1, 4_999, 3_000_000_000, 60_000)), ROW_TOO_SOON)
+    put("another pair at the reach", rec1, at_reach, row(rec2))
+    put("only the setup differs, at the reach", rec1, at_reach,
+        row(changed(rec1, at_reach, rec1[0], 70_000)))
+    put("at the reach, the previous pair left as it was", rec1, at_reach,
+        row((3_000_000_000, 60_000, rec1[2], rec1[3], at_reach)), ROW_NOT_RECORDED)
+    put("at the reach, the change block left as it was", rec1, at_reach,
+        row((3_000_000_000, 60_000, rec1[0], rec1[1], rec1[4])), ROW_NOT_RECORDED)
+    put("the next change, counted from the second: one block short", rec2, at_reach + REACH - 1,
+        row(changed(rec2, at_reach + REACH - 1, 1, 1)), ROW_TOO_SOON)
+    put("the next change, counted from the second: at its reach", rec2, at_reach + REACH,
+        row(changed(rec2, at_reach + REACH, 1, 1)))
+    # Equal pairs with a change block (no put leaves such a row; a chain may start with one).
+    put("equal pairs and a change block one block back: a change", rec_same, 9_001,
+        row(changed(rec_same, 9_001, 2_000_000_000, 50_000)))
+    # No number is refused.
+    put("a setup above the limit", None, 7, row(changed(none, 7, 10, 11)))
+    put("a limit and a setup of 0", None, 7, row(changed(none, 7, 0, 0)))
+    put("the largest numbers, in the last block there can be", None, 2**32 - 1,
+        row(changed(none, 2**32 - 1, 2**64 - 1, 2**64 - 1)))
+    # The form, then the key, before anything of the record.
+    put("one byte short", None, 7, row(first)[:-1], ROW_FORMAT)
+    put("one byte more", None, 7, row(first) + bytes(1), ROW_FORMAT)
+    put("no bytes", None, 7, b"", ROW_FORMAT)
+    put("the row under index 1", None, 7, row(first), ROW_KEY, under=key[:2] + bytes([1]))
+    put("the row under a key with a byte after the index", None, 7, row(first), ROW_KEY,
+        under=key + bytes(1))
+    put("the row under the table alone", None, 7, row(first), ROW_KEY, under=key[:2])
+    put("neither the form nor the key: the form is looked at first", None, 7, row(first)[:-1],
+        ROW_FORMAT, under=key + bytes(1))
+    put("another key and a change too soon: the key is looked at first", rec1, 5_001,
+        row(changed(rec1, 5_001, 3_000_000_000, 60_000)), ROW_KEY, under=key + bytes(1))
+    assert ({c.get("why") for c in puts}
+            == {None, ROW_FORMAT, ROW_KEY, ROW_WITHOUT_PAIR, ROW_TOO_SOON, ROW_NOT_RECORDED})
+
+    def delta_row(name, under, value, why=None):
+        case = {"name": name, "key": hx(under), "value": hx(value),
+                "outcome": "refused" if why else "accepted"}
+        if why:
+            case["why"] = why
+        return case
+
+    delta_rows = [
+        delta_row("the row of a record changed in block 5,000", key, row(rec1)),
+        delta_row("the default record as a row", key, row(none)),
+        delta_row("a row no put leaves (the row alone is looked at)", key,
+                  row((7, 9, 11, 13, 2**32 - 1))),
+        delta_row("one byte short", key, row(rec1)[:-1], ROW_FORMAT),
+        delta_row("one byte more", key, row(rec1) + bytes(1), ROW_FORMAT),
+        delta_row("no bytes", key, b"", ROW_FORMAT),
+        delta_row("the row under index 1", key[:2] + bytes([1]), row(rec1), ROW_KEY),
+        delta_row("the row under a key with a byte after the index", key + bytes(1), row(rec1),
+                  ROW_KEY),
+        delta_row("the row under the table alone", key[:2], row(rec1), ROW_KEY),
+        delta_row("neither the form nor the key: the form is looked at first", key + bytes(1),
+                  row(rec1)[:-1], ROW_FORMAT),
+    ]
+    # The transaction that changes the pair (G6): its own proofs are accepted under the pair
+    # it writes, so that whoever changed the pair can change it again.
+    changed_by = []
+    P = (1_000_000_000, 50_000)
+
+    def by(name, written, pattern, counted, called, why=None, pages=None):
+        """`why` is written by hand; the function above has to give the same. Every case is a
+        transaction the pair in force accepts: otherwise it never ran. `pages`: one for each
+        claim where none is given (the least a checker's instance holds)."""
+        if pages is None:
+            pages = [1] * len(counted)
+        in_force = [run_used(P[1], c, k, g) for c, k, g in zip(counted, called, pages)]
+        assert budget_outcome(P[0], P[1], pattern, in_force)[1] == "accepted", name
+        got = claim_gas_changed_by(written, pattern, counted, called, pages)
+        assert got == why, (name, got, why)
+        case = {"name": name,
+                "inForce": {"limit": str(P[0]), "setup": str(P[1])},
+                "written": {"limit": str(written[0]), "setup": str(written[1])},
+                "claimBudget": pattern,
+                "counted": [str(c) for c in counted], "called": called, "pages": pages,
+                "usedInForce": [str(u) for u in in_force],
+                "usedWritten": [str(run_used(written[1], c, k, g))
+                                for c, k, g in zip(counted, called, pages)],
+                "gasWritten": str(gas(written[0], pattern)),
+                "outcome": "refused" if why else "accepted"}
+        if why:
+            case["why"] = why
+        changed_by.append(case)
+
+    # A claim's own instance holds a page, 12,500 under P: a run that counted 287,500 used
+    # 300,000.
+    one = smallest(P[0], 1_000_000)      # one claim, with room: 50,000 and a run of 300,000
+    two = smallest(P[0], 700_000)        # two claims: 100,000 and two runs of 300,000
+    under_setup = ROW_NOT_ACCEPTED + "the budget is under the setup of its claims"
+    run_over = ROW_NOT_ACCEPTED + "a run is over the budget"
+    together_over = ROW_NOT_ACCEPTED + "the runs together are over the budget"
+    by("a larger limit and another setup: the transaction fits under both", (2_000_000_000, 60_000),
+       one, [287_500], [0])
+    by("half the limit: the same budget is half the gas, and still covers it",
+       (500_000_000, 50_000), one, [287_500], [0])
+    by("a setup above the limit: nothing with a claim would pass again", (10, 11), one,
+       [287_500], [0], under_setup)
+    by("a setup the budget does not cover", (1_000_000_000, 2_000_000), one, [287_500], [0],
+       under_setup)
+    by("a limit under what the transaction's own run used, the whole limit stated",
+       (299_999, 0), 0xFFFF, [300_000], [0], run_over)
+    by("a limit that is exactly what the run used, the whole limit stated", (300_000, 0),
+       0xFFFF, [300_000], [0])
+    by("a tenth of the limit: the same budget no longer covers the run",
+       (100_000_000, 50_000), one, [287_500], [0], run_over)
+    by("two claims: each run inside the new pair, the two together over",
+       (1_000_000_000, 100_000), two, [287_500, 287_500], [0, 0], together_over)
+    by("two claims: the new pair covers both (its setup is no multiple of 4: a page is the "
+       "quarter rounded down, 12,500)", (1_000_000_000, 50_001), two,
+       [287_500, 287_500], [0, 0])
+    by("a run that called two codes is counted with the new setup for each, and each of its "
+       "three instances with the new page: over",
+       (1_000_000_000, 300_000), one, [200_000], [2], run_over, pages=[3])
+    by("a run that called two codes, a new setup it still fits under",
+       (1_000_000_000, 200_000), one, [200_000], [2], pages=[3])
+    by("the pages alone: a run whose instance held 40 pages is over under a larger setup",
+       (1_000_000_000, 100_000), one, [200_000], [0], run_over, pages=[40])
+    by("the pages alone, under a setup the run still fits",
+       (1_000_000_000, 60_000), one, [200_000], [0], pages=[40])
+    by("a setup of 3: a page costs nothing (3 / 4 rounded down), and the run fits to the unit",
+       (300_003, 3), 0xFFFF, [300_000], [0], pages=[1000])
+    by("no claim: a transaction that shows nothing changes no pair", (2_000_000_000, 60_000),
+       0, [], [], ROW_NO_CLAIM)
+    by("no claim, only the setup changed", (1_000_000_000, 50_001), 0, [], [], ROW_NO_CLAIM)
+    assert ({c.get("why") for c in changed_by}
+            == {None, ROW_NO_CLAIM, under_setup, run_over, together_over})
+
+    assert len(row(rec1)) == 36 and hx(key) == "002000"
+    table = {
+        "note": "where a node keeps the record: native table 32 of the database `native`, one "
+                "row. Its key is the table (2 bytes, most significant first) and the index (1 "
+                "byte, zero); its value is limit, setup, previousLimit, previousSetup (8 bytes "
+                "each) and changeBlock (4), least significant byte first: 36 bytes. A chain "
+                "with no row is held to `default`: its pair as both pairs, changeBlock 0 (THE "
+                "PAIR IS A PROVISIONAL DEFAULT FROM MEASUREMENT ON ONE MACHINE; the cases below "
+                "that have no row before are made with it). `puts` is what a service's put is "
+                "held to, with `before` the row there "
+                "(null: none) and `block` the number of the block the put is in, in the order "
+                "form, key, the record. `changedBy` is what a put that CHANGES the pair is held "
+                "to besides, by the transaction that makes it (written, and not built in any "
+                "node): the transaction has a claim, and its own proofs are accepted under the "
+                "pair it writes, `written`, as they were under the pair in force, `inForce`. "
+                "For each of its claims `counted` is what the claim's run used but for what "
+                "hangs on the pair, `called` how many codes it called (each drew one setup) "
+                "and `pages` how many 64 KiB pages of memory its instances held, its own and "
+                "those of the codes it called (each drew a quarter of the setup, rounded "
+                "down: `page`); a run used counted + called * setup + pages * (setup / 4) "
+                "under a pair (`usedInForce`, `usedWritten`), "
+                "and `gasWritten` is what its claimBudget states under the pair written. "
+                "`rows` is what a row of the table in a state delta is "
+                "held to, in the order form, key: a refusal reads `state delta: native table "
+                "32: ` and the text. The row is never removed: a service's removal is refused "
+                "with `removed`, a delta's with `state delta: native table 32: Unrecognized key "
+                "in nativeConstrained`",
+        "number": CLAIM_GAS_TABLE,
+        "key": hx(key),
+        "default": {"limit": str(none[0]), "setup": str(none[1]),
+                    "previousLimit": str(none[2]), "previousSetup": str(none[3]),
+                    "changeBlock": none[4], "value": hx(row(none))},
+        "row": {"limit": str(rec1[0]), "setup": str(rec1[1]),
+                "previousLimit": str(rec1[2]), "previousSetup": str(rec1[3]),
+                "changeBlock": rec1[4], "key": hx(key), "value": hx(row(rec1))},
+        "puts": puts,
+        "changedBy": changed_by,
+        "rows": delta_rows,
+        "removed": ROW_REMOVED,
+    }
     return {
         "about": "gofractally/psibase#3275, change 2: the transaction's 16-bit budget for the "
                  "proofs of its claims. 64-bit integers are decimal text; patterns and values are "
@@ -503,7 +812,19 @@ def claim_gas_file():
                  "a transaction with no claim states the budget 0",
                  "each claim's run draws `setup` and then what it uses; a run may use at most "
                  "gas - claims * setup, and so may all runs together; accepted, the sender is "
-                 "billed `gas`"],
+                 "billed `gas`",
+                 "the record is kept in native table 32 (`table`): a put of its row that keeps "
+                 "the pair keeps the whole record; one that changes the pair is held to the "
+                 "rule above and has to be the record changed in the block it is put in (the "
+                 "pair that was in force as its previous pair, that block as changeBlock)",
+                 "a put that changes the pair is made by a transaction that has a claim and "
+                 "whose own proofs are accepted under the pair it writes, with what its runs "
+                 "used (the setup of each code a run called and the charge of each page its "
+                 "instances held taken at the new setup): the runs are not made again "
+                 "(`table.changedBy`)",
+                 "a 64 KiB page of memory that an instance of verify code holds costs the "
+                 "setup divided by 4, rounded down (`page`); it is drawn from the run like "
+                 "what the run counts"],
         "top": TOP,
         "reach": REACH,
         "value": [{"pattern": p, "value": value(p)} for p in patterns],
@@ -512,8 +833,11 @@ def claim_gas_file():
         "smallest": [{"limit": str(l), "needed": str(n), "pattern": smallest(l, n)}
                      for l in (TOP, 1_000_000_000, 10**12, 2**64 - 1) for n in needs],
         "inForce": force,
+        "page": [{"setup": str(s), "page": str(page(s))}
+                 for s in (0, 1, 3, 4, 5, 7, 8, 50_000, 50_001, 50_003, 1_000_000, 2**64 - 1)],
         "change": change,
         "budget": budget,
+        "table": table,
     }
 
 

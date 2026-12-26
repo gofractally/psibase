@@ -24,7 +24,7 @@ use psinode_native::db::{ConstRevisionPtr, SharedDatabase, WriterPtr};
 use psinode_native::db_mode::DbMode;
 use psinode_native::prover::FixedProver;
 use psinode_native::system_context::SystemContext;
-use psinode_native::transaction_context::TransactionContext;
+use psinode_native::transaction_context::{ClaimDraws, ProofsOf, TransactionContext};
 use psinode_native::vm_engine::WasmCache;
 use psinode_storage::{DatabaseConfig, OpenMode};
 use std::rc::Rc;
@@ -43,6 +43,41 @@ const TRANSACT_WAT: &str = r#"
   (func (export "called") (param i64 i64 i64 i32 i32)))
 "#;
 
+/// A `transact` that runs what a transaction asks for. A transaction that
+/// holds the marker `RUN!` has after it the size of a script (4 bytes)
+/// and the script: the conformance service is called with it, as itself
+/// (`run`), as [`Chain::run`] calls it. So a test's transaction does what
+/// a script does, in a transaction a node takes or applies.
+fn runs_transact() -> Vec<u8> {
+    wat::parse_str(format!(
+        r#"(module
+  (import "env" "call"
+    (func $call (param i64 i64 i64 i32 i32 i64 i32 i32) (result i64)))
+  (memory (export "memory") 2)
+  ;; (the transaction is placed at 1024 for processTransaction)
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called") (param i64 i64 i64 i32 i32))
+  (func (export "processTransaction") (param $at i32) (param $size i32)
+    (local $p i32) (local $end i32)
+    (local.set $end (i32.add (local.get $at) (local.get $size)))
+    (local.set $p (local.get $at))
+    (block $found
+      (loop $scan
+        (if (i32.gt_u (i32.add (local.get $p) (i32.const 8)) (local.get $end))
+          (then (return)))
+        (br_if $found (i32.eq (i32.load align=1 (local.get $p)) (i32.const 0x214e5552)))
+        (local.set $p (i32.add (local.get $p) (i32.const 1)))
+        (br $scan)))
+    (drop (call $call (i64.const {conf}) (i64.const {conf}) (i64.const {run})
+      (i32.add (local.get $p) (i32.const 8))
+      (i32.load align=1 (i32.add (local.get $p) (i32.const 4)))
+      (i64.const 0) (i32.const 130000) (i32.const 8)))))"#,
+        conf = conf().value as i64,
+        run = MethodNumber::from("run").value as i64,
+    ))
+    .unwrap()
+}
+
 struct Chain {
     _scratch: Scratch,
     system_context: Rc<SystemContext>,
@@ -52,6 +87,8 @@ struct Chain {
     /// whose place gave none is the node's, 12). `None`: it succeeded.
     last_cause: Option<u32>,
     revision: ConstRevisionPtr,
+    /// The last block this chain made or applied.
+    last: Option<psibase::Block>,
 }
 
 fn conf() -> AccountNumber {
@@ -100,6 +137,33 @@ impl Chain {
         debug: Option<bool>,
         conformance: GenesisService,
     ) -> Result<Chain, String> {
+        let transact = wat::parse_str(TRANSACT_WAT).unwrap();
+        Chain::with_services(name, debug, &transact, conformance)
+    }
+
+    /// A chain whose `transact` runs the script a transaction holds
+    /// ([`runs_transact`]), and whose conformance service has the
+    /// privilege.
+    fn running(name: &str) -> Chain {
+        let mut chain = Chain::with_services(
+            name,
+            None,
+            &runs_transact(),
+            Chain::conformance_service(CONFORMANCE_WASM),
+        )
+        .unwrap_or_else(|e| panic!("genesis: {e}"));
+        chain.set_privileged(true);
+        chain
+    }
+
+    /// A chain whose first block has this module as `transact` and this
+    /// record for the conformance service, or what its genesis failed with.
+    fn with_services(
+        name: &str,
+        debug: Option<bool>,
+        transact: &[u8],
+        conformance: GenesisService,
+    ) -> Result<Chain, String> {
         let scratch = Scratch::new(name);
         let shared = SharedDatabase::open(
             &scratch.join("node"),
@@ -119,8 +183,9 @@ impl Chain {
             writer,
             last_cause: None,
             revision,
+            last: None,
         };
-        chain.genesis(debug, conformance)?;
+        chain.genesis(debug, transact, conformance)?;
         Ok(chain)
     }
 
@@ -141,10 +206,15 @@ impl Chain {
             .write_revision(&FixedProver::new(Vec::new()), &Claim::default(), None)
             .unwrap();
         self.revision = revision;
+        self.last = Some(bc.current.borrow().clone());
     }
 
-    fn genesis(&mut self, debug: Option<bool>, conformance: GenesisService) -> Result<(), String> {
-        let transact = wat::parse_str(TRANSACT_WAT).unwrap();
+    fn genesis(
+        &mut self,
+        debug: Option<bool>,
+        transact: &[u8],
+        conformance: GenesisService,
+    ) -> Result<(), String> {
         let data = GenesisActionData {
             debug,
             memo: String::new(),
@@ -153,7 +223,7 @@ impl Chain {
                     psibase::TRANSACTION_SERVICE,
                     CodeRow::IS_PRIVILEGED,
                     1,
-                    &transact,
+                    transact,
                 ),
                 conformance,
             ],
@@ -177,6 +247,97 @@ impl Chain {
         result.map_err(|e| e.what())?;
         self.finish(bc);
         Ok(())
+    }
+
+    /// A context at the state the next block starts from that writes
+    /// nothing, with that block begun: where a node checks the proofs of
+    /// the block's transactions.
+    fn proofs_block(&self) -> Rc<BlockContext> {
+        let bc = BlockContext::new_read_only(&self.system_context, self.revision.clone()).unwrap();
+        bc.start(None, AccountNumber::default(), 0, 0).unwrap();
+        bc
+    }
+
+    /// The check of all the proofs of a transaction under its budget, as
+    /// a node makes it before it runs the transaction
+    /// (`BlockContext::verify_proofs`, with no token): what the check
+    /// left, or the text it refused the transaction with.
+    fn check_proofs(
+        &self,
+        trx: &SignedTransaction,
+    ) -> Result<psinode_native::block_context::ProofsChecked, String> {
+        self.proofs_block()
+            .verify_proofs(trx.transaction.bytes(), &trx.proofs, None, None, &[])
+            .1
+            .map_err(|e| e.what())
+    }
+
+    /// ONE TRANSACTION AS A PRODUCER TAKES IT INTO A BLOCK
+    /// (`ForkDb::push_transaction`): all its proofs under its budget, on
+    /// the state the block starts from; what that check left is handed to
+    /// the block; then the transaction is run in it. The block is kept
+    /// where the transaction was taken. The text it was refused with, by
+    /// the check or by its run.
+    fn take(&mut self, trx: SignedTransaction) -> Result<(), String> {
+        let bc = self.block();
+        bc.proofs_checked(self.check_proofs(&trx)?);
+        let (_trace, result) = bc.push_transaction(trx, true, true);
+        result.map_err(|e| e.what())?;
+        self.finish(bc);
+        Ok(())
+    }
+
+    /// The same without the check of its proofs: the transaction is run
+    /// in a block with nothing said of them.
+    fn take_unchecked(&mut self, trx: SignedTransaction) -> Result<(), String> {
+        let bc = self.block();
+        let (_trace, result) = bc.push_transaction(trx, true, true);
+        result.map_err(|e| e.what())?;
+        self.finish(bc);
+        Ok(())
+    }
+
+    /// A BLOCK ANOTHER CHAIN MADE, AS A NODE APPLIES IT on the state this
+    /// chain is at (the two chains were built alike): the block is begun;
+    /// where the node `checks`, all the proofs of each of its
+    /// transactions are checked under the transaction's budget on the
+    /// state before the block (`fork_db::validate_transaction_signatures`);
+    /// then its transactions are run. The text the block was refused
+    /// with; where it was taken the chain is at it.
+    fn apply(&mut self, block: &psibase::Block, checks: bool) -> Result<(), String> {
+        let bc = BlockContext::new(
+            &self.system_context,
+            self.revision.clone(),
+            self.writer.clone(),
+            false,
+        )
+        .unwrap();
+        bc.make_state_delta(block.header.previousDelta)
+            .map_err(|e| e.what())?;
+        bc.start_block(block.clone()).map_err(|e| e.what())?;
+        if checks {
+            psinode_native::fork_db::validate_transaction_signatures(
+                &self.system_context,
+                &bc,
+                block,
+                &self.revision,
+            )
+            .map_err(|e| e.what())?;
+        }
+        bc.exec_all_in_block().map_err(|e| e.what())?;
+        self.finish(bc);
+        Ok(())
+    }
+
+    /// The `refBlockIndex` that names the chain's head.
+    fn head_slot(&self) -> u8 {
+        let status: psibase::StatusRow = self
+            .block()
+            .db
+            .kv_get(psibase::StatusRow::DB, &psibase::status_key())
+            .unwrap()
+            .unwrap();
+        psibase::recent_block_slots(status.head.expect("a head").header.blockNum).0
     }
 
     /// Gives or takes the conformance service's privilege, as `setcode`
@@ -216,6 +377,10 @@ impl Chain {
             Rc::new(SignedTransaction::default()),
             DbMode::transaction(),
         );
+        // (as a node's trial run: it has no check of a transaction's
+        // proofs in hand, and the one rule that asks for it is not asked
+        // of it; claims-build.md, 4.2, G6)
+        *tc.proofs.borrow_mut() = ProofsOf::NotJudged;
         let session = bc.db.start_write(self.writer.clone()).unwrap();
         let result = tc.exec_non_trx_action(
             0,
@@ -1167,6 +1332,10 @@ fn checker_with(items: &str, body: &str) -> Vec<u8> {
   (import "env" "call"
     (func $call (param i64 i64 i64 i32 i32 i64 i32 i32) (result i64)))
   (import "env" "kvOpen" (func $kvOpen (param i32 i32 i32 i32) (result i32)))
+  (import "env" "getResult" (func $getResult (param i32 i32 i32) (result i64)))
+  (import "env" "sha256" (func $sha256 (param i32 i32 i32)))
+  (import "env" "importHandles" (func $importHandles (param i32 i32) (result i64)))
+  (import "env" "exportHandles" (func $exportHandles (param i32 i32)))
   (memory (export "memory") 1)
   (data (i32.const 0) "\01\00no")
   (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
@@ -1195,6 +1364,7 @@ fn a_transactions_claim_is_checked_by_the_code_its_id_names() {
     const OTHER_SENDER: &str = "service is not authorized to call as another sender";
     const NO_DATABASE: &str = "service may not open databases";
     const NOT_ADMITTED_FOR_PROOFS: &str = "native WASM exceeds max_pages: 2 is more than 1";
+    let _tokens = token_tests();
     let mut chain = Chain::new("claim-by-id");
     chain.set_privileged(true);
     // The transaction of one claim that names `verifier`, for the chain's
@@ -1211,6 +1381,9 @@ fn a_transactions_claim_is_checked_by_the_code_its_id_names() {
         let transaction = Transaction {
             tapos: Tapos {
                 refBlockIndex: psibase::recent_block_slots(head).0,
+                // (ample for every checker here: this test is of what a
+                // claim's code is, not of its budget)
+                claimBudget: one_claim_budget(),
                 ..Default::default()
             },
             actions: vec![Action {
@@ -1239,10 +1412,11 @@ fn a_transactions_claim_is_checked_by_the_code_its_id_names() {
                       token: &[u8; 32]|
      -> (Option<String>, bool) {
         let bc = chain.block();
-        let (trace, result) = bc.verify_proof(trx, 0, None, token);
+        let (traces, result) =
+            bc.verify_proofs(trx.transaction.bytes(), &trx.proofs, None, None, &[*token]);
         (
             result.err().map(|e| e.what()),
-            !trace.action_traces.is_empty(),
+            traces.iter().any(|trace| !trace.action_traces.is_empty()),
         )
     };
     let check = |chain: &Chain, verifier: [u8; 8]| {
@@ -1277,6 +1451,7 @@ fn a_transactions_claim_is_checked_by_the_code_its_id_names() {
             DbMode::verify(),
         );
         let _session = bc.db.start_write(chain.writer.clone()).unwrap();
+        tc.count_claim(AMPLE_GAS, ClaimDraws::NOTHING);
         tc.exec_verify_proof(
             &[0u8; 32],
             Claim {
@@ -1467,6 +1642,14 @@ fn a_transactions_claim_is_checked_by_the_code_its_id_names() {
     let (calling_token, ended) = pre_check(&chain, &calling);
     assert_eq!(ended, None);
     assert_eq!(check_with(&chain, &calling, &calling_token), (None, true));
+    // A TOKEN STANDS FOR A RUN ONLY WHERE THE NODE REMEMBERS WHAT THE RUN
+    // USED (4.5): the claim is held to its budget by that, and a node that
+    // does not remember it (it was started again since) runs the claim.
+    psinode_native::block_context::forget_claim_runs();
+    assert_eq!(check_with(&chain, &direct, &token), (None, true));
+    let (token, ended) = pre_check(&chain, &direct);
+    assert_eq!(ended, None);
+    assert_eq!(check_with(&chain, &direct, &token), (None, false));
     // A token made under other limits for proofs stands for nothing here
     let limits_key = psio::to_key(&psibase::WasmConfigRow::key(
         psibase::PROOF_WASM_CONFIG_TABLE,
@@ -1607,8 +1790,11 @@ fn a_transactions_claim_is_checked_by_the_code_its_id_names() {
     proof.extend_from_slice(&8u32.to_le_bytes());
     let trx = claim_of(&chain, entered, &proof);
     let bc = chain.block();
-    let (trace, result) = bc.verify_proof(&trx, 0, None, &[0u8; 32]);
+    let (traces, result) =
+        bc.verify_proofs(trx.transaction.bytes(), &trx.proofs, None, None, &[]);
     assert_eq!(result.err().map(|e| e.what()).as_deref(), Some(NOT_ACCEPTED));
+    assert_eq!(traces.len(), 1);
+    let trace = &traces[0];
     let signed = bc
         .signed_hash_of(
             trx.transaction.bytes(),
@@ -1698,6 +1884,7 @@ fn modes_and_local_checks() {
         let bc = chain.block();
         let tc = TransactionContext::new(&bc, Rc::new(SignedTransaction::default()), mode);
         let _session = bc.db.start_write(chain.writer.clone()).unwrap();
+        count_by_id(&tc);
         let (sender, service) = if mode.verify_by_id() {
             (AccountNumber::default(), by_id)
         } else {
@@ -2521,6 +2708,591 @@ fn a_service_removes_no_row_of_a_table_the_node_alone_writes() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+// ── The claim gas record: native table 32 ──────────────────────────────────
+//
+// doc/consensus/claims-build.md, 4.2. The chain's limit for the proofs of
+// one transaction and its charge for making one verify code ready, the
+// pair that was in force before, and the block that changed it: one row,
+// which a privileged service writes and the node holds to the record's
+// rule (G1 to G5), and which is never removed.
+
+/// The key of the record's row.
+fn claim_gas_key() -> Vec<u8> {
+    psio::to_key(&psibase::claim_gas_key())
+}
+
+/// The row of a record.
+fn claim_gas_row(record: &psibase::claim_gas::Record) -> Vec<u8> {
+    psio::to_pssz(&psibase::ClaimGasRow::of_record(record))
+}
+
+/// The row the chain holds, if it has one.
+fn claim_gas_stored(chain: &Chain) -> Option<Vec<u8>> {
+    chain
+        .block()
+        .db
+        .kv_get_raw(psibase::DbId::Native, &claim_gas_key())
+        .unwrap()
+}
+
+/// The record the node reads from the chain's state.
+fn claim_gas_read(chain: &Chain) -> Result<psibase::claim_gas::Record, String> {
+    psinode_native::native_functions::claim_gas_record(&chain.block().db).map_err(|e| e.what())
+}
+
+/// The number of the block the next run is in.
+fn next_block(chain: &Chain) -> u32 {
+    chain.block().current.borrow().header.blockNum
+}
+
+/// The privileged service puts the row of the record `make` gives for the
+/// number of the block the put is in: what the run ended with.
+fn put_claim_gas(
+    chain: &mut Chain,
+    make: impl Fn(u32) -> psibase::claim_gas::Record,
+) -> Option<String> {
+    let block = next_block(chain);
+    let value = claim_gas_row(&make(block));
+    chain.run(native_put(&claim_gas_key(), &value)).error_text()
+}
+
+/// A chain whose conformance service is privileged and has changed the
+/// pair once, and the record since.
+fn chain_with_a_changed_pair(name: &str) -> (Chain, psibase::claim_gas::Record) {
+    use psibase::claim_gas::{changed, Pair, DEFAULT_RECORD};
+    let mut chain = Chain::new(name);
+    chain.set_privileged(true);
+    let block = next_block(&chain);
+    let to = Pair {
+        limit: 2_000_000_000,
+        setup: 60_000,
+    };
+    let record = changed(&DEFAULT_RECORD, block, to);
+    let error = put_claim_gas(&mut chain, |block| changed(&DEFAULT_RECORD, block, to));
+    assert_eq!(error, None, "the first change");
+    assert_eq!(claim_gas_stored(&chain), Some(claim_gas_row(&record)));
+    (chain, record)
+}
+
+const CLAIM_GAS_FORMAT: &str = "ClaimGasRow has invalid format";
+const CLAIM_GAS_KEY: &str = "ClaimGasRow has incorrect key";
+const CLAIM_GAS_WITHOUT_PAIR: &str = "ClaimGasRow changes its record without its pair";
+const CLAIM_GAS_TOO_SOON: &str = "the claim gas pair changed less than 1,048,576 blocks ago";
+const CLAIM_GAS_NOT_RECORDED: &str = "ClaimGasRow does not record its change";
+const CLAIM_GAS_REMOVED: &str = "the claim gas record is not removed";
+
+/// A chain that never wrote the row is held to the default record: the
+/// pair a chain boots with as both pairs, never changed.
+#[test]
+fn a_chain_with_no_claim_gas_row_is_held_to_the_default_record() {
+    use psibase::claim_gas::{in_force, DEFAULT_PAIR, DEFAULT_RECORD};
+    let chain = Chain::new("claim-gas-default");
+    assert_eq!(
+        claim_gas_stored(&chain),
+        None,
+        "the first block writes no row"
+    );
+    assert_eq!(claim_gas_read(&chain), Ok(DEFAULT_RECORD));
+    // (whatever block a transaction names, and where it names none)
+    let record = claim_gas_read(&chain).unwrap();
+    assert_eq!(in_force(&record, Some(2)), DEFAULT_PAIR);
+    assert_eq!(in_force(&record, None), DEFAULT_PAIR);
+}
+
+/// A privileged service changes the pair by putting the record changed in
+/// the block of its put, and the node reads the new record from the state
+/// after. Which pair a transaction would be held to is shown here ON THE
+/// LIBRARY'S FUNCTION ALONE (`in_force` of the record read back: the pair
+/// before for a transaction that names a block before the change): no
+/// node holds a transaction to a pair yet. The row is counted for storage
+/// as any row a service writes.
+#[test]
+fn a_service_changes_the_claim_gas_pair_by_writing_its_record() {
+    use psibase::claim_gas::{changed, in_force, Pair, DEFAULT_PAIR, DEFAULT_RECORD};
+    let mut chain = Chain::new("claim-gas-change");
+    chain.set_privileged(true);
+    let none = psibase::StorageUsage {
+        objectiveAdded: 0,
+        objectiveRemoved: 0,
+        writeOnlyAdded: 0,
+        writeOnlyRemoved: 0,
+    };
+    let key = claim_gas_key();
+    let block = next_block(&chain);
+    let to = Pair {
+        limit: 2_000_000_000,
+        setup: 60_000,
+    };
+    let record = changed(&DEFAULT_RECORD, block, to);
+    let value = claim_gas_row(&record);
+    assert_eq!((key.as_slice(), value.len()), (&[0u8, 32, 0][..], 36));
+    let (trace, usage) = chain.run_usage(native_put(&key, &value));
+    assert_eq!(trace.error_text(), None);
+    assert_eq!(claim_gas_stored(&chain), Some(value.clone()));
+    assert_eq!(claim_gas_read(&chain), Ok(record));
+    assert_eq!(
+        usage,
+        psibase::StorageUsage {
+            objectiveAdded: psibase::storage_cost(3, 36),
+            ..none.clone()
+        },
+        "counted by its key and its value"
+    );
+    assert_eq!(in_force(&record, Some(block - 1)), DEFAULT_PAIR);
+    assert_eq!(in_force(&record, Some(block)), to);
+    assert_eq!(in_force(&record, None), to);
+    // The same record again, a block later: taken, and nothing changes.
+    assert_eq!(next_block(&chain), block + 1);
+    let (trace, usage) = chain.run_usage(native_put(&key, &value));
+    assert_eq!(trace.error_text(), None);
+    assert_eq!(usage, none);
+    assert_eq!(claim_gas_read(&chain), Ok(record));
+    // A service without the privilege opens no write handle to `native`:
+    // the record is as it was.
+    chain.set_privileged(false);
+    assert!(chain.run(native_put(&key, &value)).error_text().is_some());
+    assert_eq!(claim_gas_read(&chain), Ok(record));
+}
+
+/// G1: the value is exactly a packing of the row, and that is looked at
+/// before the key.
+#[test]
+fn a_claim_gas_row_of_another_form_is_refused() {
+    use psibase::claim_gas::{changed, Pair, DEFAULT_RECORD};
+    let mut chain = Chain::new("claim-gas-form");
+    chain.set_privileged(true);
+    let key = claim_gas_key();
+    let to = Pair {
+        limit: 2_000_000_000,
+        setup: 60_000,
+    };
+    let row = |chain: &Chain| claim_gas_row(&changed(&DEFAULT_RECORD, next_block(chain), to));
+    type Spoil = fn(Vec<u8>) -> Vec<u8>;
+    let forms: [(&str, Spoil); 4] = [
+        ("one byte short", |row: Vec<u8>| row[..35].to_vec()),
+        ("one byte more", |mut row: Vec<u8>| {
+            row.push(0);
+            row
+        }),
+        ("no bytes", |_: Vec<u8>| Vec::new()),
+        ("other bytes", |_: Vec<u8>| b"junk".to_vec()),
+    ];
+    for (name, spoil) in forms {
+        let value = spoil(row(&chain));
+        let error = chain.run(native_put(&key, &value)).error_text();
+        assert_eq!(error.as_deref(), Some(CLAIM_GAS_FORMAT), "{name}");
+        assert_eq!(claim_gas_stored(&chain), None, "{name}");
+    }
+    let mut other_key = key.clone();
+    other_key.push(0);
+    let short = row(&chain)[..35].to_vec();
+    let error = chain.run(native_put(&other_key, &short)).error_text();
+    assert_eq!(error.as_deref(), Some(CLAIM_GAS_FORMAT), "before the key");
+    // The row whole is taken: only its bytes were at fault.
+    let whole = row(&chain);
+    assert_eq!(chain.run(native_put(&key, &whole)).error_text(), None);
+    assert_eq!(claim_gas_stored(&chain), Some(whole));
+}
+
+/// G2: the key is the table's one key.
+#[test]
+fn a_claim_gas_row_under_another_key_is_refused() {
+    use psibase::claim_gas::{changed, Pair, DEFAULT_RECORD};
+    let mut chain = Chain::new("claim-gas-key");
+    chain.set_privileged(true);
+    let to = Pair {
+        limit: 2_000_000_000,
+        setup: 60_000,
+    };
+    let row = |chain: &Chain| claim_gas_row(&changed(&DEFAULT_RECORD, next_block(chain), to));
+    for (name, key) in [
+        ("index 1", vec![0u8, 32, 1]),
+        ("a byte after the index", vec![0, 32, 0, 0]),
+        ("the table alone", vec![0, 32]),
+    ] {
+        let value = row(&chain);
+        let error = chain.run(native_put(&key, &value)).error_text();
+        assert_eq!(error.as_deref(), Some(CLAIM_GAS_KEY), "{name}");
+        let there = chain
+            .block()
+            .db
+            .kv_get_raw(psibase::DbId::Native, &key)
+            .unwrap();
+        assert_eq!(there, None, "{name}");
+        assert_eq!(claim_gas_stored(&chain), None, "{name}");
+    }
+    // The same row under the table's key is taken.
+    let value = row(&chain);
+    assert_eq!(
+        chain.run(native_put(&claim_gas_key(), &value)).error_text(),
+        None
+    );
+    assert_eq!(claim_gas_stored(&chain), Some(value));
+}
+
+/// G3: a put that keeps the pair in force keeps the whole record. FAULT:
+/// a row that makes the previous pair equal to the pair reads as a record
+/// that never changed, and could then change again at once; a row that
+/// moves the change block moves which pair a transaction is held to.
+#[test]
+fn the_claim_gas_record_does_not_change_without_its_pair() {
+    use psibase::claim_gas::{Pair, Record, DEFAULT_RECORD};
+    // No row: the default pair is in force.
+    let mut chain = Chain::new("claim-gas-without-pair-none");
+    chain.set_privileged(true);
+    let other = Pair {
+        limit: 1_000_000_000,
+        setup: 50_000,
+    };
+    let cases: [(&str, &dyn Fn(u32) -> Record); 3] = [
+        ("the default pair with a change block", &|block: u32| {
+            Record {
+                change_block: block,
+                ..DEFAULT_RECORD
+            }
+        }),
+        ("the default pair with another previous pair", &|_: u32| {
+            Record {
+                previous: other,
+                ..DEFAULT_RECORD
+            }
+        }),
+        ("both", &|block: u32| Record {
+            previous: other,
+            change_block: block,
+            ..DEFAULT_RECORD
+        }),
+    ];
+    for (name, make) in cases {
+        let error = put_claim_gas(&mut chain, make);
+        assert_eq!(error.as_deref(), Some(CLAIM_GAS_WITHOUT_PAIR), "{name}");
+        assert_eq!(claim_gas_stored(&chain), None, "{name}");
+    }
+    // The default record as it is, is taken: the chain then has the row.
+    assert_eq!(put_claim_gas(&mut chain, |_| DEFAULT_RECORD), None);
+    assert_eq!(
+        claim_gas_stored(&chain),
+        Some(claim_gas_row(&DEFAULT_RECORD))
+    );
+
+    // A row: the pair changed once.
+    let (mut chain, record) = chain_with_a_changed_pair("claim-gas-without-pair");
+    let cases: [(&str, &dyn Fn(u32) -> Record); 3] = [
+        ("the change block moved to this block", &|block: u32| {
+            Record {
+                change_block: block,
+                ..record
+            }
+        }),
+        ("the previous pair made equal to the pair", &|_: u32| {
+            Record {
+                previous: record.current,
+                ..record
+            }
+        }),
+        (
+            "the record of a chain that never changed, with this pair",
+            &|_: u32| Record {
+                previous: record.current,
+                change_block: 0,
+                ..record
+            },
+        ),
+    ];
+    for (name, make) in cases {
+        let error = put_claim_gas(&mut chain, make);
+        assert_eq!(error.as_deref(), Some(CLAIM_GAS_WITHOUT_PAIR), "{name}");
+        assert_eq!(
+            claim_gas_stored(&chain),
+            Some(claim_gas_row(&record)),
+            "{name}"
+        );
+    }
+}
+
+/// G4: the pair changes once in 1,048,576 blocks, whatever it changes to.
+/// Each put here is the record changed in the block of its put: only the
+/// time is wrong. FAULT: a second change while transactions can still name
+/// a block under the pair before the first would leave them held to a pair
+/// their signers never read.
+#[test]
+fn the_claim_gas_pair_does_not_change_again_within_its_reach() {
+    use psibase::claim_gas::{changed, Pair, DEFAULT_RECORD};
+    let (mut chain, record) = chain_with_a_changed_pair("claim-gas-too-soon");
+    let other = Pair {
+        limit: 3_000_000_000,
+        setup: 60_000,
+    };
+    for (name, to) in [
+        ("another pair", other),
+        ("back to the pair before", record.previous),
+        (
+            "another setup alone",
+            Pair {
+                setup: 70_000,
+                ..record.current
+            },
+        ),
+    ] {
+        let error = put_claim_gas(&mut chain, |block| changed(&record, block, to));
+        assert_eq!(error.as_deref(), Some(CLAIM_GAS_TOO_SOON), "{name}");
+        assert_eq!(
+            claim_gas_stored(&chain),
+            Some(claim_gas_row(&record)),
+            "{name}"
+        );
+    }
+
+    // Twice in one block: the second put finds the record the first left.
+    // The run fails, and the first change with it.
+    let mut chain = Chain::new("claim-gas-twice");
+    chain.set_privileged(true);
+    let key = claim_gas_key();
+    let block = next_block(&chain);
+    let first = changed(&DEFAULT_RECORD, block, other);
+    let second = changed(
+        &first,
+        block,
+        Pair {
+            limit: 4_000_000_000,
+            setup: 60_000,
+        },
+    );
+    let (first, second) = (claim_gas_row(&first), claim_gas_row(&second));
+    let error = chain
+        .run(native_puts(&[(&key, &first, 0), (&key, &second, 0)]))
+        .error_text();
+    assert_eq!(error.as_deref(), Some(CLAIM_GAS_TOO_SOON));
+    assert_eq!(claim_gas_stored(&chain), None);
+    // The first change put twice in one run is one change.
+    let first = claim_gas_row(&changed(&DEFAULT_RECORD, next_block(&chain), other));
+    let error = chain
+        .run(native_puts(&[(&key, &first, 0), (&key, &first, 0)]))
+        .error_text();
+    assert_eq!(error, None);
+    assert_eq!(claim_gas_stored(&chain), Some(first));
+}
+
+/// G5: a put that changes the pair is the record changed in the block of
+/// the put: the pair that was in force as its previous pair, that block as
+/// its change block. FAULT: a change block in the past holds transactions
+/// already signed under the old pair to the new one; one in the future
+/// holds every transaction to the previous pair the row names.
+#[test]
+fn a_change_of_the_claim_gas_pair_is_recorded_in_its_row() {
+    use psibase::claim_gas::{changed, Pair, Record, DEFAULT_RECORD};
+    let mut chain = Chain::new("claim-gas-recorded");
+    chain.set_privileged(true);
+    let to = Pair {
+        limit: 2_000_000_000,
+        setup: 60_000,
+    };
+    let change = |block: u32| changed(&DEFAULT_RECORD, block, to);
+    let cases: [(&str, &dyn Fn(u32) -> Record); 5] = [
+        ("recorded one block back", &|block: u32| Record {
+            change_block: block - 1,
+            ..change(block)
+        }),
+        ("recorded one block on", &|block: u32| Record {
+            change_block: block + 1,
+            ..change(block)
+        }),
+        ("recorded in block 0", &|block: u32| Record {
+            change_block: 0,
+            ..change(block)
+        }),
+        ("another previous pair", &|block: u32| Record {
+            previous: Pair { limit: 1, setup: 1 },
+            ..change(block)
+        }),
+        ("the new pair as its own previous pair", &|block: u32| {
+            Record {
+                previous: to,
+                ..change(block)
+            }
+        }),
+    ];
+    for (name, make) in cases {
+        let error = put_claim_gas(&mut chain, make);
+        assert_eq!(error.as_deref(), Some(CLAIM_GAS_NOT_RECORDED), "{name}");
+        assert_eq!(claim_gas_stored(&chain), None, "{name}");
+    }
+    // The record changed in the block of the put is taken.
+    let block = next_block(&chain);
+    assert_eq!(put_claim_gas(&mut chain, &change), None);
+    assert_eq!(
+        claim_gas_stored(&chain),
+        Some(claim_gas_row(&change(block)))
+    );
+}
+
+/// A put whose condition does not hold writes nothing, and its row is held
+/// to the rule all the same, as every row of `native` a service writes.
+#[test]
+fn a_put_of_the_claim_gas_row_is_checked_whether_or_not_its_condition_holds() {
+    use psibase::claim_gas::{changed, Pair, DEFAULT_RECORD};
+    let other = Pair {
+        limit: 3_000_000_000,
+        setup: 60_000,
+    };
+    let key = claim_gas_key();
+    // A row is there, and the condition is "where there is none" (1).
+    let (mut chain, record) = chain_with_a_changed_pair("claim-gas-condition");
+    let stored = claim_gas_row(&record);
+    let soon = claim_gas_row(&changed(&record, next_block(&chain), other));
+    let error = chain.run(native_puts(&[(&key, &soon, 1)])).error_text();
+    assert_eq!(error.as_deref(), Some(CLAIM_GAS_TOO_SOON));
+    let error = chain
+        .run(native_puts(&[(&key, &b"junk"[..], 1)]))
+        .error_text();
+    assert_eq!(error.as_deref(), Some(CLAIM_GAS_FORMAT));
+    assert_eq!(claim_gas_stored(&chain), Some(stored.clone()));
+    // No row is there, and the condition is "where there is one" (2).
+    let mut chain = Chain::new("claim-gas-condition-none");
+    chain.set_privileged(true);
+    let error = chain
+        .run(native_puts(&[(&key, &b"junk"[..], 2)]))
+        .error_text();
+    assert_eq!(error.as_deref(), Some(CLAIM_GAS_FORMAT));
+    let unrecorded = claim_gas_row(&changed(&DEFAULT_RECORD, 0, other));
+    let error = chain
+        .run(native_puts(&[(&key, &unrecorded, 2)]))
+        .error_text();
+    assert_eq!(error.as_deref(), Some(CLAIM_GAS_NOT_RECORDED));
+    // A row the rule takes, under that condition: no error, and no row.
+    let taken = claim_gas_row(&changed(&DEFAULT_RECORD, next_block(&chain), other));
+    assert_eq!(
+        chain.run(native_puts(&[(&key, &taken, 2)])).error_text(),
+        None
+    );
+    assert_eq!(claim_gas_stored(&chain), None);
+}
+
+/// The row is never removed, by its key or in a range: a chain that has
+/// set a pair does not fall back to the default record.
+#[test]
+fn the_claim_gas_record_is_not_removed() {
+    use psibase::claim_gas::DEFAULT_RECORD;
+    let (mut chain, record) = chain_with_a_changed_pair("claim-gas-removed");
+    let key = claim_gas_key();
+    let stored = claim_gas_row(&record);
+    let error = chain.run(native_remove(&key)).error_text();
+    assert_eq!(error.as_deref(), Some(CLAIM_GAS_REMOVED));
+    assert_eq!(claim_gas_stored(&chain), Some(stored.clone()));
+    let error = chain
+        .run(native_remove_range(&[0, 32], &[0, 33]))
+        .error_text();
+    assert_eq!(error.as_deref(), Some(CLAIM_GAS_REMOVED), "in a range");
+    assert_eq!(claim_gas_stored(&chain), Some(stored));
+    assert_eq!(claim_gas_read(&chain), Ok(record));
+    // Of a key that has no row nothing is asked, as everywhere in `native`.
+    let mut chain = Chain::new("claim-gas-removed-none");
+    chain.set_privileged(true);
+    assert_eq!(chain.run(native_remove(&key)).error_text(), None);
+    assert_eq!(claim_gas_read(&chain), Ok(DEFAULT_RECORD));
+}
+
+/// The rule itself, by the vector file's cases (`table.puts` of
+/// `claim-gas.json`, which the node program written in C++ is to read
+/// too), through the one function a put of the row calls: the row there,
+/// the number of the block, the key and the value, and what the put ends
+/// with. A test chain does not reach 1,048,576 blocks: the cases at the
+/// reach are held here. Then the file's `change` cases, each as a put.
+#[test]
+fn a_put_of_the_claim_gas_row_is_as_the_vectors_say() {
+    use psibase::claim_gas::{changed, Pair, Record};
+    use psinode_native::native_functions::verify_claim_gas_put;
+    let file: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../doc/consensus/vectors/claim-gas.json"
+    ))
+    .unwrap();
+    let table = &file["table"];
+    assert_eq!(table["number"].as_u64(), Some(32));
+    assert_eq!(unhex(table["key"].as_str().unwrap()), claim_gas_key());
+    assert_eq!(table["removed"].as_str(), Some(CLAIM_GAS_REMOVED));
+    let bytes = |v: &serde_json::Value| unhex(v.as_str().unwrap());
+    let mut failures = Vec::new();
+    let mut texts = std::collections::BTreeMap::new();
+    let mut accepted = 0;
+    for case in table["puts"].as_array().unwrap() {
+        let name = case["name"].as_str().unwrap();
+        let before = case["before"].as_str().map(unhex);
+        let block = u32::try_from(case["block"].as_u64().unwrap()).unwrap();
+        let result = verify_claim_gas_put(
+            &bytes(&case["key"]),
+            &bytes(&case["value"]),
+            before.as_deref(),
+            block,
+        )
+        .map_err(|e| e.what());
+        let expected = match case["outcome"].as_str().unwrap() {
+            "accepted" => Ok(()),
+            "refused" => Err(case["why"].as_str().unwrap().to_string()),
+            other => panic!("{name}: outcome {other}"),
+        };
+        if result != expected {
+            failures.push(format!("{name}: {result:?}, the file: {expected:?}"));
+        }
+        match expected {
+            Ok(()) => accepted += 1,
+            Err(why) => *texts.entry(why).or_insert(0) += 1,
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    let seen: Vec<&str> = texts.keys().map(String::as_str).collect();
+    let mut all = vec![
+        CLAIM_GAS_FORMAT,
+        CLAIM_GAS_KEY,
+        CLAIM_GAS_WITHOUT_PAIR,
+        CLAIM_GAS_TOO_SOON,
+        CLAIM_GAS_NOT_RECORDED,
+    ];
+    all.sort();
+    assert_eq!(seen, all, "G1 to G5");
+    assert!(accepted >= 11, "{accepted}");
+
+    let n64 = |v: &serde_json::Value| v.as_str().unwrap().parse::<u64>().unwrap();
+    let (mut may, mut may_not) = (0, 0);
+    for case in file["change"].as_array().unwrap() {
+        let name = case["name"].as_str().unwrap();
+        let before = Record {
+            current: Pair {
+                limit: n64(&case["limit"]),
+                setup: n64(&case["setup"]),
+            },
+            previous: Pair {
+                limit: n64(&case["previousLimit"]),
+                setup: n64(&case["previousSetup"]),
+            },
+            change_block: u32::try_from(case["changeBlock"].as_u64().unwrap()).unwrap(),
+        };
+        let block = u32::try_from(case["block"].as_u64().unwrap()).unwrap();
+        let to = Pair {
+            limit: before.current.limit + 1,
+            setup: before.current.setup,
+        };
+        let result = verify_claim_gas_put(
+            &claim_gas_key(),
+            &claim_gas_row(&changed(&before, block, to)),
+            Some(claim_gas_row(&before).as_slice()),
+            block,
+        )
+        .map_err(|e| e.what());
+        match case["outcome"].as_str().unwrap() {
+            "accepted" => {
+                assert_eq!(result, Ok(()), "{name}");
+                may += 1;
+            }
+            "refused" => {
+                assert_eq!(result, Err(CLAIM_GAS_TOO_SOON.to_string()), "{name}");
+                may_not += 1;
+            }
+            other => panic!("{name}: outcome {other}"),
+        }
+    }
+    assert!(may >= 3 && may_not >= 3, "{may} and {may_not}");
+}
+
 /// `serviceWrites` of doc/consensus/vectors/delta-attest-rules.json: what
 /// a service's put and remove in the two tables of attesting delta sets end
 /// with, and the row after. The outcomes are the file's, written by hand in
@@ -2629,7 +3401,11 @@ fn a_transactions_claim_that_names_no_service_is_refused() {
         cases += 1;
         assert_eq!(case["outcome"], "refused");
         let transaction = Transaction {
-            tapos: Default::default(),
+            tapos: psibase::Tapos {
+                refBlockIndex: chain.head_slot(),
+                claimBudget: one_claim_budget(),
+                ..Default::default()
+            },
             actions: vec![Action {
                 sender: conf(),
                 service: conf(),
@@ -2637,14 +3413,19 @@ fn a_transactions_claim_that_names_no_service_is_refused() {
             }],
             claims: vec![Claim::default()],
         };
-        let trx = Rc::new(SignedTransaction {
+        let trx = SignedTransaction {
             transaction: psio::pssz::Nested::new(&transaction).unwrap(),
             proofs: vec![unhex(case["proof"].as_str().unwrap())],
             subjectiveData: None,
-        });
-        let bc = chain.block();
-        let (_trace, result) = bc.verify_proof(&trx, 0, None, &[0u8; 32]);
-        assert!(result.is_err(), "a proof of {:?} was taken", case["proof"]);
+        };
+        // (with the budget of a claim, so that it is the claim that is
+        // refused)
+        assert_eq!(
+            chain.check_proofs(&trx).err().as_deref(),
+            Some("a transaction's claim names no code"),
+            "a proof of {:?}",
+            case["proof"]
+        );
     }
     assert_eq!(cases, 2);
 }
@@ -2676,6 +3457,7 @@ fn get_sequence_is_a_transactions_and_a_block_has_2_to_the_24() {
     let run = |bc: &Rc<BlockContext>, mode: DbMode| -> Option<String> {
         let tc = TransactionContext::new(bc, Rc::new(SignedTransaction::default()), mode);
         let _session = bc.db.start_write(chain.writer.clone()).unwrap();
+        count_by_id(&tc);
         let (sender, service) = if mode.verify_by_id() {
             (AccountNumber::default(), by_id)
         } else {
@@ -2924,6 +3706,7 @@ fn act_in(chain: &Chain, mode: DbMode, action: Action) -> Result<Vec<u8>, String
     let bc = chain.block();
     let tc = TransactionContext::new(&bc, Rc::new(SignedTransaction::default()), mode);
     let _session = bc.db.start_write(chain.writer.clone()).unwrap();
+    count_by_id(&tc);
     let result = tc.exec_non_trx_action(0, action);
     let trace = tc.take_trace();
     match result {
@@ -5272,5 +6055,2363 @@ fn an_id_and_an_account_of_one_number_are_counted_apart() {
     assert_eq!(
         run(&mut chain, enters(both(o()), &idle[..1])).as_deref(),
         Some(THREE)
+    );
+}
+
+/// Far more gas than any run of these tests uses.
+const AMPLE_GAS: u64 = 1 << 40;
+
+/// A run of code by its id is counted, whoever makes it (4.4): a context
+/// of these tests that is in that mode is given ample gas, and the node
+/// draws nothing for a code or a page from it.
+fn count_by_id(tc: &TransactionContext) {
+    if tc.db_mode.get().verify_by_id() {
+        tc.count_claim(AMPLE_GAS, ClaimDraws::NOTHING);
+    }
+}
+
+/// The budget the transaction of one claim states in these tests where
+/// the budget is not what is tested: room for 100,000,000 units beyond
+/// the claim's setup, under the default pair.
+fn one_claim_budget() -> u16 {
+    psibase::claim_gas::budget(psibase::claim_gas::DEFAULT_PAIR, &[100_000_000]).unwrap()
+}
+
+/// What a call to the node costs a counted run, before the call is looked
+/// at (doc/consensus/claims-build.md, 4.1, "The node's calls"). The
+/// number is the rule: these tests do not read it from the node.
+const NODE_CALL: u64 = 500;
+/// How a checker of these tests accepts: `setRetval` with the one byte
+/// 01. The call, and the byte.
+const ACCEPTS: u64 = NODE_CALL + 1;
+
+/// ONE RUN OF THE CODE `id` NAMES, AS A CLAIM'S CODE IS RUN (verify mode
+/// by id, a context of its own), handed `args`, given `gas`, the node
+/// drawing by `draws`: what it failed with, what the node kept of the run
+/// (`None`: it is over what it was given), and the gas left.
+fn claim_run_of(
+    chain: &Chain,
+    id: u64,
+    args: &[u8],
+    gas: u64,
+    draws: ClaimDraws,
+) -> (Result<(), String>, Option<psibase::claim_gas::Run>, u64) {
+    let bc = chain.block();
+    let tc = TransactionContext::new(&bc, Rc::new(SignedTransaction::default()), DbMode::verify());
+    let _session = bc.db.start_write(chain.writer.clone()).unwrap();
+    tc.count_claim(gas, draws);
+    let result = tc.exec_non_trx_action(
+        0,
+        Action {
+            sender: AccountNumber::default(),
+            service: AccountNumber::new(id),
+            method: MethodNumber::from("verifySys"),
+            rawData: args.to_vec(),
+        },
+    );
+    if result.is_err() {
+        tc.set_failed();
+    }
+    (
+        result.map_err(|e| e.what()),
+        tc.claim_run(),
+        tc.fuel.get().expect("gas is counted"),
+    )
+}
+
+/// [`claim_run_of`] with no arguments and nothing drawn for a code or a
+/// page: what the run failed with, and the gas left.
+fn counted_outcome(chain: &Chain, id: u64, gas: u64) -> (Result<(), String>, u64) {
+    let (outcome, _, left) = claim_run_of(chain, id, &[], gas, ClaimDraws::NOTHING);
+    (outcome, left)
+}
+
+/// [`counted_outcome`]: whether the run ended, and the gas left.
+fn counted_run(chain: &Chain, id: u64, gas: u64) -> (bool, u64) {
+    let (outcome, left) = counted_outcome(chain, id, gas);
+    (outcome.is_ok(), left)
+}
+
+/// What a run uses, given far more than it needs: the engine's count and
+/// what the node takes for its calls.
+fn counted(chain: &Chain, id: u64) -> u64 {
+    let (outcome, left) = counted_outcome(chain, id, AMPLE_GAS);
+    assert_eq!(outcome, Ok(()));
+    AMPLE_GAS - left
+}
+
+/// Stores a checker ([`checker_with`]) as code the chain runs: its id.
+/// Its `called` is `body` and then the three operators by which it accepts
+/// (`i32.const`, `i32.const`, the call of `setRetval` with the byte 01).
+fn stored_checker(chain: &mut Chain, items: &str, body: &str) -> u64 {
+    let body = format!("{body} (call $setRetval (i32.const 0) (i32.const 1))");
+    id_number(&store_code(chain, &checker_with(items, &body), 0))
+}
+
+/// A function body of `n` operators and nothing else.
+fn nops(n: usize) -> String {
+    "nop ".repeat(n)
+}
+
+/// `call` of the code `callee` names, as the caller itself, with this
+/// method and no arguments, the answer dropped: ten operators (eight
+/// arguments, `call`, `drop`).
+fn call_and_drop(callee: &str, method: &str) -> String {
+    format!(
+        "(drop (call $call (local.get $service) {callee} {method} (i32.const 0) (i32.const 0) \
+         (i64.const 0) (i32.const 512) (i32.const 16)))"
+    )
+}
+
+/// EVERYTHING A CLAIM'S CODE ITSELF RUNS IS COUNTED, FROM ITS FIRST
+/// OPERATOR (doc/consensus/claims-build.md, 4.4, "The order of calls").
+/// The gas is given after the instance is made and before anything of the
+/// module runs: the function its start section names, its export `start`,
+/// then `called`. So what the code does while it starts is the run's, and
+/// code that never ends stops when the gas is used, wherever it loops.
+/// What is done to make the instance (an active data segment: every
+/// module here has one) is in no count.
+///
+/// The counts are by hand: one for each operator, one for each function
+/// of the module that begins to run. Every `called` here is 6 with two
+/// `nop`: the function, the two, and the three by which it accepts; and
+/// the call by which it accepts costs what a call to the node does
+/// ([`ACCEPTS`]; 4.1, "The node's calls").
+#[test]
+fn what_a_claims_code_runs_while_it_starts_is_counted() {
+    let mut chain = Chain::new("claim-gas-start");
+    chain.set_privileged(true);
+    let mut stored = |items: &str, body: &str| stored_checker(&mut chain, items, body);
+    let section = format!("(func $begin {}) (start $begin)", nops(4));
+    let export = format!(r#"(func (export "start") (param i64) {})"#, nops(3));
+    let plain = stored("", &nops(2));
+    let with_export = stored(&export, &nops(2));
+    let with_section = stored(&section, &nops(2));
+    let with_both = stored(&format!("{section} {export}"), &nops(2));
+    const FOR_EVER: &str = "(loop $again (br $again))";
+    let export_for_ever = stored(
+        &format!(r#"(func (export "start") (param i64) {FOR_EVER})"#),
+        &nops(2),
+    );
+    let section_for_ever = stored(
+        &format!("(func $begin {FOR_EVER}) (start $begin)"),
+        &nops(2),
+    );
+    let called_for_ever = stored("", FOR_EVER);
+
+    // `called` alone
+    assert_eq!(counted(&chain, plain), 6 + ACCEPTS);
+    // The export `start` before it: the function, and its three
+    assert_eq!(counted(&chain, with_export), 4 + 6 + ACCEPTS);
+    // The function of the start section before it: the function, its four
+    assert_eq!(counted(&chain, with_section), 5 + 6 + ACCEPTS);
+    // Both, the start section's first
+    assert_eq!(counted(&chain, with_both), 5 + 4 + 6 + ACCEPTS);
+
+    // A limit is held as for any run (4.4): given one more than the limit,
+    // over is nothing left. What `with_both` uses, 15 and its call, to
+    // the unit. (Given one under that, it ends, with nothing left: over.)
+    let uses = 15 + ACCEPTS;
+    assert_eq!(counted_run(&chain, with_both, uses + 1), (true, 1));
+    assert_eq!(counted_run(&chain, with_both, uses), (true, 0));
+    // (the last three: the gas ends in the call to the node, at its 500
+    // and at its byte)
+    for limit in [0, 4, 5, 8, 9, 10, 13, 14, 15, 15 + NODE_CALL - 1] {
+        let (ended, left) = counted_run(&chain, with_both, limit + 1);
+        assert_eq!((ended, left), (false, 0), "a limit of {limit}");
+    }
+
+    // CODE THAT NEVER ENDS: it stops with nothing left, whatever it is
+    // given and wherever it loops
+    for (name, id) in [
+        ("the export start", export_for_ever),
+        ("the start section's function", section_for_ever),
+        ("called", called_for_ever),
+    ] {
+        for gas in [1, 2, 1000, 1_000_000] {
+            assert_eq!(
+                counted_run(&chain, id, gas),
+                (false, 0),
+                "{name}, given {gas}"
+            );
+        }
+    }
+}
+
+/// WHAT THE CODE A CLAIM'S CODE CALLS RUNS IS THE SAME RUN'S: the gas goes
+/// with the call and comes back with what is left (4.4, "The order of
+/// calls"). One count for the whole check, across every code it enters: a
+/// callee is given no gas of its own, what it uses while it starts and in
+/// `called` is counted, and a callee that never ends stops the whole run
+/// with nothing left.
+///
+/// What a call to the node costs besides its operator (4.1) is in every
+/// count: [`ACCEPTS`] for each code that accepts, and for each `call`
+/// here the 500 and the one byte of its answer.
+#[test]
+fn what_a_callee_runs_is_counted_in_the_callers_run() {
+    let mut chain = Chain::new("claim-gas-callee");
+    chain.set_privileged(true);
+    let id_of = |id: u64| format!("(i64.const {})", id as i64);
+    const METHOD: &str = "(local.get $method)";
+    let export = format!(r#"(func (export "start") (param i64) {})"#, nops(3));
+    let section = format!("(func $begin {}) (start $begin)", nops(4));
+    const FOR_EVER: &str = "(loop $again (br $again))";
+
+    // What the node takes for a `call` with no arguments that is answered
+    // one byte (the callee's 01)
+    const ANSWERED: u64 = NODE_CALL + 1;
+    // A callee by itself: its export `start` (4), `called` (6)
+    let callee = stored_checker(&mut chain, &export, &nops(2));
+    assert_eq!(counted(&chain, callee), 4 + 6 + ACCEPTS);
+    // Called once: the caller's function, the ten operators of the call
+    // and the three by which it accepts; and the callee's ten
+    let once = stored_checker(&mut chain, "", &call_and_drop(&id_of(callee), METHOD));
+    let once_uses = 14 + ANSWERED + ACCEPTS + 10 + ACCEPTS;
+    assert_eq!(counted(&chain, once), once_uses);
+    // Called twice: the callee has one instance for the whole check, so
+    // its `start` runs once
+    let twice = stored_checker(
+        &mut chain,
+        "",
+        &format!(
+            "{} {}",
+            call_and_drop(&id_of(callee), METHOD),
+            call_and_drop(&id_of(callee), METHOD)
+        ),
+    );
+    assert_eq!(
+        counted(&chain, twice),
+        24 + 2 * ANSWERED + ACCEPTS + 10 + 6 + 2 * ACCEPTS
+    );
+    // A callee with a start section (5), then `called` (6)
+    let with_section = stored_checker(&mut chain, &section, &nops(2));
+    let calls_section =
+        stored_checker(&mut chain, "", &call_and_drop(&id_of(with_section), METHOD));
+    assert_eq!(
+        counted(&chain, calls_section),
+        14 + ANSWERED + ACCEPTS + 11 + ACCEPTS
+    );
+    // Through two codes: each caller's fourteen, and the last callee's ten
+    let through = stored_checker(&mut chain, "", &call_and_drop(&id_of(once), METHOD));
+    assert_eq!(
+        counted(&chain, through),
+        2 * (14 + ANSWERED + ACCEPTS) + 10 + ACCEPTS
+    );
+    // A code that calls its own id: the same instance is entered again.
+    // The first entry: the function, four operators that look at the
+    // method, the ten of the call, the three by which it accepts. The
+    // second: the function, the four, and `nop nop return`: it returns
+    // nothing, so its caller's `call` is answered no byte.
+    let own = stored_checker(
+        &mut chain,
+        "",
+        &format!(
+            "(if (i64.eq (local.get $method) (i64.const 1)) (then nop nop (return))) {}",
+            call_and_drop("(local.get $service)", "(i64.const 1)")
+        ),
+    );
+    assert_eq!(counted(&chain, own), 18 + NODE_CALL + ACCEPTS + 8);
+
+    // THE LIMIT IS OF THE WHOLE RUN: of what `once` uses the callee uses
+    // its ten and its call, in the middle. Given one more than a limit
+    // under the whole it is over (nothing left), wherever the gas ran out:
+    // in the caller, in the call to the node, in the callee, in the
+    // callee's call, and after it in the caller again; given one more
+    // than the whole it is not.
+    assert_eq!(counted_run(&chain, once, once_uses + 1), (true, 1));
+    for limit in [
+        9,
+        10,
+        11,
+        10 + NODE_CALL - 1,
+        10 + NODE_CALL + 5,
+        10 + NODE_CALL + 10 + 7,
+        10 + NODE_CALL + 10 + ACCEPTS + 1,
+        once_uses - ACCEPTS,
+        once_uses - 2,
+    ] {
+        let (ended, left) = counted_run(&chain, once, limit + 1);
+        assert_eq!((ended, left), (false, 0), "a limit of {limit}");
+    }
+
+    // A CALLEE THAT NEVER ENDS stops the whole run, with nothing left:
+    // in its export `start`, in its start section's function, in `called`
+    for (name, items, body) in [
+        (
+            "the export start",
+            format!(r#"(func (export "start") (param i64) {FOR_EVER})"#),
+            nops(2),
+        ),
+        (
+            "the start section's function",
+            format!("(func $begin {FOR_EVER}) (start $begin)"),
+            nops(2),
+        ),
+        ("called", String::new(), FOR_EVER.to_string()),
+    ] {
+        let endless = stored_checker(&mut chain, &items, &body);
+        let calls = stored_checker(&mut chain, "", &call_and_drop(&id_of(endless), METHOD));
+        for gas in [15, 1000, 1_000_000] {
+            assert_eq!(
+                counted_run(&chain, calls, gas),
+                (false, 0),
+                "a callee that loops in {name}, given {gas}"
+            );
+        }
+    }
+}
+
+/// A RUN ON THE ENGINES THAT COUNT A CLAIM'S GAS HAS NO GAS UNLESS IT WAS
+/// GIVEN SOME (4.4, "The order of calls"). Nothing but a claim's metered
+/// run may use those engines; a run on them that states no amount is not
+/// run on whatever the engine or an earlier run left in the store: it
+/// ends at once, a new instance and one that ran before alike.
+#[test]
+fn a_run_on_the_claim_engines_that_is_given_no_gas_has_none() {
+    let mut chain = Chain::new("claim-gas-none-given");
+    chain.set_privileged(true);
+    let plain = stored_checker(&mut chain, "", &nops(2));
+    let counting = Rc::new(SystemContext::new(
+        chain.system_context.shared_database.clone(),
+        WasmCache::for_claims(16, None).unwrap(),
+    ));
+    let bc = BlockContext::new(
+        &counting,
+        chain.revision.clone(),
+        chain.writer.clone(),
+        true,
+    )
+    .unwrap();
+    bc.start(None, AccountNumber::default(), 0, 0).unwrap();
+    let tc = TransactionContext::new(&bc, Rc::new(SignedTransaction::default()), DbMode::verify());
+    let _session = bc.db.start_write(chain.writer.clone()).unwrap();
+    let action = || Action {
+        sender: AccountNumber::default(),
+        service: AccountNumber::new(plain),
+        method: MethodNumber::from("verifySys"),
+        rawData: Vec::new(),
+    };
+    // No amount stated: the run ends before the code's first operator.
+    assert_eq!(tc.fuel.get(), None);
+    let no_gas = tc.exec_non_trx_action(0, action()).map_err(|e| e.what());
+    println!("given no gas: {no_gas:?}");
+    assert!(no_gas.is_err());
+    drop(tc);
+    // Given what it uses and ten more, it runs and leaves the ten...
+    let tc = TransactionContext::new(&bc, Rc::new(SignedTransaction::default()), DbMode::verify());
+    tc.fuel.set(Some(6 + ACCEPTS + 10));
+    assert_eq!(
+        tc.exec_non_trx_action(0, action()).map_err(|e| e.what()),
+        Ok(())
+    );
+    assert_eq!(tc.fuel.get(), Some(10));
+    // ...and a second run on the instance it made (the same 6 and its
+    // call: this code has no `start`) leaves what it does not use...
+    assert_eq!(
+        tc.exec_again(6 + ACCEPTS + 10, action())
+            .map_err(|e| e.what()),
+        Ok(())
+    );
+    assert_eq!(tc.fuel.get(), Some(10));
+    // ...none of which is there for a run on that instance that states no
+    // amount.
+    tc.fuel.set(None);
+    assert_eq!(
+        tc.exec_non_trx_action(0, action()).map_err(|e| e.what()),
+        no_gas
+    );
+}
+
+// ── Step 4: what the node draws from a counted run, and the budget of a
+// transaction's proofs (doc/consensus/claims-build.md, 4.1 to 4.5) ──────────
+
+/// The node's refusal of a run that used more than it was given.
+const OVER: &str = "a run is over the budget";
+
+/// Stores a module as code the chain runs: its id as a number.
+fn stored(chain: &mut Chain, module: &[u8]) -> u64 {
+    id_number(&store_code(chain, module, 0))
+}
+
+/// What the run of a counted claim's code kept, given far more than it
+/// needs: it is accepted.
+fn kept(chain: &Chain, id: u64, draws: ClaimDraws) -> psibase::claim_gas::Run {
+    let (outcome, run, _) = claim_run_of(chain, id, &[], AMPLE_GAS, draws);
+    assert_eq!(outcome, Ok(()));
+    run.expect("not over")
+}
+
+/// A CLAIM'S CODE PAYS FOR ITS CALLS TO THE NODE (4.1, "The node's
+/// calls"): 500 for each call, taken before the call is looked at, and 1
+/// for each byte the node copies out of or into the caller's memory; 20
+/// for each byte `sha256` hashes; nothing for an abort. A call the node
+/// refuses costs its 500 and no more. The counts are by hand: every
+/// `called` here is the function (1), its body, and the three operators
+/// and the call by which it accepts.
+#[test]
+fn a_claims_code_pays_for_its_calls_to_the_node() {
+    let mut chain = Chain::new("claim-gas-node-calls");
+    chain.set_privileged(true);
+    const FRAME: u64 = 1 + 3 + ACCEPTS;
+    fn uses(chain: &mut Chain, body: &str) -> u64 {
+        let id = stored_checker(chain, "", body);
+        counted(chain, id)
+    }
+    assert_eq!(uses(&mut chain, ""), FRAME);
+
+    // `setRetval`: the bytes given (two constants and the call: 3)
+    assert_eq!(
+        uses(&mut chain, "(call $setRetval (i32.const 8) (i32.const 0))"),
+        FRAME + 3 + NODE_CALL
+    );
+    assert_eq!(
+        uses(
+            &mut chain,
+            "(call $setRetval (i32.const 8) (i32.const 300))"
+        ),
+        FRAME + 3 + NODE_CALL + 300
+    );
+    // `sha256`: 20 for each byte hashed, nothing for the 32 bytes written
+    assert_eq!(
+        uses(
+            &mut chain,
+            "(call $sha256 (i32.const 0) (i32.const 0) (i32.const 2000))"
+        ),
+        FRAME + 4 + NODE_CALL
+    );
+    assert_eq!(
+        uses(
+            &mut chain,
+            "(call $sha256 (i32.const 0) (i32.const 100) (i32.const 2000))"
+        ),
+        FRAME + 4 + NODE_CALL + 20 * 100
+    );
+    // `importHandles`: the bytes written to the caller, which are the
+    // empty list, packed. `exportHandles`: the bytes of the list given
+    // (here the list the node has just written there).
+    let none = psio::to_pssz(&Vec::<u32>::new()).len() as u64;
+    assert_eq!(
+        uses(
+            &mut chain,
+            "(drop (call $importHandles (i32.const 3000) (i32.const 64)))"
+        ),
+        FRAME + 4 + NODE_CALL + none
+    );
+    assert_eq!(
+        uses(
+            &mut chain,
+            &format!(
+                "(drop (call $importHandles (i32.const 3000) (i32.const 64))) \
+                 (call $exportHandles (i32.const 3000) (i32.const {none}))"
+            )
+        ),
+        FRAME + 4 + 3 + 2 * NODE_CALL + 2 * none
+    );
+
+    // `call`: the bytes of the arguments given, then the bytes of the
+    // answer written to the caller. This callee returns 300 bytes. It is
+    // handed 40 bytes of arguments, for which its `psibase_alloc` runs
+    // (the function and its one operator); its own count is that, its
+    // function, three operators, and the call with its 300 bytes.
+    let long = stored(
+        &mut chain,
+        &checker("(call $setRetval (i32.const 8) (i32.const 300))"),
+    );
+    let callee_uses = 2 + 1 + 3 + NODE_CALL + 300;
+    let asks = format!(
+        "(drop (call $call (local.get $service) (i64.const {}) (local.get $method) \
+         (i32.const 100) (i32.const 40) (i64.const 0) (i32.const 512) (i32.const 16)))",
+        long as i64
+    );
+    // (ten operators; of the answer 16 bytes are written: the size of the
+    // destination)
+    let call_uses = 10 + NODE_CALL + 40 + callee_uses + 16;
+    assert_eq!(uses(&mut chain, &asks), FRAME + call_uses);
+    // `getResult`: the bytes written to the caller (three constants, the
+    // call, the drop: 5). 100 of the 300; and from the 250th on, the 50
+    // that are left.
+    assert_eq!(
+        uses(
+            &mut chain,
+            &format!(
+                "{asks} (drop (call $getResult (i32.const 3000) (i32.const 100) (i32.const 0)))"
+            )
+        ),
+        FRAME + call_uses + 5 + NODE_CALL + 100
+    );
+    assert_eq!(
+        uses(
+            &mut chain,
+            &format!(
+                "{asks} (drop (call $getResult (i32.const 3000) (i32.const 400) (i32.const 250)))"
+            )
+        ),
+        FRAME + call_uses + 5 + NODE_CALL + 50
+    );
+
+    // THE TEXT OF A CALLEE'S ABORT IS AN ANSWER WRITTEN TO THE CALLER LIKE
+    // ANY OTHER. This callee aborts with "no" (its function, two constants
+    // and the call: 4; the abort itself costs nothing), and its caller,
+    // told, aborts in its turn (two constants and the call: 3).
+    let aborts = stored(
+        &mut chain,
+        &checker("(call $abort (i32.const 2) (i32.const 2))"),
+    );
+    let told = stored(
+        &mut chain,
+        &checker(&format!(
+            "{} (call $abort (i32.const 2) (i32.const 2))",
+            call_and_drop(
+                &format!("(i64.const {})", aborts as i64),
+                "(local.get $method)"
+            )
+        )),
+    );
+    let (outcome, run, _) = claim_run_of(&chain, told, &[], AMPLE_GAS, ClaimDraws::NOTHING);
+    assert_eq!(outcome, Err("no".to_string()));
+    assert_eq!(
+        run.map(|run| run.counted),
+        Some(1 + 10 + NODE_CALL + 2 + 4 + 3)
+    );
+
+    // AN ABORT COSTS NOTHING, not the 500 either
+    let (outcome, run, _) = claim_run_of(&chain, aborts, &[], AMPLE_GAS, ClaimDraws::NOTHING);
+    assert_eq!(
+        (outcome, run.map(|run| run.counted)),
+        (Err("no".to_string()), Some(4))
+    );
+
+    // A CALL THE NODE REFUSES IS PAID ALL THE SAME, and nothing more is
+    // paid for it: `kvOpen`, also with a prefix it names (four constants
+    // and the call; the `drop` is not reached).
+    for prefix in [0, 16] {
+        let opens = stored(
+            &mut chain,
+            &checker(&format!(
+                "(drop (call $kvOpen (i32.const 0) (i32.const 0) (i32.const {prefix}) \
+                 (i32.const 1)))"
+            )),
+        );
+        let (outcome, run, _) = claim_run_of(&chain, opens, &[], AMPLE_GAS, ClaimDraws::NOTHING);
+        assert_eq!(outcome, Err("service may not open databases".to_string()));
+        assert_eq!(
+            run.map(|run| run.counted),
+            Some(1 + 5 + NODE_CALL),
+            "a prefix of {prefix}"
+        );
+    }
+
+    // A CALL THE RUN CANNOT PAY FOR is refused as a run over its budget:
+    // before the call is looked at where it is the 500 it cannot pay, and
+    // before the bytes are copied where it is they. This code returns 300
+    // bytes and then accepts: 4 for its function and three operators, the
+    // call's 500, its 300, and the accept.
+    let returns = stored_checker(
+        &mut chain,
+        "",
+        "(call $setRetval (i32.const 8) (i32.const 300))",
+    );
+    let whole = FRAME + 3 + NODE_CALL + 300;
+    assert_eq!(counted_outcome(&chain, returns, whole + 1), (Ok(()), 1));
+    for given in [
+        4,
+        4 + NODE_CALL - 1,
+        4 + NODE_CALL,
+        4 + NODE_CALL + 299,
+        whole - ACCEPTS,
+        whole - 1,
+    ] {
+        assert_eq!(
+            counted_outcome(&chain, returns, given),
+            (Err(OVER.to_string()), 0),
+            "given {given}"
+        );
+    }
+
+    // `writeConsole` (a debug chain alone admits code that imports it):
+    // the bytes given.
+    let mut debug = Chain::with(
+        "claim-gas-node-calls-debug",
+        Some(true),
+        CONFORMANCE_DEBUG_WASM,
+    )
+    .unwrap();
+    debug.set_privileged(true);
+    let says = stored(
+        &mut debug,
+        &wat::parse_str(
+            r#"(module
+  (import "env" "writeConsole" (func $console (param i32 i32)))
+  (import "env" "setRetval" (func $setRetval (param i32 i32)))
+  (memory (export "memory") 1)
+  (data (i32.const 0) "\01")
+  (func (export "called") (param i64 i64 i64 i32 i32)
+    (call $console (i32.const 0) (i32.const 40))
+    (call $setRetval (i32.const 0) (i32.const 1))))"#,
+        )
+        .unwrap(),
+    );
+    assert_eq!(counted(&debug, says), 1 + 3 + NODE_CALL + 40 + 3 + ACCEPTS);
+}
+
+/// A CODE THE RUN CALLS DRAWS THE CHAIN'S `setup` THE FIRST TIME THE CHECK
+/// ENTERS IT (4.1, "`setup`"): after the callee is found, before it is
+/// loaded, from the gas of the run. A second call to it draws nothing, nor
+/// does a call of a code to its own id, nor the claim's own code (the
+/// budget holds its setup before anything runs: 4.3, B2). Code the chain
+/// does not hold draws nothing and is refused as 3.2 says. What the node
+/// keeps of a run has the setups apart from the count, by their number.
+#[test]
+fn a_code_a_claims_code_calls_draws_its_setup_once() {
+    use psibase::claim_gas::Run;
+    let mut chain = Chain::new("claim-gas-callee-setup");
+    chain.set_privileged(true);
+    let id_of = |id: u64| format!("(i64.const {})", id as i64);
+    const METHOD: &str = "(local.get $method)";
+    const ANSWERED: u64 = NODE_CALL + 1;
+    // (a page costs nothing here: the draws of this test are the setups)
+    let draws = ClaimDraws {
+        setup: 10_000,
+        page: 0,
+    };
+    let callee = stored_checker(&mut chain, "", &nops(2));
+    let once = stored_checker(&mut chain, "", &call_and_drop(&id_of(callee), METHOD));
+    let twice = stored_checker(
+        &mut chain,
+        "",
+        &format!(
+            "{} {}",
+            call_and_drop(&id_of(callee), METHOD),
+            call_and_drop(&id_of(callee), METHOD)
+        ),
+    );
+    let through = stored_checker(&mut chain, "", &call_and_drop(&id_of(once), METHOD));
+    let own = stored_checker(
+        &mut chain,
+        "",
+        &format!(
+            "(if (i64.eq (local.get $method) (i64.const 1)) (then nop nop (return))) {}",
+            call_and_drop("(local.get $service)", "(i64.const 1)")
+        ),
+    );
+    // The claim's own code: none
+    assert_eq!(
+        kept(&chain, callee, draws),
+        Run {
+            counted: 6 + ACCEPTS,
+            called: 0,
+            pages: 1
+        }
+    );
+    // One code called: one
+    let once_counted = 14 + ANSWERED + ACCEPTS + 6 + ACCEPTS;
+    assert_eq!(
+        kept(&chain, once, draws),
+        Run {
+            counted: once_counted,
+            called: 1,
+            pages: 2
+        }
+    );
+    // A second call to it: nothing more
+    assert_eq!(
+        kept(&chain, twice, draws),
+        Run {
+            counted: 24 + 2 * ANSWERED + ACCEPTS + 2 * (6 + ACCEPTS),
+            called: 1,
+            pages: 2
+        }
+    );
+    // Two codes, one through the other: two
+    assert_eq!(
+        kept(&chain, through, draws),
+        Run {
+            counted: 2 * (14 + ANSWERED + ACCEPTS) + 6 + ACCEPTS,
+            called: 2,
+            pages: 3
+        }
+    );
+    // A call of a code to its own id: none
+    assert_eq!(
+        kept(&chain, own, draws),
+        Run {
+            counted: 18 + NODE_CALL + ACCEPTS + 8,
+            called: 0,
+            pages: 1
+        }
+    );
+
+    // IT IS DRAWN FROM THE RUN'S GAS: what `once` uses is its count and
+    // one setup, to the unit. Given exactly that, it ends with nothing
+    // left, which is over.
+    let whole = once_counted + draws.setup;
+    let (outcome, run, left) = claim_run_of(&chain, once, &[], whole + 1, draws);
+    assert_eq!(
+        (outcome, run.map(|run| run.called), left),
+        (Ok(()), Some(1), 1)
+    );
+    assert_eq!(claim_run_of(&chain, once, &[], whole, draws).1, None);
+    // WHERE: after the caller's ten operators and the 500 of its call. A
+    // run that has one unit less than the setup there is over, by the
+    // node's refusal.
+    let before = 10 + NODE_CALL;
+    assert_eq!(
+        claim_run_of(&chain, once, &[], before + draws.setup - 1, draws),
+        (Err(OVER.to_string()), None, 0)
+    );
+
+    // CODE THE CHAIN DOES NOT HOLD DRAWS NOTHING and is refused as 3.2
+    // says: also for a run that could not have paid a setup.
+    let to_nothing = stored_checker(
+        &mut chain,
+        "",
+        &call_and_drop("(i64.const 0x0909090909090909)", METHOD),
+    );
+    for gas in [AMPLE_GAS, before + 1] {
+        let (outcome, run, _) = claim_run_of(&chain, to_nothing, &[], gas, draws);
+        assert_eq!(
+            outcome,
+            Err("verify code calls code this chain does not hold".to_string())
+        );
+        assert_eq!(
+            run.map(|run| (run.counted, run.called)),
+            Some((before, 0)),
+            "given {gas}"
+        );
+    }
+}
+
+/// A module of these tests whose memory is `memory`: `items`, and a
+/// `called` that is `body` and then accepts. At address 0 its memory holds
+/// the bytes 01 00 and the text "no".
+fn with_memory(memory: &str, items: &str, body: &str) -> Vec<u8> {
+    wat::parse_str(format!(
+        r#"(module
+  (import "env" "setRetval" (func $setRetval (param i32 i32)))
+  (import "env" "abortMessage" (func $abort (param i32 i32)))
+  (import "env" "call"
+    (func $call (param i64 i64 i64 i32 i32 i64 i32 i32) (result i64)))
+  (memory (export "memory") {memory})
+  (data (i32.const 0) "\01\00no")
+  {items}
+  (func (export "called")
+    (param $sender i64) (param $service i64) (param $method i64) (param i32 i32)
+    {body}
+    (call $setRetval (i32.const 0) (i32.const 1))))"#
+    ))
+    .unwrap()
+}
+
+/// MEMORY IS PAID BY THE PAGE (4.1, "Memory"). For each 64 KiB page an
+/// instance of a check holds, the node draws the chain's page from the
+/// run: the pages its memory is made with before anything of it runs, the
+/// pages it grows by when the entry that grew it ends. Every instance of
+/// the check pays for its own; a second entry of an instance pays nothing
+/// for the pages already paid. A run that cannot pay is over its budget.
+///
+/// The counts are by hand: the function (1), the body, and the three
+/// operators and the call of the accept; a grow is three operators (the
+/// constant, `memory.grow`, `drop`) and costs nothing by its size in the
+/// engine's count.
+#[test]
+fn the_memory_of_a_claims_code_is_paid_by_the_page() {
+    use psibase::claim_gas::Run;
+    let mut chain = Chain::new("claim-gas-pages");
+    chain.set_privileged(true);
+    let draws = ClaimDraws {
+        setup: 400,
+        page: 100,
+    };
+    const FRAME: u64 = 1 + 3 + ACCEPTS;
+    const GROW: &str = "(drop (memory.grow (i32.const 2)))";
+
+    // THE PAGES IT IS MADE WITH: one, and three
+    let one = stored(&mut chain, &with_memory("1", "", ""));
+    let three = stored(&mut chain, &with_memory("3", "", ""));
+    assert_eq!(
+        kept(&chain, one, draws),
+        Run {
+            counted: FRAME,
+            called: 0,
+            pages: 1
+        }
+    );
+    assert_eq!(
+        kept(&chain, three, draws),
+        Run {
+            counted: FRAME,
+            called: 0,
+            pages: 3
+        }
+    );
+    // (from the run's gas, to the unit: its count and three pages)
+    let whole = FRAME + 3 * draws.page;
+    let (outcome, run, left) = claim_run_of(&chain, three, &[], whole + 1, draws);
+    assert_eq!(
+        (outcome, run.map(|run| run.pages), left),
+        (Ok(()), Some(3), 1)
+    );
+    assert_eq!(claim_run_of(&chain, three, &[], whole, draws).1, None);
+
+    // THEY ARE DRAWN BEFORE ANYTHING OF THE MODULE RUNS. The function the
+    // start section of this one names aborts (its function, two constants
+    // and the call: 4). A run that cannot pay the three pages is the
+    // node's refusal, and the abort is never reached; one that can pay
+    // them and the four is refused by the abort.
+    let aborts_first = stored(
+        &mut chain,
+        &with_memory(
+            "3",
+            "(func $begin (call $abort (i32.const 2) (i32.const 2))) (start $begin)",
+            "",
+        ),
+    );
+    assert_eq!(
+        claim_run_of(&chain, aborts_first, &[], 3 * draws.page - 1, draws),
+        (Err(OVER.to_string()), None, 0)
+    );
+    let (outcome, run, left) =
+        claim_run_of(&chain, aborts_first, &[], 3 * draws.page + 4 + 1, draws);
+    assert_eq!(
+        (outcome, run, left),
+        (
+            Err("no".to_string()),
+            Some(Run {
+                counted: 4,
+                called: 0,
+                pages: 3
+            }),
+            1
+        )
+    );
+
+    // THE PAGES IT GROWS BY: made with one, grown by two. In the count the
+    // grow is its three operators; the two pages are drawn when the entry
+    // ends.
+    let grows = stored(&mut chain, &with_memory("1 4", "", GROW));
+    let grows_counted = FRAME + 3;
+    assert_eq!(
+        kept(&chain, grows, draws),
+        Run {
+            counted: grows_counted,
+            called: 0,
+            pages: 3
+        }
+    );
+    // A RUN THAT GROWS AND CAN PAY THE COUNT BUT NOT THE PAGES IS REFUSED;
+    // ONE UNIT MORE AND IT IS ACCEPTED. A limit is held by giving one more
+    // than it (4.4): the run is over where nothing is left.
+    let whole = grows_counted + 3 * draws.page;
+    let under = |limit: u64| claim_run_of(&chain, grows, &[], limit + 1, draws);
+    let (outcome, run, left) = under(whole);
+    assert_eq!(
+        (outcome, run, left),
+        (
+            Ok(()),
+            Some(Run {
+                counted: grows_counted,
+                called: 0,
+                pages: 3
+            }),
+            1
+        )
+    );
+    // (one unit under: the pages are paid with the last unit, and nothing
+    // is left)
+    assert_eq!(under(whole - 1).1, None);
+    // (the count and the page it was made with, and all but one unit of
+    // the two it grew by: the code ran to its end, and the node refuses)
+    assert_eq!(under(whole - 2), (Err(OVER.to_string()), None, 0));
+    // (the count and the page it was made with, and no more)
+    assert_eq!(
+        under(grows_counted + draws.page),
+        (Err(OVER.to_string()), None, 0)
+    );
+    // (grown in the function the start section names: paid the same)
+    let grows_first = stored(
+        &mut chain,
+        &with_memory("1 4", &format!("(func $begin {GROW}) (start $begin)"), ""),
+    );
+    assert_eq!(
+        kept(&chain, grows_first, draws),
+        Run {
+            counted: 4 + FRAME,
+            called: 0,
+            pages: 3
+        }
+    );
+    // (a grow the memory's limit refuses adds no page)
+    let refused = stored(
+        &mut chain,
+        &with_memory("1 2", "", "(drop (memory.grow (i32.const 2)))"),
+    );
+    assert_eq!(kept(&chain, refused, draws).pages, 1);
+
+    // EVERY INSTANCE OF THE CHECK PAYS FOR ITS OWN: this code (one page)
+    // calls a code of three pages.
+    const ANSWERED: u64 = NODE_CALL + 1;
+    const METHOD: &str = "(local.get $method)";
+    let id_of = |id: u64| format!("(i64.const {})", id as i64);
+    let calls_three = stored_checker(&mut chain, "", &call_and_drop(&id_of(three), METHOD));
+    assert_eq!(
+        kept(&chain, calls_three, draws),
+        Run {
+            counted: 14 + ANSWERED + ACCEPTS + FRAME,
+            called: 1,
+            pages: 4
+        }
+    );
+    // (what it draws: its count, the callee's setup, and the four pages)
+    let whole = 14 + ANSWERED + ACCEPTS + FRAME + draws.setup + 4 * draws.page;
+    let (outcome, _, left) = claim_run_of(&chain, calls_three, &[], whole + 1, draws);
+    assert_eq!((outcome, left), (Ok(()), 1));
+    assert_eq!(claim_run_of(&chain, calls_three, &[], whole, draws).1, None);
+
+    // A SECOND ENTRY OF AN INSTANCE PAYS NOTHING FOR THE PAGES ALREADY
+    // PAID, and pays for what it grows by. This callee is made with one
+    // page and grows by one each time it is entered: called twice, it
+    // holds three, and with the caller's one the check holds four.
+    let grows_each = stored(
+        &mut chain,
+        &with_memory("1 4", "", "(drop (memory.grow (i32.const 1)))"),
+    );
+    let calls_twice = stored_checker(
+        &mut chain,
+        "",
+        &format!(
+            "{} {}",
+            call_and_drop(&id_of(grows_each), METHOD),
+            call_and_drop(&id_of(grows_each), METHOD)
+        ),
+    );
+    assert_eq!(
+        kept(&chain, calls_twice, draws),
+        Run {
+            counted: 24 + 2 * ANSWERED + ACCEPTS + 2 * (FRAME + 3),
+            called: 1,
+            pages: 4
+        }
+    );
+    // An instance entered again while its first entry waits (a code that
+    // calls its own id) pays for what that entry grew by: the first entry
+    // is the function, four operators that look at the method, the ten of
+    // the call and the accept; the second the function, the four, the
+    // three of the grow and `return`.
+    let grows_inside = stored(
+        &mut chain,
+        &with_memory(
+            "1 4",
+            "",
+            &format!(
+                "(if (i64.eq (local.get $method) (i64.const 1)) \
+                 (then (drop (memory.grow (i32.const 1))) (return))) {}",
+                call_and_drop("(local.get $service)", "(i64.const 1)")
+            ),
+        ),
+    );
+    assert_eq!(
+        kept(&chain, grows_inside, draws),
+        Run {
+            counted: 18 + NODE_CALL + ACCEPTS + 9,
+            called: 0,
+            pages: 2
+        }
+    );
+
+    // A PAGE IS A QUARTER OF THE SETUP, ROUNDED DOWN: under a setup of 3
+    // it costs nothing, and the pages are counted all the same.
+    let free = ClaimDraws::of(psibase::claim_gas::Pair {
+        limit: 1 << 20,
+        setup: 3,
+    });
+    assert_eq!(free, ClaimDraws { setup: 3, page: 0 });
+    let (outcome, run, left) = claim_run_of(&chain, grows, &[], grows_counted + 1, free);
+    assert_eq!(
+        (outcome, run.map(|run| run.pages), left),
+        (Ok(()), Some(3), 1)
+    );
+    // (and the default pair's page: 250,000)
+    assert_eq!(
+        ClaimDraws::of(psibase::claim_gas::DEFAULT_PAIR),
+        ClaimDraws {
+            setup: 1_000_000,
+            page: 250_000
+        }
+    );
+}
+
+/// What [`burner`] uses besides what its proof asks for, where it is
+/// handed arguments and accepts: its `psibase_alloc` (2), its function
+/// (1), reading the number (7), `block` and `loop` (2), the test that ends
+/// the loop (4), the last fill's operators (5), and the accept (3 and its
+/// call).
+const BURNER_FIXED: u64 = 2 + 1 + 7 + 1 + 1 + 4 + 5 + 3 + ACCEPTS;
+/// The same for one that aborts in place of accepting (an abort costs
+/// nothing).
+const BURNER_ABORTS: u64 = BURNER_FIXED - ACCEPTS;
+
+/// A CHECKER THAT USES WHAT ITS PROOF SAYS: the last 8 bytes of its
+/// arguments (of a packed `VerifyArgs`, the last 8 bytes of the proof) are
+/// a number `n`, and its run counts [`BURNER_FIXED`] and exactly `n` more
+/// before it accepts (or aborts with "no": `accepts` false). A whole turn
+/// of its loop is 32,768 units: 13 operators and a fill of 32,755 bytes;
+/// what is left under a turn is one fill of that many bytes. `grows`: it
+/// first grows its memory, made with one page, by so many (3 more).
+fn burner_with(grows: u32, accepts: bool) -> Vec<u8> {
+    let grow = if grows == 0 {
+        String::new()
+    } else {
+        format!("(drop (memory.grow (i32.const {grows})))")
+    };
+    let ends = if accepts {
+        "(call $setRetval (i32.const 0) (i32.const 1))"
+    } else {
+        "(call $abort (i32.const 2) (i32.const 2))"
+    };
+    wat::parse_str(format!(
+        r#"(module
+  (import "env" "setRetval" (func $setRetval (param i32 i32)))
+  (import "env" "abortMessage" (func $abort (param i32 i32)))
+  (memory (export "memory") 1 8)
+  (data (i32.const 0) "\01\00no")
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called") (param i64 i64 i64) (param $args i32) (param $len i32)
+    (local $n i64)
+    {grow}
+    (local.set $n
+      (i64.load align=1
+        (i32.sub (i32.add (local.get $args) (local.get $len)) (i32.const 8))))
+    (block $done
+      (loop $more
+        (br_if $done (i64.lt_u (local.get $n) (i64.const 32768)))
+        (memory.fill (i32.const 4096) (i32.const 0) (i32.const 32755))
+        (local.set $n (i64.sub (local.get $n) (i64.const 32768)))
+        (br $more)))
+    (memory.fill (i32.const 4096) (i32.const 0) (i32.wrap_i64 (local.get $n)))
+    {ends}))"#
+    ))
+    .unwrap()
+}
+
+fn burner() -> Vec<u8> {
+    burner_with(0, true)
+}
+
+/// The transaction of these claims (the id of each claim's code, and its
+/// proof), which names the block of `slot` and states `budget`. Its one
+/// action holds `script` for a chain whose `transact` runs it
+/// ([`Chain::running`]).
+fn claims_trx(
+    slot: u8,
+    budget: u16,
+    claims: &[(u64, Vec<u8>)],
+    script: Option<Vec<u8>>,
+) -> SignedTransaction {
+    let mut data = Vec::new();
+    if let Some(script) = script {
+        data.extend_from_slice(b"RUN!");
+        data.extend_from_slice(&(script.len() as u32).to_le_bytes());
+        data.extend_from_slice(&script);
+    }
+    let transaction = Transaction {
+        tapos: psibase::Tapos {
+            refBlockIndex: slot,
+            claimBudget: budget,
+            ..Default::default()
+        },
+        actions: vec![Action {
+            sender: conf(),
+            service: conf(),
+            rawData: data,
+            ..Default::default()
+        }],
+        claims: claims
+            .iter()
+            .map(|(id, _)| Claim {
+                service: AccountNumber::new(*id),
+                rawData: b"a key".to_vec(),
+            })
+            .collect(),
+    };
+    SignedTransaction {
+        transaction: psio::pssz::Nested::new(&transaction).unwrap(),
+        proofs: claims.iter().map(|(_, proof)| proof.clone()).collect(),
+        subjectiveData: None,
+    }
+}
+
+/// The claim of [`burner`]'s code `id` whose run counts `counted`.
+fn burns(id: u64, counted: u64) -> (u64, Vec<u8>) {
+    (id, (counted - BURNER_FIXED).to_le_bytes().to_vec())
+}
+
+/// THE BURNER COUNTS WHAT IT SAYS, to the unit, whatever its proof asks
+/// for: under a turn of its loop, a whole turn, many. (The tests of the
+/// budget below stand on it.)
+#[test]
+fn the_checker_of_the_budget_tests_counts_what_its_proof_says() {
+    let mut chain = Chain::new("claim-gas-burner");
+    chain.set_privileged(true);
+    let id = stored(&mut chain, &burner());
+    let aborting = stored(&mut chain, &burner_with(0, false));
+    let growing = stored(&mut chain, &burner_with(2, true));
+    for more in [
+        0u64,
+        1,
+        5,
+        32_767,
+        32_768,
+        32_769,
+        65_536,
+        1_000_000,
+        123_456_789,
+    ] {
+        let args = verify_args(id, &more.to_le_bytes());
+        let (outcome, run, _) = claim_run_of(&chain, id, &args, AMPLE_GAS, ClaimDraws::NOTHING);
+        assert_eq!(outcome, Ok(()), "{more}");
+        assert_eq!(
+            run,
+            Some(psibase::claim_gas::Run {
+                counted: BURNER_FIXED + more,
+                called: 0,
+                pages: 1
+            }),
+            "{more}"
+        );
+        let (outcome, run, _) =
+            claim_run_of(&chain, aborting, &args, AMPLE_GAS, ClaimDraws::NOTHING);
+        assert_eq!(outcome, Err("no".to_string()), "{more}");
+        assert_eq!(
+            run.map(|run| run.counted),
+            Some(BURNER_ABORTS + more),
+            "{more}"
+        );
+        let (outcome, run, _) =
+            claim_run_of(&chain, growing, &args, AMPLE_GAS, ClaimDraws::NOTHING);
+        assert_eq!(outcome, Ok(()), "{more}");
+        assert_eq!(
+            run,
+            Some(psibase::claim_gas::Run {
+                counted: BURNER_FIXED + 3 + more,
+                called: 0,
+                pages: 3
+            }),
+            "{more}"
+        );
+    }
+    assert_eq!(BURNER_FIXED, 525);
+}
+
+/// A chain whose conformance service has the privilege, which holds the
+/// code of [`burner`] and whose claim gas pair is `pair` (changed once, by
+/// the service's put): the chain and the burner's id.
+fn chain_under(name: &str, pair: psibase::claim_gas::Pair) -> (Chain, u64) {
+    use psibase::claim_gas::{changed, DEFAULT_RECORD};
+    let mut chain = Chain::new(name);
+    chain.set_privileged(true);
+    let id = stored(&mut chain, &burner());
+    let error = put_claim_gas(&mut chain, |block| changed(&DEFAULT_RECORD, block, pair));
+    assert_eq!(error, None, "the pair of this chain");
+    (chain, id)
+}
+
+/// THE BUDGET OF A TRANSACTION'S PROOFS, BY THE VECTOR FILE'S CASES
+/// (`budget` of `claim-gas.json`, which the native node program written in
+/// C++ is to read too), through the check a node makes of every
+/// transaction (`BlockContext::verify_proofs`; 4.3): on a chain whose pair
+/// is the case's, a transaction that states the case's budget and has a
+/// claim for each run of the case, whose code uses exactly what the case
+/// says the run used (its count and the page of its instance). What the
+/// check answers is the file's outcome, with the file's text; accepted, it
+/// says what the sender is billed.
+///
+/// A run of code uses at least its page and what it takes to accept: the
+/// three cases with a run of nothing or of one unit are of the library's
+/// arithmetic and cannot be made with code. They are counted here.
+#[test]
+fn a_transactions_proofs_are_held_to_its_budget_as_the_vectors_say() {
+    use psibase::claim_gas::{self, Pair};
+    let file: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../doc/consensus/vectors/claim-gas.json"
+    ))
+    .unwrap();
+    let n64 = |v: &serde_json::Value| v.as_str().unwrap().parse::<u64>().unwrap();
+    let mut chains: Vec<(Pair, Chain, u64)> = Vec::new();
+    let (mut made, mut not_made) = (0, Vec::new());
+    let mut outcomes = std::collections::BTreeSet::new();
+    for case in file["budget"].as_array().unwrap() {
+        let name = case["name"].as_str().unwrap();
+        let pair = Pair {
+            limit: n64(&case["limit"]),
+            setup: n64(&case["setup"]),
+        };
+        let pattern = u16::try_from(case["claimBudget"].as_u64().unwrap()).unwrap();
+        let used: Vec<u64> = case["used"].as_array().unwrap().iter().map(n64).collect();
+        let outcome = case["outcome"].as_str().unwrap();
+        // What a run of the burner uses at least under this pair
+        let least = BURNER_FIXED + claim_gas::page(pair.setup);
+        // (a transaction refused for its budget alone has no run)
+        let runs = !matches!(
+            outcome,
+            "refused: the budget is under the setup of its claims"
+                | "refused: a transaction with no claim states the budget 0"
+        );
+        if runs && used.iter().any(|used| *used < least) {
+            not_made.push(name);
+            continue;
+        }
+        if !chains.iter().any(|(of, _, _)| *of == pair) {
+            let (chain, id) = chain_under(&format!("claim-budget-vectors-{}", chains.len()), pair);
+            chains.push((pair, chain, id));
+        }
+        let (_, chain, id) = chains.iter().find(|(of, _, _)| *of == pair).unwrap();
+        let claims: Vec<(u64, Vec<u8>)> = used
+            .iter()
+            .map(|used| (*id, used.saturating_sub(least).to_le_bytes().to_vec()))
+            .collect();
+        let trx = claims_trx(chain.head_slot(), pattern, &claims, None);
+        let result = chain.check_proofs(&trx);
+        match outcome.strip_prefix("refused: ") {
+            None => {
+                assert_eq!(outcome, "accepted", "{name}");
+                let checked = result.unwrap_or_else(|e| panic!("{name}: {e}"));
+                assert_eq!(checked.gas, n64(&case["billed"]), "{name}: billed");
+                assert_eq!(checked.budget, pattern, "{name}");
+                assert_eq!(
+                    checked.id,
+                    psibase::sha256(trx.transaction.bytes()),
+                    "{name}"
+                );
+                let ran: Vec<u128> = checked.runs.iter().map(|run| run.used(pair)).collect();
+                let said: Vec<u128> = used.iter().map(|used| u128::from(*used)).collect();
+                assert_eq!(ran, said, "{name}: what each run used");
+            }
+            Some(why) => assert_eq!(result.err().as_deref(), Some(why), "{name}"),
+        }
+        outcomes.insert(outcome);
+        made += 1;
+    }
+    assert_eq!(
+        not_made,
+        [
+            "two claims, exactly two setups, runs of nothing",
+            "exactly the setups of two claims, runs of nothing",
+            "exactly the setups of two claims, a run of one unit",
+        ]
+    );
+    assert_eq!(made, 12);
+    assert_eq!(
+        outcomes.len(),
+        5,
+        "accepted and each of the four refusals: {outcomes:?}"
+    );
+}
+
+/// THE CHECKS OF 4.3 IN THEIR ORDER, AND WHAT A RUN IS HELD TO, on a chain
+/// under the default pair (a limit of 2^32, a setup of 1,000,000, so a
+/// page of 250,000): B0, the block the transaction names is held; B0a, as
+/// many proofs as claims; B1, no claim states the budget 0; B2, the budget
+/// covers a setup for each claim; B3, each claim's run, held to what the
+/// budget leaves after the setups, to the unit, by its count AND the
+/// pages of its instance; B4, the runs together. A run that ends with
+/// nothing left is over whatever else it did.
+#[test]
+fn the_checks_of_a_transactions_budget_are_made_in_their_order() {
+    use psibase::claim_gas::{self, Run, DEFAULT_PAIR};
+    const NAMES_NO_BLOCK: &str = "the transaction names a block this chain does not hold";
+    const SIZES: &str = "proofs and claims must have same size";
+    const NO_CLAIM: &str = "a transaction with no claim states the budget 0";
+    const UNDER_SETUP: &str = "the budget is under the setup of its claims";
+    const TOGETHER: &str = "the runs together are over the budget";
+    const NOT_ACCEPTED: &str = "the claim's code did not accept the proof";
+    const PAGE: u64 = 250_000;
+    let mut chain = Chain::new("claim-budget-order");
+    chain.set_privileged(true);
+    let id = stored(&mut chain, &burner());
+    let aborting = stored(&mut chain, &burner_with(0, false));
+    let growing = stored(&mut chain, &burner_with(2, true));
+    let refusing = stored(
+        &mut chain,
+        &checker("(call $setRetval (i32.const 1) (i32.const 1))"),
+    );
+    let slot = chain.head_slot();
+    let check = |budget: u16, claims: &[(u64, Vec<u8>)]| {
+        chain.check_proofs(&claims_trx(slot, budget, claims, None))
+    };
+    let refused = |budget: u16, claims: &[(u64, Vec<u8>)]| check(budget, claims).err();
+    // What a budget leaves one run after the setups of `claims` claims
+    let left = |budget: u16, claims: u64| {
+        claim_gas::gas(DEFAULT_PAIR.limit, budget) - claims * DEFAULT_PAIR.setup
+    };
+    // The budget of one claim that needs 300,000 beyond its setup, and of
+    // two
+    let one = claim_gas::budget(DEFAULT_PAIR, &[300_000]).unwrap();
+    let two = claim_gas::budget(DEFAULT_PAIR, &[300_000, 300_000]).unwrap();
+    assert_eq!((left(one, 1), left(two, 2)), (302_607, 601_118));
+    let least = BURNER_FIXED + PAGE;
+
+    // B0 before all: a slot of the record that holds no block
+    let unheld = claims_trx(100, one, &[burns(id, 600)], None);
+    assert_eq!(
+        chain.check_proofs(&unheld).err().as_deref(),
+        Some(NAMES_NO_BLOCK)
+    );
+    let mut no_proof = unheld.clone();
+    no_proof.proofs.clear();
+    assert_eq!(
+        chain.check_proofs(&no_proof).err().as_deref(),
+        Some(NAMES_NO_BLOCK)
+    );
+    // (a proof and no claim: the same)
+    let mut stray = claims_trx(100, 0, &[], None);
+    stray.proofs.push(b"a proof".to_vec());
+    assert_eq!(
+        chain.check_proofs(&stray).err().as_deref(),
+        Some(NAMES_NO_BLOCK)
+    );
+    // A TRANSACTION WITH NO CLAIM AND NO PROOF IS NOT ASKED WHICH BLOCK IT
+    // NAMES: no key signed it for a block, and no run of it is held to a
+    // pair. That it names one is the rule of the service that runs it
+    // (2.4), and the first transactions of a chain name none. It states
+    // the budget 0 all the same (B1).
+    let checked = chain.check_proofs(&claims_trx(100, 0, &[], None)).unwrap();
+    assert_eq!((checked.gas, checked.budget, checked.runs.len()), (0, 0, 0));
+    assert_eq!(
+        chain
+            .check_proofs(&claims_trx(100, 1, &[], None))
+            .err()
+            .as_deref(),
+        Some(NO_CLAIM)
+    );
+    // B0a before the budget: a claim with no proof, and a proof with no
+    // claim, under a budget that is refused too
+    let mut no_proof = claims_trx(slot, 0, &[burns(id, 600)], None);
+    no_proof.proofs.clear();
+    assert_eq!(chain.check_proofs(&no_proof).err().as_deref(), Some(SIZES));
+    let mut no_claim = claims_trx(slot, one, &[], None);
+    no_claim.proofs.push(b"a proof".to_vec());
+    assert_eq!(chain.check_proofs(&no_claim).err().as_deref(), Some(SIZES));
+    // B1: no claim. The budget 0 is accepted, with nothing run and nothing
+    // billed; any other is refused.
+    let checked = check(0, &[]).unwrap();
+    assert_eq!((checked.gas, checked.budget, checked.runs.len()), (0, 0, 0));
+    assert_eq!(refused(1, &[]).as_deref(), Some(NO_CLAIM));
+    assert_eq!(refused(0xffff, &[]).as_deref(), Some(NO_CLAIM));
+    // B2: under a setup for each claim, before any claim is looked at (a
+    // claim that names no code is not refused as that)
+    let under = claim_gas::smallest(DEFAULT_PAIR.limit, DEFAULT_PAIR.setup).unwrap() - 1;
+    assert_eq!(refused(0, &[burns(id, 600)]).as_deref(), Some(UNDER_SETUP));
+    assert_eq!(
+        refused(under, &[burns(id, 600)]).as_deref(),
+        Some(UNDER_SETUP)
+    );
+    assert_eq!(
+        refused(under, &[(0, Vec::new())]).as_deref(),
+        Some(UNDER_SETUP)
+    );
+    assert_eq!(
+        refused(one, &[burns(id, 600), burns(id, 600)]).as_deref(),
+        Some(UNDER_SETUP)
+    );
+    assert_eq!(
+        refused(under + 1, &[(0, Vec::new())]).as_deref(),
+        Some("a transaction's claim names no code")
+    );
+
+    // B3: ONE RUN, TO THE UNIT. What the budget leaves is 302,607: a run
+    // that uses exactly that (its count and its one page) is accepted,
+    // and one unit more is over.
+    let most = left(one, 1);
+    let checked = check(one, &[burns(id, most - PAGE)]).unwrap();
+    assert_eq!(
+        (checked.gas, checked.runs.clone()),
+        (
+            claim_gas::gas(DEFAULT_PAIR.limit, one),
+            vec![Run {
+                counted: most - PAGE,
+                called: 0,
+                pages: 1
+            }]
+        )
+    );
+    assert_eq!(
+        refused(one, &[burns(id, most - PAGE + 1)]).as_deref(),
+        Some(OVER)
+    );
+    assert_eq!(
+        check(one, &[burns(id, BURNER_FIXED)]).unwrap().runs[0].used(DEFAULT_PAIR),
+        u128::from(least)
+    );
+    // THE PAGES ARE IN IT. This code grows by two pages: it holds three.
+    // A run whose count the budget covers but not its pages is over, and
+    // one that fits with its pages to the unit is accepted.
+    let wide = claim_gas::budget(DEFAULT_PAIR, &[800_000]).unwrap();
+    let most = left(wide, 1);
+    assert_eq!(most, 802_350);
+    let grown = |counted: u64| (growing, (counted - BURNER_FIXED - 3).to_le_bytes().to_vec());
+    assert_eq!(
+        check(wide, &[grown(most - 3 * PAGE)]).unwrap().runs,
+        vec![Run {
+            counted: most - 3 * PAGE,
+            called: 0,
+            pages: 3
+        }]
+    );
+    assert_eq!(
+        refused(wide, &[grown(most - 3 * PAGE + 1)]).as_deref(),
+        Some(OVER)
+    );
+    // (the same count fits the budget by far where the code does not grow)
+    assert!(check(wide, &[burns(id, most - 3 * PAGE + 1)]).is_ok());
+    // (under the budget of one page its count alone would fit: over)
+    assert_eq!(refused(one, &[grown(600)]).as_deref(), Some(OVER));
+    // NOTHING LEFT IS OVER, WHATEVER ELSE THE RUN DID. This code aborts
+    // when it has used what its proof says: within the budget the claim
+    // is refused by its abort; where the run has used the budget and one
+    // unit, by the node.
+    let most = left(one, 1);
+    let aborts = |counted: u64| (aborting, (counted - BURNER_ABORTS).to_le_bytes().to_vec());
+    assert_eq!(refused(one, &[aborts(most - PAGE)]).as_deref(), Some("no"));
+    assert_eq!(
+        refused(one, &[aborts(most - PAGE + 1)]).as_deref(),
+        Some(OVER)
+    );
+    // CODE THAT NEVER ENDS is over, wherever it loops (4.4)
+    const FOR_EVER: &str = "(loop $again (br $again))";
+    for (place, items, body) in [
+        (
+            "the start section's function",
+            format!("(func $begin {FOR_EVER}) (start $begin)"),
+            "",
+        ),
+        (
+            "the export start",
+            format!(r#"(func (export "start") (param i64) {FOR_EVER})"#),
+            "",
+        ),
+        ("called", String::new(), FOR_EVER),
+    ] {
+        let endless = stored_checker(&mut chain, &items, body);
+        let trx = claims_trx(slot, one, &[(endless, b"a proof".to_vec())], None);
+        assert_eq!(
+            chain.check_proofs(&trx).err().as_deref(),
+            Some(OVER),
+            "{place}"
+        );
+    }
+    let check = |budget: u16, claims: &[(u64, Vec<u8>)]| {
+        chain.check_proofs(&claims_trx(slot, budget, claims, None))
+    };
+    let refused = |budget: u16, claims: &[(u64, Vec<u8>)]| check(budget, claims).err();
+
+    // B4: THE RUNS TOGETHER. Two claims under a budget that leaves
+    // 601,118: each run may use that, and the two together no more.
+    let most = left(two, 2);
+    let half = most / 2;
+    let checked = check(
+        two,
+        &[burns(id, half - PAGE), burns(id, most - half - PAGE)],
+    )
+    .unwrap();
+    assert_eq!(
+        checked
+            .runs
+            .iter()
+            .map(|run| run.used(DEFAULT_PAIR))
+            .sum::<u128>(),
+        u128::from(most)
+    );
+    assert_eq!(
+        refused(
+            two,
+            &[burns(id, half - PAGE), burns(id, most - half - PAGE + 1)]
+        )
+        .as_deref(),
+        Some(TOGETHER)
+    );
+    // (in either order of the claims)
+    assert_eq!(
+        refused(
+            two,
+            &[burns(id, most - half - PAGE + 1), burns(id, half - PAGE)]
+        )
+        .as_deref(),
+        Some(TOGETHER)
+    );
+    // One run alone may use all of it where the other could: here the
+    // other uses its least, and the first all that is left; a unit more,
+    // and the two together are over.
+    assert!(check(
+        two,
+        &[burns(id, most - least - PAGE), burns(id, BURNER_FIXED)]
+    )
+    .is_ok());
+    assert_eq!(
+        refused(
+            two,
+            &[burns(id, most - least - PAGE + 1), burns(id, BURNER_FIXED)]
+        )
+        .as_deref(),
+        Some(TOGETHER)
+    );
+    // A RUN THAT IS OVER BY ITSELF is refused as that, also where the
+    // runs together are over too, and whichever claim it is
+    assert_eq!(
+        refused(two, &[burns(id, most - PAGE + 1), burns(id, BURNER_FIXED)]).as_deref(),
+        Some(OVER)
+    );
+    assert_eq!(
+        refused(two, &[burns(id, BURNER_FIXED), burns(id, most - PAGE + 1)]).as_deref(),
+        Some(OVER)
+    );
+    // A CLAIM ITS CODE REFUSES is refused as that, within its budget; the
+    // claims after it are not run (one trace: the first claim's)
+    assert_eq!(
+        refused(two, &[(refusing, b"a proof".to_vec()), burns(id, 600)]).as_deref(),
+        Some(NOT_ACCEPTED)
+    );
+    let trx = claims_trx(
+        slot,
+        two,
+        &[(refusing, b"a proof".to_vec()), burns(id, 600)],
+        None,
+    );
+    let (traces, _) =
+        chain
+            .proofs_block()
+            .verify_proofs(trx.transaction.bytes(), &trx.proofs, None, None, &[]);
+    assert_eq!(traces.len(), 1);
+    // (accepted: a trace for each claim that was run)
+    let trx = claims_trx(slot, two, &[burns(id, 600), burns(id, 700)], None);
+    let (traces, checked) =
+        chain
+            .proofs_block()
+            .verify_proofs(trx.transaction.bytes(), &trx.proofs, None, None, &[]);
+    assert_eq!((traces.len(), checked.unwrap().runs.len()), (2, 2));
+}
+
+/// THE PAIR A TRANSACTION IS HELD TO IS THE ONE IN FORCE AT THE BLOCK IT
+/// NAMES (4.2, 4.3; `inForce` of `claim-gas.json` has the rule's cases,
+/// which the library is held to). A chain changes its pair; a transaction
+/// that names a block before the change is held to the pair before, and
+/// the same transaction naming a block from the change on to the new one.
+/// Each way round: a budget and a run the old pair takes and the new one
+/// does not, and a budget the new pair takes and the old one does not.
+#[test]
+fn a_transaction_is_held_to_the_pair_in_force_at_the_block_it_names() {
+    use psibase::claim_gas::{changed, gas, Pair, DEFAULT_PAIR, DEFAULT_RECORD};
+    let mut chain = Chain::new("claim-budget-in-force");
+    chain.set_privileged(true);
+    let id = stored(&mut chain, &burner());
+    let before = chain.head_slot();
+    let to = Pair {
+        limit: 1_000_000_000,
+        setup: 50_000,
+    };
+    assert_eq!(
+        put_claim_gas(&mut chain, |block| changed(&DEFAULT_RECORD, block, to)),
+        None
+    );
+    let after = chain.head_slot();
+    assert_ne!(before, after);
+    let check = |slot: u8, budget: u16, counted: u64| {
+        chain
+            .check_proofs(&claims_trx(slot, budget, &[burns(id, counted)], None))
+            .map(|checked| checked.gas)
+    };
+    // The budget 420 states 1,720,425 under the old pair, which leaves
+    // 720,425 after the setup, and 400,567 under the new, which leaves
+    // 350,567. A count of 400,000 is 650,000 with the old pair's page and
+    // 412,500 with the new one's.
+    assert_eq!(
+        (gas(DEFAULT_PAIR.limit, 420), gas(to.limit, 420)),
+        (1_720_425, 400_567)
+    );
+    assert_eq!(check(before, 420, 400_000), Ok(1_720_425));
+    assert_eq!(check(after, 420, 400_000), Err(OVER.to_string()));
+    // The budget 105 states 430,106 under the old pair, which is under
+    // its setup, and 100,141 under the new, which covers its setup and a
+    // run of 1,000 with its page (13,500).
+    assert_eq!(
+        check(before, 105, 1_000),
+        Err("the budget is under the setup of its claims".to_string())
+    );
+    assert_eq!(check(after, 105, 1_000), Ok(100_141));
+}
+
+/// What a node remembers of its pre-checks is the process's, and one test
+/// here has a node forget it: the tests that hand a token to a check hold
+/// this while they do.
+fn token_tests() -> std::sync::MutexGuard<'static, ()> {
+    static TOKENS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    TOKENS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// A node's own pre-check of a claim, as the first test of this file has
+/// it: the token it leaves, and what the run ended with.
+fn pre_check_of(chain: &Chain, trx: &SignedTransaction) -> ([u8; 32], Option<String>) {
+    let bc = chain.block();
+    let id = psibase::sha256(trx.transaction.bytes());
+    let signed = bc.signed_hash_of(trx.transaction.bytes(), &id).unwrap();
+    let row = psibase::RunRow {
+        id: 1,
+        mode: psibase::RunMode::VERIFY,
+        maxTime: psibase::MicroSeconds::from_ticks(5_000_000),
+        action: psibase::make_verify_for(trx, &signed, 0).unwrap(),
+        continuation: psibase::ServiceMethod::new(conf(), MethodNumber::from("done")),
+    };
+    let done = psinode_native::run_queue::run_action(&bc, &row, None, None);
+    (
+        done.token.map_err(|e| e.what()).expect("a token"),
+        done.trace.error.map(|e| e.to_string()),
+    )
+}
+
+/// A CLAIM TAKEN BY A NODE'S OWN SHORTCUT IS HELD TO THE BUDGET ALL THE
+/// SAME (4.5). A pre-check has no transaction and so no budget: it is
+/// counted, and the node remembers what the run used. Where the claim's
+/// transaction is checked and the token stands for the run, the claim is
+/// not run again, and the budget rules take what the remembered run used
+/// under the pair the transaction is held to: the same verdict, the same
+/// text and the same runs as a node that has no token.
+#[test]
+fn a_claim_taken_by_a_token_is_held_to_its_budget_by_what_its_run_used() {
+    use psibase::claim_gas::{self, Run, DEFAULT_PAIR};
+    const PAGE: u64 = 250_000;
+    let _tokens = token_tests();
+    let mut chain = Chain::new("claim-budget-token");
+    chain.set_privileged(true);
+    let id = stored(&mut chain, &burner());
+    let endless = stored_checker(&mut chain, "", "(loop $again (br $again))");
+    let slot = chain.head_slot();
+    let one = claim_gas::budget(DEFAULT_PAIR, &[300_000]).unwrap();
+    let most = claim_gas::gas(DEFAULT_PAIR.limit, one) - DEFAULT_PAIR.setup;
+    // The check with these tokens: what it answers, and how many claims
+    // it ran
+    let check = |trx: &SignedTransaction, tokens: &[[u8; 32]]| {
+        let (traces, result) = chain.proofs_block().verify_proofs(
+            trx.transaction.bytes(),
+            &trx.proofs,
+            None,
+            None,
+            tokens,
+        );
+        (
+            result.map(|checked| checked.runs).map_err(|e| e.what()),
+            traces
+                .iter()
+                .filter(|trace| !trace.action_traces.is_empty())
+                .count(),
+        )
+    };
+    // Exactly within the budget: taken by the token without a run, and
+    // the run the check keeps is the one a node without the token makes
+    let fits = claims_trx(slot, one, &[burns(id, most - PAGE)], None);
+    let run = Run {
+        counted: most - PAGE,
+        called: 0,
+        pages: 1,
+    };
+    let (token, ended) = pre_check_of(&chain, &fits);
+    assert_eq!(ended, None);
+    assert_eq!(check(&fits, &[token]), (Ok(vec![run]), 0));
+    assert_eq!(check(&fits, &[]), (Ok(vec![run]), 1));
+    // One unit over the budget. The pre-check accepts (the code returned
+    // true, within the chain's limit); the check of the transaction
+    // refuses it by the token as it does by the run.
+    let over = claims_trx(slot, one, &[burns(id, most - PAGE + 1)], None);
+    let (token, ended) = pre_check_of(&chain, &over);
+    assert_eq!(ended, None);
+    assert_eq!(check(&over, &[token]), (Err(OVER.to_string()), 0));
+    assert_eq!(check(&over, &[]).0, Err(OVER.to_string()));
+    // Two claims, the first by its token and the second by its run: the
+    // two together are held to the budget (B4)
+    let two = claim_gas::budget(DEFAULT_PAIR, &[300_000, 300_000]).unwrap();
+    let most = claim_gas::gas(DEFAULT_PAIR.limit, two) - 2 * DEFAULT_PAIR.setup;
+    let half = most / 2;
+    let pair_of = |second: u64| {
+        claims_trx(
+            slot,
+            two,
+            &[burns(id, half - PAGE), burns(id, second)],
+            None,
+        )
+    };
+    let together = pair_of(most - half - PAGE);
+    let (token, ended) = pre_check_of(&chain, &together);
+    assert_eq!(ended, None);
+    let (runs, ran) = check(&together, &[token, [0; 32]]);
+    assert_eq!((runs.map(|runs| runs.len()), ran), (Ok(2), 1));
+    let together_over = pair_of(most - half - PAGE + 1);
+    let (token, ended) = pre_check_of(&chain, &together_over);
+    assert_eq!(ended, None);
+    assert_eq!(
+        check(&together_over, &[token, [0; 32]]),
+        (Err("the runs together are over the budget".to_string()), 1)
+    );
+    // A PRE-CHECK IS COUNTED TOO: code that never ends stops at the
+    // chain's limit, by the node's refusal, and leaves a token that stands
+    // for a failed run.
+    let never = claims_trx(slot, one, &[(endless, b"a proof".to_vec())], None);
+    let (token, ended) = pre_check_of(&chain, &never);
+    assert_eq!(ended.as_deref(), Some(OVER));
+    assert_eq!(check(&never, &[token]), (Err(OVER.to_string()), 1));
+}
+
+/// G6 (4.2) BY THE VECTOR FILE'S CASES (`table.changedBy` of
+/// `claim-gas.json`), through the function a put of the row asks
+/// (`claim_gas_changed_by`): a put that changes the pair is held to the
+/// proofs of the transaction that makes it, by what the check of its
+/// proofs left: its budget, and of each claim's run the count, the codes
+/// it called and the pages it held. A run that is no transaction whose
+/// proofs were checked changes no pair; of a run the rule is not asked of
+/// (a trial run; a block applied by a node that takes the producers' word
+/// for proofs) nothing is asked.
+#[test]
+fn a_change_of_the_claim_gas_pair_by_a_transaction_is_as_the_vectors_say() {
+    use psibase::claim_gas::{Pair, Run};
+    use psinode_native::block_context::ProofsChecked;
+    use psinode_native::native_functions::claim_gas_changed_by;
+    const NO_CLAIM: &str = "a transaction with no claim does not change the claim gas pair";
+    let file: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../doc/consensus/vectors/claim-gas.json"
+    ))
+    .unwrap();
+    let n64 = |v: &serde_json::Value| v.as_str().unwrap().parse::<u64>().unwrap();
+    let mut texts = std::collections::BTreeMap::new();
+    let cases = file["table"]["changedBy"].as_array().unwrap();
+    for case in cases {
+        let name = case["name"].as_str().unwrap();
+        let written = Pair {
+            limit: n64(&case["written"]["limit"]),
+            setup: n64(&case["written"]["setup"]),
+        };
+        let list = |member: &str| case[member].as_array().unwrap().clone();
+        let runs: Vec<Run> = list("counted")
+            .iter()
+            .zip(list("called"))
+            .zip(list("pages"))
+            .map(|((counted, called), pages)| Run {
+                counted: n64(counted),
+                called: called.as_u64().unwrap(),
+                pages: pages.as_u64().unwrap(),
+            })
+            .collect();
+        let checked = ProofsOf::Checked(Rc::new(ProofsChecked {
+            id: [0; 32],
+            gas: 0,
+            budget: u16::try_from(case["claimBudget"].as_u64().unwrap()).unwrap(),
+            runs,
+        }));
+        let result = claim_gas_changed_by(written, &checked).map_err(|e| e.what());
+        let expected = match case["outcome"].as_str().unwrap() {
+            "accepted" => Ok(()),
+            "refused" => Err(case["why"].as_str().unwrap().to_string()),
+            other => panic!("{name}: outcome {other}"),
+        };
+        assert_eq!(result, expected, "{name}");
+        *texts.entry(expected.err().unwrap_or_default()).or_insert(0) += 1;
+        // The same put by a run that is no transaction whose proofs were
+        // checked, and by one the rule is not asked of
+        assert_eq!(
+            claim_gas_changed_by(written, &ProofsOf::Unchecked)
+                .map_err(|e| e.what())
+                .err()
+                .as_deref(),
+            Some(NO_CLAIM),
+            "{name}"
+        );
+        assert!(
+            claim_gas_changed_by(written, &ProofsOf::NotJudged).is_ok(),
+            "{name}"
+        );
+    }
+    assert!(cases.len() >= 16);
+    assert_eq!(
+        texts.len(),
+        5,
+        "accepted, no claim and the three refusals of a budget: {texts:?}"
+    );
+}
+
+/// A chain for [`claims_trx`]'s scripts that holds the code of the
+/// checkers G6 is tested with: the burner, one that grows by two pages,
+/// and one that calls a third code.
+struct Changing {
+    chain: Chain,
+    burner: u64,
+    growing: u64,
+    calling: u64,
+}
+
+impl Changing {
+    fn new(name: &str) -> Changing {
+        let mut chain = Chain::running(name);
+        let burner = stored(&mut chain, &burner());
+        let growing = stored(&mut chain, &burner_with(2, true));
+        let callee = stored_checker(&mut chain, "", &nops(2));
+        let calling = stored_checker(
+            &mut chain,
+            "",
+            &call_and_drop(
+                &format!("(i64.const {})", callee as i64),
+                "(local.get $method)",
+            ),
+        );
+        Changing {
+            chain,
+            burner,
+            growing,
+            calling,
+        }
+    }
+
+    /// The transaction of these claims, stating a budget that covers
+    /// `needs` under the default pair, whose action puts the claim gas
+    /// row of the record changed to `to` in the next block, under the
+    /// condition `flags` of the put.
+    fn changes(
+        &self,
+        to: psibase::claim_gas::Pair,
+        needs: &[u64],
+        claims: &[(u64, Vec<u8>)],
+        flags: u32,
+    ) -> SignedTransaction {
+        use psibase::claim_gas::{budget, changed, DEFAULT_PAIR, DEFAULT_RECORD};
+        let row = claim_gas_row(&changed(&DEFAULT_RECORD, next_block(&self.chain), to));
+        claims_trx(
+            self.chain.head_slot(),
+            budget(DEFAULT_PAIR, needs).unwrap(),
+            claims,
+            Some(native_puts(&[(&claim_gas_key(), &row, flags)])),
+        )
+    }
+}
+
+/// G6 IN THE NODE (4.2): A TRANSACTION THAT CHANGES THE CLAIM GAS PAIR IS
+/// HELD TO THE PAIR IT WRITES, by what the check of its own proofs left
+/// when a producer took it (`BlockContext::proofs_checked`). The
+/// transaction of each case here is taken by a chain under the default
+/// pair (a limit of 2^32, a setup of 1,000,000, a page of 250,000): its
+/// proofs are accepted under that pair every time, and its action puts
+/// the row of a new pair. The put is refused where the same proofs would
+/// not be accepted under the pair written: the transaction fails, and the
+/// row is not written.
+///
+/// A transaction can so fail for a change it asked for and could not
+/// have made (under a condition that does not hold the put writes
+/// nothing): the rule is asked of every put of the row whose pair differs
+/// from the record there, before the condition is looked at, as G4 and G5
+/// are.
+#[test]
+fn a_change_of_the_claim_gas_pair_is_held_to_the_proofs_of_its_transaction() {
+    use psibase::claim_gas::{changed, Pair, DEFAULT_PAIR, DEFAULT_RECORD};
+    const NO_CLAIM: &str = "a transaction with no claim does not change the claim gas pair";
+    const NOT_ACCEPTED: &str =
+        "this transaction's proofs are not accepted under the claim gas pair it writes: ";
+    const UNDER_SETUP: &str = "the budget is under the setup of its claims";
+    const TOGETHER: &str = "the runs together are over the budget";
+    let not_accepted = |why: &str| Some(format!("{NOT_ACCEPTED}{why}"));
+    let larger = Pair {
+        limit: 2_000_000_000,
+        setup: 60_000,
+    };
+    // A new chain for each case (a pair changes once within its reach):
+    // what the transaction ended with, and the row the chain then holds
+    let mut cases = 0;
+    let mut case = |to: Pair,
+                    needs: &[u64],
+                    claims: &dyn Fn(&Changing) -> Vec<(u64, Vec<u8>)>|
+     -> (Option<String>, Option<psibase::claim_gas::Record>) {
+        cases += 1;
+        let mut on = Changing::new(&format!("claim-gas-changed-by-{cases}"));
+        let row = changed(&DEFAULT_RECORD, next_block(&on.chain), to);
+        let trx = on.changes(to, needs, &claims(&on), 0);
+        let error = on.chain.take(trx).err();
+        let stored = claim_gas_stored(&on.chain);
+        assert_eq!(
+            stored,
+            error.is_none().then(|| claim_gas_row(&row)),
+            "the row is written where the transaction was taken, and only there"
+        );
+        (error, stored.map(|_| row))
+    };
+    let least = |on: &Changing| vec![burns(on.burner, BURNER_FIXED)];
+
+    // ACCEPTED: one claim whose run fits the budget under both pairs
+    assert_eq!(case(larger, &[300_000], &least).0, None);
+    // A SETUP THE BUDGET DOES NOT COVER under the pair written
+    let to = Pair {
+        limit: DEFAULT_PAIR.limit,
+        setup: 2_000_000,
+    };
+    assert_eq!(case(to, &[300_000], &least).0, not_accepted(UNDER_SETUP));
+    // A LIMIT UNDER THE TRANSACTION'S OWN RUN, TO THE UNIT. The budget
+    // (318 of 1,048,512) states 1,272 under a limit of 4 * 1,048,512; the
+    // setup written is 0, so a page costs nothing and the run may use
+    // 1,272: a run that counted 1,272 is within it, one of 1,273 is over.
+    let to = Pair {
+        limit: 4 * 1_048_512,
+        setup: 0,
+    };
+    assert_eq!(
+        psibase::claim_gas::budget(DEFAULT_PAIR, &[300_000]),
+        Some(318)
+    );
+    assert_eq!(
+        case(to, &[300_000], &|on: &Changing| vec![burns(
+            on.burner, 1_272
+        )])
+        .0,
+        None
+    );
+    assert_eq!(
+        case(to, &[300_000], &|on: &Changing| vec![burns(
+            on.burner, 1_273
+        )])
+        .0,
+        not_accepted(OVER)
+    );
+    // TWO CLAIMS, EACH RUN WITHIN THE PAIR WRITTEN AND THE TWO TOGETHER
+    // OVER. The budget (635) states 635 under a limit of 1,048,512; two
+    // setups of 4 leave 627, a page is 1, and each run used 526.
+    let to = Pair {
+        limit: 1_048_512,
+        setup: 4,
+    };
+    let two = |on: &Changing| {
+        vec![
+            burns(on.burner, BURNER_FIXED),
+            burns(on.burner, BURNER_FIXED),
+        ]
+    };
+    assert_eq!(
+        case(to, &[300_000, 300_000], &two).0,
+        not_accepted(TOGETHER)
+    );
+    // (one of them alone is within it)
+    assert_eq!(case(to, &[300_000, 300_000], &least).0, None);
+    let to = Pair {
+        limit: 2 * 1_048_512,
+        setup: 4,
+    };
+    assert_eq!(case(to, &[300_000, 300_000], &two).0, None);
+
+    // A RUN THAT CALLED A CODE is counted with the setup written for the
+    // code and the page written for each of its two instances. Its budget
+    // (635) leaves 1,601,118 under the default pair, where the run used
+    // its count and 1,500,000. Under a setup of 1,040,000 it leaves
+    // 1,561,118, and the run used its count and 1,560,000: over by its
+    // count. A run that called nothing fits by far.
+    let to = Pair {
+        limit: DEFAULT_PAIR.limit,
+        setup: 1_040_000,
+    };
+    let calls = |on: &Changing| vec![(on.calling, b"a proof".to_vec())];
+    assert_eq!(case(to, &[1_600_000], &calls).0, not_accepted(OVER));
+    assert_eq!(case(to, &[1_600_000], &least).0, None);
+    // (and it fits a setup under which the code and the pages cost less
+    // than the budget leaves: 1,030,000 leaves 1,571,118 for 1,545,000
+    // and the count)
+    let to = Pair {
+        limit: DEFAULT_PAIR.limit,
+        setup: 1_030_000,
+    };
+    assert_eq!(case(to, &[1_600_000], &calls).0, None);
+    // THE PAGES A RUN HELD are counted with the page written. This code
+    // grew to three pages. Its budget (440) leaves 802,350 under the
+    // default pair, where the pages are 750,000; under a setup of
+    // 1,100,000 it leaves 702,350, and three pages are 825,000.
+    let to = Pair {
+        limit: DEFAULT_PAIR.limit,
+        setup: 1_100_000,
+    };
+    let grew = |on: &Changing| vec![(on.growing, 0u64.to_le_bytes().to_vec())];
+    assert_eq!(case(to, &[800_000], &grew).0, not_accepted(OVER));
+    assert_eq!(case(to, &[800_000], &least).0, None);
+
+    // NO CLAIM: a transaction that shows nothing changes no pair
+    assert_eq!(
+        case(larger, &[], &|_: &Changing| Vec::new()).0.as_deref(),
+        Some(NO_CLAIM)
+    );
+
+    // A TRANSACTION OF WHOSE PROOFS NOTHING WAS SAID to the block that
+    // runs it changes no pair, whatever its claims
+    let mut on = Changing::new("claim-gas-changed-by-unchecked");
+    let trx = on.changes(larger, &[300_000], &least(&on), 0);
+    assert_eq!(
+        on.chain.take_unchecked(trx.clone()).err().as_deref(),
+        Some(NO_CLAIM)
+    );
+    assert_eq!(claim_gas_stored(&on.chain), None);
+    // (the same transaction, its proofs checked: taken)
+    assert_eq!(on.chain.take(trx), Ok(()));
+    let record = claim_gas_read(&on.chain).unwrap();
+    assert_eq!(record.current, larger);
+    // THE RECORD THAT IS THERE, PUT AGAIN, changes no pair: the rule is
+    // not asked, and a transaction with no claim makes the put
+    let again = claims_trx(
+        on.chain.head_slot(),
+        0,
+        &[],
+        Some(native_puts(&[(
+            &claim_gas_key(),
+            &claim_gas_row(&record),
+            0,
+        )])),
+    );
+    assert_eq!(on.chain.take(again), Ok(()));
+    assert_eq!(claim_gas_read(&on.chain), Ok(record));
+
+    // A PUT THAT WRITES NOTHING IS HELD TO THE RULE ALL THE SAME: the rule
+    // is asked before the put's condition is looked at.
+    // No row is there, and the condition is "where there is one" (2):
+    for (claims, expected) in [(true, None), (false, Some(NO_CLAIM))] {
+        let mut on = Changing::new(&format!("claim-gas-changed-by-absent-{claims}"));
+        let trx = if claims {
+            on.changes(larger, &[300_000], &least(&on), 2)
+        } else {
+            on.changes(larger, &[], &[], 2)
+        };
+        assert_eq!(
+            on.chain.take(trx).err().as_deref(),
+            expected,
+            "claims: {claims}"
+        );
+        assert_eq!(claim_gas_stored(&on.chain), None);
+    }
+    // A row is there (the default record, written out: its pair may
+    // change), and the condition is "where there is none" (1):
+    for (claims, expected) in [(true, None), (false, Some(NO_CLAIM))] {
+        let mut on = Changing::new(&format!("claim-gas-changed-by-present-{claims}"));
+        let default_row = claim_gas_row(&DEFAULT_RECORD);
+        let writes = claims_trx(
+            on.chain.head_slot(),
+            0,
+            &[],
+            Some(native_puts(&[(&claim_gas_key(), &default_row, 0)])),
+        );
+        assert_eq!(on.chain.take(writes), Ok(()));
+        assert_eq!(claim_gas_stored(&on.chain), Some(default_row.clone()));
+        let trx = if claims {
+            on.changes(larger, &[300_000], &least(&on), 1)
+        } else {
+            on.changes(larger, &[], &[], 1)
+        };
+        assert_eq!(
+            on.chain.take(trx).err().as_deref(),
+            expected,
+            "claims: {claims}"
+        );
+        assert_eq!(claim_gas_stored(&on.chain), Some(default_row));
+    }
+}
+
+/// A BLOCK IS APPLIED BY THE SAME CHECK (4.3, 4.6): a node that applies a
+/// block checks all the proofs of each of its transactions under the
+/// transaction's budget on the state the block starts from
+/// (`fork_db::validate_transaction_signatures`), and what that check left
+/// is the transaction's when the block's transactions are run, for G6.
+///
+/// Two chains are built alike, block for block; one makes a block and the
+/// other applies it.
+#[test]
+fn a_node_that_applies_a_block_holds_its_transactions_to_their_budgets() {
+    use psibase::claim_gas::{self, Pair, DEFAULT_PAIR};
+    const NO_CLAIM: &str = "a transaction with no claim does not change the claim gas pair";
+    const FOR_EVER: &str = "(loop $again (br $again))";
+    let larger = Pair {
+        limit: 2_000_000_000,
+        setup: 60_000,
+    };
+    // The chains, alike: each holds the burner and three codes that never
+    // end, each looping in another place
+    let twin = |name: &str| -> (Changing, [u64; 3]) {
+        let mut on = Changing::new(name);
+        let endless = [
+            stored_checker(
+                &mut on.chain,
+                &format!("(func $begin {FOR_EVER}) (start $begin)"),
+                "",
+            ),
+            stored_checker(
+                &mut on.chain,
+                &format!(r#"(func (export "start") (param i64) {FOR_EVER})"#),
+                "",
+            ),
+            stored_checker(&mut on.chain, "", FOR_EVER),
+        ];
+        (on, endless)
+    };
+    let least = |on: &Changing| vec![burns(on.burner, BURNER_FIXED)];
+    let one = claim_gas::budget(DEFAULT_PAIR, &[300_000]).unwrap();
+
+    // A BLOCK WHOSE TRANSACTION CHANGES THE PAIR, made by a producer that
+    // checked its proofs
+    let (mut producer, _) = twin("claim-budget-apply-producer");
+    let changing = producer.changes(larger, &[300_000], &least(&producer), 0);
+    assert_eq!(producer.chain.take(changing), Ok(()));
+    let block = producer.chain.last.clone().expect("the block");
+    assert_eq!(block.transactions.len(), 1);
+    let record = claim_gas_read(&producer.chain).unwrap();
+    assert_eq!(record.current, larger);
+    // A node that applies it checks the proofs and takes the change
+    let (mut follower, _) = twin("claim-budget-apply-follower");
+    assert_eq!(follower.chain.apply(&block, true), Ok(()));
+    assert_eq!(claim_gas_read(&follower.chain), Ok(record));
+    // A node that runs the block's transactions with nothing said of
+    // their proofs refuses the block: the change is made by no
+    // transaction whose proofs it checked
+    let (mut unchecked, _) = twin("claim-budget-apply-unchecked");
+    assert_eq!(
+        unchecked.chain.apply(&block, false).err().as_deref(),
+        Some(NO_CLAIM)
+    );
+    // A node that takes the producers' word for the proofs of the blocks
+    // it applies takes it for this rule too
+    let (mut trusting, _) = twin("claim-budget-apply-trusting");
+    trusting
+        .chain
+        .system_context
+        .trust_producers_for_transaction_proofs();
+    assert_eq!(trusting.chain.apply(&block, true), Ok(()));
+    assert_eq!(claim_gas_read(&trusting.chain), Ok(record));
+
+    // A BLOCK NO PRODUCER THAT HOLDS TO THE RULES MAKES is refused by the
+    // node that applies it, with the text of the check. Each is made here
+    // by a producer that did not check its transaction's proofs.
+    let refused_block =
+        |name: &str, trx: &dyn Fn(&Changing, &[u64; 3]) -> SignedTransaction| -> Option<String> {
+            let (mut producer, endless) = twin(&format!("claim-budget-apply-{name}-producer"));
+            let trx = trx(&producer, &endless);
+            assert_eq!(producer.chain.take_unchecked(trx), Ok(()), "{name}");
+            let block = producer.chain.last.clone().expect("the block");
+            let (mut follower, _) = twin(&format!("claim-budget-apply-{name}-follower"));
+            let head = follower.chain.head_slot();
+            let error = follower.chain.apply(&block, true).err();
+            assert_eq!(
+                follower.chain.head_slot(),
+                head,
+                "{name}: the block is not applied"
+            );
+            error
+        };
+    // Code that never ends stops at the budget, wherever it loops: no
+    // block holds a node for longer than its transactions state
+    for (code, place) in ["the start section", "the export start", "called"]
+        .iter()
+        .enumerate()
+    {
+        assert_eq!(
+            refused_block(
+                &format!("endless-{code}"),
+                &|on: &Changing, endless: &[u64; 3]| claims_trx(
+                    on.chain.head_slot(),
+                    one,
+                    &[(endless[code], b"a proof".to_vec())],
+                    None
+                )
+            )
+            .as_deref(),
+            Some(OVER),
+            "{place}"
+        );
+    }
+    // A run one unit over its budget
+    let most = claim_gas::gas(DEFAULT_PAIR.limit, one) - DEFAULT_PAIR.setup;
+    assert_eq!(
+        refused_block("over", &|on: &Changing, _: &[u64; 3]| claims_trx(
+            on.chain.head_slot(),
+            one,
+            &[burns(on.burner, most - 250_000 + 1)],
+            None
+        ))
+        .as_deref(),
+        Some(OVER)
+    );
+    // A budget under the setup of its claims; and a transaction with no
+    // claim that states a budget: every transaction of a block is held
+    // to the rule, also one with no claim
+    assert_eq!(
+        refused_block("under", &|on: &Changing, _: &[u64; 3]| claims_trx(
+            on.chain.head_slot(),
+            0,
+            &least(on),
+            None
+        ))
+        .as_deref(),
+        Some("the budget is under the setup of its claims")
+    );
+    assert_eq!(
+        refused_block("no-claim", &|on: &Changing, _: &[u64; 3]| claims_trx(
+            on.chain.head_slot(),
+            1,
+            &[],
+            None
+        ))
+        .as_deref(),
+        Some("a transaction with no claim states the budget 0")
+    );
+    // (and the same transactions within their budgets are applied)
+    let (mut producer, _) = twin("claim-budget-apply-within-producer");
+    let within = claims_trx(
+        producer.chain.head_slot(),
+        one,
+        &[burns(producer.burner, most - 250_000)],
+        None,
+    );
+    assert_eq!(producer.chain.take(within), Ok(()));
+    let block = producer.chain.last.clone().expect("the block");
+    let (mut follower, _) = twin("claim-budget-apply-within-follower");
+    assert_eq!(follower.chain.apply(&block, true), Ok(()));
+}
+
+/// THE CODE A SERVICE ASKS IS HELD TO THE BUDGET OF ONE CLAIM (3.5, "What
+/// it costs"; 4.3, "A service's question"): `call` with the flag value 3
+/// runs the code counted, by the same table and with the same draws as a
+/// transaction's claim, under the pair in force where the call is made.
+/// It may use what the one claim of a transaction that states the whole
+/// limit may: the limit less one setup. Over that, the node refuses, and
+/// the refusal ends the run of the service that asked: it is no answer.
+#[test]
+fn the_code_a_service_asks_is_held_to_the_budget_of_one_claim() {
+    use psibase::claim_gas::Pair;
+    // A limit of 10,000 and a setup of 400: a page is 100, and the code a
+    // service asks may use 9,600
+    let pair = Pair {
+        limit: 10_000,
+        setup: 400,
+    };
+    let (mut chain, id) = chain_under("verify-call-budget", pair);
+    let aborting = stored(&mut chain, &burner_with(0, false));
+    let growing = stored(&mut chain, &burner_with(2, true));
+    let callee = stored_checker(&mut chain, "", &nops(2));
+    let calling = stored_checker(
+        &mut chain,
+        "",
+        &call_and_drop(
+            &format!("(i64.const {})", callee as i64),
+            "(local.get $method)",
+        ),
+    );
+    let endless = stored_checker(&mut chain, "", "(loop $again (br $again))");
+    // (the service that asks needs no privilege)
+    chain.set_privileged(false);
+    let verify_sys = MethodNumber::from("verifySys").value;
+    // What the conformance service is answered when it asks the code `id`
+    // with this proof: the result of `call` and the 8 bytes of its
+    // destination, or the text its run ended with
+    let ask = |chain: &mut Chain, id: u64, proof: &[u8]| -> Result<(i64, Vec<u8>), String> {
+        let script = Ops::new()
+            .call(
+                conf().value,
+                id,
+                verify_sys,
+                &verify_args(id, proof),
+                RUN_MODE_VERIFY,
+                8,
+            )
+            .done();
+        let trace = chain.run(script);
+        match trace.error_text() {
+            Some(error) => Err(error),
+            None => Ok(call_answer(&trace.action_traces[0].raw_retval, 0, 8)),
+        }
+    };
+    let number = |n: u64| n.to_le_bytes().to_vec();
+    let accepted: Result<(i64, Vec<u8>), String> = Ok((1, [vec![1], vec![0xEE; 7]].concat()));
+    let most = pair.limit - pair.setup;
+    let page = 100;
+    // To the unit: the code's count and its one page
+    assert_eq!(
+        ask(&mut chain, id, &number(most - page - BURNER_FIXED)),
+        accepted
+    );
+    assert_eq!(
+        ask(&mut chain, id, &number(most - page - BURNER_FIXED + 1)),
+        Err(OVER.to_string())
+    );
+    // The pages it grows by are in it: this code holds three
+    assert_eq!(
+        ask(
+            &mut chain,
+            growing,
+            &number(most - 3 * page - BURNER_FIXED - 3)
+        ),
+        accepted
+    );
+    assert_eq!(
+        ask(
+            &mut chain,
+            growing,
+            &number(most - 3 * page - BURNER_FIXED - 3 + 1)
+        ),
+        Err(OVER.to_string())
+    );
+    // Code that never ends
+    assert_eq!(ask(&mut chain, endless, b"a proof"), Err(OVER.to_string()));
+    // AN ABORT WITHIN THE BUDGET IS AN ANSWER (3.5); a run that has used
+    // the budget and one unit when it aborts is the node's refusal
+    assert_eq!(
+        ask(&mut chain, aborting, &number(most - page - BURNER_ABORTS)),
+        Ok((-3, [b"no".to_vec(), vec![0xEE; 6]].concat()))
+    );
+    assert_eq!(
+        ask(
+            &mut chain,
+            aborting,
+            &number(most - page - BURNER_ABORTS + 1)
+        ),
+        Err(OVER.to_string())
+    );
+    // A code it calls draws its setup and its page from the same budget:
+    // answered here, and refused under a pair that leaves less than the
+    // two cost. (The asked code is handed arguments: its `psibase_alloc`
+    // is 2; then its 14 and the callee's 6, the call's 501 and the two
+    // accepts.)
+    assert_eq!(ask(&mut chain, calling, b"a proof"), accepted);
+    let counted = 2 + 14 + (NODE_CALL + 1) + ACCEPTS + 6 + ACCEPTS;
+    let fits = |pair: Pair| pair.limit - pair.setup >= counted + pair.setup + 2 * (pair.setup / 4);
+    assert!(fits(pair));
+    for (limit, expected) in [
+        (3_000 + counted, accepted.clone()),
+        (3_000 + counted - 1, Err(OVER.to_string())),
+    ] {
+        // (a setup of 1,200 and so a page of 300: the asked code may use
+        // the limit less 1,200, and uses its count, 1,200 and 600)
+        let tight = Pair {
+            limit,
+            setup: 1_200,
+        };
+        assert_eq!(fits(tight), expected.is_ok());
+        let (mut chain, _) = chain_under(&format!("verify-call-budget-{limit}"), tight);
+        let callee = stored_checker(&mut chain, "", &nops(2));
+        let calling = stored_checker(
+            &mut chain,
+            "",
+            &call_and_drop(
+                &format!("(i64.const {})", callee as i64),
+                "(local.get $method)",
+            ),
+        );
+        assert_eq!(
+            ask(&mut chain, calling, b"a proof"),
+            expected,
+            "a limit of {limit}"
+        );
+    }
+    // A PAIR WHOSE SETUP IS ABOVE ITS LIMIT: no code can be asked
+    let (mut chain, id) = chain_under(
+        "verify-call-budget-none",
+        Pair {
+            limit: 100,
+            setup: 101,
+        },
+    );
+    assert_eq!(
+        ask(&mut chain, id, &number(0)),
+        Err("the budget is under the setup of its claims".to_string())
     );
 }

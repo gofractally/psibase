@@ -168,15 +168,30 @@ pub mod claim_gas {
     /// No block a transaction may name is this far behind the head.
     pub const REACH: u32 = 1 << 20;
 
-    /// PROVISIONAL, until the engines are measured: the pair a chain boots
-    /// with. A signer does not use these: it reads the pair in force from
-    /// the node ([`crate::SigningHead`]).
+    /// PROVISIONAL DEFAULTS FROM MEASUREMENT ON ONE MACHINE
+    /// (doc/consensus/claims-build.md, 4.1, "Measured"): the pair of a
+    /// chain that has not written one of its own. A chain changes it by
+    /// writing native table 32 ([`crate::ClaimGasRow`]). A signer does not
+    /// use these: it reads the pair in force from the node
+    /// ([`crate::SigningHead`]).
+    ///
+    /// The limit holds 10 checks of a BLS signature, 32 by verify-384, 306
+    /// by verify-r1 or 536 by verify-k1 as a signer states them
+    /// ([`crate::check_need`]), each with its setup. The setup is what making an instance of the
+    /// costliest of those three verifiers, starting it and ending it took,
+    /// in the units a run counts; a quarter of it is what a run pays for
+    /// each 64 KiB page of memory its instances hold ([`page`]).
     pub const DEFAULT_LIMIT: u64 = 4_294_967_296;
-    pub const DEFAULT_SETUP: u64 = 100_000;
+    pub const DEFAULT_SETUP: u64 = 1_000_000;
     pub const DEFAULT_PAIR: Pair = Pair { limit: DEFAULT_LIMIT, setup: DEFAULT_SETUP };
 
-    /// PROVISIONAL, until the engines are measured: what the check of one
-    /// signature may use beyond its setup, for every standard checker.
+    /// GOING: ONE FIGURE FOR EVERY CHECK, which is what the signers state
+    /// that have not moved to the verifiers' own needs
+    /// ([`crate::check_need`]): the terminal's, the browser plugins' and
+    /// the node's admin page (doc/consensus/claims-build.md, 4.1, names
+    /// each and why it has not moved). No signer of this library uses it.
+    /// It covers a check by verify-k1 or verify-r1 several times over and
+    /// DOES NOT COVER one by verify-bls.
     pub const SIGNATURE_CHECK: u64 = 50_000_000;
 
     /// The pattern a signer states for a transaction whose claims' runs
@@ -267,6 +282,147 @@ pub mod claim_gas {
     /// The record after the pair changes to `to` in block `block`.
     pub fn changed(record: &Record, block: u32, to: Pair) -> Record {
         Record { current: to, previous: record.current, change_block: block }
+    }
+
+    /// The record of a chain that never set a pair (it has no row in native
+    /// table 32, [`crate::ClaimGasRow`]): the pair it boots with as both
+    /// pairs. PROVISIONAL as that pair is.
+    pub const DEFAULT_RECORD: Record = Record {
+        current: DEFAULT_PAIR,
+        previous: DEFAULT_PAIR,
+        change_block: 0,
+    };
+
+    /// Why a put of the record is refused (`doc/consensus/claims-build.md`,
+    /// 4.2: G3 to G6).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum NotWritten {
+        /// It keeps the pair in force and is not the record that is there.
+        WithoutPair,
+        /// It changes the pair, and the pair may not change in this block.
+        TooSoon,
+        /// It changes the pair and is not the record changed in this block.
+        NotRecorded,
+        /// It changes the pair, and the transaction that makes it has no
+        /// claim.
+        NoClaim,
+        /// It changes the pair, and the proofs of the transaction that
+        /// makes it are not accepted under the pair it writes.
+        NotAccepted(Refusal),
+    }
+
+    impl std::fmt::Display for NotWritten {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                NotWritten::WithoutPair => {
+                    f.write_str("ClaimGasRow changes its record without its pair")
+                }
+                NotWritten::TooSoon => {
+                    f.write_str("the claim gas pair changed less than 1,048,576 blocks ago")
+                }
+                NotWritten::NotRecorded => f.write_str("ClaimGasRow does not record its change"),
+                NotWritten::NoClaim => {
+                    f.write_str("a transaction with no claim does not change the claim gas pair")
+                }
+                NotWritten::NotAccepted(refusal) => write!(
+                    f,
+                    "this transaction's proofs are not accepted under the claim gas pair it \
+                     writes: {refusal}"
+                ),
+            }
+        }
+    }
+
+    /// Whether the record `put` may be written where the record is
+    /// `before`, in block `block` (`doc/consensus/claims-build.md`, 4.2: G3
+    /// to G5). A put that keeps the pair in force keeps the whole record:
+    /// it is the record put again. A put that changes the pair is made
+    /// where the pair may change ([`may_change`]) and is the record changed
+    /// in this block ([`changed`]): the pair that was in force as its
+    /// previous pair, this block as its change block. No value of a limit
+    /// or a setup is refused.
+    pub fn written(before: &Record, put: &Record, block: u32) -> Result<(), NotWritten> {
+        if put.current == before.current {
+            return if put == before {
+                Ok(())
+            } else {
+                Err(NotWritten::WithoutPair)
+            };
+        }
+        if !may_change(before, block) {
+            return Err(NotWritten::TooSoon);
+        }
+        if *put != changed(before, block, put.current) {
+            return Err(NotWritten::NotRecorded);
+        }
+        Ok(())
+    }
+
+    /// Whether a transaction may make the put that CHANGES the pair to
+    /// `put` (`doc/consensus/claims-build.md`, 4.2: G6). A change is made
+    /// by a transaction that has a claim and whose own proofs are accepted
+    /// under the pair it writes, as they were under the pair in force: so
+    /// whoever changed the pair has shown, in the same transaction, that
+    /// the same signers can change it again. A transaction with no claim
+    /// shows nothing of what the new pair lets through, and changes none.
+    ///
+    /// `pattern` is the transaction's `claimBudget`. `runs` has, for each
+    /// of its claims in their order, what the check of 4.3 kept of its run
+    /// ([`Run`]). The runs are not made again: under `put` a run used what
+    /// [`Run::used`] says, and the budget rules are those of every
+    /// transaction ([`run_limit`], [`settle`]).
+    pub fn changed_by(put: Pair, pattern: u16, runs: &[Run]) -> Result<(), NotWritten> {
+        if runs.is_empty() {
+            return Err(NotWritten::NoClaim);
+        }
+        let limit = run_limit(put, pattern, runs.len()).map_err(NotWritten::NotAccepted)?;
+        if runs.iter().any(|run| run.used(put) > limit as u128) {
+            return Err(NotWritten::NotAccepted(Refusal::RunOver));
+        }
+        // (No run is over the limit here, so the sum fits its 128 bits.)
+        if runs.iter().map(|run| run.used(put)).sum::<u128>() > limit as u128 {
+            return Err(NotWritten::NotAccepted(Refusal::TogetherOver));
+        }
+        Ok(())
+    }
+
+    /// A PAGE OF MEMORY IS PAID FOR (`doc/consensus/claims-build.md`, 4.1,
+    /// "Memory"): each 64 KiB page that an instance of verify code holds,
+    /// those its memory is made with and those it grows by, costs the
+    /// chain's `setup` divided by this, ROUNDED DOWN. No third number in
+    /// the chain's record: a chain that sets its `setup` sets its page. A
+    /// `setup` under 4 makes a page free.
+    pub const PAGES_A_SETUP: u64 = 4;
+
+    /// What one page costs under a `setup` ([`PAGES_A_SETUP`]).
+    pub const fn page(setup: u64) -> u64 {
+        setup / PAGES_A_SETUP
+    }
+
+    /// What the check of one claim keeps of its run, apart from the pair
+    /// it was made under: so that what the run used can be said again
+    /// under another pair without making the run again ([`changed_by`]).
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+    pub struct Run {
+        /// What the run used but for what hangs on the pair: the engine's
+        /// count and the node's charges for its calls.
+        pub counted: u64,
+        /// How many codes it called: each drew one `setup`.
+        pub called: u64,
+        /// How many 64 KiB pages of memory its instances held, its own
+        /// and those of the codes it called: each drew one [`page`].
+        pub pages: u64,
+    }
+
+    impl Run {
+        /// What the run used under `pair`, beyond the claim's own setup.
+        /// (Each product fits 128 bits; their sum is held at the largest
+        /// number where it does not, which is over every limit.)
+        pub fn used(&self, pair: Pair) -> u128 {
+            (self.counted as u128)
+                .saturating_add(self.called as u128 * pair.setup as u128)
+                .saturating_add(self.pages as u128 * page(pair.setup) as u128)
+        }
     }
 
     /// Why a transaction's proofs are not within its budget.
@@ -486,8 +642,10 @@ impl SigningHead {
         Tapos { expiration: self.headTime + Seconds::from_ticks(seconds), ..self.hash_tapos() }
     }
 
-    /// The pattern for a transaction with `signatures` claims, each the
-    /// check of one signature by a standard checker.
+    /// GOING, with [`claim_gas::SIGNATURE_CHECK`]: the pattern for a
+    /// transaction with `signatures` claims, one figure for each whatever
+    /// checks it. A signer that knows the verifier of each of its claims
+    /// states [`crate::signature_budget`] under [`pair`](Self::pair).
     pub fn signature_budget(&self, signatures: usize) -> Option<u16> {
         claim_gas::budget(self.pair(), &vec![claim_gas::SIGNATURE_CHECK; signatures])
     }
@@ -525,6 +683,7 @@ impl SigningHead {
         names_it.then(|| signed_hash_preimage(&self.refBlockId, &sha256(packed_transaction)))
     }
 
+    /// GOING, with [`signature_budget`](Self::signature_budget):
     /// [`hash_tapos`](Self::hash_tapos) with the budget stated for
     /// `claims` claims, each the check of one signature or of a proof that
     /// needs no more. `None` where the chain's limit does not cover them.

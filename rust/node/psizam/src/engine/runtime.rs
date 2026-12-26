@@ -7,7 +7,7 @@
 //! `wt::interrupter`. `HostContext` is what a host function is handed: the
 //! caller's store, through which it reads memory and may re-enter.
 
-use crate::engine::config::{EngineHandle, EngineOptions};
+use crate::engine::config::{Costs, EngineHandle, EngineOptions};
 use crate::engine::error::{call_error, message, CallError, HostFailure, HostMemoryError};
 use crate::engine::host::Import;
 use crate::engine::native_stack::on_native_stack;
@@ -190,6 +190,8 @@ pub struct Module(pub(crate) Arc<ModuleParts>);
 pub(crate) struct ModuleParts {
     module: wasmtime::Module,
     entries: Entries,
+    /// [`Module::memory_pages`]
+    memory_pages: u64,
     /// Where the compiled code is, for the node's memory statistics
     /// (`ranges.rs`); registered until the last clone is dropped.
     #[allow(dead_code)] // held for its `Drop`
@@ -200,11 +202,25 @@ impl Module {
     fn with_entries(module: wasmtime::Module) -> Result<Module, CompileError> {
         let entries = entries_of(&module).map_err(CompileError::Refused)?;
         let code = crate::engine::ranges::CodeRange::of(&module);
+        let memory_pages = module
+            .resources_required()
+            .max_initial_memory_size
+            .unwrap_or(0);
         Ok(Module(Arc::new(ModuleParts {
             module,
             entries,
+            memory_pages,
             code,
         })))
+    }
+
+    /// How many pages of 64 KiB an instance of the module has when it is
+    /// made, before anything of the module runs: the least size its memory
+    /// declares, and nothing for a module without a memory. Read from the
+    /// module, so it is known before an instance is made and is the same
+    /// on every host.
+    pub fn memory_pages(&self) -> u64 {
+        self.0.memory_pages
     }
 
     /// The compiled artifact. Valid only for the same engine build, target
@@ -470,7 +486,10 @@ impl<T: 'static> Runtime<T> {
         // wasmtime, `new_epoch` in vm/libcalls.rs; gofractally/psibase#2263).
         // Do not move this to an engine without that change.
         if self.handle.options.fuel {
-            // Until the host says how much (`Instance::set_fuel`)
+            // For what the engine counts while it makes the instance. An
+            // index thread's instance keeps what is left until the host
+            // says how much (`Instance::set_fuel`); a claim engine's has
+            // it taken away again, below.
             let _ = store.set_fuel(u64::MAX);
         }
         store.set_epoch_deadline(1);
@@ -486,6 +505,15 @@ impl<T: 'static> Runtime<T> {
         });
         match outcome {
             Ok(instance) => {
+                // AN INSTANCE OF A CLAIM ENGINE HAS NO GAS UNTIL IT IS
+                // GIVEN SOME. Nothing of the module has run (its start
+                // function is held back), and nothing of it runs on what
+                // the engine was given to make the instance: a host that
+                // states no amount gets a run that ends at once, not one
+                // without a limit.
+                if self.handle.options.fuel && self.handle.options.costs == Costs::EveryOperator {
+                    let _ = store.set_fuel(0);
+                }
                 // Host functions take pointers into the module's memory
                 // whether or not the module exports it.
                 let memory = instance
@@ -1061,6 +1089,19 @@ impl<'a, T: 'static> HostContext<'a, T> {
             }
             Err(_) => true,
         }
+    }
+
+    /// The gas the call into wasm that led here has left; `None` in an
+    /// engine that counts none.
+    pub fn fuel(&self) -> Option<u64> {
+        self.caller.get_fuel().ok()
+    }
+
+    /// What the call into wasm that led here has left from now on: a host
+    /// function that ran other code on this gas hands back what that code
+    /// left. Nothing in an engine that counts none.
+    pub fn set_fuel(&mut self, fuel: u64) {
+        let _ = self.caller.set_fuel(fuel);
     }
 
     pub fn host_mut(&mut self) -> &mut T {

@@ -3490,6 +3490,12 @@ fn sha256_is_the_same_in_every_kind_of_run() {
         let transaction = Transaction {
             tapos: psibase::Tapos {
                 refBlockIndex: psibase::recent_block_slots(head_num).0,
+                // (room for the run: the hash of a megabyte and more)
+                claimBudget: psibase::claim_gas::budget(
+                    psibase::claim_gas::DEFAULT_PAIR,
+                    &[1_000_000_000],
+                )
+                .unwrap(),
                 ..Default::default()
             },
             actions: Vec::new(),
@@ -3503,8 +3509,9 @@ fn sha256_is_the_same_in_every_kind_of_run() {
             proofs: vec![Vec::new()],
             subjectiveData: None,
         });
-        bc.verify_proof_limited(&trx, 0, None, None, &Checksum256::default())
+        bc.verify_proofs(trx.transaction.bytes(), &trx.proofs, None, None, &[])
             .1
+            .map(|_| ())
             .map_err(|e| e.to_string())
     };
     assert_eq!(verify(&hashing_checker(false)), Ok(()));

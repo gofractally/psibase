@@ -1440,15 +1440,16 @@ impl Chain {
         ))
     }
 
-    /// The header's budget for `claims` claims, each the check of one
-    /// signature, counted in this chain's pair: what a test that signs
-    /// states in `tapos.claimBudget` before it packs its transaction.
-    pub fn signature_budget(&self, claims: usize) -> u16 {
-        crate::claim_gas::budget(
-            crate::claim_gas::DEFAULT_PAIR,
-            &vec![crate::claim_gas::SIGNATURE_CHECK; claims],
-        )
-        .expect("the default limit covers these claims")
+    /// The header's budget for a transaction whose claims `verifiers`
+    /// check, one for each claim in the claims' order, counted in this
+    /// chain's pair: what a test that signs states in `tapos.claimBudget`
+    /// before it packs its transaction ([`crate::signature_budget`]: what
+    /// a check by each verifier needs). A verifier with no need stated,
+    /// or more claims than the limit covers, fails the test with the
+    /// reason.
+    pub fn signature_budget(&self, verifiers: &[AccountNumber]) -> u16 {
+        crate::signature_budget(crate::claim_gas::DEFAULT_PAIR, verifiers)
+            .unwrap_or_else(|why| panic!("{why}"))
     }
 
     /// What a key signs for a packed transaction whose header

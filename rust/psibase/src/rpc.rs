@@ -2587,9 +2587,10 @@ mod claim_id_tests {
         let login: Transaction = signed.transaction.decode().unwrap();
         assert_ne!(played_head().refBlockIndex, 0);
         assert_eq!(login.tapos.refBlockIndex, 0);
-        // ... its budget is counted in the pair of the head that was read,
-        // which is not the pair a chain boots with ...
-        let one_signature = [crate::claim_gas::SIGNATURE_CHECK];
+        // ... its budget is what one check of the key's type needs
+        // (`key_check_need`), counted in the pair of the head that was
+        // read, which is not the pair a chain boots with ...
+        let one_signature = [crate::key_check_need(&alices.public_key()).unwrap()];
         let budget = crate::claim_gas::budget(PLAYED_PAIR, &one_signature).unwrap();
         assert_ne!(
             Some(budget),
