@@ -4,7 +4,7 @@
 // Every action here asks for the passkey, derives the account's owner key,
 // signs one transaction with it and wipes it (gofractally/psibase#2275,
 // sections 4 and 5).
-import { noteRelogin } from "./switch-sent";
+import { reloginParams } from "./switch-sent";
 import { PARTNER_WORDS, quietField } from "./name-fields";
 import { enterParams } from "./enter";
 import { type KeySpec, publicKeyPem } from "./key-format";
@@ -13,6 +13,7 @@ import { ANY_NAME_RULE, type PageContext, el, linkButton, setLinks } from "./con
 import {
     type ChainRecord,
     adoptFromVault,
+    chooseWayFor,
     dropFromDevice,
     fetchRecord,
     forgetAccount,
@@ -24,6 +25,7 @@ import {
 } from "./device";
 import { clearFast, fastApps, setFast } from "./fast-switch";
 import { backToDock, fromDock, inDock, leave, sendToTab, takeDockAction, takeNotice, topAddress } from "./in-dock";
+import { CONFIRM_TITLE, accountsLede, notTheOwner, removedHere, signedOutOthers } from "./manage-words";
 import { pushAsOwnerToBlock } from "./owner-tx";
 import { type AccountKeys, type Unlocked, accountKeys, terminalNote, toExportKeyPage } from "./passkey";
 
@@ -101,13 +103,10 @@ export const runManageStep = async (ctx: PageContext) => {
         let unlocked: Unlocked | undefined;
         let message: string | void = undefined;
         try {
-            unlocked = await ctx.unlock("Confirm with your passkey", why, name, { what, account: name, arg });
+            // (Said of every account: with a passkey, or a secret key in its place, is the vault's page's to ask. manage-words.ts.)
+            unlocked = await ctx.unlock(CONFIRM_TITLE, why, name, { what, account: name, arg });
             const found = await keysFor(net, unlocked, name);
-            if (!found || !found.ownsIt) {
-                throw new Error(
-                    `This passkey does not hold the owner key of ${name}. Whoever holds it makes this change.`,
-                );
-            }
+            if (!found || !found.ownsIt) throw new Error(notTheOwner(name));
             ctx.working("Working", why);
             message = await run(unlocked, found.keys, found.record);
             // Queries can trail the transaction by a block.
@@ -141,7 +140,7 @@ export const runManageStep = async (ctx: PageContext) => {
             const entry = { name, ownerSeq: keys.owner.seq, activeSeq: seq.toString() };
             await adoptFromVault("supervisor", unlocked, name, { owner: keys.owner, active: next.active });
             rememberOnDevice(entry, false);
-            return `Other devices can no longer sign as ${name}. They get the new key the next time they sign in with your passkey.`;
+            return signedOutOthers(name);
         }, "rotate");
 
     const pause = (name: string) =>
@@ -193,6 +192,9 @@ export const runManageStep = async (ctx: PageContext) => {
         try {
             const record = await fetchRecord(authOrigin, name, net.token);
             if (!record) throw new Error(`${name} could not be read.`);
+            // (The way is the account's own, by this browser's record: its secret key where it signs in here with
+            // that, and then no passkey is asked for on the vault's page. device.ts `chooseWayFor`.)
+            chooseWayFor(name);
             await toExportKeyPage(name, record.owner.seq, record.active.seq, topAddress().href);
         } catch (e) {
             notice(e instanceof Error ? e.message : "Something went wrong.");
@@ -200,12 +202,14 @@ export const runManageStep = async (ctx: PageContext) => {
     };
 
     const remove = async (name: string) => {
+        // (Read before the account leaves this browser's list: how it was held here says what brings it back.)
+        const fromKeyFile = loadDevice().accounts.find((a) => a.name === name)?.source === "imported";
         ctx.working("Removing " + name, "from this browser");
         await forgetAccount(name).catch((e) => console.warn(e));
         dropFromDevice(name);
         selected = loadDevice().current ?? "";
         await render();
-        notice(`${name} is no longer on this browser. Your passkey can bring it back.`);
+        notice(removedHere(name, fromKeyFile));
     };
 
     // ---------------------------------------------------------- views
@@ -340,9 +344,8 @@ export const runManageStep = async (ctx: PageContext) => {
                         text: `The keys of ${name} were replaced on another device, so this browser can no longer sign as ${name}.`,
                     }),
                     linkButton(`Log in to ${name} with its passkey`, () => {
-                        noteRelogin(ctx.app, name);
                         leave(
-                            `${window.location.pathname}?${new URLSearchParams({ app: ctx.app, path: ctx.path, ...enterParams(), relogin: name, why: "replaced" })}`,
+                            `${window.location.pathname}?${new URLSearchParams({ app: ctx.app, path: ctx.path, ...enterParams(), ...reloginParams(ctx.app, name), why: "replaced" })}`,
                         );
                     }),
                 );
@@ -583,9 +586,8 @@ export const runManageStep = async (ctx: PageContext) => {
     const render = async () => {
         const device = loadDevice();
         $("mg-title").textContent = "Your accounts";
-        $("mg-lede").textContent = device.accounts.length
-            ? "Each account has its own keys, all made by your passkey."
-            : "This browser has no accounts yet.";
+        // (Said of every account, whatever it is signed in with: manage-words.ts.)
+        $("mg-lede").textContent = accountsLede(device.accounts.length);
         if (!device.accounts.some((a) => a.name === selected)) {
             selected = device.current ?? device.accounts[0]?.name ?? "";
         }

@@ -31,10 +31,11 @@
 //
 // Nothing here is given to a page: the rules of host/frame.ts hold (the app
 // is read from the origin of the window that posted, never from a message).
-import { CLIENT_HOST_ANSWERS, CLIENT_HOST_PROTOCOL, CLIENT_HOST_READY, isClientPluginRequest } from "@psibase/common-lib/messaging";
+import { CLIENT_HOST_PROTOCOL, CLIENT_HOST_READY, isClientPluginRequest } from "@psibase/common-lib/messaging";
 
 import { answerEntered, enteredMessage, handToVault } from "./entered-message";
 import { createClientPluginHost } from "./host/frame";
+import { helloAnswers, isDockEraseRequest } from "./host/erase-dock";
 import { isDockOutsideRequest } from "./host/outside-dock";
 import { isDockBackgroundRequest } from "./host/background-dock";
 import { isDockSignedRequest } from "./host/signed-dock";
@@ -294,8 +295,9 @@ const accepted = (event: MessageEvent) => {
 
 window.addEventListener("message", (event) => {
     // (The page library's requests, the dock's three on the list of outside hosts, host/outside-dock.ts, its four
-    // on the background switches, host/background-dock.ts, and its five on who may read the log, host/signed-dock.ts.)
-    if (!isClientPluginRequest(event.data) && !isDockOutsideRequest(event.data) && !isDockBackgroundRequest(event.data) && !isDockSignedRequest(event.data)) return;
+    // on the background switches, host/background-dock.ts, its five on who may read the log, host/signed-dock.ts,
+    // and its word to erase what this browser kept, host/erase-dock.ts.)
+    if (!isClientPluginRequest(event.data) && !isDockOutsideRequest(event.data) && !isDockBackgroundRequest(event.data) && !isDockSignedRequest(event.data) && !isDockEraseRequest(event.data)) return;
     if (!accepted(event)) {
         console.error("client host: a message from a window that is not this frame's page was refused");
         return;
@@ -322,6 +324,7 @@ window.addEventListener("message", (event) => {
 
 // The page waits for this before it opens its channel. It says nothing but
 // that this is the host-only frame and which messages it speaks.
-// `answers`: what this frame answers besides protocol 1's requests (a page asks only for what is named).
-if (window.parent !== window)
-    window.parent.postMessage({ type: CLIENT_HOST_READY, protocol: CLIENT_HOST_PROTOCOL, answers: [...CLIENT_HOST_ANSWERS] }, "*");
+// `answers`: what this frame answers besides protocol 1's requests (a page asks only for what is named), and, after
+// those, the word that only the dock sends (host/erase-dock.ts `helloAnswers`: the dock sends it only to a frame that
+// named it, and waits on no other).
+if (window.parent !== window) window.parent.postMessage({ type: CLIENT_HOST_READY, protocol: CLIENT_HOST_PROTOCOL, answers: helloAnswers() }, "*");

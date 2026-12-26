@@ -65,6 +65,7 @@ import { blockNumber } from "./floor";
 import { freshFloor, recordFloor } from "./floor-record";
 import { DOCK_APP, serviceFromOrigin, underDock } from "./origin";
 import { hostSet, onePageEach } from "./host-set";
+import { NOT_SHARED, afterFailure, hostWay, madeHere, sharesHost } from "./one-host";
 import { type Acting, type NotConfirmed, actingOf, hostKey, readOf, stackVerdict, toldAs } from "./acting";
 import { viewOf } from "./shell";
 import { type VaultSaid, sealAnswer, sealWhose } from "./seal";
@@ -75,7 +76,8 @@ import { browserEnv } from "./token-reader";
 import workerUrl from "./worker.ts?worker&url";
 import type { Channel, Payload, SubmitRequest } from "./host";
 import { APP_PLACEHOLDER, type FromHost, type HostLike, type ToHost, memoryPorts, remoteHost, serveHost } from "./remote";
-import { HOST_IDENTITY_KEY } from "./storage-keys";
+import { HOST_IDENTITY_KEY, eraseHostKept } from "./storage-keys";
+import { type DockEraseRequest, dockEraseMessage, dockErasing, isDockEraseRequest } from "./erase-dock";
 import { type OutsideDoor, outsideDoor } from "./outside-client";
 import type { AppKeyDoor } from "./app-keys";
 import { type DockOutsideRequest, dockOutside, dockOutsideMessage, isDockOutsideRequest, showsApp } from "./outside-dock";
@@ -381,7 +383,7 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
     const outside: OutsideDoor = (request, who) => (door ??= outsideDoor())(request, who);
     const refusedFrame = (reason: string) => console.error(`client host: the host refused this frame: ${reason}`);
 
-    /** A host in this frame: where there is no SharedWorker, or when asked for (`?host=frame` in tests). The same messages, with both ends here. */
+    /** A host in this frame: a GUEST's where there is no SharedWorker, or anybody's when asked for (`?host=frame` in tests). The same messages, with both ends here. */
     const local = async (user: string, origin: string, told?: string): Promise<HostLike> => {
         // The host itself (the broker's driver, the socket's codec) is
         // loaded only here: a frame that relays to the worker does not need it.
@@ -423,7 +425,8 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         const chain = await chainIdPromise;
         // The worker's script, built as a chunk of its own; its name is
         // what makes it one per user and chain.
-        const worker = new SharedWorker(workerUrl, { name: `psibase-client-host:${chain}:${hostKey(user, told)}` });
+        // (A browser that has the worker and will not make one throws HERE: told apart from every other failure, `madeHere`.)
+        const worker = madeHere(() => new SharedWorker(workerUrl, { name: `psibase-client-host:${chain}:${hostKey(user, told)}` }));
         // Held for as long as this frame lives: the host learns that it is gone.
         // It is HELD before the host is told its name: a host that asked for
         // it first would be granted it at once and take this frame for gone
@@ -461,23 +464,37 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         };
     };
 
-    const useWorker =
-        typeof SharedWorker !== "undefined" &&
-        !!navigator.locks?.request &&
-        new URLSearchParams(window.location.search).get("host") !== "frame";
+    /** Whether this browser gives a person's tabs one host (./one-host.ts `sharesHost`: the sign-in page asks the same function). */
+    const shares = sharesHost();
+    /** `?host=frame`: a host in this frame for anybody, the suites' way. */
+    const askedInFrame = new URLSearchParams(window.location.search).get("host") === "frame";
 
-    /** A host for (user, told), made: kept by `hosts` for as long as a page of this frame is on it. */
+    /**
+     * A host for (user, told), made: kept by `hosts` for as long as a page of this frame is on it.
+     *
+     * THE ONE PLACE WHERE A HOST COMES TO ACT FOR ANYBODY: nothing else calls `local` or `shared`, and both roads of
+     * a page (its `open`, and a change of who its app is entered as) come here by `enter`. So it is here that AN
+     * ACCOUNT IS REFUSED A HOST OF THE TAB'S OWN (./one-host.ts; gofractally/psibase#3352): where this browser has
+     * no shared worker, and where it has one and would not make it. What is thrown reaches the page as "the host
+     * could not start" with the reason (`couldNotStart`); no host is kept (./host-set.ts), so no plugin is started
+     * for the account and none is asked anything. A GUEST's host (`user` "") runs in this frame in both cases, as
+     * before: visitors keep reading. `?host=frame` is as it was.
+     */
     const makeHost = async (user: string, origin: string, told?: string): Promise<HostLike> => {
-        let host: HostLike;
-        if (useWorker) {
-            try {
-                host = await shared(user, origin, told);
-            } catch (e) {
-                console.warn("client host: no shared worker here, the host runs in this frame:", e);
-                host = await local(user, origin, told);
+        const way = hostWay(user, shares, askedInFrame);
+        if (way === "refused") throw new Error(NOT_SHARED);
+        if (way === "frame") return local(user, origin, told);
+        try {
+            return await shared(user, origin, told);
+        } catch (e) {
+            const refused = afterFailure(user, e);
+            if (refused) {
+                console.error("client host: the shared host could not start, and an account gets none of the tab's own:", e);
+                throw refused;
             }
-        } else host = await local(user, origin, told);
-        return host;
+            console.warn("client host: no shared worker here, the host runs in this frame:", e);
+            return local(user, origin, told);
+        }
     };
 
     /**
@@ -1052,6 +1069,24 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         tell(await backgroundDock.answer({ origin: event.origin, source: from, data: event.data }, tell));
     };
 
+    /**
+     * "ERASE WHAT THIS BROWSER KEPT", AT THE DOCK'S WORD (./erase-dock.ts; gofractally/psibase#3342): what the person
+     * and their apps saved on this device is erased FROM THIS DOCUMENT'S OWN STORAGE, which is the storage every app
+     * under the dock reads through this frame. Who sent it is checked there with what only this document has, as for
+     * the switches above. The answer is posted when the erasing has ended, and says what it did: nothing here says
+     * "erased" before it is, and nothing runs on a clock.
+     */
+    const eraseDock = dockErasing({ ...dockTop(), erase: () => eraseHostKept() });
+    const dockEraseKept = async (event: MessageEvent<DockEraseRequest>) => {
+        const from = event.source as Window | null;
+        const answer = await eraseDock.answer({ origin: event.origin, source: from, data: event.data });
+        try {
+            from?.postMessage(dockEraseMessage(event.data.channel, answer), event.origin);
+        } catch {
+            /* a window with no origin to answer at: it was refused, and is not told */
+        }
+    };
+
     // THE STORE CHANGED (a `storage` event: another document of this origin
     // wrote; the writers are the sign-in pages and the legacy frame, never
     // this frame). The page's session is read again, fresh:
@@ -1144,7 +1179,8 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
     return {
         // (A message is one of the page library's requests, or one of the dock's three on the list of outside
         // hosts, or one of its four on the background switches, or one of its five on who may read the log of what
-        // was sent, or nothing: an action that is none of them is dropped, on every channel.)
+        // was sent, or its word to erase what this browser kept, or nothing: an action that is none of them is
+        // dropped, on every channel.)
         handle: (event: MessageEvent) =>
             void (isClientPluginRequest(event.data)
                 ? handle(event)
@@ -1152,7 +1188,9 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
                   ? dockOutsideList(event)
                   : isDockBackgroundRequest(event.data)
                     ? dockBackground(event)
-                    : isDockSignedRequest(event.data) && dockSignedLeave(event)),
+                    : isDockSignedRequest(event.data)
+                      ? dockSignedLeave(event)
+                      : isDockEraseRequest(event.data) && dockEraseKept(event)),
         reread,
         /** The apps of the pages this frame serves. */
         serves: () => [...new Set([...pages.values()].map((page) => page.sessionApp))],

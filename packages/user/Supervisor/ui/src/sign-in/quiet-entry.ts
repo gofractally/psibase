@@ -38,7 +38,30 @@
 //    which they never asked for.
 //
 // A round a person pressed for is none of this: everything there is as it
-// was.
+// was. With ONE exception, and of rule 1 alone:
+//
+// 5. THE DOCK'S OWN ROUND THAT CAME WITH THE VAULT'S REQUEST LEAVES THE NOTE
+//    OF RULE 1 TOO (`leavesNote`; gofractally/psibase#3359). The dock sends
+//    the tab here where this device could not sign for the account
+//    (`asked=1`, Home ui key-round.ts), and in a browser that keeps the
+//    vault's storage apart the round carries a request of the vault's frame
+//    under the dock's pages (`enter`): the keys there are to be placed
+//    again. That round is not quiet, and must not be: it is there to ask
+//    for the passkey where one is needed. Without the note the vault's own
+//    page put its question, "Let <the dock> use <account>?", for a grant
+//    that was given before and still stands. With it, that page decides as
+//    it does for the round of rule 1, BY ITS OWN TWO CONDITIONS, which this
+//    page cannot answer for it (Vault enter/again.ts): its own copy needed
+//    no passkey, and its record says this app was given this account at
+//    the epoch that stands. A vault locked by its holder or a key that
+//    went, a sign-out since, an app never given the account: the question,
+//    as ever.
+//    ONLY THE DOCK'S ROUND (sign-in/key-again.ts `isDockRound`), ONLY WITH A
+//    REQUEST, ONLY WHERE THIS PAGE'S RECORD HAD THE DOCK ENTERED AS THE
+//    ACCOUNT when the round came. And only the note: rules 2 to 4 are not
+//    extended to it (it does not go on without a login, a login is taken
+//    back as in any round a person pressed for, and it is never sent
+//    straight back).
 
 /** What kind of round it is, for these rules. */
 export interface QuietEntry {
@@ -61,6 +84,22 @@ export const forWantOfKey = (failure: unknown): boolean => /No key for this acco
 
 /** Whether the vault is told, for its own page, that this page's record has the app entered as the account. */
 export const tellsVault = (round: QuietEntry): boolean => round.quiet && round.entered;
+
+/** What the address says of a round that is not quiet, for rule 5. */
+export interface DockRound {
+    /** The round is the dock's own (sign-in/key-again.ts `isDockRound`: `asked=1`, and the app is the dock). */
+    dock: boolean;
+    /** It came with a request of the vault's frame under the app's pages (`enter`). */
+    withRequest: boolean;
+}
+
+/**
+ * WHETHER THE NOTE IS LEFT for the visit to the vault's own page (rules 1 and 5): in the round of rule 1; and in the
+ * dock's own round that came with the vault's request, where this page's record had the dock entered as the account.
+ * Asked in ONE place, where the tab is sent to the vault's own page (main.ts `submitSession`). What the round is for
+ * the rules 2 to 4 is not asked here and is not changed by it: `tellsVault` and the others take the round alone.
+ */
+export const leavesNote = (round: QuietEntry, address: DockRound): boolean => round.entered && (round.quiet || (address.dock && address.withRequest));
 
 /**
  * THE NOTE'S MARK, out of what the vault's frame answered when it was told

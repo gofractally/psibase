@@ -30,6 +30,7 @@
 // network was an invite's link had their new account forgotten by the first
 // sign-in page they came to, the one that was to give the app its keys.
 import { accountNamePattern, appNamePattern } from "../../../../shared-ui/lib/account-form.ts";
+import { openedBy } from "./opened-by";
 import { markSigned } from "./signed-mark";
 
 const secure = window.location.protocol === "https:";
@@ -46,6 +47,12 @@ export interface Arrival {
     account: string;
     /** Base64url id of the passkey that made the account; "" if it was not said. */
     credentialId: string;
+    /**
+     * WHICH KIND OF ID THAT IS, as the vault said it with the id (Vault passkey/own-login.ts): true where the account
+     * was made with its secret key typed in a passkey's place, and the id stands in for a passkey's. The account's
+     * record is written with the kind (opened-by.ts), and no passkey of that id is ever asked for.
+     */
+    byKey?: boolean;
     /** The passkey's guest login for the supervisor, not exchanged. */
     proof?: GuestProof;
 }
@@ -90,7 +97,16 @@ const read = (): Arrival[] => {
         if (!value) return [];
         const list = JSON.parse(unb64(value)) as Arrival[];
         return Array.isArray(list)
-            ? list.filter((a) => a && APP.test(a.app) && ACCOUNT.test(a.account) && typeof a.credentialId === "string" && /^[A-Za-z0-9_-]{0,200}$/.test(a.credentialId))
+            ? list.filter(
+                  (a) =>
+                      a &&
+                      APP.test(a.app) &&
+                      ACCOUNT.test(a.account) &&
+                      typeof a.credentialId === "string" &&
+                      /^[A-Za-z0-9_-]{0,200}$/.test(a.credentialId) &&
+                      // (The kind of the id: said as true or false, or not said at all. Anything else is no note of ours.)
+                      (a.byKey === undefined || typeof a.byKey === "boolean"),
+              )
             : [];
     } catch {
         return [];
@@ -125,7 +141,8 @@ const record = (arrived: Arrival[], session?: OwnSession): void => {
     let current = device.current;
     for (const a of arrived) {
         // (A new account's keys are the first of each kind.)
-        const entry = { name: a.account, ownerSeq: "0", activeSeq: "0", held: true, ...(a.credentialId ? { credentialId: a.credentialId } : {}) };
+        // (What opened it, and which kind of id that is: written by the one writer of the two. opened-by.ts.)
+        const entry = openedBy({ name: a.account, ownerSeq: "0", activeSeq: "0", held: true }, a.credentialId, a.byKey === true);
         accounts = [...accounts.filter((each) => each.name !== a.account), entry];
         apps[a.app] = a.account;
         current = a.account;
@@ -136,8 +153,11 @@ const record = (arrived: Arrival[], session?: OwnSession): void => {
     }
     window.localStorage.setItem(DEVICE_KEY, JSON.stringify({ ...device, accounts, apps, current }));
     // (Which passkey this browser last used: the sign-in page asks for that one. sign-in/main.ts `HAS_PASSKEY_KEY`.)
-    const passkey = [...arrived].reverse().find((a) => a.credentialId)?.credentialId;
-    if (passkey) window.localStorage.setItem("psibase.has-passkey.v1", passkey);
+    // (A PASSKEY: where the last arrival was made with its secret key typed, its id stands in for one and is not
+    // noted as "this browser's passkey": no device has a passkey of that id to be asked for.)
+    const last = [...arrived].reverse().find((a) => a.credentialId);
+    const passkey = last?.credentialId;
+    if (passkey && last.byKey !== true) window.localStorage.setItem("psibase.has-passkey.v1", passkey);
     if (session) {
         const held = JSON.parse(window.localStorage.getItem(SESSION_KEY) ?? "null") as { exp?: number } | null;
         if (!held || typeof held.exp !== "number" || held.exp <= Date.now() / 1000 + 60)
@@ -173,9 +193,11 @@ export const recordArrival = (arrival: Arrival, session?: OwnSession): void => {
  */
 export const keepArrival = (arrival: Arrival, apart: boolean, dock: boolean, guest?: OwnSession): void => {
     const { app, account, credentialId } = arrival;
-    if (!apart) return recordArrival({ app, account, credentialId }, guest);
+    // (The kind of the id goes wherever the id goes.)
+    const kind = arrival.byKey === undefined ? {} : { byKey: arrival.byKey };
+    if (!apart) return recordArrival({ app, account, credentialId, ...kind }, guest);
     noteArrival(arrival);
-    if (dock) recordArrival({ app, account, credentialId });
+    if (dock) recordArrival({ app, account, credentialId, ...kind });
 };
 
 /**

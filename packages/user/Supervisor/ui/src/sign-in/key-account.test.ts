@@ -1,0 +1,293 @@
+// AN ACCOUNT THAT SIGNS IN HERE WITH ITS SECRET KEY IS NEVER ASKED FOR A PASSKEY BY THE PAGES THEMSELVES
+// (gofractally/psibase#3310): what this browser's record holds of it (device.ts), and what the vault's page is asked
+// on each road that names no way of its own.
+//
+// Such an account was sent to the passkey question with the id that stands in for its key named as a passkey's; no
+// device has a passkey of that id, and on an iPhone the system's own sheet then covered the way out.
+//
+// The vault's frame, the node and the plugins are stand-ins. A visit to the vault's page is seen as the address the
+// page leaves for (`leave`): nothing is waited for by the clock.
+//
+// FOR A SIGN-IN THE CHAIN BEARS OUT (`claimByName`) THE NODE IS STOOD IN FOR AS device-record.test.ts STANDS IN FOR
+// IT: the account signed in to is one of the auth service's own vectors
+// (packages/system/AuthSig/test/vectors/record-pql.json, read, not copied: each answer was written by the running
+// service). The node has two doors and answers each for what it is: the prepared query at the service's `/pql`, with
+// the file's packed bytes for the account asked, and the recovery requests at its `/graphql`, of which none waits. A
+// request to any other address fails with words that name the address, and is noted (`strays`): the accounts' check
+// takes a read that failed as "could not ask" and leaves the entry, so every test also holds that no request went
+// astray. The vault's frame says the account's keys under what was used are the two that record names, made with the
+// record's two numbers.
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+type PlainKey = { key: string; seq: number };
+type Case = { account: string; answer: string; record: null | { owner: PlainKey; active: PlainKey } };
+const file = JSON.parse(readFileSync(resolve(import.meta.dirname, "../../../../../system/AuthSig/test/vectors/record-pql.json"), "utf8")) as { cases: Case[] };
+const hex = (bytes: Uint8Array) => Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+const bytesOf = (text: string) => Uint8Array.from(text.match(/../g) ?? [], (pair) => parseInt(pair, 16));
+/** The account the sign-ins are made to: one of the file's that is in use. */
+const SIGNED = "alice";
+const RECORD = file.cases.find((each) => each.account === SIGNED)!.record!;
+
+/** The vault's frame: an account's keys under what was used are the keys the chain has; a visit to its page is begun. */
+const KEYS = { owner: { key: RECORD.owner.key, seq: String(RECORD.owner.seq) }, active: { key: RECORD.active.key, seq: String(RECORD.active.seq) } };
+vi.mock("../vault-client", () => ({
+    shareVaultFrame: () => undefined,
+    warmVault: () => undefined,
+    vaultRequest: async (_service: string, _account: string, request: { op: string }) => {
+        if (request.op === "pk/account-keys") return { ok: true, value: KEYS };
+        if (request.op === "pk/open-vault") return { ok: true, value: { outcome: "unlocked" } };
+        return { ok: true, value: {} };
+    },
+}));
+/** The page leaves for the vault's page: the address it leaves for is handed to whoever waits for it. */
+let gone: (href: string) => void = () => undefined;
+vi.mock("./in-dock", () => ({
+    leave: (href: string) => gone(href),
+    topAddress: () => new URL("https://supervisor.net.test/sign-in.html?app=tokens"),
+}));
+/** The plugins take whatever they are told. */
+vi.mock("@psibase/common-lib", async (original) => ({
+    ...(await original<typeof import("@psibase/common-lib")>()),
+    getSupervisor: () => ({ functionCall: async () => undefined }),
+}));
+
+import { recordRequest } from "../auth-record";
+import { chooserRow } from "./chooser-row";
+import { type Network, chooseWayFor, claimByName, credentialFor, fetchRecord, keptKeyReplaced, loadDevice, openedHereBy, recheckDevice, rememberOnDevice, settleWayFor, signsInHere, withWayFor } from "./device";
+import { vaultPageAddress } from "./enter";
+import { replacedWords } from "./once-more";
+import { type Unlocked, chooseOtherWay, leaveWayToVault, readPasskey, toExportKeyPage } from "./passkey";
+
+const DEVICE = "psibase.accounts.v1";
+/** Ids as the vault says them (base64url): what stands in for a typed secret key, and a passkey's own. */
+const STAND_IN = "c3RhbmQtaW4taWQ";
+const PASSKEY = "cGFzc2tleS1pZA";
+const keep = (accounts: object[]) => window.localStorage.setItem(DEVICE, JSON.stringify({ accounts }));
+const entryOf = (name: string) => loadDevice().accounts.find((a) => a.name === name);
+const listed = (name: string, more: object = {}) => ({ name, ownerSeq: "0", activeSeq: "0", held: true, ...more });
+/** `SIGNED`'s entry as a sign-in the chain bears out writes it: with the two numbers its keys are made with. */
+const signedIn = (more: object) => listed(SIGNED, { ownerSeq: KEYS.owner.seq, activeSeq: KEYS.active.seq, ...more });
+
+const AUTH = "https://auth-sig.net.test";
+const net: Network = { siblingOrigin: (service) => `https://${service}.net.test`, token: "t" };
+/** What the vault says of what was just used: `byKey`, a secret key typed in a passkey's place. */
+const used = (credentialId: string, byKey: boolean): Unlocked => ({
+    handle: "h",
+    chainId: new Uint8Array(32),
+    guest: { publicKey: "g", sign: async () => "" },
+    credentialId,
+    byKey,
+    wipe: () => undefined,
+});
+
+/** The address of the vault's page the visitor is sent to, as `go` asks for it. */
+const sentTo = async (go: () => unknown): Promise<URLSearchParams> => {
+    const left = new Promise<string>((resolve) => (gone = resolve));
+    void go();
+    return new URL(await left).searchParams;
+};
+/** A log-in to `name` that names no way of its own, as the sign-in page makes it (main.ts `signIn`). */
+const logIn = (name: string) =>
+    sentTo(() => {
+        chooseWayFor(name);
+        return readPasskey(credentialFor(name), { kind: "signin", name }, false, name);
+    });
+
+/** The addresses asked at that are no door of the stand-in's. */
+let strays: string[] = [];
+beforeEach(() => {
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+    leaveWayToVault();
+    strays = [];
+    // (The chain, by door: the account's record as the auth service packed it, and no recovery request that waits.)
+    vi.stubGlobal("fetch", async (url: string, init: { body: Uint8Array | string }) => {
+        if (url === `${AUTH}/pql`) {
+            const asked = typeof init.body === "string" ? "" : hex(init.body);
+            const found = file.cases.find((each) => hex(recordRequest(each.account)) === asked);
+            return { ok: !!found, status: found ? 200 : 404, arrayBuffer: async () => bytesOf(found?.answer ?? "").slice().buffer };
+        }
+        if (url === `${AUTH}/graphql`) return { ok: true, status: 200, json: async () => ({ data: { account: { recoveryRequests: [] } } }) };
+        strays.push(url);
+        throw new Error(`The stand-in for the node has no door at ${url}.`);
+    });
+});
+afterEach(() => expect(strays, `asked at what is no door of the node's: ${[...new Set(strays)].join(", ")}`).toEqual([]));
+
+describe("the record of an account, by what opened it here (`claimByName`: a sign-in the chain bears out)", () => {
+    it("SIGNED IN TO WITH ITS SECRET KEY: the account is marked as one that signs in here with its key", async () => {
+        await claimByName(net, used(STAND_IN, true), SIGNED);
+        expect(entryOf(SIGNED)).toEqual(signedIn({ credentialId: STAND_IN, byKey: true }));
+    });
+    it("SIGNED IN TO WITH A PASSKEY: its id, and no mark", async () => {
+        await claimByName(net, used(PASSKEY, false), SIGNED);
+        expect(entryOf(SIGNED)).toEqual(signedIn({ credentialId: PASSKEY }));
+    });
+    it("A PASSKEY THAT LATER OPENS THE SAME ACCOUNT HERE TAKES THE MARK AWAY", async () => {
+        await claimByName(net, used(STAND_IN, true), SIGNED);
+        await claimByName(net, used(PASSKEY, false), SIGNED);
+        expect(signsInHere(SIGNED)).toBe("passkey");
+    });
+    it("A RECORD FROM BEFORE THE KIND WAS TOLD (a stand-in id, no mark) is read as it stands, with no guess: a passkey's", () => {
+        keep([listed("kay", { credentialId: STAND_IN })]);
+        expect(signsInHere("kay")).toBe("passkey");
+    });
+    it("and is marked once the vault says the id is a key's: at the account's next sign-in with its key", async () => {
+        keep([listed(SIGNED, { credentialId: STAND_IN })]);
+        await claimByName(net, used(STAND_IN, true), SIGNED);
+        expect(signsInHere(SIGNED)).toBe("key");
+    });
+    it("THE MARK GOES ON WITH THE ID when the account's entry is written again from the chain's facts", () => {
+        keep([listed("kay", { credentialId: STAND_IN, byKey: true })]);
+        rememberOnDevice({ name: "kay", ownerSeq: "1", activeSeq: "2" }, false, false);
+        expect(entryOf("kay")).toEqual({ name: "kay", ownerSeq: "1", activeSeq: "2", held: false, credentialId: STAND_IN, byKey: true });
+    });
+    it("an account that is listed with nothing noted of what opened it, and one that is not listed: unknown", () => {
+        keep([listed("ned")]);
+        expect([signsInHere("ned"), signsInHere("nobody")]).toEqual(["unknown", "unknown"]);
+    });
+});
+
+describe("which passkey the device is asked for by its id (`credentialFor`)", () => {
+    it("NONE for an account that signs in here with its key: its id stands in for a passkey's, and no device has one", () => {
+        keep([listed("kay", { credentialId: STAND_IN, byKey: true })]);
+        expect(credentialFor("kay")).toBeUndefined();
+    });
+    it("the account's own passkey where this browser knows one, as before", () => {
+        keep([listed("pat", { credentialId: PASSKEY })]);
+        expect(new TextDecoder().decode(credentialFor("pat"))).toBe("passkey-id");
+    });
+});
+
+describe("whether what was just used is what opened the account here (`openedHereBy`)", () => {
+    beforeEach(() => keep([listed("kay", { credentialId: STAND_IN, byKey: true }), listed("pat", { credentialId: PASSKEY })]));
+    it("the same key typed again: yes", () => {
+        expect(openedHereBy("kay", { credentialId: STAND_IN, byKey: true })).toBe(true);
+    });
+    it("another key: no", () => {
+        expect(openedHereBy("kay", { credentialId: "YW5vdGhlcg", byKey: true })).toBe(false);
+    });
+    it("the same id said to be a passkey's: no (the kind is part of it)", () => {
+        expect(openedHereBy("kay", { credentialId: STAND_IN, byKey: false })).toBe(false);
+    });
+    it("a passkey account's own passkey: yes", () => {
+        expect(openedHereBy("pat", { credentialId: PASSKEY, byKey: false })).toBe(true);
+    });
+});
+
+describe("WHAT THE VAULT'S PAGE IS ASKED on a log-in that names no way of its own: \"Continue as <name>\" where the vault holds no key for the account, and the first screen's \"Log in\" with the name typed", () => {
+    it("AN ACCOUNT THAT SIGNS IN HERE WITH ITS KEY: the KEY is asked for (`other=1`), for that account", async () => {
+        keep([listed("kay", { credentialId: STAND_IN, byKey: true })]);
+        const asked = await logIn("kay");
+        expect([asked.get("do"), asked.get("other"), asked.get("account")]).toEqual(["get", "1", "kay"]);
+    });
+    it("and NO passkey is named to the device: the stand-in id is not in the address", async () => {
+        keep([listed("kay", { credentialId: STAND_IN, byKey: true })]);
+        expect((await logIn("kay")).has("credential")).toBe(false);
+    });
+    it("AN ACCOUNT WITH A PASSKEY: its passkey is asked for by its id and nothing is said of another way, as before", async () => {
+        keep([listed("pat", { credentialId: PASSKEY })]);
+        const asked = await logIn("pat");
+        expect([asked.get("do"), asked.get("other"), asked.get("credential"), asked.get("account")]).toEqual(["get", null, PASSKEY, "pat"]);
+    });
+    it("A NAME THIS BROWSER KNOWS NOTHING OF: a passkey, whichever the device offers, as before", async () => {
+        const asked = await logIn("ned");
+        expect([asked.get("do"), asked.get("other"), asked.get("credential")]).toEqual(["get", null, null]);
+    });
+    it("THE WAY IS EACH LOG-IN'S OWN: a passkey account after a key account is asked for its passkey", async () => {
+        keep([listed("kay", { credentialId: STAND_IN, byKey: true }), listed("pat", { credentialId: PASSKEY })]);
+        await logIn("kay");
+        expect((await logIn("pat")).get("other")).toBeNull();
+    });
+});
+
+describe("THE VAULT'S OTHER PAGES THAT ASK FOR WHAT OPENS AN ACCOUNT are told the same of a key account, and nothing of any other", () => {
+    beforeEach(() => keep([listed("kay", { credentialId: STAND_IN, byKey: true }), listed("pat", { credentialId: PASSKEY })]));
+    /** The page that shows an account's signing key, as the manage step goes to it (manage.ts `exportKey`). */
+    const toExport = (name: string) =>
+        sentTo(() => {
+            chooseWayFor(name);
+            return toExportKeyPage(name, 0n, 0n, "https://supervisor.net.test/sign-in.html?step=manage");
+        });
+    it("the page that shows the signing key, for a key account: `other=1`", async () => {
+        expect((await toExport("kay")).get("other")).toBe("1");
+    });
+    it("the page that shows the signing key, for a passkey account: as before", async () => {
+        expect(Object.fromEntries(await toExport("pat"))).toEqual({ do: "export", account: "pat", owner: "0", active: "0", return: "https://supervisor.net.test/sign-in.html?step=manage" });
+    });
+    it("the vault's unlock (`do=vault`), for a key account: `other=1` beside what was asked", () => {
+        expect(withWayFor("kay", { do: "vault", account: "kay" })).toEqual({ do: "vault", account: "kay", other: "1" });
+    });
+    it("the vault's unlock, for a passkey account and for a name this browser does not list: as it was", () => {
+        expect([withWayFor("pat", { do: "vault", account: "pat" }), withWayFor("ned", { do: "vault" })]).toEqual([{ do: "vault", account: "pat" }, { do: "vault" }]);
+    });
+    const grantPage = (byKey: boolean) => new URL(vaultPageAddress("https://vault.net.test", new URLSearchParams(), { account: "kay", app: "home", back: "https://supervisor.net.test/sign-in.html", byKey })).searchParams;
+    it("the vault's page on the way into an app (`grant.html`), for a key account: `other=1`", () => {
+        expect(grantPage(true).get("other")).toBe("1");
+    });
+    it("and for any other account: nothing of another way", () => {
+        expect(Object.fromEntries(grantPage(false))).toEqual({ account: "kay", app: "home", return: "https://supervisor.net.test/sign-in.html" });
+    });
+});
+
+// THE WORD HAS THREE VALUES (gofractally/psibase#3314): `other=1` the key; `other=0` a passkey, because the person
+// pressed for one against this browser's record of the account; nothing where neither was said, and then the vault's
+// own record of the account decides which is asked first.
+describe("WHAT THE VAULT'S PAGE IS ASKED on a press of a chooser's row (account.ts: `ctx.logIn(name, row.how === \"log-in-other\")`, then main.ts `signIn`)", () => {
+    /** The press of `name`'s row, with the chooser's small link pressed (`other`) or not. */
+    const press = (name: string, other: boolean) =>
+        sentTo(() => {
+            chooseOtherWay(chooserRow(entryOf(name)!, other).how === "log-in-other");
+            settleWayFor(name);
+            return readPasskey(credentialFor(name), { kind: "signin", name }, false, name);
+        });
+    beforeEach(() => keep([listed("kay", { credentialId: STAND_IN, byKey: true, signedOut: true }), listed("pat", { credentialId: PASSKEY, signedOut: true })]));
+    it("a key account's row: the key (`other=1`), and no passkey named", async () => {
+        const asked = await press("kay", false);
+        expect([asked.get("other"), asked.get("credential")]).toEqual(["1", null]);
+    });
+    it("a key account's row after \"Use a passkey\": A PASSKEY, PRESSED FOR AGAINST THE RECORD (`other=0`), whichever the device offers; the stand-in id is still not named", async () => {
+        const asked = await press("kay", true);
+        expect([asked.get("other"), asked.get("credential")]).toEqual(["0", null]);
+    });
+    it("a passkey account's row: its passkey, by its id, and NOTHING is said of the way: no record is pressed against", async () => {
+        const asked = await press("pat", false);
+        expect([asked.get("other"), asked.get("credential")]).toEqual([null, PASSKEY]);
+    });
+    it("a passkey account's row after \"Other options\": the key (`other=1`)", async () => {
+        expect((await press("pat", true)).get("other")).toBe("1");
+    });
+    it("THE PRESS IS THAT LOG-IN'S OWN: a passkey account's log-in that names no way, after it, says nothing", async () => {
+        await press("kay", true);
+        expect((await logIn("pat")).get("other")).toBeNull();
+    });
+    it("and the key account's own log-in that names no way, after it, asks for the key again", async () => {
+        await press("kay", true);
+        expect((await logIn("kay")).get("other")).toBe("1");
+    });
+});
+
+// ITS KEYS WERE REPLACED (gofractally/psibase#3369). A key account's keys are made of the typed key and the two
+// numbers, exactly as a passkey's are (Vault passkey/secret-key.ts), so this browser's numbers speak for the key it
+// keeps for it (device.ts `numbersSpeakFor`). Not so a key that was BROUGHT IN, pasted from a key file
+// (keys-replaced.test.ts). So a key account is told that its keys were replaced as any other account is, and the
+// screen names its secret key as the way back in, never a passkey.
+describe("A KEY ACCOUNT WHOSE KEYS WERE REPLACED is told so as any other account is, in the words for its key", () => {
+    // (This browser's record has the signing key's number one less than the account's record names now: the signing
+    // key was replaced since.)
+    beforeEach(() => keep([signedIn({ activeSeq: String(RECORD.active.seq - 1), credentialId: STAND_IN, byKey: true })]));
+    it("THE ACCOUNTS' CHECK (`recheckDevice`) marks it as not held", async () => {
+        await recheckDevice(net);
+        expect(entryOf(SIGNED)?.held).toBe(false);
+    });
+    it("THE PAGE AN APP SENT THE VISITOR BACK TO (`keptKeyReplaced`) says the same of it", async () => {
+        expect(keptKeyReplaced(true, loadDevice().accounts, SIGNED, await fetchRecord(AUTH, SIGNED, net.token))).toBe(true);
+    });
+    it("AND THE SCREEN THAT SAYS SO NAMES ITS SECRET KEY: after the check it is still an account that signs in here with its key", async () => {
+        await recheckDevice(net);
+        expect(replacedWords(SIGNED, signsInHere(SIGNED))).toBe(`The keys of ${SIGNED} were replaced on another device, so this browser can no longer sign as ${SIGNED}. Log in with ${SIGNED}'s secret key to use it here again.`);
+    });
+});
