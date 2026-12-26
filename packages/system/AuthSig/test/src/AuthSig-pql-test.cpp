@@ -13,7 +13,9 @@
 //
 // TWO FILES ARE HELD TO WHAT THE RUNNING SERVICE ANSWERS, so that every
 // reader is held to one file and not to its own reading:
-//   ../vectors/record-pql.json   the packed request and answer of each case
+//   ../vectors/record-pql.json   the packed request and answer of each case,
+//                                and of each page of a recovery partner's
+//                                two lists
 //   ../../schema.bin             the schema a page's queries are prepared
 //                                against at build time
 // A run with PSIO_WRITE_FIXTURES=1 in its environment writes both from the
@@ -121,6 +123,19 @@ namespace stored
                 pending,
                 priorOwners,
                 nextRequestId)
+
+   // A set of new keys proposed for a frozen account, as the Rust build
+   // stores it (`RecoveryRequest` there): the second table of `auth-sig`.
+   struct RecoveryRequest
+   {
+      AccountNumber account;
+      std::uint32_t id = 0;
+      AuthKey       owner;
+      AuthKey       active;
+      AuthKey       signedBy;
+      TimePointSec  time;
+   };
+   PSIO_REFLECT(RecoveryRequest, account, id, owner, active, signedBy, time)
 }  // namespace stored
 
 namespace
@@ -215,13 +230,79 @@ namespace
       std::optional<FileNarrow> narrow;
    };
    PSIO_REFLECT(FileCase, name, account, query, record, request, answer, narrow)
+
+   // ---- the recovery partner's part of the file (`recovery`) -------------
+
+   // A set of new keys stored for a frozen account, in plain members
+   struct FileRecovery
+   {
+      std::uint32_t id = 0;
+      FileKey       owner;
+      FileKey       active;
+      // The owner key, current or replaced, that signed the request
+      FileKey      signedBy;
+      TimePointSec time;
+   };
+   PSIO_REFLECT(FileRecovery, id, owner, active, signedBy, time)
+   // An account of this part: its record, and what the table of recovery
+   // requests holds for it, in the order of the ids
+   struct FileHeld
+   {
+      FileRecord                record;
+      std::vector<FileRecovery> recoveryRequests;
+   };
+   PSIO_REFLECT(FileHeld, record, recoveryRequests)
+   // One page of a list: what is POSTed to `/pql` and the whole answer, hex
+   struct FilePage
+   {
+      std::string request;
+      std::string answer;
+   };
+   PSIO_REFLECT(FilePage, request, answer)
+   // One whole read of a list, page after page
+   struct FileListCase
+   {
+      std::string name;
+      // Whose list it is, and whose session asks
+      AccountNumber partner;
+      // How many accounts a page is asked for
+      std::uint32_t first = 0;
+      // What the pages list, in their order
+      std::vector<AccountNumber> accounts;
+      // Written by a run with PSIO_WRITE_FIXTURES=1, never by hand.
+      // Nothing: the case has not been run yet, and the test fails for it
+      std::optional<std::vector<FilePage>> pages;
+   };
+   PSIO_REFLECT(FileListCase, name, partner, first, accounts, pages)
+   struct FileList
+   {
+      // The field of the query root: accountsByPartner or requestsForPartner
+      std::string field;
+      // Its text, written by hand. It names no partner: the partner, the
+      // size of a page and the place a page starts after are its variables
+      // `$partner`, `$first` and `$after`.
+      std::string               query;
+      std::vector<FileListCase> cases;
+   };
+   PSIO_REFLECT(FileList, field, query, cases)
+   struct FilePartnerPart
+   {
+      std::vector<std::string> rule;
+      std::vector<FileHeld>    records;
+      std::vector<FileList>    lists;
+   };
+   PSIO_REFLECT(FilePartnerPart, rule, records, lists)
+
    struct File
    {
       std::string              about;
       std::vector<std::string> rule;
       std::vector<FileCase>    cases;
+      // Nothing: the file has no such part, and the test of the lists
+      // fails for it
+      std::optional<FilePartnerPart> recovery;
    };
-   PSIO_REFLECT(File, about, rule, cases)
+   PSIO_REFLECT(File, about, rule, cases, recovery)
 
    const std::string vectorPath = std::string{AUTHSIG_TEST_DIR} + "/vectors/record-pql.json";
    const std::string schemaPath = std::string{AUTHSIG_TEST_DIR} + "/../schema.bin";
@@ -377,6 +458,19 @@ namespace
       return row;
    }
 
+   stored::RecoveryRequest rowOf(AccountNumber account, const FileRecovery& r)
+   {
+      return {account, r.id, rowOf(r.owner), rowOf(r.active), rowOf(r.signedBy), r.time};
+   }
+
+   std::vector<std::string> namesOf(const std::vector<AccountNumber>& accounts)
+   {
+      std::vector<std::string> out;
+      for (auto account : accounts)
+         out.push_back(account.str());
+      return out;
+   }
+
    // ---- answers ---------------------------------------------------------
 
    struct OctetBody
@@ -482,6 +576,42 @@ namespace
       {
          t.kvPut(DbId::service,
                  std::tuple{AuthService::service, std::uint16_t{0}, std::uint8_t{0}, row.account},
+                 row);
+         tester::raw::commitState(t.nativeHandle());
+      }
+
+      // A record AND THE ROWS OF THE TWO INDEXES A PARTNER'S LISTS ARE READ
+      // THROUGH, as the service's own write of the record leaves them: by
+      // recovery partner (index 2 of the table: `accountsByPartner`) and by
+      // the partner an account that is not in its normal state waits for
+      // (index 3: `requestsForPartner`). The null account stands for "none"
+      // in both. The value of an index row is the key of the record under
+      // the table: the number of the primary index, 0, and the account.
+      // (The row of the index by active key, 1, is not written: nothing
+      // here reads through it.)
+      void storeListed(const stored::AuthRecord& row)
+      {
+         const auto record  = psio::encode(psio::key{}, std::tuple{std::uint8_t{0}, row.account});
+         const auto partner = row.partner.value_or(AccountNumber{});
+         const auto waiting = row.state == AccountState::normal ? AccountNumber{} : partner;
+         t.kvPutRaw(DbId::service,
+                    psio::encode(psio::key{}, std::tuple{AuthService::service, std::uint16_t{0},
+                                                         std::uint8_t{2}, partner, row.account}),
+                    record);
+         t.kvPutRaw(DbId::service,
+                    psio::encode(psio::key{}, std::tuple{AuthService::service, std::uint16_t{0},
+                                                         std::uint8_t{3}, waiting, row.account}),
+                    record);
+         store(row);
+      }
+
+      // A recovery request, as the Rust build of auth-sig stores it: table
+      // 1 of `auth-sig`, by the account and the request's id.
+      void store(const stored::RecoveryRequest& row)
+      {
+         t.kvPut(DbId::service,
+                 std::tuple{AuthService::service, std::uint16_t{1}, std::uint8_t{0}, row.account,
+                            row.id},
                  row);
          tester::raw::commitState(t.nativeHandle());
       }
@@ -648,6 +778,47 @@ namespace
           TimePointSec{Seconds{4102444800}},  // 2100-01-01: its window has not ended
           false});
       return row;
+   }
+
+   // What `shown` (a key of an answer read as JSON) says is what `key` of
+   // the file says: the id stored with the key and its sequence value; and
+   // the id and the key are in `answer` as their bytes.
+   void sameKeyAs(const psio::json_value& shown, const FileKey& key, std::span<const char> answer)
+   {
+      CHECK(psio::to_ijson(at(shown, {"checker"})) == "\"" + upper(key.checker) + "\"");
+      CHECK(psio::to_ijson(at(shown, {"seq"})) == std::to_string(key.seq));
+      CHECK(contains(answer, unhex(key.checker)));
+      CHECK(contains(answer, unhex(key.key)));
+   }
+
+   // What `node` (an account of a partner's list, read as JSON) says is what
+   // the plain members of `held` say: the account, its two keys, whether a
+   // change is pending, how many replaced owner keys it has and, of every
+   // set of new keys that waits for the partner, in the order of the ids,
+   // the id and the two keys.
+   void sameAccountAs(const psio::json_value& node,
+                      const FileHeld&         held,
+                      std::span<const char>   answer)
+   {
+      const auto& r = held.record;
+      CHECK(psio::to_ijson(at(node, {"account"})) == "\"" + r.account.str() + "\"");
+      sameKeyAs(at(node, {"owner"}), r.owner, answer);
+      sameKeyAs(at(node, {"active"}), r.active, answer);
+      CHECK(at(node, {"pending"}).is_null() == !r.pending.has_value());
+      auto priors = at(node, {"priorOwners"}).as_array();
+      REQUIRE(priors != nullptr);
+      CHECK(priors->size() == r.priorOwners.size());
+      auto requests = at(node, {"recoveryRequests"}).as_array();
+      REQUIRE(requests != nullptr);
+      REQUIRE(requests->size() == held.recoveryRequests.size());
+      for (std::size_t i = 0; i < requests->size(); ++i)
+      {
+         const auto& asked = held.recoveryRequests[i];
+         INFO("recovery request " << asked.id);
+         CHECK(psio::to_ijson(at((*requests)[i], {"id"})) == std::to_string(asked.id));
+         sameKeyAs(at((*requests)[i], {"owner"}), asked.owner, answer);
+         sameKeyAs(at((*requests)[i], {"active"}), asked.active, answer);
+      }
    }
 }  // namespace
 
@@ -1309,6 +1480,198 @@ TEST_CASE("auth-sig answers the cases of record-pql.json byte for byte")
          REQUIRE(narrow.answer.has_value());
          CHECK(hex(narrowRequest) == *narrow.request);
          CHECK(hex(narrowAnswer) == *narrow.answer);
+      }
+   }
+
+   if (writing())
+   {
+      auto laidOut = psio::format_json(psio::to_ijson(file), psio::json_layout{.indent = 1});
+      laidOut += '\n';
+      writeFile(vectorPath, laidOut);
+      FAIL("PSIO_WRITE_FIXTURES=1: wrote " << vectorPath << "; run again without it to compare");
+   }
+}
+
+// A RECOVERY PARTNER'S TWO LISTS (`recovery` of the vector file): every
+// account whose recovery partner it is (`accountsByPartner`), and those of
+// them that wait for it, paused or frozen (`requestsForPartner`). Each
+// account comes with its whole record and, while it is frozen, with the
+// sets of new keys that wait for the partner (`recoveryRequests`: the id,
+// the owner key, the active key and the time, each key with its `checker`).
+//
+// The records of that part are stored as the Rust build stores them, with
+// the rows of the two indexes the lists are read through and the rows of
+// the table of recovery requests. A case is one whole read of a list as a
+// reader makes it: the query is prepared once, with the partner, the size
+// of a page and the place a page starts after as its parameters, and page
+// after page is asked with the partner's own session until a page says it
+// is the last. The first page is given no place to start after; each later
+// one is given the place the page before it ended.
+//
+// Fails when the request or the answer of a page changes by one byte, when
+// a read takes another number of pages than the file has, when the pages
+// do not list the accounts the file says, in its order, or do not say of
+// an account what its plain members say, when `accounts` of a case is not
+// what the records of the file make it, or when a case has no pages. A run
+// with PSIO_WRITE_FIXTURES=1 writes the pages into the file and fails.
+TEST_CASE("auth-sig answers a recovery partner's lists as record-pql.json has them, byte for byte")
+{
+   auto bytes = readFile(vectorPath);
+   INFO(vectorPath);
+   REQUIRE(bytes.has_value());
+   auto file = psio::from_ijson<File>(*bytes);
+   {
+      INFO("the file has no `recovery`: its records, its queries and its cases are written by "
+           "hand, and the pages of each case are made by a run of this test with "
+           "PSIO_WRITE_FIXTURES=1");
+      REQUIRE(file.recovery.has_value());
+   }
+   auto& part = *file.recovery;
+   // the accounts of a partner; those of them that wait for it
+   REQUIRE(part.lists.size() == 2);
+
+   Fixture f;
+   // A list is answered to the partner's own session: every partner of a
+   // case is an account that can sign in.
+   std::vector<AccountNumber> partners;
+   for (const auto& list : part.lists)
+      for (const auto& c : list.cases)
+         if (c.partner != f.asker && c.partner != f.bob &&
+             std::find(partners.begin(), partners.end(), c.partner) == partners.end())
+            partners.push_back(c.partner);
+   for (auto partner : partners)
+      f.t.addAccount(partner);
+   // The tester refuses a write to the chain's state while a block is being
+   // built.
+   f.t.finishBlock();
+
+   for (const auto& held : part.records)
+   {
+      INFO(held.record.account.str());
+      // The service answers the recovery requests of a frozen account, and
+      // of no other.
+      REQUIRE((held.recoveryRequests.empty() || held.record.state == AccountState::frozen));
+      f.storeListed(rowOf(held.record));
+      for (const auto& request : held.recoveryRequests)
+         f.store(rowOf(held.record.account, request));
+   }
+   auto schema = f.schema();
+
+   // The account of the part that `accounts` of a case names
+   const auto heldOf = [&](AccountNumber account) -> const FileHeld&
+   {
+      auto found = std::find_if(part.records.begin(), part.records.end(),
+                                [&](const FileHeld& h) { return h.record.account == account; });
+      INFO("`accounts` names " << account.str() << ", which is none of `records`");
+      REQUIRE(found != part.records.end());
+      return *found;
+   };
+
+   for (auto& list : part.lists)
+   {
+      INFO(list.field);
+      const bool waiting = list.field == "requestsForPartner";
+      REQUIRE((waiting || list.field == "accountsByPartner"));
+
+      for (auto& c : list.cases)
+      {
+         INFO(c.name);
+         REQUIRE(c.first > 0);
+
+         // `accounts` is what the records of the file make it: those whose
+         // partner is the case's (of the waiting: whose state, as it is
+         // stored, is not normal), in the order of their numbers.
+         std::vector<AccountNumber> made;
+         for (const auto& h : part.records)
+            if (h.record.partner == c.partner &&
+                (!waiting || h.record.state != AccountState::normal))
+               made.push_back(h.record.account);
+         std::sort(made.begin(), made.end(),
+                   [](AccountNumber a, AccountNumber b) { return a.value < b.value; });
+         REQUIRE(namesOf(c.accounts) == namesOf(made));
+
+         auto token = f.t.login(c.partner, AuthService::service);
+
+         std::vector<FilePage>      pages;
+         std::vector<AccountNumber> expected = c.accounts;
+         // The accounts the pages list, each as the answer has it in JSON
+         std::vector<std::string> listed;
+         // The JSON of the place the next page starts after. Empty: the
+         // first page, which is given none.
+         std::string after;
+         for (;;)
+         {
+            INFO("page " << pages.size() + 1);
+            std::string values =
+                "{\"partner\":\"" + c.partner.str() + "\",\"first\":" + std::to_string(c.first);
+            if (!after.empty())
+               values += ",\"after\":" + after;
+            values += "}";
+
+            pql::compiled_query compiled;
+            auto                request = f.preparedRequest(schema, list.query, values, compiled);
+            // The partner, the size of a page and the place it starts after
+            REQUIRE(compiled.parameters.size() == 3);
+
+            auto reply = f.t.post(AuthService::service, "/pql", OctetBody{request}, token);
+            REQUIRE(reply.status == HttpStatus::ok);
+            const auto& answer = reply.body;
+            REQUIRE(!answer.empty());
+            REQUIRE(answer[0] == 0);
+
+            // The page says of each account what its plain members say
+            // (whatever the bytes of the file are, and before any are
+            // written into it).
+            auto response = f.read(schema, compiled, answer);
+            CHECK(!hasErrors(response));
+            const auto& connection = at(response, {"data", list.field});
+            auto        edges      = at(connection, {"edges"}).as_array();
+            REQUIRE(edges != nullptr);
+            CHECK(edges->size() <= c.first);
+            for (const auto& edge : *edges)
+            {
+               const auto& node = at(edge, {"node"});
+               if (listed.size() < expected.size())
+                  sameAccountAs(node, heldOf(expected[listed.size()]), answer);
+               listed.push_back(psio::to_ijson(at(node, {"account"})));
+            }
+            pages.push_back(FilePage{hex(request), hex(answer)});
+
+            const auto& info = at(connection, {"pageInfo"});
+            auto        more = at(info, {"hasNextPage"}).as_bool();
+            REQUIRE(more != nullptr);
+            if (!*more)
+               break;
+            // A page with another after it is full, and says where it ends
+            CHECK(edges->size() == c.first);
+            const auto& end = at(info, {"endCursor"});
+            REQUIRE(end.as_string() != nullptr);
+            REQUIRE(!end.as_string()->empty());
+            after = psio::to_ijson(end);
+            // ... and no read has more pages than it has accounts.
+            REQUIRE(pages.size() <= expected.size());
+         }
+
+         std::vector<std::string> named;
+         for (auto account : expected)
+            named.push_back("\"" + account.str() + "\"");
+         CHECK(listed == named);
+
+         if (writing())
+            c.pages = std::move(pages);
+         else
+         {
+            INFO("the file has no pages for this case: they are made by a run of this test "
+                 "with PSIO_WRITE_FIXTURES=1");
+            REQUIRE(c.pages.has_value());
+            REQUIRE(c.pages->size() == pages.size());
+            for (std::size_t i = 0; i < pages.size(); ++i)
+            {
+               INFO("page " << i + 1);
+               CHECK(pages[i].request == (*c.pages)[i].request);
+               CHECK(pages[i].answer == (*c.pages)[i].answer);
+            }
+         }
       }
    }
 

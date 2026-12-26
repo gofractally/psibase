@@ -1,5 +1,5 @@
 {
- "about": "gofractally/psibase#3275: what the auth-sig query service (auth-sig+1) answers at POST /pql for an account's record, where every key carries `checker`, the id of the code that checks its signatures. A reader is held to these bytes, not to its own reading. Bytes are lower-case hex.",
+ "about": "gofractally/psibase#3275: what the auth-sig query service (auth-sig+1) answers at POST /pql for an account's record, where every key carries `checker`, the id of the code that checks its signatures. A reader is held to these bytes, not to its own reading. `recovery` is what it answers a recovery partner there: the accounts the partner stands for, and those of them that wait for it. Bytes are lower-case hex.",
  "rule": [
   "`query` is the GraphQL text; `request` is what it compiles to against the schema the service publishes at GET /pql-schema (packages/system/AuthSig/schema.bin), as it is POSTed; `answer` is the whole body of the reply",
   "`narrow` is a second pair for the same account: the selection a reader of an account's keys asks, with its own `query`, `request` and `answer`, and what the other rules say of those three they say of both pairs. Its `query` is the text of `QUERY` in rust/psibase/src/checkers.rs and names no account: the account is the variable `$name`, a parameter of the compiled query, whose value follows the query in `request` as the account's number, 8 bytes little-endian (the last 8 bytes of `request`)",
@@ -189,5 +189,212 @@
     "answer": "00ee00000004000000040000000c0000000c00000077000000e20000000c0000000c00000012345678901234563059301306072a8648ce3d020106082a8648ce3d03010703420004b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b20c0000000c00000098a79e4eef215b723059301306072a8648ce3d020106082a8648ce3d03010703420004c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2"
    }
   }
- ]
+ ],
+ "recovery": {
+  "rule": [
+   "this part is a chain of its own: when its queries are asked, what is stored is `records` and nothing of `cases`",
+   "`records` are accounts: `record` as in `cases`, and `recoveryRequests`, the sets of new keys stored for the account while it is frozen, in the order of their ids and in plain members (`signedBy` is the owner key, current or replaced, that signed the request). The ids of an account need not be in a row: a request the partner turned down is gone",
+   "`lists` are the two lists the service answers to a recovery partner: `field` is the field of the query root that is asked and `query` its text, which names no partner. The partner, the size of a page and the place a page starts after are its variables `$partner`, `$first` and `$after`, parameters of the compiled query, whose values follow the query in every `request`",
+   "a case is one whole read of a list, page after page. `partner` and `first` are given with every page; `after` is not given with the first page (not given: it is not null either), and with each later page it is `endCursor` of the page before; the page whose `hasNextPage` is false is the last. `pages` are those requests and their answers, in order",
+   "`accounts` is what the pages of a case list, in their order, which is that of the accounts' numbers: every one of `records` whose `partner` is the case's (`accountsByPartner`), and of those the ones whose `state` is not `normal` (`requestsForPartner`)",
+   "every page is asked with the session of the case's `partner`, signed in to auth-sig: the service answers a partner's lists to that session alone, and what it tells any other is not in this file",
+   "`pages` are written as `request` and `answer` of `cases` are, by the same test and by nothing else; a case without them has not been run yet"
+  ],
+  "records": [
+   {
+    "record": {
+     "account": "heidi",
+     "owner": {
+      "checker": "98a79e4eef215b72",
+      "key": "3059301306072a8648ce3d020106082a8648ce3d0301070342000413131313131313131313131313131313131313131313131313131313131313131414141414141414141414141414141414141414141414141414141414141414",
+      "seq": 1
+     },
+     "active": {
+      "checker": "98a79e4eef215b72",
+      "key": "3059301306072a8648ce3d020106082a8648ce3d0301070342000423232323232323232323232323232323232323232323232323232323232323232424242424242424242424242424242424242424242424242424242424242424",
+      "seq": 2
+     },
+     "partner": "pat",
+     "pauseSeconds": 86400,
+     "freezeSeconds": 604800,
+     "state": "normal",
+     "stateSince": null,
+     "stateUntil": null,
+     "pending": null,
+     "priorOwners": [],
+     "nextRequestId": 1
+    },
+    "recoveryRequests": []
+   },
+   {
+    "record": {
+     "account": "grace",
+     "owner": {
+      "checker": "98a79e4eef215b72",
+      "key": "3059301306072a8648ce3d020106082a8648ce3d0301070342000433333333333333333333333333333333333333333333333333333333333333333434343434343434343434343434343434343434343434343434343434343434",
+      "seq": 1
+     },
+     "active": {
+      "checker": "98a79e4eef215b72",
+      "key": "3059301306072a8648ce3d020106082a8648ce3d0301070342000443434343434343434343434343434343434343434343434343434343434343434444444444444444444444444444444444444444444444444444444444444444",
+      "seq": 2
+     },
+     "partner": "pat",
+     "pauseSeconds": 86400,
+     "freezeSeconds": 604800,
+     "state": "paused",
+     "stateSince": "2099-12-31T00:00:00Z",
+     "stateUntil": "2100-01-01T00:00:00Z",
+     "pending": {
+      "kind": "delays",
+      "owner": null,
+      "active": null,
+      "partner": null,
+      "pauseSeconds": 172800,
+      "freezeSeconds": 1209600,
+      "requested": "2099-12-31T00:00:00Z"
+     },
+     "priorOwners": [],
+     "nextRequestId": 1
+    },
+    "recoveryRequests": []
+   },
+   {
+    "record": {
+     "account": "frank",
+     "owner": {
+      "checker": "98a79e4eef215b72",
+      "key": "3059301306072a8648ce3d020106082a8648ce3d0301070342000453535353535353535353535353535353535353535353535353535353535353535454545454545454545454545454545454545454545454545454545454545454",
+      "seq": 4
+     },
+     "active": {
+      "checker": "98a79e4eef215b72",
+      "key": "3059301306072a8648ce3d020106082a8648ce3d0301070342000463636363636363636363636363636363636363636363636363636363636363636464646464646464646464646464646464646464646464646464646464646464",
+      "seq": 5
+     },
+     "partner": "pat",
+     "pauseSeconds": 86400,
+     "freezeSeconds": 604800,
+     "state": "frozen",
+     "stateSince": "2099-12-30T00:00:00Z",
+     "stateUntil": null,
+     "pending": null,
+     "priorOwners": [
+      {
+       "checker": "98a79e4eef215b72",
+       "key": "3059301306072a8648ce3d020106082a8648ce3d0301070342000473737373737373737373737373737373737373737373737373737373737373737474747474747474747474747474747474747474747474747474747474747474",
+       "seq": 3,
+       "expires": "2100-06-01T00:00:00Z",
+       "paused": false
+      }
+     ],
+     "nextRequestId": 4
+    },
+    "recoveryRequests": [
+     {
+      "id": 1,
+      "owner": {
+       "checker": "98a79e4eef215b72",
+       "key": "3059301306072a8648ce3d020106082a8648ce3d0301070342000483838383838383838383838383838383838383838383838383838383838383838484848484848484848484848484848484848484848484848484848484848484",
+       "seq": 6
+      },
+      "active": {
+       "checker": "98a79e4eef215b72",
+       "key": "3059301306072a8648ce3d020106082a8648ce3d0301070342000493939393939393939393939393939393939393939393939393939393939393939494949494949494949494949494949494949494949494949494949494949494",
+       "seq": 7
+      },
+      "signedBy": {
+       "checker": "98a79e4eef215b72",
+       "key": "3059301306072a8648ce3d020106082a8648ce3d0301070342000453535353535353535353535353535353535353535353535353535353535353535454545454545454545454545454545454545454545454545454545454545454",
+       "seq": 4
+      },
+      "time": "2099-12-30T01:00:00Z"
+     },
+     {
+      "id": 3,
+      "owner": {
+       "checker": "191c49b64864b6ba",
+       "key": "3059301306072a8648ce3d020106082a8648ce3d03010703420004a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4",
+       "seq": 8
+      },
+      "active": {
+       "checker": "191c49b64864b6ba",
+       "key": "3059301306072a8648ce3d020106082a8648ce3d03010703420004b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4",
+       "seq": 9
+      },
+      "signedBy": {
+       "checker": "98a79e4eef215b72",
+       "key": "3059301306072a8648ce3d020106082a8648ce3d0301070342000473737373737373737373737373737373737373737373737373737373737373737474747474747474747474747474747474747474747474747474747474747474",
+       "seq": 3
+      },
+      "time": "2099-12-30T03:00:00Z"
+     }
+    ]
+   }
+  ],
+  "lists": [
+   {
+    "field": "accountsByPartner",
+    "query": "query ($partner: AccountNumber!, $first: Int!, $after: String) { accountsByPartner(partner: $partner, first: $first, after: $after) { edges { node { account owner { checker key seq } active { checker key seq } partner pauseSeconds freezeSeconds state stateSince stateUntil pending { kind owner { checker key seq } active { checker key seq } partner pauseSeconds freezeSeconds requested } priorOwners { checker key seq expires paused } nextRequestId recoveryRequests { id owner { checker key seq } active { checker key seq } time } } } pageInfo { hasNextPage endCursor } } }",
+    "cases": [
+     {
+      "name": "every account of the partner, on one page",
+      "partner": "pat",
+      "first": 10,
+      "accounts": [
+       "heidi",
+       "grace",
+       "frank"
+      ]
+     },
+     {
+      "name": "the same accounts, two to a page",
+      "partner": "pat",
+      "first": 2,
+      "accounts": [
+       "heidi",
+       "grace",
+       "frank"
+      ]
+     },
+     {
+      "name": "a partner of no account",
+      "partner": "olive",
+      "first": 10,
+      "accounts": []
+     }
+    ]
+   },
+   {
+    "field": "requestsForPartner",
+    "query": "query ($partner: AccountNumber!, $first: Int!, $after: String) { requestsForPartner(partner: $partner, first: $first, after: $after) { edges { node { account owner { checker key seq } active { checker key seq } partner pauseSeconds freezeSeconds state stateSince stateUntil pending { kind owner { checker key seq } active { checker key seq } partner pauseSeconds freezeSeconds requested } priorOwners { checker key seq expires paused } nextRequestId recoveryRequests { id owner { checker key seq } active { checker key seq } time } } } pageInfo { hasNextPage endCursor } } }",
+    "cases": [
+     {
+      "name": "the accounts that wait for the partner: one paused, one frozen with two sets of new keys",
+      "partner": "pat",
+      "first": 10,
+      "accounts": [
+       "grace",
+       "frank"
+      ]
+     },
+     {
+      "name": "the same accounts, one to a page",
+      "partner": "pat",
+      "first": 1,
+      "accounts": [
+       "grace",
+       "frank"
+      ]
+     },
+     {
+      "name": "nothing waits for the partner",
+      "partner": "olive",
+      "first": 10,
+      "accounts": []
+     }
+    ]
+   }
+  ]
+ }
 }
