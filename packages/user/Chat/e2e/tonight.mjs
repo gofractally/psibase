@@ -18,24 +18,30 @@
 // pressed, and EVERY PASSKEY PROMPT is counted per person. What is expected of the prompts is one `create` at the
 // vault for each sign-up; whatever else was asked is printed, and a refused one is a FAIL.
 //
-// NEEDS: the chain's HTTPS port; PSIBASE_HOST (the network's host name) and PSIBASE_CA (the directory of the CA
-// that signed the node's certificate: Chromium pins `<host>.pem` of it); the Chat package INSTALLED (`psibase
-// install Chat`: it is in no default set) and so listed in the App Store; the host's sign-up open with TWO
+// NEEDS: the chain's HTTPS port; PSIBASE_HOST (the network's host name) and PSIBASE_CA (the directory that holds
+// ca.pem, the CA that signed the node's certificate: Chromium pins the key the node presents, once it is checked
+// against that CA; the node is reached at this machine); the Chat package INSTALLED and so listed in the App Store
+// (where the set a chain was booted with lacks it: `psibase install Chat`); the host's sign-up open with TWO
 // invitations for each size walked (four for a run of both sizes); names are new each run (a letter, five letters,
-// two digits: a free name has a digit).
+// two digits: a free name has a digit). In WebKit: a chain whose name is lvh.me-shaped, never *.localhost (Home
+// ui/e2e/figures.mjs says why), and, where no name server is to be asked for that name, WALK_PROXY.
 //
 //   PSIBASE_HOST=<host> PSIBASE_CA=<the CA's directory> [WALK_BROWSER=webkit] [VIEW=1280x800] [SHOTS=<dir>]
 //   [PLAYWRIGHT_CORE=<a directory that holds node_modules/playwright-core>] [CHROME=<Chromium's executable>]
+//   [WALK_PROXY=http://127.0.0.1:<port>: in WebKit, a proxy that takes the chain's names to the node]
 //       node packages/user/Chat/e2e/tonight.mjs <https-port>
 //
-// NOT RUN BY ITS WRITER (no chain was to be started): written from the pages' sources and from the walks it is
-// modelled on (Supervisor ui/e2e/two-accounts.mjs, Home ui/e2e/safari-walk.mjs). Where a page of Home or of the
-// App Store is not what those sources say, the step that meets it fails with what the page shows.
-import { execFileSync, spawnSync } from "node:child_process";
+// WHAT HAS BEEN RUN: in Chromium and in Playwright's WebKit (there on an lvh.me-shaped name, with WALK_PROXY), at
+// both sizes, on a production-mode chain made for the run (11 steps at each size). NOT RUN: in Safari itself. It
+// was written from the pages' sources and from the walks it is modelled on (Supervisor ui/e2e/two-accounts.mjs,
+// Home ui/e2e/safari-walk.mjs): where a page of Home or of the App Store is not what those sources say, the step
+// that meets it fails with what the page shows.
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { createRequire } from "node:module";
+import tls from "node:tls";
 import { fileURLToPath } from "node:url";
 
 import { firstContact } from "../../Supervisor/ui/e2e/first-contact.mjs";
@@ -128,14 +134,24 @@ const shot = async (p, name) => {
 if (ENGINE === "webkit") browser = await pw.webkit.launch({ headless: true });
 else {
     const exe = process.env.CHROME ?? path.join(process.env.HOME, "Library/Caches/ms-playwright/chromium-1255/chrome-mac-arm64", "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing");
-    // (The node's own certificate is pinned: the leaf the CA signed.)
-    const key = execFileSync("openssl", ["x509", "-in", path.join(ca, `${host}.pem`), "-pubkey", "-noout"]);
-    const der = execFileSync("openssl", ["pkey", "-pubin", "-outform", "der"], { input: key });
+    // (The node's own certificate is pinned: the key the node itself presents, first CHECKED AGAINST THE CA here, as
+    // two-accounts.mjs has it. The CA's folder need not hold the host's certificate: a run that makes it elsewhere does.)
+    const der = await new Promise((resolve, reject) => {
+        const socket = tls.connect({ host: "127.0.0.1", port: Number(port), servername: `home.${host}`, ca: fs.readFileSync(path.join(ca, "ca.pem")) }, () => {
+            const key = socket.getPeerX509Certificate().publicKey.export({ type: "spki", format: "der" });
+            socket.end();
+            resolve(key);
+        });
+        socket.on("error", (e) => reject(new Error(`the node's certificate is not of the CA in ${ca} for home.${host}: ${e.message}`)));
+    });
     browser = await pw.chromium.launch({ executablePath: exe, headless: true, args: [`--ignore-certificate-errors-spki-list=${createHash("sha256").update(der).digest("base64")}`, "--disable-features=LocalNetworkAccessChecks"] });
 }
+// (WALK_PROXY, in WebKit: where no name server is to be asked for the chain's names, a proxy on this machine that
+// takes the browser's connections to them to the node. The browser's own TLS goes through it untouched.)
+const proxied = process.env.WALK_PROXY ? { proxy: { server: process.env.WALK_PROXY } } : {};
 /** A person: a browser profile of their own, their own passkey device, one tab. */
 const person = async (label, name) => {
-    const context = await browser.newContext(ENGINE === "webkit" ? { ignoreHTTPSErrors: true, viewport: { width: W, height: H } } : { viewport: { width: W, height: H } });
+    const context = await browser.newContext(ENGINE === "webkit" ? { ignoreHTTPSErrors: true, viewport: { width: W, height: H }, ...proxied } : { viewport: { width: W, height: H } });
     await firstContact(context, ENGINE);
     const soft = await softPasskeys(context, { prf: true });
     const p = { label, name, context, soft, opened: undefined, page: undefined, questions: [], pushes: [] };

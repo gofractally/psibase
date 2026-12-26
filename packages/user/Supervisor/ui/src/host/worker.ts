@@ -32,6 +32,8 @@ const connect = serveHost(
             refused: services.refused,
             outside: services.outside,
             appKeys: services.appKeys,
+            // (A worker's own refused making collects only the worker: the memories in the way are its pages'.)
+            makeRoom: services.makeRoom,
             log: (line) => console.debug(`client host (worker): ${line}`),
         });
         // WHAT THIS WORKER ASKS A NODE FOR PROOFS WITH (./signed-page.ts): it sends the request itself, as its user, with
@@ -40,7 +42,7 @@ const connect = serveHost(
         setProofsPage(workerProofs({ user: hello.user, chain: hello.chain, store: browserSigned(), token: services.token, url: sibling("transact", "/tx_proof") }));
         return new ClientHost(deps);
     },
-    // Granted exactly when the frame that holds it is gone.
+    // Granted when the frame that holds it gave it up, or is gone, or its document is kept by the browser (remote.ts, the top).
     (lock, run) => void navigator.locks.request(lock, async () => run()),
     undefined,
     // WHOSE THE TOKEN IS, as the node says of any request that carries it (`/common/whoami`, at this origin's own
@@ -62,8 +64,9 @@ const connect = serveHost(
             return undefined;
         }
     },
-    // No frame is on this host any more (remote.ts `lastGone`): the worker ends, and every plugin instance with it.
-    // The account entered again is another worker of the same name.
+    // No frame is on this host any more AND EACH LEFT BY ITS OWN WORD (remote.ts `lastGone`): the worker ends, and
+    // every plugin instance with it. The account entered again is another worker of the same name. (Where a frame
+    // went with no word, the worker lives on, with nothing of its user in it, until the browser ends it.)
     () => self.close(),
 );
 

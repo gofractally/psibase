@@ -848,6 +848,18 @@
                 font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace;
             }
 
+            /*
+             * ON THE PAGE ITSELF (no dock around it) these are a simple form's fields, 16px at every width: a
+             * phone's browser zooms the whole page in when a field whose text is smaller takes the caret. The key's
+             * box keeps its own face and line height. (In the dock's frame, further down, the sizes are the dock's.)
+             */
+            #signin:not([data-layout="dock"]) .si-input,
+            #signin:not([data-layout="dock"]) .si-input:focus,
+            #signin:not([data-layout="dock"]) textarea.si-textarea,
+            #signin:not([data-layout="dock"]) textarea.si-textarea:focus {
+                font-size: 16px;
+            }
+
             #signin #mg-body {
                 display: grid;
                 grid-template-columns: minmax(0, 1fr);
@@ -1025,52 +1037,6 @@
             /* (In Home's frame there is no card: the foot has the page's own ground.) */
             #signin[data-layout="dock"]:has(#view-manage:not([hidden])) .si-foot {
                 background: var(--si-bg);
-            }
-
-            #signin .si-kept {
-                margin-top: 22px;
-                padding: 16px 0 14px;
-                border-top: 1px solid var(--si-card-border);
-                text-align: left;
-            }
-
-            #signin .si-kept > .si-link {
-                min-height: 44px;
-                color: var(--si-danger);
-                font-size: 15px;
-            }
-
-            #signin .si-kept-line {
-                margin: 2px 0 0;
-                font-size: 13px;
-                line-height: 1.45;
-                color: var(--si-muted);
-            }
-
-            #signin .si-kept-ask {
-                margin-top: 12px;
-                display: flex;
-                flex-wrap: wrap;
-                align-items: center;
-                gap: 10px 14px;
-                font-size: 15px;
-            }
-
-            #signin .si-kept-ask > span {
-                flex: 1 1 100%;
-            }
-
-            #signin .si-kept-ask .si-btn.si-erase {
-                width: auto;
-                min-height: 44px;
-                padding: 0 22px;
-                color: #fff;
-                background: #c0392b;
-                border-color: transparent;
-            }
-
-            #signin .si-kept-ask .si-link {
-                min-height: 44px;
             }
 
             #signin .si-link {
@@ -1270,6 +1236,17 @@
                 }
             }
 
+            /*
+             * A touch screen wider than that (a phone on its side): the fields as at 759px or less, since a phone's
+             * browser zooms the whole page in when a field whose text is under 16px takes the caret. A desk with a
+             * mouse keeps the smaller size.
+             */
+            @media (pointer: coarse) {
+                #signin[data-layout="dock"] .si-input {
+                    font-size: 17px;
+                }
+            }
+
             @media (prefers-reduced-motion: reduce) {
                 * {
                     animation: none !important;
@@ -1344,6 +1321,7 @@
                                 autocorrect="off"
                                 spellcheck="false"
                                 maxlength="24"
+                                enterkeyhint="go"
                             />
                         </div>
                     <button class="si-btn si-primary" id="btn-create" type="submit">
@@ -1443,18 +1421,6 @@
                     <p class="si-notice" id="mg-notice" hidden></p>
                     <div id="mg-body"></div>
                     <p class="si-below" id="mg-below"></p>
-                    <!-- What the apps saved on this device stays when the person signs out; erasing it is asked for
-                         here, and is done only after a second press (src/sign-in/erase-kept.ts). -->
-                    <div class="si-kept" id="mg-kept">
-                        <button class="si-link" id="btn-erase" type="button">Erase what this browser kept</button>
-                        <p class="si-kept-line" id="erase-line">Contacts, approvals and other things apps saved on this device. This cannot be undone.</p>
-                        <div class="si-kept-ask" id="erase-confirm" hidden>
-                            <span id="erase-ask">Erase it for every account in this browser?</span>
-                            <button class="si-btn si-erase" id="btn-erase-yes" type="button">Erase</button>
-                            <button class="si-link" id="btn-erase-no" type="button">Cancel</button>
-                        </div>
-                        <p class="si-kept-line" id="erase-said" role="status" hidden></p>
-                    </div>
                 </div>
 
                 <!-- Working view -->

@@ -685,12 +685,174 @@ plugin when a role is used (`render`, `working-on`, `level` and `wrap` of
 the roles hook): the plugin that is asked adds nothing to a transaction
 and nothing is pushed for it; only what the bottom layer signs is sent.
 
+## 15. A call that this device cannot sign — there
+
+gofractally/psibase#2905. Your plugin's `submit` reaches the signing step
+and the account's vault will not sign on this device: it is LOCKED, or it
+keeps NO KEY THE NETWORK TAKES for the account (none, or one from before
+the key was replaced on another device).
+
+**What your page gets, in the dock and on your own host alike:**
+
+```ts
+try {
+    await plugin.call("send", args);
+} catch (e) {
+    // e.source === "host", e.code === "key-needed"
+    // e.message: "Not sent. Use your passkey for <account> on this device, then do it again."
+    show(e.message);        // as any failure; keep the person's draft
+}
+```
+
+The answer is the host's own, WHATEVER YOUR PLUGIN MADE OF THE REFUSAL (a
+plugin that answers its page as done is not overruled). Nothing was sent
+and NOTHING IS SENT AGAIN BY ANYBODY: when the device signs again, the
+person's own press does it again. Your page does nothing else for it: it
+builds no address, reads nothing out of the sentence, and is not told what
+happens next. The supervisor's sentence for plugins (`needs-user: ...`)
+no longer reaches a person on this road.
+
+**In the dock, Home takes the person to their passkey and back.** AFTER
+your page was answered, the supervisor's host tells the dock (and no page)
+on your page's channel: `dock-key-needed`, with which of the two it was and
+no account. While somebody is signed in, this device's supervisor is
+entered as that account, and YOUR APP IS IN FRONT:
+
+- ONCE FOR AN ACCOUNT IN A TAB, with nobody pressing: the tab goes to the
+  network's sign-in page, which has the vault unlocked or the account
+  logged in to again with its passkey, and comes back to the dock's own
+  address: the same app at the same path, every frame loaded anew.
+- AFTER THAT: nobody is taken anywhere. The dock's note is over your app
+  ("Your vault is locked on this device." / "This device has no key for
+  <account>.") with ONE press, "Use your passkey", which makes the same
+  round. Your page under it is not drawn and takes no press.
+- "Once" starts again for an account only when the supervisor's host says
+  that this device SIGNED a transaction the person made in a page the dock
+  carries, while that account is the one signed in. The host says so for
+  every such transaction and keeps no count: "once" is held by the dock,
+  in each tab.
+
+**On your own host nobody leads.** The same answer; no word is said to
+anybody. (An app is used in the dock, gofractally/psibase#2892.)
+
+### Before, after, and what a hostile app, site or link can do with it
+
+BEFORE. The frame that signs posted `PSIBASE_SIGN_IN_REQUIRED` to its
+parent window with target "*", with the vault's request (`enter`) where it
+had one. On the client-plugin channel nobody heard it; in the dock it
+landed on Home's page, which took nothing from it. The page showed
+"needs-user: ..." and the person had to find their passkey alone.
+
+AFTER. A refused submit posts NOTHING to the parent window; the vault's
+request goes with the failure's mark to the host, and from there only on
+the dock's channel. (The legacy `sign`, the vault's other calls and the
+node's "no session" still post the old message, and the old `Supervisor`
+class of common-lib still hears it at the top of an app's own host: they
+leave with the old plugins, gofractally/psibase#2585.)
+
+So an app's call can now set off A MOVE OF THE TAB BY THE TRUSTED DOCK.
+Three questions, each held by a test with a planted fault:
+
+a. **Straight from the app's call, or only after a press in the dock?**
+   By itself ONCE for an account in a tab, and only while somebody is
+   signed in, the dock's two keepers agree, and that app is in front.
+   After that only by the press in the dock's own note. An app behind
+   another takes nobody anywhere and puts nothing over anything.
+   (`Home/ui/src/key-round.test.ts`, groups "THE RULE" and "a.")
+b. **How often can an app set it off?** Once for an account in a tab. The
+   tab keeps EVERY account it was taken for (a list), and an account's
+   mark is let go ONLY by the host's word that a transaction was signed on
+   this device while that account is the one signed in, so a second move
+   with nobody pressing costs the person's passkey and a signed
+   transaction in between. A refused or abandoned round never buys
+   another; nor does a page load, another app coming to the front,
+   another account signed in to in between (taken for A, then for B, then
+   A again: the note, and no move), another account signing (that lets go
+   its own mark and no other), or anything a page says. The mark is the
+   account's, not the app's: a second app does not get a "once" of its
+   own. A tab that can keep nothing, or that holds something under the
+   mark's name that is no such list and cannot be overwritten, is never
+   taken without a press. The host keeps no count of what it said: it
+   serves every tab, and says "signed" for every transaction the person
+   made in a page the dock carries (never for one sent in the background,
+   never to a page the dock does not carry, never where the vault
+   refused). (`key-round.test.ts`, groups "THE MARK OF `ONCE`" and "b.";
+   what says "signed":
+   `Supervisor/ui/src/host/host-key-needed.test.ts`, the last group.)
+c. **What does the app's waiting call get?** It was answered `key-needed`
+   BEFORE anybody is moved; the round is a top-level move, every frame is
+   loaded anew, and no transaction of that call is kept anywhere to be
+   sent later. (`host-key-needed.test.ts`: "THEN the dock is told" and
+   "NOTHING IS SENT AGAIN BY ITSELF".)
+
+And by who is hostile:
+
+- A HOSTILE APP IN THE DOCK cannot say the word: the dock takes it only
+  from the frame the dock itself made, by its window at the supervisor's
+  origin, and what a page asks in those words is carried to nobody
+  (`key-round.test.ts`, "WHO IS HEARD"; `Home/ui/src/carry.test.ts`). It can
+  CAUSE the word only by a call of its own plugin that reaches a signature
+  the vault refuses: only on a device that truly cannot sign for the
+  dock's account, and a call the dock asks by itself never reaches one
+  (section 14). Then, in front, it can cost the person one move to the
+  network's own sign-in page per account per tab. It learns nothing by
+  it and chooses nothing: the round names no app, the place to come back
+  to is the dock's own address with nothing of the word in it, the cause
+  goes on only as one of the supervisor's two words (`why`: "locked" or
+  "no-key"; the sign-in page then acts on it however long ago the call
+  failed, gofractally/psibase#3359), and the vault's request goes on only
+  in the form of one, to be read by the vault's own page as before.
+- A HOSTILE SITE (a page at its own address, framing the supervisor) is
+  led by nobody and told nothing. It no longer receives the vault's
+  request from a refused submit.
+- A HOSTILE LINK into Home with an app in front (`/@<app>/<path>`) can at
+  most make that app's page do what it does when loaded; if that reaches a
+  refused signature, the cost is the same one move to the network's own
+  sign-in page, which a plain link to that page can already cause. The
+  link chooses nothing of where the person comes back to beyond the place
+  in Home it already named.
+
+### What this does not do
+
+1. Before the first refusal nobody knows: the control is enabled and
+   fails once. (Asking the vault "would you sign as this account now"
+   without signing is a new request of the vault.)
+2. What the person had typed is gone after the round, unless your app
+   keeps its own draft.
+3. The terminal page in the dock: its channel is not one the dock leads
+   for; the same answer, no word.
+4. A send in a role (the dock sends it, for the account acted as) was not
+   read for this piece: nothing here is claimed of it.
+5. A browser that keeps the supervisor frame's storage apart from the
+   sign-in page's: the frame's note for that page may not be seen there.
+   The dock's round does not need it: it says the cause in its address,
+   and the sign-in page takes the account from its own record, and from
+   the frame's note only where it has none
+   (`Supervisor/ui/src/sign-in/key-again.ts`). An app's page in a tab of
+   its own still does.
+6. An app's page at its own address still draws and acts where the app has
+   not handed its address to Home (gofractally/psibase#2892).
+7. A LIVE QUERY that sends a transaction of its own has no one answer to
+   wait for: it ends in its plugin's words as before, and nobody is led.
+8. What the person does in the dock's OWN UI (a call the dock makes on its
+   own channel with their press behind it, section 14) is answered
+   `key-needed` like any call; the dock does not lead for its own.
+9. The other places that find the vault locked (sealing, an app's own
+   keys, a key ask, a question about a background transaction) give their
+   words and no lead.
+10. The tab's list of accounts it was taken for holds 16. A tab taken for
+    a seventeenth lets the oldest go, and that account could then be taken
+    once more with nobody pressing and nothing signed: only after sixteen
+    other accounts were each signed in to and taken in the same tab.
+
 ## Rules that do not change
 
 - A plugin that is only asked something (the dock's own questions, and the
   roles hook's) has nothing signed, no key of the person's used, no outside
   host reached and nobody shown anything: it may only read (section 14).
 - A page reaches its own app's plugin and no other.
+- What this device could not sign is sent again by nobody: the person does
+  it again; and only the dock takes anybody to their passkey (section 15).
 - No page of an app holds a token or sets a session.
 - Nobody but the owning app asks about its actions: the dock shows whose
   page is speaking and switches; it never draws the question.

@@ -2,15 +2,37 @@
 // passkeys, the steps a visitor takes through sign-up and log-in, and what
 // the chain and the browser say afterwards. Lifted from sign-in-flow.mjs.
 //
-// A script that uses this is run from a directory that holds it, the script
-// and signup-steps.mjs:
+// A script that uses this is run from a directory that holds it, the script,
+// signup-steps.mjs, open-lines.mjs and request-record.mjs:
 //   PSIBASE_HOST=<host> NODE_EXTRA_CA_CERTS=~/.psibase-dev-ca/ca.pem node <script>.mjs <port>
-import { chromium } from "playwright-core";
+//
+// WHAT EVERY WALK ON THIS PRINTS OF ITS REQUESTS (request-record.mjs, which says what a line holds): where a step
+// fails, and at the walk's end (`done`), for every window a line of counts, the requests that were asked and not
+// answered, the workers' own scripts (whose end no walk is told: they are counted apart), and the last that failed.
+//
+// WRONG_AT_STEP=<n>: THE WRONG-EXPECTATION LINE. The walk's n-th step is run as it is, and where it held the walk
+// then expects that it did not: the step fails there, and the walk ends as a failure ends it. It shows what a
+// failure records (the list above, the frames, the picture, the text) on a walk that is otherwise green.
+//
+// THE BROWSER LIBRARY: PLAYWRIGHT_CORE names a directory that holds node_modules/playwright-core, as signed-log.mjs
+// takes it. Where it is not set the library is looked for from where THIS FILE stands (a directory that holds this
+// file and node_modules/playwright-core, or one above it), as an import by name finds it.
+//
+// A NODE WHOSE CERTIFICATE IS OF A CA THAT IS IN NO KEYCHAIN: PSIBASE_CA names that CA's DIRECTORY (the one that
+// holds ca.pem), as signed-log.mjs takes it, and production-signed-log.mjs can then run a script that uses this as
+// its WALK. Without PSIBASE_CA the browser is started as before and trusts what the machine trusts.
 import { openLines } from "./open-lines.mjs";
+import { OWN_PATH, requestRecord } from "./request-record.mjs";
 import { HOW, NAME_FORM, S, T, carryOn as carry, equip, openVault, promptedAt, visible } from "./signup-steps.mjs";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
+import https from "node:https";
+import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
+import tls from "node:tls";
+
+const { chromium } = createRequire(process.env.PLAYWRIGHT_CORE ? path.join(process.env.PLAYWRIGHT_CORE, "/") : import.meta.url)("playwright-core");
 
 // (The kinds of an account's name: the tree's own file, which asks the tree's account coder. Run from a flat copy,
 // names.mjs is beside this AS A LINK to the tree's packages/user/Tokens/ui/e2e/names.mjs, not a copy.)
@@ -79,12 +101,19 @@ if (!/^\d+$/.test(port ?? "")) {
     console.error("usage: the first argument is the port of the chain under test (there is no default)");
     process.exit(2);
 }
+/** The step after which the walk expects, wrongly, that it did not hold (WRONG_AT_STEP); undefined: none. */
+const wrongAt = process.env.WRONG_AT_STEP === undefined ? undefined : Number(process.env.WRONG_AT_STEP);
+if (wrongAt !== undefined && !(Number.isInteger(wrongAt) && wrongAt >= 1)) {
+    console.error(`signin-lib.mjs: WRONG_AT_STEP is ${JSON.stringify(process.env.WRONG_AT_STEP)}: it is the number of the step at which the walk's wrong expectation is made, 1 or more. Nothing was started.`);
+    process.exit(2);
+}
 // The app the visitor is on their way to, and the network's wallet (which
 // is entered as whoever is signed in, without asking).
 export const app = process.env.APP ?? "profiles";
 export const wallet = process.env.WALLET ?? "tokens";
 // The network's host name: each test network has its own (PSIBASE_HOST).
-export const root = `${process.env.PSIBASE_HOST ?? "psibase.localhost"}:${port}`;
+const host = process.env.PSIBASE_HOST ?? "psibase.localhost";
+export const root = `${host}:${port}`;
 export const SIGN_IN = `${S}://supervisor.${root}/sign-in.html`;
 export const shots = process.env.SHOTS ?? "/tmp/sign-in-flow-shots";
 fs.mkdirSync(shots, { recursive: true });
@@ -95,7 +124,116 @@ export const exe =
         "Library/Caches/ms-playwright/chromium-1255/chrome-mac-arm64",
         "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
     );
-export const browser = await chromium.launch({ executablePath: exe, headless: true });
+// PSIBASE_CA, as signed-log.mjs does it: the node's own certificate is asked of the node and CHECKED AGAINST THAT CA
+// here (Node's TLS: a certificate the CA did not sign ends the run before a browser is started); the browser is then
+// told that certificate's public key, and that every name under the network's is this machine and no other name is
+// anywhere.
+const pinned = async () => {
+    const dir = process.env.PSIBASE_CA;
+    if (!dir) return [];
+    const ca = path.join(dir, "ca.pem");
+    if (!fs.existsSync(ca) || !fs.statSync(ca).isFile()) throw new Error(`PSIBASE_CA is ${dir}, and there is no certificate at ${ca}: PSIBASE_CA names the DIRECTORY of the certificate authority (the one that holds ca.pem), not a file`);
+    const der = await new Promise((resolve, reject) => {
+        const socket = tls.connect({ host: "127.0.0.1", port: Number(port), servername: `supervisor.${host}`, ca: fs.readFileSync(ca) }, () => {
+            const key = socket.getPeerX509Certificate().publicKey.export({ type: "spki", format: "der" });
+            socket.end();
+            resolve(key);
+        });
+        socket.on("error", (e) => reject(new Error(`the node's certificate is not of the CA ${ca} for supervisor.${host}: ${e.message}`)));
+    });
+    return [`--ignore-certificate-errors-spki-list=${createHash("sha256").update(der).digest("base64")}`, `--host-resolver-rules=MAP ${host} 127.0.0.1, MAP *.${host} 127.0.0.1, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1`];
+};
+const pins = await pinned().catch((e) => {
+    console.error(`signin-lib.mjs: ${String(e?.message ?? e).split("\n")[0].slice(0, 300)}. Nothing was started.`);
+    process.exit(2);
+});
+// (With a pinned certificate the browser is started as signed-log.mjs starts it; without one, as before.)
+export const browser = await chromium.launch({ executablePath: exe, headless: true, ...(pins.length ? { args: ["--disable-features=LocalNetworkAccessChecks", ...pins] } : {}) });
+
+// ------------------------------------------- what the windows asked for and were not answered
+//
+// THE RECORD (request-record.mjs). Playwright tells it of every request of a window: that it was made, its status
+// line, its end, its failure. A session of the walk's own to each tab tells it what the browser's network record has
+// of the same requests (`browserSays`). A tab's first requests can be over before that session is there: they are
+// listed without the browser's part, and their lines say so. And each tab tells it of the workers it starts
+// (`workersSaid`): the request for a worker's own script is never said to have ended, and is not a stall.
+//
+// THE WALK'S OWN REQUEST (the record says when one is due, and how many there may be): a GET for OWN_PATH to the host
+// of a request that has had no status for twenty seconds, ON A CONNECTION OF ITS OWN: Node's https with no agent, so
+// none of the browser's connections and none kept from before. Only over https and only to the chain under test (the
+// record's `ours`), with no cookie and nothing of a page's. It waits OWN_WAIT_MS for a status line at most, and
+// holds no process open.
+const OWN_WAIT_MS = 10000;
+const ownAsk = (to) =>
+    new Promise((resolve) => {
+        const name = to.slice(0, to.lastIndexOf(":"));
+        const ca = process.env.PSIBASE_CA ? fs.readFileSync(path.join(process.env.PSIBASE_CA, "ca.pem")) : undefined;
+        // (Where the browser was told that every name of the network is this machine, the walk's own request goes there too.)
+        const request = https.request({ host: pins.length ? "127.0.0.1" : name, port: Number(port), servername: name, path: OWN_PATH, method: "GET", headers: { Host: to, Connection: "close" }, agent: false, timeout: OWN_WAIT_MS, ...(ca ? { ca } : {}) }, (answer) => {
+            answer.resume();
+            resolve({ status: answer.statusCode });
+        });
+        request.on("socket", (socket) => socket.unref());
+        request.on("timeout", () => request.destroy(Object.assign(new Error("no answer"), { code: `no status line in ${OWN_WAIT_MS} ms` })));
+        request.on("error", (e) => resolve({ error: String(e.code ?? e.message) }));
+        request.end();
+    });
+const asks = requestRecord({ ...(S === "https" ? { ask: ownAsk } : {}), ours: (to) => to === root || to.endsWith(`.${root}`) });
+/** The record is a look: nothing it is told ends a walk. */
+const fed =
+    (tell) =>
+    (...said) => {
+        try {
+            tell(...said);
+        } catch {
+            // (Said of a tab that is gone, or in a shape the record does not take.)
+        }
+    };
+/**
+ * Whether the frame that made the request `r` is still there, to be asked when a line of the request is printed:
+ * "attached", "moved" (attached, at another address than it asked from) or "gone". A document's own request moves
+ * its frame by being answered: that is not said of it. Nothing where the request has no frame. (A WORKER'S REQUEST
+ * HAS ONE, as the browser library gives it: a frame its worker was started under. So a worker's own script is not
+ * known by having no frame: the tab says which workers it started, `workersSaid`.)
+ */
+const askerOf = (r) => {
+    let frame;
+    try {
+        frame = r.frame();
+    } catch {
+        return undefined;
+    }
+    const from = frame.url();
+    const moves = r.isNavigationRequest();
+    return () => (frame.isDetached() ? "gone" : moves || frame.url() === from ? "attached" : "moved");
+};
+/** What the record takes of the browser's account of a response. Of its headers: the Content-Length, as a number, and no other. */
+const headOf = (response) => {
+    const length = Object.entries(response.headers ?? {}).find(([name]) => name.toLowerCase() === "content-length")?.[1];
+    const ms = (value) => (typeof value === "number" && value >= 0 ? Math.round(value) : undefined);
+    return { status: response.status, protocol: response.protocol, connectionId: response.connectionId, connectionReused: response.connectionReused, length: /^\d+$/.test(String(length ?? "")) ? Number(length) : undefined, began: response.timing?.requestTime, sent: ms(response.timing?.sendEnd), headers: ms(response.timing?.receiveHeadersEnd) };
+};
+/**
+ * `tab` tells the window's record `seen` of every worker it starts, by the address of the worker's own script: the
+ * request for that script is one whose end the walk is never told (request-record.mjs, its head).
+ */
+const workersSaid = (tab, seen) => void tab.on("worker", fed((worker) => seen.worker(worker.url())));
+/** A session of the walk's own to `tab`, over which the browser tells the window's record `seen` of the tab's requests. Where the tab is gone before the session is made, the record goes without. */
+const browserSays = async (context, tab, seen) => {
+    try {
+        const session = await context.newCDPSession(tab);
+        session.on("Network.requestWillBeSent", fed((e) => seen.sent(e.requestId, { method: e.request.method, url: e.request.url, stamp: e.timestamp })));
+        // (Of this event the request's id is taken, and nothing else: it carries the request's headers.)
+        session.on("Network.requestWillBeSentExtraInfo", fed((e) => seen.left(e.requestId)));
+        session.on("Network.responseReceived", fed((e) => seen.head(e.requestId, headOf(e.response))));
+        session.on("Network.dataReceived", fed((e) => seen.data(e.requestId, { decoded: e.dataLength, encoded: e.encodedDataLength })));
+        session.on("Network.loadingFinished", fed((e) => seen.ended(e.requestId)));
+        session.on("Network.loadingFailed", fed((e) => seen.ended(e.requestId)));
+        await session.send("Network.enable");
+    } catch {
+        // (The tab went as it came.)
+    }
+};
 
 export const people = [];
 /** One visitor: a browser profile, one page, and the passkeys of one device. */
@@ -117,11 +255,19 @@ export const person = async (label, hasPrf, { userAgent } = {}) => {
     const page = await context.newPage();
     const log = [];
     const visited = [];
-    // What has been asked and not answered: when a page stops responding, this is what it waits for.
-    const unanswered = new Map();
-    context.on("request", (r) => unanswered.set(r, { at: Date.now(), what: `${r.method()} ${r.resourceType()} ${r.url().slice(0, 140)}` }));
-    context.on("requestfinished", (r) => unanswered.delete(r));
-    context.on("requestfailed", (r) => unanswered.delete(r));
+    // What has been asked and not answered: when a page stops responding, this is what it waits for. (The window's
+    // record, request-record.mjs: `held()` gives a step its window's own unanswered requests.)
+    const unanswered = asks.window(windowOf({ label }));
+    context.on("request", fed((r) => unanswered.asked(r, { method: r.method(), kind: r.resourceType(), url: r.url(), asker: askerOf(r) })));
+    context.on("response", fed((answer) => unanswered.status(answer.request(), answer.status())));
+    context.on("requestfinished", fed((r) => unanswered.finished(r)));
+    context.on("requestfailed", fed((r) => unanswered.failed(r, r.failure()?.errorText ?? "no reason given")));
+    context.on("page", (tab) => {
+        workersSaid(tab, unanswered);
+        void browserSays(context, tab, unanswered);
+    });
+    workersSaid(page, unanswered);
+    await browserSays(context, page, unanswered);
     const { cdp, authenticatorId } = await equip({ context, log, visited }, page, hasPrf);
     const one = { context, page, log, visited, unanswered, cdp, label, authenticatorId, hasPrf };
     people.push(one);
@@ -140,24 +286,40 @@ export const snap = async (p, name, { fullPage = true } = {}) => {
     await p.page.screenshot({ path: file, fullPage }).catch(() => {});
     return file;
 };
+// THE WINDOW A STEP STANDS IN. A step is started with one visitor and may go on in another's window (a second
+// browser of the same person, a visitor made inside the step): it says so as it goes (`goesOnIn`), and WHAT A FAILURE
+// RECORDS (the address, the frames, the picture, the text, the end of the log) IS OF THAT WINDOW, not of the one the
+// step was started with: a record of a window nothing was waited for in says nothing of the failure.
+let hand;
+/** The step goes on in `p`'s window from here. Gives `p`. */
+export const goesOnIn = (p) => (hand = p);
+/** What a window is called in a failure's lines. */
+const windowOf = (p) => (p.label ? `${p.label}'s window` : "the step's window");
 export const step = async (p, label, fn) => {
     p.log.length = 0;
     p.visited.length = 0;
+    hand = p;
     try {
         const out = await fn(p.page);
+        // THE WRONG-EXPECTATION LINE (WRONG_AT_STEP, at the top of this file): the step held, and the walk expects here that it did not.
+        if (results.length + 1 === wrongAt) throw new Error(`THE WRONG-EXPECTATION LINE (WRONG_AT_STEP=${wrongAt}): the step held, and the walk expects here that it did not; what follows is what a failure records`);
         results.push(true);
         console.log(`ok   ${label}${out ? " — " + out : ""}`);
     } catch (e) {
         console.log(`FAIL ${label} — ${e.message.split("\n")[0]}`);
-        // First, before anything that waits on the page: what it had asked for and not been answered.
-        const now = Date.now();
-        const waited = [...(p.unanswered?.values() ?? [])].filter((o) => now - o.at > 3000).sort((x, y) => x.at - y.at);
-        for (const o of waited.slice(0, 12)) console.log(`     unanswered for ${now - o.at} ms: ${o.what}`);
-        for (const f of p.page.frames()) console.log("     frame " + f.url().slice(0, 110));
-        console.log("     at " + p.page.url() + "  (" + (await snap(p, "fail")) + ")");
-        const text = await p.page.locator("body").innerText().catch(() => "");
+        // (The window the step stood in when it failed.)
+        const w = hand;
+        // First, before anything that waits on a page: what EVERY window had asked for and not been answered, each
+        // line with its window and whether the step stood there (a request another window waits for is not what this
+        // step waited for); with every window's counts and its last failed requests (request-record.mjs).
+        for (const line of asks.said({ stood: w.unanswered })) console.log(`     ${line}`);
+        for (const one of people) if (one !== w) console.log(`     ${windowOf(one)}, not recorded below, is at ${one.page.url().slice(0, 140)}`);
+        console.log(`     what follows is of ${windowOf(w)}, where the step stood`);
+        for (const f of w.page.frames()) console.log("     frame " + f.url().slice(0, 110));
+        console.log("     at " + w.page.url() + "  (" + (await snap(w, "fail")) + ")");
+        const text = await w.page.locator("body").innerText().catch(() => "");
         console.log("     text: " + text.replace(/\s+/g, " ").slice(0, 500));
-        for (const l of p.log.slice(-25)) console.log("     " + l);
+        for (const l of w.log.slice(-25)) console.log("     " + l);
         console.log(`\n${results.length} passed, 1 failed${open.summary() ? `, ${open.summary()}` : ""}`);
         await browser.close();
         process.exit(1);
@@ -294,6 +456,9 @@ export const openEnd = () => {
 /** Ends a suite: the count, and the browser closed. */
 export const done = async (note = "") => {
     const end = openEnd();
+    // (What a failure prints of the windows' requests, at a walk's end too: one take's can then be held beside another's.)
+    console.log("\nrequests, at the walk's end:");
+    for (const line of asks.said()) console.log(`     ${line}`);
     console.log(`\n${results.length} passed, ${end.failed} failed${end.summary}`);
     if (note) console.log(note);
     await browser.close();

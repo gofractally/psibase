@@ -101,7 +101,9 @@ fn an_account_is_told_as_its_record_has_it() {
         (&K1_NOW[..], 3, "X0Ii0D2g")
     );
     assert_eq!(s.pending, None);
-    assert_eq!(s.recovery_requests, 0);
+    // How many sets of new keys wait was read with the record: none, which is told as the number 0
+    // and not as nothing.
+    assert_eq!(s.recovery_requests, Some(0));
 }
 
 /// THE FAULT THIS CATCHES: a key's checker shown under a name that the node's list does not give for

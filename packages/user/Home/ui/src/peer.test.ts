@@ -109,6 +109,9 @@ const dockOf = (account: string, net: ReturnType<typeof node>, time: ReturnType<
         signedSet: () => Promise.resolve({ ok: true }),
         signedMissed: () => Promise.resolve({ ok: true, missed: [], more: false }),
         signedTold: () => Promise.resolve({ ok: true }),
+        // (Nor is anything erased here.)
+        eraseTaken: () => undefined,
+        eraseKept: () => Promise.resolve({ ok: false, why: "not-taken" }),
     });
     hooks.began(account);
     const contactsChanged = () => contactsHeard.forEach((tell) => tell());

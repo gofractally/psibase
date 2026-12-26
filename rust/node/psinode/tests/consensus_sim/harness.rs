@@ -495,6 +495,10 @@ pub fn make_block_with<'a>(
         producer: account(producer),
         term: view,
         commitNum: commit_num,
+        // The nodes execute it. A block that writes no code row and no row
+        // of code entries leaves the deployment tree as the block before
+        // left it.
+        deploymentRoot: info.header.deploymentRoot,
         ..Default::default()
     };
     if state

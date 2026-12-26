@@ -1,6 +1,5 @@
 use crate::tables::tables::*;
 
-use async_graphql::ComplexObject;
 use psibase::services::token_types::{Precision, TID};
 use psibase::services::tokens::{TokenRow, Wrapper as Tokens};
 use psibase::*;
@@ -126,9 +125,9 @@ impl BillingConfig {
     }
 }
 
-#[ComplexObject]
+#[psio::graphql_object(complex)]
 impl BillingConfig {
-    pub async fn initialized(&self) -> bool {
+    pub fn initialized(&self) -> bool {
         Self::is_initialized()
     }
 }

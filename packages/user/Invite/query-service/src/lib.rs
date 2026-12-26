@@ -259,6 +259,26 @@ pub fn came_through_another_app(request: &psibase::HttpRequest) -> bool {
         .any(|header| header.matches(VIA_HEADER))
 }
 
+/// AN ACCOUNT AS PEOPLE WRITE IT: its registered spelling, which is what an
+/// answer of this service names an account by (gofractally/psibase#3157).
+/// A number that spells its own name says it. One that does not (a name
+/// with no short number: the number is a hash of it) reads `#` and thirteen
+/// letters as text, which is nobody's name and which no page can hold
+/// against a name: it is spelled by its row in Accounts, which `kept`
+/// reads, and that row is asked for no other number. A hashed number
+/// Accounts keeps no row of has no name: empty, never the `#` text. (A
+/// colliding spelling or the debug literal is never proof of the name.)
+pub fn spelled(
+    id: psibase::AccountNumber,
+    kept: impl FnOnce(psibase::AccountNumber) -> Option<String>,
+) -> String {
+    if id.is_hashed() {
+        kept(id).unwrap_or_default()
+    } else {
+        id.to_string()
+    }
+}
+
 /// The refusal of `consumed` and of `giftInvites` to anybody but the inviter.
 pub fn not_the_inviter(inviter: &str) -> String {
     format!("permission denied: which accounts the invites of '{inviter}' made is answered to '{inviter}' only, signed in to invite")
@@ -414,8 +434,12 @@ mod service {
         id: u32,
         /// The id as the invite's address has it: `/i/<address>`.
         address: String,
-        /// Who made the invite and paid for it: who shows the new account the favor.
-        inviter: AccountNumber,
+        /// Who made the invite and paid for it: who shows the new account the
+        /// favor. BY NAME, as `account` below: the registered spelling
+        /// ([`crate::spelled`]), also of a name with no short number, whose
+        /// number's own text is `#...` and is no name a reader of this
+        /// record could show or hold against one (gofractally/psibase#3157).
+        inviter: String,
         /// The token of the `tokens` service the fuel and the gift are in,
         /// its number of decimal places, and what it is called.
         token: u32,
@@ -527,15 +551,13 @@ mod service {
 
     /// Compare the registered spelling, including on the hash path. A
     /// colliding spelling or the debug literal is never proof of the name.
+    /// ([`crate::spelled`], with the accounts service's row.)
     fn account_name(id: AccountNumber) -> String {
-        if id.is_hashed() {
+        crate::spelled(id, |id| {
             accounts::Wrapper::call()
                 .getAccount(id)
                 .map(|row| row.display_name())
-                .unwrap_or_default()
-        } else {
-            id.to_string()
-        }
+        })
     }
 
     /// What a record's row says that the record does not hold: what the
@@ -544,6 +566,8 @@ mod service {
         /// The token's number of decimal places, and what it is called.
         precision: u8,
         label: String,
+        /// The registered spelling of the invite's inviter.
+        inviter: String,
         /// The registered spelling of the account the invite made; empty
         /// for none.
         account: String,
@@ -562,6 +586,7 @@ mod service {
         let others = Others {
             precision: row.as_ref().map_or(0, |token| token.precision),
             label: label_of(gift.token, &row),
+            inviter: account_name(gift.inviter),
             account: account_name(gift.account),
             now: now(),
         };
@@ -569,11 +594,14 @@ mod service {
     }
 
     /// The row of `gift`, made of the record and of what the others said
-    /// about it: nothing is asked here.
+    /// about it: nothing is asked here. The two accounts it names are named
+    /// as the accounts service spelled them, and not by the text of the
+    /// record's numbers.
     fn gift_row(gift: invite::GiftRecord, others: Others) -> GiftInvite {
         let Others {
             precision,
             label,
+            inviter,
             account,
             now,
         } = others;
@@ -585,7 +613,7 @@ mod service {
         GiftInvite {
             id: gift.id,
             address: crate::id_text(gift.id),
-            inviter: gift.inviter,
+            inviter,
             token: gift.token,
             precision,
             label,
@@ -624,7 +652,6 @@ mod service {
         };
         let favor = record.favor;
         let gift = gift_of(record, asker);
-        let inviter = account_name(gift.inviter);
         // The key is of use only while the invite is: it is not handed out after.
         let secret = if gift.state == "open" {
             invite::Wrapper::call()
@@ -633,20 +660,20 @@ mod service {
         } else {
             String::new()
         };
-        page_of(written, network, gift, favor, inviter, secret)
+        page_of(written, network, gift, favor, secret)
     }
 
     /// What an invite's page says of the row `gift`: nothing is asked
     /// here. `favor`: the record's favor, the whole number of steps of
     /// favor's unit (what the row's `favor_units` says in digits);
-    /// `inviter`: the registered spelling of the row's inviter; `secret`:
-    /// the invite's sealed key, empty where it is not handed out.
+    /// `secret`: the invite's sealed key, empty where it is not handed
+    /// out. WHO INVITES is the row's own word, the registered spelling: the
+    /// page and the record name one account one way.
     fn page_of(
         written: &str,
         network: String,
         gift: GiftInvite,
         favor: u64,
-        inviter: String,
         secret: String,
     ) -> Shown {
         // An amount of the token, with what the token is called.
@@ -660,7 +687,7 @@ mod service {
         Shown {
             id: written.to_string(),
             network,
-            inviter,
+            inviter: gift.inviter,
             from_host: gift.from_host,
             fuel: amount(&gift.fuel, &gift.fuel_units),
             gift: amount(&gift.gift, &gift.gift_units),
@@ -993,15 +1020,37 @@ mod service {
         assert!(creation(&AccountNumber::from_exact(name).unwrap().to_string()).is_none());
     }
 
+    /// THE INVITERS A TEST OF A ROW RUNS WITH, BY NAME: one whose number spells
+    /// it, and two whose number is a hash of it (eight letters, as a walk
+    /// draws them, and the full 24). WHICH KIND A NAME IS, IS COMPUTED HERE by
+    /// the codec and held: nothing below passes because a name happened to
+    /// be of the readable kind, whose number's text is the name anyway.
+    #[cfg(test)]
+    fn inviters() -> [&'static str; 3] {
+        let of = |name: &'static str, hashed: bool| {
+            let number = AccountNumber::from_exact(name).unwrap();
+            // (The text of a hashed number is `#` and thirteen letters, never the name.)
+            assert_eq!(number.is_hashed(), hashed, "{name}");
+            name
+        };
+        [
+            of("dantheman", false),
+            of("dnwuocfp", true),
+            of("abcdefghijklmnopqrstuvwx", true),
+        ]
+    }
+
     /// The row of a gift invite of 100 PSI of fuel and 100 PSI as a gift in
     /// the network's token (4 decimal places), from the record the invite
-    /// service keeps of it. `favor`: what that record's `favor` holds.
+    /// service keeps of it. `inviter`: the inviter's NAME; the record holds
+    /// its number, and the accounts service spelled it as it is registered.
+    /// `favor`: what that record's `favor` holds.
     #[cfg(test)]
-    fn row_of(inviter: AccountNumber, favor: u64, from_host: bool) -> GiftInvite {
+    fn row_of(inviter: &str, favor: u64, from_host: bool) -> GiftInvite {
         gift_row(
             invite::GiftRecord {
                 id: 7,
-                inviter,
+                inviter: AccountNumber::from_exact(inviter).unwrap(),
                 token: 1,
                 fuel: Quantity::new(100_0000),
                 gift: Quantity::new(100_0000),
@@ -1014,6 +1063,7 @@ mod service {
             Others {
                 precision: 4,
                 label: "psi".to_string(),
+                inviter: inviter.to_string(),
                 account: String::new(),
                 now: 1_000,
             },
@@ -1025,8 +1075,9 @@ mod service {
     /// PSI is 2,000,000, and the row says it so.
     /// (The faults: the favor written with other places than the unit has,
     /// the 8 it once had among them; its steps or its letters taken from
-    /// anything but the record and the unit; the row naming another
-    /// account as the inviter.)
+    /// anything but the record and the unit; the row naming its inviter by
+    /// the text of the record's number, which is `#...` for a name with no
+    /// short number (gofractally/psibase#3157), or naming another account.)
     #[test]
     fn a_gift_invites_favor_is_said_in_the_steps_of_favors_unit() {
         let said = |row: &GiftInvite| {
@@ -1039,14 +1090,12 @@ mod service {
         let is = |decimal: &str, units: &str, letters: &str| {
             (decimal.to_string(), units.to_string(), letters.to_string())
         };
-        // The inviter under a readable name and under a hashed one: by number.
-        let readable = AccountNumber::from_exact("dantheman").unwrap();
-        let hashed = AccountNumber::from_exact("abcdefghijklmnopqrstuvwx").unwrap();
-        for inviter in [readable, hashed] {
+        // The inviter under a readable name and under hashed ones: BY NAME.
+        for inviter in inviters() {
             // 100 PSI and 100 PSI: every place of the unit is written.
             let row = row_of(inviter, 2_000_000, false);
             assert_eq!(said(&row), is("200.0000", "2000000", "PSI"));
-            assert_eq!(row.inviter.value, inviter.value);
+            assert_eq!(row.inviter, inviter);
             // One step more is no whole number of PSI: all four places.
             let row = row_of(inviter, 2_000_001, false);
             assert_eq!(said(&row), is("200.0001", "2000001", "PSI"));
@@ -1063,25 +1112,24 @@ mod service {
     /// (The faults: the favor written by this app's own rule for a token
     /// amount, "200 PSI"; the row's decimal handed on, "200.0000 PSI"; the
     /// favor made of what the invite gave and not of its record; the
-    /// token's amounts written by Favor's rule, "100.00 psi".)
+    /// token's amounts written by Favor's rule, "100.00 psi"; the page
+    /// naming who invites by anything but the row's own word for it.)
     #[test]
     fn an_invites_page_says_its_favor_by_favors_one_rule() {
-        // The inviter under a readable name and under a hashed one.
-        let readable = AccountNumber::from_exact("dantheman").unwrap();
-        let hashed = AccountNumber::from_exact("abcdefghijklmnopqrstuvwx").unwrap();
-        for inviter in [readable, hashed] {
+        // The inviter under a readable name and under hashed ones.
+        for inviter in inviters() {
             let page = |favor: u64| {
                 page_of(
                     "7",
                     "psibase".to_string(),
                     row_of(inviter, favor, false),
                     favor,
-                    inviter.to_string(),
                     String::new(),
                 )
             };
             // 100 PSI and 100 PSI.
             let shown = page(2_000_000);
+            assert_eq!(shown.inviter, inviter);
             assert_eq!(shown.favor, "200.00 PSI");
             assert_eq!(
                 (shown.fuel.as_str(), shown.gift.as_str()),
@@ -1433,5 +1481,39 @@ mod tests {
         assert_eq!(state_name(GIFT_USED, 100, 200), "used");
         assert_eq!(state_name(GIFT_CANCELLED, 100, 50), "cancelled");
         assert_eq!(state_name(GIFT_EXPIRED, 100, 200), "expired");
+    }
+
+    /// AN ACCOUNT IS NAMED BY ITS REGISTERED SPELLING. A name with no short
+    /// number has a hash for a number, whose own text is `#` and thirteen
+    /// letters: an answer that named the account so could be shown to
+    /// nobody and held against no name (gofractally/psibase#3157: a walk
+    /// drew the inviter `dnwuocfp`, was answered `#kykzmmw5q5pia`, and the
+    /// dock's welcome did not start).
+    /// (The faults: a hashed number answered by its own text, with a row or
+    /// without one; Accounts asked about a number that spells its own name;
+    /// asked about another number than the one that is to be named.)
+    #[test]
+    fn an_account_is_named_by_its_registered_spelling() {
+        use psibase::AccountNumber;
+        // WHICH KIND EACH NAME IS, IS COMPUTED: said by the codec, and held.
+        let short = AccountNumber::from_exact("dantheman").unwrap();
+        assert!(!short.is_hashed());
+        for name in ["dnwuocfp", "abcdefghijklmnopqrstuvwx"] {
+            let long = AccountNumber::from_exact(name).unwrap();
+            assert!(long.is_hashed(), "{name}");
+            // The row Accounts keeps of this number spells it.
+            let said = spelled(long, |asked| {
+                assert_eq!(asked.value, long.value);
+                Some(name.to_string())
+            });
+            assert_eq!(said, name);
+            // No row: no name, and not the text of the number.
+            assert_eq!(spelled(long, |_| None), "");
+        }
+        // A number that spells its own name says it: nothing is asked.
+        assert_eq!(
+            spelled(short, |_| panic!("asked about a name its number spells")),
+            "dantheman"
+        );
     }
 }

@@ -68,6 +68,10 @@ your plugin ─► serde structs ─► typed result ─► page
 
 From the page, the same read is `graphqlAuth(myapp.authorized.graphql, query)`: flow A carrying this flow inside it.
 
+A plugin that holds a prepared query (pql) sends its bytes with the http plugin's `post-pql`:
+the same flow, with `POST https://myapp.<root>/pql` (`Content-Type: application/x-pql`) in place
+of `/graphql` and the answer's bytes in place of JSON.
+
 ## C. A write
 
 ```

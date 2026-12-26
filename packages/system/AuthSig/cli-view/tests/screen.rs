@@ -25,7 +25,7 @@ fn alice() -> Status {
         pause_seconds: 86_400,
         freeze_seconds: 604_800,
         pending: None,
-        recovery_requests: 0,
+        recovery_requests: None,
     }
 }
 
@@ -257,7 +257,32 @@ fn a_partner_sees_who_they_can_help_and_what_waits() {
         "  @carol paused their account until 2026-12-15 01:03 UTC."
     );
     carol.state = "frozen".into();
-    carol.recovery_requests = 1;
+    carol.recovery_requests = Some(1);
+    assert_eq!(
+        waiting_line(&carol),
+        "  @carol is frozen and asks to be let back in with new keys."
+    );
+}
+
+/// THE FAULT: a frozen account whose waiting sets of new keys were NOT READ
+/// shown as one that asks for nothing ("froze their account": a count that
+/// was not read taken for 0), or as one that asks to be let back in. Each
+/// of those two sentences is said only of a count that was read; of one
+/// that was not, the line says that the account is frozen and no more.
+#[test]
+fn a_frozen_account_whose_requests_were_not_read_is_said_to_be_frozen_and_no_more() {
+    let mut carol = alice();
+    carol.account = "carol".into();
+    carol.partner = "alice".into();
+    carol.state = "frozen".into();
+
+    carol.recovery_requests = None;
+    assert_eq!(waiting_line(&carol), "  @carol is frozen.");
+
+    carol.recovery_requests = Some(0);
+    assert_eq!(waiting_line(&carol), "  @carol froze their account.");
+
+    carol.recovery_requests = Some(2);
     assert_eq!(
         waiting_line(&carol),
         "  @carol is frozen and asks to be let back in with new keys."

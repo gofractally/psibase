@@ -2951,7 +2951,7 @@ fn out_of_fuel_is_the_nodes_refusal_in_the_resource_services_words_about_that_ac
 // name the account whose send was refused.
 #[test]
 fn the_plugins_out_of_fuel_error_begins_with_its_kind_and_names_the_account() {
-    // (The page's hooks hold the same kind: packages/system/MultiAuth/ui/site/hooks.js, `OUT_OF_FUEL`.)
+    // (The page's hooks hold the same kind: packages/system/MultiAuth/ui/new/src/account-hooks.js, `OUT_OF_FUEL`.)
     assert_eq!(out_of_fuel("acme2"), "out-of-fuel: acme2 is out of fuel");
     assert_eq!(
         out_of_fuel("acme-treasury-2026-main1").strip_prefix(OUT_OF_FUEL),

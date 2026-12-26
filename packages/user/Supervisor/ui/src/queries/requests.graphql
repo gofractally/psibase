@@ -1,0 +1,13 @@
+# The recovery requests that wait for an account, by their ids alone: what a page asks that shows HOW MANY sets of
+# new keys wait and nothing of them (the sign-in pages: src/sign-in/device.ts). Prepared when the page is built
+# against the schema the auth service (auth-sig) publishes, packages/system/AuthSig/schema.bin, and asked at the
+# service's POST /pql, as the record is (./record.graphql).
+#
+# THE SELECTION IS THE ONE OF `recovery.requests` IN packages/system/AuthSig/test/vectors/record-pql.json: the
+# requests and the answers of that file's cases are this query's (src/auth-record.test.ts), so a member added or
+# removed here is one that file no longer holds this reader to.
+query ($name: AccountNumber!) {
+    account(name: $name) {
+        recoveryRequests { id }
+    }
+}

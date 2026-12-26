@@ -70,8 +70,11 @@ pub const CODE_ID_TABLE: NativeTable = 31;
 /// row, which a service writes.
 pub const CLAIM_GAS_TABLE: NativeTable = 32;
 
-// 33 is held: the node's own tree of deployments, defined with the node's
-// side of gofractally/psibase#3374.
+/// The deployment tree, whose root every block's header carries
+/// (`BlockHeader::deploymentRoot`, doc/consensus/deployment-directory.md):
+/// objective, in the `native` database; the node's alone, put and removed
+/// at the end of a block.
+pub const DEPLOYMENT_TABLE: NativeTable = 33;
 
 /// The further code entries of accounts ([`CodeEntriesRow`]): objective,
 /// in the `native` database; one row an account, beside its code row,

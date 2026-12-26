@@ -1150,6 +1150,25 @@ fn disk_invariant_delta(label: &str, chain: &psibase::Chain) -> i128 {
 #[psibase::test_case(packages("VirtualServer", "StagedTx"))]
 fn disk_accounting_invariant(chain: psibase::Chain) -> Result<(), psibase::Error> {
     chain.finish_block();
+    // Both forms of key of the deployment tree are the node's own rows,
+    // whether or not the tester that runs this keeps the tree (the tester
+    // written in C++ does not yet). The code rows stay billable.
+    assert!(crate::is_node_own_row(&psio::to_key(
+        &psibase::recent_block_key(3)
+    )));
+    assert!(crate::is_node_own_row(&psio::to_key(&(
+        psibase::DEPLOYMENT_TABLE,
+        0u8
+    ))));
+    assert!(crate::is_node_own_row(&psio::to_key(&(
+        psibase::DEPLOYMENT_TABLE,
+        1u8,
+        64u8,
+        1u64
+    ))));
+    assert!(!crate::is_node_own_row(&psio::to_key(&psibase::code_key(
+        account!("vrfy-svc")
+    ))));
     let after_boot = check_disk_invariant("after boot", &chain);
 
     // Test a few actions that exercise edge-case paths in database writes, namely those

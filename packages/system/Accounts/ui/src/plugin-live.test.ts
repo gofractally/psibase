@@ -5,7 +5,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { Asking, Live, TrustedApp } from "./hooks";
+import type { Asking, AskingPages, Live, TrustedApp, TrustedPages } from "./hooks";
+import { noPagesNote, noPagesQuestion, pagesAlways, pagesNote, pagesQuestion } from "./hooks-dummy";
 
 type LiveItem = { block: number; pending: boolean; followed: boolean; answer: Uint8Array };
 type State = { status: string; user: string; reason: string };
@@ -35,7 +36,7 @@ vi.mock("@psibase/common-lib", () => ({
     }),
 }));
 
-import { watchRequests, watchTrusted } from "./plugin-live";
+import { watchPageRequests, watchRequests, watchTrusted, watchTrustedPages } from "./plugin-live";
 
 const fixture = (name: string) => new Uint8Array(fs.readFileSync(path.resolve(__dirname, "fixtures", `${name}.bin`)));
 const setState = (state: State, session = false) => {
@@ -85,6 +86,52 @@ describe("the page's live queries of the accounts plugin", () => {
         watchTrusted(onItem);
         lib.opened[0].onItem(item("trusted.one.answer"));
         expect(items).toEqual([{ pending: false, followed: true, data: [{ account: "alice", app: "workshop", since: 1_740_000_000 }] }]);
+    });
+
+    it("the two queries about an account's pages ask in the plugin's own bytes too", () => {
+        watchPageRequests(() => {});
+        watchTrustedPages(() => {});
+        expect(lib.opened.map((o) => [...o.query])).toEqual([[...fixture("page-requests.request")], [...fixture("trusted-pages.request")]]);
+    });
+
+    it("the requests about pages are read from the plugin's answer, in its order: its words and the folder's id, and neither a box nor a folder for taking pages down", () => {
+        const { items, onItem } = heard<AskingPages[]>();
+        watchPageRequests(onItem);
+        lib.opened[0].onItem(item("page-requests.two.answer"));
+        expect(items).toEqual([
+            {
+                pending: false,
+                followed: true,
+                data: [
+                    {
+                        id: "p1",
+                        app: "workshop",
+                        account: "alice",
+                        question: "Allow workshop to publish the pages of alice?",
+                        note: "Everyone who opens alice gets these pages.",
+                        always: "Always trust workshop to publish the pages of alice",
+                        folderId: "bafybeiarceirceirceirceirceirceirceirceirceirceirceirceirce",
+                        askedAt: 1_750_000_030,
+                    },
+                    { id: "p2", app: "shop", account: "alice", question: "Allow shop to take down the pages of alice?", note: "alice will have no pages.", always: "", folderId: "", askedAt: 1_750_000_090 },
+                ],
+            },
+        ]);
+    });
+
+    it("the apps trusted to publish are read from the plugin's answer, each with its kind", () => {
+        const { items, onItem } = heard<TrustedPages[]>();
+        watchTrustedPages(onItem);
+        lib.opened[0].onItem(item("trusted-pages.one.answer"));
+        expect(items).toEqual([{ pending: false, followed: true, data: [{ account: "alice", app: "workshop", kind: 1, since: 1_740_000_500 }] }]);
+    });
+
+    it("the dummy says what the plugin says about pages: its questions, its lines and its box are the words of the plugin's answer", () => {
+        const { items, onItem } = heard<AskingPages[]>();
+        watchPageRequests(onItem);
+        lib.opened[0].onItem(item("page-requests.two.answer"));
+        const [publish, down] = items[0].data!;
+        expect([pagesQuestion("workshop", "alice"), pagesNote("alice"), pagesAlways("workshop", "alice"), noPagesQuestion("shop", "alice"), noPagesNote("alice")]).toEqual([publish.question, publish.note, publish.always, down.question, down.note]);
     });
 
     it("whether it is followed, and whether something of it waits, is the item's word and is handed on as it is", () => {

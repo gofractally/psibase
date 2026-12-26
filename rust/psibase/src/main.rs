@@ -789,11 +789,68 @@ enum Command {
     #[command(subcommand)]
     Key(KeyCommand),
 
+    /// Print the id of each file as code: the id `deploy` stores it under
+    ///
+    /// The chain names code by the first 8 bytes of the SHA-256 of the
+    /// bytes that are stored for it, and what is stored is the module
+    /// COMPRESSED. This prints the id of what THIS build of the tool
+    /// would store for the file: the module compressed exactly as
+    /// `deploy` sends it. Another compressor, or another build of this
+    /// one, can make other bytes of the same module, and so another id
+    /// for the same program, which the chain allows. To compare deployed
+    /// code with a build, compare the modules, never the ids.
+    ///
+    /// One line for each file, as sha256sum writes one: the id (its 8
+    /// bytes as 16 hex digits, in lower case), two spaces, the file. No
+    /// node is asked.
+    CodeId(CodeIdArgs),
+
     /// Print help for the subcommands
     Help { command: Vec<OsString> },
 
     #[command(external_subcommand)]
     External(Vec<OsString>),
+}
+
+#[derive(Args, Debug)]
+struct CodeIdArgs {
+    /// The files: each a module as it was built, not compressed
+    #[clap(required = true, value_name = "FILE")]
+    files: Vec<PathBuf>,
+
+    /// Write the 8 bytes of each id as they are, in the order of the
+    /// files, and nothing else
+    #[clap(long)]
+    raw: bool,
+}
+
+/// `psibase code-id`: what it writes to standard output. The id of a file
+/// is that of the code `deploy` sends for it: the module compressed as
+/// [`set_code_action`] compresses one ([`psibase::compress_code`]), the
+/// SHA-256 of that, its first 8 bytes ([`psibase::code_id`]). Every file
+/// is read before anything is handed back: a file that cannot be read
+/// fails the whole.
+fn code_id_output(args: &CodeIdArgs) -> Result<Vec<u8>, anyhow::Error> {
+    let mut out = Vec::new();
+    for path in &args.files {
+        let module =
+            std::fs::read(path).with_context(|| format!("Cannot read {}", path.display()))?;
+        let id = psibase::code_id(&Sha256::digest(psibase::compress_code(&module)).into());
+        if args.raw {
+            out.extend_from_slice(&id);
+        } else {
+            // In lower case, as an id is written wherever a person reads one.
+            let hex: String = id.iter().map(|byte| format!("{byte:02x}")).collect();
+            out.extend_from_slice(format!("{hex}  {}\n", path.display()).as_bytes());
+        }
+    }
+    Ok(out)
+}
+
+fn code_id(args: &CodeIdArgs) -> Result<(), anyhow::Error> {
+    use std::io::Write;
+    std::io::stdout().write_all(&code_id_output(args)?)?;
+    Ok(())
 }
 
 fn store_sys(
@@ -4153,6 +4210,170 @@ mod token_tests {
     }
 }
 
+#[cfg(test)]
+mod code_id_tests {
+    use super::{code_id_output, BasicArgs, CodeIdArgs, Command};
+    use clap::Parser;
+    use psibase::services::setcode;
+    use sha2::{Digest, Sha256};
+    use std::path::{Path, PathBuf};
+
+    /// A small module: no section but one custom one.
+    const SMALL: &[u8] = b"\0asm\x01\0\0\0\0\x06\x04note\x2a";
+
+    /// A module that is not small, and that a compressor makes much
+    /// smaller: the same, with a custom section of 3,000 bytes after it.
+    fn larger() -> Vec<u8> {
+        let mut module = SMALL.to_vec();
+        // The section: id 0, its size (3,005, as LEB128), a name of 4
+        // bytes and the bytes.
+        module.extend([0x00, 0xbd, 0x17, 0x04]);
+        module.extend(b"data");
+        module.extend((0..3000u32).map(|i| (i % 7) as u8));
+        module
+    }
+
+    /// A folder of this test's own, beside the test program (inside the
+    /// build tree), and the files written into it: removed when dropped.
+    struct Files(PathBuf);
+
+    impl Files {
+        fn new(test: &str) -> Files {
+            let folder = std::env::current_exe()
+                .expect("the test program's path")
+                .parent()
+                .expect("its folder")
+                .join(format!("code-id-{test}-{}", std::process::id()));
+            std::fs::create_dir_all(&folder).expect("the folder");
+            Files(folder)
+        }
+
+        fn file(&self, name: &str, bytes: &[u8]) -> PathBuf {
+            let path = self.0.join(name);
+            std::fs::write(&path, bytes).expect("the file");
+            path
+        }
+    }
+
+    impl Drop for Files {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// The id of the code `deploy` would send for `module`: of the `code`
+    /// argument of the action it forms, by the library's own id function.
+    fn id_of_what_deploy_sends(module: &[u8]) -> [u8; 8] {
+        let action = psibase::set_code_action(psibase::account!("alice"), module.to_vec());
+        let sent: setcode::action_structs::setCode =
+            psio::from_pssz(&action.rawData).expect("setCode's arguments");
+        assert_ne!(sent.code, module, "what is sent is the module compressed");
+        psibase::code_id(&Sha256::digest(&sent.code).into())
+    }
+
+    fn line(id: [u8; 8], file: &Path) -> String {
+        let hex: String = id.iter().map(|byte| format!("{byte:02x}")).collect();
+        format!("{hex}  {}\n", file.display())
+    }
+
+    /// THE FAULTS THIS CATCHES: an id printed that is not the id the chain
+    /// stores the file's code under when this tool deploys it (the id of
+    /// the module's own bytes, which are not what is stored; another
+    /// compression than `deploy` sends; other bytes of the hash than its
+    /// first 8, or in another order); the ids of two files swapped; and
+    /// the 8 raw bytes written as text, or with anything around them.
+    #[test]
+    fn the_id_printed_is_the_id_of_the_code_deploy_would_send() {
+        let files = Files::new("printed");
+        let larger = larger();
+        let small_at = files.file("small.wasm", SMALL);
+        let larger_at = files.file("larger.wasm", &larger);
+        let small = id_of_what_deploy_sends(SMALL);
+        let large = id_of_what_deploy_sends(&larger);
+        assert_ne!(small, large);
+        // The library's own id function, on the small module as the
+        // library compresses one.
+        assert_eq!(
+            small,
+            psibase::code_id(&Sha256::digest(psibase::compress_code(SMALL)).into())
+        );
+        // It is not the id of the module as it was built.
+        assert_ne!(small, psibase::code_id(&Sha256::digest(SMALL).into()));
+
+        let asked = |files: &[&PathBuf], raw: bool| {
+            code_id_output(&CodeIdArgs {
+                files: files.iter().map(|file| (*file).clone()).collect(),
+                raw,
+            })
+            .expect("the files can be read")
+        };
+        assert_eq!(
+            String::from_utf8(asked(&[&small_at, &larger_at], false)).expect("text"),
+            line(small, &small_at) + &line(large, &larger_at)
+        );
+        assert_eq!(
+            String::from_utf8(asked(&[&larger_at], false)).expect("text"),
+            line(large, &larger_at)
+        );
+        assert_eq!(
+            asked(&[&small_at, &larger_at], true),
+            [small, large].concat()
+        );
+        assert_eq!(
+            asked(&[&larger_at, &small_at], true),
+            [large, small].concat()
+        );
+    }
+
+    /// THE FAULT THIS CATCHES: a file that cannot be read printed with an
+    /// id (of no bytes), or the ids of the files before it written as if
+    /// all had been read. Nothing is written, and the file is named.
+    #[test]
+    fn a_file_that_cannot_be_read_is_named_and_nothing_is_printed() {
+        let files = Files::new("unread");
+        let small_at = files.file("small.wasm", SMALL);
+        let missing = files.0.join("missing.wasm");
+        for raw in [false, true] {
+            let refused = code_id_output(&CodeIdArgs {
+                files: vec![small_at.clone(), missing.clone()],
+                raw,
+            })
+            .unwrap_err()
+            .to_string();
+            assert_eq!(refused, format!("Cannot read {}", missing.display()));
+        }
+    }
+
+    /// THE FAULT THIS CATCHES: the subcommand under another name, taking
+    /// no file, or `--raw` not taken.
+    #[test]
+    fn the_subcommand_takes_files_and_raw() {
+        let parsed =
+            |args: &[&str]| match BasicArgs::try_parse_from(args).map(|parsed| parsed.command) {
+                Ok(Some(Command::CodeId(args))) => Ok((args.files, args.raw)),
+                Ok(other) => panic!("parsed as {other:?}"),
+                Err(why) => Err(why.kind()),
+            };
+        let paths = |names: &[&str]| names.iter().map(PathBuf::from).collect::<Vec<_>>();
+        assert_eq!(
+            parsed(&["psibase", "code-id", "a.wasm", "b.wasm"]),
+            Ok((paths(&["a.wasm", "b.wasm"]), false))
+        );
+        assert_eq!(
+            parsed(&["psibase", "code-id", "--raw", "a.wasm"]),
+            Ok((paths(&["a.wasm"]), true))
+        );
+        assert_eq!(
+            parsed(&["psibase", "code-id", "a.wasm", "--raw"]),
+            Ok((paths(&["a.wasm"]), true))
+        );
+        assert_eq!(
+            parsed(&["psibase", "code-id"]),
+            Err(clap::error::ErrorKind::MissingRequiredArgument)
+        );
+    }
+}
+
 pub fn parse_api_endpoint(api_str: &str) -> Result<Url, anyhow::Error> {
     if let Ok(api_url) = Url::parse(api_str) {
         Ok(api_url)
@@ -4205,6 +4426,7 @@ async fn main() -> Result<(), anyhow::Error> {
         Command::ProveKey(args) => prove_key(&args).await?,
         Command::Config(config) => handle_cli_config_cmd(&config)?,
         Command::Key(command) => handle_cli_key_cmd(&command)?,
+        Command::CodeId(args) => code_id(&args)?,
         Command::Help { command } => print_help(&command)?,
         Command::External(argv) => handle_external(&argv)?,
     }
