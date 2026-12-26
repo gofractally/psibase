@@ -16,10 +16,9 @@ mod support;
 use psizam::admission::{admit_with, Scope, VmOptions};
 use psizam::engine::testing::{run_scenario, Double};
 use psizam::engine::{
-    artifact_key, host_imports, native_bytes_per_budget, stack_meter, ArtifactCache, CodeKey,
-    EngineHandle, EngineOptions, FloatProfile, Host, HostContext, HostError, HostResult,
-    InstanceLimits, Module, ModuleCache, ObtainError, Ptr, Runtime, Runtimes, Span, Value,
-    NATIVE_BYTES_PER_BUDGET,
+    artifact_key, host_imports, stack_meter, ArtifactCache, CodeKey, EngineHandle, EngineOptions,
+    FloatProfile, Host, HostContext, HostError, HostResult, InstanceLimits, Module, ModuleCache,
+    ObtainError, Ptr, Runtime, Runtimes, Span, Value, TAIL_CALL_NATIVE_BYTES_PER_BUDGET,
 };
 use std::path::PathBuf;
 use support::{mutate, read_pack, Case};
@@ -1357,25 +1356,48 @@ fn probe_wat() -> String {
         eleven = i64s(11, "(i64.const 1)"),
         eleven_params = i64s(11, "i64"),
         forty = i64s(40, "i64.const 1"),
-        shapes = SHAPES
-            .iter()
-            .map(|(name, params)| shape_wat(name, params))
-            .collect::<String>(),
+        shapes = SHAPES.iter().map(shape_wat).collect::<String>(),
     )
 }
 
-/// The parameter lists a tail call is made into below, each from a function
-/// of one parameter: forty i64; every type, with the vectors where a slot
-/// has to be aligned; i32 alone, each counted as 4 and passed in a slot of
-/// 8, as many as a function may have (`max_function_params`, 64): the
-/// list that leaves the bound the least to spare; and forty i64 again,
-/// reached through the table. The first parameter of each is an integer:
-/// it carries the sum of what the calling function holds.
-const SHAPES: [(&str, &[(&str, usize)]); 4] = [
-    ("forty", &[("i64", 40)]),
-    (
-        "mixed",
-        &[
+/// A function a tail call is made into below, from a function of one
+/// parameter: its parameter list, and how many i64 it returns.
+struct Shape {
+    name: &'static str,
+    params: &'static [(&'static str, usize)],
+    results: usize,
+}
+
+/// The shapes:
+/// - `forty`: forty i64;
+/// - `mixed`: every type, with the vectors where a slot has to be aligned;
+/// - `words`: i32 alone, each counted as 4 and passed in a slot of 8: 64 of
+///   them, the most a function has under the default limits
+///   (`max_function_params`; a chain may allow up to 1,000, and the bound
+///   does not depend on the count);
+/// - `table`: forty i64 again, reached through the table;
+/// - `four`: four i32. They take the registers and the budget alone goes on
+///   the stack: the list at which the compiler's area meets its own bound,
+///   twice the parameters less 16;
+/// - `results`: forty-one i64 and sixteen results. Sixteen are more than
+///   registers return, so the function is passed a pointer to where they
+///   go, which on x86_64 takes a register that an argument would have had
+///   (forty-one, because with forty the rounding hides it);
+/// - `three`: three i32 and sixteen results. Nothing goes on the stack on
+///   aarch64; on x86_64 the budget does, and the area meets the bound
+///   there, twice the parameters less 8.
+///
+/// The first parameter of each is an integer: it carries the sum of what
+/// the calling function holds.
+const SHAPES: [Shape; 7] = [
+    Shape {
+        name: "forty",
+        params: &[("i64", 40)],
+        results: 1,
+    },
+    Shape {
+        name: "mixed",
+        params: &[
             ("i64", 1),
             ("i32", 12),
             ("v128", 1),
@@ -1385,9 +1407,33 @@ const SHAPES: [(&str, &[(&str, usize)]); 4] = [
             ("f32", 12),
             ("f64", 4),
         ],
-    ),
-    ("words", &[("i32", 64)]),
-    ("table", &[("i64", 40)]),
+        results: 1,
+    },
+    Shape {
+        name: "words",
+        params: &[("i32", 64)],
+        results: 1,
+    },
+    Shape {
+        name: "table",
+        params: &[("i64", 40)],
+        results: 1,
+    },
+    Shape {
+        name: "four",
+        params: &[("i32", 4)],
+        results: 1,
+    },
+    Shape {
+        name: "results",
+        params: &[("i64", 41)],
+        results: 16,
+    },
+    Shape {
+        name: "three",
+        params: &[("i32", 3)],
+        results: 16,
+    },
 ];
 
 /// How many values the functions that reach a shape hold, each from a call
@@ -1402,31 +1448,81 @@ const HELD: usize = 150;
 const BEFORE_SHAPES: usize = 8;
 const PER_SHAPE: usize = 6;
 
-/// The bytes the stack cost counts for a parameter list.
-fn counted_bytes(params: &[(&str, usize)]) -> u64 {
+/// A parameter list, type by type.
+fn types_of(params: &[(&'static str, usize)]) -> Vec<&'static str> {
     params
         .iter()
-        .map(|&(ty, count)| {
-            count as u64
-                * match ty {
-                    "i32" | "f32" => 4,
-                    "i64" | "f64" => 8,
-                    "v128" => 16,
-                    other => panic!("{other}"),
-                }
+        .flat_map(|&(ty, count)| std::iter::repeat(ty).take(count))
+        .collect()
+}
+
+/// The bytes the stack cost counts for a parameter list.
+fn counted_bytes(types: &[&str]) -> u64 {
+    types
+        .iter()
+        .map(|&ty| match ty {
+            "i32" | "f32" => 4,
+            "i64" | "f64" => 8,
+            "v128" => 16,
+            other => panic!("{other}"),
         })
         .sum()
+}
+
+/// The bytes of the stack-passed arguments of a wasm function, as the
+/// pinned compiler lays them out (`tail-calls.md`, section 5, (N2); the
+/// `tail` calling convention of `cranelift/codegen/src/isa/aarch64/abi.rs`
+/// and `isa/x64/abi.rs`, and `wasm_call_signature` of
+/// `crates/cranelift/src/lib.rs`). Four integers and eight floats or
+/// vectors go in registers, as they come; the rest go on the stack in
+/// slots of 8 bytes (a v128: 16, at a multiple of 16); the stack budget is
+/// passed as one more i64 after the last parameter; and the whole is
+/// rounded up to 16. `pointer`: a pointer to where the results go takes
+/// one of the integer registers, which leaves three (x86_64 where the
+/// results are more than registers return; on aarch64 that pointer has a
+/// register of its own).
+fn stack_argument_bytes(types: &[&str], pointer: bool) -> u64 {
+    let (mut integers, mut floats) = (if pointer { 3 } else { 4 }, 8);
+    let mut area = 0u64;
+    for ty in types.iter().copied().chain(["i64"]) {
+        let (registers, slot) = match ty {
+            "i32" | "i64" => (&mut integers, 8),
+            "f32" | "f64" => (&mut floats, 8),
+            "v128" => (&mut floats, 16),
+            other => panic!("{other}"),
+        };
+        if *registers > 0 {
+            *registers -= 1;
+        } else {
+            area = area.next_multiple_of(slot) + slot;
+        }
+    }
+    area.next_multiple_of(16)
+}
+
+/// Whether a function of this shape takes that register for a pointer to
+/// its results on the machine this test runs on: on x86_64, where it
+/// returns more i64 than the eight that registers return. A machine the
+/// layout above was not read for has no answer here: (N2) has to be
+/// established for it first.
+fn pointer_takes_a_register(shape: &Shape) -> bool {
+    match std::env::consts::ARCH {
+        "aarch64" => false,
+        "x86_64" => shape.results > 8,
+        other => panic!("the compiler's calling convention was not read for {other}"),
+    }
 }
 
 /// For one shape: `$wide_S` notes the stack; `direct_S` calls it;
 /// `by_tail_S` calls a function that holds `HELD` values and then reaches
 /// it by a tail call; `by_call_S` the same function with a call in place of
-/// the tail call.
-fn shape_wat(name: &str, params: &[(&str, usize)]) -> String {
-    let types: Vec<&str> = params
-        .iter()
-        .flat_map(|&(ty, count)| std::iter::repeat(ty).take(count))
-        .collect();
+/// the tail call. Each returns what `$wide_S` returns.
+fn shape_wat(shape: &Shape) -> String {
+    let name = shape.name;
+    let types = types_of(shape.params);
+    let results = i64s(shape.results, "i64");
+    // (what `$wide_S` returns after its note)
+    let zeros = i64s(shape.results - 1, "(i64.const 0)");
     // (every argument but the first)
     let rest: String = types[1..]
         .iter()
@@ -1462,21 +1558,21 @@ fn shape_wat(name: &str, params: &[(&str, usize)]) -> String {
     };
     format!(
         r#"
-  (type $t_{name} (func (param {list}) (result i64)))
+  (type $t_{name} (func (param {list}) (result {results})))
   {table}
   (func $wide_{name} (type $t_{name})
-    (call $note))
-  (func $small_tail_{name} (param i64) (result i64) (local {held})
+    (call $note) {zeros})
+  (func $small_tail_{name} (param i64) (result {results}) (local {held})
     {hold} {rest} {tail})
-  (func $small_call_{name} (param i64) (result i64) (local {held})
+  (func $small_call_{name} (param i64) (result {results}) (local {held})
     {hold} {rest} {call})
-  (func (export "direct_{name}") (result i64)
+  (func (export "direct_{name}") (result {results})
     (drop (call $note))
     {first}.const 1 {rest} call $wide_{name})
-  (func (export "by_tail_{name}") (result i64)
+  (func (export "by_tail_{name}") (result {results})
     (drop (call $note))
     (call $small_tail_{name} (i64.const 0)))
-  (func (export "by_call_{name}") (result i64)
+  (func (export "by_call_{name}") (result {results})
     (drop (call $note))
     (call $small_call_{name} (i64.const 0)))"#,
         list = types.join(" "),
@@ -1554,9 +1650,6 @@ fn a_chain_of_tail_calls_uses_the_native_stack_of_one_function() {
     let (one, million) = (tail(1), tail(1_000_000));
     assert_eq!(one.native, million.native);
     assert_eq!((one.budget, million.budget), (down, down));
-    // What the engine of version 2 is given for a byte of budget.
-    let ratio = native_bytes_per_budget(true);
-    assert!(one.native <= ratio * one.budget);
 
     // The measure sees a frame where there is one: by `call`, both the
     // budget and the machine's stack grow with the depth.
@@ -1564,7 +1657,6 @@ fn a_chain_of_tail_calls_uses_the_native_stack_of_one_function() {
     let (shallow, deep) = (calls(1), calls(1000));
     assert_eq!(deep.budget, 1001 * down_call);
     assert!(deep.native >= shallow.native + 999 * 16, "{}", deep.native);
-    assert!(deep.native <= NATIVE_BYTES_PER_BUDGET * deep.budget);
 
     // Two functions with different parameter lists, in turn: the argument
     // area of one does not pile on the other's. An even count ends in
@@ -1578,34 +1670,45 @@ fn a_chain_of_tail_calls_uses_the_native_stack_of_one_function() {
     let (one, odd) = (alternate(1), alternate(999_999));
     assert_eq!(one.native, odd.native);
     assert_eq!((one.budget, odd.budget), (wide, wide));
-    assert!(even.native <= ratio * narrow);
-    assert!(odd.native <= ratio * wide);
 }
 
 /// (N2) and (N3) of the rule, on each shape: a function reached by a tail
 /// call runs lower on the machine's stack than the same function called
-/// directly by the room for its stack-passed arguments and no more: at
-/// most twice their bytes as the cost counts them, plus 16. The frame of
-/// the function that made the tail call is gone: that frame alone is
-/// larger than the room (the same function making a call shows it, and the
-/// test holds that it is), so the bound could not hold with it left behind.
+/// directly by the room for its stack-passed arguments and nothing else:
+/// exactly the bytes the compiler's layout gives them
+/// (`stack_argument_bytes`), which is within the rule's bound, twice their
+/// bytes as the cost counts them plus 16. The frame of the function that
+/// made the tail call is gone: that frame alone is larger than the bound
+/// (the same function making a call shows it, and the test holds that it
+/// is), so neither could hold with it left behind.
 #[test]
 fn a_tail_call_into_a_larger_frame_adds_room_for_its_arguments_and_leaves_no_frame() {
     let (runtime, module, costs) = probe();
     let mut failed = Vec::new();
-    for (index, (name, params)) in SHAPES.iter().enumerate() {
+    for (index, shape) in SHAPES.iter().enumerate() {
+        let name = shape.name;
         let cost = |function: usize| u64::from(costs[BEFORE_SHAPES + PER_SHAPE * index + function]);
         let (wide, small_tail, small_call) = (cost(0), cost(1), cost(2));
-        let arguments = counted_bytes(params);
+        let types = types_of(shape.params);
+        let arguments = counted_bytes(&types);
         let of = |export: &str| measure(&runtime, &module, &format!("{export}_{name}"), &[]);
         let (direct, by_tail, by_call) = (of("direct"), of("by_tail"), of("by_call"));
-        // (N2): the room for the arguments of the function entered.
+        // What the tail call added, if it took nothing away.
+        let added = by_tail.native.saturating_sub(direct.native);
+        // The compiler's layout of the arguments of the function entered.
+        // (The function that makes the tail call has one parameter and no
+        // argument on the stack: all of this is added.)
+        let layout = stack_argument_bytes(&types, pointer_takes_a_register(shape));
+        // (N2): the bound of the rule for the room.
         let room = 2 * arguments + 16;
-        let ordinary = NATIVE_BYTES_PER_BUDGET;
         let held = [
-            // $wide: 16, its parameters, and the result of `$note`. The
-            // functions that reach it hold its arguments as operands: (A).
-            ("the cost of $wide", wide == 16 + arguments + 8),
+            // $wide: 16, its parameters, and its results as operands (the
+            // result of `$note` and the constants). The functions that
+            // reach it hold its arguments as operands: (A).
+            (
+                "the cost of $wide",
+                wide == 16 + arguments + 8 * shape.results as u64,
+            ),
             (
                 "(A)",
                 small_tail >= 16 + arguments && small_call >= 16 + arguments,
@@ -1620,36 +1723,30 @@ fn a_tail_call_into_a_larger_frame_adds_room_for_its_arguments_and_leaves_no_fra
                 by_tail.native >= direct.native,
             ),
             (
-                "(N2): lower by at most the room for the arguments",
-                by_tail.native <= direct.native + room,
+                "lower by the stack-passed arguments as the compiler lays them out",
+                added == layout,
             ),
+            ("(N2): lower by at most the room of the rule", added <= room),
             // (N3): the room is within twice the cost of the function
             // entered, less 16. (Arithmetic on the cost admission gave.)
             ("(N3)", room <= 2 * wide - 16),
+            // What the engine of version 2 is given for the room, for a
+            // byte of budget in use (`TAIL_CALL_NATIVE_BYTES_PER_BUDGET`):
+            // what the tail call added is within it.
+            (
+                "what was added is within what the engine is given for it",
+                added + 16 <= TAIL_CALL_NATIVE_BYTES_PER_BUDGET * by_tail.budget,
+            ),
             (
                 "the frame of the calling function is larger than the room",
                 by_call.native > direct.native + room,
-            ),
-            // Native bytes for a byte of budget: 16 without a tail call,
-            // 18 with one.
-            (
-                "16 to 1, called directly",
-                direct.native <= ordinary * direct.budget,
-            ),
-            (
-                "16 to 1, by a call",
-                by_call.native <= ordinary * by_call.budget,
-            ),
-            (
-                "18 to 1, by a tail call",
-                by_tail.native <= native_bytes_per_budget(true) * by_tail.budget,
             ),
         ];
         for (what, holds) in held {
             if !holds {
                 failed.push(format!(
                     "{name}: {what}: costs {wide} {small_tail} {small_call}; native {} {} {}; \
-                     budget {} {} {}",
+                     budget {} {} {}; the layout gives {layout}",
                     direct.native,
                     by_tail.native,
                     by_call.native,
@@ -1663,13 +1760,69 @@ fn a_tail_call_into_a_larger_frame_adds_room_for_its_arguments_and_leaves_no_fra
     assert!(failed.is_empty(), "\n{}", failed.join("\n"));
 }
 
+/// (N2) as arithmetic on the compiler's layout, for every parameter list
+/// of up to nine parameters, for lists of two runs of up to forty of each
+/// type, and for the shapes: the stack-passed arguments take nothing, or
+/// at most twice the bytes the cost counts for the parameters less 16
+/// (less 8 where a pointer to the results takes a register). So the area
+/// is within the rule's `2 x P + 16` on both machines the layout was read
+/// for, with 32 and 24 bytes to spare. The bound is met, by four i32 and
+/// by three i32: it is the least there is.
+#[test]
+fn the_compilers_argument_area_is_within_twice_the_parameters() {
+    const TYPES: [&str; 5] = ["i32", "i64", "f32", "f64", "v128"];
+    let mut met = [false; 2];
+    let mut look = |types: &[&str]| {
+        let counted = counted_bytes(types);
+        for pointer in [false, true] {
+            let area = stack_argument_bytes(types, pointer);
+            let spare = if pointer { 8 } else { 16 };
+            assert!(
+                area == 0 || area + spare <= 2 * counted,
+                "{types:?}, pointer {pointer}: {area} bytes for {counted} counted"
+            );
+            met[usize::from(pointer)] |= area != 0 && area + spare == 2 * counted;
+        }
+    };
+    for length in 0..=9u32 {
+        for list in 0..5usize.pow(length) {
+            let types: Vec<&str> = (0..length)
+                .map(|at| TYPES[list / 5usize.pow(at) % 5])
+                .collect();
+            look(&types);
+        }
+    }
+    for first in TYPES {
+        for second in TYPES {
+            for (many, more) in (0..=40).flat_map(|many| (0..=40).map(move |more| (many, more))) {
+                look(&types_of(&[(first, many), (second, more)]));
+            }
+        }
+    }
+    for shape in &SHAPES {
+        look(&types_of(shape.params));
+    }
+    assert_eq!(met, [true, true]);
+    // The lists that were measured on aarch64, by this count.
+    let area = |shape: usize| stack_argument_bytes(&types_of(SHAPES[shape].params), false);
+    assert_eq!(
+        [0, 1, 2, 3, 4, 5, 6].map(area),
+        [304, 368, 496, 304, 16, 304, 0]
+    );
+    // ... and where the pointer to the results takes a register.
+    let area = |shape: usize| stack_argument_bytes(&types_of(SHAPES[shape].params), true);
+    assert_eq!([5, 6].map(area), [320, 16]);
+}
+
 /// (N2') of the rule: a tail call in code the cost does not count (after an
 /// instruction that ends reachable code, in its block) takes no room on the
 /// machine's stack. A function with such a tail call into a function of
 /// forty i64 runs where the same function without it runs, at the same
 /// cost. The measure would see the room: where the same tail call can be
 /// reached, the function runs lower although it does not make it, by the
-/// room it keeps, which is within what (N2) allows.
+/// room it keeps (the 304 bytes of the forty arguments as the compiler
+/// lays them out, and what else differs between two functions that are
+/// not the same), which is within what (N2) allows.
 #[test]
 fn a_tail_call_the_cost_does_not_count_takes_no_room() {
     let (runtime, module, costs) = probe();
@@ -1685,8 +1838,9 @@ fn a_tail_call_the_cost_does_not_count_takes_no_room() {
     assert_eq!((dead.budget, none.budget, live.budget), (36, 36, cost(2)));
     assert_eq!(dead.native, none.native);
     let room = 2 * 320 + 16;
+    let layout = stack_argument_bytes(&types_of(SHAPES[0].params), false);
     assert!(
-        live.native > none.native && live.native <= none.native + room,
+        live.native >= none.native + layout && live.native <= none.native + room,
         "{} {}",
         live.native,
         none.native
@@ -2084,8 +2238,50 @@ fn a_host_function_reached_by_a_tail_call_takes_gas_from_what_is_left() {
 /// field for a code version, and the test that reads `gas-vectors.txt` in
 /// the node program written in C++ runs every line on an engine without
 /// tail calls. Written again with `PSIZAM_WRITE_GAS_VECTORS=1`.
+///
+/// WHAT IS BY HAND. The lines are what this engine did, so the file alone
+/// holds an engine to itself. What holds it to the rule is `BY_HAND`
+/// below: for each module that ends, what its call counts and the least
+/// gas it ends with, each from a count of the module's instructions by
+/// hand. Every line of the file follows from those two numbers (below the
+/// second the call fails; from it on it ends, with what was given less
+/// the first, or with nothing), and the test holds every line to them.
+/// The two modules named `fails-` end with no gas at all, by what they
+/// are. (The form has no line that is not a vector, so nothing in the
+/// file says this.)
 #[test]
 fn fuel_follows_the_gas_vectors_of_version_2() {
+    // One is counted for a function entered, however it is entered, and
+    // one for every instruction but `block`, `loop`, `else` and `end`. The
+    // count is compared with what was given where a function is entered,
+    // its own one counted first, and at the head of every turn of a loop;
+    // the call goes on where the count is less. So the least gas a call
+    // ends with is one more than the count at the last such place.
+    const BY_HAND: [(&str, u64, u64); 5] = [
+        // 100 levels of 1 + 7 (local.get, i32.eqz, if, local.get,
+        // i32.const, i32.sub, return_call) and the bottom, 1 + 4
+        // (local.get, i32.eqz, if, i32.const). Last compared where the
+        // bottom is entered: at 800 + 1.
+        ("tail-down", 100 * 8 + 5, 100 * 8 + 1 + 1),
+        // A call counts what a tail call counts.
+        ("call-down", 100 * 8 + 5, 100 * 8 + 1 + 1),
+        // A level has one instruction more: the i32.const of the index
+        // into the table.
+        ("tail-indirect", 100 * 9 + 5, 100 * 9 + 1 + 1),
+        // From 101: `$narrow` at every odd number (51 times, 1 + 10: three
+        // i64.const more), `$wide` at every even number above 0 (50
+        // times, 1 + 7) and at 0 (1 + 4), where it is last compared.
+        (
+            "tail-alternate",
+            51 * 11 + 50 * 8 + 5,
+            51 * 11 + 50 * 8 + 1 + 1,
+        ),
+        // `run`: 1 + 2 (local.get, return_call). `$loop` entered: 1. 20
+        // turns of 9 (local.get, local.get, i32.ge_u, br_if; local.get,
+        // i32.const, i32.add, local.set; br); the turn that leaves, 4; and
+        // local.get. Last compared at the head of that turn: at 4 + 180.
+        ("tail-into-loop", 3 + 1 + 20 * 9 + 4 + 1, 3 + 1 + 20 * 9 + 1),
+    ];
     let modules: [(&str, &str, i32); 7] = [
         // Counts down by a tail call: 8 a level and 5 at the bottom
         (
@@ -2173,7 +2369,6 @@ fn fuel_follows_the_gas_vectors_of_version_2() {
     let limits = InstanceLimits::of(&VmOptions::default());
     let mut lines = Vec::new();
     let mut edges = 0;
-    let mut used = std::collections::BTreeMap::new();
     for (name, text, argument) in modules {
         let wasm = wat::parse_str(text).unwrap();
         let costs = admit_with(&wasm, &VmOptions::default(), 2, Scope::Module)
@@ -2205,7 +2400,11 @@ fn fuel_follows_the_gas_vectors_of_version_2() {
         }
         let left = run(1 << 40).unwrap_or_else(|| panic!("{name} does not end"));
         let uses = (1u64 << 40) - left;
-        used.insert(name, uses);
+        let &(_, counted, ends_from) = BY_HAND
+            .iter()
+            .find(|by_hand| by_hand.0 == name)
+            .unwrap_or_else(|| panic!("{name} has no count by hand"));
+        assert_eq!(uses, counted, "{name}");
         // From nothing to more than enough, and every amount within 24 of
         // what it uses
         let mut given: Vec<u64> = vec![0, 1, uses / 2, uses + 1, uses + 1000];
@@ -2214,16 +2413,19 @@ fn fuel_follows_the_gas_vectors_of_version_2() {
         given.dedup();
         let mut ended_short = false;
         for gas in given {
-            lines.push(match run(gas) {
+            let ended = run(gas);
+            // (the line this gas has, by hand)
+            assert_eq!(
+                ended,
+                (gas >= ends_from).then(|| gas.saturating_sub(counted)),
+                "{name} {gas}"
+            );
+            lines.push(match ended {
                 Some(left) => {
-                    assert_eq!(left, gas.saturating_sub(uses), "{name} {gas}");
                     ended_short |= gas < uses;
                     format!("{name}\t{hex}\trun\t{argument}\t{gas}\tends\t{left}")
                 }
-                None => {
-                    assert!(gas < uses, "{name} {gas}");
-                    format!("{name}\t{hex}\trun\t{argument}\t{gas}\tfails\t")
-                }
+                None => format!("{name}\t{hex}\trun\t{argument}\t{gas}\tfails\t"),
             });
         }
         // Every one of these ends with a little less than it uses (what
@@ -2232,10 +2434,7 @@ fn fuel_follows_the_gas_vectors_of_version_2() {
         assert!(ended_short, "{name}");
         edges += 1;
     }
-    assert_eq!(edges, 5);
-    // A tail call counts what a call counts.
-    assert_eq!(used["tail-down"], 8 * 100 + 5);
-    assert_eq!(used["tail-down"], used["call-down"]);
+    assert_eq!(edges, BY_HAND.len());
     let text = lines.join("\n") + "\n";
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/engine-data/gas-vectors-tail-calls.txt");
