@@ -2973,6 +2973,134 @@ fn a_team_that_needs_two_accepts_a_staged_transaction_by_its_own_proposal(
     Ok(())
 }
 
+/// What the staged-transaction service refuses to stage an action with
+/// when the sender's auth service says, of nobody's rejection, that the
+/// action is rejected.
+pub const REJECTS_THE_ACTION: &str = "rejects the action";
+
+// FAULT: `isRejectSys` says yes with NOBODY rejecting where the number
+// asked is more than the approvers that are accounts: the keys of a
+// record count toward `needed` (`validate`), and they were left out of
+// the seats a rejection is weighed against (gofractally/psibase#3339).
+// A team of one account and one key that needs two then "rejects"
+// whatever is staged for it before anybody has said a word: the
+// staged-transaction service stages nothing for it, not even what the
+// team itself accepts.
+// A REJECTION FOUND BY A WALK IS FINAL ONLY WHERE an Approve member that is
+// an account is among the rejecters, AND with one seat taken away fewer
+// approving seats are left than the number asked: every approving seat of
+// the record, its keys included.
+#[psibase::test_case(packages(
+    "MultiAuth",
+    "TestDefiner",
+    "AuthSig",
+    "AuthDelegate",
+    "Nft",
+    "StagedTx"
+))]
+fn nobody_rejecting_closes_nothing_and_a_key_is_a_seat(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    use psibase::services::staged_tx;
+    use psibase::services::transact::ServiceMethod;
+    let [a, _b, _c, _d] = four_keyed(&chain);
+    // One account and one key, and both are needed.
+    let k = key(82);
+    let team = account!("keyseat");
+    let mut members = approvers(&[ALICE]);
+    members.push(key_member(&k, "a key"));
+    role_with(&chain, team, members, 2, 2, false);
+    // Two of three accounts.
+    let of_three = account!("seatsthree");
+    role_with(
+        &chain,
+        of_three,
+        approvers(&[ALICE, BOB, CAROL]),
+        2,
+        2,
+        false,
+    );
+
+    let a_send = || {
+        Some(ServiceMethod {
+            service: nft::SERVICE,
+            method: MethodNumber::from("mint"),
+        })
+    };
+    let said = |yes: bool| if yes { "yes" } else { "no" }.to_string();
+    // What the service answers when it is asked outright, as a walk asks.
+    let closes = |team: AccountNumber, who: &[AccountNumber]| {
+        chain.start_block();
+        said(
+            Wrapper::push_from(&chain, ASKER)
+                .isRejectSys(team, who.to_vec(), a_send())
+                .get()
+                .unwrap(),
+        )
+    };
+
+    // (every step is taken, and all of them are compared at the end)
+    let mut seen: Vec<(&str, String)> = Vec::new();
+    seen.push((
+        "nobody rejects for the team of one account and one key",
+        closes(team, &[]),
+    ));
+    seen.push((
+        "somebody who is no member rejects for it",
+        closes(team, &[DAVE]),
+    ));
+    seen.push(("its account member rejects for it", closes(team, &[ALICE])));
+    seen.push((
+        "one member rejects for the team that needs two of three",
+        closes(of_three, &[ALICE]),
+    ));
+    // WHAT IT IS FOR: an action of the team can be staged,
+    chain.start_block();
+    let staged = staged_tx::Wrapper::push_from(&chain, ASKER)
+        .propose(vec![mint(team, 795)], true)
+        .get();
+    seen.push((
+        "somebody stages an action of the team of one account and one key",
+        match &staged {
+            Ok(_) => "staged".to_string(),
+            Err(e) if e.to_string().contains(REJECTS_THE_ACTION) => REJECTS_THE_ACTION.to_string(),
+            Err(e) => e.to_string(),
+        },
+    ));
+    let meant: Vec<(&str, String)> = vec![
+        (
+            "nobody rejects for the team of one account and one key",
+            said(false),
+        ),
+        ("somebody who is no member rejects for it", said(false)),
+        ("its account member rejects for it", said(true)),
+        (
+            "one member rejects for the team that needs two of three",
+            said(false),
+        ),
+        (
+            "somebody stages an action of the team of one account and one key",
+            "staged".to_string(),
+        ),
+    ];
+    assert_eq!(seen, meant);
+    // and the team accepts it by its own transaction, with the keys of
+    // both seats: its own word is enough for what `needed` may do.
+    let id = staged?;
+    let txid = staged_tx::Wrapper::push(&chain)
+        .get_staged_tx(id)
+        .get()?
+        .txid;
+    assert_eq!(issuer_of(&chain, 795), None);
+    ok(push(
+        &chain,
+        vec![staged_tx::Wrapper::pack_from(team).accept(id, txid)],
+        &[&a, &k],
+    ));
+    assert_eq!(issuer_of(&chain, 795), Some(team));
+    Ok(())
+}
+
 // FAULT: a member that is an account under this service or auth-delg
 // is not asked (nesting does not work); or it is asked without bound: a
 // chain deeper than MAX_DEPTH, or a cycle, runs until the chain's limit
