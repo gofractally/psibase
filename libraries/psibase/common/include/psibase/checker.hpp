@@ -8,6 +8,7 @@
 #include <psio/reflect.hpp>
 
 #include <optional>
+#include <span>
 #include <vector>
 
 // The checkers of THIS chain: which accounts of the table of verifiers
@@ -47,6 +48,43 @@ namespace psibase
          return codeId(code->codeHash);
       return std::nullopt;
    }
+
+   /// HAS A KEY'S CHECKER ASKED ABOUT A PROOF, for a service that checks a
+   /// signature for itself (a sign-in; not a transaction's claim, which the
+   /// node checks). The node runs the code `id` names, whichever account
+   /// holds it or none, as it runs the code a transaction's claim names
+   /// (`call` in the run mode `verify`: doc/consensus/claims-build.md,
+   /// 3.5), and this answers whether that code ACCEPTED: `true` only where
+   /// it returned exactly the one byte 01. `false` where the code aborted
+   /// (this service runs on), returned nothing, or returned any other
+   /// value of any size. Where the node itself refuses the question (the
+   /// chain does not hold the code, a limit, a trap), this service's run
+   /// ends, as after a call to an account with no code.
+   ///
+   /// `id` MUST COME FROM THE CHAIN'S RECORD OF THE KEY, read at the time
+   /// of asking: the id a service stored beside the key (`auth-sig`), or,
+   /// for a key no service stored, the id of a checker this chain has for
+   /// the key's type now (`checkerId` of an allowed verifier). Never an id
+   /// handed in by whoever asks to be let in: the node runs whatever stored
+   /// code an id names, and code that accepts everything is one upload
+   /// away. A node-local service reads the id from the chain's state each
+   /// time; it does not keep one in its own data.
+   ///
+   /// `signedHash`: the 32 bytes that were signed. `key`: the key as a
+   /// claim holds it. It is `verifySys` that is asked, as the service that
+   /// runs (`getReceiver`). An answer here is this run's: it does not say
+   /// what the node will answer for a transaction's claim of the same id
+   /// (the state, the stack and the count differ: 3.5).
+   ///
+   /// This is the SDK's one way to ask in the run mode `verify`: `callInto`
+   /// and every call above it abort where they are handed
+   /// `CallFlags::runModeVerify`. For a service (it is defined in the
+   /// service library, service/src/callInto.cpp). The twin of Rust's
+   /// `psibase::checker_accepts` (rust/psibase/src/verifier.rs).
+   bool checkerAccepts(const CodeId&         id,
+                       const Checksum256&    signedHash,
+                       std::span<const char> key,
+                       std::span<const char> proof);
 
    /// One checker of this chain: an account of the table of verifiers and
    /// the id of the code it holds now. Packed it is 16 bytes and nothing

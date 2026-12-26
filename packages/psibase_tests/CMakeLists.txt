@@ -26,6 +26,9 @@ function(add suffix)
     # A checker whose answer the asker picks: for the tests of what asks a
     # checker (doc/consensus/claims-build.md, 3.3 and 3.5)
     service(CheckerStub "${suffix}" src/CheckerStub.cpp)
+    # A service that asks the code of an id through the SDK's one function
+    # for that (3.5): the C++ twin of rust/node/conformance/asker
+    service(CheckerAsker "${suffix}" src/CheckerAsker.cpp)
     service(Recurse "${suffix}" src/Recurse.cpp)
     service(AskRegion "${suffix}" src/AskRegion.cpp)
     service(EmitEvents "${suffix}" src/EmitEvents.cpp)
