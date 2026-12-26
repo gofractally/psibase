@@ -1409,6 +1409,9 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                 // there before the log-out). FOUR ANSWERS: that token before the log-out, 200 (it was a living
                 // one); after the log-out and the new sign-in: no token, 401 (the door does need a sign-in); THAT
                 // SAME TOKEN, 401 in the node's words; the new sign-in's token, 200.
+                // AND ONE MORE, at the door the host's own check knocks at (the supervisor's host, `/common/whoami`,
+                // which answers anybody): after the log-out the node says THAT SAME TOKEN is NOBODY'S; beside it,
+                // so that "nobody" is not what every token is told there, the new sign-in's token is the account's.
                 // WHERE THE TOKEN IS TAKEN: the legacy key store puts the SAME string into its own record, which
                 // a frame states to the host, and into the session cookie of the app's host (Host plugin auth,
                 // `set_active_query_token`); this script reads that cookie of this browser.
@@ -1416,29 +1419,41 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                 // status and, of a refusal, the node's own words, with the token taken out should it ever be in them.
                 const shopFile = `https://${SHOP}.${root}/client/client-plugin.wasm`;
                 const shopToken = async () => (await context.cookies(`https://${SHOP}.${root}/`)).find((c) => c.name === "__Host-SESSION")?.value || undefined;
-                const knock = async (token) => {
+                const whoami = `https://supervisor.${root}/common/whoami`;
+                /** One GET of this script's own with `token` alone: the status and the body's words, the token taken out of them. (Of a file that came, the status alone.) */
+                const alone = async (url, token) => {
                     const unsaid = (text) => (token ? text.split(token).join("(the token)") : text);
                     // (A request context of its own: no cookie of this browser goes with it, as none goes with the host's.)
-                    const alone = await apiRequest.newContext();
+                    const own = await apiRequest.newContext();
                     try {
-                        const reply = await alone.get(shopFile, { headers: token ? { Authorization: `Bearer ${token}` } : {}, maxRedirects: 0 });
-                        if (reply.status() === 200) return "200";
-                        // (The node's refusal is `{"error": <its words>}`: the words; any other body as it is.)
-                        const body = await reply.text();
-                        let words = body;
-                        try {
-                            const refusal = JSON.parse(body);
-                            if (typeof refusal?.error === "string") words = refusal.error;
-                        } catch {
-                            /* not JSON: said as it is */
-                        }
-                        return `${reply.status()} "${unsaid(words).slice(0, 80)}"`;
+                        const reply = await own.get(url, { headers: token ? { Authorization: `Bearer ${token}` } : {}, maxRedirects: 0 });
+                        return { status: reply.status(), body: url === shopFile && reply.status() === 200 ? "" : unsaid(await reply.text()) };
                     } catch (e) {
                         // (The first line alone: what follows it in a failure of this kind lists the request.)
-                        return `not reached (${unsaid(String(e?.message ?? e).split("\n")[0]).slice(0, 120)})`;
+                        return { status: "not reached", body: unsaid(String(e?.message ?? e).split("\n")[0]).slice(0, 120) };
                     } finally {
-                        await alone.dispose();
+                        await own.dispose();
                     }
+                };
+                /** A member of a JSON body; undefined where the body is not JSON or has none. */
+                const member = (body, name) => {
+                    try {
+                        return JSON.parse(body)?.[name];
+                    } catch {
+                        return undefined;
+                    }
+                };
+                /** The shop's plugin file, asked with `token` alone: "200", or the status and the node's own words (its refusal is `{"error": <words>}`). */
+                const knock = async (token) => {
+                    const { status, body } = await alone(shopFile, token);
+                    const words = member(body, "error");
+                    return status === 200 ? "200" : `${status} "${(typeof words === "string" ? words : body).slice(0, 80)}"`;
+                };
+                /** WHOSE THE NODE SAYS `token` IS, the question the host itself asks of the supervisor's host: an account's name, "nobody", or the answer as it came. */
+                const whose = async (token) => {
+                    const { status, body } = await alone(whoami, token);
+                    const account = member(body, "account");
+                    return status === 200 && account === null ? "nobody" : status === 200 && typeof account === "string" ? account : `${status} "${body.slice(0, 80)}"`;
                 };
                 const old = await shopToken();
                 const probe = { before: old ? await knock(old) : "not asked" };
@@ -1455,12 +1470,12 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                     await tab.waitForFunction((u) => window.plugin.state().user === u && window.plugin.state().status === "live", A, { timeout: 30000 });
                 const fresh = await shopToken();
                 const taken = !!old && !!fresh && old !== fresh;
-                if (taken) Object.assign(probe, { none: await knock(), old: await knock(old), fresh: await knock(fresh) });
+                if (taken) Object.assign(probe, { none: await knock(), old: await knock(old), fresh: await knock(fresh), whoseOld: await whose(old), whoseFresh: await whose(fresh) });
                 const probed = taken
-                    ? `to this script at ${SHOP}'s plugin file, a token alone: the shop's token BEFORE its log-out ${probe.before}; after it and the new sign-in: no token ${probe.none}, THAT SAME TOKEN ${probe.old}, the new sign-in's token ${probe.fresh}`
+                    ? `to this script at ${SHOP}'s plugin file, a token alone: the shop's token BEFORE its log-out ${probe.before}; after it and the new sign-in: no token ${probe.none}, THAT SAME TOKEN ${probe.old}, the new one ${probe.fresh}; whose the node says they are: that same token ${probe.whoseOld}, the new one ${probe.whoseFresh}`
                     : `THE WALK COULD NOT TAKE the shop's sign-in token from its host's session cookie (before the log-out: ${old ? "taken" : "none there"}; after the new sign-in: ${!fresh ? "none there" : fresh === old ? "the same one as before" : "taken"})`;
                 const refusedInWords = (answer) => /^401 /.test(answer ?? "") && /sign-in required/.test(answer);
-                const probeHeld = taken && probe.before === "200" && refusedInWords(probe.none) && refusedInWords(probe.old) && probe.fresh === "200";
+                const probeHeld = taken && probe.before === "200" && refusedInWords(probe.none) && refusedInWords(probe.old) && probe.fresh === "200" && probe.whoseOld === "nobody" && probe.whoseFresh === A;
                 await putOnChain(OTHER);
                 await enter(OTHER, HARNESS_PATH);
                 // What the node answers from here on (its own log, where this script is told the chain's directory).
@@ -1487,7 +1502,8 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                 const said = `the node, ${probed}; ${Object.entries(states).map(([who, list]) => `${who}: [${list.join(" | ")}]`).join("; ")}; the node answered the host's requests for ${OTHER}'s plugin: ${answers ? answers.join(", ") : "not read (no CHAIN_DIR)"}`;
                 // THE PROBE HELD: a token given up opens nothing at the node, and the same door opens to a living one.
                 // (Without it nothing below is judged: see the top of this step.)
-                expect(probeHeld, `A TOKEN GIVEN UP: ${taken ? "the node's four answers are not 200, then 401 and 401 in its own words, then 200" : "not probed"}; WHAT THE HOST MET IS NOT JUDGED: the probe did not hold. ${said}`);
+                // (Short words: a failed step's are cut, and the answers must be in them.)
+                expect(probeHeld, `A TOKEN GIVEN UP, AND WHAT THE HOST MET, NOT JUDGED: ${taken ? `the probe did not hold (wanted: 200; then 401, 401 in the node's words, 200; then nobody, ${A})` : "not probed"}. ${said}`);
                 for (const [who, list] of Object.entries(states))
                     expect(!list.some((s) => /stale|lost|not live|not-signed-in|signed-out/.test(s)), `the page of ${who} was told a loss. ${said}`);
                 for (const tab of [walletTab, shopTab, otherTab]) expect((await tab.evaluate(() => window.plugin.state().status)) === "live", `a page is not live at the end. ${said}`);
