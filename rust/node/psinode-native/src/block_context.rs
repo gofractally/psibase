@@ -1166,6 +1166,14 @@ impl BlockContext {
     /// objective check. A node without local services has no such row and
     /// verifies everything.)
     ///
+    /// IT IS ASKED BY THE CHECK OF A TRANSACTION'S PROOFS AND NOT BEFORE
+    /// IT: a door gives this as the question of
+    /// [`verify_proofs_asking`](Self::verify_proofs_asking), which asks
+    /// it only of a transaction that every check before any run let by.
+    /// What the callback's own run fails with is not this function's
+    /// error (it then left nothing); what fails here is the node's (it
+    /// has no writer, or its store failed).
+    ///
     /// The callback is a service's: it is given a `SignedTransaction`, and
     /// this is where one is made of the two parts for it (a copy of each,
     /// and only in a node that has the callback).
@@ -1875,10 +1883,14 @@ impl BlockContext {
     /// B0a, B2 and B2a to B2d. They read the transaction and the chain's
     /// state and no proof, so EVERY node asks them of every transaction of
     /// a block it executes, a node that runs no code of a claim too
-    /// ([`check_before_runs`](Self::check_before_runs)). (For a block
-    /// that came with its proofs section, the count asked by B0a was
-    /// asked at the door before this is entered:
-    /// `fork_db::validate_transaction_signatures`.)
+    /// ([`check_before_runs`](Self::check_before_runs)).
+    ///
+    /// THIS IS THE ONE PLACE THAT DECIDES THEIR ORDER AND THEIR WORDS. No
+    /// door asks any of them before it enters here: not a block that is
+    /// applied (`fork_db::validate_transaction_signatures`), not a
+    /// producer's queue (`ForkDb::push_transaction`), not the replay
+    /// tool's trial of a transaction. So a transaction that fails two of
+    /// them is refused for the same one at every door.
     ///
     /// `proofs`: how many proofs the transaction came with. `None` where
     /// its block came without its proofs section, which only a node that
@@ -2065,9 +2077,14 @@ impl BlockContext {
     /// instances hold (4.1). The texts of B1, B2, B4 and of a run over are
     /// the library's (`claim_gas::Refusal`).
     ///
-    /// `tokens`: for each claim what a pre-check of this node left
-    /// (`call_preverify`), zeros for none; a token that stands for the run
-    /// (3.2, 4.5) and whose run this process remembers is held to the
+    /// `tokens`: for each claim what a pre-check of this node left, zeros
+    /// for none, WHERE THE CALLER HAS THEM AT HAND (every caller of this
+    /// has no pre-check and gives none: the tester's door, the replay
+    /// tool, the door of a chain's first block). A door that has to ASK
+    /// a pre-check of the node for them asks through
+    /// [`verify_proofs_asking`](Self::verify_proofs_asking), which is this
+    /// check with the tokens as a question. A token that stands for the
+    /// run (3.2, 4.5) and whose run this process remembers is held to the
     /// budget by what that run used, and the code is not run again.
     /// `watchdog_limit`: a producer's own time limit for one proof
     /// (`proof-timeout-ms`), which decides no block.
@@ -2082,21 +2099,74 @@ impl BlockContext {
         error_context: Option<&BlockContext>,
         tokens: &[Checksum256],
     ) -> (Vec<TransactionTrace>, Result<ProofsChecked>) {
+        let at_hand = || Ok(tokens.to_vec());
+        match self.verify_proofs_asking(transaction, proofs, watchdog_limit, error_context, at_hand)
+        {
+            Ok(answer) => answer,
+            // (cannot be: the question above has its answer)
+            Err(e) => (Vec::new(), Err(e)),
+        }
+    }
+
+    /// [`verify_proofs`](Self::verify_proofs) WITH THE TOKENS AS A
+    /// QUESTION, for a door that asks a pre-check of this node for them: a
+    /// block that is applied (`fork_db::validate_transaction_signatures`)
+    /// and a producer's queue (`ForkDb::push_transaction`), which both
+    /// give `call_preverify` of the block they build. A pre-check is a
+    /// service of the node, and it is RUN for the transaction it is asked
+    /// about.
+    ///
+    /// THE QUESTION IS ASKED ONCE, AFTER EVERYTHING THE CHECK ASKS BEFORE
+    /// ANY RUN HAS PASSED (B0, B0a, B2 and B2a to B2d), and before the
+    /// first claim is looked at. It is NOT asked of a transaction that one
+    /// of those refuses, nor of one with no claim (B1). Two reasons:
+    ///
+    /// 1. Nothing is asked or run for a transaction that a count refuses.
+    ///    No door asks anything of a transaction before the check does
+    ///    (`before_runs`); a callback run before the count would be the
+    ///    same fault one step along.
+    /// 2. A failure of the question is THIS NODE'S OWN, not the
+    ///    transaction's, and at a producer's queue a failure of the node
+    ///    ends the making of blocks. A transaction that is refused anyway
+    ///    must not be able to reach a path that can fail so: asked first,
+    ///    the callback would be reached by junk.
+    ///
+    /// A FAILURE OF THE QUESTION IS THIS FUNCTION'S ERROR (the outer
+    /// `Err`). The transaction was not refused: no trace is made of it,
+    /// nobody is told it was (`error_context`), and the caller answers as
+    /// for any failure of the node. Otherwise the answer is that of
+    /// `verify_proofs`: the traces, and the transaction's verdict.
+    pub fn verify_proofs_asking(
+        &self,
+        transaction: &[u8],
+        proofs: &[Vec<u8>],
+        watchdog_limit: Option<std::time::Duration>,
+        error_context: Option<&BlockContext>,
+        tokens: impl FnOnce() -> Result<Vec<Checksum256>>,
+    ) -> Result<(Vec<TransactionTrace>, Result<ProofsChecked>)> {
         use psibase::claim_gas;
         let id = psibase::sha256(transaction);
         let mut traces = Vec::new();
         // Whether the failure is in the last trace already (a claim's run)
         let mut traced = false;
-        let result = (|| -> Result<ProofsChecked> {
+        // B1, or B0, B0a, B2 and B2a to B2d
+        let before = self.before_runs(transaction, &id, Some(proofs.len()));
+        // THE QUESTION, of a transaction with claims that all of those let
+        // by and of no other. Its failure is the node's own and leaves
+        // here: no trace, and nobody told.
+        let tokens = match &before {
+            Ok(BeforeRuns::Claims { .. }) => tokens()?,
+            _ => Vec::new(),
+        };
+        let result = before.and_then(|before| -> Result<ProofsChecked> {
             let refused =
                 |refusal: claim_gas::Refusal| Error::caused(Cause::Gas, refusal.to_string());
-            // B1, or B0, B0a, B2 and B2a to B2d
             let BeforeRuns::Claims {
                 signed,
                 pair,
                 budget,
                 limit,
-            } = self.before_runs(transaction, &id, Some(proofs.len()))?
+            } = before
             else {
                 // No claim and no proof: the budget it states is 0 (B1)
                 return Ok(ProofsChecked {
@@ -2155,7 +2225,7 @@ impl BlockContext {
                 checked.runs.push(run);
             }
             Ok(checked)
-        })();
+        });
         if let Err(e) = &result {
             if !traced {
                 let mut trace = TransactionTrace {
@@ -2170,7 +2240,7 @@ impl BlockContext {
                 let _ = error_context.call_on_transaction(&id, trace);
             }
         }
-        (traces, result)
+        Ok((traces, result))
     }
 
     /// The run a token stands for, where it stands for one and this

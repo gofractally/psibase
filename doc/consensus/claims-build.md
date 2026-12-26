@@ -4168,6 +4168,12 @@ one with no claim. In this order, the first that fails refusing the transaction:
 | B3 | each claim in the order of the claims: V1 to V5 of 3.2, its run held to `R = gas - n * setup` (4.4) | 3.2's texts; `a run is over the budget` |
 | B4 | what the runs used, added up (in more than 64 bits), is at most `R` | `the runs together are over the budget` |
 
+Before B1 the same function asks two things that are not of the budget, of every
+transaction: that the context it was given is one a check is made on (`block is not
+active`: a caller's fault, which no transaction brings about) and that the bytes are a
+transaction (`invalid transaction: ` and the reader's words; below, "One reader
+decides"). Nothing else is asked of bytes that are no transaction, at any door.
+
 Accepted, the function answers `gas`, the whole stated amount: what the sender is billed
 (4.7). The texts of B1, B2, B4 and of a run over are the library's (`claim_gas::Refusal`).
 It also answers, for each claim, what its run counted, how many codes it called and how
@@ -4198,6 +4204,62 @@ node asks them is below ("What a check costs a node").
   that is held, and a node that asked B0 of them could not boot a chain (found in the
   building, by the tests of the tester and of the state deltas, which failed on it). A
   transaction with a proof and no claim is asked B0 and then refused by B0a.
+- **One place decides the order of these checks and their words, and no door asks any of
+  them first** (BUILT in the Rust node). B1 to B2d, and the two refusals before B1, are
+  asked by one function (`before_runs`), which is given how many proofs the transaction
+  came with. It is entered with nothing asked of the transaction before it: by a block
+  that is applied (`fork_db::validate_transaction_signatures`), by a producer's queue
+  (`ForkDb::push_transaction`), by the replay tool's trial of a transaction
+  (`speculate`), and by the door of a chain's first block (4.6). THE FIRST THREE ASKED
+  B0a THEMSELVES BEFORE THEY ENTERED THE CHECK, WHICH WAS WRONG in two ways:
+  - A transaction that fails both B0 and B0a was refused for its count, where the table
+    has the block it names first. The words of a refusal hung on the door the
+    transaction came by.
+  - A producer's queue answered the count as an error of its own function, which is how
+    a failure of the producer is answered, and the node's production loop ends on such
+    an error (`production_error`). A refused transaction is one that was not taken: the
+    check answers it so, with its trace for whoever waits, and the queue goes on.
+
+  The doors ask nothing now (tests: the rows `a claim, no proof and a block not held`
+  and `a proof, no claim and a block not held` of 25a; the six queued transactions of
+  25c; `a_node_that_trusts_the_producers_takes_blocks_without_proofs_and_asks_what_needs_none`).
+  The replay tool keeps one question of its own, which decides nothing of the check:
+  bytes that are no transaction are not compared. ONE DOOR IS NOT MENDED: the tester's
+  (`rust/node/psitest/src/host.rs`, where a transaction is pushed), which still asks
+  the count before it enters the check, so a transaction pushed in a tester that fails
+  both B0 and B0a is refused there with B0a's words. It is mended when the branches of
+  this work are joined.
+- **Where a node's pre-check is asked** (BUILT in the Rust node:
+  `BlockContext::verify_proofs_asking`). A node may have a pre-check of its own (4.5): a
+  service of the node, named by the node's row as its `preverifyTransaction` callback,
+  which is RUN for a transaction and answers, for each claim, the token of a run it
+  made (`call_preverify`; zeros where it made none). Two doors ask it: a block that is
+  applied, and a producer's queue. (At the door of a block a node that takes the
+  producers' word does not ask it: it makes no run a token could stand for.) THE DOORS
+  ASK IT THROUGH THE CHECK, AND THE CHECK ASKS IT ONCE, AFTER B0, B0a, B2 AND B2a TO B2d
+  HAVE PASSED and before the first claim is looked at. `verify_proofs_asking` is
+  `verify_proofs` with the tokens as a question in place of the tokens; `verify_proofs`
+  itself takes the tokens at hand, and every caller of it has no pre-check and gives
+  none: the tester's door, the replay tool, the door of a chain's first block. The
+  question is not asked of a transaction that one of those checks refuses, nor of one
+  with no claim (B1). Two reasons:
+  1. Nothing is asked or run for a transaction that a count refuses. The two doors
+     asked the pre-check before they entered the check, so a service of the node was
+     run for a transaction that B0, B0a or B2 then refused: the fault of the bullet
+     above, one step along.
+  2. A failure of the question is THE NODE'S OWN: it has no writer for the callback, or
+     its store failed. (What the callback's own run fails with is no failure of the
+     question: the pre-check then left nothing, and the claim is run.) At a producer's
+     queue a failure of the node ends the making of blocks. A transaction that is
+     refused anyway must not be able to reach a path that can fail so; asked first, the
+     callback is reached by junk.
+
+  A failure of the question is the error of `verify_proofs_asking` itself and not the
+  transaction's verdict: no trace is made of it, nobody is told that the transaction was
+  refused, and each door answers it as it answers any failure of the node. (Test 25d,
+  with a pre-check that counts its calls. THAT EACH DOOR HANDS THE FUNCTION'S ERROR ON
+  AS ITS OWN IS BY READING, two lines; no test makes the callback's question fail at a
+  door, which needs a store that fails.)
 - **B2a to B2d are of the chain's limits for proofs, not of the transaction** (BUILT in
   the Rust node, asked in `before_runs`: `execution_context::check_stack_setting`,
   `transaction_context::check_room_for_claimed_code`,
@@ -4512,9 +4574,10 @@ node asks them is below ("What a check costs a node").
       executes blocks has none such. Were it raised there it would mark the block.
     - line 24, no memory for an instance: the process ends, and no block is judged.
   - Lines 2 to 4 are entered only where a pre-check of this node left a token (4.5).
-    Before the check is entered a node that checks asks its node-local services for
-    such tokens (`call_preverify`); what a service fails with there refuses nothing: the
-    claim is run.
+    The check asks the node's pre-check for such tokens once B0 to B2d have passed, at
+    the two doors that have one (`call_preverify`, by `verify_proofs_asking`; above,
+    "Where a node's pre-check is asked"); what a service fails with there refuses
+    nothing: the claim is run.
   - WHERE V1 TO V3 ARE ASKED differs between the kinds, and is the one (i) not asked in
     `before_runs`: a node that checks asks them of a claim where it comes to it, after
     the runs of the claims before it; a node that loads no code asks them of every
@@ -4544,8 +4607,8 @@ node asks them is below ("What a check costs a node").
   everything the type DECLARES: a cap on the encoded size, a bound on a member's
   length, an order, an invariant (`from_pssz`). The TRUSTED one holds them to their
   structure only (`try_from_pssz_trusted`); it is for bytes a program wrote itself.
-  The check reads a transaction with the checked reader, at the door of a block and
-  where `before_runs` begins, on a node that checks and on one that runs no code of a
+  The check reads a transaction with the checked reader where `before_runs` begins (no
+  door reads one before it), on a node that checks and on one that runs no code of a
   claim alike. A transaction whose bytes that reader refuses is refused by every kind of
   node, at the same place, as `invalid transaction:` and the reader's words. It is also
   the reader the library makes the action for a claim's code with (`make_verify_of`),
@@ -4654,13 +4717,14 @@ else of them.) Those rules read no proof and no byte of a claim's code:
 - B1, or B0, B2 and B2a to B2d, with the table's texts, by the same function a node
   that checks asks them with (`before_runs`). (B2a to B2d read the chain's limits for
   proofs and constants of the node: a row, and no code);
-- B0a, where the block came with its proofs section. Of a transaction of such a block
-  BOTH kinds of node ask it at the door, before B1 and B0
-  (`validate_transaction_signatures`: the count of a transaction's proofs against its
-  claims is the first thing asked of it). So a transaction of a block that has a claim
-  and no proof, or a proof and no claim, is refused with B0a's text whatever block it
-  names: the table's order, B0 before B0a, is that of the check itself (`verify_proofs`)
-  and is met where the check is entered with no such door before it;
+- B0a, where the block came with its proofs section: by that same function and in the
+  table's order, after B0 (`check_before_runs`, which is given how many proofs the
+  transaction came with). The door of a block asks nothing of a transaction itself
+  (above, "One place decides the order of these checks and their words"). So a
+  transaction of such a block that has a claim and no proof, or a proof and no claim, is
+  refused with B0's text where the block it names is not held and with B0a's otherwise,
+  by both kinds of node. Without the section there is nothing to count: B0a is not
+  asked, and a transaction with no claim is taken for one with no proof (B1);
 - V1 to V3 of each claim (3.2), in the order of the claims, after B2: by the function
   the full check asks them with where it comes to a claim, before it counts or loads
   the code. They read the rows that say what an id is bound to and that a module of
@@ -5306,7 +5370,7 @@ pages of an instance not drawn, made with and grown by).
     proofs; and with the pages an instance is made with not drawn: the block of a
     transaction over its budget, applied.)
 25a. `a_node_that_runs_no_code_of_a_claim_holds_a_block_to_the_rules_that_need_no_run`
-    (4.3): fifty-three blocks, each made by a producer that did not check its
+    (4.3): fifty-five blocks, each made by a producer that did not check its
     transactions' proofs, and each answered by three nodes built alike: one that takes
     the producers' word, given the block with its proofs section; the same, given it
     without; and one that checks. Each is given to the node's own function for a block's
@@ -5314,7 +5378,10 @@ pages of an instance not drawn, made with and grown by).
     - A budget with no claim (B1), a claim and the budget 0 (B2), a claim and a block
       not held (B0; with the budget 0 too, so B0 comes first): refused by all three,
       with the table's texts. A claim with no proof, and a proof with no claim (B0a):
-      refused by the two that have the section.
+      refused by the two that have the section. Each of those two with a block not held
+      as well: B0's text and not B0a's, from all three for the claim with no proof, and
+      from the two that have the section for the proof with no claim (without the
+      section it is a transaction with no claim and no proof: B1, applied).
     - A claim that names no code (V1), code bound to nothing (V2), code the chain held
       and holds no more (V3); two claims of which the second names no code: refused by
       all three with 3.2's texts. With the budget 0 as well, B2's text; with a block
@@ -5402,7 +5469,9 @@ pages of an instance not drawn, made with and grown by).
     all three as V1. With the fixed part of a function's cost planted one byte larger:
     the three blocks under 48 bytes refused by all three as `stack overflow`. With B2d
     asked before B2c: the block under 65,537 pages and no stack refused in B2d's
-    words.)
+    words. With the door of a block asking the count before the check does: the two
+    blocks whose transaction fails both B0 and B0a refused with B0a's text where the
+    block had its section.)
 25a-2. `limits_for_proofs_that_do_not_decode_refuse_a_claim_on_every_kind_of_node`
     (4.3, line 6 of the list): limits for proofs of one byte, put by the node's own
     hand. A transaction with a claim is refused by the check of a node that checks and
@@ -5445,11 +5514,16 @@ pages of an instance not drawn, made with and grown by).
     later transaction with a budget and no claim, a change of the pair with no claim:
     refused by both in the same words, and the node that takes the producers' word began
     no run. A claim whose code never ends: the head of the node that runs none, refused
-    by the other. And of three queued transactions (a budget and no claim; one within
-    the rules; a claim that names no code) the producer's block holds the one. (Seen
-    failing with the node before V1 to V3 were asked there: the block whose claim names
-    no code was the head of the node that takes the producers' word; and with the
-    node's function ending at the first transaction: the same.)
+    by the other. And of six queued transactions (a budget and no claim; one within
+    the rules; a claim that names no code; a claim with no proof; a proof with no
+    claim; a claim with no proof that names a block not held) the producer's block
+    holds the one: each of the others is answered as a transaction that was not taken,
+    and none as an error of the queue. (Seen failing with the node before V1 to V3 were
+    asked there: the block whose claim names no code was the head of the node that takes
+    the producers' word; with the node's function ending at the first transaction: the
+    same; and with the queue's door asking the count itself: the fourth queued
+    transaction answered as the queue's own error, `proofs and claims must have same
+    size`.)
     WHERE A REFUSED BLOCK'S WORDS COME FROM. What the node's own two calls answer for a
     refused block has no words in it: `insert_block` takes the block in, and the switch
     executes it, marks it invalid, stays on the head it had and answers as any switch
@@ -5470,7 +5544,31 @@ pages of an instance not drawn, made with and grown by).
     on a state that holds no block:
     `a_node_that_trusts_the_producers_takes_blocks_without_proofs_and_asks_what_needs_none`
     (a block without its proofs section, refused by a node that checks and taken by one
-    that does not; B0 and B0a by both).
+    that does not; B0 and B0a by both, and B0 before B0a: a transaction that fails both
+    is refused for the block it names. Seen failing with the door asking the count
+    first: B0a's text for it).
+25d. `the_pre_check_is_asked_only_of_a_transaction_the_checks_before_any_run_let_by`
+    (4.3, "Where a node's pre-check is asked"): nodes as in 25c, with A PRE-CHECK THAT
+    COUNTS ITS CALLS: a service of the node, written in WAT, named by the node's row as
+    its `preverifyTransaction` callback, which leaves a row one byte longer for each
+    call. The chain names the same service as the one told of refused transactions, and
+    it keeps the last refusal it was told of. Four transactions with a claim, each at
+    the door of a block (in a block whose producer ran it unchecked, given to a node
+    that checks) and from a producer's queue. One within the rules: one call at each
+    door, and none at the door of a block of a node that takes the producers' word. One
+    that names a block not held (B0), one with a proof more than it has claims (B0a),
+    one whose budget is under the setup of its claim (B2): NO CALL at either door, and
+    the refusal in that check's words, which at the queue are what the node told of the
+    transaction it did not take; the block made from the queue holds the node's own
+    transaction and no other.
+    And of `verify_proofs_asking` itself, with a question that fails: for a transaction
+    within the rules the function's own error, and no refusal told; for one that names
+    a block not held B0's verdict, told. (Seen failing with the two doors asking the
+    pre-check before the check, as they did: two calls at the door of a block for the
+    transaction that names a block not held, one for each time the block was executed.
+    With the queue alone asking first: one call there for that transaction. With the
+    failure of the question made the transaction's verdict: answered as a refusal of
+    the transaction.)
 26. Not built: that an accepted transaction's whole stated gas reaches `useCpuSys` (4.7).
 
 BUILT, G6 in the node (4.2):
@@ -5548,8 +5646,12 @@ step, from this text and the vector files:
   `inForce` of `vectors/claim-gas.json` for its verdicts (a refusal's text is its own
   where the file's is that of a run over after runs that used some of the budget: 4.3),
   and with its work for one transaction bounded by what the transaction states (4.3,
-  "What a check costs a node"); the budget of a service's question (4.3); a shortcut of
-  its own under the budget (4.5: its own form, the same rule);
+  "What a check costs a node"); that function entered with nothing asked of the
+  transaction before it at any door, the count of its proofs against its claims
+  neither, and the node's pre-check asked by it only after B0 to B2d have passed (4.3,
+  "One place decides the order of these checks and their words" and "Where a node's
+  pre-check is asked"); the budget of a service's question (4.3); a shortcut of its own
+  under the budget (4.5: its own form, the same rule);
 - `Transact` and `VirtualServer` (4.7);
 - the checkers the C++ services build are other code than the Rust builds measured here,
   with other ids: what each uses is to be measured as 4.1 does before a signer is told

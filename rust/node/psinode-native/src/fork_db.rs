@@ -759,10 +759,16 @@ pub fn validate_delta_commit_signature(
 /// (doc/consensus/claims-build.md, 4.3: B1, or B0, B0a, B2 and B2a to
 /// B2d, then V1 to V3 of each claim) is asked of each transaction there
 /// too, by `check_before_runs`; what loading a claim's code says (V4, the
-/// pages it is made with) and what a run of it says are not. For a block with
-/// its proofs section the count of a transaction's proofs against its
-/// claims (B0a) is asked here first, of both kinds of node, before the
-/// check is entered.
+/// pages it is made with) and what a run of it says are not.
+///
+/// THIS DOOR ASKS NOTHING OF A TRANSACTION ITSELF. Every check of 4.3,
+/// the count of its proofs against its claims (B0a) among them, is asked
+/// by the one function that has their order and their words
+/// (`BlockContext::before_runs`, under `verify_proofs` and
+/// `check_before_runs`), which is given how many proofs the transaction
+/// came with. A door that asked the count first refused a transaction
+/// that fails both B0 and B0a for its count, where the order has the
+/// block it names first.
 // TODO (C++): this can run concurrently.
 pub fn validate_transaction_signatures(
     system_context: &Rc<SystemContext>,
@@ -799,20 +805,13 @@ pub fn validate_transaction_signatures(
         return Ok(traces);
     };
     for (transaction, proofs) in block.transactions.iter().zip(proofs) {
-        // (the one reader of the check, on every kind of node)
-        let claims = crate::block_context::read_transaction(transaction.bytes())?
-            .claims
-            .len();
-        check(
-            proofs.len() == claims,
-            "proofs and claims must have same size",
-        )?;
         // Rust only: a node that takes the producers' word for the proofs
         // (`SystemContext::verify_transaction_proofs`). IT LOADS NO CODE
         // OF A CLAIM AND RUNS NONE. What reads only the transaction and
         // the chain's rows is asked as on every node, of every transaction
         // of the block (the next is not let off by this one passing): the
-        // budget the transaction states, the block it names, the
+        // budget the transaction states, the block it names, that it has
+        // as many proofs as claims, the
         // refusals that read only the chain's limits for proofs (the
         // stack setting, the room for a code, the first stage of
         // admission, the stack of the entry) and that each claim names
@@ -828,13 +827,17 @@ pub fn validate_transaction_signatures(
         // claim (it then states the budget 0). No time limit: gas ends
         // every run, the same on every node. Both parts are borrowed from
         // the block's sections.
-        let verify_tokens = if proofs.is_empty() {
-            Vec::new()
-        } else {
-            bc.call_preverify(transaction, proofs)?
-        };
+        //
+        // THE NODE'S OWN PRE-CHECK IS ASKED BY THE CHECK, for what it left
+        // of these proofs, and only once everything the check asks before
+        // any run has passed (`verify_proofs_asking`): a service of the
+        // node is not run for a transaction that a count refuses. A
+        // failure of that question is the node's own, and is this
+        // function's error as it was.
         let (ran, checked) =
-            verify_bc.verify_proofs(transaction.bytes(), proofs, None, None, &verify_tokens);
+            verify_bc.verify_proofs_asking(transaction.bytes(), proofs, None, None, || {
+                bc.call_preverify(transaction, proofs)
+            })?;
         traces.extend(ran);
         // What the check left is the transaction's when the block's
         // transactions are executed (G6).
@@ -5457,14 +5460,11 @@ impl ForkDb {
             // trace.error = "Node is not connected to any psibase network."
             return Ok(None);
         }
-        // (read as the check reads it: `block_context::read_transaction`)
-        let claims = crate::block_context::read_transaction(trx.transaction.bytes())?
-            .claims
-            .len();
-        check(
-            trx.proofs.len() == claims,
-            "proofs and claims must have same size",
-        )?;
+        // (Nothing is asked of the transaction's proofs or claims here:
+        // the check below asks all of it, in 4.3's order, and answers a
+        // refusal as a transaction that was not taken, with its trace
+        // for whoever waits. An error of this function is a failure of
+        // the producer, which a refused transaction is not.)
         if !bc.fits_alone(&trx) {
             // No block can take it. It is failed here, with a trace
             // for whoever waits on it, instead of being held for a
@@ -5496,18 +5496,20 @@ impl ForkDb {
         // transaction has no claim. This producer's own time limit for a
         // proof, where it has set one, declines a transaction it could
         // have taken and is no rule of the chain.
-        let verify_tokens = if trx.proofs.is_empty() {
-            Vec::new()
-        } else {
-            bc.call_preverify(&trx.transaction, &trx.proofs)?
-        };
-        let (_traces, checked) = proof_bc.verify_proofs(
+        //
+        // THE NODE'S OWN PRE-CHECK IS ASKED BY THE CHECK, and only once
+        // everything the check asks before any run has passed
+        // (`verify_proofs_asking`). A failure of that question is this
+        // producer's own, the one error of the check that is this
+        // function's error: a transaction the check refuses before any
+        // run cannot reach it.
+        let (_traces, checked) = proof_bc.verify_proofs_asking(
             trx.transaction.bytes(),
             &trx.proofs,
             self.proof_watchdog_limit,
             Some(&bc),
-            &verify_tokens,
-        );
+            || bc.call_preverify(&trx.transaction, &trx.proofs),
+        )?;
         match checked {
             Ok(checked) => bc.proofs_checked(checked),
             // The trace has the error and the rejection was notified

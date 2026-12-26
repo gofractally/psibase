@@ -10432,6 +10432,13 @@ fn every_block_a_node_is_given_is_held_to_the_rules_that_need_no_run() {
 ///   words are the block's refusal; at the queue they are what the node
 ///   tells of the transaction it did not take ([`tells_of_refusals`]),
 ///   and the block made holds only the node's own transaction.
+///
+/// And of the function the two doors ask by
+/// (`BlockContext::verify_proofs_asking`): a question that FAILS is the
+/// function's own error and no verdict on the transaction, with nobody
+/// told that the transaction was refused; a transaction the check refuses
+/// before any run gets the check's verdict whatever the question would
+/// have done.
 #[test]
 fn the_pre_check_is_asked_only_of_a_transaction_the_checks_before_any_run_let_by() {
     use psibase::claim_gas::{self, DEFAULT_PAIR};
@@ -10536,6 +10543,49 @@ fn the_pre_check_is_asked_only_of_a_transaction_the_checks_before_any_run_let_by
             "{name}: from the queue"
         );
     }
+
+    // A FAILURE OF THE QUESTION IS THE CHECK'S OWN ERROR AND NO VERDICT ON
+    // THE TRANSACTION (`BlockContext::verify_proofs_asking`, by which the
+    // two doors ask), and nobody is told that the transaction was
+    // refused. The check as the queue makes it, on that producer's head,
+    // with a question that fails and a context that tells of refusals.
+    let failing = |trx: &SignedTransaction| -> Result<Result<(), String>, String> {
+        let revision = producer.db.get_head_revision();
+        let check = BlockContext::new_read_only(&producer.system_context, revision.clone());
+        let check = check.unwrap();
+        check.start(None, AccountNumber::default(), 0, 0).unwrap();
+        let writer = producer.db.writer().clone();
+        let tells = BlockContext::new(&producer.system_context, revision, writer, true).unwrap();
+        tells.start(None, AccountNumber::default(), 0, 0).unwrap();
+        let question = || Err(psinode_native::error::Error::msg("the question failed"));
+        check
+            .verify_proofs_asking(
+                trx.transaction.bytes(),
+                &trx.proofs,
+                None,
+                Some(&tells),
+                question,
+            )
+            .map(|(_traces, verdict)| verdict.map(|_| ()).map_err(|e| e.what()))
+            .map_err(|e| e.what())
+    };
+    // (the last refusal told so far is that of the queue's last case)
+    assert_eq!(producer.last_refusal().as_deref(), Some(UNDER_SETUP));
+    // Of a transaction within the rules the question is asked: its
+    // failure is the error, and no refusal was told
+    assert_eq!(
+        failing(&within(&producer)),
+        Err("the question failed".to_string())
+    );
+    assert_eq!(producer.last_refusal().as_deref(), Some(UNDER_SETUP));
+    // A transaction the check refuses before any run does not reach that
+    // failure: the answer is the check's verdict, and it is told
+    let (_, names_no_block, _) = cases[1];
+    assert_eq!(
+        failing(&names_no_block(&producer)),
+        Ok(Err(NAMES_NO_BLOCK.to_string()))
+    );
+    assert_eq!(producer.last_refusal().as_deref(), Some(NAMES_NO_BLOCK));
 }
 
 /// THE CODE A SERVICE ASKS IS HELD TO THE BUDGET OF ONE CLAIM (3.5, "What
