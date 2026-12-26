@@ -76,8 +76,13 @@ account holds it. Rules and bytes: `doc/consensus/claims.md`, and `claims-build.
   browser's host, by the terminal client and by the key service's two plugins (the http
   plugin has `post-pql`). Ids travel as bytes there. The service's text door (`/graphql`)
   still answers; it writes an id as a list of eight numbers (#3368): build nothing on that.
-- In this tip the key service's page plugin reads ONE account's record. A recovery partner's
-  two lists are refused in words until their readers land (their vectors are written).
+- The key service's two plugins read ONE account's record and a recovery partner's two
+  lists (the accounts it stands for, the accounts that wait on it), each list whole, page
+  by page, or not at all. Added after the package set of this tip was built: a set built
+  before it has the plugin that refuses the lists in words, and the key service's page
+  then shows "This account could not be read." on its security tab. When the wrong person
+  asks for a partner's list the service still aborts (the node answers 500); it becomes an
+  answer of the query in a later step.
 - A test chain is told of a transaction that its proof check refused (the Rust tester ran
   no `rejectTransaction` callback for it before).
 
@@ -281,7 +286,7 @@ own tests pass; that merge is made on the project lead's word, not before.
 | A plugin's answers through the real broker module and the real host (a test) | #3305 | #3303 | whole |
 | Tail calls for code stored under code version 2 | to come | #2260 | whole on the Rust node program; not in the node program written in C++ |
 | Claims by code id: both libraries, the Rust node program, the key services, the signers | to come | #3275 | whole in Rust; the node program written in C++ builds, its native rows differ (above) |
-| A record read by a prepared query at `/pql`: the browser's host, the terminal client, the key service's plugins | to come | #3275 | whole for one account's record; a partner's lists to come |
+| A record read by a prepared query at `/pql`: the browser's host, the terminal client, the key service's plugins | to come | #3275 | whole for one account's record and for a partner's two lists; the refusal of a list as an answer to come |
 | The tester tells a test chain of a refused proof check | to come | #3275 | whole (Rust tester) |
 | The budget metered and billed | to come | #3275 | not yet (built in Rust on its own branch) |
 | The browser's signers, refusals and edge cases, the whole test set | to come | #3275 | not yet |
