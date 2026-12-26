@@ -59,6 +59,11 @@
 // sign-in page's own asking for an app at its own address is NOT
 // REACHED by this walk: its end says so in three lines, each with the unit
 // test that holds it.
+// "REMOVE FROM THIS BROWSER", on the accounts screen, with two accounts in
+// the browser: the one it is pressed for leaves the list, the page says so
+// and what brings it back, the vault keeps no key of that account's, and
+// keeps the other account's. Walked for an account whose key in the vault
+// is the chain's present one; what is not walked is said at the step.
 //
 // LAST_STEP=<n>: the walk ends after its step n has passed (its steps are
 // counted from 1 in the order they are run; a step that is not run is not
@@ -71,9 +76,10 @@
 // step is walked as it is: a line that says which of an account's keys a
 // vault keeps says the number the chain had for that key, read by the walk,
 // with those two steps and without them.
-// PLANTS=1: THE WRONG-EXPECTATION LINES. The holds of the steps in Home and
-// at the wallet's own address are each made with a wrong expectation, which
-// is then compared at the same line and must turn it red; the walk says so
+// PLANTS=1: THE WRONG-EXPECTATION LINES. The holds of the steps in Home, at
+// the wallet's own address and of "Remove from this browser" are each made
+// with a wrong expectation, which is then compared at the same line and must
+// turn it red; the walk says so
 // of each, with what was read there, and goes on, and ends well only if
 // every one of them was red. What is right is held first at every line, so
 // such a run is the walk as well. It shows which hold lines a run reached
@@ -145,8 +151,8 @@ let pressedAtOwnAddress = false;
 
 // THE WRONG-EXPECTATION LINES. The holds of the steps in Home and at the wallet's own address that a fault of the
 // pages would turn on (whose passkey a round asks for, what a round's address asks, what the vault keeps after a
-// round that was left, where the tab is taken, how often the passkey is asked for) are made by `hold`, each with
-// what was READ, what is held, and a wrong expectation. PLANTS=1 holds that too, in the same comparison at the same
+// round that was left, where the tab is taken, how often the passkey is asked for), and the four of the step
+// "Remove from this browser", are made by `hold`, each with what was READ, what is held, and a wrong expectation. PLANTS=1 holds that too, in the same comparison at the same
 // line, which must then turn red; the walk says so of each and goes on. Such a walk ends well only if every wrong
 // expectation turned its line red (`wrongEnd`). It is the walk as it is otherwise: what is right is held first at
 // every line. (The form of the terminal's walk: rust/clpsi tests/new_form_walk.py `hold`.)
@@ -161,12 +167,13 @@ const wrong = [];
 /**
  * THE HOLD LINES A WHOLE WALK MAKES: each line of `hold` and each of `heldOpen` that held counts one, with PLANTS and
  * without, and a walk that came to its last step with TERMINAL=0 and the open check's press made has made
- * HOLDS_WHOLE of them (the number the first whole run with PLANTS=1 printed line by line). Another number at the
- * walk's end is a line that holds something and was NOT REACHED, or one made twice: the walk fails there, saying
- * both numbers (`holdsEnd`). `offRoad`: lines this run's road did not pass where the road itself is told and not
- * held; they are said and count as passed.
+ * HOLDS_WHOLE of them. Another number at the walk's end is a line that holds something and was NOT REACHED, or one
+ * made twice: the walk fails there, saying both numbers (`holdsEnd`). `offRoad`: lines this run's road did not pass
+ * where the road itself is told and not held; they are said and count as passed.
+ * THE NUMBER: 72 is what the first whole run with PLANTS=1 printed line by line. The 4 more are the lines of the step
+ * "Remove from this browser", SET BY COUNTING, NOT YET TAKEN: the whole walk on the next set of pages shows it.
  */
-const HOLDS_WHOLE = 72;
+const HOLDS_WHOLE = 72 + 4;
 let holdsMade = 0;
 let offRoad = 0;
 /** What was read is what is expected: the same when written out (a list in its order, a record in the order of its names). */
@@ -288,6 +295,11 @@ const mgNotice = async (page, includes) => {
     );
     return (await page.locator("#mg-notice").innerText()).trim();
 };
+/**
+ * The accounts the accounts screen lists: the names of its rows as a person reads them, SORTED (the order of the rows
+ * is the browser's own record's, and no step holds it).
+ */
+const listedAccounts = async (page) => (await page.locator("#view-manage button.si-acct .si-dest-host").allInnerTexts()).map((name) => name.trim()).sort();
 /** Clicks one of the manage step's actions; the ones that can do harm take a second click. */
 const act = async (page, label, twice = false) => {
     const button = page.locator(`#view-manage button:has-text("${label}")`).first();
@@ -1940,6 +1952,64 @@ await step(c, `the first browser, which keeps an old key, is signed out: the vau
     const left = await vaultKeys(c);
     check(left.length === 0, `after the sign-out the vault still keeps ${JSON.stringify(left)}`);
     return `signing key #${now.seq} on the chain; the vault kept an older one, and keeps none after the sign-out`;
+});
+
+// "REMOVE FROM THIS BROWSER", on the sign-in page's accounts screen (Supervisor ui src/sign-in/manage.ts `remove`;
+// the rule is src/sign-in/remove-here.ts `removeHere`): the account leaves this browser's list where the plugins
+// forgot it, AND ONLY THERE. Forgetting it, the plugins sign it out of its apps and delete the key the vault kept for
+// it (Host plugin login src/sign_out.rs `forget_account`), and the key of no other account. The page then says that
+// the account is no longer here and what brings it back (src/sign-in/manage-words.ts `removedHere`).
+//
+// WALKED: two accounts in the browser, ${A} and ${B}, each with one key in the vault; the press for ${A}, whose key
+// in the vault is the one the chain has for it now. THAT IS HELD BEFORE THE PRESS, because it is the only case in
+// which the key goes (below). ${B} stays for the walk's last step, which signs the browser out.
+//
+// NOT WALKED, AND WHY:
+//   AN ACCOUNT WHOSE KEY IN THE VAULT WAS REPLACED ELSEWHERE. The plugins delete the key that belongs to the account's
+//   PRESENT signing key, as the chain has it (Host plugin login src/session.rs `delete_key`), so a replaced key
+//   stays in the vault after the press, though the account leaves the list. A later change of the pages mends
+//   that; its step belongs here then (the first browser of ${C} above keeps such a key before it is signed out).
+//   PLUGINS THAT DO NOT FORGET (an app whose session could not be ended): the account stays listed, nothing of the
+//   page's is changed, no key is touched, and the page says "<account> was not removed from this browser: it is
+//   still signed in to <app host>." That needs a host that refuses, which a walk does not have: it is with the unit
+//   tests (Supervisor ui src/sign-in/remove-here.test.ts; Host plugin login tests/sign_out.rs).
+await step(a, `"Remove from this browser", pressed for ${A} on the accounts screen with ${B} listed beside it: the page says that ${A} is no longer on this browser and what brings it back, ${A}'s row is gone, the vault keeps no key of ${A}'s, and it keeps ${B}'s as it was`, async (page) => {
+    const now = await chainKey(a, A);
+    const before = await vaultKeys(a);
+    const [ofA, ofB] = [A, B].map((name) => before.filter((kept) => kept.account === name));
+    // (What the step starts from. No key's id is written out: whose each is, and how many.)
+    check(before.length === 2 && ofA.length === 1 && ofB.length === 1, `before the press the vault keeps ${before.length} key(s), of: ${before.map((kept) => kept.account).join(", ") || "nobody"}; the step starts from one of ${A} and one of ${B}`);
+    check(xOf(ofA[0].id) === xOf(now.key), `before the press the vault's key of ${A} is not the one the chain has for it now (signing key #${now.seq}): this step walks the case where it is`);
+    await manage(page, A);
+    const listed = await listedAccounts(page);
+    check(same(listed, [A, B].sort()), `before the press the accounts screen lists ${JSON.stringify(listed)}`);
+    check(!(await visible(page, "#mg-notice")), `before the press the accounts screen already says "${(await page.locator("#mg-notice").innerText().catch(() => "")).trim()}"`);
+    // (The press is in the panel of the account that is open, and there is one such press on the screen.)
+    const open = (await page.locator("#view-manage .si-panel-title").allInnerTexts()).map((name) => name.trim());
+    check(same(open, [A]), `the account open on the accounts screen: ${JSON.stringify(open)}`);
+    const press = page.locator('#view-manage button:has-text("Remove from this browser")');
+    check((await press.count()) === 1, `the accounts screen has ${await press.count()} presses "Remove from this browser"`);
+    await press.scrollIntoViewIfNeeded();
+    await press.click({ timeout: T });
+    // (Either sentence of the page's ends the wait, removed or not: which it is, is held.)
+    const said = await mgNotice(page, "this browser");
+    // (Wrong expectation: what the page says where the plugins did not forget the account and no app is found.)
+    hold(`what the accounts screen says after "Remove from this browser" was pressed for ${A}`, said, `${A} is no longer on this browser. Signing in again brings it back.`, `${A} was not removed from this browser.`);
+    // (Wrong expectation: the list as it stood.)
+    hold(`the accounts the accounts screen lists after "Remove from this browser" was pressed for ${A}`, await listedAccounts(page), [B], [A, B].sort());
+    const after = await vaultKeys(a);
+    // (Wrong expectation: its key still kept.)
+    hold(`how many keys of ${A} the vault keeps after "Remove from this browser" was pressed for ${A}`, after.filter((kept) => kept.account === A).length, 0, 1);
+    // (Wrong expectation: the other account's key gone with it.)
+    hold(
+        `the keys of ${B} the vault keeps after "Remove from this browser" was pressed for ${A}: how many, and whether the one it kept before is among them`,
+        { keys: after.filter((kept) => kept.account === B).length, theOneKeptBefore: after.some((kept) => kept.account === B && kept.id === ofB[0].id) },
+        { keys: 1, theOneKeptBefore: true },
+        { keys: 0, theOneKeptBefore: false },
+    );
+    // (A look, not a check: whose session the app's host has in this browser now.)
+    const session = await sessionSub(a).catch(() => "one that could not be read");
+    return `"${said}"; ${A}'s key in the vault was the chain's signing key #${now.seq} and is gone, ${B}'s is kept; TOLD AS FOUND: ${app}'s session in this browser is now ${session ?? "nobody's"}`;
 });
 
 await step(a, "signing out of the browser removes every key the vault kept for its accounts", async () => {
