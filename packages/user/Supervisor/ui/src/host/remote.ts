@@ -4,8 +4,9 @@
 // PLAN A (built): the host runs in a SharedWorker of the supervisor's
 // origin, named for the user and the chain, so that every tab of that user
 // has one set of plugins and ONE event socket. PLAN B (the same messages
-// over a BroadcastChannel to an elected tab) is not built; a browser
-// without SharedWorker gets a host in each tab's frame.
+// over a BroadcastChannel to an elected tab) is not built; in a browser
+// without SharedWorker a GUEST gets a host in each tab's frame, and an
+// ACCOUNT gets none: it is told so (./one-host.ts; gofractally/psibase#3352).
 //
 // ON SAFARI (checked on Safari itself, 26.3.1: gofractally/psibase#2376) a SharedWorker of one name
 // is ANOTHER worker under another app's page: there this is one host per
