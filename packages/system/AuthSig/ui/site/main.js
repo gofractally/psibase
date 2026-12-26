@@ -527,8 +527,14 @@ const drawPeople = async () => {
                     onclick: async () => {
                         if (!edit.confirm) return (edit.confirm = true), void drawPeople();
                         let id;
-                        if (edit.added.length) id = await hooks.proposeInviteMembers(who, edit.added.map((a) => ({ account: a.account, level: a.level })), "");
-                        if (recordChanged) id = await hooks.proposeSetRecord(who, next, "");
+                        try {
+                            if (edit.added.length) id = await hooks.proposeInviteMembers(who, edit.added.map((a) => ({ account: a.account, level: a.level })), "");
+                            if (recordChanged) id = await hooks.proposeSetRecord(who, next, "");
+                        } catch (e) {
+                            // REFUSED: said, and nothing more is sent. What the person changed stays on the page as it
+                            // is, to be saved again.
+                            return sayNot("Not saved", e);
+                        }
                         peopleEdit = undefined;
                         await drawPeople();
                         say(SAMPLE ? `Sample data: nothing was sent. With the real service this would be change number ${id}.` : r.controlNeeded > 1 ? `Proposed as number ${id}. It takes effect when ${r.controlNeeded >= r.approvers ? "all approvers" : `${r.controlNeeded} of ${r.approvers} approvers`} have approved it: see Waiting.` : `Saved as change number ${id}.`);
