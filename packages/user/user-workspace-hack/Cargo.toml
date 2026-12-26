@@ -21,7 +21,6 @@ publish.workspace = true
 aead = { version = "0.5", default-features = false, features = ["alloc"] }
 aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
 async-graphql = { version = "7" }
-base16ct = { version = "0.2", default-features = false, features = ["alloc"] }
 brotli-decompressor = { version = "4" }
 chrono = { version = "0.4" }
 cipher = { version = "0.4", default-features = false, features = ["zeroize"] }
@@ -30,14 +29,12 @@ der = { version = "0.7", default-features = false, features = ["oid", "pem", "st
 digest = { version = "0.10", features = ["mac", "oid", "std"] }
 ecdsa = { version = "0.16", default-features = false, features = ["pem", "signing", "std", "verifying"] }
 either = { version = "1", default-features = false, features = ["use_std"] }
-elliptic-curve = { version = "0.13", default-features = false, features = ["ecdh", "hazmat", "pem", "std"] }
-ff = { version = "0.13", default-features = false, features = ["alloc"] }
+elliptic-curve = { version = "0.13", default-features = false, features = ["digest", "hazmat", "pem", "std"] }
 futures-channel = { version = "0.3", default-features = false, features = ["sink", "std"] }
 futures-sink = { version = "0.3", default-features = false, features = ["std"] }
 futures-util = { version = "0.3", default-features = false, features = ["async-await-macro", "channel", "io", "sink"] }
 generic-array = { version = "0.14", default-features = false, features = ["more_lengths", "zeroize"] }
 getrandom-6f8ce4dd05d13bba = { package = "getrandom", version = "0.2", default-features = false, features = ["js", "std"] }
-group = { version = "0.13", default-features = false, features = ["alloc"] }
 hashbrown = { version = "0.14", default-features = false, features = ["ahash", "serde"] }
 indexmap = { version = "2", features = ["serde"] }
 k256 = { version = "0.13", default-features = false, features = ["alloc", "ecdsa"] }
@@ -45,7 +42,7 @@ libsecp256k1-core = { version = "0.3" }
 memchr = { version = "2" }
 num-traits = { version = "0.2", features = ["libm"] }
 once_cell = { version = "1", default-features = false, features = ["critical-section", "std"] }
-p256 = { version = "0.13", features = ["ecdh"] }
+p256 = { version = "0.13" }
 percent-encoding = { version = "2" }
 pkcs8 = { version = "0.10", default-features = false, features = ["pem", "std"] }
 psio = { path = "../../../external/psio/rust/psio", features = ["async-graphql", "chrono", "pjson"] }
@@ -69,7 +66,6 @@ zeroize = { version = "1", features = ["zeroize_derive"] }
 aead = { version = "0.5", default-features = false, features = ["alloc"] }
 aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
 async-graphql = { version = "7" }
-base16ct = { version = "0.2", default-features = false, features = ["alloc"] }
 brotli-decompressor = { version = "4" }
 chrono = { version = "0.4" }
 cipher = { version = "0.4", default-features = false, features = ["zeroize"] }
@@ -78,14 +74,12 @@ der = { version = "0.7", default-features = false, features = ["oid", "pem", "st
 digest = { version = "0.10", features = ["mac", "oid", "std"] }
 ecdsa = { version = "0.16", default-features = false, features = ["pem", "signing", "std", "verifying"] }
 either = { version = "1", default-features = false, features = ["use_std"] }
-elliptic-curve = { version = "0.13", default-features = false, features = ["ecdh", "hazmat", "pem", "std"] }
-ff = { version = "0.13", default-features = false, features = ["alloc"] }
+elliptic-curve = { version = "0.13", default-features = false, features = ["digest", "hazmat", "pem", "std"] }
 futures-channel = { version = "0.3", default-features = false, features = ["sink", "std"] }
 futures-sink = { version = "0.3", default-features = false, features = ["std"] }
 futures-util = { version = "0.3", default-features = false, features = ["async-await-macro", "channel", "io", "sink"] }
 generic-array = { version = "0.14", default-features = false, features = ["more_lengths", "zeroize"] }
 getrandom-6f8ce4dd05d13bba = { package = "getrandom", version = "0.2", default-features = false, features = ["js", "std"] }
-group = { version = "0.13", default-features = false, features = ["alloc"] }
 hashbrown = { version = "0.14", default-features = false, features = ["ahash", "serde"] }
 indexmap = { version = "2", features = ["serde"] }
 k256 = { version = "0.13", default-features = false, features = ["alloc", "ecdsa"] }
@@ -93,7 +87,7 @@ libsecp256k1-core = { version = "0.3" }
 memchr = { version = "2" }
 num-traits = { version = "0.2", features = ["libm"] }
 once_cell = { version = "1", default-features = false, features = ["critical-section", "std"] }
-p256 = { version = "0.13", features = ["ecdh"] }
+p256 = { version = "0.13" }
 percent-encoding = { version = "2" }
 pkcs8 = { version = "0.10", default-features = false, features = ["pem", "std"] }
 psio = { path = "../../../external/psio/rust/psio", features = ["async-graphql", "chrono", "pjson"] }

@@ -912,87 +912,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "chat"
-version = "0.29.0"
-dependencies = [
- "chat-pkg",
- "chat-wire",
- "event-wire",
- "psibase",
- "psibase-user-workspace-hack",
- "psibase_client_plugin",
- "psibase_macros",
- "psibase_service",
- "psio",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "chat-cli-view"
-version = "0.29.0"
-dependencies = [
- "psibase_client_plugin",
- "psio",
- "ratatui",
-]
-
-[[package]]
-name = "chat-client-api"
-version = "0.29.0"
-dependencies = [
- "psibase_client_plugin",
- "psio",
-]
-
-[[package]]
-name = "chat-client-plugin"
-version = "0.29.0"
-dependencies = [
- "chat-client-api",
- "chat-core",
- "chat-wire",
- "contacts-client-api",
- "event-wire",
- "ipfs-client-api",
- "profiles-client-api",
- "psibase",
- "psibase_client_plugin",
- "psio",
- "serde_json",
-]
-
-[[package]]
-name = "chat-core"
-version = "0.29.0"
-dependencies = [
- "aes-gcm",
- "hkdf",
- "p256",
- "psibase_client_plugin",
- "psio",
- "sha2",
- "zeroize",
-]
-
-[[package]]
-name = "chat-pkg"
-version = "0.29.0"
-dependencies = [
- "chat",
- "psibase-user-workspace-hack",
- "r-chat",
-]
-
-[[package]]
-name = "chat-wire"
-version = "0.29.0"
-dependencies = [
- "event-wire",
- "psio",
-]
-
-[[package]]
 name = "chrono"
 version = "0.4.42"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1055,16 +974,6 @@ name = "clap_lex"
 version = "0.7.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b94f61472cee1439c0b966b47e3aca9ae07e45d070759512cd390ea2bebc6675"
-
-[[package]]
-name = "cli-host"
-version = "0.29.0"
-dependencies = [
- "anyhow",
- "psibase_client_plugin",
- "psio",
- "unicode-width 0.2.0",
-]
 
 [[package]]
 name = "client-picture"
@@ -1647,7 +1556,6 @@ dependencies = [
  "ff",
  "generic-array",
  "group",
- "hkdf",
  "pem-rfc7468",
  "pkcs8",
  "rand_core 0.6.4",
@@ -3258,64 +3166,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c41e0c4fef86961ac6d6f8a82609f55f31b05e4fce149ac5710e439df7619ba4"
 
 [[package]]
-name = "mail"
-version = "0.29.0"
-dependencies = [
- "async-graphql",
- "mail-pkg",
- "psibase",
- "psibase-user-workspace-hack",
- "psibase_macros",
- "psibase_service",
- "psio",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "mail-cli-view"
-version = "0.29.0"
-dependencies = [
- "mail-client-api",
- "psibase_client_plugin",
- "psio",
- "ratatui",
-]
-
-[[package]]
-name = "mail-client-api"
-version = "0.29.0"
-dependencies = [
- "psibase_client_plugin",
- "psio",
-]
-
-[[package]]
-name = "mail-client-plugin"
-version = "0.29.0"
-dependencies = [
- "ipfs-client-api",
- "key-roots-client-api",
- "mail",
- "mail-client-api",
- "psibase",
- "psibase_app_keys",
- "psibase_client_plugin",
- "psibase_names",
- "psio",
- "serde_json",
-]
-
-[[package]]
-name = "mail-pkg"
-version = "0.29.0"
-dependencies = [
- "mail",
- "psibase-user-workspace-hack",
- "r-mail",
-]
-
-[[package]]
 name = "mailbox"
 version = "0.29.0"
 dependencies = [
@@ -4410,7 +4260,6 @@ dependencies = [
  "aead",
  "aes-gcm",
  "async-graphql",
- "base16ct",
  "bitflags 2.11.0",
  "brotli-decompressor",
  "chrono",
@@ -4421,14 +4270,12 @@ dependencies = [
  "ecdsa",
  "either",
  "elliptic-curve",
- "ff",
  "futures-channel",
  "futures-sink",
  "futures-util",
  "generic-array",
  "getrandom 0.2.16",
  "getrandom 0.3.3",
- "group",
  "hashbrown 0.14.5",
  "indexmap",
  "k256",
@@ -4706,20 +4553,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "r-chat"
-version = "0.29.0"
-dependencies = [
- "chat",
- "chat-wire",
- "psibase",
- "psibase-user-workspace-hack",
- "psibase_service",
- "psio",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "r-diff-adjust"
 version = "0.29.0"
 dependencies = [
@@ -4847,19 +4680,6 @@ name = "r-key-roots"
 version = "0.29.0"
 dependencies = [
  "key-roots",
- "psibase",
- "psibase-user-workspace-hack",
- "psibase_service",
- "psio",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "r-mail"
-version = "0.29.0"
-dependencies = [
- "mail",
  "psibase",
  "psibase-user-workspace-hack",
  "psibase_service",
@@ -5036,19 +4856,6 @@ dependencies = [
  "serde_json",
  "tokens",
  "tokens-core",
-]
-
-[[package]]
-name = "r-union-vote"
-version = "0.29.0"
-dependencies = [
- "psibase",
- "psibase-user-workspace-hack",
- "psibase_service",
- "psio",
- "serde",
- "serde_json",
- "union-vote",
 ]
 
 [[package]]
@@ -6097,59 +5904,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "teams"
-version = "0.29.0"
-dependencies = [
- "psibase",
- "psibase-user-workspace-hack",
- "psibase_macros",
- "psibase_service",
- "psio",
- "serde",
- "serde_json",
- "teams-pkg",
-]
-
-[[package]]
-name = "teams-cli-view"
-version = "0.29.0"
-dependencies = [
- "psibase_client_plugin",
- "psio",
- "ratatui",
- "teams-client-api",
-]
-
-[[package]]
-name = "teams-client-api"
-version = "0.29.0"
-dependencies = [
- "psibase_client_plugin",
- "psio",
-]
-
-[[package]]
-name = "teams-client-plugin"
-version = "0.29.0"
-dependencies = [
- "ipfs-client-api",
- "key-roots-client-api",
- "profiles-client-api",
- "psibase_app_keys",
- "psibase_client_plugin",
- "psio",
- "teams-client-api",
-]
-
-[[package]]
-name = "teams-pkg"
-version = "0.29.0"
-dependencies = [
- "psibase-user-workspace-hack",
- "teams",
-]
-
-[[package]]
 name = "tempfile"
 version = "3.23.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6701,77 +6455,6 @@ name = "unicode-xid"
 version = "0.2.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ebc1c04c71510c7f702b52b7c350734c9ff1295c464a03335b00bb84fc54f853"
-
-[[package]]
-name = "union-vote"
-version = "0.29.0"
-dependencies = [
- "event-wire",
- "p256",
- "psibase",
- "psibase-user-workspace-hack",
- "psibase_macros",
- "psibase_service",
- "psio",
- "roles",
- "serde",
- "serde_json",
- "union-vote-pkg",
-]
-
-[[package]]
-name = "union-vote-cli-view"
-version = "0.29.0"
-dependencies = [
- "psibase_client_plugin",
- "psio",
- "ratatui",
- "union-vote-client-api",
-]
-
-[[package]]
-name = "union-vote-client-api"
-version = "0.29.0"
-dependencies = [
- "psibase_client_plugin",
- "psio",
-]
-
-[[package]]
-name = "union-vote-client-plugin"
-version = "0.29.0"
-dependencies = [
- "event-wire",
- "psibase_broker",
- "psibase_client_plugin",
- "psibase_names",
- "psio",
- "serde_json",
- "union-vote-client-api",
- "wasmparser",
-]
-
-[[package]]
-name = "union-vote-pkg"
-version = "0.29.0"
-dependencies = [
- "psibase-user-workspace-hack",
- "r-union-vote",
- "union-vote",
-]
-
-[[package]]
-name = "union-vote-plugin"
-version = "0.29.0"
-dependencies = [
- "psibase",
- "psibase-user-workspace-hack",
- "psio",
- "serde",
- "serde_json",
- "union-vote",
- "wit-bindgen-rt",
-]
 
 [[package]]
 name = "universal-hash"
