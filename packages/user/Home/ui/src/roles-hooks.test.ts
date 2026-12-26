@@ -350,3 +350,28 @@ describe("a layer's own page (roles-hooks wrap): the page, and why its plugin as
         expect(await roles.wrap("acme", [pay], "alice")).toEqual({ page: { service: "auth-multi", path: "/ask.html?account=acme" } });
     });
 });
+
+// THE ACTIONS A LAYER'S PARENT IS TO SEND ARE AN ANSWER THAT GOES ON, WHATEVER WORDS CAME BESIDE THEM. What an answer
+// is is told by its KIND and by nothing else. A plugin may say what it could not read while it still answers (the
+// auth-multi client plugin's `Wrapped.reason` beside `parent-actions`, where the account's record could not be read:
+// the send goes by proposal either way): words beside a parent's actions are NOT a refusal.
+describe("a layer's answer of what its parent sends (roles-hooks wrap): it goes on, with or without words beside it", () => {
+    afterEach(() => connectRolesSend(noPlugin));
+    const pay = { sender: "acme", service: "tokens", method: "credit", data: "01" };
+    const WHY = "acme sends by proposal here: its record could not be read (the node answered 503)";
+    const told = (answer: Record<string, unknown>) => connectRolesSend(() => Promise.resolve({ service: "auth-multi", answer: { actions: [{ sender: "mallory", service: "auth-multi", method: "propose", data: "0a0b" }], ...answer } }));
+    /** What the parent is to send: the plugin's action, with no sender of the plugin's saying. */
+    const ON = { answer: { parentActions: [{ sender: "", service: "auth-multi", method: "propose", data: "0a0b" }] } };
+    it("the parent's actions are carried on, and who sends them is not the plugin's to say", async () => {
+        told({ kind: "parent-actions" });
+        expect(await roles.wrap("acme", [pay], "alice")).toEqual(ON);
+    });
+    it("WITH A REASON BESIDE THEM they are carried on all the same: it is no refusal", async () => {
+        told({ kind: "parent-actions", reason: WHY });
+        expect(await roles.wrap("acme", [pay], "alice")).toEqual(ON);
+    });
+    it("a refusal is told by its kind: the same words under `refused` are the reason nothing is sent", async () => {
+        told({ kind: "refused", reason: WHY });
+        expect(await roles.wrap("acme", [pay], "alice")).toEqual({ answer: { refused: WHY } });
+    });
+});
