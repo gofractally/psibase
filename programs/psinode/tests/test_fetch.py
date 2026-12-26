@@ -166,11 +166,21 @@ class TestFetch(unittest.TestCase):
     # means one thing: the node passed over the sign-in token the request
     # carried (gofractally/psibase#2817). A server behind the proxy is sent
     # no token of this network, so a challenge of that form from it says
-    # nothing true of the request's token, and the node takes the header
-    # off. Every other challenge of the server's is passed on as it came.
+    # nothing true of the request's token, and the node takes that
+    # challenge off. Every other challenge of the server's is passed on as
+    # it came, also one that stands in the same header as the one taken
+    # off: a header's value is a list of challenges, and only the challenge
+    # of the sign's form goes.
     #
-    # Before this: the headers of the second list below reached the client
-    # too.
+    # Before this: the challenges of the second list below reached the
+    # client too. And before the challenge alone was taken off, the whole
+    # header went with it: a server's `Basic` challenge beside a `Bearer
+    # error` one never reached the client (the value another node of this
+    # kind sends where its own sign joined a challenge).
+    #
+    # Fails if a header that holds a challenge of the sign's form is taken
+    # off whole, and if such a challenge is left in a value that holds
+    # another.
     @testutil.psinode_test
     def test_proxy_upstream_bearer_error_challenge_is_taken_off(self, cluster):
         (a,) = cluster.complete(*testutil.generate_names(1))
@@ -199,16 +209,29 @@ class TestFetch(unittest.TestCase):
                          'Basic realm=bearer, error=x']:
                 self.assertEqual(through_the_proxy(kept), kept)
             # Taken off: the form of the node's own sign, however it is
-            # spelled; and with it the whole header it stands in. The value
+            # spelled, with every parameter of that challenge. The value
             # of `error` may be a bare word, and so may the value of a
             # parameter before it: `realm=up` names no scheme, and the
-            # `error` after it is still Bearer's
+            # `error` after it is still Bearer's. Where the header holds
+            # nothing else, no header reaches the client
             for taken in ['Bearer error="invalid_token"',
                           'bearer realm="up", ERROR = "insufficient_scope"',
-                          'Basic realm="up", Bearer error="invalid_token"',
                           'Bearer error=invalid_token',
-                          'Bearer realm=up, error="invalid_token"']:
+                          'Bearer realm=up, error="invalid_token"',
+                          'Bearer error="a", Bearer error="b"']:
                 self.assertIsNone(through_the_proxy(taken), taken)
+            # ONLY THAT CHALLENGE: what else the header's value holds is
+            # passed on, wherever in the list the challenge stood: last,
+            # first, between two others, and beside a Bearer challenge
+            # that has no `error`
+            for sent, left in [
+                    ('Basic realm="up", Bearer error="invalid_token"', 'Basic realm="up"'),
+                    ('Bearer error="invalid_token", Basic realm="up"', 'Basic realm="up"'),
+                    ('Basic realm="a", Bearer error="x", error_description="y", Digest realm="b"',
+                     'Basic realm="a", Digest realm="b"'),
+                    ('Bearer realm="psibase", Bearer error="invalid_token"',
+                     'Bearer realm="psibase"')]:
+                self.assertEqual(through_the_proxy(sent), left, sent)
         finally:
             server.shutdown()
             t.join()
@@ -295,6 +318,24 @@ class TestFetch(unittest.TestCase):
                                  ['Basic realm="up", Bearer error="invalid_token"'], headers)
                 self.assertIn('X-Two', exposed, headers)
                 self.assertIn('WWW-Authenticate', exposed, headers)
+
+            # THE VALUE ANOTHER NODE OF THIS KIND SENDS where its own sign
+            # joined a challenge, come through this node's proxy. The
+            # `Bearer error` in it is that node's word about a token this
+            # node was never shown: it is taken off, and the server's
+            # challenge beside it stays. Where this request's own token was
+            # passed over, this node's sign joins the challenge: once.
+            #
+            # Before only the challenge was taken off: the whole header
+            # went, so the first answer had no challenge at all and the
+            # second the sign alone.
+            server.challenge = 'Basic realm="up", Bearer error="invalid_token"'
+            challenges, exposed = answered({})
+            self.assertEqual(challenges, ['Basic realm="up"'])
+            self.assertNotIn('WWW-Authenticate', exposed)
+            challenges, exposed = answered({'Authorization': 'Bearer ' + ended})
+            self.assertEqual(challenges, ['Basic realm="up", Bearer error="invalid_token"'])
+            self.assertIn('WWW-Authenticate', exposed)
         finally:
             server.shutdown()
             t.join()
