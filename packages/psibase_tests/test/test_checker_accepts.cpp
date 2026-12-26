@@ -13,6 +13,7 @@
 #include <psibase/claims.hpp>
 #include <psibase/nativeTables.hpp>
 #include <services/system/AuthSig.hpp>
+#include <services/system/SetCode.hpp>
 #include <services/system/VerifyBr1.hpp>
 #include <services/system/VerifyK1.hpp>
 #include <services/system/VerifyR1.hpp>
@@ -21,6 +22,7 @@
 
 using namespace psibase;
 using namespace TestService;
+using SystemService::SetCode;
 using SystemService::VerifyBr1;
 using SystemService::VerifyK1;
 using SystemService::VerifyR1;
@@ -139,6 +141,17 @@ TEST_CASE("checkerAccepts: a checker's code is asked by its id about a signature
    t.addService(CheckerAsker::service, "CheckerAsker.wasm");
    const auto alice = t.addAccount("alice"_a);
    auto       asker = [&] { return t.from(alice).to<CheckerAsker>(); };
+   // (`verify-br1` is installed here where the chain's packages did not
+   // bring it as a verifier)
+   if (auto row = t.kvGet<CodeRow>(CodeRow::db, codeKey(VerifyBr1::service));
+       !row || (row->flags & CodeRow::isVerify) == 0)
+   {
+      t.addService(VerifyBr1::service, "VerifyBr1.wasm");
+      REQUIRE(t.from(SetCode::service)
+                  .to<SetCode>()
+                  .setFlags(VerifyBr1::service, VerifyBr1::serviceFlags)
+                  .succeeded());
+   }
 
    const auto k1 = PrivateKeyInfo::create("secp256k1");
    const auto r1 = PrivateKeyInfo::create("secp256r1");
