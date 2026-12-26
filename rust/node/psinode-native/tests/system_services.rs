@@ -4231,44 +4231,44 @@ fn a_transaction_signed_for_the_head_transact_answers_is_taken_after_the_pair_ch
 /// and, at `vserver`, a module that takes every call, does nothing and
 /// answers nothing ([`answers`]).
 fn chain_that_bills(name: &str) -> Chain {
-    Chain::with_services(
-        name,
-        TRANSACT_WASM.to_vec(),
-        true,
-        vec![("vserver", 0, answers(None))],
-        |bc| {
-            let boot = Tapos {
-                expiration: TimePointSec::from_ticks(3),
-                ..Default::default()
-            };
-            push(
-                bc,
-                boot,
-                vec![
-                    action("accounts", "accounts", "init", Vec::new()),
-                    action(
-                        "accounts",
-                        "accounts",
-                        "newAccount",
-                        psio::to_pssz(&(
-                            account("alice"),
-                            account("auth-any"),
-                            NewAccountMode::RequireNew,
-                        )),
-                    ),
-                    // (Transact takes this from `vserver` only)
-                    action(
-                        "vserver",
-                        "transact",
-                        "resMonitoring",
-                        psio::to_pssz(&(true,)),
-                    ),
-                    action("transact", "transact", "finishBoot", Vec::new()),
-                ],
-            )
-            .unwrap();
-        },
-    )
+    chain_that_bills_with(name, Vec::new())
+}
+
+/// [`chain_that_bills`] with these services beside it.
+fn chain_that_bills_with(name: &str, mut more: Vec<(&str, u64, Vec<u8>)>) -> Chain {
+    more.push(("vserver", 0, answers(None)));
+    Chain::with_services(name, TRANSACT_WASM.to_vec(), true, more, |bc| {
+        let boot = Tapos {
+            expiration: TimePointSec::from_ticks(3),
+            ..Default::default()
+        };
+        push(
+            bc,
+            boot,
+            vec![
+                action("accounts", "accounts", "init", Vec::new()),
+                action(
+                    "accounts",
+                    "accounts",
+                    "newAccount",
+                    psio::to_pssz(&(
+                        account("alice"),
+                        account("auth-any"),
+                        NewAccountMode::RequireNew,
+                    )),
+                ),
+                // (Transact takes this from `vserver` only)
+                action(
+                    "vserver",
+                    "transact",
+                    "resMonitoring",
+                    psio::to_pssz(&(true,)),
+                ),
+                action("transact", "transact", "finishBoot", Vec::new()),
+            ],
+        )
+        .unwrap();
+    })
 }
 
 /// The arguments of every call of `vserver::useCpuSys` in a transaction's
@@ -4315,13 +4315,28 @@ fn run_billed(
     psinode_native::block_context::ProofsChecked,
     Vec<(AccountNumber, u64, u64)>,
 ) {
+    let act = action("alice", "transact", "setWork", psio::to_pssz(&(false,)));
+    run_billed_action(bc, expiration, named, budget, keys, act)
+}
+
+/// [`run_billed`] of a transaction whose one action is `act`.
+fn run_billed_action(
+    bc: &Rc<BlockContext>,
+    expiration: i64,
+    named: (u32, psibase::Checksum256),
+    budget: u16,
+    keys: &[&Key],
+    act: Action,
+) -> (
+    psinode_native::block_context::ProofsChecked,
+    Vec<(AccountNumber, u64, u64)>,
+) {
     let tapos = Tapos {
         expiration: TimePointSec::from_ticks(expiration),
         flags: 0,
         refBlockIndex: psibase::recent_block_slots(named.0).0,
         claimBudget: budget,
     };
-    let act = action("alice", "transact", "setWork", psio::to_pssz(&(false,)));
     let trx = Rc::new(signed_by(&named.1, tapos, vec![act], keys));
     let (_, checked) = bc.verify_proofs(trx.transaction.bytes(), &trx.proofs, None, None, &[]);
     let checked = checked
@@ -4432,6 +4447,135 @@ fn the_gas_transact_hands_is_stated_under_the_pair_of_the_block_named() {
         assert_eq!((billed[0].0, billed[0].2), (account("alice"), stated));
         assert_eq!(checked.gas, stated, "what the node held it to");
     }
+    chain.finish(bc);
+}
+
+/// A service that puts the bytes it is handed as the row of the claim gas
+/// record: a privileged service with a write handle to `native`, as
+/// whoever sets a chain's pair is. The node holds its put to the rule of
+/// the record (doc/consensus/claims-build.md, 4.2, G1 to G6).
+fn puts_the_claim_gas_row() -> Vec<u8> {
+    let (key, key_len) = common::index_services::escaped(&psio::to_key(&psibase::claim_gas_key()));
+    wat::parse_str(format!(
+        r#"(module
+  (import "env" "kvOpen" (func $kvOpen (param i32 i32 i32 i32) (result i32)))
+  (import "env" "kvPut" (func $kvPut (param i32 i32 i32 i32 i32 i32) (result i64)))
+  (memory (export "memory") 1)
+  (data (i32.const 16) "{key}")
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called") (param i64 i64 i64 i32 i32)
+    (drop (call $kvPut
+      (call $kvOpen (i32.const {native}) (i32.const 0) (i32.const 0) (i32.const {write}))
+      (i32.const 16) (i32.const {key_len}) (local.get 3) (local.get 4) (i32.const 0)))))"#,
+        native = DbId::Native as u32,
+        write = psibase::native_raw::KvMode::Write as u32,
+    ))
+    .unwrap()
+}
+
+// IN THE BLOCK THAT CHANGES THE PAIR, EVERY TRANSACTION IS BILLED UNDER THE
+// PAIR BEFORE (4.7). Transact reads the record at the END of a
+// transaction; the node read it BEFORE the transaction ran. In the block
+// of the change the two readings are of two records: for the transaction
+// that makes the change, the one before its put and the one after; for a
+// transaction after it in the block, both are the changed record, whose
+// `changeBlock` is this block. A transaction of this block names an
+// earlier block, so each reading answers the pair before, and the node's
+// figure and Transact's are one.
+//
+// The change is made as a chain makes it: a service with a write handle
+// to `native` puts the row in a transaction that carries a claim, and the
+// node holds the put to the record's rule (G1 to G6). Then a second
+// transaction with a claim, in the same block. Then, one block later, one
+// that names the block of the change: the changed pair.
+// FAULT this fails from: Transact taking the record's current pair for a
+// transaction of the block that changed it (the first two would be billed
+// under the changed pair, which the node did not hold them to).
+#[test]
+fn a_transaction_of_the_block_that_changes_the_pair_is_billed_under_the_pair_before() {
+    use psibase::claim_gas::{self, Pair, Record, DEFAULT_PAIR};
+    const CHANGED: Pair = Pair {
+        limit: DEFAULT_PAIR.limit / 2,
+        setup: 2_500_000,
+    };
+    let key = k1_key(33);
+    let mut chain = chain_that_bills_with(
+        "billed-in-the-block-of-the-change",
+        vec![(
+            "pair-writer",
+            CodeRow::IS_PRIVILEGED,
+            puts_the_claim_gas_row(),
+        )],
+    );
+    // (one block past the boot)
+    signing_head_under(&mut chain, 0, None, DEFAULT_PAIR);
+    let before = status(&chain).head.unwrap();
+    let change = before.header.blockNum + 1;
+    let named = (before.header.blockNum, before.blockId);
+    let record = Record {
+        current: CHANGED,
+        previous: DEFAULT_PAIR,
+        change_block: change,
+    };
+    let row = psio::to_pssz(&psibase::ClaimGasRow::of_record(&record));
+    let row_key = psio::to_key(&psibase::claim_gas_key());
+
+    // One pattern, which holds the check under either pair
+    let budget = claim_gas::budget(CHANGED, &[150_000_000]).unwrap();
+    let under_changed = claim_gas::gas(CHANGED.limit, budget);
+    let under_default = claim_gas::gas(DEFAULT_PAIR.limit, budget);
+    assert!((152_500_000..153_000_000).contains(&under_changed));
+    assert!((305_000_000..306_000_000).contains(&under_default));
+    let expiration = seconds(before.header.time) + 5;
+    let bc = chain.block();
+    bc.call_start_block().unwrap();
+    assert_eq!(bc.db.kv_get_raw(DbId::Native, &row_key).unwrap(), None);
+
+    // THE TRANSACTION THAT CHANGES THE PAIR. The node read no row before
+    // it; Transact reads the row it left.
+    let put = action("alice", "pair-writer", "put", row.clone());
+    let (checked, billed) = run_billed_action(&bc, expiration, named, budget, &[&key], put);
+    assert_eq!(
+        bc.db.kv_get_raw(DbId::Native, &row_key).unwrap(),
+        Some(row),
+        "the pair changed in this block"
+    );
+    assert_eq!(billed.len(), 1);
+    assert_eq!(
+        (billed[0].0, billed[0].2),
+        (account("alice"), under_default)
+    );
+    assert_eq!(checked.gas, under_default, "what the node held it to");
+
+    // A TRANSACTION AFTER IT IN THE SAME BLOCK: both read the changed
+    // record, and the block it names is before the change.
+    let (checked, billed) = run_billed(&bc, expiration, named, budget, &[&key]);
+    assert_eq!(billed.len(), 1);
+    assert_eq!(
+        (billed[0].0, billed[0].2),
+        (account("alice"), under_default)
+    );
+    assert_eq!(checked.gas, under_default, "what the node held it to");
+    chain.finish(bc);
+
+    // ONE BLOCK LATER a transaction can name the block of the change.
+    let head = status(&chain).head.unwrap();
+    assert_eq!(head.header.blockNum, change);
+    let bc = chain.block();
+    bc.call_start_block().unwrap();
+    let (checked, billed) = run_billed(
+        &bc,
+        seconds(head.header.time) + 5,
+        (change, head.blockId),
+        budget,
+        &[&key],
+    );
+    assert_eq!(billed.len(), 1);
+    assert_eq!(
+        (billed[0].0, billed[0].2),
+        (account("alice"), under_changed)
+    );
+    assert_eq!(checked.gas, under_changed, "what the node held it to");
     chain.finish(bc);
 }
 

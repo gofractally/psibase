@@ -4513,8 +4513,9 @@ recent blocks is not read for this (WHICH block it is, by its whole id, is in wh
 signed, and the node has checked that). `Transact` reads table 32 at the end of the
 transaction and the node read it before the transaction ran; the change rule (4.2, G4)
 makes the two agree: a transaction of the block that changed the pair names an earlier
-block and is held to the previous pair by both. For a transaction with no claim no row is
-read.
+block and is held to the previous pair by both (held by the third test of item 2 below:
+the transaction that makes the change, and one after it in the same block). For a
+transaction with no claim no row is read.
 
 THE PRICE. `VirtualServer` bills the stated gas AS PROCESSOR TIME: `proofGas` times a rate
 in picoseconds a unit, rounded UP to a nanosecond, ADDED to `nanoseconds`. The sum is
@@ -4553,12 +4554,17 @@ BUILT, and what holds it:
    module of the node's tests rebuilt): the node's tests
    `transact_hands_the_billing_service_the_gas_a_transaction_states` (the stated budget in
    units, equal to the node's own figure for it; two budgets for the same check give two
-   figures, each above what the run drew; 0 with no claim) and
-   `the_gas_transact_hands_is_stated_under_the_pair_of_the_block_named`
-   (`rust/node/psinode-native/tests/system_services.rs`). Their chain has resource
-   monitoring on and, at `vserver`, a module that takes every call and does nothing; the
-   arguments are read from the transaction's trace. They show nothing of what a billing
-   service does with the argument.
+   figures, each above what the run drew; 0 with no claim),
+   `the_gas_transact_hands_is_stated_under_the_pair_of_the_block_named` (the record put
+   by the test, both transactions in a later block) and
+   `a_transaction_of_the_block_that_changes_the_pair_is_billed_under_the_pair_before`
+   (the pair changed in the block by a service's put of the row, which the node holds to
+   G1 to G6; the transaction that makes the put and a second one after it in that block
+   are billed under the pair before, and one that names that block, a block later, under
+   the changed pair) (`rust/node/psinode-native/tests/system_services.rs`). Their chain
+   has resource monitoring on and, at `vserver`, a module that takes every call and does
+   nothing; the arguments are read from the transaction's trace. They show nothing of
+   what a billing service does with the argument.
 3. `VirtualServer` (one build, in Rust: `packages/system/VirtualServer/service`): the
    third argument, the rate's field and its action, and the service's view in the library
    (`rust/psibase/src/services/virtual_server.rs`). Its tests are the package's
@@ -4586,7 +4592,7 @@ own reading of the budget, with what the C++ library has already (`psibase/claim
 `native` (this build reads it nowhere yet: its `signingHead` answers the default pair,
 4.2), the pair in force at the block the transaction names, the gas of its `claimBudget`
 under that pair's limit, 0 with no claim; and a test of its own that holds the argument,
-as the two tests of item 2 hold the Rust build's.
+as the tests of item 2 hold the Rust build's.
 
 THE THIRD ARGUMENT COULD NOT BE ADDED IN THE RUST BUILDS ALONE. `VirtualServer` has one
 build, but in C++ there is the header that declares its actions for C++ callers
