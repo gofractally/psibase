@@ -1034,6 +1034,66 @@ fn an_instance_of_a_claim_engine_has_no_gas_until_it_is_given_some() {
     assert_eq!(instance.call_dynamic("run", &[]).unwrap(), [Value::I32(7)]);
 }
 
+/// THE LEAST A FUNCTION COSTS OF THE STACK IS 16 BYTES, AND A FUNCTION IS
+/// ENTERED WITH EXACTLY ITS COST (doc/consensus/claims-build.md, 4.3, B2d).
+/// A function's cost is the bytes of its parameters, locals and operands
+/// at their most, and 16 more for every function: one with none of the
+/// three costs the 16 alone, and no function costs less. Given a stack of
+/// 16 bytes it is entered; given 15, or none, nothing of the module runs:
+/// `stack overflow`. A function with one parameter of 32 bits costs 20,
+/// and is entered with 20 and not with 19. On every engine a node has, and
+/// on the engine of a claim's run.
+#[test]
+fn the_least_a_function_costs_of_the_stack_is_16_bytes() {
+    let wasm = wat::parse_str(
+        r#"(module (memory (export "memory") 1)
+             (func (export "run"))
+             (func (export "one") (param i32)))"#,
+    )
+    .unwrap();
+    assert_eq!(costs(&wasm), [16, 20]);
+    let mut variants = engine_variants();
+    variants.push(EngineOptions::unpooled(FloatProfile::Strict, false).metered_every_operator());
+    for options in variants {
+        let runtime = if options.pool_instances != 0 {
+            Runtime::<()>::with_engine(EngineHandle::new(options).unwrap(), &[]).unwrap()
+        } else {
+            Runtime::<()>::new(options, &[]).unwrap()
+        };
+        let module = runtime
+            .engine()
+            .compile_metered(&wasm, &costs(&wasm), None)
+            .unwrap();
+        // Whether the export is entered, given this stack
+        let entered = |export: &str, arguments: &[Value], stack: u32| {
+            let mut instance = runtime.instantiate(&module, (), limits()).unwrap();
+            if instance.fuel().is_some() {
+                instance.set_fuel(100);
+            }
+            instance.init_without_start(stack).unwrap();
+            match instance.call_dynamic(export, arguments) {
+                Ok(_) => true,
+                Err(CallError::Trap { kind, message }) => {
+                    assert_eq!(
+                        (kind, message.as_str()),
+                        (TrapKind::StackOverflow, "stack overflow"),
+                        "{options:?}"
+                    );
+                    false
+                }
+                Err(other) => panic!("{options:?}: {other}"),
+            }
+        };
+        for (stack, runs) in [(0, false), (15, false), (16, true), (17, true)] {
+            assert_eq!(entered("run", &[], stack), runs, "{options:?}: {stack}");
+        }
+        for (stack, runs) in [(16, false), (19, false), (20, true)] {
+            let one = [Value::I32(1)];
+            assert_eq!(entered("one", &one, stack), runs, "{options:?}: {stack}");
+        }
+    }
+}
+
 /// THE KEY OF A CLAIM ENGINE'S ARTIFACT NAMES THE COST TABLE ITSELF: a
 /// digest of every entry of it. Code compiled under another table counts
 /// otherwise and is not this table's artifact, whatever else of the key is

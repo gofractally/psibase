@@ -1969,7 +1969,8 @@ fn a_native_row_no_block_could_have_written_is_refused_when_applied() {
         );
     }
     // The wasm configuration: the row's form, its key, the memories of an
-    // execution, the ceilings, then the two policies, in that order.
+    // execution, the ceilings, the floor of the stack, then the two
+    // policies, in that order.
     let mut wasm = nt::WasmConfigRow::default();
     let wasm_key = psio::to_key(&nt::WasmConfigRow::key(nt::TRANSACTION_WASM_CONFIG_TABLE));
     assert!(
@@ -1983,6 +1984,31 @@ fn a_native_row_no_block_could_have_written_is_refused_when_applied() {
             && refusal.contains(", above its ceiling of "),
         "{refusal}"
     );
+    // The stack is no less than the least a function costs, 16 bytes,
+    // in the limits of either table (claims-build.md, 4.3, B2d): under
+    // less, no function of any code is entered.
+    for table in [
+        nt::TRANSACTION_WASM_CONFIG_TABLE,
+        nt::PROOF_WASM_CONFIG_TABLE,
+    ] {
+        let key = psio::to_key(&nt::WasmConfigRow::key(table));
+        let mut wasm = nt::WasmConfigRow::default();
+        for stack in [0, 15] {
+            wasm.vmOptions.max_stack_bytes = stack;
+            assert_eq!(
+                refused(key.clone(), psio::to_pssz(&wasm)),
+                format!(
+                    "state delta: native table {table}: wasm configuration: \
+                     max_stack_bytes is {stack}, under its floor of 16"
+                )
+            );
+        }
+        wasm.vmOptions.max_stack_bytes = 16;
+        assert!(
+            put(key.clone(), psio::to_pssz(&wasm)).is_ok(),
+            "table {table}: the least a function costs"
+        );
+    }
     // A status row whose head's header has three more places, each
     // holding nothing: a reader that skips reads it as a status row whose
     // head has the id of its header packed again. The strict reader of
