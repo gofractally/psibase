@@ -182,35 +182,60 @@ admission's own text, section 2, as before.)
 (b) BYTES WITH NO TAIL CALL IN THEM, STORED UNDER VERSION 2 ALONE (or under 1), ARE RUN, and by
 the rules of version 0: judged by its admission and compiled for its float profile, the strict
 one. The version of a row says where the bytes are and nothing about how they are run by
-their id.
+their id. For whoever writes a checker: the limits its code is judged and run under are the
+chain's limits FOR PROOFS (native table 6; `claims-build.md`, 3.2), not those for
+transactions, and the same bytes can answer differently as an ordinary service of version 1
+or 2 and when they are named by their id, because the float profiles differ, in the relaxed
+multiply-add alone (one step there, two here: `psizam_unfused_madd`,
+`rust/node/psizam/src/engine/config.rs`).
 
 (c) A NODE THAT HOLDS THE BYTES COMPILED FOR VERSION 2, because a service of that version ran
 them, AND A NODE THAT DOES NOT, GIVE THE SAME ANSWER in (a) and in (b). A node keeps a compiled
 module by three things: the hash of the code, every member of the limits it was compiled
 under, and the code version (`CodeKey`, `rust/node/psizam/src/engine/cache.rs`: the map of a
-thread and the map of the process are by it; a module kept on disk is by those three and the
-engine's own options, `artifact_key` of the same file). A check by id asks for version 0. So
+thread and the map of the process are by it; a module kept on disk is by those three, the
+engine's own options and the identity of the build: `artifact_key` of the same file,
+`build_identity` of `rust/node/psizam/src/engine/config.rs`). A check by id asks for version
+0. So
 it never finds what was compiled for version 2: bytes with a tail call are judged again each
 time, and refused, however often a service has run them; bytes without one are compiled a
 second time, for version 0. And a service of version 2 never finds what a check by id left
 compiled. A node's own shortcut for a claim it ran before (its token, `claims-build.md`, 3.2)
 stands for a run that was taken and for no other, so a claim that was refused is checked
-again wherever it is checked.
+again wherever it is checked. A RULE FOR WHOEVER CHANGES ADMISSION: neither the key of a
+module kept on disk nor a token names the rules of admission (a module found on disk is
+loaded without being judged again, and it holds the costs admission measured for it when it
+was compiled; a token stands for a run that is not made again), so a change of what any
+version admits or measures must raise `ARTIFACT_REVISION` (`config.rs`, part of the build's
+identity), and where it is of version 0, by whose rules a claim's code is run, it must see
+too that no token made before the change is taken.
 
 - Held by the node's tests `verify_mode_makes_no_tail_call_by_account_or_by_id` and
   `code_named_by_its_id_is_answered_the_same_whatever_the_node_has_compiled`
-  (`rust/node/psinode-native/tests/tail_calls.rs`). Each row of stored code is put by a
-  service in a transaction, and the node binds its id where it takes the row.
+  (`rust/node/psinode-native/tests/tail_calls.rs`). Each row of stored code that is named by
+  its id is put by a service in a transaction, and the node binds its id where it takes the
+  row. One row of stored code is written into the database by the test: a row of version 1
+  that holds the bytes with a tail call, with its account's row. No block stores it (the put
+  of it is refused, which the test holds too); it is there to show that the text of (a) is
+  of code named by its id alone.
   - (a) is shown for each of the three ways in, and with bytes whose start function would end
     the run.
-  - (b) is shown with code that accepts only where a multiply-add is computed in two steps:
-    it accepts by its id, and returns nothing as the service of version 2 it also is.
+  - (b) is shown with bytes stored under version 2 alone, for each of the three ways in, and
+    with code that accepts only where a multiply-add is computed in two steps: it accepts by
+    its id, and returns nothing as the service of version 2 it also is. Such code stored
+    under version 1 alone accepts when a claim names it too.
   - (c) is shown in one process, in both orders, each with bytes of its own, with the count
     of what the node compiled: a service of version 2 first and then a claim, and a claim
     first and then the service.
 - NOT SHOWN by a test: two processes; a module kept on disk, which the nodes of the tests do
-  not have (that its key carries the version is read from the code); and what is said of the
-  token, which is read from the code too (`run_queue.rs`, `verify_proof_of`).
+  not have (that its key carries the version is read from the code); what is said of the
+  token, which is read from the code too (`run_action` of `run_queue.rs` makes it,
+  `verify_proof_of` of `block_context.rs` takes it); and a thread that does not load modules
+  (a thread of the node's HTTP server, `rust/node/psinode-http/src/threads.rs`). By the code,
+  such a thread hands a run that meets code the process does not hold compiled to a thread
+  that loads, but only until the run's first step that leaves the thread; from that step on
+  it loads the module itself, by the same path and under the same key. So the answer is the
+  same wherever the module is loaded.
 
 ## 2. Admission
 

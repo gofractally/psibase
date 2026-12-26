@@ -4,6 +4,7 @@ export * from "./rpc";
 export * from "./refusal";
 // A transaction's header, for a signer in a page: the chain's signing head as the node packs it, and a header for it in each of the two modes of replay protection.
 export * from "./tapos";
+export * from "./checkers";
 // The transaction's bytes as doc/consensus/claims.md fixes them (the 13-byte header, a claim's code id, the id, what a key signs, the block an index names, the budget, the signing head), as pure functions, under one name. The one form: the helpers beside it (tapos.ts, rpc.ts) build on it.
 export * as transactionBytes from "./transaction-bytes";
 export * from "./verifier";
@@ -43,6 +44,8 @@ export { type FieldWords, leaveField, quietField, quietProps } from "./quiet-fie
 export { type AppNotice, type Badge, type BadgeChannel, type BadgeFollower, type BadgeNotice, type BadgePicture, type BadgeRead, type BadgeRefusal, BADGE_CHANGED, BADGE_LINE_MAX, BADGE_METHOD, BADGE_NOTICES_MAX, BADGE_PATH_MAX, badgePathAllowed, followBadge, mergeNotices, placeOf, readBadge } from "./badge";
 // An account's name as its number and back (psibase::AccountNumber). A page that must not depend on the chain's copy of this library imports the file by its path.
 export { accountName, accountNumber } from "./account-number";
+// A fingerprint as a person reads one, in fours: the shared function itself (packages/shared-ui/lib/fingerprint.ts), handed on for a page served as plain files.
+export { fingerprintWords } from "./fingerprint";
 // A token's coin: the generated picture of a token that has none of its own and the ring round one that has, from its issuer and name; the recipe's lists and its count (coin.ts).
 export { type Coin, type CoinColour, type CoinCount, type CoinOptions, type CoinRecipe, COIN_BANDS, COIN_BLANKS, COIN_CENTRES, COIN_EDGES, COIN_FIELDS, COIN_FOLDS, COIN_INKS, COIN_KINDS, COIN_LARGE_FROM, COIN_MARKS, COIN_METALS, COIN_POSES, COIN_RECIPE, coinLooks, tokenCoin } from "./coin";
 // Whether what a press lands on has stood still: a page that asks a person to decide takes a press on a button only when its buttons have stood where they are for a time (standing.ts).

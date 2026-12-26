@@ -104,7 +104,10 @@ pub mod tests {
         let packed = packed_head();
         let honest = SigningHead::of_packed(&packed).unwrap();
         let longer = [&packed[..], &[0][..]].concat();
-        let another = psio::to_pssz(&SigningHead { refBlockIndex: 4, ..honest });
+        let another = psio::to_pssz(&SigningHead {
+            refBlockIndex: 4,
+            ..honest
+        });
         assert_eq!(
             [&packed, &longer, &another].map(|body| head_of(body).map(|head| head.refBlockNum)),
             [

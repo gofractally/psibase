@@ -925,7 +925,9 @@ async fn client(args: ClientArgs) -> Result<serde_json::Value, anyhow::Error> {
                 actions: vec![action],
                 claims: vec![],
             };
-            Ok(psio::to_pssz(&psibase::sign_transaction(trx, &head, &keys)?))
+            Ok(psio::to_pssz(&psibase::sign_transaction(
+                trx, &head, &keys,
+            )?))
         })
     };
 

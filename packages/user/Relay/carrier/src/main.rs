@@ -35,9 +35,7 @@
 
 use anyhow::{anyhow, bail, Context};
 use clap::Parser;
-use psibase::{
-    AccountNumber, Action, ServiceWrapper, SignedTransaction, SigningHead, Transaction,
-};
+use psibase::{AccountNumber, Action, ServiceWrapper, SignedTransaction, SigningHead, Transaction};
 use relay_core::{
     hex, message_key, unhex, unhex32, ChainId, ClaimProof, Record, RelayClaim, RelayProof, Voided,
 };

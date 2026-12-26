@@ -158,6 +158,27 @@ namespace
       CHECK(header(reply, "Cache-Control") == "no-store");
       CHECK(header(reply, "Access-Control-Allow-Origin") == "*");
    }
+
+   // Starts blocks until no change of consensus is pending. A change of
+   // the verify services (the flag `isVerify` given or taken, code of an
+   // account that carries it replaced) is a change of the chain's
+   // consensus, and `setcode` takes no further one in a LATER block until
+   // the first has become the chain's own: "Cannot update verify services
+   // while a consensus update is pending". A request to a server ends the
+   // block a test is in (`ask` below), so a case that changes the verify
+   // services, asks, and changes them again waits here in between.
+   void settle(TestChain& t)
+   {
+      for (int i = 0; i < 20; ++i)
+      {
+         t.startBlock();
+         auto status = t.kvGet<StatusRow>(StatusRow::db, statusKey());
+         REQUIRE(status.has_value());
+         if (!status->consensus.next)
+            return;
+      }
+      FAIL("a change of consensus did not end in 20 blocks");
+   }
 }  // namespace
 
 // Fails when the path is not answered, is answered to a signed-in reader
@@ -235,6 +256,8 @@ TEST_CASE("common-api answers the chain's checkers to anybody, in the table's or
       // k1, r1, 384: br1 lost its flag above
       REQUIRE(after.body.size() == 3 * 16);
       CHECK(hex(after.body) == hex(fromRows(t)));
+      // (the two changes above were of one block, which asking ended)
+      settle(t);
       REQUIRE(t.from(SetCode::service)
                   .to<SetCode>()
                   .setFlags(verifier::br1, CodeRow::isVerify)

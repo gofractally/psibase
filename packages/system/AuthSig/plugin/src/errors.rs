@@ -9,4 +9,6 @@ plugin_error! {
     KeyNotFound(msg: &'a str) => "Key not found: {msg}",
     InsufficientPermissions(privileged_action: String) => "Insufficient access for {privileged_action}",
     InvalidAccountName(msg: &'a str) => "Invalid account name: {msg}",
+    RecordNotRead(msg: &'a str) => "The account's record cannot be read: {msg}",
+    CheckersNotRead(msg: String) => "The node's list of this chain's checkers cannot be read: {msg}",
 }

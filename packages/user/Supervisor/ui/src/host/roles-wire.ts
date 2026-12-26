@@ -20,19 +20,30 @@ export interface WireAction {
     /** The method's argument as its service packed it: lowercase hex. */
     data: string;
 }
+/**
+ * A KEY OF A LAYER'S SET, as the dock is told it: THE ID OF THE CODE THAT CHECKS ITS SIGNATURES (`checker`: the 8
+ * bytes a claim for the key carries) beside the key as that code reads it (`data`). Both lowercase hex, as every
+ * byte on this wire. An id names no account: no verify service's name crosses here, and nothing joins the two.
+ */
+export interface WireKey {
+    checker: string;
+    data: string;
+}
 /** A plugin's answer to `wrap`, as the dock is told it. */
 export type WireAnswer =
     | { kind: "parent-actions"; actions: WireAction[] }
-    | { kind: "keys"; keys: { service: string; data: string }[]; needed: number }
+    | { kind: "keys"; keys: WireKey[]; needed: number }
     | { kind: "refused"; reason: string }
-    | { kind: "ask"; path: string };
+    // (`reason`: WHY THE PLUGIN ASKS where it could not look at the account's own keys, in its own words, for the
+    // person: supervisor:roles `ask-page.reason`. No member where it gave none.)
+    | { kind: "ask"; path: string; reason?: string };
 
 /**
  * NAMES, BY THE TREE'S SHARED RULES (packages/shared-ui/lib/account-form.ts: no pattern is written beside them).
  * AN ACCOUNT (the one acted as, its parent, a rung of the stack, an action's sender) is `accountNamePattern`: a name
- * may begin with a digit. A SERVICE (an action's, a key's verify service) is held to an app's name (`appNamePattern`:
- * the same, and a letter first), as the dock holds the service of every action it is handed and the broker every
- * service it loads a plugin of or takes evidence for (`valid_app`).
+ * may begin with a digit. A SERVICE (an action's) is held to an app's name (`appNamePattern`: the same, and a letter
+ * first), as the dock holds the service of every action it is handed and the broker every service it loads a
+ * plugin of or takes evidence for (`valid_app`). (A key's checker is no name: `CHECKER_BYTES`, below.)
  */
 const ACCOUNT = accountNamePattern;
 const SERVICE = appNamePattern;
@@ -67,6 +78,10 @@ export const workingOf = (service: string, said: unknown, headline: (said: unkno
 };
 export const MAX_DATA = 256 * 1024;
 export const MAX_SAID = 64 * 1024;
+/** How long the id of a checker's code is: the 8 bytes a claim carries (the beginning of the hash of the code). */
+const CHECKER_BYTES = 8;
+/** The members of a key as an auth plugin answers one (host:types `claim`): these two and no other. */
+const KEY_MEMBERS: readonly string[] = ["checker", "rawData"];
 
 export const toHex = (bytes: Uint8Array): string => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 export const fromHex = (hex: string): Uint8Array => Uint8Array.from(hex.match(/../g) ?? [], (pair) => parseInt(pair, 16));
@@ -105,15 +120,27 @@ export const whyNotSent = (person: string, authServiceOfAccount: string | undefi
     return other ? `an action of ${other.service} is not what ${authServiceOfAccount} answered` : undefined;
 };
 
+/** A plugin's words for the person (why it refuses, why it asks), as they cross to the dock: ONE LINE, at most 200 characters of it. */
+const wordsOf = (said: string): string => said.replace(/\s+/g, " ").trim().slice(0, 200);
+
 /** A plugin's `wrap-answer` (the component's JS: `{ tag, val }`), as the dock is told it. Anything else: refused, in the host's words. */
 export const answerOf = (said: unknown): WireAnswer => {
     const not: WireAnswer = { kind: "refused", reason: "its auth plugin's answer could not be read" };
     const v = said as { tag?: unknown; val?: unknown } | null;
     if (!v || typeof v.tag !== "string") return not;
-    if (v.tag === "refused") return { kind: "refused", reason: typeof v.val === "string" ? v.val.replace(/\s+/g, " ").trim().slice(0, 200) : "" };
+    if (v.tag === "refused") return { kind: "refused", reason: typeof v.val === "string" ? wordsOf(v.val) : "" };
     if (v.tag === "ask") {
-        const path = (v.val as { path?: unknown } | null)?.path;
-        return typeof path === "string" && path.startsWith("/") && !path.startsWith("//") && path.length <= 256 ? { kind: "ask", path } : not;
+        const page = v.val as { path?: unknown; reason?: unknown } | null;
+        const path = page?.path;
+        if (typeof path !== "string" || !path.startsWith("/") || path.startsWith("//") || path.length > 256) return not;
+        // WHY IT ASKS (`ask-page.reason`, an option of text): none, or the plugin's own words of what it could not
+        // read of the account's own keys. They are told to the dock as they are, and the dock shows them with the
+        // page. What is neither text nor none is no answer of the contract's.
+        const reason = page?.reason;
+        if (reason === undefined || reason === null) return { kind: "ask", path };
+        if (typeof reason !== "string") return not;
+        const words = wordsOf(reason);
+        return words ? { kind: "ask", path, reason: words } : { kind: "ask", path };
     }
     if (v.tag === "parent-actions") {
         if (!Array.isArray(v.val) || v.val.length === 0 || v.val.length > MAX_ACTIONS) return not;
@@ -128,10 +155,14 @@ export const answerOf = (said: unknown): WireAnswer => {
     if (v.tag === "keys") {
         const set = v.val as { keys?: unknown; needed?: unknown } | null;
         if (!set || !Array.isArray(set.keys) || set.keys.length > 32 || typeof set.needed !== "number" || !Number.isInteger(set.needed)) return not;
-        const keys: { service: string; data: string }[] = [];
-        for (const key of set.keys as { verifyService?: unknown; rawData?: unknown }[]) {
-            if (!key || !isService(key.verifyService) || !(key.rawData instanceof Uint8Array) || key.rawData.length > 1024) return not;
-            keys.push({ service: key.verifyService, data: toHex(key.rawData) });
+        const keys: WireKey[] = [];
+        for (const key of set.keys as { checker?: unknown; rawData?: unknown }[]) {
+            // A KEY'S CHECKER IS THE ID OF ITS CODE: exactly 8 bytes, as bytes. A NAME IS NOT READ AS ONE, in the
+            // record as it was (`verifyService`), where the id belongs, or beside it: an id names no account, and a
+            // key told with a name could show one account and be checked by another's code.
+            if (!key || typeof key !== "object" || !Object.keys(key).every((member) => KEY_MEMBERS.includes(member))) return not;
+            if (!(key.checker instanceof Uint8Array) || key.checker.length !== CHECKER_BYTES || !(key.rawData instanceof Uint8Array) || key.rawData.length > 1024) return not;
+            keys.push({ checker: toHex(key.checker), data: toHex(key.rawData) });
         }
         return { kind: "keys", keys, needed: set.needed };
     }

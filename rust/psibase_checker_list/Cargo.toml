@@ -1,0 +1,15 @@
+[package]
+name = "psibase_checker_list"
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+homepage.workspace = true
+edition.workspace = true
+description = "The reader of a psibase node's list of key checkers (GET /common/checkers)"
+license.workspace = true
+
+# NO DEPENDENCIES, and no workspace-hack (rust/.config/hakari.toml): a client
+# plugin built for wasm32-unknown-unknown links this crate and must get the
+# reader and nothing else. The library (`psibase::Checkers::of_bytes`) wraps
+# it. One source file, `src/lib.rs`.
+[dependencies]

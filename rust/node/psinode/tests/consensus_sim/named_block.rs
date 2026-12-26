@@ -109,7 +109,10 @@ fn a_transaction_is_taken_only_on_the_fork_that_has_the_block_it_was_signed_for(
     node.send_block(&on2);
     assert_eq!(node.head_id(), fork2.id());
     let refusal = said_since(before);
-    assert!(!refusal.is_empty(), "the node refused a block and said nothing");
+    assert!(
+        !refusal.is_empty(),
+        "the node refused a block and said nothing"
+    );
     // The slot is there: the refusal is the key's, not the record's
     assert!(!refusal.contains(psibase::NAMES_NO_BLOCK), "{refusal}");
 

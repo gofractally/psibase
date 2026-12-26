@@ -71,23 +71,41 @@ pub enum NotCheckers {
     Twice { account: AccountNumber },
 }
 
+impl NotCheckers {
+    /// The refusal as the reader gave it: that crate knows accounts by
+    /// their numbers.
+    fn of_list(refusal: psibase_checker_list::NotCheckers) -> Self {
+        use psibase_checker_list::NotCheckers as Refusal;
+        match refusal {
+            Refusal::Size { bytes } => NotCheckers::Size { bytes },
+            Refusal::NoCode { account } => NotCheckers::NoCode {
+                account: AccountNumber::new(account),
+            },
+            Refusal::Twice { account } => NotCheckers::Twice {
+                account: AccountNumber::new(account),
+            },
+        }
+    }
+
+    fn as_list(&self) -> psibase_checker_list::NotCheckers {
+        use psibase_checker_list::NotCheckers as Refusal;
+        match *self {
+            NotCheckers::Size { bytes } => Refusal::Size { bytes },
+            NotCheckers::NoCode { account } => Refusal::NoCode {
+                account: account.value,
+            },
+            NotCheckers::Twice { account } => Refusal::Twice {
+                account: account.value,
+            },
+        }
+    }
+}
+
+/// The reader's words (`psibase_checker_list`, the one text of each
+/// refusal), with an account written as its name.
 impl core::fmt::Display for NotCheckers {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        match self {
-            NotCheckers::Size { bytes } => {
-                write!(
-                    f,
-                    "its {bytes} bytes are no whole number of 16-byte entries"
-                )
-            }
-            NotCheckers::NoCode { account } => {
-                write!(
-                    f,
-                    "the id it gives `{account}` is 8 zero bytes, which name no code"
-                )
-            }
-            NotCheckers::Twice { account } => write!(f, "it lists `{account}` twice"),
-        }
+        f.write_str(&self.as_list().words(AccountNumber::new))
     }
 }
 
@@ -161,29 +179,26 @@ impl std::error::Error for NoChecker {}
 pub struct Checkers(Vec<Checker>);
 
 impl Checkers {
-    /// The list the body of a node's answer gives, or why it gives none.
-    /// The one reader of those bytes: 16 for each entry (the account's
-    /// number, least significant byte first, then the id), nothing before,
-    /// between or after. The answer is taken whole or refused whole.
+    /// The list the body of a node's answer gives, or why it gives none:
+    /// 16 bytes for each entry (the account's number, least significant
+    /// byte first, then the id), nothing before, between or after. The
+    /// answer is taken whole or refused whole.
+    ///
+    /// The one reader of those bytes is `psibase_checker_list::of_bytes`,
+    /// a crate with no dependencies that a client plugin links as it is
+    /// (it links no chain crate); this gives what it read in the
+    /// library's types.
     pub fn of_bytes(bytes: &[u8]) -> Result<Self, NotCheckers> {
-        if bytes.len() % 16 != 0 {
-            return Err(NotCheckers::Size { bytes: bytes.len() });
-        }
-        let mut seen = std::collections::HashSet::new();
-        let mut entries = Vec::with_capacity(bytes.len() / 16);
-        for entry in bytes.chunks_exact(16) {
-            let (account, code_id) = entry.split_at(8);
-            let account = AccountNumber::new(u64::from_le_bytes(account.try_into().unwrap()));
-            let code_id: CodeId = code_id.try_into().unwrap();
-            if code_id == [0; 8] {
-                return Err(NotCheckers::NoCode { account });
-            }
-            if !seen.insert(account.value) {
-                return Err(NotCheckers::Twice { account });
-            }
-            entries.push(Checker { account, code_id });
-        }
-        Ok(Self(entries))
+        let entries = psibase_checker_list::of_bytes(bytes).map_err(NotCheckers::of_list)?;
+        Ok(Self(
+            entries
+                .into_iter()
+                .map(|entry| Checker {
+                    account: AccountNumber::new(entry.account),
+                    code_id: entry.code_id,
+                })
+                .collect(),
+        ))
     }
 
     pub fn entries(&self) -> &[Checker] {

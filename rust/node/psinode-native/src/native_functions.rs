@@ -476,9 +476,7 @@ fn stored_row_cost(db: DbId, full_key: &[u8], value: &[u8]) -> u64 {
 
 /// Whether the key is of a row of stored code: table 3 of `native`.
 fn is_stored_code(db: DbId, full_key: &[u8]) -> bool {
-    db == DbId::Native
-        && full_key.len() >= 2
-        && native_table_of(full_key) == nt::CODE_BY_HASH_TABLE
+    db == DbId::Native && full_key.len() >= 2 && native_table_of(full_key) == nt::CODE_BY_HASH_TABLE
 }
 
 /// WHAT ONE WRITE ADDS TO THE TWO COUNTERS of the objective databases
@@ -2091,7 +2089,8 @@ fn check_sockets(host: &NativeFunctions, db_mode: &DbMode, action: &str) -> Resu
 }
 
 /// The text verify code is refused the three section calls with.
-pub const NO_SECTIONS_IN_VERIFY: &str = "subjective sections are disabled during proof verification";
+pub const NO_SECTIONS_IN_VERIFY: &str =
+    "subjective sections are disabled during proof verification";
 
 /// Verify code, of either kind, opens, commits and aborts no section of the
 /// node's own data: what it decides hangs on its arguments and on the code
@@ -3253,7 +3252,11 @@ mod stored_code_count_tests {
         assert_eq!(change(None, Some(&large)), (count(&large), 0), "written");
         assert_eq!(change(Some(&large), Some(&large)), (0, 0), "the same again");
         assert_eq!(change(Some(&large), None), (0, 0), "removed");
-        assert_eq!(change(Some(&large), Some(&small)), (0, 0), "written over by less");
+        assert_eq!(
+            change(Some(&large), Some(&small)),
+            (0, 0),
+            "written over by less"
+        );
         assert_eq!(
             change(Some(&small), Some(&large)),
             (count(&large) - count(&small), 0),
@@ -3270,8 +3273,14 @@ mod stored_code_count_tests {
             };
             assert_eq!(change(None, Some(&[1; 90])), (cost(90), 0));
             assert_eq!(change(Some(&[1; 90]), None), (0, cost(90)));
-            assert_eq!(change(Some(&[1; 90]), Some(&[1; 40])), (0, cost(90) - cost(40)));
-            assert_eq!(change(Some(&[1; 40]), Some(&[1; 90])), (cost(90) - cost(40), 0));
+            assert_eq!(
+                change(Some(&[1; 90]), Some(&[1; 40])),
+                (0, cost(90) - cost(40))
+            );
+            assert_eq!(
+                change(Some(&[1; 40]), Some(&[1; 90])),
+                (cost(90) - cost(40), 0)
+            );
             assert_eq!(change(Some(&[1; 40]), Some(&[2; 40])), (0, 0));
         }
         // The same key bytes in a service's database are no row of code.

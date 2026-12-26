@@ -162,14 +162,44 @@ export const relayOn = (relay: Relay, parentActions: readonly Action[]): Relay |
 /** Back to a layer before: what the layers after it answered is forgotten, and it is asked again. */
 export const relayBack = (relay: Relay, to: number): Relay => (to < 0 || to >= relay.at ? relay : { order: relay.order, at: to, handed: relay.handed.slice(0, to + 1) });
 /**
+ * A KEY OF A LAYER'S SET, as its auth service's plugin answered it: THE ID OF THE CODE THAT CHECKS ITS SIGNATURES
+ * (`checker`: the 8 bytes a claim for the key carries) beside the key as that code reads it (`data`). Both lowercase
+ * hex, as every byte that comes from the supervisor's frame (Supervisor host/roles-wire.ts `WireKey`). THE CHECKER IS
+ * AN ID, NEVER AN ACCOUNT'S NAME: nothing here turns one into the other, shows it as a name, or joins the two members
+ * into one text. The record is carried as it is, from the answer to the vault's question and to the signing.
+ */
+export interface RoleKey {
+    checker: string;
+    data: string;
+}
+/** THE SAME KEY: the same key bytes under the same checker's code. The chain counts a claim for a key only where both are equal, so the same bytes under another id is another key. */
+const sameKey = (one: RoleKey, other: RoleKey): boolean => one.checker === other.checker && one.data === other.data;
+/**
  * WHERE IT ENDS: the layer in turn answered A SET OF KEYS and how many of them it takes. The keys the vault signs
  * with: `needed` of the set that it holds. UNDEFINED: IT HOLDS TOO FEW (or the set makes no sense), AND NOTHING IS
  * SENT. Any layer may end it, the person's being only the commonest (one passkey: 1 of 1).
  */
-export const keysToSign = (set: { keys: readonly string[]; needed: number }, held: readonly string[]): string[] | undefined => {
-    const of = [...new Set(set.keys)];
-    const have = of.filter((key) => held.includes(key));
+export const keysToSign = (set: { keys: readonly RoleKey[]; needed: number }, held: readonly RoleKey[]): RoleKey[] | undefined => {
+    const of = set.keys.filter((key, at) => set.keys.findIndex((first) => sameKey(first, key)) === at);
+    const have = of.filter((key) => held.some((mine) => sameKey(mine, key)));
     return Number.isInteger(set.needed) && set.needed >= 1 && set.needed <= of.length && have.length >= set.needed ? have.slice(0, set.needed) : undefined;
+};
+const CHECKER_ID = /^[0-9a-f]{16}$/;
+const KEY_BYTES = /^(?:[0-9a-f]{2})*$/;
+/**
+ * THE KEYS OF A LAYER'S ANSWER, read strictly as they came from the supervisor's frame: a list of records, each the
+ * id's 16 hex digits and the key's, lowercase (two keys are compared as text). UNDEFINED: NOT A SET OF KEYS, whole: a
+ * key told with a verify service's name (the record as it was), a name where the id belongs, an id of another
+ * length. Nothing is signed with half a set.
+ */
+export const roleKeysOf = (said: unknown): RoleKey[] | undefined => {
+    if (!Array.isArray(said)) return undefined;
+    const keys: RoleKey[] = [];
+    for (const one of said as (Partial<RoleKey> | null)[]) {
+        if (!one || typeof one.checker !== "string" || !CHECKER_ID.test(one.checker) || typeof one.data !== "string" || !KEY_BYTES.test(one.data)) return undefined;
+        keys.push({ checker: one.checker, data: one.data });
+    }
+    return keys;
 };
 /** What is signed and sent when the layer in turn ends it: what that layer was handed. */
 export const relaySends = (relay: Relay): Action[] => relay.handed[relay.at];

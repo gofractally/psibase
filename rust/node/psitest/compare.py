@@ -107,7 +107,7 @@ RUN_DEPENDENT_LINES = {
     ("Transact-test.wasm", "push_transaction: a transaction this node knows to be in a block is answered at once"):
         (r'"[0-9a-f]{64}"',
          "the id of a transaction the test builds, printed by the check of the answer's id against it "
-         "(Transact-test.cpp:2199): the transaction refers to the head block (TestChain::fillTapos), "
+         "(Transact-test.cpp, `checkDuplicate`): the transaction refers to the head block (TestChain::fillTapos), "
          "whose id is another in every run"),
 }
 
@@ -123,7 +123,54 @@ PASSKEY_VAULT = ("Rust only: the case enrols or signs in with a passkey, which m
                  "the node's vault; the C++ tester's test vault has no passkeys (TestVault.hpp)")
 FILES_REPLY = ("waits on the C++ files reply (paused): the C++ HttpSocket takes no reply that is "
                "a file of the store (\"Invalid flags for HttpSocket: 2\"), as psinode_test_file_store")
+# WHAT THE LINES OF `CALL_VERIFY` DO NOT COVER. The node program written in
+# C++ does not have the rule that a transaction's claim names its checker's
+# CODE by its id either (doc/consensus/claims-build.md, 3.2): it reads the 8
+# bytes as an account. Every signer of the tree forms a claim by id, so
+# EVERY case that pushes a transaction signed by a key passes under the Rust
+# tester and not under the C++ tester, in every module. Those cases are NOT
+# listed here: until that program has the rule of 3.2, a comparison run of
+# key-signed cases shows only that lack (each is reported DIFFERENT, cpp
+# fail, rs pass, and the run ends with status 1). The lines of
+# `CALL_VERIFY` are the cases about the DOORS: a C++ service that has a
+# checker's code asked (sign-in, guest sign-in, x-signup's list write,
+# x-keys' askAs), and the library's function itself.
+CALL_VERIFY = ("waits on the node program written in C++ (gofractally/psibase#3275): it does not have the "
+               "run mode verify of `call` yet (\"Invalid call flags: 3\"), by which a C++ service has a "
+               "claim's code asked by its id (psibase::checkerAccepts; doc/consensus/claims-build.md, 3.5)")
 RUST_ONLY = {
+    ("psibase-tests.wasm", "checkerAccepts: the SDK asks the code of an id and takes only true"): CALL_VERIFY,
+    ("psibase-tests.wasm", "checkerAccepts: the claim the SDK forms names the code that is asked"): CALL_VERIFY,
+    ("psibase-tests.wasm", "checkerAccepts: a checker's code is asked by its id about a signature"): CALL_VERIFY,
+    ("Transact-test.wasm", "A sign-in by key: the claim names the checker's code by its id, and the key's signature signs in"): CALL_VERIFY,
+    ("Transact-test.wasm", "No sign-in without the key: an account whose number is the id of the checker's code answers for no claim"): CALL_VERIFY,
+    ("Transact-test.wasm", "A sign-in's claims are the account's by its auth service, then accepted by the code each names by id"): CALL_VERIFY,
+    ("Transact-test.wasm", "A guest sign-in is taken only where the code its key's checker holds accepts the signature"): CALL_VERIFY,
+    ("XSignup-test.wasm", "x-signup: a list is written only where the code the key's checker holds accepts the signature"): CALL_VERIFY,
+    ("XKeys-test.wasm", "x-keys asks the code the key's checker holds now, and goes on only where it answers true"): CALL_VERIFY,
+    ("XKeys-test.wasm", "x-keys asks only under a claim that names the code a checker of the key's type holds now"): CALL_VERIFY,
+    # By reading, not by a run (the first comparison run corrects it): every
+    # other case that signs in by key, opens a guest session, writes a list
+    # under a key, or has x-keys ask as an account (`askAs`; a funded
+    # x-signup fixture does when it reads what the inviting account holds).
+    ("XSignup-test.wasm", "x-signup: the node makes the invite of a ticket, and the account it makes is the inviter's to stand by"): CALL_VERIFY,
+    ("XSignup-test.wasm", "x-signup: the operator's limits, in words a page can show"): CALL_VERIFY,
+    ("XSignup-test.wasm", "x-signup: what an invite gives is the operator's setting"): CALL_VERIFY,
+    ("XSignup-test.wasm", "x-signup: an invite nobody used gives back what it held, and a used one is deleted"): CALL_VERIFY,
+    ("XSignup-test.wasm", "x-signup: encrypted account lists"): CALL_VERIFY,
+    ("XSignup-test.wasm", "x-signup: a list is not written where the key's checker account holds code without the verify flag"): CALL_VERIFY,
+    ("XSignup-test.wasm", "x-signup: one passkey identity keeps few account lists and writes them slowly"): CALL_VERIFY,
+    ("XSignup-test.wasm", "x-signup: the inviting account acts as recovery partner for a user who signs in again"): CALL_VERIFY,
+    ("XSignup-test.wasm", "x-signup: the service's own pages"): CALL_VERIFY,
+    ("XSignup-test.wasm", "x-signup: the inviting account's key is the vault's, and a locked vault closes sign-up in words"): CALL_VERIFY,
+    ("XSignup-test.wasm", "x-signup: the ticket rides the provider's round trip"): CALL_VERIFY,
+    ("XSignup-test.wasm", "x-signup: a ticket counts only in the browser it was issued to"): CALL_VERIFY,
+    ("XSignup-test.wasm", "x-signup: where the visitor was going is carried from the first request to the arrival"): CALL_VERIFY,
+    ("XSignup-test.wasm", "x-signup: a destination's fragment is cut off and the rest is carried"): CALL_VERIFY,
+    ("XSignup-test.wasm", "x-signup: the operator is told what the inviting account holds and how many invites that funds"): CALL_VERIFY,
+    ("XKeys-test.wasm", "x-keys asks as an account only for a service that proves it holds the account's key"): CALL_VERIFY,
+    ("Transact-test.wasm", "Test login"): CALL_VERIFY,
+    ("Transact-test.wasm", "A guest sign-in is refused where the key's checker account holds code without the verify flag"): CALL_VERIFY,
     ("XAdmin-test.wasm", "x-admin: where a request comes from makes it an admin's only on a test node's socket"): PASSKEY_VAULT,
     ("XAdmin-test.wasm", 'x-admin login: a node that listens on TCP starts only with a passkey or the means to enrol one'): PASSKEY_VAULT,
     ("XAdmin-test.wasm", 'x-admin login: whether visitors must sign in is set by the admin page and nobody else'): PASSKEY_VAULT,

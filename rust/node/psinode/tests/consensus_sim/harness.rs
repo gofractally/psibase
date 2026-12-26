@@ -345,9 +345,19 @@ fn make_boot_of(
     transact: Vec<u8>,
     keyed: bool,
 ) -> Vec<SignedTransaction> {
-    let mut services = vec![GenesisService::of_module(account("transact"), CodeRow::IS_PRIVILEGED, 0, &transact)];
+    let mut services = vec![GenesisService::of_module(
+        account("transact"),
+        CodeRow::IS_PRIVILEGED,
+        0,
+        &transact,
+    )];
     if keyed {
-        services.push(GenesisService::of_module(psibase::VERIFY_K1, CodeRow::IS_VERIFY, 0, &verify_k1()));
+        services.push(GenesisService::of_module(
+            psibase::VERIFY_K1,
+            CodeRow::IS_VERIFY,
+            0,
+            &verify_k1(),
+        ));
     }
     let data = GenesisActionData {
         debug: None,

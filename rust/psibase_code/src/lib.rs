@@ -57,11 +57,7 @@ impl std::error::Error for NotCode {}
 /// at most 32 KiB) that passes the limit. THE ONE INFLATER OF CODE: both
 /// nodes and every tool read code with it, so that they agree on what is
 /// code.
-fn inflate_code_with(
-    code: &[u8],
-    limit: u64,
-    mut take: impl FnMut(&[u8]),
-) -> Result<u64, NotCode> {
+fn inflate_code_with(code: &[u8], limit: u64, mut take: impl FnMut(&[u8])) -> Result<u64, NotCode> {
     use brotli::{BrotliDecompressStream, BrotliResult, BrotliState};
     let alloc = brotli::enc::StandardAlloc::default;
     let mut state = BrotliState::new(alloc(), alloc(), alloc());
@@ -233,7 +229,11 @@ pub fn code_not_compressed(module: &[u8]) -> Vec<u8> {
     for (at, piece) in module.chunks(MOST).enumerate() {
         let less_one = (piece.len() - 1) as u32;
         // The first meta-block comes after the stream's own first bit.
-        let head = if at == 0 { (less_one << 4) | (1 << 20) } else { (less_one << 3) | (1 << 19) };
+        let head = if at == 0 {
+            (less_one << 4) | (1 << 20)
+        } else {
+            (less_one << 3) | (1 << 19)
+        };
         code.extend_from_slice(&head.to_le_bytes()[..3]);
         code.extend_from_slice(piece);
     }
@@ -276,15 +276,32 @@ mod tests {
     /// compress.
     #[test]
     fn a_module_that_is_not_compressed_is_code_of_its_own_length() {
-        for len in [0usize, 1, 16, 65_535, 65_536, 65_537, 131_072, 131_073, 200_000] {
+        for len in [
+            0usize, 1, 16, 65_535, 65_536, 65_537, 131_072, 131_073, 200_000,
+        ] {
             let module: Vec<u8> = (0..len).map(|i| (i * 7 + i / 251) as u8).collect();
             let code = code_not_compressed(&module);
             assert_eq!(code.len(), len + 3 * len.div_ceil(1 << 16) + 1, "{len}");
-            assert_eq!(stored_module(&code, len as u32).as_deref(), Ok(&module[..]), "{len}");
-            assert_eq!(inflated_size(&code, MAX_INFLATED_CODE as u64), Ok(len as u64), "{len}");
-            assert_eq!(stored_module(&code, len as u32 + 1), Err(NotCode::OtherSize), "{len}");
+            assert_eq!(
+                stored_module(&code, len as u32).as_deref(),
+                Ok(&module[..]),
+                "{len}"
+            );
+            assert_eq!(
+                inflated_size(&code, MAX_INFLATED_CODE as u64),
+                Ok(len as u64),
+                "{len}"
+            );
+            assert_eq!(
+                stored_module(&code, len as u32 + 1),
+                Err(NotCode::OtherSize),
+                "{len}"
+            );
             if len > 0 {
-                assert_eq!(stored_module(&code, len as u32 - 1), Err(NotCode::OtherSize));
+                assert_eq!(
+                    stored_module(&code, len as u32 - 1),
+                    Err(NotCode::OtherSize)
+                );
             }
             // (Of a module too short to gain by compressing, a compressor
             // can make these very bytes: it keeps the module as it is too,

@@ -2271,8 +2271,8 @@ fn a_proof_counts_as_checked_by_the_code_that_checked_it(
             other_code.len() as u32,
             psibase::code_not_compressed(&other_code).into(),
         )])
-        .ok()
-        .unwrap();
+    .ok()
+    .unwrap();
     // The same block: the proof was checked by the code as it was when
     // the block began.
     let one = got(&a, &b, channel, first);

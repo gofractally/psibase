@@ -55,12 +55,6 @@ pub struct DeviceDetails {
 
 #[allow(non_snake_case)]
 #[derive(Deserialize)]
-pub struct GetInviteResponse<T> {
-    pub inviteById: Option<T>,
-}
-
-#[allow(non_snake_case)]
-#[derive(Deserialize)]
 pub struct GetInviteCostResponse {
     pub getInviteCost: String,
 }
@@ -73,22 +67,6 @@ impl TryParseGqlResponse for GetInviteCostResponse {
     }
 }
 
-impl TryParseGqlResponse for FixedDetailsResponse {
-    fn from_gql(response: String) -> Result<Self, Error> {
-        let response_root: ResponseRoot<GetInviteResponse<FixedDetailsResponse>> =
-            serde_json::from_str(&response).map_err(|e| QueryError(e.to_string()))?;
-        Ok(response_root.data.inviteById.ok_or_else(|| {
-            QueryError("Unable to extract SecretResponse from query response".to_string())
-        })?)
-    }
-}
-
-impl TryParseGqlResponse for CurrentDetailsResponse {
-    fn from_gql(response: String) -> Result<Self, Error> {
-        let response_root: ResponseRoot<GetInviteResponse<CurrentDetailsResponse>> =
-            serde_json::from_str(&response).map_err(|e| QueryError(e.to_string()))?;
-        Ok(response_root.data.inviteById.ok_or_else(|| {
-            QueryError("Unable to extract InviteValidResponse from query response".to_string())
-        })?)
-    }
-}
+// (An invite's own answer, `inviteById`, is read by read.rs: one reader for
+// `FixedDetailsResponse` and `CurrentDetailsResponse`, which tells "no such
+// invite" from a read that failed.)

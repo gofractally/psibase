@@ -322,7 +322,12 @@ fn transaction(n: u32) -> SignedTransaction {
 /// The transaction that boots a chain with `transact` and these services
 /// (name, flags, code).
 fn genesis(transact: Vec<u8>, services: Vec<(&str, u64, Vec<u8>)>) -> SignedTransaction {
-    let mut all = vec![GenesisService::of_module(psibase::TRANSACTION_SERVICE, CodeRow::IS_PRIVILEGED, 1, &transact)];
+    let mut all = vec![GenesisService::of_module(
+        psibase::TRANSACTION_SERVICE,
+        CodeRow::IS_PRIVILEGED,
+        1,
+        &transact,
+    )];
     all.extend(
         services
             .into_iter()

@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 
 import { isNetworksOwn, mayFrame } from "./arrive";
 import { accountNumber } from "../../../../shared-ui/lib/account-codec.ts";
-import { MAX_OWNERS, NEW_ACCOUNT_PATH, OWNED_AUTH, SHARED_AUTH, connectRoles, makeAccountWays, menuOffers, roles, rolesAnswered, standingAsked } from "./roles-hooks";
+import { MAX_OWNERS, NEW_ACCOUNT_PATH, OWNED_AUTH, SHARED_AUTH, connectRoles, connectRolesSend, makeAccountWays, menuOffers, roles, rolesAnswered, standingAsked } from "./roles-hooks";
 import { COULD_NOT_ASK } from "./roles-core";
 import { hooksLive } from "./hooks-live";
 
@@ -314,5 +314,64 @@ describe("where an account stands: an owner's name, by the tree's shared rules (
             owned("root", not);
             expect(await roles.standingOf("accounts"), `${not} at the top`).toEqual({ there: true, producers: false });
         }
+    });
+});
+
+// A LAYER'S SET OF KEYS (gofractally/psibase#3275). Each key was made ONE TEXT here, a verify service's name joined to
+// the key. A key's checker is the id of the code that checks it, 8 bytes beside the key: the record is carried as the
+// supervisor's frame told it, and an id is never a name.
+describe("a layer's set of keys (roles-hooks wrap): the records as the supervisor's frame told them", () => {
+    afterEach(() => connectRolesSend(noPlugin));
+    const pay = { sender: "alice", service: "tokens", method: "credit", data: "01" };
+    const told = (keys: unknown) => connectRolesSend(() => Promise.resolve({ service: "auth-sig", answer: { kind: "keys", keys, needed: 1 } }));
+    it("each key is carried as it came: the id of its checker's code in one member, the key in the other", async () => {
+        told([{ checker: "98a79e4eef215b72", data: "0203" }]);
+        expect(await roles.wrap("alice", [pay], undefined)).toEqual({ answer: { keys: [{ checker: "98a79e4eef215b72", data: "0203" }], needed: 1 } });
+    });
+    it("a key told with a verify service's name is no set of keys: the layer's answer could not be read, and nothing is signed with it", async () => {
+        told([{ service: "verify-sig", data: "0203" }]);
+        expect(await roles.wrap("alice", [pay], undefined)).toEqual({ answer: { refused: "" } });
+    });
+});
+
+// A LAYER THAT ASKS ON ITS PAGE MAY SAY WHY (supervisor:roles `ask-page.reason`): what of the account's own keys its
+// plugin could not read. The words are the plugin's, as the supervisor's frame told them: they stay with the page.
+describe("a layer's own page (roles-hooks wrap): the page, and why its plugin asks, where it said so", () => {
+    afterEach(() => connectRolesSend(noPlugin));
+    const pay = { sender: "acme", service: "tokens", method: "credit", data: "01" };
+    const WHY = "acme sends by proposal here: its record could not be read (the node answered 503)";
+    const told = (answer: Record<string, unknown>) => connectRolesSend(() => Promise.resolve({ service: "auth-multi", answer: { kind: "ask", path: "/ask.html?account=acme", ...answer } }));
+    it("the plugin's words are carried with the page, as they came", async () => {
+        told({ reason: WHY });
+        expect(await roles.wrap("acme", [pay], "alice")).toEqual({ page: { service: "auth-multi", path: "/ask.html?account=acme", reason: WHY } });
+    });
+    it.each([[{}], [{ reason: "" }], [{ reason: 7 }], [{ reason: null }]])("no words (%j): the page alone, with no reason at all", async (answer) => {
+        told(answer);
+        expect(await roles.wrap("acme", [pay], "alice")).toEqual({ page: { service: "auth-multi", path: "/ask.html?account=acme" } });
+    });
+});
+
+// THE ACTIONS A LAYER'S PARENT IS TO SEND ARE AN ANSWER THAT GOES ON, WHATEVER WORDS CAME BESIDE THEM. What an answer
+// is is told by its KIND and by nothing else. A plugin may say what it could not read while it still answers (the
+// auth-multi client plugin's `Wrapped.reason` beside `parent-actions`, where the account's record could not be read:
+// the send goes by proposal either way): words beside a parent's actions are NOT a refusal.
+describe("a layer's answer of what its parent sends (roles-hooks wrap): it goes on, with or without words beside it", () => {
+    afterEach(() => connectRolesSend(noPlugin));
+    const pay = { sender: "acme", service: "tokens", method: "credit", data: "01" };
+    const WHY = "acme sends by proposal here: its record could not be read (the node answered 503)";
+    const told = (answer: Record<string, unknown>) => connectRolesSend(() => Promise.resolve({ service: "auth-multi", answer: { actions: [{ sender: "mallory", service: "auth-multi", method: "propose", data: "0a0b" }], ...answer } }));
+    /** What the parent is to send: the plugin's action, with no sender of the plugin's saying. */
+    const ON = { answer: { parentActions: [{ sender: "", service: "auth-multi", method: "propose", data: "0a0b" }] } };
+    it("the parent's actions are carried on, and who sends them is not the plugin's to say", async () => {
+        told({ kind: "parent-actions" });
+        expect(await roles.wrap("acme", [pay], "alice")).toEqual(ON);
+    });
+    it("WITH A REASON BESIDE THEM they are carried on all the same: it is no refusal", async () => {
+        told({ kind: "parent-actions", reason: WHY });
+        expect(await roles.wrap("acme", [pay], "alice")).toEqual(ON);
+    });
+    it("a refusal is told by its kind: the same words under `refused` are the reason nothing is sent", async () => {
+        told({ kind: "refused", reason: WHY });
+        expect(await roles.wrap("acme", [pay], "alice")).toEqual({ answer: { refused: WHY } });
     });
 });

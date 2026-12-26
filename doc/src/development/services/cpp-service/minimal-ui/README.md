@@ -46,9 +46,9 @@ If you're running a test chain locally, then it will typically be at `http://psi
 - psinode forwards most http requests to the [`http-server` service](../../../../default-apps/http-server.md).
 - [`http-server`](../../../../default-apps/http-server.md) looks at the request domain. If it begins with the name of a registered service, it calls that service's `serveSys` action to process the request.
 - [psibase::serveSimpleUI] handles the following requests:
-  - `GET /` returns a minimal html file which loads the javascript to generate the UI.
+  - `GET /` returns a minimal html file which loads the javascript to generate the UI. The UI shows the service's name and its actions, each with the template of its arguments. It sends nothing: a transaction is sent from an app or from the command line.
   - `GET /action_templates` returns a template json structure (below). This lets the UI know which actions are available and sample values for their arguments. This isn't a schema; it's only suitable for simple cases.
-  - `POST /pack_action/add` accepts the arguments for the `add` action as a JSON object, converts it to binary, and returns the result.
+  - `POST /pack_action/add` accepts the arguments for the `add` action as a JSON object, converts it to binary, and returns the result. The UI does not call it.
 
 For more detail, see [Web Services](../reference/web-services.html).
 

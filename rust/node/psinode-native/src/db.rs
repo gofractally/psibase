@@ -3904,7 +3904,9 @@ impl Database {
                     None,
                     imp.walked_for(db).as_deref_mut(),
                 )?,
-                None => session.get_greater_equal(&root, key, match_size, Some(&mut k), None, None)?,
+                None => {
+                    session.get_greater_equal(&root, key, match_size, Some(&mut k), None, None)?
+                }
             };
             let row = unplaced(prefix, matched(found, k, Vec::new(), key, match_size));
             Ok(row.map(|row| row.key))

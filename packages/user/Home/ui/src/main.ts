@@ -90,7 +90,7 @@ import { accountNumber } from "../../../CommonApi/common/packages/common-lib/src
 import "./dock.css";
 import { sheetHeight } from "./ask-sheet";
 import "./roles.css";
-import { HOST_NO, HOST_YES, type RoleRefusal, approvalBody, hostQuestion, layerWords, notAsked, refusalSaid, refusedBy, refusedPlainly } from "./approvals";
+import { HOST_NO, HOST_YES, type RoleRefusal, approvalBody, hostQuestion, layerBody, layerWords, notAsked, refusalSaid, refusedBy, refusedPlainly } from "./approvals";
 import type { OpenedWindow } from "./opener";
 import { invitedBy } from "./invited";
 import { type Outside, outsideAddress } from "./outside";
@@ -4048,7 +4048,8 @@ type Asking = Asked & {
     /** In a role: the relay along the path (roles-core.ts), the layers whose page was shown (Back goes to the last), and the layer whose page is up. */
     relay?: Relay;
     shown?: number[];
-    layer?: { account: string; service: string; no: number } | undefined;
+    /** (`reason`: why the layer's plugin asks, where it said so: its own words, drawn over its page. approvals.ts `layerBody`) */
+    layer?: { account: string; service: string; no: number; reason?: string } | undefined;
     /** A send in a role (`askRole`): how the app that sent is answered. The window has no page of another app's. */
     /** A send in a role: how many rungs of the stack it unwinds (from the person up). */
     rungs?: number;
@@ -4141,7 +4142,8 @@ const drawRoleAsk = () => {
     const key = layer ? String(layer.no) : "";
     if (box.dataset.key !== key) {
         box.dataset.key = key;
-        box.replaceChildren(...(layer ? [el("iframe", { id: "ask-layer", title: `${layer.service} asks for ${roles.nameOf(layer.account)}`, "data-account": layer.account, "data-service": layer.service })] : []));
+        // (WHY THE LAYER ASKS, where its plugin said so, stands over its page, set apart as the service's own: approvals.ts `layerBody`.)
+        box.replaceChildren(...(layer ? layerBody(el, { account: layer.account, service: layer.service, name: roles.nameOf(layer.account), reason: layer.reason }) : []));
     }
     // THE DOCK'S OWN APPROVAL (roles-core.ts `mustApprove`): every action the app asked for, in order, each with its
     // argument behind a closed "Details". Drawn once for each time it is up (a redraw does not close what was opened).
@@ -4209,7 +4211,7 @@ const runRelay = async (mine: Asking, person: string): Promise<void> => {
             if (!mayHandWhole(said.page, own)) return refuse(refusedPlainly(`${namedApp(said.page.service, "")} is not ${roles.nameOf(account)}'s own sign-in service: it was shown nothing`));
             // (A layer that asks again and again is not gone on with.)
             if ((mine.asks = (mine.asks ?? 0) + 1) > MAX_LAYER_ASKS) return refuse(refusedPlainly(`Nothing was sent: ${roles.nameOf(account)} kept asking`));
-            mine.layer = { account, service: said.page.service, no: ++layerNo };
+            mine.layer = { account, service: said.page.service, no: ++layerNo, ...(said.page.reason ? { reason: said.page.reason } : {}) };
             mine.role = "pending";
             drawAsking();
             const frame = document.getElementById("ask-layer") as HTMLIFrameElement | null;

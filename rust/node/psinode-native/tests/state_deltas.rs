@@ -96,7 +96,12 @@ fn genesis() -> SignedTransaction {
     let data = GenesisActionData {
         debug: None,
         memo: String::new(),
-        services: vec![GenesisService::of_module(psibase::TRANSACTION_SERVICE, CodeRow::IS_PRIVILEGED, 1, &wat::parse_str(TRANSACT).unwrap())],
+        services: vec![GenesisService::of_module(
+            psibase::TRANSACTION_SERVICE,
+            CodeRow::IS_PRIVILEGED,
+            1,
+            &wat::parse_str(TRANSACT).unwrap(),
+        )],
     };
     signed(Transaction {
         tapos: Default::default(),
@@ -1785,7 +1790,14 @@ fn a_native_row_no_block_could_have_written_is_refused_when_applied() {
             "slot {slot}, block {block}"
         );
     }
-    for (slot, block) in [(3u8, 387u32), (2, 2), (128, 2), (0, 8192), (129, 8192), (127, 255)] {
+    for (slot, block) in [
+        (3u8, 387u32),
+        (2, 2),
+        (128, 2),
+        (0, 8192),
+        (129, 8192),
+        (127, 255),
+    ] {
         let row = recent(slot, block);
         assert!(
             put(psio::to_key(&row.key()), psio::to_pssz(&row)).is_ok(),

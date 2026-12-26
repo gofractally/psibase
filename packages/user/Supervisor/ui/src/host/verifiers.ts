@@ -18,20 +18,23 @@
 //     that owns `a`, AND which is OWNED NOW by the account that owns `a`
 //     now; and
 //   - `a`'s OWN VALIDATOR, `a+255` (gofractally/psibase#2954), where the
-//     chain says NOW that it is an account, that it has code, and that its
-//     code row is flagged as a verify service.
+//     chain says NOW that it is an account and that it has code.
 // THE VALIDATOR. An app folder's `server/validate.wasm` is the code of the
 // app's sub-account 255 (rust/psibase/src/app_folder.rs, `VALIDATOR_SUB`).
 // It needs no owner at `auth-delg` and no package (an app folder's deploy
 // records neither), because the chain itself ties that account to the app:
 // only the primary account makes its sub-account (`accounts.preapproveAcc`,
-// `newAccount`); a sub-account's code is authorised only by itself or its
-// primary (`setcode.authCode`); and the verify flag is set by `setcode`
-// alone (`setFlags`: the network's own authority, not a deploy's). An app
-// that is itself a sub-account has none. NO OTHER SUB-ACCOUNT IS EVER ON A
-// LIST: not another number of the app's, and NOT WHAT A PACKAGE LISTS (the
-// package rule looks at no flag, and another app's validator is no app's to
-// name, though one package installed both).
+// `newAccount`), and a sub-account's code is authorised only by itself or
+// its primary (`setcode.authCode`). NO FLAG IS ASKED OF IT
+// (gofractally/psibase#3275): a code row's flag `isVerify` says "one of the
+// chain's own verify services", is set by the network's own authority
+// (`setcode.setFlags`) and by no app's deploy, and a validator carries none.
+// What keeps a key checker's code out of evidence is the check by the ID of
+// the code (./consent.ts EVIDENCE; ./key-ids.ts), whatever account holds it.
+// An app that is itself a sub-account has no validator. NO OTHER
+// SUB-ACCOUNT IS EVER ON A LIST: not another number of the app's, and NOT
+// WHAT A PACKAGE LISTS (another app's validator is no app's to name, though
+// one package installed both).
 // A PACKAGE THAT ONLY NAMES ACCOUNTS NEVER COUNTS (gofractally/psibase#2461).
 // `ReservedNames` lists a thousand accounts, every app and every app's
 // verifier among them, and installs none of them as a service. Read as
@@ -68,7 +71,7 @@ export const MAX_PACKAGE_PAGES = 20;
 /** An installed package as `packages` records it: who installed it, the accounts it NAMES, and those it installs AS SERVICES. */
 export type Installed = { owner: string; accounts: string[]; services: string[] };
 
-const keyVerifier = (account: string) => (KEY_VERIFIERS as readonly string[]).includes(account);
+const keyVerifier = (account: string) => KEY_VERIFIERS.includes(account);
 
 /**
  * A name that is put into a query's text: only what an account's name can be (the chain wrote it; it is checked all
@@ -109,14 +112,13 @@ export const tooManyServices = (app: string, services: string[]): string | undef
 /**
  * What the chain says NOW of an app's own validator (clpsi: `ValidatorNow`): read from the chain (`readVerifiers`),
  * nothing of it is a plugin's. `exists`: there is such an account. `hasCode`: its code row's hash is one, and not
- * that of a row without code. `verifies`: its code row is flagged as a verify service.
+ * that of a row without code. NO FLAG (gofractally/psibase#3275): the flag `isVerify` of a code row says "one of
+ * the chain's own verify services" and is set by the network's own authority; an app's install cannot set it, an
+ * app's validator carries none, and the node asks none of a transaction's claim.
  */
-export type ValidatorNow = { exists: boolean; hasCode: boolean; verifies: boolean };
+export type ValidatorNow = { exists: boolean; hasCode: boolean };
 /** What is known of a validator before the chain said anything: nothing, and so it is on no list. */
-const NO_VALIDATOR: ValidatorNow = { exists: false, hasCode: false, verifies: false };
-
-/** The name `setcode`'s query gives the verify flag of a code row (the chain's `CodeRow::isVerify`; packages/system/SetCode/src/RSetCode.cpp). */
-export const VERIFY_FLAG = "isVerify";
+const NO_VALIDATOR: ValidatorNow = { exists: false, hasCode: false };
 
 /**
  * `app`'s own VALIDATOR, as it is asked about, listed and named by a plugin: the app's name and `+255`. Undefined for
@@ -138,7 +140,7 @@ const isCode = (hash: unknown) => typeof hash === "string" && /^[0-9a-fA-F]{64}$
 export const allowedVerifiers = (app: string, owner: string | undefined, packages: Installed[], owners: Map<string, string>, validator: ValidatorNow = NO_VALIDATOR): string[] => {
     const allowed = new Set<string>([app]);
     if (owner !== undefined) for (const account of packageServices(app, owner, packages)) if (owners.get(account) === owner) allowed.add(account);
-    const own = validator.exists && validator.hasCode && validator.verifies ? ownValidator(app) : undefined;
+    const own = validator.exists && validator.hasCode ? ownValidator(app) : undefined;
     if (own !== undefined) allowed.add(own);
     return [...allowed].filter((account) => !keyVerifier(account)).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 };
@@ -159,7 +161,7 @@ export const allowedVerifiers = (app: string, owner: string | undefined, package
  * LAST the app's own validator: its account's row (`accounts`
  * `getAccount(accountName) { authService }`: there is such an account
  * where the answer is an object) and, ONLY where there is one, its code row
- * (`setcode` `code(account) { codeHash flags }`). Each of the two is a row
+ * (`setcode` `code(account) { codeHash }`). Each of the two is a row
  * by its key; nothing is listed. An app with no owner asks nothing of the
  * packages: it may name itself, and its validator. A request that fails,
  * the validator's too: no list. (At most 2 + 20 + 2 + 2 requests.)
@@ -181,15 +183,15 @@ export const readVerifiers = async (app: string, ask: (service: string, query: s
         const said = delegated ? (await data(OWNER_AUTH, `query { owner(account: "${app}") { owner } }`)).owner?.owner : undefined;
         const owner = typeof said === "string" && said !== "" ? said : undefined;
         // THE APP'S OWN VALIDATOR, as the chain says NOW (asked last, below). Its code row is asked for only where
-        // there is such an account: `setcode` keeps a row for any number its `setFlags` was given, so a flagged row
-        // alone is no account; and a flagged row can be without code, so the hash is read beside the flag.
+        // there is such an account: `setcode` keeps a row for any number its `setFlags` was given, so a code row
+        // alone is no account; and a row can be without code, so its hash is read. NO FLAG is asked.
         const validatorNow = async (): Promise<ValidatorNow> => {
             const account = ownValidator(app);
             if (account === undefined) return NO_VALIDATOR;
             const row: unknown = (await data("accounts", `query { getAccount(accountName: "${account}") { authService } }`)).getAccount;
             if (row === null || typeof row !== "object" || Array.isArray(row)) return NO_VALIDATOR;
-            const code = (await data("setcode", `query { code(account: "${account}") { codeHash flags } }`)).code;
-            return { exists: true, hasCode: isCode(code?.codeHash), verifies: Array.isArray(code?.flags) && code.flags.includes(VERIFY_FLAG) };
+            const code = (await data("setcode", `query { code(account: "${account}") { codeHash } }`)).code;
+            return { exists: true, hasCode: isCode(code?.codeHash) };
         };
         if (owner === undefined) return allowedVerifiers(app, undefined, [], new Map(), await validatorNow());
 
