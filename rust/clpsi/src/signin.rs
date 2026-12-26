@@ -311,8 +311,9 @@ enum Again {
     /// key for it no more.
     KeyReplaced,
     /// The network no longer takes the sign-in (its token), and it could
-    /// not be renewed here: the account's key is locked. No key was
-    /// replaced, and nothing says so.
+    /// not be renewed here: the account's key is locked, or the node does
+    /// not take the token it gave at a renewal. No key was replaced, and
+    /// nothing says so.
     NotTaken,
 }
 

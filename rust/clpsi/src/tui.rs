@@ -663,8 +663,9 @@ impl App {
             self.signin = Some(signin);
         }
         // The network no longer takes the sign-in, and it could not be
-        // renewed here (the key is locked; the driver asked nobody for its
-        // passphrase): said on the frame, and the client's sign-in screen
+        // renewed here (the key is locked, and the driver asked nobody for
+        // its passphrase; or the node does not take the token it gave at a
+        // renewal): said on the frame, and the client's sign-in screen
         // comes up, where the person signs in again. Once: a person who
         // leaves the screen is not brought back to it by the next read.
         if std::mem::take(&mut driver.terminal(self.seat).sign_in_not_taken)

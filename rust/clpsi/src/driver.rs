@@ -1376,8 +1376,8 @@ pub struct Terminal {
     /// account (it was replaced): until the terminal acts on it.
     pub key_replaced: bool,
     /// The network no longer takes this session's sign-in, and the host
-    /// could not renew it (the key is locked: [`renewal`]): until the
-    /// terminal acts on it.
+    /// could not renew it (the key is locked, or the node does not take
+    /// the token it gave: [`renewal`]): until the terminal acts on it.
     pub sign_in_not_taken: bool,
     /// The plugins' events since this terminal last asked: for its notice.
     heard: Vec<psibase_broker::Outside>,
