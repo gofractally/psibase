@@ -76,8 +76,9 @@ import {
 import { HandoverProofRefused, handoverKeys } from "./handover-proof";
 import { worksWithPassword } from "./hints";
 import { hold, keepCarried, release, take } from "./held";
-import { fromB64Url } from "./labels";
+import { fromB64Url, toB64Url } from "./labels";
 import { openList, sealList } from "./list";
+import { SECRET_KEY_BYTES, standInId } from "./secret-key";
 import {
     Cancelled,
     Unsupported,
@@ -138,11 +139,22 @@ export const publicKeys = (kept: Unlocked, account: string, ownerSeq: bigint, ac
     }
 };
 
+/**
+ * WHETHER WHAT IS HELD WAS OPENED BY THE ACCOUNT'S SECRET KEY, TYPED IN A PASSKEY'S PLACE, and not by a passkey: its
+ * id is then what stands in for a passkey's, which is made of the root itself (secret-key.ts `standInId`), and no
+ * passkey's id is that. Worked out here from what is held, each time it is asked: nothing is kept or sealed for it.
+ * (A passkey that gives no secret and was used with its password holds a root that was typed too, under the
+ * passkey's own id: a passkey.)
+ */
+export const openedByKey = (kept: Pick<Unlocked, "root" | "credentialId">): boolean =>
+    kept.root.length === SECRET_KEY_BYTES && toB64Url(standInId(kept.root)) === kept.credentialId;
+
 export const describe = (handle: string, kept: Held): Described => ({
     handle,
     chainId: bytesToHex(kept.chainId),
     guestPublicKey: kept.guest.publicKey,
     credentialId: kept.credentialId,
+    byKey: openedByKey(kept),
     userId: kept.userId,
     notes: kept.notes,
     notesWritten: kept.notesWritten,
@@ -177,7 +189,8 @@ export const openVaultWith = async (kept: Unlocked, account: string, fresh: bool
     // (P: the vault's secret from this passkey. Made and wiped with the wrap key; session.ts says what it is for.)
     const derived = vaultSecretOf(kept.chainId, kept.root, numberOf(account));
     try {
-        return await openWith(account, key, fromB64Url(kept.credentialId), fresh, forNewAccount, startAgain, derived);
+        // (And which kind of thing this is, for the vault's record: the account's secret key, typed, or a passkey.)
+        return await openWith(account, key, fromB64Url(kept.credentialId), fresh, forNewAccount, startAgain, derived, openedByKey(kept));
     } finally {
         key.fill(0);
         derived.fill(0);

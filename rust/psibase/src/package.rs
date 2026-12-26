@@ -4,14 +4,14 @@ use crate::services::{
     brotli_svc::brotli_impl, dyn_ld, http_server, ipfs, packages, producers, setcode, sites,
     transact, x_sites,
 };
-use crate::site_files::{remove_site_action, SitePlan};
+use crate::site_files::{remove_site_actions, SitePlan};
 use crate::PackageHandle;
 use crate::{
     action_data_from_json, action_handlers_recording, nested_calls, new_account_owned_action,
-    preapprove_action, reg_server, remove_code_action, set_code_action, solve_dependencies,
-    version_match, AccountName, AccountNumber, Action, AnyPublicKey, Checksum256, CodeRow,
-    GenesisService, MethodNumber, NullSchemaFetcher, PackageDisposition, PackageOp,
-    PackagePreference, SchemaFetcher, ServiceSchema, ServiceWrapper, Version,
+    preapprove_action, reg_server, remove_code_action, solve_dependencies, version_match,
+    AccountName, AccountNumber, Action, AnyPublicKey, Checksum256, CodeRow, GenesisService,
+    MethodNumber, NullSchemaFetcher, PackageDisposition, PackageOp, PackagePreference,
+    SchemaFetcher, ServiceSchema, ServiceWrapper, Version,
 };
 use anyhow::{anyhow, Context};
 use async_trait::async_trait;
@@ -427,6 +427,55 @@ pub struct PackagedService<R: Read + Seek> {
     postboot: Vec<PrettyAction>,
     /// The handle of the bytes this was read from.
     handle: PackageHandle,
+    /// The code made of this package's modules so far.
+    code: CodeOfModules,
+}
+
+/// THE CODE OF A PACKAGE'S MODULES, ONE COPY FOR EACH MODULE. A package
+/// holds each module as it was built, and every step that stores a
+/// module's code needs it compressed: the first block of a boot
+/// (`get_genesis`), the boot's step for the packages after it
+/// (`install_code`) and an install (`install_accounts`). A module is
+/// compressed the first time one of them asks for its code, and every
+/// later step is handed the same bytes.
+///
+/// Compressing at the published setting is what a boot costs, most of all
+/// where this library runs as wasm (a boot from a browser): no step pays
+/// it a second time for the same module, and two accounts that are given
+/// the same module pay it once. The copies are kept by the package's
+/// object and go with it: nothing is shared between packages, kept
+/// between runs or written anywhere.
+struct CodeOfModules {
+    /// What makes code of a module: [`crate::compress_code`]. (A field, so
+    /// that a test can count the calls.)
+    compress: fn(&[u8]) -> Vec<u8>,
+    /// By the SHA-256 of the module.
+    made: HashMap<[u8; 32], Vec<u8>>,
+}
+
+impl CodeOfModules {
+    fn new() -> Self {
+        Self {
+            compress: crate::compress_code,
+            made: HashMap::new(),
+        }
+    }
+
+    /// The code of `module`, compressed now if no step asked for it
+    /// before.
+    fn of(&mut self, module: &[u8]) -> &Vec<u8> {
+        let compress = self.compress;
+        self.made
+            .entry(Sha256::digest(module).into())
+            .or_insert_with(|| compress(module))
+    }
+}
+
+/// `setCode` of `account` with code that is made already: `code` is the
+/// module compressed, and the size stated is the module's own.
+fn set_code_of(account: AccountNumber, module: &[u8], code: Vec<u8>) -> Action {
+    let inflated_size = u32::try_from(module.len()).expect("a module is under 4 GiB");
+    setcode::Wrapper::pack_from(account).setCode(account, 0, 0, inflated_size, code.into())
 }
 
 /// The schemas of services by account. A schema is shared (`Arc`): a map
@@ -644,6 +693,15 @@ fn read<T: Read>(reader: &mut T) -> Result<Vec<u8>, anyhow::Error> {
 }
 
 impl<R: Read + Seek> PackagedService<R> {
+    /// For a test: `compress` makes this package's code in place of
+    /// [`crate::compress_code`], so that the test can count its calls and
+    /// know code that did not come from the package's one copy.
+    #[cfg(test)]
+    pub(crate) fn compress_with(&mut self, compress: fn(&[u8]) -> Vec<u8>) {
+        assert!(self.code.made.is_empty(), "code was made already");
+        self.code.compress = compress;
+    }
+
     pub fn new(mut reader: R) -> Result<Self, anyhow::Error> {
         let handle = crate::package_handle_of(&mut reader)?.to_bytes();
         reader.rewind()?;
@@ -757,6 +815,7 @@ impl<R: Read + Seek> PackagedService<R> {
             postinstall,
             postboot,
             handle,
+            code: CodeOfModules::new(),
         })
     }
     pub fn name(&self) -> &str {
@@ -772,16 +831,29 @@ impl<R: Read + Seek> PackagedService<R> {
     pub fn handle(&self) -> &PackageHandle {
         &self.handle
     }
+    /// The package's services as services of a chain's first block.
+    ///
+    /// A package holds each module as it was built: it is compressed here
+    /// and its length stated. THE CODE IS THE CODE AN INSTALL OF THE
+    /// PACKAGE STORES, byte for byte ([`crate::compress_code`], as
+    /// `install_code` and `install_accounts` make it), so that the same
+    /// package installed again by the same tool stores nothing twice: the
+    /// accounts already run that code. A module is compressed once for all
+    /// of these steps ([`CodeOfModules`]).
+    ///
+    /// (An id names the compressed bytes. Another build of this library,
+    /// or another encoder, may make other bytes of the same module, and
+    /// that is accepted: doc/consensus/claims.md, "Who compresses".)
     pub fn get_genesis(&mut self, services: &mut Vec<GenesisService>) -> Result<(), anyhow::Error> {
         for (account, index, info) in &self.services {
-            // A package holds the module as it was built: whoever boots
-            // a chain from it compresses it and states its length.
             let module = read(&mut self.archive.by_index(*index)?)?;
-            services.push(GenesisService::of_module(
+            let inflated_size = u32::try_from(module.len()).expect("a module is under 4 GiB");
+            services.push(GenesisService::of_code(
                 *account,
                 translate_flags(&info.flags)?,
                 crate::native_tables::DEFAULT_VM_VERSION,
-                &module,
+                self.code.of(&module).clone(),
+                inflated_size,
             ))
         }
         Ok(())
@@ -791,10 +863,9 @@ impl<R: Read + Seek> PackagedService<R> {
     pub fn install_code(&mut self, actions: &mut Vec<Action>) -> Result<(), anyhow::Error> {
         // service accounts
         for (account, index, info) in &self.services {
-            actions.push(set_code_action(
-                *account,
-                read(&mut self.archive.by_index(*index)?)?.into(),
-            ));
+            let module = read(&mut self.archive.by_index(*index)?)?;
+            let code = self.code.of(&module).clone();
+            actions.push(set_code_of(*account, &module, code));
             let flags = translate_flags(&info.flags)?;
             if flags != 0 {
                 actions.push(setcode::Wrapper::pack().setFlags(*account, flags));
@@ -954,19 +1025,22 @@ impl<R: Read + Seek> PackagedService<R> {
     pub fn set_stored(&mut self, stored: HashSet<crate::files_format::Cid>) {
         self.stored = stored;
     }
-    /// The actions that put the package's sites in Files.
+    /// The actions that put the package's sites in Files, in the GROUPS a
+    /// transaction must not split (appended to `groups`, in order).
     ///
     /// With an `uploader` (an install on a running chain): the chunks the
     /// chain lacks go to `uploader.actions` (any order, any number of
     /// transactions), the file trees and folders it lacks to
-    /// `uploader.structure` (in order, after the chunks), and `actions`
-    /// gets only the switch, `setPath("/site", id)` from the app's
-    /// account: it belongs in the transaction that sets the package's
-    /// code. Without one (a boot, a test chain): everything is appended
-    /// to `actions` in order, sent by the app's account.
+    /// `uploader.structure` (in order, after the chunks), and `groups`
+    /// gets only THE SWITCH of each site, one group a site
+    /// ([`SitePlan::switch_actions`]: the path, the app's own code entry,
+    /// the file store's follow): it belongs in the transaction that sets
+    /// the package's code. Without one (a boot, a test chain): every
+    /// chunk, file tree and folder is a group of its own, sent by the
+    /// app's account, and the switch is one group after them.
     pub fn store_site(
         &mut self,
-        actions: &mut Vec<Action>,
+        groups: &mut Vec<Vec<Action>>,
         uploader: Option<&mut StagedUpload>,
     ) -> Result<(), anyhow::Error> {
         let plans = self.site_plans()?;
@@ -979,14 +1053,17 @@ impl<R: Read + Seek> PackagedService<R> {
                     uploader
                         .structure
                         .append(&mut plan.structure_actions(uploader.sender, &self.stored));
-                    actions.append(&mut plan.switch_actions(uploader.sender));
+                    groups.push(plan.switch_actions(uploader.sender));
                 }
             }
             None => {
                 for plan in &plans {
-                    actions.append(&mut plan.chunk_actions(plan.account, &self.stored));
-                    actions.append(&mut plan.structure_actions(plan.account, &self.stored));
-                    actions.append(&mut plan.switch_actions(plan.account));
+                    let stored = plan
+                        .chunk_actions(plan.account, &self.stored)
+                        .into_iter()
+                        .chain(plan.structure_actions(plan.account, &self.stored));
+                    groups.extend(stored.map(|action| vec![action]));
+                    groups.push(plan.switch_actions(plan.account));
                 }
             }
         }
@@ -1166,10 +1243,11 @@ impl<R: Read + Seek> PackagedService<R> {
             self.create_account(*account, sender, &mut group)?;
             let module = read(&mut self.archive.by_index(*index)?)?;
             if let Some(uploader) = &mut uploader {
-                // A package holds the module as it was built: it is
-                // compressed here and its length stated.
+                // A package holds the module as it was built: its code is
+                // the one compressed copy this package keeps of it, and
+                // its length is stated.
                 let inflated_size = u32::try_from(module.len()).expect("a module is under 4 GiB");
-                let code = crate::compress_code(&module);
+                let code = self.code.of(&module).clone();
                 // the hash code is known and staged by: of the compressed bytes
                 let code_hash: [u8; 32] = Sha256::digest(&code).into();
                 uploader
@@ -1190,7 +1268,8 @@ impl<R: Read + Seek> PackagedService<R> {
                     code_hash.into(),
                 ));
             } else {
-                group.push(set_code_action(*account, module));
+                let code = self.code.of(&module).clone();
+                group.push(set_code_of(*account, &module, code));
             }
             let flags = translate_flags(&info.flags)?;
             if flags != 0 {
@@ -1226,9 +1305,13 @@ impl<R: Read + Seek> PackagedService<R> {
     }
 
     // TODO: handle recovery from partial install
+    /// What installs the package once its accounts and code are in place,
+    /// appended to `groups` in order. Every action is a group of its own
+    /// but the switch of a site kept in Files, which is one group
+    /// (`store_site`).
     pub fn install(
         &mut self,
-        actions: &mut Vec<Action>,
+        groups: &mut Vec<Vec<Action>>,
         uploader: Option<&mut StagedUpload>,
         sender: AccountNumber,
         install_ui: bool,
@@ -1237,7 +1320,7 @@ impl<R: Read + Seek> PackagedService<R> {
         packages: &PackageList,
     ) -> Result<(), anyhow::Error> {
         self.install_but_site(
-            actions,
+            groups,
             uploader,
             sender,
             install_ui,
@@ -1253,7 +1336,7 @@ impl<R: Read + Seek> PackagedService<R> {
     /// with this one is in place (a test chain; see `order_services`).
     pub fn install_but_site(
         &mut self,
-        actions: &mut Vec<Action>,
+        groups: &mut Vec<Vec<Action>>,
         uploader: Option<&mut StagedUpload>,
         sender: AccountNumber,
         install_ui: bool,
@@ -1263,18 +1346,21 @@ impl<R: Read + Seek> PackagedService<R> {
         site: bool,
     ) -> Result<(), anyhow::Error> {
         let mut uploader = uploader;
+        let mut actions = Vec::new();
         if install_ui {
-            self.reg_server(actions)?;
-            self.store_data(actions, uploader.as_deref_mut(), compression_level)?;
+            self.reg_server(&mut actions)?;
+            self.store_data(&mut actions, uploader.as_deref_mut(), compression_level)?;
+            groups.extend(actions.drain(..).map(|action| vec![action]));
             if site {
-                self.store_site(actions, uploader)?;
+                self.store_site(groups, uploader)?;
             }
         }
 
-        self.link(packages, actions)?;
+        self.link(packages, &mut actions)?;
 
-        self.postinstall(schemas, actions)?;
-        self.commit_install(sender, actions)?;
+        self.postinstall(schemas, &mut actions)?;
+        self.commit_install(sender, &mut actions)?;
+        groups.extend(actions.into_iter().map(|action| vec![action]));
         Ok(())
     }
 
@@ -1624,6 +1710,17 @@ impl ActionSink for Vec<Action> {
     }
 }
 
+/// Groups: what is pushed as one stays one group, which whoever sends the
+/// groups does not split across transactions.
+impl ActionSink for Vec<Vec<Action>> {
+    fn push_action<T: ActionGroup>(&mut self, act: T) -> Result<(), anyhow::Error> {
+        let (mut group, mut size) = (Vec::new(), 0);
+        act.append_to_tx(&mut group, &mut size);
+        self.push(group);
+        Ok(())
+    }
+}
+
 pub struct StagedUpload {
     pub id: u64,
     pub sender: AccountNumber,
@@ -1665,12 +1762,13 @@ impl PackageManifest {
     ) -> Result<(), anyhow::Error> {
         let new_linked_services = other.linked_services_set();
         // A site kept in Files is replaced whole by the new package's
-        // `setPath`. It is taken out only where the new package has none
-        // for that account.
+        // switch. It is taken down only where the new package has none
+        // for that account: its entry, its path and the store's follow,
+        // pushed as one group.
         let new_sites = other.site_accounts();
         for account in self.site_accounts() {
             if !new_sites.contains(&account) {
-                out.push_action(remove_site_action(account))?;
+                out.push_action(remove_site_actions(account))?;
             }
         }
         let new_files: HashSet<_> = other.data.into_iter().collect();
@@ -1708,8 +1806,9 @@ impl PackageManifest {
                 sites::Wrapper::pack_from(file.account).remove(file.filename.clone().into()),
             )?;
         }
+        // (a site is taken down by three actions, pushed as one group)
         for account in self.site_accounts() {
-            out.push_action(remove_site_action(account))?;
+            out.push_action(remove_site_actions(account))?;
         }
         for (service, info) in &self.services {
             if info.server.is_some() {
@@ -1767,15 +1866,20 @@ impl PackageManifest {
 ///
 /// A package that keeps a site in Files is ONE group: the removal of what
 /// the old version had and the new one has not, each service's account,
-/// code, flags and schema, the switch of the site (`setPath`), the
-/// postinstall actions and the record of the install. So its pages and
-/// its code change in one transaction, and a reader of any block sees the
-/// old pages with the old code or the new pages with the new code. What
-/// the site is made of is uploaded before, through `uploader`, and is
-/// inert until that transaction names it.
+/// code, flags and schema, the switch of the site (its path, the app's
+/// code entry and the file store's follow: `SitePlan::switch_actions`),
+/// the postinstall actions and the record of the install. So its pages
+/// and its code change in one transaction, and a reader of any block sees
+/// the old pages with the old code or the new pages with the new code.
+/// What the site is made of is uploaded before, through `uploader`, and
+/// is inert until that transaction names it.
 ///
-/// Any other package is grouped as it always was: an account with its
-/// code is a group, every other action is one of its own.
+/// Any other package is grouped as it always was, an account with its
+/// code a group and every other action one of its own, but for two
+/// groups no transaction may split: the switch of a site (a package
+/// installed without an uploader has its site's content among these
+/// actions, and only the switch is held together), and the three actions
+/// that take down a site the new version no longer has.
 pub fn package_actions<R: Read + Seek>(
     package: &mut PackagedService<R>,
     old: Option<(&PackageManifest, &str)>,
@@ -1791,14 +1895,11 @@ pub fn package_actions<R: Read + Seek>(
     let one_group = package.has_site() && uploader.is_some();
     let mut groups: Vec<Vec<Action>> = Vec::new();
     if let Some((manifest, name)) = old {
-        let mut removed: Vec<Action> = Vec::new();
-        manifest.upgrade(package.manifest(), name, &mut removed)?;
-        groups.extend(removed.into_iter().map(|action| vec![action]));
+        manifest.upgrade(package.manifest(), name, &mut groups)?;
     }
     package.install_accounts(&mut groups, uploader.as_deref_mut(), sender)?;
-    let mut actions = Vec::new();
     package.install(
-        &mut actions,
+        &mut groups,
         uploader,
         sender,
         true,
@@ -1806,7 +1907,6 @@ pub fn package_actions<R: Read + Seek>(
         schemas,
         packages,
     )?;
-    groups.extend(actions.into_iter().map(|action| vec![action]));
     if one_group {
         groups = vec![groups.into_iter().flatten().collect()];
     }
@@ -2815,6 +2915,172 @@ mod order_tests {
             out.write_all(bytes).unwrap();
         }
         PackagedService::new(std::io::Cursor::new(out.finish().unwrap().into_inner())).unwrap()
+    }
+
+    fn sent(actions: &[Action]) -> Vec<(AccountNumber, AccountNumber, MethodNumber)> {
+        actions
+            .iter()
+            .map(|a| (a.sender, a.service, a.method))
+            .collect()
+    }
+
+    /// The transactions a builder makes of `groups` when it cuts wherever
+    /// it may: between any two groups, never inside one.
+    fn cut_everywhere(groups: Vec<Vec<Action>>) -> Vec<Vec<Action>> {
+        let mut builder = crate::TransactionBuilder::new(1, |actions| Ok(actions));
+        builder.set_label("all".to_string());
+        builder.push_all(groups).unwrap();
+        builder
+            .finish()
+            .unwrap()
+            .into_iter()
+            .flat_map(|(_, transactions, _)| transactions)
+            .collect()
+    }
+
+    /// THE SWITCH OF A PACKAGE'S SITE IS ONE GROUP wherever the installer
+    /// hands out actions. Its path, the app's own code entry and the file
+    /// store's follow publish nothing apart (the store serves an
+    /// account's pages only while what it holds is what the entry names),
+    /// so no transaction may be cut between them.
+    #[test]
+    fn the_switch_of_a_packages_site_is_one_group_with_an_uploader_and_without() {
+        let page: (&str, &[u8]) = ("index.html", b"<p>the page</p>");
+        let dock = AccountNumber::from_str("dock").unwrap();
+        let root = AccountNumber::from_str("root").unwrap();
+        let method = |name: &str| MethodNumber::from(name);
+        let switch = [
+            (dock, ipfs::SERVICE, method("setPath")),
+            (dock, setcode::SERVICE, method("setEntry")),
+            (dock, ipfs::SERVICE, method("followEntry")),
+        ];
+        let of_the_switch =
+            |action: &Action| switch.contains(&(action.sender, action.service, action.method));
+
+        // Without an uploader (a boot, a test chain): what the site is
+        // made of, each action a group of its own, then the switch.
+        let mut groups = Vec::new();
+        package_of_a_site(&[page])
+            .store_site(&mut groups, None)
+            .unwrap();
+        let (last, stored) = groups.split_last().unwrap();
+        assert_eq!(sent(last), switch);
+        assert!(!stored.is_empty());
+        for group in stored {
+            assert_eq!(group.len(), 1);
+            assert!(!of_the_switch(&group[0]));
+        }
+
+        // With one (an install on a running chain): the switch alone,
+        // the uploader's hold let go inside it; the content goes to the
+        // uploader.
+        let mut uploader = StagedUpload::new(1, root);
+        let mut groups = Vec::new();
+        package_of_a_site(&[page])
+            .store_site(&mut groups, Some(&mut uploader))
+            .unwrap();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(
+            sent(&groups[0]),
+            [
+                (dock, ipfs::SERVICE, method("setPath")),
+                (root, ipfs::SERVICE, method("unhold")),
+                (dock, setcode::SERVICE, method("setEntry")),
+                (dock, ipfs::SERVICE, method("followEntry")),
+            ]
+        );
+        assert!(!uploader.actions.is_empty() && !uploader.structure.is_empty());
+        assert!(!uploader
+            .actions
+            .iter()
+            .chain(&uploader.structure)
+            .any(of_the_switch));
+
+        // THROUGH THE INSTALLER, a package installed in place: the switch
+        // is one of its groups, whole, and sent through a builder that
+        // cuts wherever it may the three are one transaction.
+        let groups = package_actions(
+            &mut package_of_a_site(&[page]),
+            None,
+            None,
+            root,
+            0,
+            &SchemaMap::new(),
+            &PackageList::new(),
+        )
+        .unwrap();
+        assert_eq!(groups.iter().filter(|g| sent(g) == switch).count(), 1);
+        let transactions = cut_everywhere(groups);
+        assert!(transactions.len() > 1);
+        assert_eq!(transactions.iter().filter(|t| sent(t) == switch).count(), 1);
+        assert!(!transactions
+            .iter()
+            .filter(|t| sent(t) != switch)
+            .flatten()
+            .any(of_the_switch));
+    }
+
+    /// A SITE IS TAKEN DOWN BY THREE ACTIONS THAT STAY ONE GROUP: the
+    /// entry removed, the folder out of the account's files, the file
+    /// store's follow. Where a package is removed, and where its new
+    /// version no longer has the site. (Cut apart, a block would have the
+    /// entry gone and the folder still held as published, or the folder
+    /// let go while the entry names it.)
+    #[test]
+    fn taking_a_packages_site_down_is_one_group_in_a_removal_and_in_an_upgrade() {
+        let page: (&str, &[u8]) = ("index.html", b"<p>the page</p>");
+        let dock = AccountNumber::from_str("dock").unwrap();
+        let root = AccountNumber::from_str("root").unwrap();
+        let method = |name: &str| MethodNumber::from(name);
+        let down = [
+            (dock, setcode::SERVICE, method("setEntry")),
+            (dock, ipfs::SERVICE, method("unpin")),
+            (dock, ipfs::SERVICE, method("followEntry")),
+        ];
+        let old = package_of_a_site(&[page]).manifest();
+        assert_eq!(old.site_accounts(), [dock]);
+
+        // A removal: one group, and one transaction of a builder that
+        // cuts wherever it may.
+        let mut groups: Vec<Vec<Action>> = Vec::new();
+        old.remove("Dock", &mut groups).unwrap();
+        assert_eq!(groups.iter().filter(|g| sent(g) == down).count(), 1);
+        let transactions = cut_everywhere(groups);
+        assert_eq!(transactions.iter().filter(|t| sent(t) == down).count(), 1);
+
+        // An upgrade to a version with no site, through the installer.
+        let upgrade = |new: &mut PackagedService<std::io::Cursor<Vec<u8>>>| {
+            package_actions(
+                new,
+                Some((&old, "Dock")),
+                None,
+                root,
+                0,
+                &SchemaMap::new(),
+                &PackageList::new(),
+            )
+            .unwrap()
+        };
+        let transactions = cut_everywhere(upgrade(&mut packaged("Dock", &[], &["dock"], &[])));
+        assert_eq!(transactions.iter().filter(|t| sent(t) == down).count(), 1);
+        assert!(!transactions
+            .iter()
+            .filter(|t| sent(t) != down)
+            .flatten()
+            .any(|a| down.contains(&(a.sender, a.service, a.method))));
+
+        // An upgrade to a version that still has the site takes nothing
+        // down: its switch replaces the folder and the entry.
+        let groups = upgrade(&mut package_of_a_site(&[page]));
+        assert!(groups.iter().flatten().all(|a| a.method != method("unpin")));
+        assert_eq!(
+            groups
+                .iter()
+                .flatten()
+                .filter(|a| a.method == method("setEntry"))
+                .count(),
+            1
+        );
     }
 
     /// AN INSTALL REFUSES A PACKAGE WHOSE SITE HAS A `_routes` THE NODE

@@ -16,14 +16,16 @@ fn push(chain: &Chain, actions: Vec<Action>, proofs: &[Value]) -> TransactionTra
         ..Default::default()
     };
     let mut witnesses = vec![];
+    // A claim names the code that checks it by the id of that code, read
+    // from the chain: never the checker account's number.
+    let checker = chain
+        .code_id_of(account!("verify-eth"))
+        .expect("verify-eth holds no code on this chain");
     for p in proofs {
-        trx.claims.push(Claim {
-            service: account!("verify-eth"),
-            rawData: eth::bytes::<32>(p["claim"].as_str().unwrap())
-                .unwrap()
-                .to_vec()
-                .into(),
-        });
+        trx.claims.push(psibase::key_claim(
+            checker,
+            &eth::bytes::<32>(p["claim"].as_str().unwrap()).unwrap(),
+        ));
         witnesses.push(serde_json::to_vec(&p["witness"]).unwrap().into());
     }
     // Distinct transactions must reach the application's permanent replay guards.

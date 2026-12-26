@@ -416,9 +416,13 @@ namespace SystemService
                "Service account " + claim.service.str() + " cannot be used for block production");
          // The proof that the account holds the key: the key's signature
          // of a digest made here, for this account and this claim. The
-         // verify service aborts if it is not one.
-         Actor<VerifyK1>{getReceiver(), claim.service}.verifySys(candidateKeyDigest(sender, claim),
-                                                                 claim, std::move(proof));
+         // verify service answers `true` if it is one, and nothing else is
+         // taken for it: "it did not abort" is not "it accepted"
+         // (doc/consensus/claims-build.md, 3.3). An answer that is no
+         // `bool` aborts where it is read.
+         check(Actor<VerifyK1>{getReceiver(), claim.service}.verifySys(
+                   candidateKeyDigest(sender, claim), claim, std::move(proof)),
+               "the claim's code did not accept the proof");
          proven = true;
       }
       table.put(CandidateInfo{sender, endpoint, std::move(claim), std::move(finality), proven});
@@ -459,9 +463,10 @@ namespace SystemService
                if (prod.name != sender && prod.finality == finality)
                   abortMessage("Finality key is still the key of producer " + prod.name.str());
          // The proof of possession, made for this account. The service
-         // aborts if it is not one.
-         Actor<VerifyBls>{getReceiver(), finality->service}.verifyPop(sender, finality->rawData,
-                                                                      std::move(proof));
+         // answers `true` if it is one, and nothing else is taken for it.
+         check(Actor<VerifyBls>{getReceiver(), finality->service}.verifyPop(
+                   sender, finality->rawData, std::move(proof)),
+               "the claim's code did not accept the proof");
          keys.put({id, sender});
       }
       if (candidate->finality)

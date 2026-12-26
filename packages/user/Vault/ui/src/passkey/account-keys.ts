@@ -17,7 +17,9 @@
 //   active seed   = H(4, ownerSeed[64], account u64le, activeSeq u64le)    64 bytes
 //   guest seed    = H(2, root[64])                                         64 bytes
 //   type seed     = H(9, seed[64], typeLabel u64le)                        64 bytes: ONE seed's key of ONE type.
-//                   `typeLabel` is the account number of the service that verifies keys of the type (`VERIFIER`)
+//                   `typeLabel` is the type's label (`TYPE_LABEL`): the account number of the service that verified
+//                   keys of the type when this derivation was fixed. A LABEL, FOR GOOD: it is not what a claim names
+//                   its checker by, and it never follows the code that account holds (gofractally/psibase#3275)
 //   private key   = the type's own rule, from the type seed alone (signer-rules.ts)
 //
 //   The root's other uses, each the LEADING 32 BYTES of its H:
@@ -26,7 +28,7 @@
 //   vault secret  = H(8, root[64], account u64le)[0..32]     (P: derive.ts and the app keys start from it)
 //
 // `account` is the account's binary number, not its name. An account's keys and the guest key are secp256k1 keys
-// today: type seed under `VERIFIER.k1`, then signer-rules.ts `secp256k1PrivateKey`.
+// today: type seed under `TYPE_LABEL.k1`, then signer-rules.ts `secp256k1PrivateKey`.
 //
 // The root and the owner seed exist only while a passkey prompt is being
 // acted on. Nothing in this module stores anything.
@@ -142,13 +144,13 @@ export const activeSeed = (
         u64le(activeSeq),
     );
 
-/** One seed's key of one type: `typeLabel` is the account number of the type's verify service (`VERIFIER`). */
+/** One seed's key of one type: `typeLabel` is the type's label (`TYPE_LABEL`), a number that never changes. */
 export const typeSeed = (chainId: Uint8Array, seed: Uint8Array, typeLabel: bigint) =>
     H(chainId, PURPOSE.typeSeed, need(seed, WIDE, "seed"), u64le(typeLabel));
 
-/** The secp256k1 private key (32 bytes) of a seed: its type seed under `VERIFIER.k1`, by that type's rule. */
+/** The secp256k1 private key (32 bytes) of a seed: its type seed under `TYPE_LABEL.k1`, by that type's rule. */
 const k1KeyOf = (chainId: Uint8Array, seed: Uint8Array): Uint8Array => {
-    const type = typeSeed(chainId, seed, VERIFIER.k1);
+    const type = typeSeed(chainId, seed, TYPE_LABEL.k1);
     try {
         return secp256k1PrivateKey(type);
     } finally {
@@ -233,10 +235,19 @@ export { accountNumber };
 // As psibase::AccountNumber: the one statement of it is packages/shared-ui/lib/account-codec.ts (imported above).
 
 /**
- * THE KEY TYPES: each is named by the account number of the service that verifies its keys, and that number is the
- * type's label in `typeSeed`.
+ * THE KEY TYPES' LABELS IN THE DERIVATION (`typeSeed`): each is the account NUMBER of the service that verified keys
+ * of the type when the derivation was fixed.
+ *
+ * THESE NUMBERS NEVER CHANGE (gofractally/psibase#3275): every key of every account is made of them. They are
+ * labels and nothing else. They are NOT what a claim names its checker by: that is the id of the code a checker
+ * account holds NOW, which the host answers and which is another whenever the code is replaced (signing.ts
+ * `claimChecker`). Nothing that forms a claim reads this, and nothing the host answers comes here.
+ *
+ * WRITTEN HERE ON PURPOSE, AND READ FROM NO TABLE: not from common-lib verifier.ts either, whose default checker
+ * account for a type may one day be another. If these read it, every key of every account would change with it.
+ * Held by checker-label.test.ts (the numbers, against the vectors) and derivation-v3.test.ts (the keys made of them).
  */
-export const VERIFIER = {
+export const TYPE_LABEL = {
     /** secp256k1 */
     k1: accountNumber("verify-k1"),
     /** P-256 */

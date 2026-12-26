@@ -1,0 +1,25 @@
+[package]
+name = "auth-sig-record"
+description = "The request for an account's record at auth-sig and the reader of its answer"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish.workspace = true
+workspace = "../../../user"
+
+[lib]
+doctest = false
+
+# NO CHAIN CRATE, and nothing that does not build for wasm32-unknown-unknown:
+# auth-sig's client plugin links this crate and must stay what it is. psio is
+# what that plugin has anyway; the query is prepared by `pql_query!` when
+# this crate is built, so no parser and no compiler are in a module.
+[dependencies]
+psio.workspace = true
+psio-pql-macros = { path = "../../../../external/psio/rust/psio-pql-macros" }
+
+[dev-dependencies]
+# tests/: the vector file is read as it is, and an account's number is taken
+# from its name by the client plugins' own codec.
+serde_json.workspace = true
+psibase_client_plugin = { path = "../../../../rust/psibase_client_plugin" }

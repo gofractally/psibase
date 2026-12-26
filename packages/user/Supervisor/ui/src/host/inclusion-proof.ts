@@ -29,9 +29,12 @@
 // examples every reader is held to are
 // doc/consensus/vectors/inclusion-proof.json):
 //   header    the bytes are taken as a block's header only if they are
-//             EXACTLY the packing of the header read from them, and that
-//             header has no `authCode` (the code of auth services is never
-//             in the bytes a block's id is the hash of);
+//             EXACTLY the packing of the header read from them, that header
+//             has no `authCode` (the code of auth services is never in the
+//             bytes a block's id is the hash of), and it has
+//             `deploymentRoot` (every block's header has it, from the first
+//             block of every chain: one without it is of no block a node
+//             takes);
 //   leaf      SHA-256(00, transaction id, SHA-256(list(subjective))), where
 //             list is the number of items in four bytes, low byte first,
 //             then each item as its length, the same way, and its bytes;
@@ -154,7 +157,16 @@ const Consensus = record("Consensus", {
 const BlockHeaderCode = record("BlockHeaderCode", { vmType: u8, vmVersion: u8, code: bytes });
 const StateDeltaRef = record("StateDeltaRef", { id: hash, size: u64 }, { fixed: true });
 const DeltaSetRef = record("DeltaSetRef", { through: u32, id: hash }, { fixed: true });
-/** A block's header. `time` is whole seconds since 1970 in 32 bits. */
+/**
+ * A block's header. `time` is whole seconds since 1970 in 32 bits.
+ * `deploymentRoot`, its last member, is the root of the chain's deployment: a SHA-256 in line, in a fifth optional
+ * place after `deltaSet`. A header that has it is hashed with it, so it is under the block's id; a record that ended
+ * at `deltaSet` would read such a header, pack it back four places long and refuse every proof over it. The place
+ * holds exactly the 32 bytes or the header is not taken (`exactly`): a fifth place that is there and holds nothing,
+ * or bytes of another length, is no packed header at all, and a sixth place is a header packed another way.
+ * THE RECORD reads a header with the member and one without it, each an exact packing with an id of its own; THE
+ * RULE that every block's header has it is the reader's (`readHeader`), in words of its own.
+ */
 export const BlockHeaderRecord = record("BlockHeader", {
     previous: hash,
     blockNum: u32,
@@ -169,13 +181,14 @@ export const BlockHeaderRecord = record("BlockHeader", {
     authCode: optional(list(BlockHeaderCode)),
     previousDelta: optional(StateDeltaRef),
     deltaSet: optional(DeltaSetRef),
+    deploymentRoot: optional(hash),
 });
 
 /**
  * Where a proof was refused:
  *   input     what the caller handed in is not a proof's bytes, a transaction id of 32 bytes, or a block id of 64 hex digits;
  *   record    the bytes are not exactly the packing of a proof;
- *   header    the proof's header is not exactly the packing of a header, or it has `authCode`;
+ *   header    the proof's header is not exactly the packing of a header, or it has `authCode`, or it has no `deploymentRoot`;
  *   place     there is no such place among that many leaves;
  *   path      the siblings are not exactly the bytes the place asks for;
  *   trxHash   what the leaf folds to is not under the header's `trxHash`;
@@ -260,8 +273,11 @@ const readHeader = (header: Uint8Array): ReadHeader | InclusionRefused => {
     const read = exactly(BlockHeaderRecord, header);
     if (read === "unread") return refused("header", "the proof's header is not a packed block header");
     if (read === "inexact") return refused("header", "the proof's header is not exactly the packing of the header it holds");
-    const { previous, blockNum, trxHash, authCode } = read.value;
+    const { previous, blockNum, trxHash, authCode, deploymentRoot } = read.value;
     if (authCode !== null) return refused("header", "the proof's header has authCode, which the bytes a block's id is the hash of never have");
+    // (THE RULE: every block's header has it, from the first block of every chain. Exact bytes without it are a
+    // header's packing, and of no block a node takes.)
+    if (deploymentRoot === null) return refused("header", "the proof's header has no deploymentRoot, which the header of every block has");
     const id = sha256(header);
     // (the number, high byte first, over the first four bytes)
     new DataView(id.buffer, id.byteOffset, id.byteLength).setUint32(0, blockNum, false);
@@ -282,8 +298,9 @@ const guarded = <T>(run: (at: (step: InclusionStep) => void) => T): T | Inclusio
 };
 
 /**
- * A block's header AS IT IS HASHED TO THE BLOCK'S ID (no `authCode`): the block's number, its id, the id of the
- * block before it and `trxHash`; or why the bytes are not such a header (step "header"). Never throws.
+ * A block's header AS IT IS HASHED TO THE BLOCK'S ID (no `authCode`, and `deploymentRoot` is there): the block's
+ * number, its id, the id of the block before it and `trxHash`; or why the bytes are not such a header (step
+ * "header"). Never throws.
  */
 export const readHashedHeader = (header: Uint8Array): HashedHeader | InclusionRefused =>
     guarded((at) => {

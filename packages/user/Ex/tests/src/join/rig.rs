@@ -592,6 +592,7 @@ impl Rig {
                     block,
                     answer: None,
                     events: bodies.clone(),
+                    time: None,
                 }),
             );
         }
@@ -1187,6 +1188,7 @@ impl Rig {
                                 block: self.head(),
                                 answer: Some(answer),
                                 events: Vec::new(),
+                                time: None,
                             }),
                         );
                         self.subs.insert(id, text);

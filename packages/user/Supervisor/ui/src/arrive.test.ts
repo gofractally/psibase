@@ -166,3 +166,17 @@ describe("AN ARRIVING ACCOUNT'S SESSION: the app host's cookie is set for as lon
         expect(entered).toEqual([]);
     });
 });
+
+describe("A PAGE AT ONE OF THE NODE'S OWN SERVICES HOLDS THIS FRAME AND ASKS IT TO FINISH AN ARRIVAL (sign-in/node-own.ts; gofractally/psibase#3386)", () => {
+    it("it is not served: the vault's frame is asked nothing for that host, so no sign-in is exchanged and no session is set there; the same message from an app's page is served", async () => {
+        node.token = jwt({ sub: "alice", exp: SECONDS + 3600 });
+        window.dispatchEvent(new MessageEvent("message", { data: { v: 1, id: "the node's own", type: "arrive/finish" }, origin: `https://x-events.${NETWORK}`, source: page }));
+        // (The frame asks the vault's frame before anything else, in the same turn as the message: what it asked is there now.)
+        // FAULT (the arriving frame serves a page whatever its host's name, sign-in/node-own.ts not asked): red here: it asked for an arrival at `x-events`.
+        expect(vault.asked).toEqual([]);
+        const served = finish("an app's");
+        // FAULT (the arriving frame serves no page at all): red here.
+        expect(vault.asked).toEqual([{ op: "ks/arrived", app: "shop" }]);
+        await served;
+    });
+});

@@ -2,16 +2,25 @@
 //!
 //! Each verifier service handles one kind of key. A kind of key has a
 //! default verifier and may have others that an account can choose instead;
-//! a claim for a key names one of them. Everything that builds or checks a
-//! claim asks here instead of naming a service. This mirrors
-//! `psibase/verifier.hpp`; the two must agree.
+//! a claim for a key names the code of one of them. Everything that builds
+//! or checks a claim asks here instead of naming a service. The table
+//! mirrors `psibase/verifier.hpp`; the two must agree.
 //!
-//! - A claim on its own (a credential, a guest key) is acceptable if it
-//!   names any verifier allowed for its key: `is_allowed_verifier`.
-//! - A claim for an account must name the verifier the account stored with
-//!   its key (auth-sig). The default is `verifier_for`.
+//! A claim does not name a verifier's account. It names CODE, by its id
+//! (`psibase::CodeId`: the first 8 bytes of the hash of the stored code;
+//! doc/consensus/claims-build.md, 3.2 and 3.3), and the node has that code
+//! check the proof whichever account holds it. The table here says which
+//! ACCOUNTS hold the standard verifiers; the functions at the end of this
+//! file read which code they hold now.
+//!
+//! - A claim for a key that no service stored with an id (a credential's
+//!   key, a key under `auth-recover`) is acceptable if it names the code
+//!   that a verifier allowed for its key holds now: `is_current_checker`.
+//! - A claim for an account must name the id the account's auth service
+//!   stored with its key (auth-sig): the id of the code the key's verifier
+//!   held when the key was stored. The default verifier is `verifier_for`.
 
-use crate::{account_raw, AccountNumber};
+use crate::{account_raw, AccountNumber, CodeId};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeyType {
@@ -37,8 +46,8 @@ pub const VERIFY_BR1: AccountNumber = AccountNumber::new(account_raw!("verify-br
 pub const VERIFY_BLS: AccountNumber = AccountNumber::new(account_raw!("verify-bls"));
 
 /// Verifies secp384r1 (P-384) signatures: ECDSA with SHA-384 over the
-/// 32-byte transaction id, r || s in 96 bytes, low-S
-/// (gofractally/psibase#2554).
+/// 32 bytes a checker is handed (`signedHash`, doc/consensus/claims.md),
+/// r || s in 96 bytes, low-S (gofractally/psibase#2554).
 pub const VERIFY_384: AccountNumber = AccountNumber::new(account_raw!("verify-384"));
 
 // The verifiers allowed for each key type, the default first.
@@ -136,8 +145,9 @@ pub fn key_type(spki: &[u8]) -> Option<KeyType> {
 }
 
 /// The default verifier for the key whose DER SubjectPublicKeyInfo is
-/// `spki`: the service a claim for this key names unless another allowed
-/// verifier was chosen for it. `None` if no verifier accepts the key.
+/// `spki`: the account whose code a claim for this key names unless another
+/// allowed verifier was chosen for it. `None` if no verifier accepts the
+/// key.
 pub fn verifier_for(spki: &[u8]) -> Option<AccountNumber> {
     key_type(spki).map(KeyType::verifier)
 }
@@ -156,10 +166,384 @@ pub fn verified_key_type(service: AccountNumber) -> Option<KeyType> {
 }
 
 /// Whether `service` is one of the verifiers allowed for the key whose DER
-/// SubjectPublicKeyInfo is `spki`: whether a claim of `service` and this key
-/// is one that can be verified.
+/// SubjectPublicKeyInfo is `spki`: whether this key may be checked by the
+/// code that account holds.
 pub fn is_allowed_verifier(service: AccountNumber, spki: &[u8]) -> bool {
     allowed_verifiers(spki).contains(&service)
+}
+
+/// The code `account` holds, if the account is a verifier of this chain:
+/// its code row is there, carries the flag `isVerify`, names code and has
+/// `vmType` 0. The flag is what ties a NAME of the table above to the
+/// chain's own authority, which alone sets it (through `setcode`): any
+/// sender can make an account this chain does not have and give it any
+/// code. For a service: it reads the chain's state (`native`, which every
+/// service may read).
+pub fn checker_code(account: AccountNumber) -> Option<crate::CodeRow> {
+    let native = crate::KvHandle::new(crate::DbId::Native, &[], crate::KvMode::Read);
+    let code = crate::kv_get::<crate::CodeRow, _>(&native, &crate::code_key(account)).unwrap()?;
+    (code.flags & crate::CodeRow::IS_VERIFY != 0
+        && code.codeHash != crate::Checksum256::default()
+        && code.vmType == 0)
+        .then_some(code)
+}
+
+/// The id of the code `account` holds, if the account is a verifier of
+/// this chain (`checker_code`). This is what a claim names to be checked
+/// by that code. For a service.
+pub fn checker_id(account: AccountNumber) -> Option<CodeId> {
+    checker_code(account).map(|code| crate::code_id(&code.codeHash))
+}
+
+/// Whether `id` is the id of the code that one of the verifiers allowed
+/// for the key holds now: whether a claim of this id and this key, for a
+/// key that no service stored with an id of its own, is one to take. For
+/// a service.
+pub fn is_current_checker(id: CodeId, spki: &[u8]) -> bool {
+    allowed_verifiers(spki)
+        .iter()
+        .any(|verifier| checker_id(*verifier) == Some(id))
+}
+
+/// `call`'s flag value for the run mode `verify`
+/// (doc/consensus/claims-build.md, 3.5): the node runs the code an id
+/// names as it runs the code a transaction's claim names. [checker_accepts]
+/// is the library's one use of it; [crate::call] and [crate::call_into]
+/// refuse it.
+pub(crate) const RUN_MODE_VERIFY: u64 = 3;
+
+/// HAS A KEY'S CHECKER ASKED ABOUT A PROOF, for a service that checks a
+/// signature for itself (a sign-in; not a transaction's claim, which the
+/// node checks). The node runs the code `id` names, whichever account
+/// holds it or none, as it runs the code a transaction's claim names, and
+/// this answers whether that code ACCEPTED: `true` only where it returned
+/// exactly the one byte 01. `false` where the code aborted (this service
+/// runs on), returned nothing, or returned any other value of any size.
+/// Where the node itself refuses the question (the chain does not hold
+/// the code, a limit, a trap), this service's run ends, as after a call
+/// to an account with no code.
+///
+/// WHAT A `true` PROVES. The node runs whatever stored code `id` names,
+/// and code that accepts everything is one upload away: `true` says that
+/// THAT code accepted, and by itself nothing about anybody.
+///
+/// A caller that takes `true` as proof of an ACCOUNT's key must first
+/// have had this id and this key matched against the chain's record of
+/// the account, read at the time of asking: the answer of the account's
+/// auth service for the claim (`auth-sig` takes a claim only where it
+/// stored the key beside this same id). A caller that takes it as proof
+/// of a key no service stored must have the id from the chain's state
+/// itself: the id of a checker this chain has for the key's type now
+/// ([checker_id] of an allowed verifier; an id [is_current_checker]
+/// accepts).
+///
+/// A `true` from code that only the request names proves nothing about
+/// anybody: a claim the account's auth service did not need, any claim of
+/// an account whose auth service takes every claim, an id handed in by
+/// whoever asks to be let in. A caller may ask such code (a sign-in asks
+/// the code of every claim it carries, and is refused where one says no)
+/// and must let nobody in on its yes. A node-local service reads an id
+/// from the chain's state each time; it does not keep one in its own
+/// data.
+///
+/// `signed_hash`: the 32 bytes that were signed. `key`: the key as a
+/// claim holds it. An answer here is this run's: it does not say what the
+/// node will answer for a transaction's claim of the same id (the state,
+/// the stack and the count differ: 3.5). For a service.
+pub fn checker_accepts(
+    id: CodeId,
+    signed_hash: &crate::Checksum256,
+    key: &[u8],
+    proof: &[u8],
+) -> bool {
+    let code = AccountNumber::new(u64::from_le_bytes(id));
+    let args = psio::to_pssz(&crate::VerifyArgs {
+        transactionHash: *signed_hash,
+        claim: crate::Claim {
+            service: code,
+            rawData: key.to_vec(),
+        },
+        proof: proof.to_vec(),
+    });
+    // A buffer of this question's own, zeroed. The node states the full
+    // size of what the code returned, whatever fits here, and a negative
+    // number for an abort, whose bytes it writes here in place of a value.
+    let mut answer = [0u8; 1];
+    let size = unsafe {
+        crate::native_raw::call(
+            crate::get_service().value,
+            code.value,
+            crate::MethodNumber::from("verifySys").value,
+            args.as_ptr(),
+            args.len() as u32,
+            RUN_MODE_VERIFY,
+            answer.as_mut_ptr(),
+            answer.len() as i32,
+        )
+    };
+    size == 1 && answer[0] == 1
+}
+
+/// KEEPS THE CODE A STORED KEY IS CHECKED BY. A service that stores a key
+/// with the id of its checker's code calls this when it settles the id:
+/// `setcode` then counts the service as one more holder of that code, and
+/// the code stays stored whoever else lets go of it (the checker's account
+/// is given a newer version; a package is installed again and compresses
+/// the same module to other bytes). Without it the key could not be used
+/// from the moment the last account that runs the code is given other
+/// code (doc/consensus/claims-build.md, 3.3). For a service; calling it
+/// again for code the service already holds changes nothing.
+pub fn hold_checker_code(code: &crate::CodeRow) {
+    use crate::service::ServiceWrapper;
+    crate::services::setcode::Wrapper::call().holdCode(
+        code.codeHash.clone(),
+        code.vmType,
+        code.vmVersion,
+    );
+}
+
+/// THE ONE FORM OF A KEY, for telling whether two keys are the same key.
+///
+/// A key of a type the table knows has two forms that its verifiers take:
+/// its point uncompressed (04 || X || Y) or compressed (02 or 03, by whether
+/// Y is even or odd, then X). They are other bytes and the same key. This
+/// answers the DER SubjectPublicKeyInfo with the point compressed: `spki`
+/// itself where its point is compressed already, and the same key rebuilt
+/// around 02 or 03 || X where its point is uncompressed.
+///
+/// Anything else is answered as it is: bytes that are no key of a known
+/// type, and a point in a form the verifiers refuse (the hybrid form).
+/// There is no curve arithmetic here, and whether the point is on the curve
+/// is not examined: 04 || X || Y that is no point is given the form of the
+/// key with that X and a Y of that parity. No proof can be made for such
+/// bytes, so the only effect is that they are taken for that key.
+///
+/// Whoever stores a key keeps the bytes it was given; this is for
+/// comparing.
+pub fn compressed_key(spki: &[u8]) -> Vec<u8> {
+    let Some((key_type, point)) = KEY_TYPES
+        .into_iter()
+        .find_map(|t| ec_point(spki, t).map(|point| (t, point)))
+    else {
+        return spki.to_vec();
+    };
+    let coordinate = key_type.coordinate_size();
+    if point.len() != 1 + 2 * coordinate || point[0] != 0x04 {
+        return spki.to_vec();
+    }
+    let algorithm = key_type.algorithm();
+    let mut key = Vec::with_capacity(2 + algorithm.len() + 3 + 1 + coordinate);
+    key.extend_from_slice(&[0x30, (algorithm.len() + 3 + 1 + coordinate) as u8]);
+    key.extend_from_slice(algorithm);
+    key.extend_from_slice(&[0x03, (1 + coordinate + 1) as u8, 0x00]);
+    key.push(0x02 | (point[2 * coordinate] & 1));
+    key.extend_from_slice(&point[1..1 + coordinate]);
+    key
+}
+
+// ---------------------------------------------------------------------
+// What a signer states for one check
+// ---------------------------------------------------------------------
+
+/// WHAT ONE CHECK BY A VERIFIER NEEDS, in the gas of a claim
+/// (doc/consensus/claims.md, section 7): what a signer states for a claim
+/// that the verifier's code checks, beyond the chain's `setup`. One number
+/// for each verifier, and this is the one place they are: every signer of
+/// this library asks here ([`check_need`]) for the verifier of the key it
+/// signs with, and a verifier with no number here gets no guess.
+///
+/// THEY ARE A SIGNER'S STATEMENT, NOT CONSENSUS: a node holds a
+/// transaction to the budget its header states, whatever its signer went
+/// by. EACH IS MADE BY ONE RULE ([`need_by_the_rule`]) from one figure,
+/// recorded beside it: the most the node drew from the budget for a check
+/// by the Rust build of the verifier that the Rust node's tests store,
+/// over accepted and refused inputs (32 keys and hashes, each key in both
+/// its forms, each refused for another hash and for another key, and what
+/// is refused before the arithmetic; 8 keys for verify-bls and for
+/// verify-384). It is everything a run is held to beyond its setup: the
+/// engine's count, the one call to the node an accepted check makes, and
+/// a page for each 64 KiB of memory the checker's instance holds, AT THE
+/// DEFAULT `setup` (250,000 a page: 1 page for verify-k1, verify-r1 and
+/// verify-bls, 17 for verify-384)
+/// (doc/consensus/claims-build.md, 4.1, "Measured" and "Memory"; the Rust
+/// node's test `what_the_stored_checkers_use` pins the counts and holds
+/// each figure here to its measurement).
+///
+/// THE PAGES ARE STATED AT THE DEFAULT `setup`. A page costs a quarter of
+/// the chain's `setup`; on a chain whose `setup` is larger a check draws
+/// more for its pages than these numbers hold, and a signer there states
+/// what its checks need itself ([`crate::sign_transaction_stating`]).
+///
+/// OPEN: a number is of the code a verifier holds today. A verifier whose
+/// code is replaced by costlier code makes transactions that state the old
+/// need fail until the number here follows.
+///
+/// THE MOST THE NODE DREW from the budget for a check by each verifier,
+/// under the default pair: the figure its need is made from
+/// ([`need_by_the_rule`]). The Rust node's test `what_the_stored_checkers_
+/// use` holds each to its measurement, to the unit. Each is the largest
+/// count with its call (5,051,522; 9,488,520; 299,540,819; 96,333,284)
+/// and 250,000 for each page of the instance (1, 1, 1 and 17).
+pub const VERIFY_K1_MEASURED: u64 = 5_301_522;
+pub const VERIFY_R1_MEASURED: u64 = 9_738_520;
+/// (`verifySys`, one key)
+pub const VERIFY_BLS_MEASURED: u64 = 299_790_819;
+pub const VERIFY_384_MEASURED: u64 = 100_583_284;
+
+/// THE ONE RULE EVERY NEED IS MADE BY: the most the node drew from the
+/// budget for a check by the checker, over accepted and refused inputs
+/// (its count, its call to the node and the pages of its instance), and
+/// 30% more, up to a multiple of 500,000. The 30% is room for
+/// the keys and hashes not tried and for a compiler that builds the same
+/// source otherwise: a judgement, not a bound on what a check can use.
+pub const fn need_by_the_rule(measured: u64) -> u64 {
+    // (in more than 64 bits on the way)
+    let need = (measured as u128 * 13).div_ceil(10).div_ceil(500_000) * 500_000;
+    assert!(need <= u64::MAX as u128, "no check uses this much");
+    need as u64
+}
+
+/// verify-k1: 7,000,000.
+pub const VERIFY_K1_NEED: u64 = need_by_the_rule(VERIFY_K1_MEASURED);
+/// verify-r1: 13,000,000.
+pub const VERIFY_R1_NEED: u64 = need_by_the_rule(VERIFY_R1_MEASURED);
+/// verify-bls (`verifySys`, one key): 390,000,000.
+pub const VERIFY_BLS_NEED: u64 = need_by_the_rule(VERIFY_BLS_MEASURED);
+/// verify-384: 131,000,000.
+pub const VERIFY_384_NEED: u64 = need_by_the_rule(VERIFY_384_MEASURED);
+
+/// Verifiers WITH NO NEED HERE: no build of them is among the modules the
+/// Rust node's tests store, so their check is not measured, and no number
+/// is made up for them. verify-br1 has a C++ build only. The two that the
+/// table of key types above does not name, verify-fn5 (Falcon-512) and
+/// verify-mld (ML-DSA), have a Rust build that is not stored there. None
+/// of the three is the default verifier of a type of key.
+const NEED_NOT_MEASURED: [AccountNumber; 3] = [
+    VERIFY_BR1,
+    AccountNumber::new(account_raw!("verify-fn5")),
+    AccountNumber::new(account_raw!("verify-mld")),
+];
+
+/// Why a signer has nothing to state for a check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoCheckNeed {
+    /// A verifier whose check has not been measured.
+    NotMeasured(AccountNumber),
+    /// An account that is no verifier with a need here.
+    NotAVerifier(AccountNumber),
+    /// Bytes that are no public key of a type the table above names.
+    NoKeyType,
+}
+
+impl core::fmt::Display for NoCheckNeed {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            NoCheckNeed::NotMeasured(verifier) => {
+                write!(f, "what a check by {verifier} needs is not measured yet")
+            }
+            NoCheckNeed::NotAVerifier(account) => {
+                write!(f, "{account} is no verifier whose check has a need stated")
+            }
+            NoCheckNeed::NoKeyType => f.write_str("no verify service takes this kind of key"),
+        }
+    }
+}
+
+impl std::error::Error for NoCheckNeed {}
+
+/// The most the node drew from the budget for ONE check by `verifier`'s
+/// code under the default pair (its count, its call to the node and the
+/// pages of its instance): what its need is made from. An account with no
+/// number above is refused, as [`check_need`] refuses it.
+pub fn check_measured(verifier: AccountNumber) -> Result<u64, NoCheckNeed> {
+    match verifier {
+        VERIFY_K1 => Ok(VERIFY_K1_MEASURED),
+        VERIFY_R1 => Ok(VERIFY_R1_MEASURED),
+        VERIFY_BLS => Ok(VERIFY_BLS_MEASURED),
+        VERIFY_384 => Ok(VERIFY_384_MEASURED),
+        other => check_need(other),
+    }
+}
+
+/// What a signer states for ONE check by `verifier`'s code, beyond the
+/// chain's `setup`. An account with no number above is refused: nothing
+/// is guessed for it.
+pub fn check_need(verifier: AccountNumber) -> Result<u64, NoCheckNeed> {
+    match verifier {
+        VERIFY_K1 => Ok(VERIFY_K1_NEED),
+        VERIFY_R1 => Ok(VERIFY_R1_NEED),
+        VERIFY_BLS => Ok(VERIFY_BLS_NEED),
+        VERIFY_384 => Ok(VERIFY_384_NEED),
+        other if NEED_NOT_MEASURED.contains(&other) => Err(NoCheckNeed::NotMeasured(other)),
+        other => Err(NoCheckNeed::NotAVerifier(other)),
+    }
+}
+
+/// [`check_need`] of each of `verifiers`, in their order: the needs of a
+/// transaction whose claims those verifiers check, one for each claim
+/// ([`crate::claim_gas::budget`]). One verifier without a need, and there
+/// are none.
+pub fn check_needs(verifiers: &[AccountNumber]) -> Result<Vec<u64>, NoCheckNeed> {
+    verifiers
+        .iter()
+        .map(|verifier| check_need(*verifier))
+        .collect()
+}
+
+/// What a signer states for ONE check of a signature of the key whose DER
+/// SubjectPublicKeyInfo is `spki`, beyond the chain's `setup`: the need of
+/// the default verifier of the key's type ([`verifier_for`]).
+///
+/// BY THE KEY'S TYPE, NOT BY THE ID ITS CLAIM NAMES. A transaction's claim
+/// names code by its id, and the numbers above are of the code that was
+/// measured, kept under its verifier's account: nothing here has a number
+/// for an id. The id a signer is handed is that of the code the type's
+/// default verifier holds now, or the one stored with the key: the code a
+/// verifier allowed for the type held when the key was stored. So this is
+/// the need of the code the claim names where that is the measured code,
+/// and a statement the node holds the transaction to where it is not
+/// (code the default verifier held before or was given since; on a chain
+/// that has verify-br1, its code stored with a P-256 key, which the id
+/// alone does not tell from verify-r1's). A caller that knows better
+/// states the need itself.
+pub fn key_check_need(spki: &[u8]) -> Result<u64, NoCheckNeed> {
+    check_need(verifier_for(spki).ok_or(NoCheckNeed::NoKeyType)?)
+}
+
+/// Why a signer states no budget for its claims.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoSignatureBudget {
+    /// One of the verifiers has no need here.
+    Need(NoCheckNeed),
+    /// The chain's whole limit does not cover the checks of this many
+    /// claims.
+    OverTheLimit(usize),
+}
+
+impl core::fmt::Display for NoSignatureBudget {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            NoSignatureBudget::Need(why) => why.fmt(f),
+            NoSignatureBudget::OverTheLimit(claims) => write!(
+                f,
+                "{claims} signatures need more than the chain allows one transaction's proofs"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for NoSignatureBudget {}
+
+/// The budget a signer states under `pair` for a transaction whose claims
+/// `verifiers` check, one for each claim in the claims' order: the
+/// smallest pattern that covers every `setup` and what every check needs
+/// ([`check_need`]). No claim: 0.
+pub fn signature_budget(
+    pair: crate::claim_gas::Pair,
+    verifiers: &[AccountNumber],
+) -> Result<u16, NoSignatureBudget> {
+    let needs = check_needs(verifiers).map_err(NoSignatureBudget::Need)?;
+    crate::claim_gas::budget(pair, &needs).ok_or(NoSignatureBudget::OverTheLimit(verifiers.len()))
 }
 
 #[cfg(test)]
@@ -187,6 +571,226 @@ mod tests {
         assert_ne!(VERIFY_K1, VERIFY_R1);
         assert_ne!(VERIFY_R1, VERIFY_BR1);
         assert_ne!(VERIFY_K1, VERIFY_BR1);
+    }
+
+    /// What a signer states for a check is the number of the verifier
+    /// that checks it, and a verifier without a number is refused. (The
+    /// faults: one figure for every verifier; a figure for a verifier that
+    /// was not measured, or for an account that is no verifier.)
+    #[test]
+    fn a_signer_states_what_the_verifier_of_each_claim_needs() {
+        use crate::claim_gas::{self, Pair};
+        assert_eq!(check_need(VERIFY_K1), Ok(7_000_000));
+        assert_eq!(check_need(VERIFY_R1), Ok(13_000_000));
+        assert_eq!(check_need(VERIFY_BLS), Ok(390_000_000));
+        assert_eq!(check_need(VERIFY_384), Ok(131_000_000));
+        for name in ["verify-br1", "verify-fn5", "verify-mld"] {
+            let verifier: AccountNumber = name.parse().unwrap();
+            assert_eq!(
+                check_need(verifier),
+                Err(NoCheckNeed::NotMeasured(verifier))
+            );
+            assert_eq!(
+                check_need(verifier).unwrap_err().to_string(),
+                format!("what a check by {name} needs is not measured yet")
+            );
+        }
+        let other = AccountNumber::new(account_raw!("auth-sig"));
+        assert_eq!(check_need(other), Err(NoCheckNeed::NotAVerifier(other)));
+        assert_eq!(
+            check_need(other).unwrap_err().to_string(),
+            "auth-sig is no verifier whose check has a need stated"
+        );
+        assert_eq!(
+            check_need(AccountNumber::new(0)),
+            Err(NoCheckNeed::NotAVerifier(AccountNumber::new(0)))
+        );
+        // Every verifier the table allows for a type of key has a number
+        // or is named as not measured: none is unknown here.
+        for key_type in KEY_TYPES {
+            for verifier in key_type.allowed_verifiers() {
+                assert_ne!(
+                    check_need(*verifier),
+                    Err(NoCheckNeed::NotAVerifier(*verifier)),
+                    "{verifier}"
+                );
+            }
+        }
+
+        // The default verifier of every type of key has a number: the
+        // library's signer signs with every key it can hold.
+        for key_type in KEY_TYPES {
+            assert!(check_need(key_type.verifier()).is_ok(), "{key_type:?}");
+        }
+
+        // By a key: the need of the default verifier of its type, whatever
+        // id its claim names. (The fault: one figure for every type.)
+        let k1 = spki(KeyType::Secp256k1, &[2; 33]);
+        let r1 = spki(KeyType::Secp256r1, &[2; 33]);
+        let p384 = spki(KeyType::Secp384r1, &[2; 49]);
+        assert_eq!(key_check_need(&k1), Ok(VERIFY_K1_NEED));
+        assert_eq!(key_check_need(&r1), Ok(VERIFY_R1_NEED));
+        assert_eq!(key_check_need(&p384), Ok(131_000_000));
+        for no_key in [&[][..], &k1[..k1.len() - 1], b"verify-k1"] {
+            assert_eq!(key_check_need(no_key), Err(NoCheckNeed::NoKeyType));
+        }
+        assert_eq!(
+            NoCheckNeed::NoKeyType.to_string(),
+            "no verify service takes this kind of key"
+        );
+        for key_type in KEY_TYPES {
+            let point = vec![2; key_type.coordinate_size() + 1];
+            assert_eq!(
+                key_check_need(&spki(key_type, &point)),
+                check_need(key_type.verifier())
+            );
+        }
+
+        // The needs of a transaction's claims, in the claims' order; one
+        // verifier without a need, and nothing is stated.
+        assert_eq!(
+            check_needs(&[VERIFY_R1, VERIFY_K1, VERIFY_R1]),
+            Ok(vec![13_000_000, 7_000_000, 13_000_000])
+        );
+        assert_eq!(check_needs(&[]), Ok(vec![]));
+        assert_eq!(
+            check_needs(&[VERIFY_K1, VERIFY_384]),
+            Ok(vec![7_000_000, 131_000_000])
+        );
+        assert_eq!(
+            check_needs(&[VERIFY_K1, VERIFY_BR1, other]),
+            Err(NoCheckNeed::NotMeasured(VERIFY_BR1))
+        );
+
+        // The budget: the smallest pattern that covers a setup and the
+        // need for each claim.
+        let pair = Pair {
+            limit: 1 << 32,
+            setup: 1_000_000,
+        };
+        assert_eq!(signature_budget(pair, &[]), Ok(0));
+        for verifiers in [
+            &[VERIFY_K1][..],
+            &[VERIFY_R1],
+            &[VERIFY_BLS],
+            &[VERIFY_K1, VERIFY_R1, VERIFY_BLS, VERIFY_K1],
+        ] {
+            let pattern = signature_budget(pair, verifiers).unwrap();
+            let needs = check_needs(verifiers).unwrap();
+            assert!(
+                claim_gas::settle(pair, pattern, &needs).is_ok(),
+                "{verifiers:?}"
+            );
+            assert!(
+                claim_gas::settle(pair, pattern - 1, &needs).is_err(),
+                "{verifiers:?}"
+            );
+        }
+        // A check by verify-k1 is not stated as one by verify-bls is.
+        assert!(
+            signature_budget(pair, &[VERIFY_K1]).unwrap()
+                < signature_budget(pair, &[VERIFY_R1]).unwrap()
+        );
+        assert!(
+            signature_budget(pair, &[VERIFY_R1]).unwrap()
+                < signature_budget(pair, &[VERIFY_BLS]).unwrap()
+        );
+        // Ten checks of a BLS signature are within this limit, eleven are
+        // not.
+        assert!(signature_budget(pair, &[VERIFY_BLS; 10]).is_ok());
+        let over = signature_budget(pair, &[VERIFY_BLS; 11]).unwrap_err();
+        assert_eq!(over, NoSignatureBudget::OverTheLimit(11));
+        assert_eq!(
+            over.to_string(),
+            "11 signatures need more than the chain allows one transaction's proofs"
+        );
+        // No budget is stated for a claim whose verifier has no need.
+        let unmeasured = signature_budget(pair, &[VERIFY_K1, VERIFY_BR1]).unwrap_err();
+        assert_eq!(
+            unmeasured,
+            NoSignatureBudget::Need(NoCheckNeed::NotMeasured(VERIFY_BR1))
+        );
+        assert_eq!(
+            unmeasured.to_string(),
+            "what a check by verify-br1 needs is not measured yet"
+        );
+    }
+
+    /// HOW MANY CLAIMS OF EACH VERIFIER THE DEFAULT LIMIT HOLDS, each
+    /// stated as a signer states it and with its setup: the numbers the
+    /// text gives (doc/consensus/claims-build.md, 4.1, "The numbers"). One
+    /// more of each is more than the whole limit.
+    #[test]
+    fn the_default_limit_holds_this_many_claims_of_each_verifier() {
+        use crate::claim_gas::{budget, DEFAULT_PAIR};
+        for (verifier, claims) in [
+            (VERIFY_K1, 536),
+            (VERIFY_R1, 306),
+            (VERIFY_BLS, 10),
+            (VERIFY_384, 32),
+        ] {
+            let need = check_need(verifier).unwrap();
+            assert!(
+                budget(DEFAULT_PAIR, &vec![need; claims]).is_some(),
+                "{verifier}: {claims}"
+            );
+            assert_eq!(
+                budget(DEFAULT_PAIR, &vec![need; claims + 1]),
+                None,
+                "{verifier}: {}",
+                claims + 1
+            );
+        }
+    }
+
+    /// EVERY NEED IS MADE BY THE ONE RULE from the largest count measured
+    /// for its verifier, which is recorded beside it: a need cannot be
+    /// set by eye, and cannot drift from the rule. (The fault: three
+    /// needs set by eye, 29%, 26% and 10% above their figures.)
+    #[test]
+    fn every_need_is_made_by_the_one_rule_from_its_measured_figure() {
+        // The rule: 30% more, up to a multiple of 500,000.
+        for (measured, need) in [
+            (0, 0),
+            (1, 500_000),
+            // (384,615 and 30% is 499,999.5)
+            (384_615, 500_000),
+            (384_616, 1_000_000),
+            (5_000_000, 6_500_000),
+            (5_000_001, 7_000_000),
+            (1 << 40, 1_429_365_500_000),
+        ] {
+            assert_eq!(need_by_the_rule(measured), need, "{measured}");
+        }
+        // The four: the figure, and what the rule makes of it.
+        for (verifier, measured, need) in [
+            // (the count with its call, and a page for each of the 1, 1,
+            // 1 and 17 pages the checker's instance holds, at the default
+            // setup: 250,000 each)
+            (VERIFY_K1, 5_051_522 + 250_000, 7_000_000),
+            (VERIFY_R1, 9_488_520 + 250_000, 13_000_000),
+            (VERIFY_BLS, 299_540_819 + 250_000, 390_000_000),
+            (VERIFY_384, 96_333_284 + 17 * 250_000, 131_000_000),
+        ] {
+            assert_eq!(check_measured(verifier), Ok(measured), "{verifier}");
+            assert_eq!(need_by_the_rule(measured), need, "{verifier}");
+            assert_eq!(check_need(verifier), Ok(need), "{verifier}");
+        }
+        for (need, measured) in [
+            (VERIFY_K1_NEED, VERIFY_K1_MEASURED),
+            (VERIFY_R1_NEED, VERIFY_R1_MEASURED),
+            (VERIFY_BLS_NEED, VERIFY_BLS_MEASURED),
+            (VERIFY_384_NEED, VERIFY_384_MEASURED),
+        ] {
+            assert_eq!(need, need_by_the_rule(measured));
+        }
+        // A verifier that is not measured has no figure, as it has no need.
+        assert_eq!(
+            check_measured(VERIFY_BR1),
+            Err(NoCheckNeed::NotMeasured(VERIFY_BR1))
+        );
+        let other = AccountNumber::new(account_raw!("auth-sig"));
+        assert_eq!(check_measured(other), Err(NoCheckNeed::NotAVerifier(other)));
     }
 
     #[test]
@@ -284,6 +888,56 @@ mod tests {
             VERIFY_384,
             &spki(KeyType::Secp256r1, &point)
         ));
+    }
+
+    /// The one form of a key: the uncompressed point becomes 02 or 03 by
+    /// the parity of Y, then X, for every type of key; everything else is
+    /// answered as it is.
+    #[test]
+    fn a_key_in_either_form_has_one_compressed_form() {
+        for key_type in KEY_TYPES {
+            let size = key_type.coordinate_size();
+            let x: Vec<u8> = (1..=size as u8).collect();
+            for (last, prefix) in [(0x10u8, 0x02u8), (0x11, 0x03), (0x00, 0x02), (0xff, 0x03)] {
+                let mut y = vec![0x55; size];
+                y[size - 1] = last;
+                let uncompressed = [&[0x04][..], &x, &y].concat();
+                let compressed = [&[prefix][..], &x].concat();
+                let wide = spki(key_type, &uncompressed);
+                let narrow = spki(key_type, &compressed);
+                assert_eq!(compressed_key(&wide), narrow);
+                // (a key of the same type, as its verifiers require it)
+                assert_eq!(super::key_type(&narrow), Some(key_type));
+                assert_eq!(compressed_key(&narrow), narrow);
+                // The hybrid form, which the verifiers refuse, is left
+                for hybrid in [0x06, 0x07] {
+                    let mut point = uncompressed.clone();
+                    point[0] = hybrid;
+                    let key = spki(key_type, &point);
+                    assert_eq!(compressed_key(&key), key);
+                }
+            }
+            // Another X is another key, whatever Y
+            let mut other = vec![0x04];
+            other.extend_from_slice(&vec![0x77; 2 * size]);
+            let mut same_y = vec![0x04];
+            same_y.extend_from_slice(&x);
+            same_y.extend_from_slice(&vec![0x77; size]);
+            assert_ne!(
+                compressed_key(&spki(key_type, &other)),
+                compressed_key(&spki(key_type, &same_y))
+            );
+        }
+        // Bytes that are no key of a known type
+        for bytes in [&b""[..], &[0x30], &[0u8; 91], b"-----BEGIN PUBLIC KEY-----"] {
+            assert_eq!(compressed_key(bytes), bytes);
+        }
+        // (one byte more than a key)
+        let mut point = vec![0x04];
+        point.extend_from_slice(&[0x11; 64]);
+        let mut trailing = spki(KeyType::Secp256k1, &point);
+        trailing.push(0);
+        assert_eq!(compressed_key(&trailing), trailing);
     }
 
     #[test]

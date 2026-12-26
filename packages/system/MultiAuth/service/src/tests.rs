@@ -7,6 +7,7 @@ mod billing;
 mod demo;
 mod invites;
 mod queries;
+mod site;
 mod story;
 
 use crate::events::Event;
@@ -42,9 +43,19 @@ pub fn public(key: &SigningKey) -> Vec<u8> {
         .to_vec()
 }
 
-pub fn claim(key: &SigningKey) -> Claim {
+/// The claim a transaction carries for `key`, and the form a member that
+/// is this key is stored in. Its 8 bytes are THE ID OF THE CODE the key
+/// type's checker account holds on this chain now, read from the chain as
+/// a signer reads it (doc/consensus/claims-build.md, 3.3 and 3.4): never
+/// the checker account's number, which names no code.
+pub fn claim(chain: &Chain, key: &SigningKey) -> Claim {
+    let checker = psibase::verifier_for(&public(key)).unwrap();
+    let code = chain
+        .kv_get::<CodeRow, _>(CodeRow::DB, &code_key(checker))
+        .unwrap()
+        .expect("the checker of the key's type holds code on this chain");
     Claim {
-        service: psibase::verifier_for(&public(key)).unwrap(),
+        service: AccountNumber::new(u64::from_le_bytes(code_id(&code.codeHash))),
         rawData: public(key).into(),
     }
 }
@@ -67,10 +78,16 @@ pub fn push(chain: &Chain, actions: Vec<Action>, keys: &[&SigningKey]) -> Transa
     let mut tx = Transaction {
         tapos: Default::default(),
         actions,
-        claims: keys.iter().map(|k| claim(k)).collect(),
+        claims: keys.iter().map(|k| claim(chain, k)).collect(),
     };
     chain.fill_tapos(&mut tx, 2);
-    tx.tapos.claimBudget = chain.signature_budget(keys.len());
+    // (A claim names code by its id here, and no need goes by an id: the
+    // budget is for the verifier of each key's type.)
+    let verifiers: Vec<_> = keys
+        .iter()
+        .map(|k| psibase::verifier_for(&public(k)).unwrap())
+        .collect();
+    tx.tapos.claimBudget = chain.signature_budget(&verifiers);
     let bytes = psio::to_pssz(&tx);
     // The keys sign for the block the header names (the head), by its
     // whole id (gofractally/psibase#3275)
@@ -166,10 +183,10 @@ pub fn member(account: AccountNumber, level: u8) -> Member {
     }
 }
 
-pub fn key_member(key: &SigningKey, label: &str) -> Member {
+pub fn key_member(chain: &Chain, key: &SigningKey, label: &str) -> Member {
     Member {
         account: None,
-        key: Some(claim(key)),
+        key: Some(claim(chain, key)),
         level: APPROVE,
         label: label.into(),
     }
@@ -258,7 +275,7 @@ pub fn role_over(
     ok(push(
         chain,
         vec![
-            set_record(name, vec![key_member(&first, "")], 1, 1, false),
+            set_record(name, vec![key_member(chain, &first, "")], 1, 1, false),
             accounts::Wrapper::pack_from(name).setAuthServ(Wrapper::SERVICE),
         ],
         &[],
@@ -448,12 +465,18 @@ fn direct_needs_the_keys_of_n_distinct_approvers(
     Ok(())
 }
 
-// FAULT: approvers are counted as accounts (or as members) without
-// regard to the claim that satisfied them, so one key that two members
-// share is two approvals: on the direct path, between a key member and
-// an account member, and among the approvals of a proposal.
+// A KEY TWO MEMBERS SHARE IS ONE MEMBER ON THE DIRECT PATH AND TWO SEATS ON
+// A PROPOSAL. FAULT, directly: approvers are counted as accounts (or as
+// members) without regard to the claim that satisfied them, so one key
+// that two members share is two approvals, also between a key member and
+// an account member. ON A PROPOSAL approvals are counted by seat: each of
+// the two accounts approves as itself, with the one key, and they are two
+// (before, an approval was kept with its transaction's keys and the two
+// were one).
 #[psibase::test_case(packages("MultiAuth", "TestDefiner", "AuthSig", "AuthDelegate", "Nft"))]
-fn a_key_two_members_share_counts_once(chain: psibase::Chain) -> Result<(), psibase::Error> {
+fn a_key_two_members_share_is_one_member_directly_and_two_seats_of_a_proposal(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
     let (shared, other) = (key(5), key(6));
     keyed_account(&chain, ALICE, &shared);
     keyed_account(&chain, BOB, &shared);
@@ -473,7 +496,10 @@ fn a_key_two_members_share_counts_once(chain: psibase::Chain) -> Result<(), psib
     role_with(
         &chain,
         mixed,
-        vec![key_member(&shared, "the key"), member(ALICE, APPROVE)],
+        vec![
+            key_member(&chain, &shared, "the key"),
+            member(ALICE, APPROVE),
+        ],
         2,
         2,
         false,
@@ -484,8 +510,8 @@ fn a_key_two_members_share_counts_once(chain: psibase::Chain) -> Result<(), psib
     );
     assert_eq!(issuer_of(&chain, 504), None);
 
-    // By proposal: alice proposes and bob approves, each in a transaction
-    // of its own signed with the shared key. One approval.
+    // By proposal: alice proposes, in a transaction of its own signed with
+    // the shared key. One seat: bob, whose key it also is, has not approved.
     let trace = push(
         &chain,
         vec![Wrapper::pack_from(ALICE).propose(
@@ -504,12 +530,11 @@ fn a_key_two_members_share_counts_once(chain: psibase::Chain) -> Result<(), psib
         .next()
         .unwrap()
         .id;
-    ok(push(
-        &chain,
-        vec![Wrapper::pack_from(BOB).approve(id)],
-        &[&shared],
-    ));
-    assert_eq!(stored(&chain, id).unwrap().approvals.len(), 2);
+    let seats = |id: u64| -> Vec<AccountNumber> {
+        let kept = stored(&chain, id).unwrap();
+        kept.approvals.iter().map(|a| a.member).collect()
+    };
+    assert_eq!(seats(id), vec![ALICE]);
     refused(send(&chain, BOARD, id), &no);
     // (and the action itself says so, reached by enough keys)
     refused(
@@ -520,15 +545,60 @@ fn a_key_two_members_share_counts_once(chain: psibase::Chain) -> Result<(), psib
         ),
         "proposal is not approved: 1 of 2 approvals",
     );
+    // The same seat does not approve twice.
+    refused(
+        push(
+            &chain,
+            vec![Wrapper::pack_from(ALICE).approve(id)],
+            &[&shared],
+        ),
+        "already approved",
+    );
     assert_eq!(issuer_of(&chain, 505), None);
-    // Carol's own key is a second one.
+    // Bob approves as itself, by the same key: the second seat.
     ok(push(
         &chain,
-        vec![Wrapper::pack_from(CAROL).approve(id)],
-        &[&other],
+        vec![Wrapper::pack_from(BOB).approve(id)],
+        &[&shared],
     ));
+    assert_eq!(seats(id), vec![ALICE, BOB]);
     ok(send(&chain, BOARD, id));
     assert_eq!(issuer_of(&chain, 505), Some(BOARD));
+
+    // One transaction that holds both approvals, signed once: each is the
+    // act of its own seat. (An account that needs all three; carol
+    // proposes.)
+    let all = account!("allthree");
+    role(&chain, all, &[ALICE, BOB, CAROL], 3);
+    ok(push(
+        &chain,
+        vec![Wrapper::pack_from(CAROL).propose(
+            all,
+            vec![mint(all, 506)],
+            "one transaction".into(),
+            None,
+        )],
+        &[&other],
+    ));
+    let both = chain
+        .open::<_, ProposalTable>()
+        .get_index_pk()
+        .iter()
+        .map(|proposal| proposal.id)
+        .max()
+        .unwrap();
+    assert_eq!(seats(both), vec![CAROL]);
+    ok(push(
+        &chain,
+        vec![
+            Wrapper::pack_from(ALICE).approve(both),
+            Wrapper::pack_from(BOB).approve(both),
+        ],
+        &[&shared],
+    ));
+    assert_eq!(seats(both), vec![CAROL, ALICE, BOB]);
+    ok(send(&chain, all, both));
+    assert_eq!(issuer_of(&chain, 506), Some(all));
     Ok(())
 }
 
@@ -1520,37 +1590,26 @@ fn a_member_account_with_code_does_not_send_from_its_code(
     Ok(())
 }
 
-// FAULT: while a member's send runs a proposal's actions, the keys of
-// the transaction (the member's, who only pays) are read as if the
-// account had brought them: an approval or a proposal the account then
-// makes at another account is tied to the member's key, and counts or
-// not by who paid for the send; or the keys of the account's own
-// transaction (its managers', by which it acts directly) are no longer
-// read for what a proposal it sends itself does.
+// WHOEVER SIGNS AND PAYS FOR A SEND IS NO APPROVER BY IT AND IS COUNTED FOR
+// NOTHING. FAULT: while a member's send runs a proposal's actions, the
+// member whose transaction it is (and whose key signed it) is taken for
+// the one that acts: an approval or a proposal the account then makes at
+// another account is the member's, or the member's seat is given with
+// it. WHAT THE ACCOUNT GIVES BY RUNNING A PROPOSAL OF ITS OWN IS THE
+// ACCOUNT'S SEAT AND NO OTHER, whoever sends it: a member, or the account
+// itself in a transaction its managers sign. And a member's signature on
+// the send of a proposal is no approval of that proposal.
 #[psibase::test_case(packages("MultiAuth", "TestDefiner", "AuthSig", "AuthDelegate", "Nft"))]
-fn what_a_sent_proposal_does_never_depends_on_whose_key_paid_for_the_send(
+fn what_a_sent_proposal_does_never_depends_on_who_paid_for_the_send(
     chain: psibase::Chain,
 ) -> Result<(), psibase::Error> {
     let (llc, union) = (account!("llc"), account!("union"));
-    let [a, _b, c, _d] = four_keyed(&chain);
-    // A member's approval and, after it, the same member's send: two
-    // transactions of the member's, each signed with the member's key.
-    let approved_then_sent = |who: AccountNumber, key: &SigningKey, id: u64| {
-        ok(push(
-            &chain,
-            vec![Wrapper::pack_from(who).approve(id)],
-            &[key],
-        ));
-        ok(push(
-            &chain,
-            vec![Wrapper::pack_from(who).sendPreApproved(id)],
-            &[key],
-        ));
-    };
-    // Carol is a manager of the LLC and, herself, a member of the union
-    // the LLC is a member of.
-    role(&chain, llc, &[ALICE, CAROL], 2);
-    role(&chain, union, &[llc, CAROL, DAVE], 2);
+    let [a, b, c, _d] = four_keyed(&chain);
+    // The LLC needs two of its three managers. THE UNION NEEDS ALL THREE
+    // of its members: the LLC, carol and bob, who are managers of the LLC
+    // too.
+    role(&chain, llc, &[ALICE, CAROL, BOB], 2);
+    role(&chain, union, &[llc, CAROL, BOB], 3);
     let signed = |key: &SigningKey, actions: Vec<Action>| push(&chain, actions, &[key]);
     let next = |account: AccountNumber| {
         chain
@@ -1560,47 +1619,60 @@ fn what_a_sent_proposal_does_never_depends_on_whose_key_paid_for_the_send(
             .last()
             .unwrap()
     };
+    // The seats that approved a proposal, as its row holds them.
+    let seats = |id: u64| -> Vec<AccountNumber> {
+        let kept = stored(&chain, id).unwrap();
+        kept.approvals.iter().map(|a| a.member).collect()
+    };
 
-    // Carol proposes the union's payment: her approval, tied to her key.
+    // Carol proposes the union's payment: her seat.
     ok(signed(
         &c,
         vec![Wrapper::pack_from(CAROL).propose(union, vec![mint(union, 625)], "pay".into(), None)],
     ));
-    let payment = next(union);
-    assert_eq!(payment.approvals[0].keys.len(), 1);
-    // Alice proposes, at the LLC, that the LLC approve it. Carol's
-    // approval completes that, and carol sends it: her transaction, her
-    // key, and she pays.
+    let payment = next(union).id;
+    assert_eq!(seats(payment), vec![CAROL]);
+    // Alice proposes, at the LLC, that the LLC approve it, and carol
+    // approves that: two of the LLC's three. BOB, WHO APPROVED NEITHER,
+    // SENDS IT: his transaction, his key, and he pays.
     ok(signed(
         &a,
         vec![Wrapper::pack_from(ALICE).propose(
             llc,
-            vec![Wrapper::pack_from(llc).approve(payment.id)],
+            vec![Wrapper::pack_from(llc).approve(payment)],
             "agree".into(),
             None,
         )],
     ));
-    approved_then_sent(CAROL, &c, next(llc).id);
-    // The LLC's approval at the union is the LLC's: no key of carol's
-    // is on it,
-    let waiting = stored(&chain, payment.id).unwrap();
-    assert_eq!(
-        waiting
-            .approvals
-            .iter()
-            .map(|a| (a.member, a.keys.len()))
-            .collect::<Vec<_>>(),
-        vec![(CAROL, 1), (llc, 0)]
+    let agree = next(llc).id;
+    ok(signed(&c, vec![Wrapper::pack_from(CAROL).approve(agree)]));
+    ok(signed(
+        &b,
+        vec![Wrapper::pack_from(BOB).sendPreApproved(agree)],
+    ));
+    // The approval is THE LLC'S SEAT. Bob's own seat at the union is not
+    // given by the send he paid for: two of three.
+    assert_eq!(seats(payment), vec![CAROL, llc]);
+    // BOB SENDS THE UNION'S PAYMENT, signs and pays: his signature on a
+    // send is no approval.
+    refused(
+        signed(&b, vec![Wrapper::pack_from(BOB).sendPreApproved(payment)]),
+        &not_approved(2, 3),
     );
-    // so it is a second approval beside hers: two of two, and it goes
-    // by carol's send, alone. (With something of hers after it in the
-    // same transaction it is refused, whole, signed or not: there is
-    // nothing a member does "after its send" in one transaction.)
+    assert_eq!(seats(payment), vec![CAROL, llc]);
+    assert_eq!(issuer_of(&chain, 625), None);
+    // His seat is given by his own approval, which he had not given.
+    ok(signed(&b, vec![Wrapper::pack_from(BOB).approve(payment)]));
+    assert_eq!(seats(payment), vec![CAROL, llc, BOB]);
+    // Three of three, and it goes by carol's send, alone. (With something
+    // of hers after it in the same transaction it is refused, whole,
+    // signed or not: there is nothing a member does "after its send" in
+    // one transaction.)
     refused(
         signed(
             &c,
             vec![
-                Wrapper::pack_from(CAROL).sendPreApproved(payment.id),
+                Wrapper::pack_from(CAROL).sendPreApproved(payment),
                 Wrapper::pack_from(CAROL).propose(
                     union,
                     vec![mint(union, 627)],
@@ -1612,14 +1684,16 @@ fn what_a_sent_proposal_does_never_depends_on_whose_key_paid_for_the_send(
         NOT_ALONE,
     );
     assert_eq!(issuer_of(&chain, 625), None);
-    assert_eq!(next(union).id, payment.id);
+    assert_eq!(next(union).id, payment);
     ok(signed(
         &c,
-        vec![Wrapper::pack_from(CAROL).sendPreApproved(payment.id)],
+        vec![Wrapper::pack_from(CAROL).sendPreApproved(payment)],
     ));
     assert_eq!(issuer_of(&chain, 625), Some(union));
 
-    // The same for a proposal the LLC makes at the union.
+    // THE SAME FOR A PROPOSAL THE LLC MAKES AT THE UNION: it is the LLC's
+    // and carries the LLC's seat alone, whoever paid for the send that
+    // made it.
     ok(signed(
         &a,
         vec![Wrapper::pack_from(ALICE).propose(
@@ -1634,24 +1708,20 @@ fn what_a_sent_proposal_does_never_depends_on_whose_key_paid_for_the_send(
             None,
         )],
     ));
-    approved_then_sent(CAROL, &c, next(llc).id);
+    let inner = next(llc).id;
+    ok(signed(&c, vec![Wrapper::pack_from(CAROL).approve(inner)]));
+    ok(signed(
+        &b,
+        vec![Wrapper::pack_from(BOB).sendPreApproved(inner)],
+    ));
     let made = next(union);
-    assert_eq!(
-        (
-            made.proposer,
-            made.approvals[0].member,
-            made.approvals[0].keys.len()
-        ),
-        (llc, llc, 0)
-    );
-    // Carol's own approval is the second, and she sends it.
-    approved_then_sent(CAROL, &c, made.id);
-    assert_eq!(issuer_of(&chain, 626), Some(union));
+    assert_eq!((made.proposer, seats(made.id)), (llc, vec![llc]));
 
-    // THE ACCOUNT'S OWN SEND IS NOT A MEMBER'S. Where the LLC's
-    // transaction carries the keys of its own managers (the direct
-    // path), what a proposal it sends itself makes at the union is tied
-    // to those keys, as anything else the LLC does by them is.
+    // THE ACCOUNT'S OWN SEND, THE SAME. Where the LLC sends its proposal
+    // itself, in a transaction that carries the keys of its own managers
+    // (the direct path), what that proposal makes at the union is the
+    // LLC's seat alone too: carol, whose key signed that transaction and
+    // who is a member of the union herself, is no approver by it.
     ok(signed(
         &a,
         vec![Wrapper::pack_from(ALICE).propose(
@@ -1674,14 +1744,7 @@ fn what_a_sent_proposal_does_never_depends_on_whose_key_paid_for_the_send(
         &[&a, &c],
     ));
     let made = next(union);
-    assert_eq!(
-        (
-            made.proposer,
-            made.approvals[0].member,
-            made.approvals[0].keys.len()
-        ),
-        (llc, llc, 2)
-    );
+    assert_eq!((made.proposer, seats(made.id)), (llc, vec![llc]));
     Ok(())
 }
 
@@ -2273,7 +2336,7 @@ fn a_record_that_cannot_act_is_refused(chain: psibase::Chain) -> Result<(), psib
         set(approvers(&[account!("nobody")]), 1, 1),
         "does not exist",
     );
-    let mut viewing_key = key_member(&key(9), "k");
+    let mut viewing_key = key_member(&chain, &key(9), "k");
     viewing_key.level = VIEW;
     refused(
         set(vec![member(ALICE, APPROVE), viewing_key], 1, 1),
@@ -2281,7 +2344,7 @@ fn a_record_that_cannot_act_is_refused(chain: psibase::Chain) -> Result<(), psib
     );
     let both = Member {
         account: Some(ALICE),
-        key: Some(claim(&key(9))),
+        key: Some(claim(&chain, &key(9))),
         level: APPROVE,
         label: String::new(),
     };
@@ -2305,7 +2368,7 @@ fn a_record_that_cannot_act_is_refused(chain: psibase::Chain) -> Result<(), psib
     let k = key(9);
     refused(
         set(
-            vec![key_member(&k, "hardware key"), member(ALICE, VIEW)],
+            vec![key_member(&chain, &k, "hardware key"), member(ALICE, VIEW)],
             1,
             1,
         ),
@@ -2313,7 +2376,7 @@ fn a_record_that_cannot_act_is_refused(chain: psibase::Chain) -> Result<(), psib
     );
     assert!(record_of(&chain, fresh).is_none());
     // A key member acts on the direct path.
-    ok(set(vec![key_member(&k, "hardware key")], 1, 1));
+    ok(set(vec![key_member(&chain, &k, "hardware key")], 1, 1));
     ok(push(
         &chain,
         vec![accounts::Wrapper::pack_from(fresh).setAuthServ(Wrapper::SERVICE)],
@@ -2560,8 +2623,10 @@ fn an_acceptance_by_a_teams_account_ends_when_a_members_key_is_replaced(
 // FAULT: a shared account that accepted a staged transaction itself (one
 // member's key is enough to accept) hides its members' acceptances: the
 // account is among the authorizers, its own word is not enough for a
-// control action, and the members who accepted are not counted
-// (gofractally/psibase#2666).
+// control action, and the member who accepted is not looked at
+// (gofractally/psibase#2666). (The team here changes control with ONE
+// approval. Accepters are found by a walk, and a walk is one seat and no
+// more: the test below.)
 #[psibase::test_case(packages(
     "MultiAuth",
     "TestDefiner",
@@ -2574,16 +2639,16 @@ fn a_teams_own_acceptance_does_not_hide_its_members(
     chain: psibase::Chain,
 ) -> Result<(), psibase::Error> {
     use psibase::services::staged_tx;
-    for name in [ALICE, BOB, CAROL, ASKER] {
+    for name in [ALICE, BOB, ASKER] {
         open_account(&chain, name);
     }
-    // Three members that are accounts, and a key that is a fourth: the
-    // key signs for the team itself.
+    // Two members that are accounts, and a key that is a third: the key
+    // signs for the team itself.
     let k = key(81);
     let team = account!("hideteam");
-    let mut members = approvers(&[ALICE, BOB, CAROL]);
-    members.push(key_member(&k, "a key"));
-    role_with(&chain, team, members, 1, 3, false);
+    let mut members = approvers(&[ALICE, BOB]);
+    members.push(key_member(&chain, &k, "a key"));
+    role_with(&chain, team, members, 1, 1, false);
     let auth_of_team = || {
         accounts::Wrapper::push(&chain)
             .getAuthOf(team)
@@ -2603,24 +2668,835 @@ fn a_teams_own_acceptance_does_not_hide_its_members(
         .get()?
         .txid;
     // The team accepts, signed with the key (one approval is enough to
-    // accept), then each member that is an account does.
+    // accept): its own word is not enough for a change of control.
     ok(push(
         &chain,
         vec![staged_tx::Wrapper::pack_from(team).accept(id, txid.clone())],
         &[&k],
     ));
-    for accepter in [ALICE, BOB] {
+    assert_eq!(auth_of_team(), Wrapper::SERVICE);
+    // One member that is an account accepts: the one approval it needs.
+    chain.start_block();
+    staged_tx::Wrapper::push_from(&chain, ALICE)
+        .accept(id, txid)
+        .get()?;
+    assert_eq!(auth_of_team(), account!("auth-any"));
+    Ok(())
+}
+
+// FAULT: the accounts a walk found are counted member by member, so that
+// a team that needs two or more is acted for by whoever stands behind two
+// of its members: one person who is a member and owns another member, by
+// one signature (gofractally/psibase#3339). FROM A WALK ONE SEAT IS
+// COUNTED (`isAuthSys`): the acceptances of a staged transaction by every
+// member of a team that needs two run nothing of the team's, and a member
+// does not run the team's action through `transact::runAs`. The team acts
+// by its own proposal, by seat: its own acceptance, made that way, is
+// enough for what `needed` may do.
+#[psibase::test_case(packages(
+    "MultiAuth",
+    "TestDefiner",
+    "AuthSig",
+    "AuthDelegate",
+    "Nft",
+    "StagedTx"
+))]
+fn a_walk_of_who_stands_behind_a_team_is_one_seat(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    use psibase::services::staged_tx;
+    for name in [ALICE, BOB, CAROL, ASKER] {
+        open_account(&chain, name);
+    }
+    let team = account!("seatsteam");
+    role_with(&chain, team, approvers(&[ALICE, BOB, CAROL]), 2, 3, false);
+
+    // A member asks transact to run a routine action of the team.
+    refused(
+        push(
+            &chain,
+            vec![transact::Wrapper::pack_from(ALICE).runAs(mint(team, 706), Vec::new())],
+            &[],
+        ),
+        "runAs: caller is not authorized",
+    );
+    assert_eq!(issuer_of(&chain, 706), None);
+
+    // A routine action of the team, staged by somebody else; every member
+    // accepts.
+    chain.start_block();
+    let id = staged_tx::Wrapper::push_from(&chain, ASKER)
+        .propose(vec![mint(team, 707)], true)
+        .get()?;
+    let txid = staged_tx::Wrapper::push(&chain)
+        .get_staged_tx(id)
+        .get()?
+        .txid;
+    for accepter in [ALICE, BOB, CAROL] {
         chain.start_block();
         staged_tx::Wrapper::push_from(&chain, accepter)
             .accept(id, txid.clone())
             .get()?;
-        assert_eq!(auth_of_team(), Wrapper::SERVICE);
+        assert_eq!(issuer_of(&chain, 707), None);
     }
+    // The team accepts by a proposal of its own that two seats approved.
+    let accepting = propose(
+        &chain,
+        ALICE,
+        team,
+        vec![staged_tx::Wrapper::pack_from(team).accept(id, txid)],
+    );
+    assert!(Wrapper::push_from(&chain, BOB).approve(accepting).get()?);
+    ok(send(&chain, team, accepting));
+    assert_eq!(issuer_of(&chain, 707), Some(team));
+    Ok(())
+}
+
+/// What transact refuses a `runAs` with whose requester a walk of who
+/// stands behind whom does not put behind the sender.
+pub const NOT_BY_A_WALK: &str = "runAs: caller is not authorized";
+
+// FAULT: the accounts a walk found are counted member by member, so ONE
+// requester who stands behind two members is two approvals at once, with
+// one signature and no proposal (gofractally/psibase#3339).
+// `transact::runAs` finds who stands behind an account by a walk
+// (`getDlgsSys`) and asks `isAuthSys` with those it found, and an account
+// that a member owns (under auth-delg) is found behind that member. Alice
+// owns an account, and the two are the members of a team that needs two:
+// alice alone runs the team's actions, and changes the auth service of a
+// team whose control rule is two.
+// FROM A WALK AT MOST ONE SEAT IS COUNTED: a team that needs two or more is
+// acted for by its own transaction with enough keys or by its own
+// proposal. A team that needs one is acted for by one member, as it was.
+#[psibase::test_case(packages("MultiAuth", "TestDefiner", "AuthSig", "AuthDelegate", "Nft"))]
+fn one_requester_who_stands_behind_two_members_is_one_seat(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    use psibase::services::transact::ServiceMethod;
+    let [a, _b, _c, d] = four_keyed(&chain);
+    // ALICE OWNS AN ACCOUNT: her one key stands behind both.
+    let owned = account!("ownedmember");
+    owned_account(&chain, owned, ALICE);
+    // needs two of its two members
+    let team = account!("twoteam");
+    role_with(&chain, team, approvers(&[ALICE, owned]), 2, 2, false);
+    // needs one, and two for a change of control
+    let of_one = account!("oneteam");
+    role_with(&chain, of_one, approvers(&[ALICE, owned]), 1, 2, false);
+    // needs two of its three members
+    let of_three = account!("threeteam");
+    role_with(
+        &chain,
+        of_three,
+        approvers(&[ALICE, owned, CAROL]),
+        2,
+        2,
+        false,
+    );
+
+    let leave =
+        |team: AccountNumber| accounts::Wrapper::pack_from(team).setAuthServ(account!("auth-any"));
+    let auth_of = |team: AccountNumber| {
+        accounts::Wrapper::push(&chain)
+            .getAuthOf(team)
+            .get()
+            .unwrap()
+    };
+    // `who`, with its one key, asks transact to run `action` as its sender:
+    // `ran`, the walk's refusal, or whatever else the chain said.
+    let run_as = |who: AccountNumber, key: &SigningKey, action: Action| {
+        let trace = push(
+            &chain,
+            vec![transact::Wrapper::pack_from(who).runAs(action, Vec::new())],
+            &[key],
+        );
+        match trace.error_text() {
+            None => "ran".to_string(),
+            Some(text) if text.contains(NOT_BY_A_WALK) => NOT_BY_A_WALK.to_string(),
+            Some(text) => text,
+        }
+    };
+    // What the service answers when it is asked outright, as a walk asks.
+    let about = |service: AccountNumber, method: &str| {
+        Some(ServiceMethod {
+            service,
+            method: MethodNumber::from(method),
+        })
+    };
+    let a_send = || about(nft::SERVICE, "mint");
+    let a_change_of_control = || about(accounts::SERVICE, "setAuthServ");
+    let said = |yes: bool| if yes { "yes" } else { "no" }.to_string();
+    let stands = |team: AccountNumber, who: &[AccountNumber], method: Option<ServiceMethod>| {
+        chain.start_block();
+        said(
+            Wrapper::push_from(&chain, ASKER)
+                .isAuthSys(team, who.to_vec(), method)
+                .get()
+                .unwrap(),
+        )
+    };
+    let closes = |team: AccountNumber, who: &[AccountNumber], method: Option<ServiceMethod>| {
+        chain.start_block();
+        said(
+            Wrapper::push_from(&chain, ASKER)
+                .isRejectSys(team, who.to_vec(), method)
+                .get()
+                .unwrap(),
+        )
+    };
+
+    // (every step is taken, and all of them are compared at the end)
+    let mut seen: Vec<(&str, String)> = Vec::new();
+    // ONE MEMBER, ONE SIGNATURE, THROUGH `transact::runAs`: the walk finds
+    // alice, and the account she owns behind her. A TEAM THAT NEEDS TWO IS
+    // NOT ACTED FOR SO: not for an ordinary action,
+    seen.push((
+        "alice runs an action of the team that needs two",
+        run_as(ALICE, &a, mint(team, 711)),
+    ));
+    // and not for a change of its auth service.
+    seen.push((
+        "alice changes the auth service of the team that needs two",
+        run_as(ALICE, &a, leave(team)),
+    ));
+    let team_is_under = auth_of(team);
+    // A TEAM THAT NEEDS ONE IS ACTED FOR BY ONE MEMBER, as it was,
+    seen.push((
+        "alice runs an action of the team that needs one",
+        run_as(ALICE, &a, mint(of_one, 712)),
+    ));
+    // BUT NOT FOR A CHANGE OF CONTROL THAT NEEDS TWO,
+    seen.push((
+        "alice changes the auth service of the team that needs one, two for control",
+        run_as(ALICE, &a, leave(of_one)),
+    ));
+    let of_one_is_under = auth_of(of_one);
+    // and by nobody who is no member.
+    seen.push((
+        "somebody who is no member runs an action of the team that needs one",
+        run_as(DAVE, &d, mint(of_one, 713)),
+    ));
+
+    // THE SERVICE'S OWN ANSWERS: with the two members a walk finds behind
+    // the one,
+    seen.push((
+        "two members stand behind the team that needs two",
+        stands(team, &[ALICE, owned], a_send()),
+    ));
+    seen.push((
+        "one member stands behind the team that needs two",
+        stands(team, &[ALICE], a_send()),
+    ));
+    seen.push((
+        "one member stands behind the team that needs one",
+        stands(of_one, &[owned], a_send()),
+    ));
+    seen.push((
+        "two members stand behind the team that needs one, for a change of control",
+        stands(of_one, &[ALICE, owned], a_change_of_control()),
+    ));
+    seen.push((
+        "nobody who is a member stands behind the team that needs one",
+        stands(of_one, &[DAVE, ASKER], a_send()),
+    ));
+    // THE ACCOUNT ITSELF (it accepted, by a proposal of its own) is enough
+    // for what a send may do, and not for a change of control.
+    seen.push((
+        "the team that needs two stands behind itself",
+        stands(team, &[team], a_send()),
+    ));
+    seen.push((
+        "the team that needs two stands behind itself, for a change of control",
+        stands(team, &[team], a_change_of_control()),
+    ));
+    // A REJECTION FROM A WALK IS ONE SEAT'S: two members found behind one
+    // rejecter do not close what two of three may still approve; one seat
+    // closes what needs every member.
+    seen.push((
+        "two members reject for the team that needs two of three",
+        closes(of_three, &[ALICE, owned], a_send()),
+    ));
+    seen.push((
+        "one member rejects for the team that needs two of three",
+        closes(of_three, &[ALICE], a_send()),
+    ));
+    seen.push((
+        "one member rejects for the team that needs two of two",
+        closes(team, &[owned], a_send()),
+    ));
+
+    let refused = || NOT_BY_A_WALK.to_string();
+    let meant: Vec<(&str, String)> = vec![
+        ("alice runs an action of the team that needs two", refused()),
+        (
+            "alice changes the auth service of the team that needs two",
+            refused(),
+        ),
+        (
+            "alice runs an action of the team that needs one",
+            "ran".to_string(),
+        ),
+        (
+            "alice changes the auth service of the team that needs one, two for control",
+            refused(),
+        ),
+        (
+            "somebody who is no member runs an action of the team that needs one",
+            refused(),
+        ),
+        (
+            "two members stand behind the team that needs two",
+            said(false),
+        ),
+        (
+            "one member stands behind the team that needs two",
+            said(false),
+        ),
+        (
+            "one member stands behind the team that needs one",
+            said(true),
+        ),
+        (
+            "two members stand behind the team that needs one, for a change of control",
+            said(false),
+        ),
+        (
+            "nobody who is a member stands behind the team that needs one",
+            said(false),
+        ),
+        ("the team that needs two stands behind itself", said(true)),
+        (
+            "the team that needs two stands behind itself, for a change of control",
+            said(false),
+        ),
+        (
+            "two members reject for the team that needs two of three",
+            said(false),
+        ),
+        (
+            "one member rejects for the team that needs two of three",
+            said(false),
+        ),
+        (
+            "one member rejects for the team that needs two of two",
+            said(true),
+        ),
+    ];
+    assert_eq!(seen, meant);
+    // Both teams are under the service still; only the one action ran.
+    assert_eq!(team_is_under, Wrapper::SERVICE);
+    assert_eq!(of_one_is_under, Wrapper::SERVICE);
+    assert_eq!(issuer_of(&chain, 711), None);
+    assert_eq!(issuer_of(&chain, 712), Some(of_one));
+    assert_eq!(issuer_of(&chain, 713), None);
+    Ok(())
+}
+
+// FAULT: the same through the staged-transaction service
+// (gofractally/psibase#3339). It finds who stands behind the accounts that
+// accepted by a walk of its own and puts them to `isAuthSys`: ONE
+// acceptance, by a member that owns another member, is two approvals, and
+// a staged action of the team that needs two runs on alice's word alone.
+#[psibase::test_case(packages(
+    "MultiAuth",
+    "TestDefiner",
+    "AuthSig",
+    "AuthDelegate",
+    "Nft",
+    "StagedTx"
+))]
+fn one_accepter_who_stands_behind_two_members_is_one_seat(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    use psibase::services::staged_tx;
+    let [a, _b, _c, _d] = four_keyed(&chain);
+    let owned = account!("ownedmember");
+    owned_account(&chain, owned, ALICE);
+    let team = account!("twostaged");
+    role_with(&chain, team, approvers(&[ALICE, owned]), 2, 2, false);
+
     chain.start_block();
-    staged_tx::Wrapper::push_from(&chain, CAROL)
-        .accept(id, txid)
+    let id = staged_tx::Wrapper::push_from(&chain, ASKER)
+        .propose(vec![mint(team, 721)], true)
         .get()?;
-    assert_eq!(auth_of_team(), account!("auth-any"));
+    let txid = staged_tx::Wrapper::push(&chain)
+        .get_staged_tx(id)
+        .get()?
+        .txid;
+    // Alice accepts, signed with her key: one acceptance, and the account
+    // she owns is found behind it.
+    ok(push(
+        &chain,
+        vec![staged_tx::Wrapper::pack_from(ALICE).accept(id, txid)],
+        &[&a],
+    ));
+    assert_eq!(issuer_of(&chain, 721), None);
+    Ok(())
+}
+
+// WHAT THE RULE TAKES AWAY, ON PURPOSE (gofractally/psibase#3339): the
+// acceptances of several members of a team do not add up through the
+// staged-transaction service, since those it finds behind the accepters
+// are one seat. A TEAM THAT NEEDS TWO OR MORE ACCEPTS A STAGED TRANSACTION
+// BY A PROPOSAL OF ITS OWN, which its members approve one by one: the
+// team's own acceptance is enough for what `needed` may do.
+// (Before the rule: the second member's acceptance ran the staged action.)
+#[psibase::test_case(packages(
+    "MultiAuth",
+    "TestDefiner",
+    "AuthSig",
+    "AuthDelegate",
+    "Nft",
+    "StagedTx"
+))]
+fn a_team_that_needs_two_accepts_a_staged_transaction_by_its_own_proposal(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    use psibase::services::staged_tx;
+    let [_a, b, c, d] = four_keyed(&chain);
+    let team = account!("stagedtwo");
+    role_with(&chain, team, approvers(&[BOB, CAROL, DAVE]), 2, 2, false);
+
+    chain.start_block();
+    let id = staged_tx::Wrapper::push_from(&chain, ASKER)
+        .propose(vec![mint(team, 722)], true)
+        .get()?;
+    let txid = staged_tx::Wrapper::push(&chain)
+        .get_staged_tx(id)
+        .get()?
+        .txid;
+    // Every member accepts, each with its own key: nothing of the team's
+    // runs.
+    for (member, key) in [(BOB, &b), (CAROL, &c), (DAVE, &d)] {
+        ok(push(
+            &chain,
+            vec![staged_tx::Wrapper::pack_from(member).accept(id, txid.clone())],
+            &[key],
+        ));
+        assert_eq!(issuer_of(&chain, 722), None);
+    }
+    // The team accepts, by a proposal of its own that two members approve
+    // (the proposer's approval, and one more).
+    ok(push(
+        &chain,
+        vec![Wrapper::pack_from(BOB).propose(
+            team,
+            vec![staged_tx::Wrapper::pack_from(team).accept(id, txid)],
+            "the team accepts".into(),
+            None,
+        )],
+        &[&b],
+    ));
+    let accepting = chain
+        .open::<_, ProposalTable>()
+        .get_index_pk()
+        .iter()
+        .next()
+        .unwrap()
+        .id;
+    ok(push(
+        &chain,
+        vec![Wrapper::pack_from(CAROL).approve(accepting)],
+        &[&c],
+    ));
+    ok(send(&chain, team, accepting));
+    assert_eq!(issuer_of(&chain, 722), Some(team));
+    Ok(())
+}
+
+/// What the staged-transaction service refuses to stage an action with
+/// when the sender's auth service says, of nobody's rejection, that the
+/// action is rejected.
+pub const REJECTS_THE_ACTION: &str = "rejects the action";
+
+// FAULT: `isRejectSys` says yes with NOBODY rejecting where the number
+// asked is more than the approvers that are accounts: the keys of a
+// record count toward `needed` (`validate`), and they were left out of
+// the seats a rejection is weighed against (gofractally/psibase#3339).
+// A team of one account and one key that needs two then "rejects"
+// whatever is staged for it before anybody has said a word: the
+// staged-transaction service stages nothing for it, not even what the
+// team itself accepts.
+// A REJECTION FOUND BY A WALK IS FINAL ONLY WHERE an Approve member that is
+// an account is among the rejecters, AND with one seat taken away fewer
+// approving seats are left than the number asked: every approving seat of
+// the record, its keys included.
+#[psibase::test_case(packages(
+    "MultiAuth",
+    "TestDefiner",
+    "AuthSig",
+    "AuthDelegate",
+    "Nft",
+    "StagedTx"
+))]
+fn nobody_rejecting_closes_nothing_and_a_key_is_a_seat(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    use psibase::services::staged_tx;
+    use psibase::services::transact::ServiceMethod;
+    let [a, _b, _c, _d] = four_keyed(&chain);
+    // One account and one key, and both are needed.
+    let k = key(82);
+    let team = account!("keyseat");
+    let mut members = approvers(&[ALICE]);
+    members.push(key_member(&chain, &k, "a key"));
+    role_with(&chain, team, members, 2, 2, false);
+    // Two accounts and one key, and two are needed.
+    let of_keys = account!("keyseats");
+    let mut with_a_key = approvers(&[ALICE, BOB]);
+    with_a_key.push(key_member(&chain, &k, "a key"));
+    role_with(&chain, of_keys, with_a_key, 2, 2, false);
+    // Two of three accounts.
+    let of_three = account!("seatsthree");
+    role_with(
+        &chain,
+        of_three,
+        approvers(&[ALICE, BOB, CAROL]),
+        2,
+        2,
+        false,
+    );
+
+    let a_send = || {
+        Some(ServiceMethod {
+            service: nft::SERVICE,
+            method: MethodNumber::from("mint"),
+        })
+    };
+    let said = |yes: bool| if yes { "yes" } else { "no" }.to_string();
+    // What the service answers when it is asked outright, as a walk asks.
+    let closes = |team: AccountNumber, who: &[AccountNumber]| {
+        chain.start_block();
+        said(
+            Wrapper::push_from(&chain, ASKER)
+                .isRejectSys(team, who.to_vec(), a_send())
+                .get()
+                .unwrap(),
+        )
+    };
+
+    // (every step is taken, and all of them are compared at the end)
+    let mut seen: Vec<(&str, String)> = Vec::new();
+    seen.push((
+        "nobody rejects for the team of one account and one key",
+        closes(team, &[]),
+    ));
+    seen.push((
+        "somebody who is no member rejects for it",
+        closes(team, &[DAVE]),
+    ));
+    seen.push(("its account member rejects for it", closes(team, &[ALICE])));
+    // A KEY IS A SEAT: with one account gone, the other account and the key
+    // are the two that are needed.
+    seen.push((
+        "one account rejects for the team of two accounts and one key",
+        closes(of_keys, &[ALICE]),
+    ));
+    seen.push((
+        "one member rejects for the team that needs two of three",
+        closes(of_three, &[ALICE]),
+    ));
+    // WHAT IT IS FOR: an action of the team can be staged,
+    chain.start_block();
+    let staged = staged_tx::Wrapper::push_from(&chain, ASKER)
+        .propose(vec![mint(team, 795)], true)
+        .get();
+    seen.push((
+        "somebody stages an action of the team of one account and one key",
+        match &staged {
+            Ok(_) => "staged".to_string(),
+            Err(e) if e.to_string().contains(REJECTS_THE_ACTION) => REJECTS_THE_ACTION.to_string(),
+            Err(e) => e.to_string(),
+        },
+    ));
+    let meant: Vec<(&str, String)> = vec![
+        (
+            "nobody rejects for the team of one account and one key",
+            said(false),
+        ),
+        ("somebody who is no member rejects for it", said(false)),
+        ("its account member rejects for it", said(true)),
+        (
+            "one account rejects for the team of two accounts and one key",
+            said(false),
+        ),
+        (
+            "one member rejects for the team that needs two of three",
+            said(false),
+        ),
+        (
+            "somebody stages an action of the team of one account and one key",
+            "staged".to_string(),
+        ),
+    ];
+    assert_eq!(seen, meant);
+    // and the team accepts it by its own transaction, with the keys of
+    // both seats: its own word is enough for what `needed` may do.
+    let id = staged?;
+    let txid = staged_tx::Wrapper::push(&chain)
+        .get_staged_tx(id)
+        .get()?
+        .txid;
+    assert_eq!(issuer_of(&chain, 795), None);
+    ok(push(
+        &chain,
+        vec![staged_tx::Wrapper::pack_from(team).accept(id, txid)],
+        &[&a, &k],
+    ));
+    assert_eq!(issuer_of(&chain, 795), Some(team));
+    Ok(())
+}
+
+// FAULT: THE ACCOUNT'S OWN WORD DOES NOT REJECT. `isRejectSys` has no
+// branch for the account itself, so where not every seat is needed nothing
+// closes what is asked for the account: not its members (a walk gives one
+// seat) and not the account by a transaction or a proposal of its own.
+// FAULT: A QUESTION WITH NO METHOD NAMED ASKS ABOUT EVERY ACTION
+// (`psibase::is_auth`), the control actions among them, and it was
+// answered at `needed` with the account's own word taken: one member of
+// an account that needs one, and two for a change of control, stood behind
+// "all actions" (gofractally/psibase#3339).
+// THE ACCOUNT ITSELF AMONG THE REJECTERS IS FINAL, WHATEVER THE METHOD: a
+// refusal needs no control rule. WITH NO METHOD NAMED THE NUMBER ASKED IS
+// THE LARGER OF THE TWO, and the account's own word is not taken, as it is
+// not for a control action.
+#[psibase::test_case(packages("MultiAuth", "TestDefiner", "AuthSig", "AuthDelegate", "Nft"))]
+fn the_accounts_own_rejection_is_final_and_no_method_asks_for_every_action(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    use psibase::services::transact::ServiceMethod;
+    let [_a, _b, _c, _d] = four_keyed(&chain);
+    // one of two for a send, both for a change of control
+    let team = account!("ownword");
+    role_with(&chain, team, approvers(&[ALICE, BOB]), 1, 2, false);
+    // one of two, for a change of control too
+    let of_one = account!("ownwordone");
+    role_with(&chain, of_one, approvers(&[ALICE, BOB]), 1, 1, false);
+    // one of three for a send, all three for a change of control
+    // (The name must be one its number spells back: `role_with` makes the
+    // account by its number, and a name that does not fit in the number is
+    // hashed there, which only the spelling can register.)
+    let of_three = account!("ownwordall");
+    role_with(
+        &chain,
+        of_three,
+        approvers(&[ALICE, BOB, CAROL]),
+        1,
+        3,
+        false,
+    );
+
+    let about = |service: AccountNumber, method: &str| {
+        Some(ServiceMethod {
+            service,
+            method: MethodNumber::from(method),
+        })
+    };
+    let a_send = || about(nft::SERVICE, "mint");
+    let a_change_of_control = || about(accounts::SERVICE, "setAuthServ");
+    let said = |yes: bool| if yes { "yes" } else { "no" }.to_string();
+    // What the service answers when it is asked outright.
+    let stands = |team: AccountNumber, who: &[AccountNumber], method: Option<ServiceMethod>| {
+        chain.start_block();
+        said(
+            Wrapper::push_from(&chain, ASKER)
+                .isAuthSys(team, who.to_vec(), method)
+                .get()
+                .unwrap(),
+        )
+    };
+    let closes = |team: AccountNumber, who: &[AccountNumber], method: Option<ServiceMethod>| {
+        chain.start_block();
+        said(
+            Wrapper::push_from(&chain, ASKER)
+                .isRejectSys(team, who.to_vec(), method)
+                .get()
+                .unwrap(),
+        )
+    };
+
+    // (every step is taken, and all of them are compared at the end)
+    let seen: Vec<(&str, String)> = vec![
+        // THE ACCOUNT'S OWN REJECTION, where one of two is needed:
+        (
+            "the team rejects for itself, an ordinary action",
+            closes(team, &[team], a_send()),
+        ),
+        (
+            "the team rejects for itself, a change of control",
+            closes(team, &[team], a_change_of_control()),
+        ),
+        (
+            "the team rejects for itself, no method named",
+            closes(team, &[team], None),
+        ),
+        // (and nobody else's word is the account's)
+        (
+            "somebody who is no member rejects for the team",
+            closes(team, &[DAVE], a_send()),
+        ),
+        (
+            "one member rejects for the team, where one of two is needed",
+            closes(team, &[ALICE], a_send()),
+        ),
+        // NO METHOD NAMED: every action, so the larger number,
+        (
+            "one member stands behind the team, an ordinary action",
+            stands(team, &[ALICE], a_send()),
+        ),
+        (
+            "one member stands behind the team, no method named",
+            stands(team, &[ALICE], None),
+        ),
+        // which one member meets where a change of control needs one too;
+        (
+            "one member stands behind the team that needs one for control too, no method named",
+            stands(of_one, &[ALICE], None),
+        ),
+        // and the account's own word is not taken for it.
+        (
+            "the team stands behind itself, an ordinary action",
+            stands(team, &[team], a_send()),
+        ),
+        (
+            "the team stands behind itself, no method named",
+            stands(team, &[team], None),
+        ),
+        (
+            "the team that needs one for control too stands behind itself, no method named",
+            stands(of_one, &[of_one], None),
+        ),
+        // A rejection is weighed against the same number.
+        (
+            "one of three rejects where control needs all three, an ordinary action",
+            closes(of_three, &[ALICE], a_send()),
+        ),
+        (
+            "one of three rejects where control needs all three, no method named",
+            closes(of_three, &[ALICE], None),
+        ),
+    ];
+    let meant: Vec<(&str, String)> = vec![
+        (
+            "the team rejects for itself, an ordinary action",
+            said(true),
+        ),
+        (
+            "the team rejects for itself, a change of control",
+            said(true),
+        ),
+        ("the team rejects for itself, no method named", said(true)),
+        (
+            "somebody who is no member rejects for the team",
+            said(false),
+        ),
+        (
+            "one member rejects for the team, where one of two is needed",
+            said(false),
+        ),
+        (
+            "one member stands behind the team, an ordinary action",
+            said(true),
+        ),
+        (
+            "one member stands behind the team, no method named",
+            said(false),
+        ),
+        (
+            "one member stands behind the team that needs one for control too, no method named",
+            said(true),
+        ),
+        (
+            "the team stands behind itself, an ordinary action",
+            said(true),
+        ),
+        (
+            "the team stands behind itself, no method named",
+            said(false),
+        ),
+        (
+            "the team that needs one for control too stands behind itself, no method named",
+            said(false),
+        ),
+        (
+            "one of three rejects where control needs all three, an ordinary action",
+            said(false),
+        ),
+        (
+            "one of three rejects where control needs all three, no method named",
+            said(true),
+        ),
+    ];
+    assert_eq!(seen, meant);
+    Ok(())
+}
+
+// THE SAME THROUGH THE STAGED-TRANSACTION SERVICE (gofractally/psibase#3339).
+// A team of two accounts that needs one. BOTH MEMBERS REJECT a staged
+// action of the team: it stays, since those a walk found behind whoever
+// rejected are one seat, and the other seat may still approve. THE TEAM
+// REJECTS, by a transaction of its own: it is gone.
+// FAULT: the team's own rejection closed nothing either, so nothing took
+// a staged transaction of such a team away again.
+#[psibase::test_case(packages(
+    "MultiAuth",
+    "TestDefiner",
+    "AuthSig",
+    "AuthDelegate",
+    "Nft",
+    "StagedTx"
+))]
+fn a_teams_own_rejection_closes_a_staged_transaction_and_its_members_do_not(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    use psibase::services::staged_tx;
+    let [a, b, _c, _d] = four_keyed(&chain);
+    let team = account!("rejectteam");
+    role_with(&chain, team, approvers(&[ALICE, BOB]), 1, 1, false);
+
+    chain.start_block();
+    let id = staged_tx::Wrapper::push_from(&chain, ASKER)
+        .propose(vec![mint(team, 796)], true)
+        .get()?;
+    let txid = staged_tx::Wrapper::push(&chain)
+        .get_staged_tx(id)
+        .get()?
+        .txid;
+    // Whether the staged transaction is there still.
+    let staged = || {
+        chain.start_block();
+        match staged_tx::Wrapper::push(&chain).get_staged_tx(id).get() {
+            Ok(_) => "staged".to_string(),
+            Err(e) if e.to_string().contains("Unknown staged tx") => "gone".to_string(),
+            Err(e) => e.to_string(),
+        }
+    };
+
+    let mut seen: Vec<(&str, String)> = Vec::new();
+    // Each member rejects, with its own key.
+    for (member, key) in [(ALICE, &a), (BOB, &b)] {
+        ok(push(
+            &chain,
+            vec![staged_tx::Wrapper::pack_from(member).reject(id, txid.clone())],
+            &[key],
+        ));
+    }
+    seen.push(("after both members rejected", staged()));
+    // The team rejects: one member's key is what its own transaction needs.
+    ok(push(
+        &chain,
+        vec![staged_tx::Wrapper::pack_from(team).reject(id, txid)],
+        &[&a],
+    ));
+    seen.push(("after the team itself rejected", staged()));
+    assert_eq!(
+        seen,
+        vec![
+            ("after both members rejected", "staged".to_string()),
+            ("after the team itself rejected", "gone".to_string()),
+        ]
+    );
+    assert_eq!(issuer_of(&chain, 796), None);
     Ok(())
 }
 

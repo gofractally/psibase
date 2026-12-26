@@ -111,6 +111,8 @@
             <!-- THE DOCK'S COVER over the place of an app nothing of whose frame may be shown (slot.ts): the stage's own ground, with the note on it. -->
             <div id="cover" hidden></div>
             <div id="note" hidden></div>
+            <!-- "ACCOUNT & KEYS" IS OPENING (its frame has not answered yet, or the tab is on its way to that page's own keys), or could not be opened here: the dock's own line (main.ts `drawKeysLine`). -->
+            <div id="opening" role="status" hidden></div>
             <!-- Another app's own page, put on top of the app that asked (main.ts, "asking"). The dock draws the frame around it and nothing inside it. -->
             <!-- A WINDOW of the dock's own, over the app in front, which is dimmed a little and takes no press and no key. The title bar is the dock's (who wants to act through whom); the body is the owning app's own page. A press on the dimmed part does nothing. -->
             <section id="ask" hidden role="dialog" aria-modal="true" aria-labelledby="ask-app" aria-describedby="ask-why">

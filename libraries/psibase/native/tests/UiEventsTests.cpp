@@ -12,6 +12,8 @@
 #include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
+#include <fstream>
+#include <iterator>
 #include <mutex>
 #include <new>
 #include <map>
@@ -56,6 +58,8 @@ namespace
       BlockNum                 block;
       std::vector<UiEventBody> events;
       std::uint32_t            sub = 0;
+      // The block's time, as the delivery said it
+      std::uint32_t time = 0;
    };
 
    struct TestSink : UiEventSink
@@ -80,7 +84,7 @@ namespace
          std::vector<std::uint32_t> sizes;
          for (const auto& run : events.runs)
             REQUIRE(copyRun(*events.stream, run, events.expires, scratch, sizes, bodies));
-         Received    r{events.block, {}, events.sub};
+         Received    r{events.block, {}, events.sub, events.time};
          std::size_t at = 0;
          for (auto size : sizes)
          {
@@ -110,9 +114,10 @@ namespace
    // The events of a block, for a test of the dispatcher by itself
    struct TestBlock
    {
-      BlockNum    blockNum = 0;
-      Checksum256 blockId  = {};
-      Checksum256 previous = {};
+      BlockNum      blockNum = 0;
+      std::uint32_t time     = 0;
+      Checksum256   blockId  = {};
+      Checksum256   previous = {};
       struct Event
       {
          AccountNumber     caller;
@@ -148,6 +153,7 @@ namespace
          if (parts.empty() || parts.back().pos + parts.back().offsets.back() != pos ||
              pos % ring.capacity() == 0)
             parts.push_back(StreamedBlock{.blockNum = block.blockNum,
+                                          .time     = block.time,
                                           .blockId  = block.blockId,
                                           .previous = block.previous,
                                           .pos      = pos,
@@ -157,6 +163,7 @@ namespace
       }
       if (parts.empty())
          parts.push_back(StreamedBlock{.blockNum = block.blockNum,
+                                       .time     = block.time,
                                        .blockId  = block.blockId,
                                        .previous = block.previous,
                                        .expires  = eventClockMs() + dispatcher.lifetimeMs,
@@ -1102,6 +1109,30 @@ struct NewerGap
    PSIO_REFLECT(NewerGap, sub, oldest, newest)
 };
 
+namespace
+{
+   // The messages of doc/consensus/vectors/events-of-block.json: the value
+   // of every "hex" member, in order
+   std::vector<std::vector<char>> vectorMessages()
+   {
+      std::ifstream in{PSIBASE_EVENTS_OF_BLOCK_VECTORS, std::ios::binary};
+      REQUIRE(in.good());
+      std::string text{std::istreambuf_iterator<char>{in}, std::istreambuf_iterator<char>{}};
+      std::vector<std::vector<char>> result;
+      const std::string_view         key = "\"hex\": \"";
+      for (auto at = text.find(key); at != std::string::npos; at = text.find(key, at))
+      {
+         at += key.size();
+         const auto        end = text.find('"', at);
+         std::vector<char> bytes;
+         for (auto i = at; i + 1 < end; i += 2)
+            bytes.push_back(static_cast<char>(std::stoi(text.substr(i, 2), nullptr, 16)));
+         result.push_back(std::move(bytes));
+      }
+      return result;
+   }
+}  // namespace
+
 TEST_CASE("the events message is the packed EventsOfBlock, written without building it", "[uievents]")
 {
    struct Capture : UiEventSink
@@ -1117,7 +1148,7 @@ TEST_CASE("the events message is the packed EventsOfBlock, written without build
          std::vector<std::uint32_t> sizes;
          for (const auto& run : events.runs)
             REQUIRE(copyRun(*events.stream, run, events.expires, scratch, sizes, bodies));
-         auto size = eventsOfBlockHeader(message, events.block, events.sub, sizes);
+         auto size = eventsOfBlockHeader(message, events.block, events.sub, events.time, sizes);
          message.insert(message.end(), bodies.begin(), bodies.end());
          REQUIRE(message.size() == size);
          messages.push_back(std::move(message));
@@ -1128,7 +1159,10 @@ TEST_CASE("the events message is the packed EventsOfBlock, written without build
    auto              sink = std::make_shared<Capture>();
    dispatcher.subscribe(sink, UiSubscription{{{account("tokens"), ~0ull, AccountNumber{}, 17}}});
 
-   auto block = makeBlock(1234);
+   // (the block, the subscription, the time and the events of the first
+   // message of doc/consensus/vectors/events-of-block.json)
+   auto block  = makeBlock(1234);
+   block->time = 1766102400;
    block->append(account("tokens"), EventKind::ui, packed({}, 1, "first", true));
    block->append(account("symbol"), EventKind::ui, packed({}, 1, "not this service", true));
    block->append(account("tokens"), EventKind::history, packed({}, 2, "", true));
@@ -1137,7 +1171,7 @@ TEST_CASE("the events message is the packed EventsOfBlock, written without build
    REQUIRE(sink->messages.size() == 1);
 
    // The same thing built as a value and packed by psio
-   EventsOfBlock expected{1234, 17, {}};
+   EventsOfBlock expected{1234, 17, {}, 1766102400};
    for (auto [kind, bit, data] :
         {std::tuple{EventKind::ui, 1ull, std::string("first")},
          std::tuple{EventKind::history, 2ull, std::string()},
@@ -1146,12 +1180,27 @@ TEST_CASE("the events message is the packed EventsOfBlock, written without build
           account("tokens"), bit | eventKindBit(kind), std::vector<char>(data.begin(), data.end())}));
    CHECK(sink->messages[0] == psio::to_pssz(EventSocketMessage{expected}));
 
+   // And both are the bytes every node and every host has: the shared
+   // vector, written out by hand from the layout
+   const auto vectors = vectorMessages();
+   REQUIRE(vectors.size() == 2);
+   CHECK(sink->messages[0] == vectors[0]);
+   {
+      // No events at all is a message too
+      std::vector<char> none;
+      auto              size = eventsOfBlockHeader(none, 5, 6, 7, {});
+      CHECK(none.size() == size);
+      CHECK(none == vectors[1]);
+      CHECK(none == psio::to_pssz(EventSocketMessage{EventsOfBlock{5, 6, {}, 7}}));
+   }
+
    // And it reads back as one
    REQUIRE(psio::validate_strict<EventSocketMessage>(psio::pssz{}, sink->messages[0]).ok());
    auto message = psio::from_pssz<EventSocketMessage>(sink->messages[0]);
    auto events  = std::get<EventsOfBlock>(message);
    CHECK(events.block == 1234);
    CHECK(events.sub == 17);
+   CHECK(events.time == 1766102400);
    REQUIRE(events.events.size() == 3);
    CHECK(text(events.events[2].decode()).size() == 300);
 
@@ -1798,6 +1847,8 @@ TEST_CASE("hub: a block reaches its subscribers a transaction at a time", "[uiev
    {
       auto block      = hub->open();
       block->blockNum = num;
+      // (a time that says which block it is of)
+      block->time     = 1000 + num;
       block->previous = previous;
       return block;
    };
@@ -1842,6 +1893,10 @@ TEST_CASE("hub: a block reaches its subscribers a transaction at a time", "[uiev
    transaction(*block, "t1");
    run();
    CHECK(texts(*a) == Texts{"11:t1"});
+   // With the block's time, which the block has from its start
+   // (gofractally/psibase#2659)
+   REQUIRE(a->received.size() == 1);
+   CHECK(a->received[0].time == 1011);
    // Nothing new: nothing is published
    {
       const auto before = hub->ring().published();

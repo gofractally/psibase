@@ -722,8 +722,19 @@ impl Host {
                             .find(|(part, _)| query.contains(part.as_str()))
                             .map(|(_, answer)| answer.clone().into_bytes())
                             .unwrap_or_else(|| {
-                                br#"{"errors":[{"message":"only a member of the account may see it"}]}"#
-                                    .to_vec()
+                                // (What the service answers a person it
+                                // shows nothing of the thing: it refuses
+                                // the thing in its sentence for that, and
+                                // answers how the person stands to it,
+                                // which it never refuses.)
+                                if query.contains("proposalStanding(") {
+                                    br#"{"data":{"proposalStanding":"not-member"}}"#.to_vec()
+                                } else if query.contains("standing(") {
+                                    br#"{"data":{"standing":"not-member"}}"#.to_vec()
+                                } else {
+                                    br#"{"errors":[{"message":"not authorized: only a member of the account"}]}"#
+                                        .to_vec()
+                                }
                             });
                         self.queries.push(query);
                         psio::to_pssz(&answer)
@@ -759,11 +770,13 @@ impl Host {
                                     block,
                                     answer: Some(self.answer(&query).into_bytes()),
                                     events: vec![],
+                                    time: None,
                                 },
                                 Update {
                                     block: block + 1,
                                     answer: None,
                                     events: vec![],
+                                    time: None,
                                 },
                             ] {
                                 broker::reply(
@@ -850,6 +863,7 @@ impl Host {
             block: self.node.block,
             answer: Some(self.answer(&query).into_bytes()),
             events: vec![],
+            time: None,
         });
     }
 
@@ -860,6 +874,7 @@ impl Host {
             block: self.node.block,
             answer: None,
             events,
+            time: None,
         });
     }
 

@@ -320,6 +320,8 @@ pub struct Node {
     pub work: NodeWork,
     /// The number of WebSockets last given to the health counters.
     websockets_told: Cell<usize>,
+    /// One immutable revision shared by all observers of signed deployments.
+    pub(crate) deployment_feed: RefCell<crate::deployment::Feed>,
     pub system: Rc<SystemContext>,
     pub sockets: Rc<Sockets>,
     pub writer: WriterPtr,
@@ -495,6 +497,7 @@ impl Node {
         let node = Rc::new_cyclic(|this| Node {
             work: NodeWork::default(),
             websockets_told: Cell::new(usize::MAX),
+            deployment_feed: RefCell::default(),
             system,
             sockets,
             writer,
@@ -608,6 +611,7 @@ impl Node {
         let node = Rc::new_cyclic(|this| Node {
             work: NodeWork::default(),
             websockets_told: Cell::new(usize::MAX),
+            deployment_feed: RefCell::default(),
             system,
             sockets,
             writer,
@@ -1162,10 +1166,12 @@ impl Node {
         }
     }
 
-    /// For the health record: the number of WebSockets, written when it
-    /// changed.
+    /// Run once per node turn. Only a new publication wakes the deployment
+    /// subscribers. For health, report changes in the number of WebSockets.
     fn tell_websockets(&self) {
-        let open = self.websockets.borrow().len();
+        let mut feed = self.deployment_feed.borrow_mut();
+        feed.published(self);
+        let open = self.websockets.borrow().len() + feed.len();
         if self.websockets_told.replace(open) != open {
             psinode_native::health::counters::node().set_websockets(open);
         }
@@ -1446,6 +1452,7 @@ impl Node {
         if let Some(pool) = pool {
             pool.stop();
         }
+        self.deployment_feed.borrow_mut().close();
         self.websockets.borrow_mut().clear();
         self.clients.borrow_mut().clear();
         self.pending_clients.borrow_mut().clear();

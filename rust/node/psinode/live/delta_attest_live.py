@@ -191,7 +191,13 @@ class Live(delta_join_live.Live):
         with open(os.path.join(node.dir, 'config')) as f:
             raws = re.findall(r'^key\s*=.*?rawData[\\"]+:[\\"]+([0-9A-Fa-f]+)', f.read(), re.M)
         key = psinode.PrivateKey(bytes.fromhex(raws[-1]))
-        key.claim = lambda: {'service': claim['service'], 'rawData': bytes.fromhex(claim['rawData'])}
+        # A transaction signed with this key claims the key's bytes AS THE
+        # NODE GAVE THEM, checked by the service the node named. (The signer
+        # asks a key for exactly these two, and reads the id of that
+        # service's code from the node when it signs: psinode.key_claim.)
+        public = bytes.fromhex(claim['rawData'])
+        key.spki_der = lambda: public
+        key.verifier = claim['service']
         self.signers[claim['rawData']] = key
         return claim
 

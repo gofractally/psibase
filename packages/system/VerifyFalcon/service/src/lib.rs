@@ -6,7 +6,7 @@
 //! signatures may stop verifying when the standard is published.
 //!
 //! A claim is the 897-byte verifying key and a proof is the 666-byte
-//! signature over the transaction id as the message, with no pre-hashing
+//! signature over the signed hash as the message, with no pre-hashing
 //! and the empty context. Every rule is in `verify_falcon_core`, which also
 //! says what "FN-DSA" means while there is no standard; this is the
 //! service's entry and nothing else.
@@ -17,10 +17,12 @@ pub mod service {
     use psibase::*;
 
     #[action]
-    fn verifySys(transactionHash: Checksum256, claim: Claim, proof: Vec<u8>) {
+    fn verifySys(transactionHash: Checksum256, claim: Claim, proof: Vec<u8>) -> bool {
         if let Err(why) = verify_falcon_core::verify(&claim.rawData, &transactionHash, &proof) {
             abort_message(why.text())
         }
+        // What the node asks of a claim's code: exactly `true`
+        true
     }
 }
 

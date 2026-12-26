@@ -1616,7 +1616,7 @@ fn seven_hops_succeed_eight_hops_fail_and_route_replays_on_fresh_chain() {
 #[test]
 fn signed_transactions_require_the_senders_key_and_valid_signature() {
     use p256::{
-        ecdsa::{signature::Signer, Signature, SigningKey},
+        ecdsa::{signature::hazmat::PrehashSigner, Signature, SigningKey},
         pkcs8::EncodePublicKey,
     };
     let f = Fixture::new();
@@ -1641,15 +1641,21 @@ fn signed_transactions_require_the_senders_key_and_valid_signature() {
             services::accounts::Wrapper::pack_from(user).setAuthServ(services::auth_sig::SERVICE),
         ]);
     }
+    // One claim, for the key `claim`, and the signature of `signer`. The
+    // claim names the code that checks the key by the id of that code, read
+    // from the chain (never the checker account's number); the header
+    // states the budget for one check by the verifier of the key's type (a
+    // need goes by the type of a key, never by an id); and the key signs
+    // the hash over the id of the block the header names and the
+    // transaction's id.
     let sign = |actions: Vec<Action>, claim: &SigningKey, signer: &SigningKey| {
         let mut signed = f.signed_transaction(actions);
         let mut tx = signed.transaction.decode().unwrap();
-        tx.claims = vec![Claim {
-            service: psibase::verifier_for(&public(claim)).unwrap(),
-            rawData: public(claim).into(),
-        }];
+        tx.claims = vec![f.chain.key_claim(&public(claim))];
+        let verifier = psibase::verifier_for(&public(claim)).expect("a key of a known type");
+        tx.tapos.claimBudget = f.chain.signature_budget(&[verifier]);
         let bytes = psio::to_pssz(&tx);
-        let sig: Signature = signer.sign(&bytes);
+        let sig: Signature = signer.sign_prehash(&f.chain.signed_hash(&bytes)).unwrap();
         // The verifiers only accept the low-S form.
         let sig = sig.normalize_s().unwrap_or(sig);
         signed.transaction = psio::pssz::Nested::unchecked(bytes);

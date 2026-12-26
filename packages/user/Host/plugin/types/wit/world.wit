@@ -59,11 +59,26 @@ interface types {
     type pem = string;
 
     /// The claim is something that the submitter of a transaction claims to
-    /// know (e.g. a public key) and includes the service that can verify the
-    /// claim.
+    /// know (e.g. a public key) and names the code that checks a proof of
+    /// it.
     record claim {
-        /// The name of the service used to verify the claim is valid
-        verify-service: string,
+        /// The id of the code that checks a proof of the claim: EXACTLY 8
+        /// BYTES, the first 8 of that code's hash, in order
+        /// (gofractally/psibase#3275). It is not an account and not text.
+        ///
+        /// Whoever makes the record has READ these bytes; nobody works
+        /// them out from a checker account's name. For a key an auth
+        /// service has stored: the id stored with that key in the
+        /// account's record. For any other key (a credential's, a
+        /// recovery key, a key proven for the first time): the id the
+        /// chain gives for the key type's checker at that moment
+        /// (`GET /common/checkers`). For a proof an app attaches with a
+        /// checker of its own: the host writes it, from the code of the
+        /// account the app's plugin named.
+        ///
+        /// The transact plugins refuse a `checker` of any other length
+        /// and put the 8 bytes into the transaction as they are.
+        checker: list<u8>,
         /// The raw claim data (typically the DER-encoded public key
         /// whose matching private key produces the proof)
         raw-data: list<u8>,

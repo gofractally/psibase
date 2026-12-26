@@ -1,7 +1,9 @@
 #pragma once
 
 // An app's site, kept in the Files app (the `ipfs` service) as the folder
-// `site` of the app account's files (gofractally/psibase#2443). The C++ twin
+// `site` of the app account's files (gofractally/psibase#2443), and
+// published as the folder the account's code entry names
+// (gofractally/psibase#3374). The C++ twin
 // of rust/psibase/src/site_files.rs and of the part of the Files format
 // (packages/user/Ipfs/core, FORMAT.md; the IPFS profile unixfs-v1-2025) that
 // it needs: a file's chunks and
@@ -10,7 +12,10 @@
 //
 // A package whose service says `site-store = "files"` carries its pages
 // under `site/<account>/` in its archive. PackagedService::storeSite makes
-// the actions that put them on a chain that is being booted.
+// the actions that put them on a chain that is being booted, the last of
+// each site being THE SWITCH (SitePlan::switchActions): the path, the
+// app's own code entry and the file store's follow, which publish nothing
+// apart and so are one transaction's.
 
 #include <psibase/AccountNumber.hpp>
 #include <psibase/block.hpp>
@@ -44,6 +49,10 @@ namespace psibase::site_files
    inline constexpr std::uint8_t siteTier = replicated;
    // The folder of an app account's files that is its site.
    inline constexpr std::string_view sitePath = "/site";
+   // The kind of the code entry that names an account's pages: its hash is
+   // the digest of the folder's content id (SITE_KIND in
+   // rust/psibase/src/native_tables.rs).
+   inline constexpr std::uint8_t siteKind = 1;
 
    // A content id: CIDv1, sha2-256, of a chunk (raw) or of a node (dag-pb).
    struct Cid
@@ -142,9 +151,31 @@ namespace psibase::site_files
       // `files`: (path within the site, bytes); a path is `/index.html`.
       SitePlan(AccountNumber account, std::vector<std::pair<std::string, std::vector<char>>> files);
 
+      // THE SWITCH: this folder becomes the app's site. ONE GROUP, which a
+      // transaction must not split: a reader of any block sees the site as
+      // it was or as it is. The twin of SitePlan::switch_actions in
+      // rust/psibase/src/site_files.rs, for the app as its own uploader:
+      // - ipfs.setPath("/site", id): the folder is kept in the app's files;
+      // - then what publishes it (publishActions): the app's own code
+      //   entry, and the file store's follow LAST.
+      // Sent apart they publish nothing: the store serves an account's
+      // pages only while what it holds as published is what the entry
+      // names.
+      std::vector<Action> switchActions() const;
+
       // Everything, in order, sent by the app's account: the chunks (at
-      // most two in an action), the file trees, the folders, and then
-      // setPath("/site", id). What a boot or a test chain sends.
-      void actions(std::vector<Action>& out) const;
+      // most two in an action), the file trees, the folders, and then the
+      // switch. What a boot or a test chain sends (the twin of
+      // PackagedService::store_site without an uploader in
+      // rust/psibase/src/package.rs). The answer is how many actions at
+      // the end of `out` are the switch: they stay in one transaction.
+      std::size_t actions(std::vector<Action>& out) const;
    };
+
+   // What PUBLISHES the folder `id` as `account`'s pages, once the file
+   // store has it whole (the twin of publish_actions in
+   // rust/psibase/src/site_files.rs): the account's own
+   // setcode.setEntry(account, siteKind, the digest of id), then
+   // ipfs.followEntry(account), in this order and in one transaction.
+   std::vector<Action> publishActions(AccountNumber account, const Cid& id);
 }  // namespace psibase::site_files

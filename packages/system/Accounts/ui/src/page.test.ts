@@ -7,8 +7,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { Asking } from "./hooks";
-import { AUTH_SERVICES, type DummyOptions, always, makeDummy, question, sampleWorld } from "./hooks-dummy";
+import type { Asking, AskingPages } from "./hooks";
+import { AUTH_SERVICES, type DummyOptions, always, makeDummy, noPagesNote, noPagesQuestion, pagesAlways, pagesNote, pagesQuestion, question, sampleWorld } from "./hooks-dummy";
 import { SPEC, markWords, specMarkdown, specOf, under } from "./spec-status";
 import { buildView, mark, markAlways } from "./spec-view";
 import { placeAddress, placeEvent, placeNamed, placeOfPath } from "./place";
@@ -167,8 +167,8 @@ describe("the path and the tabs", () => {
         dummy.say({ silent: false });
         await page.idle();
         expect(at("request")).toBeNull();
-        expect([...dummy.watched].sort()).toEqual(["profile bob42", "requests", "services bob42", "slots bob42", "trusted"]);
-        expect(dummy.open().sort()).toEqual(["profile bob42", "requests", "services bob42", "slots bob42", "trusted"]);
+        expect([...dummy.watched].sort()).toEqual(["pageRequests", "profile bob42", "requests", "services bob42", "slots bob42", "trusted", "trustedPages"]);
+        expect(dummy.open().sort()).toEqual(["pageRequests", "profile bob42", "requests", "services bob42", "slots bob42", "trusted", "trustedPages"]);
     });
 });
 
@@ -197,10 +197,12 @@ describe("another app asks", () => {
         expect(at("services")).toBeNull();
         expect(words("details")).toContain("2.0 KB (2048 bytes)");
         expect((at("details") as HTMLDetailsElement).open).toBe(false);
-        // Which hash a request shows: the chain's, of the code as it is stored; no file's.
+        // Which hash a request shows: the chain's, of the code as it is stored; no file's. The size is what the app
+        // STATED for the code, and is named so (the plugin's terminal view says the same: cli-view model.rs): nothing
+        // here checked it, and nothing here says the code is a program.
         const rows = [...at("details")!.querySelectorAll("dt")].map((name) => [name.textContent, name.nextElementSibling!.textContent]);
         expect(rows.slice(1)).toEqual([
-            ["Size of the new program", "2.0 KB (2048 bytes)"],
+            ["Size stated for the code", "2.0 KB (2048 bytes)"],
             ["Code hash (SHA-256 of the stored code)", Array(16).fill("abab").join(" ")],
         ]);
     });
@@ -266,6 +268,207 @@ describe("another app asks", () => {
         dummy.answerRequest = answerRequest;
         await press("request-allow");
         expect(at("request")).toBeNull();
+    });
+});
+
+/** A folder's id, as the plugin's row carries it (the page shows the text it is handed). */
+const FOLDER_ID = "bafybeiarceirceirceirceirceirceirceirceirceirceirceirceirce";
+/** A request to publish an account's pages, in the plugin's words. */
+const pagesRequest = (id: string, app: string, account: string, askedAt = 1_780_000_000): AskingPages => ({
+    id,
+    app,
+    account,
+    question: pagesQuestion(app, account),
+    note: pagesNote(account),
+    always: pagesAlways(app, account),
+    folderId: FOLDER_ID,
+    askedAt,
+});
+/** A request to take an account's pages down: the plugin has no "always" for it, and it names no folder. */
+const takeDown = (id: string, app: string, account: string, askedAt = 1_780_000_000): AskingPages => ({ id, app, account, question: noPagesQuestion(app, account), note: noPagesNote(account), always: "", folderId: "", askedAt });
+/** The names of what Details lists. */
+const detailNames = () => [...at("details")!.querySelectorAll("dt")].map((name) => name.textContent);
+
+// One thing is held by each test, so that a fault shows at its own line.
+describe("another app asks about an account's pages", () => {
+    it("the question, the line under it and the box are the plugin's words, and it is the one thing on the page", async () => {
+        await open({ user: "alice1", pageRequests: [pagesRequest("p1", "shop", "alice1")] });
+        expect([words("request-question"), words("request-does"), at("request-always")!.parentElement!.textContent, primaries(), document.querySelector('[role="tab"]')]).toEqual([
+            "Allow shop to publish the pages of alice1?",
+            "Everyone who opens alice1 gets these pages.",
+            "Always trust shop to publish the pages of alice1",
+            ["request-allow"],
+            null,
+        ]);
+    });
+
+    it("its Details say when it was asked and the folder's id as the plugin's row carries it, and nothing of a program", async () => {
+        await open({ user: "alice1", pageRequests: [pagesRequest("p1", "shop", "alice1")] });
+        expect([...at("details")!.querySelectorAll("dt")].map((name) => [name.textContent, name.nextElementSibling!.textContent])).toEqual([
+            ["Asked", day(1_780_000_000)],
+            ["Folder id", FOLDER_ID],
+        ]);
+    });
+
+    it("a request to take pages down has the plugin's question and line, and no box to remember it by", async () => {
+        await open({ user: "alice1", pageRequests: [takeDown("p1", "shop", "alice1")] });
+        expect([words("request-question"), words("request-does"), at("request-always")]).toEqual(["Allow shop to take down the pages of alice1?", "alice1 will have no pages.", null]);
+    });
+
+    it("a request to take pages down names no folder", async () => {
+        await open({ user: "alice1", pageRequests: [takeDown("p1", "shop", "alice1")] });
+        expect(detailNames()).toEqual(["Asked"]);
+    });
+
+    it("a box ticked for another request is not said for a request that has no box", async () => {
+        const { dummy, press, page } = await open({ user: "alice1", requests: [request("r1", "shop", "alice1")], pageRequests: [takeDown("p1", "market", "alice1", 1_780_000_500)] });
+        at("request-always")!.click();
+        dummy.present("p1");
+        await page.idle();
+        await press("request-allow");
+        expect(dummy.did).toEqual(["answer p1 allow"]);
+    });
+
+    it("requests of both kinds wait together: the oldest is shown first, and the rest are counted together", async () => {
+        await open({ user: "alice1", requests: [request("r1", "shop", "alice1")], pageRequests: [pagesRequest("p1", "market", "alice1", 1_779_999_000)] });
+        expect([words("request-question"), words("request-more")]).toEqual(["Allow market to publish the pages of alice1?", "1 more request waits after this one."]);
+    });
+
+    it("Allow with the box ticked: the app is trusted to publish, in a list of its own, and is not among the apps trusted with the program", async () => {
+        const { dummy, press } = await open({ user: "alice1", pageRequests: [pagesRequest("p1", "shop", "alice1")] });
+        at("request-always")!.click();
+        await press("request-allow");
+        expect([dummy.did, all("trusted-pages-row").map((row) => row.dataset.app), all("trusted-row").length, at("request")]).toEqual([["answer p1 allow always"], ["shop"], 0, null]);
+    });
+
+    it("an answer that was taken leaves the question on the page, not to be pressed again, until the watch says it is gone", async () => {
+        const { dummy, press, page } = await open({ user: "alice1", pageRequests: [pagesRequest("p1", "shop", "alice1")] });
+        dummy.say({ silent: true });
+        await press("request-allow");
+        const taken = [words("request-question"), (at("request-allow") as HTMLButtonElement).disabled];
+        dummy.say({ silent: false });
+        await page.idle();
+        expect([taken, at("request")]).toEqual([["Allow shop to publish the pages of alice1?", true], null]);
+    });
+
+    it("what the list of requests about a program says does not give a taken answer about pages back to be pressed", async () => {
+        const dummy = makeDummy({ user: "alice1", pageRequests: [pagesRequest("p1", "shop", "alice1")] });
+        let push: Parameters<typeof dummy.watchRequests>[0] = () => {};
+        dummy.watchRequests = (onItem) => {
+            push = onItem;
+            return () => {};
+        };
+        const page = mount(document.getElementById("page")!, dummy, "services");
+        await page.idle();
+        dummy.say({ silent: true });
+        at("request-allow")!.click();
+        await page.idle();
+        push({ pending: false, followed: true, data: [] });
+        expect((at("request-allow") as HTMLButtonElement).disabled).toBe(true);
+    });
+
+    it("a watch of the requests about pages that failed says why on the question", async () => {
+        const { dummy, page } = await open({ user: "alice1", pageRequests: [pagesRequest("p1", "shop", "alice1")] });
+        dummy.fail("pageRequests", "It could not be read.");
+        await page.idle();
+        expect(all("live-error", at("request")!).map((note) => note.textContent)).toEqual(["It could not be read."]);
+    });
+
+    it("another account signs in: the request about the pages of the one before is not shown, not for a moment", async () => {
+        const { dummy } = await open({ user: "alice1", pageRequests: [pagesRequest("p1", "shop", "alice1")] });
+        dummy.say({ silent: true });
+        dummy.signIn("bob42");
+        expect(at("request")).toBeNull();
+    });
+});
+
+describe("the apps trusted to publish pages", () => {
+    const trustedPages = [
+        { account: "alice1", app: "shop", kind: 9, since: 1_779_000_000 },
+        { account: "acme24", app: "market", kind: 9, since: 1_779_100_000 },
+    ];
+
+    it("are no list at all while there is none", async () => {
+        await open({ user: "alice1" });
+        expect([at("trusted-pages"), words("trusted-empty")]).toEqual([null, "No app is trusted."]);
+    });
+
+    it("are a list of their own, each with the account it is trusted for and since when", async () => {
+        await open({ user: "alice1", trustedPages });
+        expect([at("trusted-pages")!.querySelector("h2")!.textContent, all("trusted-pages-row").map((row) => row.textContent), all("trusted-row").length]).toEqual([
+            "Apps you always trust to publish pages",
+            [`@shopfor @alice1, since ${day(1_779_000_000)}Remove`, `@marketfor @acme24, since ${day(1_779_100_000)}Remove`],
+            0,
+        ]);
+    });
+
+    it("Remove takes that one back with the kind its row carries, and no other, nor a trust with the program", async () => {
+        const { dummy, page } = await open({ user: "alice1", trusted: [{ account: "acme24", app: "market", since: 1_779_000_000 }], trustedPages });
+        all("trusted-pages-remove")[1].click();
+        await page.idle();
+        expect([dummy.did, all("trusted-pages-row").map((row) => row.dataset.app), all("trusted-row").map((row) => row.dataset.app)]).toEqual([["distrust-entry acme24 market 9"], ["shop"], ["market"]]);
+    });
+
+    it("Remove takes nothing off the list by itself: the row stays, its Remove taken, until the watch says it is gone", async () => {
+        const { dummy, press, page } = await open({ user: "alice1", trustedPages: [trustedPages[0]] });
+        dummy.say({ silent: true });
+        await press("trusted-pages-remove");
+        const taken = [all("trusted-pages-row").length, (at("trusted-pages-remove") as HTMLButtonElement).disabled];
+        dummy.say({ silent: false });
+        await page.idle();
+        expect([taken, at("trusted-pages")]).toEqual([[1, true], null]);
+    });
+
+    it("what the list of apps trusted with the program says does not give a taken Remove back to be pressed", async () => {
+        const dummy = makeDummy({ user: "alice1", trustedPages: [trustedPages[0]] });
+        let push: Parameters<typeof dummy.watchTrusted>[0] = () => {};
+        dummy.watchTrusted = (onItem) => {
+            push = onItem;
+            return () => {};
+        };
+        const page = mount(document.getElementById("page")!, dummy, "services");
+        await page.idle();
+        dummy.say({ silent: true });
+        at("trusted-pages-remove")!.click();
+        await page.idle();
+        push({ pending: false, followed: true, data: [] });
+        expect((at("trusted-pages-remove") as HTMLButtonElement).disabled).toBe(true);
+    });
+
+    it("a Remove that failed says why under that list, and can be pressed again", async () => {
+        const { press } = await open({ user: "alice1", trustedPages: [trustedPages[0]], fails: (did) => (did.startsWith("distrust-entry") ? "It could not be taken back." : null) });
+        await press("trusted-pages-remove");
+        expect([words("trusted-pages-note"), (at("trusted-pages-remove") as HTMLButtonElement).disabled, at("trusted-note")]).toEqual(["It could not be taken back.", false, null]);
+    });
+
+    it("a watch of them that failed says why on the Services tab", async () => {
+        const { dummy, page } = await open({ user: "alice1" });
+        dummy.fail("trustedPages", "It could not be read.");
+        await page.idle();
+        expect(all("live-error").map((note) => note.textContent)).toEqual(["It could not be read."]);
+    });
+
+    it("another account signs in: the trusts of the one before are not shown, not for a moment", async () => {
+        const { dummy } = await open({ user: "alice1", trustedPages: [trustedPages[0]] });
+        dummy.say({ silent: true });
+        dummy.signIn("bob42");
+        expect(at("trusted-pages")).toBeNull();
+    });
+
+    it("the live page answers a request about pages and takes a trust to publish back by the plugin's calls, with the row's own kind", async () => {
+        const { hooks: live } = await import("./hooks-live");
+        const page = mount(document.getElementById("page")!, live, "services");
+        await page.idle();
+        liveQuery("trusted-pages").onItem({ block: 0, pending: false, followed: true, answer: fixture("trusted-pages.one.answer") });
+        await page.idle();
+        at("trusted-pages-remove")!.click();
+        await page.idle();
+        liveQuery("page-requests").onItem({ block: 0, pending: false, followed: true, answer: fixture("page-requests.two.answer") });
+        await page.idle();
+        at("request-allow")!.click();
+        await page.idle();
+        page.stop();
+        expect(inHome.called).toEqual(['distrust_entry {"account":"alice","app":"workshop","kind":1}', 'answer_request {"id":"p1","allow":true,"always":false}']);
     });
 });
 
@@ -362,11 +565,11 @@ describe("what is shown is what the watches say", () => {
         const { hooks: live } = await import("./hooks-live");
         for (const hooks of [live, makeDummy()] as object[]) {
             for (const gone of ["profile", "slots", "services", "authServices", "person", "requests", "pendingRequest", "trusted", "onChange"]) expect(gone in hooks, gone).toBe(false);
-            for (const watch of ["watchProfile", "watchSlots", "watchServices", "watchAuthServices", "watchPerson", "watchRequests", "watchTrusted"]) expect(typeof (hooks as Record<string, unknown>)[watch], watch).toBe("function");
+            for (const watch of ["watchProfile", "watchSlots", "watchServices", "watchAuthServices", "watchPerson", "watchRequests", "watchTrusted", "watchPageRequests", "watchTrustedPages"]) expect(typeof (hooks as Record<string, unknown>)[watch], watch).toBe("function");
         }
         // And the page's module of the plugin names no method that reads, and listens for no event.
         const plugin_ = fs.readFileSync(path.resolve(__dirname, "plugin-live.ts"), "utf8");
-        expect(plugin_.match(/^ {4}(\w+): \{ args:/gm)).toEqual(["    answer_request: { args:", "    distrust: { args:"]);
+        expect(plugin_.match(/^ {4}(\w+): \{ args:/gm)).toEqual(["    answer_request: { args:", "    distrust: { args:", "    distrust_entry: { args:"]);
         for (const file of ["plugin-live.ts", "hooks-live.ts", "page.ts"]) expect(fs.readFileSync(path.resolve(__dirname, file), "utf8")).not.toMatch(/requests_changed|trust_changed|setInterval|setTimeout|\.on\(/);
     });
 });
@@ -483,7 +686,7 @@ describe("the Profile tab", () => {
         expect(dummy.watched).toContain("profile teaparty3");
         expect(dummy.watched).toContain("slots teaparty3");
         // The account that was shown is watched no more; the person's own decisions still are.
-        expect(dummy.open().sort()).toEqual(["profile teaparty3", "requests", "services teaparty3", "slots teaparty3", "trusted"]);
+        expect(dummy.open().sort()).toEqual(["pageRequests", "profile teaparty3", "requests", "services teaparty3", "slots teaparty3", "trusted", "trustedPages"]);
         expect(words("related-empty")).toBe("None.");
         expect(words("viewing")).toContain("You are signed in as @alice1.");
         await press("back");
@@ -830,6 +1033,25 @@ describe("the Keys panel (the mock's sample of what the service draws)", () => {
         expect(KEY_FORMATS.map((format) => format.name)).toEqual(expect.arrayContaining(["k1", "r1"]));
     });
 
+    it("takes the checker account of each format the one table has from that table (common-lib verifier.ts: the default for the key's type) and writes none of those itself: where the table names another account the panel offers that one; the two formats no table has keep the account written here", async () => {
+        const table = "../../../../user/CommonApi/common/packages/common-lib/src/verifier.ts";
+        vi.resetModules();
+        vi.doMock(table, () => ({ verifierForKeyType: (type: string) => `verify-new-${type}` }));
+        try {
+            const fresh = await import("./panels-mock");
+            expect(fresh.KEY_FORMATS.map((format) => [format.id, format.verifier])).toEqual([
+                ["k1", "verify-new-secp256k1"],
+                ["r1", "verify-new-secp256r1"],
+                ["p384", "verify-new-secp384r1"],
+                ["mldsa", "verify-mld"],
+                ["falcon", "verify-fn5"],
+            ]);
+        } finally {
+            vi.doUnmock(table);
+            vi.resetModules();
+        }
+    });
+
     it("marks the format the key has now, and that one only", () => {
         for (const slot of ["owner", "manager"] as const) {
             const key = body(slot).querySelector<HTMLElement>("[data-key]")!;
@@ -1137,7 +1359,7 @@ describe("every screen", () => {
 });
 
 describe("the build status (the mock's, for the builder)", () => {
-    const HOOKS_EXTRA = ["did", "watched", "open", "say", "fail", "appAsks", "present", "signIn"];
+    const HOOKS_EXTRA = ["did", "watched", "open", "say", "fail", "appAsks", "appPublishes", "appTakesDown", "present", "signIn"];
     /** Every item the page names, over every screen and state the mock can show. */
     const drawn = async () => {
         const ids = new Set<string>();

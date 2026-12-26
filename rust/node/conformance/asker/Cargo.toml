@@ -1,0 +1,28 @@
+# A service that has claims checked (doc/consensus/claims-build.md, 3.5),
+# written with the Rust SDK: the stand-in for a sign-in. It asks
+# through the library's one function for that (`psibase::checker_accepts`)
+# and returns the library's answer. The node's test
+# (psinode-native/tests/system_services.rs) asks it about codes that answer
+# in every way a code can.
+[package]
+name = "asker-service"
+version = "0.29.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+psio = { path = "../../../../external/psio/rust/psio" }
+psibase = { path = "../../../psibase", version = "0.29.0" }
+psibase_service = { path = "../../../psibase_service", version = "0.29.0" }
+psibase_macros = { path = "../../../psibase_macros", version = "0.29.0" }
+serde = { version = "1.0.208", features = ["derive"] }
+async-graphql = "=7.0.17"
+
+[workspace]
+
+[profile.release]
+opt-level = "s"
+panic = "abort"
+lto = true
+strip = true
+codegen-units = 1

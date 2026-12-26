@@ -1150,6 +1150,25 @@ fn disk_invariant_delta(label: &str, chain: &psibase::Chain) -> i128 {
 #[psibase::test_case(packages("VirtualServer", "StagedTx"))]
 fn disk_accounting_invariant(chain: psibase::Chain) -> Result<(), psibase::Error> {
     chain.finish_block();
+    // Both forms of key of the deployment tree are the node's own rows,
+    // whether or not the tester that runs this keeps the tree (the tester
+    // written in C++ does not yet). The code rows stay billable.
+    assert!(crate::is_node_own_row(&psio::to_key(
+        &psibase::recent_block_key(3)
+    )));
+    assert!(crate::is_node_own_row(&psio::to_key(&(
+        psibase::DEPLOYMENT_TABLE,
+        0u8
+    ))));
+    assert!(crate::is_node_own_row(&psio::to_key(&(
+        psibase::DEPLOYMENT_TABLE,
+        1u8,
+        64u8,
+        1u64
+    ))));
+    assert!(!crate::is_node_own_row(&psio::to_key(&psibase::code_key(
+        account!("vrfy-svc")
+    ))));
     let after_boot = check_disk_invariant("after boot", &chain);
 
     // Test a few actions that exercise edge-case paths in database writes, namely those
@@ -1175,7 +1194,43 @@ fn disk_accounting_invariant(chain: psibase::Chain) -> Result<(), psibase::Error
         psibase::CodeRow::IS_VERIFY,
     )?;
     chain.finish_block();
-    let after_isverify = check_disk_invariant("after isVerify service", &chain);
+    // THE CODE'S ROW IS COUNTED BY MORE THAN ITS BYTES
+    // (doc/consensus/storage-billing.md, "A row of stored code"). By the
+    // owner's rule the transaction that stores code is counted 4 times
+    // what the code inflates to, where that is more than the row's own
+    // length (the compiled form a node keeps is about that); the scan
+    // counts the bytes that are stored. (Counted, and here paid by nobody:
+    // billing is not enabled in this test, so the count goes on the curve
+    // as bytes nobody paid for.) So "consumed" stands above the scan
+    // by exactly the difference of the two figures for the row this upload
+    // wrote, which is read here from the row itself: the exact figure, so a
+    // row that is counted otherwise fails this. (And it stays above for
+    // good: a code row that is removed later is never counted as removed,
+    // so "consumed" keeps all that was counted for it while the scan loses
+    // the row.) The binding of the code's id (native table 31) is the
+    // node's own row and is outside both sides, as the record of recent
+    // blocks is that every block here adds to (`NODE_OWN_NATIVE_TABLES`).
+    let code_over = {
+        let service: psibase::CodeRow = chain
+            .kv_get(DbId::Native, &psibase::code_key(account!("vrfy-svc")))
+            .unwrap()
+            .expect("the service's code row");
+        let key = psio::to_key(&psibase::code_by_hash_key(
+            &service.codeHash,
+            service.vmType,
+            service.vmVersion,
+        ));
+        let stored = chain
+            .kv_get_bytes(DbId::Native, &key)
+            .expect("the row of the service's code");
+        let row: psibase::CodeByHashRow = psio::from_pssz(&stored).expect("a code row");
+        let cost = |value: u64| psibase::storage_cost(key.len() as u64, value) as i128;
+        let length = stored.len() as u64;
+        cost(length.max(4 * u64::from(row.inflatedSize))) - cost(length)
+    };
+    let isverify_delta = disk_invariant_delta("after isVerify service", &chain);
+    println!("the curve holds {} more than the code's row is long (it is counted {code_over} over its bytes)", -isverify_delta);
+    let after_isverify = code_over > 0 && isverify_delta == -code_over;
 
     // The status row is also written by the producer service when the producer set is changed
     let producers = psibase::services::producers::SERVICE;
@@ -1214,7 +1269,7 @@ fn disk_accounting_invariant(chain: psibase::Chain) -> Result<(), psibase::Error
         cost(written.len()) - cost(psio::to_pssz(&row).len())
     };
     chain.finish_block();
-    // THE ONE PLACE THE CURVE AND THE STORE COME APART
+    // THE OTHER PLACE THE CURVE AND THE STORE COME APART
     // (gofractally/psibase#2437). The status row is the node's own and
     // is outside "consumed" on both sides (`NODE_OWN_NATIVE_TABLES`);
     // but the producers' service writes it too, with the pending
@@ -1224,10 +1279,11 @@ fn disk_accounting_invariant(chain: psibase::Chain) -> Result<(), psibase::Error
     // it off when the node shrinks the row again without a count.
     // (`skipBilling`, which hid that one write, is gone with the notices
     // it skipped.) So "consumed" is over the scan by exactly that
-    // growth, for each change of the producers.
+    // growth, for each change of the producers: here beside what the
+    // code's row above is counted over its bytes, which is still there.
     let producers_delta = disk_invariant_delta("after producer change", &chain);
-    println!("the curve holds {} bytes of the status row's growth (the producers' write grew it by {status_grew})", -producers_delta);
-    let after_producers = status_grew > 0 && producers_delta == -status_grew;
+    println!("the curve holds {} bytes of the status row's growth (the producers' write grew it by {status_grew})", -producers_delta - code_over);
+    let after_producers = status_grew > 0 && producers_delta == -(code_over + status_grew);
 
     // Verify invariant holds
     if !after_boot {
@@ -1331,13 +1387,16 @@ fn invites(chain: psibase::Chain) -> Result<(), psibase::Error> {
             ))
             .into(),
         }],
-        claims: vec![Claim {
-            service: psibase::verifier_for(&inv_pubkey_der).unwrap(),
-            rawData: inv_pubkey_der.clone().into(),
-        }],
+        // The claim names the code that checks the invite's key by the id
+        // of that code, read from the chain: never the checker account's
+        // number
+        claims: vec![chain.key_claim(&inv_pubkey_der)],
     };
     chain.fill_tapos(&mut trx, 2);
-    trx.tapos.claimBudget = chain.signature_budget(1);
+    // (No need goes by the id the claim names: the budget is for the
+    // verifier of the key's type.)
+    let verifier = psibase::verifier_for(&inv_pubkey_der).unwrap();
+    trx.tapos.claimBudget = chain.signature_budget(&[verifier]);
     let tx_packed = psio::to_pssz(&trx);
     let signing_key =
         SigningKey::from_pkcs8_pem(&private_key).map_err(|e| psibase::Error::new(e))?;

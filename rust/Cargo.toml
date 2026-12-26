@@ -10,6 +10,7 @@ members = [
     "psibase-cli",
     "psibase_code",
     "psibase_code_c",
+    "psibase_checker_list",
     "psibase_macros",
     "psibase_plugin",
     "psibase_client_plugin",
@@ -81,6 +82,7 @@ serde-aux = "4.5"
 psibase = { path = "./psibase", version = "0.29.0" }
 psibase_names = { path = "./psibase_names", version = "0.29.0" }
 psibase_code = { path = "./psibase_code", version = "0.29.0" }
+psibase_checker_list = { path = "./psibase_checker_list", version = "0.29.0" }
 psibase_plugin = { path = "./psibase_plugin", version = "0.29.0" }
 psibase_macros = { path = "./psibase_macros", version = "0.29.0" }
 psibase-macros-derive = { path = "./psibase_macros/psibase-macros-derive", version = "0.29.0" }

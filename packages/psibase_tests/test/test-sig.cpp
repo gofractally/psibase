@@ -73,10 +73,9 @@ TEST_CASE("ec")
        .sender  = sue,
        .service = AccountNumber{"nop"},
    }});
-   ec_trx.claims.push_back({
-       .service = requireVerifierFor(pub_key1.data),
-       .rawData = {pub_key1.data.begin(), pub_key1.data.end()},
-   });
+   // (the claim every signer forms: the id of the checker's code, read
+   // from the chain, and the key)
+   ec_trx.claims.push_back(t.keyClaim(pub_key1.data));
 
    SignedTransaction signedTrx;
    signedTrx.transaction = psio::shared_pssz<Transaction>{ec_trx};

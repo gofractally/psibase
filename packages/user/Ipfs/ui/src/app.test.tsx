@@ -90,7 +90,7 @@ describe("your own files", () => {
             { account: "alice", path: "/site" },
         ]);
         expect(rows()).toEqual(["css", "index.html"]);
-        expect(text()).toContain("This folder is your website.");
+        expect(text()).toContain("This folder keeps the files of your website.");
         expect(document.querySelector<HTMLAnchorElement>('[data-testid="open-site"]')!.href).toContain("//alice.");
         expect(text()).toContain("New folder");
         expect(text()).toContain("Upload files");
@@ -357,7 +357,7 @@ describe("somebody else's files", () => {
         await show(plugin, "/@bob/site/");
         expect(rows()).toEqual(["img", "index.html"]);
         expect(text()).toContain("bob's files");
-        expect(text()).toContain("This folder is bob's website.");
+        expect(text()).toContain("This folder keeps the files of bob's website.");
         expect(document.querySelector('[data-testid="new-folder"]')).toBeNull();
         expect(document.querySelector('[data-testid="upload-files"]')).toBeNull();
         expect(text()).not.toContain("Drop files or folders here");

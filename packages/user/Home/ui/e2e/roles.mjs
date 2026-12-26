@@ -58,13 +58,18 @@
 // never somebody's demo). IN THE TREE: the names' coder and the way an invitation is accepted are other packages'
 // (Tokens ui/e2e/names.mjs, MultiAuth ui/e2e/accept-invite.mjs), taken from where they are. lib.mjs asks for
 // `playwright-core` by its name: a folder above this one holds node_modules/playwright-core, which is not tracked.
-//   PSIBASE=<the psibase binary> PSIBASE_HOST=<root host> PSIBASE_SCHEME=https PLAYWRIGHT_CORE=<dir with playwright-core>
+//   PSIBASE=<the psibase binary> CLPSI=<the clpsi binary: of a tree that has `clpsi checkers`> PSIBASE_HOST=<root host>
+//   PSIBASE_SCHEME=https PLAYWRIGHT_CORE=<dir with playwright-core>
 //   NODE_EXTRA_CA_CERTS=<the scratch CA> SHOTS=<folder for the pictures> ROLES_SOCKET=<the node's unix socket>
 //   ROLES_BUILD=<tool set dir> ROLES_CHAIN=<chain dir> [ROLES_FUEL=<this tree>/tools/apps-demo/fuel.sh]
 //   [WALK_BROWSER=webkit] [VIEW=1280x800 | 390x844]
 //   [ROLES_FUEL_AMOUNT=<ten-thousandths of psi given to each account made, default 10000 = 1 psi: the least that was seen to do; the treasury is read first and the walk refuses to start where it is too low>]
 //   node roles.mjs <port>
 // It ends "all held" or "<n> failed".
+// A RED SAYS WHAT WAS HEARD: under a FAIL line, and where the walk stops ("FAILED AT"), come the lines the hosts of
+// client plugins wrote to their own console since the walk's line before (host-console.mjs; Chromium alone tells)
+// and, under a FAIL, the lines of the page's console that read like a failure. What reads like a session's token is
+// not printed.
 //
 // FAULTS IT IS KNOWN TO CATCH, each planted in the packages INSTALLED ON THE CHAIN and the walk run against them
 // (2026-12-14; the line that failed is named):
@@ -92,6 +97,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { HOME, person, signUpAtWww, rand, shots, T, browser, frameOf, root } from "./lib.mjs";
 import { walkLimit } from "./walk-limit.mjs";
+import { hearHosts } from "./host-console.mjs";
 import { kindOf, readableName } from "../../../Tokens/ui/e2e/names.mjs";
 import { acceptInvitation } from "../../../../system/MultiAuth/ui/e2e/accept-invite.mjs";
 const need = (name) => process.env[name] || (console.error(`roles: ${name} is not set (see the top of this file)`), process.exit(2));
@@ -168,8 +174,38 @@ cli(["push", "-s", keyFile, "-"], JSON.stringify([{ sender: team, service: "auth
 // not accepted, so the account's first record holds the key alone, the key's signature invites the person, and the
 // person accepts on the page: line 0.)
 const m = (a) => ({ account: a, key: null, level: 3, label: "" });
-const keyMember = { account: null, key: { service: "verify-k1", rawData: spki }, level: 3, label: "the walk's key" };
 const goneRecord = (members) => ({ sender: gone, service: "auth-multi", method: "setRecord", data: { account: gone, members, needed: 1, control: 1, public: false, lifetime: 604800 } });
+// THE WALK'S KEY AS A MEMBER. auth-multi takes a key as a claim: the key, and WHAT CHECKS IT BY THE ID OF ITS CODE
+// (gofractally/psibase#3275), never by a checker account's name: "verify-k1" there is refused. A NEW key's id is the
+// one the checker account of the key's type holds NOW, read from the node's list of key checkers at that moment. The
+// walk's key is secp256k1 (the command line's `key generate`), whose checker account is verify-k1.
+// TODAY the claim's member is still `service`, typed as an account number: it takes the account text of the id's 8
+// bytes. THE TERMINAL PRINTS THAT TEXT (`checkerText`); nothing here writes it or reads into it.
+// AT THE RENAME the member becomes `verifier` with the id as 16 hex digits, which `clpsi -a <node> checkers <account>`
+// prints alone: then `checkerText` loses its flag and the member's name changes in the one line below.
+/**
+ * `clpsi -a <node> checkers <account> --as-account-text`: its ONE line, taken whole. The terminal reads the node's list
+ * of key checkers at that moment, as nobody (no vault, no sign-in, no token), and prints the text for the id `account`
+ * holds now. Where the list does not come, holds no entry for the account, or the account holds no code, it ends with
+ * one line of its own on the error stream: THAT LINE IS THIS WALK'S FAILURE, let through as it is, and the walk stops.
+ * (CLPSI: the clpsi binary of a tree that has the command. The node is named to it as it is to PSIBASE.)
+ */
+const checkerText = (account) => {
+    let line;
+    try {
+        line = execFileSync(need("CLPSI"), [...A, "checkers", account, "--as-account-text"], { encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] }).replace(/\r?\n$/, "");
+    } catch (e) {
+        // (It ran and said why: nothing is added to its words. A terminal that could not be started said nothing.)
+        if (typeof e?.status === "number") process.exit(1);
+        throw e;
+    }
+    if (!line) throw new Error(`roles: the terminal printed nothing for the id of the code ${account} holds`);
+    return line;
+};
+// (BUILT ONCE, just before the push that first stores the key. The later records of this walk, at j0 and j, send THE
+// SAME member again, and that is right: a key that STAYS in a record goes back with exactly the bytes the record has,
+// and the record has them from this push. The list is not read again for it.)
+const keyMember = { account: null, key: { service: checkerText("verify-k1"), rawData: spki }, level: 3, label: "the walk's key" };
 push([goneRecord([keyMember]), { sender: gone, service: "accounts", method: "setAuthServ", data: { authService: "auth-multi" } }]);
 cli(["push", "-s", keyFile, "-"], JSON.stringify([{ sender: gone, service: "auth-multi", method: "inviteMembers", data: { account: gone, invites: [{ person: name, level: 3, label: "" }] } }]));
 console.log(`signed up: ${kindOf(name)} | team ${team} | union ${union} | hold ${hold} | other ${other} | gone ${gone} | made by ${mate}`);
@@ -178,7 +214,36 @@ const { page } = p;
 let failed = 0;
 // (THE WALK ENDS: a limit on the whole of it and on each step, walk-limit.mjs. Each line said starts the next step's.)
 const limit = walkLimit({ name: "roles", page, log: p.log, failed: () => failed });
-const say = (ok, words) => (ok || failed++, limit.said(words), console.log(ok ? "ok  " : "FAIL", words));
+/** What the hosts of client plugins wrote to their own console (host-console.mjs); null: this engine does not tell. */
+const hostsHeard = await hearHosts(browser);
+let heardAtLastLine = 0;
+let loggedAtLastLine = 0;
+/** A line heard, as it is printed: on one line, cut, and with nothing that reads like a session's token. */
+const plain = (text) => String(text).replace(/\s+/g, " ").replace(/eyJ[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]+)*/g, "<a token>").slice(0, 300);
+/** What the hosts wrote since the walk's line before: said after a red, a FAIL line's or the walk's stop. */
+const saysHosts = () => {
+    const hosts = hostsHeard?.lines.slice(heardAtLastLine) ?? [];
+    console.log(hostsHeard ? `     the hosts' own console since the line before (${hosts.length}):` : "     (the hosts' own console is not heard in this engine)");
+    for (const l of hosts.slice(-40)) console.log(`       ${new Date(l.at).toISOString().slice(11, 23)} ${l.host} [${l.type}] ${plain(l.text)}`);
+};
+/**
+ * One line of the walk. A FAIL SAYS WHAT WAS HEARD SINCE THE LINE BEFORE IT, so that a red tells why without a run
+ * of its own: every line the hosts wrote to their own console (which reaches no page), and the lines of the page's
+ * console that read like a failure.
+ */
+const say = (ok, words) => {
+    ok || failed++;
+    limit.said(words);
+    console.log(ok ? "ok  " : "FAIL", words);
+    if (!ok) {
+        saysHosts();
+        const read = p.log.slice(loggedAtLastLine).filter((l) => /\[console\.(error|warning)\]|\[failed\]|could not|refused/i.test(l));
+        console.log(`     the page's console since the line before, the lines that read like a failure (${read.length}):`);
+        for (const l of read.slice(-20)) console.log(`       ${plain(l)}`);
+    }
+    heardAtLastLine = hostsHeard?.lines.length ?? 0;
+    loggedAtLastLine = p.log.length;
+};
 const shot = (step) => page.screenshot({ path: path.join(shots, `roles-${step}.png`) });
 const rolePath = () => page.evaluate(() => window.__home.role?.path ?? null);
 const within = (promise, ms, otherwise) => Promise.race([promise, new Promise((r) => setTimeout(() => r(otherwise), ms))]);
@@ -572,6 +637,7 @@ try {
         });
     }, [gone, name]);
     const heardAfter = async (level, count) => {
+        // (The walk's key STAYS: the same member as was stored, see `keyMember`.)
         cli(["push", "-s", keyFile, "-"], JSON.stringify([goneRecord([{ ...m(name), level }, keyMember])]));
         await mf.waitForFunction((n) => window.__heard?.length >= n && window.__heard[n - 1].done, count, { timeout: 30000 }).catch(() => undefined);
         return mf.evaluate((n) => window.__heard?.[n - 1] ?? null, count);
@@ -595,6 +661,7 @@ try {
     }
     from = p.log.length;
     const appliedBefore = p.log.filter((l) => /Transaction applied/.test(l)).length;
+    // (The person goes; the walk's key STAYS: the same member as was stored, see `keyMember`.)
     cli(["push", "-s", keyFile, "-"], JSON.stringify([goneRecord([keyMember])]));
     const noticed = await page.waitForSelector("#role-left", { timeout: 20000 }).then(() => true, () => false);
     // (The registry's list of the person's accounts, brought up to date: after the wait, so that it is not what was heard.)
@@ -721,6 +788,7 @@ try {
 } catch (e) {
     failed++;
     console.log("FAILED AT", String(e).slice(0, 500));
+    saysHosts();
     // (Asked of a page that may be hung: each with a limit of its own.)
     console.log("role:", JSON.stringify(await limit.within(rolePath(), 5000, "(no answer in 5 s)")), "| ask:", await limit.within(strip(), 5000, "(no answer in 5 s)"), "| the console's last lines:\n" + p.log.slice(-25).join("\n").slice(0, 3500));
     console.log(limit.pending());

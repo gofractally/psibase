@@ -15,7 +15,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
     SUITE,
-    VERIFIER,
+    TYPE_LABEL,
     accountKeys,
     accountNumber,
     activeSecret,
@@ -94,9 +94,9 @@ const VECTORS = JSON.parse(readFileSync(VECTORS_AT, "utf8")) as {
 
 /** Each key type: its label, its rule, and the compressed public key of a private key by this page's curve library. */
 const TYPES = {
-    "verify-k1": { label: VERIFIER.k1, rule: secp256k1PrivateKey, publicOf: (d: Uint8Array) => secp256k1.getPublicKey(d, true), order: ORDER.secp256k1, size: 32, wide: 48, curveOrder: secp256k1.CURVE.n },
-    "verify-r1": { label: VERIFIER.r1, rule: p256PrivateKey, publicOf: (d: Uint8Array) => p256.getPublicKey(d, true), order: ORDER.p256, size: 32, wide: 48, curveOrder: p256.CURVE.n },
-    "verify-384": { label: VERIFIER.p384, rule: p384PrivateKey, publicOf: (d: Uint8Array) => p384.getPublicKey(d, true), order: ORDER.p384, size: 48, wide: 72, curveOrder: p384.CURVE.n },
+    "verify-k1": { label: TYPE_LABEL.k1, rule: secp256k1PrivateKey, publicOf: (d: Uint8Array) => secp256k1.getPublicKey(d, true), order: ORDER.secp256k1, size: 32, wide: 48, curveOrder: secp256k1.CURVE.n },
+    "verify-r1": { label: TYPE_LABEL.r1, rule: p256PrivateKey, publicOf: (d: Uint8Array) => p256.getPublicKey(d, true), order: ORDER.p256, size: 32, wide: 48, curveOrder: p256.CURVE.n },
+    "verify-384": { label: TYPE_LABEL.p384, rule: p384PrivateKey, publicOf: (d: Uint8Array) => p384.getPublicKey(d, true), order: ORDER.p384, size: 48, wide: 72, curveOrder: p384.CURVE.n },
 } as const;
 const CURVE_TYPE: Record<string, keyof typeof TYPES> = { secp256k1: "verify-k1", "P-256": "verify-r1", "P-384": "verify-384" };
 

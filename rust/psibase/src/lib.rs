@@ -9,12 +9,14 @@ mod block;
 mod block_id;
 mod block_store;
 mod boot;
+mod checkers;
 mod claims;
 #[cfg(not(target_family = "wasm"))]
 pub mod cli;
 mod crypto;
 mod db;
 mod depgraph;
+pub mod deployments;
 /// The format of the Files app (`ipfs`): content ids, file trees, folders.
 /// THE SAME SOURCE FILE as the crate `ipfs-core` (`packages/user/Ipfs/core`),
 /// taken by path and not as a dependency: a package's site is chunked and
@@ -46,6 +48,7 @@ mod plugin_error;
 mod rpc;
 mod scan_result;
 mod schema;
+pub mod secret_text;
 pub mod semver;
 mod serve_http;
 mod service;
@@ -76,6 +79,7 @@ pub use block::*;
 pub use block_id::*;
 pub use block_store::*;
 pub use boot::*;
+pub use checkers::*;
 pub use claims::*;
 pub use crypto::*;
 pub use db::*;
@@ -108,7 +112,7 @@ pub use service_entry::*;
 pub use sha256::*;
 #[cfg(not(target_family = "wasm"))]
 pub use site_files::{files_stored, files_tiers};
-pub use site_files::{remove_site_action, SitePlan, UploadSize, SITE_TIER};
+pub use site_files::{publish_actions, remove_site_actions, SitePlan, UploadSize, SITE_TIER};
 pub use table::*;
 pub use tester::*;
 pub use time::*;

@@ -853,6 +853,14 @@ pub fn apply_block_deltas(
                 head_id_is_of_its_header(&database)?,
                 "state delta: the state's head has another id than its header",
             )?;
+            // The head the delta makes and the header that names the
+            // delta each have the root of the deployment tree, and the
+            // state's root row names the head's. (The root row is what is
+            // compared: the rows of the tree came in the delta, each held
+            // to its form, and are not walked.)
+            let root = crate::header_validation::deployment_root(&new_head.header)?;
+            crate::header_validation::deployment_root(next_header)?;
+            crate::deployments::check_root(&database, root)?;
             let after = after.expect("checked");
             let changed = status
                 .as_ref()
@@ -1035,6 +1043,12 @@ fn apply_set_naming(
         head_id_is_of_its_header(&database)?,
         "delta set: the state's head has another id than its header",
     )?;
+    // As for one delta: the head has the root of the deployment tree and
+    // the state's root row names it.
+    crate::deployments::check_root(
+        &database,
+        crate::header_validation::deployment_root(&head.header)?,
+    )?;
     // The light tree of a block within a change of consensus holds the
     // auth services of the outgoing producers as they were when the
     // change began: a set does not carry them.
@@ -1060,6 +1074,7 @@ fn apply_set_naming(
                     && head_delta.next_header.previous == head.blockId,
                 "delta set: the state is not the state of the block the next header builds on",
             )?;
+            crate::header_validation::deployment_root(head_delta.next_header)?;
             if let Some(directory) = head_delta.store {
                 write_stored(directory, &head.blockId, head_delta.bytes)
                     .map_err(|e| Error::msg(format!("{}: {e}", directory.display())))?;

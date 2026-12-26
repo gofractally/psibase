@@ -18,6 +18,8 @@ use serde_json::json;
 
 const PAGE_REQUESTS: &str = include_str!("../../ui/src/queries/requests.graphql");
 const PAGE_TRUSTED: &str = include_str!("../../ui/src/queries/trusted.graphql");
+const PAGE_PAGE_REQUESTS: &str = include_str!("../../ui/src/queries/page-requests.graphql");
+const PAGE_TRUSTED_PAGES: &str = include_str!("../../ui/src/queries/trusted-pages.graphql");
 const ONE: &str = "query($id: String!) { request(id: $id) { id app account } }";
 
 fn kept(name: &str, bytes: &[u8]) {
@@ -72,8 +74,8 @@ fn a_request_of_another_app_reaches_the_open_query_by_itself_and_nothing_is_read
         trusted.read(&host.item(other).answer),
         json!({"data": {"trusted": []}})
     );
-    // Read once for both queries: each table, whole.
-    assert_eq!(ranges(&mut host), 2);
+    // Read once for both queries: each of the plugin's four tables, whole.
+    assert_eq!(ranges(&mut host), 4);
 
     // Another app's plugin asks. The view asked nothing more.
     broker::advance(5000);
@@ -195,12 +197,13 @@ fn a_decision_changes_what_is_answered_only_when_the_host_has_written_it() {
     assert_eq!(ranges(&mut host), 0);
 }
 
-/// THE ANSWERS THE PAGE'S TESTS READ, with rows in them: the page's own
-/// queries run over decisions written here (a request's id is random, so
-/// an answer of the played host is not the same twice).
-#[test]
-fn the_pages_queries_over_known_decisions_are_the_answers_its_tests_read() {
-    use accounts_client_plugin::api::live::{Asking, TrustedApp};
+/// Decisions written here, for the answers the page's tests read (a
+/// request's id is random, so an answer of the played host is not the same
+/// twice): two requests about a program and one trust with it; two requests
+/// about alice's pages (the second takes them down) and one trust to
+/// publish them.
+fn known() -> accounts_client_plugin::query::Root {
+    use accounts_client_plugin::api::live::{Asking, AskingPages, TrustedApp, TrustedPages};
     use accounts_client_plugin::query::{Decisions, Root};
     let asking = |id: &str, app: &str, asked_at: u64| Asking {
         id: id.to_string(),
@@ -212,7 +215,7 @@ fn the_pages_queries_over_known_decisions_are_the_answers_its_tests_read() {
         always: accounts_client_plugin::api::always(app),
         asked_at,
     };
-    let root = Root {
+    Root {
         user: "alice".to_string(),
         decisions: Decisions {
             asked: vec![
@@ -224,8 +227,44 @@ fn the_pages_queries_over_known_decisions_are_the_answers_its_tests_read() {
                 app: "workshop".to_string(),
                 since: 1_740_000_000,
             }],
+            asked_pages: vec![
+                AskingPages {
+                    id: "p1".to_string(),
+                    app: "workshop".to_string(),
+                    account: "alice".to_string(),
+                    question: accounts_client_plugin::api::pages_question("workshop", "alice"),
+                    note: accounts_client_plugin::api::pages_note("alice"),
+                    always: accounts_client_plugin::api::pages_always("workshop", "alice"),
+                    folder_id: accounts_client_plugin::folder_id(&FOLDER),
+                    asked_at: 1_750_000_030,
+                },
+                AskingPages {
+                    id: "p2".to_string(),
+                    app: "shop".to_string(),
+                    account: "alice".to_string(),
+                    question: accounts_client_plugin::api::no_pages_question("shop", "alice"),
+                    note: accounts_client_plugin::api::no_pages_note("alice"),
+                    always: String::new(),
+                    folder_id: String::new(),
+                    asked_at: 1_750_000_090,
+                },
+            ],
+            trusted_pages: vec![TrustedPages {
+                account: "alice".to_string(),
+                app: "workshop".to_string(),
+                kind: accounts_client_plugin::SITE_KIND,
+                since: 1_740_000_500,
+            }],
         },
-    };
+    }
+}
+
+/// THE ANSWERS THE PAGE'S TESTS READ, with rows in them: the page's own
+/// queries run over decisions written here.
+#[test]
+fn the_pages_queries_over_known_decisions_are_the_answers_its_tests_read() {
+    use accounts_client_plugin::query::{Decisions, Root};
+    let root = known();
     let limits = psio::graphql::Limits::default();
     let requests = Prepared::new(PAGE_REQUESTS);
     let answer = psio::graphql::service::answer(&root, &requests.request("{}"), &limits);
@@ -252,6 +291,43 @@ fn the_pages_queries_over_known_decisions_are_the_answers_its_tests_read() {
         "not-signed-in"
     );
     kept("requests.nobody.answer", &answer);
+}
+
+/// The same for the requests about an account's pages: the page's query, its
+/// bytes and the answer its tests read.
+#[test]
+fn the_pages_query_of_the_requests_about_pages_is_the_answer_its_tests_read() {
+    let pages = Prepared::new(PAGE_PAGE_REQUESTS);
+    kept("page-requests.request", &pages.request("{}"));
+    let answer = psio::graphql::service::answer(
+        &known(),
+        &pages.request("{}"),
+        &psio::graphql::Limits::default(),
+    );
+    // (In the order they were asked. The second one takes pages down: it names no folder.)
+    assert_eq!(
+        pages.read(&answer)["data"]["pageRequests"][1]["folderId"],
+        ""
+    );
+    kept("page-requests.two.answer", &answer);
+}
+
+/// And for the apps trusted to publish: each row carries its kind, which a
+/// view hands back to take the trust away.
+#[test]
+fn the_pages_query_of_the_apps_trusted_to_publish_is_the_answer_its_tests_read() {
+    let trusted_pages = Prepared::new(PAGE_TRUSTED_PAGES);
+    kept("trusted-pages.request", &trusted_pages.request("{}"));
+    let answer = psio::graphql::service::answer(
+        &known(),
+        &trusted_pages.request("{}"),
+        &psio::graphql::Limits::default(),
+    );
+    assert_eq!(
+        trusted_pages.read(&answer)["data"]["trustedPages"][0]["kind"],
+        1
+    );
+    kept("trusted-pages.one.answer", &answer);
 }
 
 #[test]

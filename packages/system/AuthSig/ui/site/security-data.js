@@ -11,7 +11,7 @@
 // OWNER key has no sender anywhere yet (NOTES.md).
 //
 // The shapes are the account page's own (the request list of hooks.js), so the tab draws the same from either.
-import { getSupervisor } from "/common/common-lib.js";
+import { fingerprintWords, getSupervisor } from "/common/common-lib.js";
 
 const SERVICE = "auth-sig";
 
@@ -26,7 +26,21 @@ const time = (t) => (t ? new Date(/[zZ]|[+-]\d\d:?\d\d$/.test(t) ? t : `${t}Z`) 
 /** The last letters of a key, for telling two keys apart by eye. */
 const ending = (pem) => String(pem).replace(/-----[^-]+-----/g, "").replace(/\s+/g, "").replace(/=+$/, "").slice(-8);
 
-const key = (use, k) => ({ use, sequence: Number(f(k, "seq")), verifier: f(k, "verifier"), ending: ending(f(k, "key")) });
+/**
+ * WHAT CHECKS A KEY, as a card's Details says it ("Checked by"). A KEY'S CHECKER IS 8 BYTES, NEVER A NAME: the id of
+ * the code that checks the key's signatures, as the account's record holds it (`checker`). Beside it the plugin hands
+ * the account that holds that code now (`checker-account`), FOR SHOWING ONLY: it is shown as it came, and no id is
+ * made of it. Where no checker account holds the code any more, that is said, with the id in fours. A key that comes
+ * without an id of 8 bytes is not shown at all.
+ */
+const checkedBy = (k) => {
+    const id = f(k, "checker");
+    if (id?.length !== 8) throw new Error("a key's checker is 8 bytes, and this key came without them");
+    const holder = f(k, "checker-account");
+    return holder ? String(holder) : `code that no checker account holds any more · ${fingerprintWords(Array.from(id, (byte) => byte.toString(16).padStart(2, "0")).join(""))}`;
+};
+
+const key = (use, k) => ({ use, sequence: Number(f(k, "seq")), checkedBy: checkedBy(k), ending: ending(f(k, "key")) });
 
 const KIND = { ownerKeys: "replace-owner-key", partner: "change-partner", delays: "change-waits" };
 
@@ -41,6 +55,15 @@ const pending = (p) =>
           }
         : null;
 
+/**
+ * THE RECOVERY REQUESTS THAT CAME WITH A RECORD, AS THEY CAME. The member is an option. In an entry of a recovery
+ * partner's list it is always there, empty where no set of new keys waits. For the one account's own record it is
+ * NOT ASKED and comes as none. NOT ASKED IS NOT "NONE WAIT": it is null here, and nothing counts it.
+ */
+const requests = (list) => {
+    return list == null ? null : list.map((r) => ({ id: Number(f(r, "id")), asked: time(f(r, "time")) }));
+};
+
 const shaped = (s) => {
     const state = f(s, "state");
     const until = time(f(s, "state-until"));
@@ -50,11 +73,11 @@ const shaped = (s) => {
         recovery: { partner: f(s, "partner") ?? null, pauseHours: f(s, "pause-seconds") / 3600, freezeDays: f(s, "freeze-seconds") / 86400 },
         keys: [key("sign-in", f(s, "active")), key("owner", f(s, "owner"))],
         pending: pending(f(s, "pending")),
-        recoveryRequests: (f(s, "recovery-requests") ?? []).map((r) => ({ id: Number(f(r, "id")), asked: time(f(r, "time")) })),
+        recoveryRequests: requests(f(s, "recovery-requests")),
     };
 };
 
-/** The account's record as of the current block; null if no key controls it. */
+/** The account's record as of the current block; null if no key controls it. (Its `recoveryRequests` are null: not asked with it.) */
 export const record = async (account) => {
     const s = await call("queries", "get-status", [account]);
     return s ? shaped(s) : null;
@@ -67,11 +90,15 @@ export const partnerOf = async (person) => (await call("queries", "get-partner-a
  * What waits on `person` as somebody's recovery partner. Each: the account, `what` ("replace-owner-key" |
  * "change-partner" | "change-waits" | "paused" | "recover" | "frozen"), when it was asked, when it takes effect by
  * itself, and what the partner may answer (`can`: "confirm", "reject", "end-pause", "unfreeze", "reject-recovery").
+ * A FROZEN account's entry is read by its recovery requests (with one or more, the partner answers each; with none,
+ * there is nothing to answer). Where they did not come with the entry the list was not read, and this throws: such
+ * an account is never drawn as one with nothing to answer.
  */
 export const helping = async (person) => {
     const out = [];
     for (const s of await call("queries", "get-partner-requests", [person])) {
         const r = shaped(s);
+        if (r.status.state === "frozen" && r.recoveryRequests === null) throw new Error(`The recovery requests of @${r.account} did not come with the list`);
         if (r.status.state === "paused" && r.pending)
             out.push({ account: r.account, ...r.pending, takesEffect: r.status.until, can: ["reject", "confirm"] });
         else if (r.status.state === "paused") out.push({ account: r.account, what: "paused", asked: null, takesEffect: r.status.until, can: ["end-pause"] });

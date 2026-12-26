@@ -117,8 +117,8 @@ pub struct GenesisService {
 impl GenesisService {
     /// A service of the first block whose code is given as it is stored:
     /// one Brotli stream that inflates to `inflated_size` bytes. (A
-    /// package holds plain modules: [`GenesisService::of_module`] is for
-    /// those.)
+    /// package holds plain modules: `PackagedService::get_genesis`
+    /// compresses them as an install of the package does.)
     pub fn of_code(
         service: AccountNumber,
         flags: u64,
@@ -137,8 +137,13 @@ impl GenesisService {
     }
 
     /// A service of the first block whose module is compressed here,
-    /// quickly ([`crate::compress_code_quick`]): whoever boots a chain
-    /// makes the first block's code where it is used.
+    /// quickly ([`crate::compress_code_quick`]): for a test's chain, whose
+    /// first block is made where it is used and whose code nobody stores
+    /// again. THE BOOT OF A CHAIN FROM PACKAGES DOES NOT USE THIS: it
+    /// stores the code an install of the package stores
+    /// (`PackagedService::get_genesis`, [`crate::compress_code`]), so that
+    /// the same package installed again by the same tool stores nothing
+    /// twice.
     pub fn of_module(service: AccountNumber, flags: u64, vm_version: u8, module: &[u8]) -> Self {
         let size = u32::try_from(module.len()).expect("a module is under 4 GiB");
         Self::of_code(
@@ -791,6 +796,15 @@ pub struct BlockHeader {
     // none. It is part of the block hash. A trailing optional: a header
     // without it has the bytes it had before the member existed.
     pub deltaSet: Option<DeltaSetRef>,
+
+    /// The root of the deployment tree as this block leaves it
+    /// (doc/consensus/deployment-directory.md): of every account's code
+    /// and code entries. It is part of the block's id, in a light record
+    /// too. The member is the last and is optional in the bytes, so this
+    /// type reads and packs a header without it; THE RULE is the node's:
+    /// every header of every chain has it, a chain's first block
+    /// included, and a block whose header has none is refused.
+    pub deploymentRoot: Option<Checksum256>,
 }
 
 /// What names an attested delta set
@@ -1095,7 +1109,10 @@ mod replay_protection_tests {
         let head = TimePointSec::from_ticks(1_800_000_000);
         let tapos = Tapos::hash(head, 5);
         assert_eq!(tapos.expiration, TimePointSec::from_ticks(1_800_000_008));
-        assert_eq!((tapos.flags, tapos.refBlockIndex, tapos.claimBudget), (0, 5, 0));
+        assert_eq!(
+            (tapos.flags, tapos.refBlockIndex, tapos.claimBudget),
+            (0, 5, 0)
+        );
         assert!(!tapos.is_sequenced());
         assert_eq!(
             tapos.replay_protection(),

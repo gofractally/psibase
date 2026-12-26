@@ -329,16 +329,22 @@ impl World {
         let mut trx = Transaction {
             tapos: Default::default(),
             actions,
+            // Each claim names the code that checks its key by the id of
+            // that code, read from the chain: never the checker account's
+            // number
             claims: keys
                 .iter()
-                .map(|key| Claim {
-                    service: psibase::verifier_for(&key.public).unwrap(),
-                    rawData: key.public.clone().into(),
-                })
+                .map(|key| self.chain.key_claim(&key.public))
                 .collect(),
         };
         self.chain.fill_tapos(&mut trx, 2);
-        trx.tapos.claimBudget = self.chain.signature_budget(keys.len());
+        // (A claim names code by its id here, and no need goes by an id:
+        // the budget is for the verifier of each key's type.)
+        let verifiers: Vec<_> = keys
+            .iter()
+            .map(|key| psibase::verifier_for(&key.public).unwrap())
+            .collect();
+        trx.tapos.claimBudget = self.chain.signature_budget(&verifiers);
         let packed = psio::to_pssz(&trx);
         // The keys sign for the block the header names (the head)
         let digest = self.chain.signed_hash(&packed);
@@ -1796,15 +1802,17 @@ impl World {
                 expiration: TimePointSec::epoch() + Seconds::from_ticks(now + 10 + n as i64),
                 flags: Tapos::DO_NOT_BROADCAST_FLAG,
                 refBlockIndex: 0,
-                claimBudget: self.chain.signature_budget(key.iter().count()),
+                claimBudget: self.chain.signature_budget(
+                    &key.iter()
+                        .map(|key| psibase::verifier_for(&key.public).unwrap())
+                        .collect::<Vec<_>>(),
+                ),
             },
             actions: vec![psibase::login_action(account, app, "psibase.io", n)],
+            // (a sign-in's claim names its checker's code by id too)
             claims: key
                 .iter()
-                .map(|key| Claim {
-                    service: psibase::verifier_for(&key.public).unwrap(),
-                    rawData: key.public.clone().into(),
-                })
+                .map(|key| self.chain.key_claim(&key.public))
                 .collect(),
         };
         let packed = psio::to_pssz(&trx);

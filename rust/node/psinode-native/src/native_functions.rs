@@ -40,6 +40,13 @@ pub use crate::ui_events::NUM_EVENT_KINDS;
 pub const EVENT_KIND_UI: u32 = 0;
 /// C++ `maxUiEventSize` (`UiEvent.hpp:80-82`).
 pub const MAX_UI_EVENT_SIZE: usize = 2 + 2 + 2 + 1 + 2 + 2 + 64 * 8 + (2 + 8 + 8 + 2 + 2048);
+/// The most bytes of an abort the node keeps: the first of what a service
+/// aborts with (doc/consensus/host-api.md, section 4). A caller is told of
+/// these and given these, `getResult` holds these and a trace shows their
+/// words. A consensus number since an abort can be an answer
+/// (doc/consensus/claims-build.md, 3.5): every node has the same, the one
+/// in the table of numbers (doc/consensus/host-api.json).
+pub const MAX_ABORT_BYTES: usize = 4096;
 
 /// What a store holds (C++ `ExecutionContextImpl : NativeFunctions`): the
 /// state of one service in one transaction.
@@ -61,6 +68,11 @@ pub struct NativeFunctions {
     /// The instance's `psibase_alloc` is running for a host call of its
     /// own: any host call it makes but `abortMessage` fails.
     pub in_alloc: bool,
+    /// The instance is of verify code named by its id, on the engines
+    /// that count a claim's gas: its calls to the node are paid from the
+    /// gas of its run (doc/consensus/claims-build.md, 4.1, "The node's
+    /// calls").
+    pub claim_gas: bool,
 }
 
 /// The destination rule (`doc/consensus/host-api.md`, section 1): the
@@ -83,7 +95,7 @@ fn deliver(
 ) -> Result<i64> {
     if dest_size > 0 {
         let count = bytes.len().min(dest_size as usize);
-        charge_bytes(cx, count)?;
+        charge_copied(cx, count)?;
         let mut memory = cx.memory();
         let room = memory
             .slice_mut(Span {
@@ -108,7 +120,7 @@ fn deliver(
     if count == 0 {
         return Ok((full as i64) << 32);
     }
-    charge_bytes(cx, count)?;
+    charge_copied(cx, count)?;
     check_as(
         cx.has_entry(psizam::engine::EntryPoint::Alloc),
         Cause::Alloc,
@@ -157,6 +169,35 @@ fn charge_bytes(cx: &mut HostContext<'_, NativeFunctions>, bytes: usize) -> Resu
         )?;
     }
     Ok(())
+}
+
+/// THE BYTES THE NODE COPIES out of or into the memory of the caller, in
+/// the calls verify code may make (`call`, `getResult`, `setRetval`,
+/// `writeConsole`, `importHandles`, `exportHandles`). Verify code that is
+/// counted pays `claim_draws::BYTE_COPIED` for each, before they are
+/// copied: a run that cannot pay is over its budget
+/// (doc/consensus/claims-build.md, 4.1, "The node's calls"). An index
+/// service pays as for any call ([`charge_bytes`]).
+#[inline]
+fn charge_copied(cx: &mut HostContext<'_, NativeFunctions>, bytes: usize) -> Result<()> {
+    if cx.host().claim_gas {
+        return claim_charge(
+            cx,
+            (bytes as u64).saturating_mul(psizam::engine::claim_draws::BYTE_COPIED),
+        );
+    }
+    charge_bytes(cx, bytes)
+}
+
+/// Takes `gas` from the run of verify code that is counted. A run that
+/// has less has none from here on and is over its budget.
+#[inline]
+fn claim_charge(cx: &mut HostContext<'_, NativeFunctions>, gas: u64) -> Result<()> {
+    if cx.charge_gas(gas) {
+        Ok(())
+    } else {
+        Err(crate::transaction_context::run_over())
+    }
 }
 
 fn strict<T>(bytes: &[u8]) -> bool
@@ -291,6 +332,62 @@ fn check_no_claim_names(tc: &TransactionContext, service: AccountNumber) -> Resu
     )
 }
 
+/// What an account's code row is refused with where it is flagged for
+/// verify mode and names a code version that admits tail calls, or one
+/// the node does not know.
+pub const VERIFY_CODE_WITH_TAIL_CALLS: &str =
+    "verify code is stored without tail calls: name version 1";
+
+/// Verify code is stored without tail calls (doc/consensus/tail-calls.md,
+/// section 1): the code that checks a claim is never code that may make
+/// one, whatever version a chain stores code under by default. A row that
+/// is flagged for verify mode names a version the node knows that admits
+/// none: 0 or 1. Held on an account's code row wherever the node writes
+/// or takes one (a write in a block, the services of the first block, a
+/// row of a state delta, the verify services a header or a state's
+/// consensus names), so that nothing leads to an account that verify mode
+/// refuses to run (`ExecutionContext::new`).
+pub(crate) fn check_verify_code_version(flags: u64, vm_version: u8) -> Result<()> {
+    let without_tail_calls = psizam::admission::FloatProfile::of_vm_version(vm_version).is_some()
+        && !psizam::admission::admits_tail_calls(vm_version);
+    check_as(
+        flags & CodeRow::IS_VERIFY == 0 || without_tail_calls,
+        Cause::Argument,
+        VERIFY_CODE_WITH_TAIL_CALLS,
+    )
+}
+
+/// AN ACCOUNT WHOSE PRIMARY IS 0 IS NO ACCOUNT (gofractally/psibase#3374):
+/// the numbers 0 to 255. The primary is the number with its lowest 8 bits
+/// made zero (`AccountNumber::base`). No name's spelling is one of these
+/// numbers; 1 to 255 have a text all the same, the sub-numbers of the
+/// null primary (`#aaaaaaaaaaaaa+1` to `#aaaaaaaaaaaaa+255`). No block
+/// and no state delta leaves a code row of one: a put of one in a block
+/// is refused ([`verify_code_row`]), and so is a row of one in a state
+/// delta ([`verify_native_row_of_delta`]), each after the row's key is
+/// held to its account. The row of code entries of such a number is
+/// refused in both by the library's check of that row
+/// (`psibase::CodeEntriesRow::canonical`). A snapshot's rows are NOT held
+/// one by one: the signed hash of the whole state stands for them
+/// (gofractally/psibase#3379), so it is by that hash alone that a state
+/// taken from a snapshot holds neither row. Whatever rows such a number
+/// has, the deployment tree has no leaf for it
+/// (`psibase::deployments::Leaf::of_rows`).
+///
+/// (A node's own services, the code rows of `nativeSubjective`, are not
+/// held to this: they are in no block and no rule between nodes is about
+/// them.)
+pub const CODE_ROW_OF_NO_ACCOUNT: &str =
+    "CodeRow is of no account: the primary of its account is 0";
+
+fn check_code_row_account(code: &CodeRow) -> Result<()> {
+    check_as(
+        code.codeNum.base().value != 0,
+        Cause::Argument,
+        CODE_ROW_OF_NO_ACCOUNT,
+    )
+}
+
 fn verify_code_row(
     tc: &TransactionContext,
     key: &[u8],
@@ -303,6 +400,7 @@ fn verify_code_row(
         "CodeRow has invalid format",
     )?;
     let code: CodeRow = psio::from_pssz_trusted(value);
+    check_verify_code_version(code.flags, code.vmVersion)?;
     let mut old_is_auth = false;
     if let Some(old) = old_value {
         // A view over a row that was checked when it was written.
@@ -326,7 +424,8 @@ fn verify_code_row(
         key == psio::to_key(&nt::code_key(code.codeNum)).as_slice(),
         Cause::Argument,
         "CodeRow has incorrect key",
-    )
+    )?;
+    check_code_row_account(&code)
 }
 
 fn verify_remove_code_row(tc: &TransactionContext, value: &[u8]) -> Result<()> {
@@ -409,9 +508,7 @@ fn stored_row_cost(db: DbId, full_key: &[u8], value: &[u8]) -> u64 {
 
 /// Whether the key is of a row of stored code: table 3 of `native`.
 fn is_stored_code(db: DbId, full_key: &[u8]) -> bool {
-    db == DbId::Native
-        && full_key.len() >= 2
-        && native_table_of(full_key) == nt::CODE_BY_HASH_TABLE
+    db == DbId::Native && full_key.len() >= 2 && native_table_of(full_key) == nt::CODE_BY_HASH_TABLE
 }
 
 /// WHAT ONE WRITE ADDS TO THE TWO COUNTERS of the objective databases
@@ -455,6 +552,45 @@ fn counted_change(
 pub(crate) fn stored_code_module(code: &[u8], inflated_size: u32) -> Result<Vec<u8>> {
     psibase::stored_module(code, inflated_size)
         .map_err(|why| Error::caused(Cause::Code, why.to_string()))
+}
+
+/// THE BINDING OF A CODE'S ID (doc/consensus/claims-build.md, 3.1): code
+/// with the hash `code_hash` is being stored in the chain's state. Its id
+/// (the first 8 bytes of the hash) is bound to the hash in native table 31
+/// where it was not bound, stays as it is where it is bound to this hash,
+/// and the code is refused where the id is zero or is bound to other code.
+/// The rule is the library's (`psibase::bind_code_id`); the row is the
+/// node's own and not counted by storage billing. Where blocks are run it
+/// is written here and nowhere else, and no run changes or removes it; a
+/// node that joins takes the rows from a state delta, each held to its
+/// form ([`verify_native_row_of_delta`]). A refusal has the library's
+/// text and fails what stores the code: the write and its transaction, or
+/// the first block (C++ `bindCode`).
+pub fn bind_code(database: &Database, code_hash: &psibase::Checksum256) -> Result<()> {
+    let key = nt::code_id_key(psibase::code_id(code_hash));
+    let bound = database.kv_get::<nt::CodeIdRow, _>(nt::CodeIdRow::DB, &key)?;
+    psibase::bind_code_id(bound.as_ref().map(|row| &row.codeHash), code_hash)
+        .map_err(|why| Error::caused(Cause::Code, why.to_string()))?;
+    if bound.is_none() {
+        let row = nt::CodeIdRow::of_code(code_hash);
+        database.kv_put(nt::CodeIdRow::DB, &row.key(), &row)?;
+    }
+    Ok(())
+}
+
+/// A code row is being written to the chain's state by a service: its
+/// code's id is bound ([`bind_code`]). After every other check of the row,
+/// so that a row which is refused binds nothing, and before it is counted.
+fn bind_stored_code(database: &Database, key: &[u8], value: &[u8]) -> Result<()> {
+    if !is_stored_code(DbId::Native, key) {
+        return Ok(());
+    }
+    // A view over bytes the write check has validated: a row that does not
+    // unpack does not come this far, and is refused if it ever does (no
+    // code row is written without its binding).
+    let code = psio::pssz::try_from_pssz_trusted::<CodeByHashRow>(value)
+        .map_err(|_| Error::caused(Cause::Argument, "CodeByHashRow has invalid format"))?;
+    bind_code(database, &code.codeHash)
 }
 
 fn verify_remove_code_by_hash_row(tc: &TransactionContext, value: &[u8]) {
@@ -598,6 +734,19 @@ fn verify_scheduled_snapshot_row(key: &[u8], value: &[u8]) -> Result<()> {
     )
 }
 
+/// A row of an account's further code entries (native table 34,
+/// gofractally/psibase#3374): `value` under `key` is held to the table's
+/// canonical form, whoever writes it, in a block and in a delta a joiner
+/// applies. The rule and the text of each refusal are the library's
+/// (`psibase::CodeEntriesRow::canonical`), the one check the service that
+/// writes the rows makes too. The node gives no kind and no hash any
+/// meaning.
+fn verify_code_entries_row(key: &[u8], value: &[u8]) -> Result<()> {
+    nt::CodeEntriesRow::canonical(key, value)
+        .map(|_| ())
+        .map_err(|refusal| Error::caused(Cause::Argument, refusal.to_string()))
+}
+
 /// `verifyWriteConstrained`: a write to `native`. A table this node does not
 /// know stops it following the chain (the tripwire of common `db.hpp`).
 fn verify_write_constrained(
@@ -630,6 +779,19 @@ fn verify_write_constrained(
         verify_scheduled_snapshot_row(key, value)
     } else if table == nt::INDEX_CONFIG_TABLE {
         verify_index_config_row(key, value)
+    } else if table == nt::CLAIM_GAS_TABLE {
+        let block = tc.block_context.current.borrow().header.blockNum;
+        verify_claim_gas_put(key, value, existing, block)?;
+        // G6, after G5 and like it before the put's condition is looked
+        // at: a put whose pair differs from the record there is held to
+        // the proofs of the transaction that makes it.
+        let put = psio::from_pssz_trusted::<nt::ClaimGasRow>(value).record();
+        if put.current == claim_gas_record_of(existing)?.current {
+            return Ok(());
+        }
+        claim_gas_changed_by(put.current, &tc.proofs.borrow())
+    } else if table == nt::CODE_ENTRY_TABLE {
+        verify_code_entries_row(key, value)
     } else {
         debug_assert!(!service_written_native_table(table));
         Err(Error::caused(
@@ -649,21 +811,125 @@ pub const DELTA_ATTEST_ROW_KEY: &str = "DeltaAttestRow has incorrect key";
 pub const RECENT_BLOCK_ROW_FORMAT: &str = "RecentBlockRow has invalid format";
 pub const RECENT_BLOCK_ROW_KEY: &str = "RecentBlockRow has incorrect key";
 pub const RECENT_BLOCK_ROW_SLOT: &str = "RecentBlockRow's block does not write its slot";
+/// The same for the binding of code ids (table 31).
+pub const CODE_ID_ROW_FORMAT: &str = "CodeIdRow has invalid format";
+pub const CODE_ID_ROW_KEY: &str = "CodeIdRow has incorrect key";
+pub const CODE_ID_ROW_ID: &str = "CodeIdRow has incorrect codeId";
+
+/// The texts of a put of the claim gas record's row (native table 32,
+/// doc/consensus/claims-build.md, 4.2) for its form and its key, and of
+/// its removal. The texts of the record's own rule are the library's
+/// (`psibase::claim_gas::NotWritten`).
+pub const CLAIM_GAS_ROW_FORMAT: &str = "ClaimGasRow has invalid format";
+pub const CLAIM_GAS_ROW_KEY: &str = "ClaimGasRow has incorrect key";
+pub const CLAIM_GAS_ROW_REMOVED: &str = "the claim gas record is not removed";
+
+/// The row of the claim gas record that `value` under `key` is: its bytes
+/// exactly a packing of the row (G1), its key the table's one key (G2).
+fn verify_claim_gas_row(key: &[u8], value: &[u8]) -> Result<nt::ClaimGasRow> {
+    check_as(
+        strict::<nt::ClaimGasRow>(value),
+        Cause::Argument,
+        CLAIM_GAS_ROW_FORMAT,
+    )?;
+    let row: nt::ClaimGasRow = psio::from_pssz_trusted(value);
+    check_as(
+        key == psio::to_key(&nt::claim_gas_key()).as_slice(),
+        Cause::Argument,
+        CLAIM_GAS_ROW_KEY,
+    )?;
+    Ok(row)
+}
+
+/// The record a chain is held to whose row of the claim gas record is
+/// `row`: the default record where it has none.
+fn claim_gas_record_of(row: Option<&[u8]>) -> Result<psibase::claim_gas::Record> {
+    match row {
+        None => Ok(psibase::claim_gas::DEFAULT_RECORD),
+        Some(bytes) => psio::from_pssz::<nt::ClaimGasRow>(bytes)
+            .map(|row| row.record())
+            .map_err(|e| Error::msg(format!("row does not decode: {e}"))),
+    }
+}
+
+/// A service's put of the row of the claim gas record
+/// (doc/consensus/claims-build.md, 4.2), in the block with the number
+/// `block`, where `existing` is the row under `key` before the put. In
+/// this order: the row's form (G1) and its key (G2); then the record's own
+/// rule, which is the library's (`psibase::claim_gas::written`, G3 to G5):
+/// a put that keeps the pair in force keeps the whole record, and one
+/// that changes the pair is made no sooner than 1,048,576 blocks after
+/// the last change and is the record changed in this block. No value of
+/// the limit or the setup is refused. A refusal fails the put and its
+/// transaction.
+pub fn verify_claim_gas_put(
+    key: &[u8],
+    value: &[u8],
+    existing: Option<&[u8]>,
+    block: psibase::BlockNum,
+) -> Result<()> {
+    let row = verify_claim_gas_row(key, value)?;
+    // (the key is the table's one key: `existing` is the record's row)
+    let before = claim_gas_record_of(existing)?;
+    psibase::claim_gas::written(&before, &row.record(), block)
+        .map_err(|refusal| Error::caused(Cause::Argument, refusal.to_string()))
+}
+
+/// G6 (doc/consensus/claims-build.md, 4.2): whether the transaction a
+/// context runs may make the put that changes the claim gas pair to `put`.
+/// It has a claim, and its own proofs are accepted under the pair it
+/// writes as they were under the pair in force, by what the check of its
+/// proofs left: the runs are not made again (the library's
+/// `claim_gas::changed_by`). A run that is no transaction whose proofs
+/// were checked changes no pair.
+pub fn claim_gas_changed_by(
+    put: psibase::claim_gas::Pair,
+    proofs: &crate::transaction_context::ProofsOf,
+) -> Result<()> {
+    use crate::transaction_context::ProofsOf;
+    let answer = match proofs {
+        ProofsOf::NotJudged => return Ok(()),
+        ProofsOf::Unchecked => Err(psibase::claim_gas::NotWritten::NoClaim),
+        ProofsOf::Checked(checked) => {
+            psibase::claim_gas::changed_by(put, checked.budget, &checked.runs)
+        }
+    };
+    answer.map_err(|refusal| Error::caused(Cause::Argument, refusal.to_string()))
+}
+
+/// The claim gas record of the state `database` reads: the row of native
+/// table 32, or the default record where the chain never wrote one. A row
+/// that is not a row of the table is an error: no put and no delta leaves
+/// one.
+pub fn claim_gas_record(database: &Database) -> Result<psibase::claim_gas::Record> {
+    let row = database.kv_get_raw(nt::ClaimGasRow::DB, &psio::to_key(&nt::claim_gas_key()))?;
+    claim_gas_record_of(row.as_deref())
+}
 
 /// A row of `native` in a state delta or a delta set a joiner applies
 /// (`value`: the row as it is after the record; `None`: a removal). It is
 /// held to what a write in a block gets ([`verify_write_constrained`]),
 /// without what needs the block (the row before, the sender), and for
-/// the tables the node alone writes (25, 26, 30) to the row's own form and
-/// key: no block could have left any other row in `native`. A row of the
-/// record of recent blocks (30) is also held to its slot (the block its
-/// id names is one that writes it) and is never removed. A row of stored
+/// the tables the node alone writes (25, 26, 30, 31) to the row's own form
+/// and key: no block could have left any other row in `native`. A row of
+/// the record of recent blocks (30) is also held to its slot (the block
+/// its id names is one that writes it) and is never removed. A binding of
+/// a code id (31) is also held to its id (the first 8 bytes of its hash,
+/// not zero) and is never removed; that no id is bound twice is not seen
+/// in one row: the nodes that ran the block held to it. A row of stored
 /// code is held to the stored-code rule as a write is (its stated size
 /// within the limit, its code one Brotli stream that inflates to exactly
 /// that size: doc/consensus/claims.md, section 5), so every code row a
 /// node holds from a block or a delta states the size of its code. Code
 /// is not admitted or compiled here: a node that joined admits a code
 /// when it first runs it, as a node that was started on a snapshot does.
+/// The row of the claim gas record (32), which a service writes, is held
+/// to its form and its key and is never removed; that the record changed
+/// by its rule needs the row before and the block, and is held by the
+/// nodes that ran the blocks.
+///
+/// A code row is held to its account too, as a put of it in a block is:
+/// no row is of a number that is no account ([`CODE_ROW_OF_NO_ACCOUNT`]).
 ///
 /// The refusal is `state delta: native table N: ` and the write check's
 /// own text.
@@ -675,9 +941,14 @@ pub fn verify_native_row_of_delta(key: &[u8], value: Option<&[u8]>) -> Result<()
     }
     let table = native_table_of(key);
     let checked = (|| {
+        // Deployment rows can be removed when a branch collapses. Recent
+        // block slots have a different format and can never be removed.
+        if table == nt::DEPLOYMENT_TABLE {
+            return crate::deployments::validate(key, value);
+        }
         let Some(value) = value else {
             return check_as(
-                service_written_native_table(table)
+                (service_written_native_table(table) && table != nt::CLAIM_GAS_TABLE)
                     || table == nt::DELTA_COMMIT_TABLE
                     || table == nt::DELTA_ATTEST_TABLE,
                 Cause::Argument,
@@ -693,11 +964,14 @@ pub fn verify_native_row_of_delta(key: &[u8], value: Option<&[u8]>) -> Result<()
                 "CodeRow has invalid format",
             )?;
             let code: CodeRow = psio::from_pssz_trusted(value);
+            // (needs no block: a rule of the row alone)
+            check_verify_code_version(code.flags, code.vmVersion)?;
             check_as(
                 key == psio::to_key(&nt::code_key(code.codeNum)).as_slice(),
                 Cause::Argument,
                 "CodeRow has incorrect key",
-            )
+            )?;
+            check_code_row_account(&code)
         } else if table == nt::CODE_BY_HASH_TABLE {
             verify_code_by_hash_row(key, value)?;
             // The stored-code rule, as a write in a block holds a row to
@@ -757,6 +1031,23 @@ pub fn verify_native_row_of_delta(key: &[u8], value: Option<&[u8]>) -> Result<()
                 Cause::Argument,
                 RECENT_BLOCK_ROW_SLOT,
             )
+        } else if table == nt::CODE_ID_TABLE {
+            check_as(
+                strict::<nt::CodeIdRow>(value),
+                Cause::Argument,
+                CODE_ID_ROW_FORMAT,
+            )?;
+            let row: nt::CodeIdRow = psio::from_pssz_trusted(value);
+            check_as(
+                key == psio::to_key(&row.key()).as_slice(),
+                Cause::Argument,
+                CODE_ID_ROW_KEY,
+            )?;
+            check_as(row.id_is_of_its_hash(), Cause::Argument, CODE_ID_ROW_ID)
+        } else if table == nt::CLAIM_GAS_TABLE {
+            verify_claim_gas_row(key, value).map(|_| ())
+        } else if table == nt::CODE_ENTRY_TABLE {
+            verify_code_entries_row(key, value)
         } else {
             Err(Error::caused(
                 Cause::Argument,
@@ -1049,9 +1340,14 @@ fn verify_write_session(
 
 /// The tables of `native` a service writes: the ones
 /// [`verify_write_constrained`] has a check for. Every other table is the
-/// node's alone (the rows of the commits to delta sets, 25 and 26, and the
-/// record of recent blocks, 30) or is not a table of this database: a
-/// service neither puts nor removes there.
+/// node's alone (the rows of the commits to delta sets, 25 and 26, the
+/// record of recent blocks, 30, the binding of code ids, 31, and the
+/// deployment tree, 33) or is not a table of this database: a service
+/// neither puts nor removes there.
+/// The one row of the claim gas record (32) is put by a service and
+/// removed by nobody ([`verify_remove_constrained`]). An account's row of
+/// code entries (34) is put and removed by a service: an account with no
+/// entry has no row.
 fn service_written_native_table(table: nt::NativeTable) -> bool {
     table == nt::STATUS_TABLE
         || table == nt::CODE_TABLE
@@ -1062,6 +1358,8 @@ fn service_written_native_table(table: nt::NativeTable) -> bool {
         || table == nt::NOTIFY_TABLE
         || table == nt::SCHEDULED_SNAPSHOT_TABLE
         || table == nt::INDEX_CONFIG_TABLE
+        || table == nt::CLAIM_GAS_TABLE
+        || table == nt::CODE_ENTRY_TABLE
 }
 
 /// `verifyRemoveConstrained`: the removal of a row of `native` (of a key
@@ -1081,6 +1379,13 @@ fn verify_remove_constrained(tc: &TransactionContext, key: &[u8], value: &[u8]) 
         service_written_native_table(table),
         Cause::Argument,
         "Unrecognized key in nativeConstrained",
+    )?;
+    // A chain that has set its pair does not fall back to the default
+    // record (doc/consensus/claims-build.md, 4.2).
+    check_as(
+        table != nt::CLAIM_GAS_TABLE,
+        Cause::Argument,
+        CLAIM_GAS_ROW_REMOVED,
     )?;
     if table == nt::CODE_TABLE {
         verify_remove_code_row(tc, value)?;
@@ -1134,6 +1439,9 @@ impl NativeFunctions {
     fn abort(&self, tc: &TransactionContext, text: &[u8]) -> Error {
         // The service's bytes as they are: nothing is put before them
         // (host-api.md, section 4). Who it was is in the action's trace.
+        // The first `MAX_ABORT_BYTES` of them: the node keeps no more of
+        // an abort anywhere, and refuses none for its length.
+        let text = &text[..text.len().min(MAX_ABORT_BYTES)];
         let message = String::from_utf8_lossy(text).into_owned();
         // For the call that reached this service (NativeFunctions::call)
         tc.service_abort.set(true);
@@ -1300,18 +1608,27 @@ fn refuse_open(refused: OpenRefused) -> Error {
     }
 }
 
+/// Makes the call and leaves its answer as the caller's result: the
+/// callee's return value, or, where this answers `true`, the bytes of the
+/// callee's abort. Which of the two it is, is said here and by nothing
+/// else: no size and no sign of a number decides it.
 fn call_impl(
     cx: &mut HostContext<'_, NativeFunctions>,
     tc: &Rc<TransactionContext>,
     act: Action,
     flags_raw: u64,
-) -> Result<u32> {
+) -> Result<bool> {
     // An index service is alone with its database: its gas is counted in
     // its own instance, and what it stores depends on nothing else. The
     // one call it makes is the one every service's library makes for its
     // standard database, and the node answers that itself.
     if let Some(thread) = db_mode_of(tc).index {
-        return standard_open(cx, tc, act, flags_raw, thread);
+        return standard_open(cx, tc, act, flags_raw, thread).map(|_size| false);
+    }
+    if db_mode_of(tc).verify_by_id() {
+        // Said before anything can refuse the call: a token of this run
+        // stands for no claim (`BlockContext::claim_run_context`).
+        tc.verify_made_call.set(true);
     }
     let remaining_stack = cx.stack_remaining();
     check_as(
@@ -1329,6 +1646,15 @@ fn call_impl(
             let db_mode = db_mode_of(tc);
             check_as(
                 db_mode.is_sync && !db_mode.is_subjective && db_mode.index.is_none(),
+                Cause::Refused,
+                "Can only change run mode in a transaction",
+            )?;
+        } else if flags_raw == call_flags::RUN_MODE_VERIFY {
+            // A service has a claim checked (claims-build.md, 3.5): from a
+            // transaction's run and from a node's own runs. Verify code of
+            // either kind calls verify code with no flag.
+            check_as(
+                !db_mode_of(tc).verify_only,
                 Cause::Refused,
                 "Can only change run mode in a transaction",
             )?;
@@ -1350,14 +1676,27 @@ fn call_impl(
         (act, caller_flags)
     };
 
-    // Runs the call. True if the called service aborted, or returned after
-    // something below it had: the caller is then told, with what the
-    // service passed to abortMessage (nothing, if it only returned).
+    // Runs the call. True if the called service itself aborted: the caller
+    // is then told, with what the service passed to abortMessage. A callee
+    // that only returned after something below it had aborted ends the run.
     let (trace, aborted) = {
         tc.service_abort.set(false);
+        // THE GAS GOES WITH THE CALL (doc/consensus/claims-build.md, 4.4,
+        // "The order of calls"): a run that is counted has one count,
+        // across every code it enters. What the caller has left is what
+        // the callee is given, from the first operator it runs, and what
+        // the callee leaves is the caller's again, however the call ended
+        // (a callee that used it all leaves the caller none).
+        let counted = tc.fuel.get().is_some();
+        if counted {
+            tc.fuel.set(cx.fuel());
+        }
         let (trace, outcome) = nested(cx, || {
             tc.exec_called_action_with_flags(caller_flags, act, flags_raw)
         });
+        if let (true, Some(left)) = (counted, tc.fuel.get()) {
+            cx.set_fuel(left);
+        }
         let aborted = match outcome {
             Err(Error::Timeout) => Err(Error::Timeout),
             Err(error) => {
@@ -1368,7 +1707,15 @@ fn call_impl(
                     Err(error)
                 } else {
                     tc.service_abort.set(false);
-                    tc.aborting.set(true);
+                    // The abort of code a service had asked
+                    // (claims-build.md, 3.5) is an answer: the caller is
+                    // told and its run goes on. The code wrote nothing and
+                    // its instances are gone. The abort of any other
+                    // callee fails the transaction whatever the caller
+                    // does next.
+                    if flags_raw != call_flags::RUN_MODE_VERIFY {
+                        tc.aborting.set(true);
+                    }
                     Ok(true)
                 }
             }
@@ -1397,13 +1744,17 @@ fn call_impl(
         trace.raw_retval
     };
     if aborted? {
-        // -size(error) - 1: negative says this is the error and not the
-        // result, and an empty error (-1) is not an empty result (0).
-        let error = tc.abort_error.borrow().clone();
-        let size = host.set_result(error);
-        return Ok((-(size as i32) - 1) as u32);
+        let error = if flags_raw == call_flags::RUN_MODE_VERIFY {
+            // (an answer: nothing of it is kept for a later abort)
+            std::mem::take(&mut *tc.abort_error.borrow_mut())
+        } else {
+            tc.abort_error.borrow().clone()
+        };
+        host.set_result(error);
+        return Ok(true);
     }
-    Ok(host.set_result(retval))
+    host.set_result(retval);
+    Ok(false)
 }
 
 /// On an index thread: the call `db::open(service, prefix, mode)` that an
@@ -1531,10 +1882,14 @@ fn kv_put_impl(
                 let existing = database.kv_get_raw(bucket_db, &full_key)?;
                 // nativeConstrained is both refundable and chargeable: its
                 // rows are held to their rules before they are counted
-                // (a row of stored code is counted by what it states).
+                // (a row of stored code is counted by what it states). A
+                // row of stored code that passed them binds its code's id
+                // (native table 31), or is refused where the id is bound
+                // to other code: the node's own row, which is not counted.
                 if bucket_db == DbId::Native {
                     verify_write_constrained(tc, &full_key, value, existing.as_deref())?;
                     admit_stored_code(tc, &full_key, value, false)?;
+                    bind_stored_code(&database, &full_key, value)?;
                 }
                 let (added, removed) =
                     counted_change(bucket_db, &full_key, existing.as_deref(), Some(value));
@@ -1797,6 +2152,23 @@ fn check_sockets(host: &NativeFunctions, db_mode: &DbMode, action: &str) -> Resu
     check_as(host.is_local(), Cause::Refused, &refused)
 }
 
+/// The text verify code is refused the three section calls with.
+pub const NO_SECTIONS_IN_VERIFY: &str =
+    "subjective sections are disabled during proof verification";
+
+/// Verify code, of either kind, opens, commits and aborts no section of the
+/// node's own data: what it decides hangs on its arguments and on the code
+/// it calls (claims-build.md, 3.2). It could open no database of them in
+/// any case; the calls themselves touch the node's state, so they are
+/// refused outright.
+fn no_sections_in_verify(tc: &TransactionContext) -> Result<()> {
+    check_as(
+        !db_mode_of(tc).verify_only,
+        Cause::Refused,
+        NO_SECTIONS_IN_VERIFY,
+    )
+}
+
 /// `filesOf`: the files of a node-local service.
 fn files_of(host: &NativeFunctions, db_mode: &DbMode) -> Result<Rc<crate::file_store::FileStore>> {
     check_as(
@@ -1857,6 +2229,12 @@ fn random_bytes(dest: &mut [u8]) -> Result<()> {
 impl Host for NativeFunctions {
     #[inline]
     fn enter(cx: &mut HostContext<'_, Self>, name: &'static str) -> HostResult<()> {
+        // A CALL TO THE NODE BY VERIFY CODE THAT IS COUNTED is paid before
+        // the call is looked at: also one the node then refuses. Not an
+        // abort, which ends the run.
+        if cx.host().claim_gas && name != "abortMessage" {
+            claim_charge(cx, psizam::engine::claim_draws::CALL)?;
+        }
         // Before any gas rule: while the instance makes room for a host
         // call's answer it makes no host call but an abort
         if cx.host().in_alloc && name != "abortMessage" {
@@ -1910,7 +2288,7 @@ impl Host for NativeFunctions {
     }
 
     fn write_console(cx: &mut HostContext<'_, Self>, text: Span) -> HostResult<()> {
-        charge_bytes(cx, text.len as usize)?;
+        charge_copied(cx, text.len as usize)?;
         // Console output goes to the trace and nowhere else
         if !tc_of(cx).tracing {
             return Ok(());
@@ -2014,7 +2392,7 @@ impl Host for NativeFunctions {
         dest_size: i32,
     ) -> HostResult<i64> {
         let tc = tc_of(cx);
-        charge_bytes(cx, args.len as usize)?;
+        charge_copied(cx, args.len as usize)?;
         // The arguments are read out of the caller's memory before
         // anything runs
         let act = Action {
@@ -2024,12 +2402,14 @@ impl Host for NativeFunctions {
             rawData: cx.memory().slice(args)?.to_vec().into(),
         };
         let saved = tc.remaining_stack.get();
-        let result = call_impl(cx, &tc, act, flags);
+        let aborted = call_impl(cx, &tc, act, flags);
         tc.remaining_stack.set(saved);
         // What `call_impl` left as the result is the return value, or the
-        // bytes of an abort when its size came back as `-size - 1`. It
-        // stays the result for `getResult` (what did not fit).
-        let aborted = (result? as i32) < 0;
+        // bytes of an abort where it says so. It stays the result for
+        // `getResult` (what did not fit). An abort is answered as
+        // -size(error) - 1: negative says this is the error and not the
+        // result, and an empty error (-1) is not an empty result (0).
+        let aborted = aborted?;
         let value = std::mem::take(&mut cx.host_mut().result_value);
         let answer = deliver(cx, &value, value.len(), dest, dest_size);
         cx.host_mut().result_value = value;
@@ -2045,7 +2425,7 @@ impl Host for NativeFunctions {
     }
 
     fn set_retval(cx: &mut HostContext<'_, Self>, data: Span) -> HostResult<()> {
-        charge_bytes(cx, data.len as usize)?;
+        charge_copied(cx, data.len as usize)?;
         let (memory, host) = cx.memory_and_host();
         let data = memory.slice(data)?;
         host.current_act().action_trace.raw_retval = data.to_vec();
@@ -2117,6 +2497,8 @@ impl Host for NativeFunctions {
 
     fn export_handles(cx: &mut HostContext<'_, Self>, data: Span) -> HostResult<()> {
         let tc = tc_of(cx);
+        // (an index service is refused this call before it is looked at)
+        charge_copied(cx, data.len as usize)?;
         let (memory, host) = cx.memory_and_host();
         let data = memory.slice(data)?;
         check_as(
@@ -2375,6 +2757,7 @@ impl Host for NativeFunctions {
 
     fn checkout_subjective(cx: &mut HostContext<'_, Self>) -> HostResult<()> {
         let tc = tc_of(cx);
+        no_sections_in_verify(&tc)?;
         // Who opens it, for the count of sections by service.
         tc.block_context
             .system_context
@@ -2385,6 +2768,7 @@ impl Host for NativeFunctions {
 
     fn commit_subjective(cx: &mut HostContext<'_, Self>) -> HostResult<bool> {
         let tc = tc_of(cx);
+        no_sections_in_verify(&tc)?;
         Ok(match tc.block_context.system_context.sockets() {
             Some(sockets) => tc
                 .block_context
@@ -2395,7 +2779,9 @@ impl Host for NativeFunctions {
     }
 
     fn abort_subjective(cx: &mut HostContext<'_, Self>) -> HostResult<()> {
-        Ok(tc_of(cx).block_context.db.abort_subjective()?)
+        let tc = tc_of(cx);
+        no_sections_in_verify(&tc)?;
+        Ok(tc.block_context.db.abort_subjective()?)
     }
 
     fn socket_open(cx: &mut HostContext<'_, Self>, args: Span) -> HostResult<i32> {
@@ -2668,6 +3054,13 @@ impl Host for NativeFunctions {
                 Cause::Gas,
                 "the event is out of gas",
             )?;
+        } else if cx.host().claim_gas {
+            // (a hashed byte in place of a copied one; nothing for the 32
+            // bytes written)
+            claim_charge(
+                cx,
+                u64::from(data.len).saturating_mul(psizam::engine::claim_draws::BYTE_HASHED),
+            )?;
         }
         let mut memory = cx.memory();
         // (the two ranges may overlap: the digest is complete before it
@@ -2923,7 +3316,11 @@ mod stored_code_count_tests {
         assert_eq!(change(None, Some(&large)), (count(&large), 0), "written");
         assert_eq!(change(Some(&large), Some(&large)), (0, 0), "the same again");
         assert_eq!(change(Some(&large), None), (0, 0), "removed");
-        assert_eq!(change(Some(&large), Some(&small)), (0, 0), "written over by less");
+        assert_eq!(
+            change(Some(&large), Some(&small)),
+            (0, 0),
+            "written over by less"
+        );
         assert_eq!(
             change(Some(&small), Some(&large)),
             (count(&large) - count(&small), 0),
@@ -2940,8 +3337,14 @@ mod stored_code_count_tests {
             };
             assert_eq!(change(None, Some(&[1; 90])), (cost(90), 0));
             assert_eq!(change(Some(&[1; 90]), None), (0, cost(90)));
-            assert_eq!(change(Some(&[1; 90]), Some(&[1; 40])), (0, cost(90) - cost(40)));
-            assert_eq!(change(Some(&[1; 40]), Some(&[1; 90])), (cost(90) - cost(40), 0));
+            assert_eq!(
+                change(Some(&[1; 90]), Some(&[1; 40])),
+                (0, cost(90) - cost(40))
+            );
+            assert_eq!(
+                change(Some(&[1; 40]), Some(&[1; 90])),
+                (cost(90) - cost(40), 0)
+            );
             assert_eq!(change(Some(&[1; 40]), Some(&[2; 40])), (0, 0));
         }
         // The same key bytes in a service's database are no row of code.

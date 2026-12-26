@@ -20,7 +20,9 @@ use psizam::engine::{
 use std::sync::OnceLock;
 
 /// C++ `setCode` (`VmEngine.cpp:138-166`): gives an account that has none
-/// its code. Used by the genesis action only.
+/// its code. Used by the genesis action only. The code's id is bound as
+/// it is when a service stores code (native table 31), and the first
+/// block is refused where the binding rule refuses.
 pub fn set_code(
     database: &Database,
     service: AccountNumber,
@@ -45,6 +47,7 @@ pub fn set_code(
     account.vmVersion = vm_version;
     database.kv_put(CodeRow::DB, &account.key(), &account)?;
 
+    crate::native_functions::bind_code(database, &code_hash)?;
     let key = nt::code_by_hash_key(&code_hash, vm_type, vm_version);
     let code_obj = match database.kv_get::<CodeByHashRow, _>(CodeByHashRow::DB, &key)? {
         Some(existing) => existing,
@@ -61,7 +64,8 @@ pub fn set_code(
 }
 
 /// The engines of this process (C++ `runtimes(debug)`, a function-local
-/// static): four, for strict and performance floats, each with and without
+/// static): six, for the three code versions (strict floats, performance
+/// floats, and performance floats with tail calls), each with and without
 /// an instance pool, with the node's host functions registered. Making them
 /// checks the host functions against the admission table; a node whose
 /// engine disagrees with the admission rule must not start.
@@ -88,6 +92,23 @@ fn metered_runtimes() -> Result<&'static Runtimes<NativeFunctions>> {
         .get_or_init(|| {
             let imports = host_imports::<NativeFunctions>()?;
             Runtimes::metered(false, 64, &imports)
+        })
+        .as_ref()
+        .map_err(|e| Error::msg(e.clone()))
+}
+
+/// The engines of a claim's metered run: fuel counted, one for every
+/// operator (`doc/consensus/claims.md`, section 7; the engine's
+/// `Costs::EveryOperator`). Made when the first cache of them is made.
+/// Their code is neither of the others': a module compiled here is found
+/// by no other cache.
+fn claim_runtimes() -> Result<&'static Runtimes<NativeFunctions>> {
+    static RUNTIMES: OnceLock<std::result::Result<Runtimes<NativeFunctions>, String>> =
+        OnceLock::new();
+    RUNTIMES
+        .get_or_init(|| {
+            let imports = host_imports::<NativeFunctions>()?;
+            Runtimes::metered_every_operator(false, 64, &imports)
         })
         .as_ref()
         .map_err(|e| Error::msg(e.clone()))
@@ -133,8 +154,29 @@ pub struct WasmCache {
     cache: std::rc::Rc<ModuleCache<'static, NativeFunctions>>,
     defer: std::rc::Rc<std::cell::Cell<bool>>,
     deferred: std::rc::Rc<std::cell::Cell<bool>>,
-    /// The cache of an index thread: its modules count fuel.
-    metered: bool,
+    /// What the modules of this cache count.
+    counts: Counts,
+    /// The cache of the engines that count a claim's gas, for the runs of
+    /// verify code that this cache's thread makes ([`WasmCache::claims`]):
+    /// made when the first such run is. A cache of those engines has none:
+    /// it is that cache.
+    claims: std::rc::Rc<std::cell::OnceCell<WasmCache>>,
+}
+
+/// How many modules a thread's cache of the claim engines keeps in memory:
+/// the verify code a chain's keys name is a handful.
+const CLAIM_MODULES: usize = 64;
+
+/// What the compiled code of a cache counts as it runs: which engines the
+/// cache compiles on.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Counts {
+    /// Nothing: every run but the two below.
+    Nothing,
+    /// The gas of an index thread (the engine's own cost table).
+    IndexGas,
+    /// The gas of a claim's run (one for every operator).
+    ClaimGas,
 }
 
 /// The failure of a run on a thread that does not load modules.
@@ -147,14 +189,14 @@ const _: fn() = || {
     send_sync::<CodeKey>();
 };
 
-/// The modules any thread of this process has loaded.
-/// `metered`: of the engines that count fuel, whose code is not the others'.
+/// The modules any thread of this process has loaded, of the engines that
+/// count this: the code of one set of engines is not another's.
 fn loaded(
-    metered: bool,
+    counts: Counts,
 ) -> std::sync::MutexGuard<'static, std::collections::HashMap<CodeKey, Compiled>> {
-    static LOADED: [OnceLock<std::sync::Mutex<std::collections::HashMap<CodeKey, Compiled>>>; 2] =
-        [OnceLock::new(), OnceLock::new()];
-    LOADED[usize::from(metered)]
+    static LOADED: [OnceLock<std::sync::Mutex<std::collections::HashMap<CodeKey, Compiled>>>; 3] =
+        [OnceLock::new(), OnceLock::new(), OnceLock::new()];
+    LOADED[counts as usize]
         .get_or_init(Default::default)
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -170,7 +212,8 @@ impl WasmCache {
             cache: std::rc::Rc::new(ModuleCache::new(runtimes()?, size, artifacts)),
             defer: Default::default(),
             deferred: Default::default(),
-            metered: false,
+            counts: Counts::Nothing,
+            claims: Default::default(),
         })
     }
     /// The cache of an index thread: what it compiles counts fuel, and an
@@ -181,12 +224,58 @@ impl WasmCache {
             cache: std::rc::Rc::new(ModuleCache::new(metered_runtimes()?, size, artifacts)),
             defer: Default::default(),
             deferred: Default::default(),
-            metered: true,
+            counts: Counts::IndexGas,
+            claims: Default::default(),
         })
+    }
+    /// The cache of a claim's metered run: what it compiles counts one
+    /// for every operator, and an instance stops when the gas it was
+    /// given is used up. Nothing but a claim's run may use it: a run that
+    /// sets no gas has none and ends at once (the engine makes an instance
+    /// with none, and `ExecutionContext::run` leaves none in one that ran
+    /// before).
+    pub fn for_claims(size: usize, artifacts: Option<ArtifactCache>) -> Result<WasmCache> {
+        Ok(WasmCache {
+            cache: std::rc::Rc::new(ModuleCache::new(claim_runtimes()?, size, artifacts)),
+            defer: Default::default(),
+            deferred: Default::default(),
+            counts: Counts::ClaimGas,
+            claims: Default::default(),
+        })
+    }
+    /// THE CACHE A RUN OF VERIFY CODE NAMED BY ITS ID IS COMPILED AND RUN
+    /// ON, whichever cache its thread has (doc/consensus/claims-build.md,
+    /// 4.4): the engines that count a claim's gas, on which a run has the
+    /// gas it was given and no other. One rule for the check of a
+    /// transaction's claim, a node's own pre-check of one and a service's
+    /// question (`call` with the flag value 3): none of them runs verify
+    /// code that is not counted. A cache of those engines is its own.
+    ///
+    /// It follows its thread's rule on loading modules (`set_defer`). It
+    /// has no store of artifacts on disk: the store a node was given is
+    /// the other cache's, so a node compiles verify code again after a
+    /// restart.
+    pub fn claims(&self) -> Result<WasmCache> {
+        if self.is_for_claims() {
+            return Ok(self.clone());
+        }
+        if let Some(cache) = self.claims.get() {
+            return Ok(cache.clone());
+        }
+        let mut cache = WasmCache::for_claims(CLAIM_MODULES, None)?;
+        cache.defer = self.defer.clone();
+        cache.deferred = self.deferred.clone();
+        Ok(self.claims.get_or_init(|| cache).clone())
     }
     /// Whether this is an index thread's cache ([`WasmCache::metered`]).
     pub fn is_metered(&self) -> bool {
-        self.metered
+        self.counts == Counts::IndexGas
+    }
+    /// Whether this is the cache of a claim's metered run
+    /// ([`WasmCache::for_claims`]): on its engines a run has the gas it
+    /// was given and no other.
+    pub fn is_for_claims(&self) -> bool {
+        self.counts == Counts::ClaimGas
     }
     /// A cache of a thread that does not load modules itself: see the
     /// type's documentation.
@@ -219,13 +308,13 @@ impl WasmCache {
             return Some(compiled);
         }
         // Loaded by another thread: this thread's own reference from now.
-        let compiled = loaded(self.metered).get(key).cloned()?;
+        let compiled = loaded(self.counts).get(key).cloned()?;
         self.cache.add(key, &compiled);
         Some(compiled)
     }
     pub fn add(&self, key: &CodeKey, compiled: &Compiled) {
         self.cache.add(key, compiled);
-        let mut loaded = loaded(self.metered);
+        let mut loaded = loaded(self.counts);
         if loaded.len() >= LOADED_MAX {
             loaded.clear();
         }

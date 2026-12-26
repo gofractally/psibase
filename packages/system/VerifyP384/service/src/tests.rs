@@ -1,5 +1,5 @@
 //! The built service, run as the node runs a verify service: `verifySys`
-//! in verify mode with the transaction id, the claim and the proof, and
+//! in verify mode with the signed hash, the claim and the proof, and
 //! nothing else. (The rules themselves are held to the published vectors in
 //! ../../core/tests/vectors.rs.)
 
@@ -7,8 +7,8 @@ use p384::ecdsa::signature::Signer;
 use p384::ecdsa::{Signature, SigningKey};
 use psibase::services::auth_sig::{self, KeySpec, SubjectPublicKeyInfo};
 use psibase::{
-    account, code_key, AccountNumber, Action, Chain, Claim, CodeRow, DbId, MethodNumber, Push,
-    RunMode, ServiceWrapper, SignedTransaction, Transaction,
+    account, code_key, AccountNumber, Action, Chain, CodeRow, DbId, MethodNumber, Push, RunMode,
+    ServiceWrapper, SignedTransaction, Transaction,
 };
 
 const SERVICE: AccountNumber = account!("verify-384");
@@ -28,24 +28,26 @@ fn spki(point: &[u8]) -> Vec<u8> {
     key
 }
 
-/// What the service answered: nothing, or the text it refused with
+/// What the service answered: nothing, or the text it refused with.
+///
+/// In verify mode the node finds code by its id and never by an account
+/// (a claim's code, doc/consensus/claims-build.md, 3.2): so the action and
+/// the claim name the id of the code the service's account holds on this
+/// chain, read from the chain. The account's number in that place is
+/// refused before any code runs.
 fn verify(chain: &psibase::Chain, id: &[u8; 32], key: &[u8], proof: &[u8]) -> Option<String> {
+    let checker = chain
+        .code_id_of(SERVICE)
+        .expect("the verify service holds code on this chain");
+    let claim = psibase::key_claim(checker, key);
     let trace = chain.run_action(
         RunMode::VERIFY,
         true,
         Action {
             sender: AccountNumber::default(),
-            service: SERVICE,
+            service: claim.service,
             method: MethodNumber::from("verifySys"),
-            rawData: psio::to_pssz(&(
-                *id,
-                Claim {
-                    service: SERVICE,
-                    rawData: key.to_vec(),
-                },
-                proof.to_vec(),
-            ))
-            .into(),
+            rawData: psio::to_pssz(&(*id, claim, proof.to_vec())).into(),
         },
     );
     trace
@@ -127,19 +129,18 @@ fn time_of_a_verification(chain: psibase::Chain) -> Result<(), psibase::Error> {
     };
     let count: u32 = count.parse().unwrap();
     let run = |service: AccountNumber, key: &[u8], proof: &[u8]| {
-        let action = || Action {
-            sender: AccountNumber::default(),
-            service,
-            method: MethodNumber::from("verifySys"),
-            rawData: psio::to_pssz(&(
-                ID,
-                Claim {
-                    service,
-                    rawData: key.to_vec(),
-                },
-                proof.to_vec(),
-            ))
-            .into(),
+        // (by the id of the service's code, as in `verify`)
+        let checker = chain
+            .code_id_of(service)
+            .expect("the verify service holds code on this chain");
+        let action = || {
+            let claim = psibase::key_claim(checker, key);
+            Action {
+                sender: AccountNumber::default(),
+                service: claim.service,
+                method: MethodNumber::from("verifySys"),
+                rawData: psio::to_pssz(&(ID, claim, proof.to_vec())).into(),
+            }
         };
         // (the first run compiles or loads the module)
         assert!(chain
@@ -236,7 +237,15 @@ fn r1_key(seed: u8) -> (p256::ecdsa::SigningKey, KeySpec) {
 
 /// The account's own transaction (auth-sig's `refresh` of itself, which
 /// changes nothing) with one claim for `key` and the proof `sign` makes of
-/// the transaction's id: what the chain answered, nothing or its refusal.
+/// what a key signs for it: what the chain answered, nothing or its
+/// refusal.
+///
+/// The claim names the code that checks the key by the id of that code,
+/// read from the chain (never the checker account's number); the header
+/// states the budget for one check by the verifier of the key's type (a
+/// need goes by the type of a key, never by an id); and the key signs the
+/// hash over the id of the block the header names and the transaction's
+/// id.
 fn transact_signed(
     chain: &Chain,
     account: AccountNumber,
@@ -247,26 +256,25 @@ fn transact_signed(
     let mut transaction = Transaction {
         tapos: Default::default(),
         actions: vec![auth_sig::Wrapper::pack_from(account).refresh(account)],
-        claims: vec![Claim {
-            service: psibase::verifier_for(&key.key.0).unwrap(),
-            rawData: key.key.0.clone().into(),
-        }],
+        claims: vec![chain.key_claim(&key.key.0)],
     };
     chain.fill_tapos(&mut transaction, 2);
+    let verifier = psibase::verifier_for(&key.key.0).expect("a key of a known type");
+    transaction.tapos.claimBudget = chain.signature_budget(&[verifier]);
     let transaction = psio::to_pssz(&transaction);
-    let id = psibase::sha256(&transaction);
+    let signed = chain.signed_hash(&transaction);
     chain
         .push(&SignedTransaction {
             transaction: psio::pssz::Nested::unchecked(transaction),
-            proofs: vec![sign(&id).into()],
+            proofs: vec![sign(&signed).into()],
             ..Default::default()
         })
         .error_text()
 }
 
 fn sign_p384(key: &SigningKey) -> impl Fn(&[u8; 32]) -> Vec<u8> + '_ {
-    |id| {
-        let signature: Signature = key.sign(id);
+    |hash| {
+        let signature: Signature = key.sign(hash);
         signature
             .normalize_s()
             .unwrap_or(signature)
@@ -324,8 +332,8 @@ fn a_minimal_chain_has_no_verify_384_and_auth_sig_takes_no_p384_key_there() {
         .newAccount(USER, r1.clone(), r1.clone(), None)
         .get()
         .unwrap();
-    let sign_r1 = |key: &p256::ecdsa::SigningKey, id: &[u8; 32]| {
-        let signature: p256::ecdsa::Signature = key.sign_prehash(id).unwrap();
+    let sign_r1 = |key: &p256::ecdsa::SigningKey, hash: &[u8; 32]| {
+        let signature: p256::ecdsa::Signature = key.sign_prehash(hash).unwrap();
         signature
             .normalize_s()
             .unwrap_or(signature)
@@ -333,11 +341,11 @@ fn a_minimal_chain_has_no_verify_384_and_auth_sig_takes_no_p384_key_there() {
             .to_vec()
     };
     assert_eq!(
-        transact_signed(&chain, USER, &r1, |id| sign_r1(&r1_signing, id)),
+        transact_signed(&chain, USER, &r1, |hash| sign_r1(&r1_signing, hash)),
         None
     );
     let (other, _) = r1_key(8);
-    assert!(transact_signed(&chain, USER, &r1, |id| sign_r1(&other, id)).is_some());
+    assert!(transact_signed(&chain, USER, &r1, |hash| sign_r1(&other, hash)).is_some());
 }
 
 /// On a chain booted with `packages`: verify-384 is a verify service, and

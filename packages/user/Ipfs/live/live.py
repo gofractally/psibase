@@ -139,6 +139,33 @@ def created_token(said):
     return found[0] if found else 0
 
 
+def digest_of(folder_id):
+    """The 32 bytes a folder's content id names, in hex (FORMAT.md: the id is `b` and the base32 of 01 70 12 20
+    and the digest)."""
+    text = folder_id[1:].upper()
+    raw = base64.b32decode(text + '=' * (-len(text) % 8))
+    assert folder_id[:1] == 'b' and raw[:4] == bytes([1, 0x70, 0x12, 0x20]) and len(raw) == 36, folder_id
+    return raw[4:].hex()
+
+
+def publish_actions(account, folder_id):
+    """What PUBLISHES the folder as the account's pages, as a tool sends it with the path's change (SITES.md,
+    "What is published"): the account's own code entry names the folder (setcode.setEntry, kind 1, the digest of
+    the folder's id), then the file store follows the entry (ipfs.followEntry). A path alone publishes nothing."""
+    return [{'sender': account, 'service': 'setcode', 'method': 'setEntry', 'data': {'account': account, 'kind': 1, 'hash': digest_of(folder_id)}},
+            {'sender': account, 'service': 'ipfs', 'method': 'followEntry', 'data': {'account': account}}]
+
+
+def switch(folder_id):
+    """THE SWITCH of alice's site, as a tool sends it: one transaction in which `/site` of her files names the
+    folder, her code entry names it and the file store follows the entry."""
+    actions = [{'sender': 'alice', 'service': 'ipfs', 'method': 'setPath', 'data': {'path': '/site', 'id': folder_id}}] + publish_actions('alice', folder_id)
+    run = psibase('push', '-', stdin=json.dumps(actions))
+    if run.returncode != 0:
+        check('alice: the switch', False, (run.stdout + run.stderr).strip()[-400:])
+    return run.returncode == 0
+
+
 def must(sender, *actions):
     ok, said = push(sender, *actions)
     if not ok:
@@ -297,7 +324,7 @@ def first_part():
     v1 = {'index.html': b'<p>one</p>', 'app.js': b'one()', 'css/a.css': b'p{color:red}', 'img/logo.svg': b'<svg/>'}
     v2 = {'index.html': b'<p>two</p>', 'app.js': b'two()', 'css/a.css': b'p{color:blue}', 'img/logo.svg': b'<svg/>', 'new.html': b'<p>new</p>'}
     id1 = publish(v1, 1)
-    check('site version one: every file and folder stored, then one setPath', must('alice', ('setPath', {'path': '/site', 'id': id1})))
+    check('site version one: every file and folder stored, then the switch (the path, her code entry, the store\'s follow) in one transaction', switch(id1))
     settle()
 
 
@@ -321,13 +348,13 @@ def first_part():
     settle()
     version, files = site()
     check('  version two stored beside it: the site is still version one, whole', (version, files) == (id1, v1), str(version))
-    check('  version one kept under another name (a copy), then the switch: one setPath', must('alice', ('cp', {'from': '/site', 'to': '/site-v1'})) and must('alice', ('setPath', {'path': '/site', 'id': id2})))
+    check('  version one kept under another name (a copy), then the switch: one transaction', must('alice', ('cp', {'from': '/site', 'to': '/site-v1'})) and switch(id2))
     settle()
     version, files = site()
     check('  the site is version two, whole', (version, files) == (id2, v2), str(version))
     status, kind, body, headers = http(f'/ipfs/{id1}/app.js')
     check("  a file of version one is still read by the old version's id", (status, kind, body) == (200, 'text/plain; charset=utf-8', v1['app.js']) and 'immutable' in headers)
-    check('  rolled back by the same write', must('alice', ('setPath', {'path': '/site', 'id': id1})))
+    check('  rolled back by the same transaction with the older id', switch(id1))
     settle()
     version, files = site()
     check('  the site is version one again, whole', (version, files) == (id1, v1), str(version))

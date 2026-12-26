@@ -3,6 +3,7 @@
 #include <services/system/AuthDelegate.hpp>
 #include <services/system/Credentials.hpp>
 #include <services/system/RAuthSig.hpp>
+#include <psibase/checker.hpp>
 #include <psibase/verifier.hpp>
 
 using namespace psibase;
@@ -58,9 +59,15 @@ void CredResThief::create()
 
 void CredResThief::bill(SubjectPublicKeyInfo key, ServiceMethod method)
 {
-   to<Credentials>().checkAuthSys(
-       AuthInterface::firstAuthFlag, Credentials::CREDENTIAL_SENDER, method,
-       std::vector{Claim{requireVerifierFor(key.data), {key.data.begin(), key.data.end()}}});
+   // The claim as a signer forms it, so that it is one `credentials` would
+   // count: the id of the code the key type's checker account holds now,
+   // and the key (psibase/checker.hpp). A claim that names the checker's
+   // account is refused for its form before anything this service is after.
+   const auto checker = checkerId(requireVerifierFor(key.data));
+   check(checker.has_value(), "the key's checker holds no code on this chain");
+   const std::vector<char> der{key.data.begin(), key.data.end()};
+   to<Credentials>().checkAuthSys(AuthInterface::firstAuthFlag, Credentials::CREDENTIAL_SENDER,
+                                  method, std::vector{keyClaim(*checker, der)});
 }
 
 void CredResThief::useDisk(std::uint32_t n)

@@ -226,6 +226,7 @@ let
           sources
           ../rust/psibase
           ../rust/psibase_names
+          ../rust/psibase_checker_list
           ../rust/psibase_macros
           ../rust/rust-workspace-hack
           # rust/psibase/src/lib.rs imports this module by path.

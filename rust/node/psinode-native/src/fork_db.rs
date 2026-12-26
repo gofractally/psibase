@@ -175,6 +175,80 @@ impl std::fmt::Display for ProducerSet {
     }
 }
 
+/// A state that is taken as the state of `head` (a store that is opened, a
+/// snapshot, a state that is signed): the head's header has the root of
+/// the deployment tree (`header_validation::deployment_root`), the head's
+/// id is that header's, and the root row of the state's tree names that
+/// root. The root row is all that is compared: the tree's other rows are
+/// not walked here.
+///
+/// WHOSE FAULT A FAILURE IS depends on who put the rows there. Here it is
+/// a plain refusal, which is right for a snapshot that is loaded, from a
+/// peer or from a file: the state that is asked is this node's own rows
+/// with the snapshot's put on top of them (a loader starts from the state
+/// of the block the node had committed, `LightHeaderState::revision`), and
+/// the refusal is laid to what came. A state that state deltas make is
+/// the same kind, and is held to the same three conditions in plain words
+/// by `state_deltas.rs`. A state of this node's own store, which nobody
+/// else wrote, is asked through [`check_own_deployment_head`].
+pub fn check_deployment_head(db: &Database, head: &BlockInfo) -> Result<()> {
+    let root = crate::header_validation::deployment_root(&head.header)?;
+    check(
+        psibase::block_id(&head.header) == head.blockId,
+        "deployment header differs from head id",
+    )?;
+    crate::deployments::check_root(db, root)
+}
+
+/// [`check_deployment_head`] of a state of this node's own store: what the
+/// store has for a block it executed or took. Nobody else wrote that
+/// state, so one that fails the check is damage to this node's own state,
+/// whoever made the node look at it: it is the store's failure
+/// ([`Error::Storage`]). What a node then does is not the same on every
+/// road:
+///
+/// - At start it does not start.
+/// - Met by a peer's signature of the state, or by the checksum a commit
+///   has the node sign, the block is named as what the store failed under
+///   ([`ForkDb::status_of_stored`]) and the node leaves its loop in that
+///   turn (psinode `tests/store_failure_stop.rs` runs the loop on the
+///   checksum). The node does not tell the class where it answers a peer
+///   (psinode `Node::recv`): before it stops, the sender of the signature
+///   is disconnected and the error is counted as that peer's.
+/// - Met where a peer that asks to be brought up by a snapshot is
+///   answered (`get_last_snapshot_id`, `get_next_light_header_num`),
+///   nothing is named and the node does NOT stop: the peer that asked is
+///   disconnected, the error is counted as its own, and so is the next
+///   peer that asks.
+fn check_own_deployment_head(db: &Database, head: &BlockInfo) -> Result<()> {
+    check_deployment_head(db, head).map_err(crate::deployments::own)
+}
+
+/// What stops the reading of the status of a state of this node's own
+/// store, where the state is there: it has no status row, or one that
+/// does not decode or has no head. The node wrote that row at the end of
+/// the block, so it is damage to this node's own state and leaves as the
+/// store's failure ([`Error::Storage`]), as a state that is not the state
+/// of its head does ([`check_own_deployment_head`], whose error is the
+/// store's already and passes as it is).
+///
+/// EVERY plain error of that reading is turned, whatever its cause: also
+/// one the database gives for what was ASKED of it (a session that is not
+/// open, a key that may not be read), which is the doing of the one who
+/// asked and no damage. The match is not made narrower by the cause,
+/// because a row that does not decode comes with that same cause
+/// (`Database::kv_get`). So this is right only for a reading that cannot
+/// be refused for what it asks. The one today, [`ForkDb::get_status`],
+/// opens its own read session and reads the one key the node names; a
+/// reading that takes a key or a session from somebody else must not
+/// pass its errors through here.
+fn own_state(error: Error) -> Error {
+    match error {
+        Error::Other(text) => Error::Storage(format!("stored state: {}", &*text)),
+        other => other,
+    }
+}
+
 fn read_status(db: &Database) -> Result<Option<StatusRow>> {
     Ok(db.kv_get::<StatusRow, _>(StatusRow::DB, &nt::status_key())?)
 }
@@ -414,6 +488,8 @@ impl BlockHeaderState {
         // Reads the active producer set from the database
         let db = Database::new(system_context.shared_database.clone(), revision.clone());
         let _session = db.start_read()?;
+        // (Every caller passes a state of this node's own store.)
+        check_own_deployment_head(&db, &info)?;
         let mut result = BlockHeaderState {
             info,
             revision: Some(revision),
@@ -442,6 +518,12 @@ impl BlockHeaderState {
         info: BlockInfo,
         revision: Option<ConstRevisionPtr>,
     ) -> Result<BlockHeaderState> {
+        // Every header has the root of the deployment tree, the first
+        // block's too: a block without it gets no state, and so is never
+        // executed. (Where a block arrives, `insert_decoded`, the block
+        // itself is kept before this is asked, as before any failure
+        // here: it stays known, with no state, until it is collected.)
+        crate::header_validation::deployment_root(&info.header)?;
         let mut result = BlockHeaderState {
             info,
             revision,
@@ -789,16 +871,22 @@ pub fn validate_transaction_signatures(
         if !system_context.verifies_transaction_proofs() {
             continue;
         }
-        if !proofs.is_empty() {
-            // Both parts are borrowed from the block's sections.
-            let verify_tokens = bc.call_preverify(transaction, proofs)?;
-            for (i, token) in verify_tokens.iter().enumerate().take(proofs.len()) {
-                let (trace, result) =
-                    verify_bc.verify_proof_of(transaction.bytes(), proofs, i, None, None, token);
-                traces.push(trace);
-                result?;
-            }
-        }
+        // ALL THE PROOFS OF THE TRANSACTION, UNDER ITS BUDGET
+        // (doc/consensus/claims-build.md, 4.3), also where it has no
+        // claim (it then states the budget 0). No time limit: gas ends
+        // every run, the same on every node. Both parts are borrowed from
+        // the block's sections.
+        let verify_tokens = if proofs.is_empty() {
+            Vec::new()
+        } else {
+            bc.call_preverify(transaction, proofs)?
+        };
+        let (ran, checked) =
+            verify_bc.verify_proofs(transaction.bytes(), proofs, None, None, &verify_tokens);
+        traces.extend(ran);
+        // What the check left is the transaction's when the block's
+        // transactions are executed (G6).
+        bc.proofs_checked(checked?);
     }
     Ok(traces)
 }
@@ -1856,6 +1944,21 @@ impl ForkDb {
         match status.and_then(|s| s.head) {
             None => {
                 // Initialize new chain state
+                // (A store with no head is not asked for its deployment
+                // tree: there is no header to hold its state to. No road
+                // of this node leaves a row of the tree in such a store;
+                // one that holds a root row is damaged, and the end of
+                // the first block stops on it with the store's failure
+                // (`deployments::finish`: its tree is not the tree with no
+                // leaf), where the first block reaches its end. A store
+                // whose head lost its status row comes here too and is
+                // taken for one with no chain, with every other row of
+                // the chain it had: it is NOT told from an empty store
+                // here, and the chain's first block does not reach its
+                // end on it. What such a node does, by blocks, by state
+                // deltas and by a snapshot, is in the list "WHAT A NODE
+                // DOES NOT TELL FROM ANOTHER'S FAULT TODAY" of
+                // tests/deployment_root.rs.)
                 let mut state = BlockHeaderState::initial();
                 state.revision = Some(head_revision);
                 this.head = *state.block_id();
@@ -1871,6 +1974,11 @@ impl ForkDb {
                 while let Some(rev) = revision {
                     // Initialize state
                     let info = this.read_head(&rev)?;
+                    // A stored head without the root is no state this
+                    // node made: the store's failure, as the check of
+                    // the state is that follows (`from_revision`).
+                    crate::header_validation::deployment_root(&info.header)
+                        .map_err(crate::deployments::own)?;
                     let id = info.blockId;
                     let num = info.header.blockNum;
                     let previous = info.header.previous;
@@ -4230,18 +4338,70 @@ impl ForkDb {
             .is_some())
     }
 
+    /// The status row of a state of this node's own store (`revision`:
+    /// what the store has for a block), with the state held to the head
+    /// the row names.
+    ///
+    /// A block the store has no state for is a plain refusal: nothing of
+    /// this node's is damaged, and whoever named the block may have named
+    /// one this node never had. A state that IS there was written by this
+    /// node, so damage that shows in it is the store's failure
+    /// ([`Error::Storage`]): no status row, a status row that does not
+    /// decode or has no head ([`own_state`]), and a state that is not the
+    /// state of its head ([`check_own_deployment_head`]).
     fn get_status(&self, revision: Option<ConstRevisionPtr>) -> Result<StatusRow> {
         let Some(revision) = revision else {
             return Err(Error::msg("Missing revision for state signature"));
         };
+        self.status_held(revision, check_own_deployment_head)
+            .map_err(own_state)
+    }
+
+    /// The status row of the state of a snapshot's loader (this node's own
+    /// rows with the snapshot's put on top of them), with the state held
+    /// to the head the row names. A state that fails that is refused, in
+    /// plain words ([`check_deployment_head`]).
+    fn taken_status(&self, revision: ConstRevisionPtr) -> Result<StatusRow> {
+        self.status_held(revision, check_deployment_head)
+    }
+
+    fn status_held(
+        &self,
+        revision: ConstRevisionPtr,
+        head_check: fn(&Database, &BlockInfo) -> Result<()>,
+    ) -> Result<StatusRow> {
         // look up active producers
         let db = Database::new(self.system_context.shared_database.clone(), revision);
         let _session = db.start_read()?;
         let Some(status) = read_status(&db)? else {
             return Err(Error::msg("Missing status row"));
         };
-        check(status.head.is_some(), "StatusRow missing head")?;
+        let head = status
+            .head
+            .as_ref()
+            .ok_or_else(|| Error::msg("StatusRow missing head"))?;
+        head_check(&db, head)?;
         Ok(status)
+    }
+
+    /// [`ForkDb::get_status`] of the stored state of block `id`, where a
+    /// commit or a peer's message has this node look at it. The store's
+    /// failure is remembered as what the store failed under
+    /// ([`ForkDb::store_failed`]: the node stops) before it goes back.
+    fn status_of_stored(
+        &mut self,
+        id: &Checksum256,
+        revision: Option<ConstRevisionPtr>,
+        what: &str,
+    ) -> Result<StatusRow> {
+        let result = self.get_status(revision);
+        if let Err(e @ Error::Storage(_)) = &result {
+            self.store_failed = Some((
+                format!("block {} {}: {what}", get_block_num(id), id_text(id)),
+                e.to_string(),
+            ));
+        }
+        result
     }
 
     fn read_snapshot_row(&self, id: &Checksum256) -> Result<nt::SnapshotRow> {
@@ -4290,7 +4450,7 @@ impl ForkDb {
             .system_context
             .shared_database
             .get_revision(&self.writer, id)?;
-        let status = self.get_status(revision)?;
+        let status = self.status_of_stored(id, revision, "its state was not signed")?;
         let producers = ProducerSet::new(&status.consensus.current.data);
         let mut row = self.read_snapshot_row(id)?;
         let text = status
@@ -4369,7 +4529,11 @@ impl ForkDb {
             self.state_signatures_not_taken += 1;
             return Ok(false);
         }
-        let status = self.get_status(revision.clone())?;
+        let status = self.status_of_stored(
+            id,
+            revision.clone(),
+            "the signature of its state was not checked",
+        )?;
         let revision = revision.expect("checked by get_status");
         let producers = ProducerSet::new(&status.consensus.current.data);
         if producers
@@ -5430,22 +5594,28 @@ impl ForkDb {
         // One transaction, shared by the verification of its proofs and
         // its execution, and moved into the block when it is applied.
         let trx = Rc::new(trx);
-        if !trx.proofs.is_empty() {
-            let verify_tokens = bc.call_preverify(&trx.transaction, &trx.proofs)?;
-            for (i, token) in verify_tokens.iter().enumerate().take(trx.proofs.len()) {
-                let (_trace, result) = proof_bc.verify_proof_limited(
-                    &trx,
-                    i,
-                    self.proof_watchdog_limit,
-                    Some(&bc),
-                    token,
-                );
-                if result.is_err() {
-                    // The trace has the error and the rejection was
-                    // notified ("Don't give a false positive").
-                    return Ok(None);
-                }
-            }
+        // All its proofs, under its budget (claims-build.md, 4.3): the
+        // check a node that applies the block makes, also where the
+        // transaction has no claim. This producer's own time limit for a
+        // proof, where it has set one, declines a transaction it could
+        // have taken and is no rule of the chain.
+        let verify_tokens = if trx.proofs.is_empty() {
+            Vec::new()
+        } else {
+            bc.call_preverify(&trx.transaction, &trx.proofs)?
+        };
+        let (_traces, checked) = proof_bc.verify_proofs(
+            trx.transaction.bytes(),
+            &trx.proofs,
+            self.proof_watchdog_limit,
+            Some(&bc),
+            &verify_tokens,
+        );
+        match checked {
+            Ok(checked) => bc.proofs_checked(checked),
+            // The trace has the error and the rejection was notified
+            // ("Don't give a false positive").
+            Err(_) => return Ok(None),
         }
         // A failure is in the trace, and the rejection was notified.
         match bc.push_shared(trx, true, true) {

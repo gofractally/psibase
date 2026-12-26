@@ -292,14 +292,17 @@ fn applied(asked: Vec<Envelope>, method: &str) -> Envelope {
 }
 
 #[test]
-fn a_folder_is_listed_folders_first_with_sizes_and_types_and_the_site_is_marked_live() {
+fn a_folder_is_listed_folders_first_with_sizes_and_types_and_site_is_marked_with_its_address() {
     open(home(), vec![]);
     let screen = screen();
     let lines: Vec<&str> = screen.lines().collect();
     assert_eq!(lines[0], "Your files");
     assert_eq!(lines[2], "Name Size Type");
     assert_eq!(lines[3], "▸ ▸ photos 310.0 MB folder");
-    assert_eq!(lines[4], "▸ site 4.2 KB folder ● live alice.psibase.test");
+    assert_eq!(
+        lines[4],
+        "▸ site 4.2 KB folder ● files of alice.psibase.test"
+    );
     assert_eq!(lines[5], "app.js 212.0 KB script");
     assert_eq!(lines[6], "intro.mp4 38.2 MB video");
     assert_eq!(lines[7], "notes.txt 12 B text");
@@ -374,7 +377,7 @@ fn the_keys_go_through_folders_and_esc_at_the_top_leaves() {
     assert_eq!(lines[0], "Your files / site");
     assert_eq!(
         lines[1],
-        "● This folder is your website. alice.psibase.test"
+        "● Files of your website, shown at alice.psibase.test once published"
     );
     assert_eq!(lines[4], "index.html 4.1 KB web page");
     // Enter on a file opens nothing.
@@ -611,7 +614,7 @@ fn another_accounts_files_are_looked_at_and_nothing_that_changes_them_is_asked()
     let screen_now = screen();
     assert!(
         screen_now.starts_with("bob's files\n")
-            && screen_now.contains("▸ site 2.0 KB folder ● live bob.psibase.test")
+            && screen_now.contains("▸ site 2.0 KB folder ● files of bob.psibase.test")
             && screen_now.contains("cv.pdf 8.8 KB document"),
         "{screen_now}"
     );

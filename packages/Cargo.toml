@@ -43,6 +43,9 @@ resolver = "2"
 
 exclude = [
     "deprecated",
+    # A crate of the workspace packages/user that auth-sig's plugin here links by path (the one maker and reader
+    # of an account's record, which auth-sig's client plugin links too).
+    "system/AuthSig/record",
     "user/CommonApi/common/packages/component-parser",
     "local/XAdmin/ui/wasm",
     # other excludes

@@ -40,13 +40,13 @@ fn model(open: Vec<Proposal>) -> Model {
             name: "larimerllc".to_string(),
             level: "approve".to_string(),
             via: String::new(),
-            record: Some(Record {
+            record: Ok(Some(Record {
                 approvals_needed: 2,
                 approvers: 3,
                 control_needed: 3,
                 lifetime: 604_800,
                 ..Record::default()
-            }),
+            })),
             open: Ok(open),
         }]),
         ..Model::default()
@@ -178,11 +178,52 @@ fn not_read_is_never_shown_as_nothing() {
     let mut refused = model(vec![]);
     assert!(text(&refused).contains("Nothing is waiting."));
     refused.accounts.as_mut().unwrap()[0].open = Err("not authorized".to_string());
-    refused.accounts.as_mut().unwrap()[0].record = None;
+    refused.accounts.as_mut().unwrap()[0].record = Ok(None);
     let all = text(&refused);
     assert!(all.contains("! Its proposals could not be read: not authorized"));
     assert!(!all.contains("Nothing is waiting."));
     assert!(all.contains("its rule is not shown to you"));
+}
+
+/// THE FAULT: a rule that could not be read said as one the service does
+/// not show to this person (the two were one value, and a failed read was
+/// dropped into it), or said as nothing at all; and the other way, a rule
+/// that is not shown said as a failure.
+#[test]
+fn a_rule_that_could_not_be_read_is_a_failure_in_its_words_and_never_not_shown() {
+    let mut m = model(vec![]);
+    m.accounts.as_mut().unwrap()[0].name = "acme".to_string();
+    m.accounts.as_mut().unwrap()[0].record =
+        Err("the node did not say which code checks a key (503): busy".to_string());
+    let all = text(&m);
+    assert!(
+        all.contains(
+            "! Its rule could not be read: the node did not say which code checks a key (503): busy"
+        ),
+        "{all}"
+    );
+    assert!(!all.contains("not shown to you"), "{all}");
+    // The account's own line says who the person is to it, and no rule.
+    assert!(all.contains("acme   you approve and propose\n"), "{all}");
+    // What is true of the proposals is still said: they were read.
+    assert!(all.contains("Nothing is waiting."), "{all}");
+    // Details has no numbers of a rule that was not read.
+    m.details = true;
+    assert!(
+        !text(&m).contains("Governed by auth service"),
+        "{}",
+        text(&m)
+    );
+
+    // Not shown to this person: said as that, and not as a failure.
+    m.details = false;
+    m.accounts.as_mut().unwrap()[0].record = Ok(None);
+    let all = text(&m);
+    assert!(
+        all.contains("acme   you approve and propose; its rule is not shown to you"),
+        "{all}"
+    );
+    assert!(!all.contains("could not be read"), "{all}");
 }
 
 #[test]
@@ -241,6 +282,8 @@ fn what_public_opens_is_said_with_the_account_and_with_the_proposal_not_behind_d
     let mut m = model(vec![]);
     m.accounts.as_mut().unwrap()[0]
         .record
+        .as_mut()
+        .unwrap()
         .as_mut()
         .unwrap()
         .public = true;
@@ -335,6 +378,8 @@ mod played {
         called: Vec<(String, String)>,
         /// `names` fails with these words.
         names_fail: Option<String>,
+        /// `record` fails with these words.
+        record_fail: Option<String>,
         /// Every asking for names: the texts, as asked.
         named: Vec<Vec<String>>,
         screen: String,
@@ -391,11 +436,17 @@ mod played {
         fn answer(&mut self, envelope: &Envelope) {
             let body = match envelope.method.as_str() {
                 "shared" => psio::to_pssz(&self.shared),
-                "record" => psio::to_pssz(&Some(Record {
-                    approvals_needed: 2,
-                    approvers: 3,
-                    ..Record::default()
-                })),
+                "record" => {
+                    if let Some(why) = &self.record_fail {
+                        client::reply(view, envelope.request, ERROR, psio::to_pssz(why));
+                        return;
+                    }
+                    psio::to_pssz(&Some(Record {
+                        approvals_needed: 2,
+                        approvers: 3,
+                        ..Record::default()
+                    }))
+                }
                 "proposals_of" => {
                     let a: args::proposals_of = psio::from_pssz(&envelope.body).unwrap();
                     psio::to_pssz(
@@ -576,6 +627,33 @@ mod played {
             screen.contains("#kqeh35ftkuwaa   you approve and propose"),
             "{screen}"
         );
+    }
+
+    /// THE FAULT: the plugin's failed `record` dropped where the screen is
+    /// read (`load`), so that the account is shown with "its rule is not
+    /// shown to you" as if the service had said so. The plugin's own words
+    /// reach the screen, and the proposals, which were read, are shown.
+    #[test]
+    fn a_record_the_plugin_could_not_read_reaches_the_screen_in_the_plugins_words() {
+        let mut played = shares();
+        played.shared.remove(0);
+        played.shared[0].via = String::new();
+        played.open.remove(0);
+        played.open[0].1[0].proposer = "bob".to_string();
+        played.record_fail = Some(
+            "the node did not say which code checks a key: it was not reached (offline)"
+                .to_string(),
+        );
+        let played = played.open();
+        let screen = &played.screen;
+        assert!(
+            screen.contains(
+                "! Its rule could not be read: the node did not say which code checks a key: it was not reached (offline)"
+            ),
+            "{screen}"
+        );
+        assert!(!screen.contains("not shown to you"), "{screen}");
+        assert!(screen.contains("proposed by bob"), "{screen}");
     }
 
     /// The person is told what is theirs by NUMBER, named or not: the host

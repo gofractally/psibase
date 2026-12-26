@@ -466,10 +466,16 @@ pub fn run_action(
             token: Err(Error::msg("block context has no writer")),
         };
     };
-    let token_of = |failed: bool| -> Result<Checksum256> {
+    // `called`: the run of a claim's code called other code. Its token
+    // then stands for nothing a check of a claim accepts
+    // (`BlockContext::claim_run_context`).
+    let token_of = |failed: bool, called: bool| -> Result<Checksum256> {
         let _session = bc.db.start_write(writer.clone())?;
         let context = if row.mode == RunMode::VERIFY {
-            bc.get_verify_context_id()?
+            // (code the chain does not hold: the run failed, and no check
+            // expects the token of a failure)
+            bc.claim_run_context(action.service, called)?
+                .unwrap_or([0u8; 32])
         } else {
             [0u8; 32]
         };
@@ -487,7 +493,7 @@ pub fn run_action(
     }
     let budget = bc.system_context.thread_budget.borrow().clone();
 
-    let trace = {
+    let (trace, called, run) = {
         let tc = TransactionContext::new(bc, Rc::new(SignedTransaction::default()), mode);
         let result = (|| -> Result<()> {
             let _session = bc.db.start_write(writer.clone())?;
@@ -513,6 +519,11 @@ pub fn run_action(
                 // it, where this thread can (`IndexThreads::trial`): what
                 // they take is what a producer allows for them.
                 *bc.trial_index.borrow_mut() = Some(Vec::new());
+                // A trial run decides no block and has no check of the
+                // transaction's proofs in hand: the one rule that asks
+                // for it (a put that changes the claim gas pair, G6) is
+                // asked where the transaction is applied.
+                *tc.proofs.borrow_mut() = crate::transaction_context::ProofsOf::NotJudged;
                 let result = tc.exec_non_trx_action(0, action.clone());
                 if result.is_ok() {
                     if let Err(e) = bc.run_trial_index() {
@@ -524,7 +535,19 @@ pub fn run_action(
                 let _ = bc.db.abort_subjective();
                 result
             } else {
-                tc.exec_non_trx_action(0, action.clone())
+                if row.mode == RunMode::VERIFY {
+                    // (counted, like any run of a claim's code)
+                    tc.count_pre_check()?;
+                }
+                let result = tc.exec_non_trx_action(0, action.clone());
+                // Over what it was given, whatever else it did
+                match result {
+                    Err(Error::Timeout) => Err(Error::Timeout),
+                    _ if row.mode == RunMode::VERIFY && tc.claim_run().is_none() => {
+                        Err(crate::transaction_context::run_over())
+                    }
+                    other => other,
+                }
             }
         })();
         if let Some(budget) = &budget {
@@ -557,9 +580,20 @@ pub fn run_action(
                 usage.add_time(UsageField::CallbackNs, time);
             }
         }
-        finish_trace(&tc, &result)
+        // What a pre-check that accepted and called nothing used: the
+        // check of the claim's transaction holds the claim to its budget
+        // by it, where it is handed this run's token.
+        let run = if row.mode == RunMode::VERIFY && result.is_ok() {
+            tc.claim_run().filter(|run| run.called == 0)
+        } else {
+            None
+        };
+        (finish_trace(&tc, &result), tc.verify_made_call.get(), run)
     };
-    let token = token_of(trace.error.is_some());
+    let token = token_of(trace.error.is_some(), called);
+    if let (Some(run), Ok(token), false) = (run, &token, called) {
+        crate::block_context::remember_claim_run(token, run);
+    }
     ActionResult { trace, token }
 }
 

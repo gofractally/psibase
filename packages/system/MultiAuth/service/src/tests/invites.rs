@@ -444,7 +444,7 @@ fn the_record_adds_no_account_but_removes_relevels_and_takes_keys(
             member(ALICE, APPROVE),
             member(BOB, APPROVE),
             member(CAROL, VIEW),
-            key_member(&hardware, "hardware key"),
+            key_member(&chain, &hardware, "hardware key"),
         ],
         2,
         2,
@@ -458,7 +458,7 @@ fn the_record_adds_no_account_but_removes_relevels_and_takes_keys(
     // Members left out.
     let fewer = vec![
         member(ALICE, APPROVE),
-        key_member(&hardware, "hardware key"),
+        key_member(&chain, &hardware, "hardware key"),
     ];
     ok(by_the_board(fewer.clone(), 1, 2));
     let record = record_of(&chain, BOARD).unwrap();

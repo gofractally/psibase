@@ -223,13 +223,49 @@ impl Host {
 
     /// The plugin of `app`, on `app`'s own page, has `module` (as
     /// [`upload`] forms it) set for `account` in its transaction 7.
-    pub fn app_sets(
+    pub fn app_sets(&mut self, app: &str, account: &str, module: &[u8]) -> Result<Vec<u8>, String> {
+        self.call_on(app, app, "set_code", set_code(account, module, Some(7)))
+    }
+
+    /// The plugin of `app`, on `app`'s own page, has the pages of `account`
+    /// published from the folder of `hash` in its transaction 7.
+    pub fn app_publishes(
         &mut self,
         app: &str,
         account: &str,
-        module: &[u8],
+        hash: &[u8],
     ) -> Result<Vec<u8>, String> {
-        self.call_on(app, app, "set_code", set_code(account, module, Some(7)))
+        self.call_on(
+            app,
+            app,
+            "set_entry",
+            set_entry(account, accounts_client_plugin::SITE_KIND, hash, Some(7)),
+        )
+    }
+
+    /// The requests about an account's pages that wait, as the view's live
+    /// query says them now.
+    pub fn page_requests(&mut self) -> Vec<serde_json::Value> {
+        self.now(PAGE_ROWS)["data"]["pageRequests"]
+            .as_array()
+            .expect("pageRequests")
+            .clone()
+    }
+
+    /// The apps trusted to publish pages, as (account, app), as the view's
+    /// live query says them now.
+    pub fn trusted_pages(&mut self) -> Vec<(String, String)> {
+        self.now(PAGE_TRUSTS)["data"]["trustedPages"]
+            .as_array()
+            .expect("trustedPages")
+            .iter()
+            .map(|row| {
+                (
+                    row["account"].as_str().unwrap().to_string(),
+                    row["app"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect()
     }
 
     pub fn answer(&mut self, id: &str, allow: bool, always: bool) -> Result<Vec<u8>, String> {
@@ -411,8 +447,51 @@ pub fn set_code(account: &str, module: &[u8], tx: Option<u64>) -> Vec<u8> {
 }
 
 /// `set_code`'s arguments: `code` and the size stated for it, whatever they are.
-pub fn set_code_as_given(account: &str, inflated_size: u32, code: &[u8], tx: Option<u64>) -> Vec<u8> {
+pub fn set_code_as_given(
+    account: &str,
+    inflated_size: u32,
+    code: &[u8],
+    tx: Option<u64>,
+) -> Vec<u8> {
     psio::to_pssz(&(account.to_string(), inflated_size, code.to_vec(), tx))
+}
+
+/// The hash of a folder of pages (the 32 bytes inside its id), another,
+/// and the hash that takes an account's pages down.
+pub const FOLDER: [u8; 32] = [0x11; 32];
+pub const OTHER_FOLDER: [u8; 32] = [0x22; 32];
+pub const NO_PAGES: [u8; 32] = [0; 32];
+
+/// `set_entry`'s arguments, whatever they are.
+pub fn set_entry(account: &str, kind: u8, hash: &[u8], tx: Option<u64>) -> Vec<u8> {
+    psio::to_pssz(&(account.to_string(), kind, hash.to_vec(), tx))
+}
+
+/// The one action that sets `account`'s pages to the folder of `hash`:
+/// `setcode::setEntry(account, SITE_KIND, hash)` as the service's own
+/// wrapper packs it.
+pub fn the_entry(account: &str, hash: [u8; 32]) -> Vec<Action> {
+    vec![Action {
+        method: "setcode.setEntry".to_string(),
+        data: psibase::services::setcode::Wrapper::pack()
+            .setEntry(
+                AccountNumber::from_exact(account).unwrap(),
+                psibase::SITE_KIND,
+                hash,
+            )
+            .rawData
+            .to_vec(),
+    }]
+}
+
+/// What became of a call that has an action added: `added`, `asked` (the
+/// person is asked: a `needs-user` of accounts), or the failure's words.
+pub fn outcome(result: &Result<Vec<u8>, String>) -> String {
+    match result {
+        Ok(_) => "added".to_string(),
+        Err(failure) if failure.starts_with("needs-user: accounts ") => "asked".to_string(),
+        Err(failure) => failure.clone(),
+    }
 }
 
 /// The id of a `needs-user` failure of accounts.
@@ -460,6 +539,11 @@ fn next_request() -> u64 {
 pub const REQUESTS: &str = "{ requests { id app account codeHash size question always askedAt } }";
 /// The apps that are always trusted.
 pub const TRUSTED: &str = "{ trusted { account app since } }";
+/// The requests about an account's pages that wait, whole; and the apps
+/// that are always trusted to publish pages.
+pub const PAGE_ROWS: &str =
+    "{ pageRequests { id app account question note always folderId askedAt } }";
+pub const PAGE_TRUSTS: &str = "{ trustedPages { account app kind since } }";
 
 /// A query prepared against the schema the plugin publishes, as a view
 /// has it when it is built; here, with the compiler at hand.

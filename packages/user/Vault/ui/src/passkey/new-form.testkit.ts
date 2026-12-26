@@ -10,8 +10,10 @@ import { sha256 } from "@noble/hashes/sha256";
 import { concatBytes, utf8ToBytes } from "@noble/hashes/utils";
 
 import * as psio from "../../../../../../external/psio/js/src/index";
+import type { Checker } from "../../../../CommonApi/common/packages/common-lib/src/checkers";
 import { fromB64Url } from "../enter/transport";
-import type { AskHead, SigningHead } from "./signing";
+import { accountNumber } from "./account-keys";
+import type { AskCheckers, AskHead, SigningHead } from "./signing";
 
 const { record, list, optional, nested, bytes, fixedBytes, u8, u16, u64, i64 } = psio;
 
@@ -108,4 +110,35 @@ export const askOf =
     async () => {
         log.push("head");
         return head;
+    };
+
+// ---- which code checks a key now (`GET /common/checkers`; gofractally/psibase#3275) ----
+
+/**
+ * An id as the chain makes one (the first 8 bytes of the hash of code), for code this test only NAMES: so no id
+ * here is an account's number, and none is copied from anywhere.
+ */
+export const idOfCode = (named: string): Uint8Array => sha256(utf8ToBytes(named)).slice(0, 8);
+
+const Checkers = list(record("Checker", { account: u64, codeId: fixedBytes(8) }, { fixed: true }));
+
+/** A host's answer to `GET /common/checkers` for `checkers`, packed with psio's records: ANOTHER packer than the reader the page reads it with. */
+export const packCheckers = (checkers: Checker[]): Uint8Array => Checkers.encodeChecked(checkers.map(({ account, codeId }) => ({ account, codeId })));
+
+/**
+ * What a host answers where each of these checker accounts holds code, with an account no page knows among them:
+ * the list of these tests unless one says otherwise. `verify-k1` is neither its first entry nor its last.
+ */
+export const HOST_CHECKERS: Checker[] = [
+    { account: accountNumber("verify-r1"), codeId: idOfCode("the code verify-r1 holds") },
+    { account: accountNumber("verify-k1"), codeId: idOfCode("the code verify-k1 holds") },
+    { account: accountNumber("another-checker"), codeId: idOfCode("the code of an account no page knows") },
+];
+
+/** A host's list as the page's signing is given it: a function that writes each asking into `log`. */
+export const checkersOf =
+    (checkers: Checker[], log: string[]): AskCheckers =>
+    async () => {
+        log.push("checkers");
+        return checkers;
     };

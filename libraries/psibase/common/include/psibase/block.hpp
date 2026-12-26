@@ -534,6 +534,17 @@ namespace psibase
       // (doc/consensus/delta-set-attestation.md): absent in every other
       // block, and then the header has the bytes it had.
       std::optional<DeltaSetRef> deltaSet;
+      // The root of the deployment tree as this block leaves it
+      // (doc/consensus/deployment-directory.md): of every account's code
+      // and code entries. It IS in the block hash, in a light record
+      // too. The last member, and optional in the bytes, so this type
+      // reads and packs a header without it. The rule is a node's: every
+      // header of every chain has it, a chain's first block included,
+      // and a block whose header has none is refused. (No switch turns
+      // the rule on or off. The node program written in C++ does not
+      // keep the tree or hold the rule yet: the document says what it
+      // lacks.)
+      std::optional<Checksum256> deploymentRoot;
       PSIO_REFLECT(BlockHeader,
                    previous,
                    blockNum,
@@ -547,18 +558,19 @@ namespace psibase
                    newConsensus,
                    authCode,
                    previousDelta,
-                   deltaSet)
+                   deltaSet,
+                   deploymentRoot)
    };
 
    // The bytes a block's id is the hash of, from a header's packed bytes
    // (doc/consensus/header-v2.md, section 2; rule L1: a light-record
    // header is exactly these bytes): the header with authCode absent and
    // every other member as it is. Not "the code cut out": with
-   // previousDelta or deltaSet present the place of authCode stays and
+   // any later member present the place of authCode stays and
    // holds one byte 00. Nothing is unpacked and packed again: the answer
    // is made of the bytes given. They must be exactly the packing of the
    // header (isExactPssz, L3): a member this program does not know (a
-   // place after deltaSet) is refused, as a place at the end that holds
+   // place after deploymentRoot) is refused, as a place at the end that holds
    // nothing is. Throws if the bytes are not that.
    // The twin of header_without_auth_code in rust/psibase/src/block_id.rs.
    std::vector<char> headerWithoutAuthCode(std::span<const char> packed);

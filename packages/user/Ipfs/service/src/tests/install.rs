@@ -7,7 +7,9 @@
 //! answers with. The pair is always the old code with the old pages or the
 //! new code with the new pages. Then the same upgrade is sent with the
 //! switch split from the code, to show that this test sees the mix it
-//! says does not happen.
+//! says does not happen, and with THE SWITCH ITSELF cut in three (its
+//! path, the app's code entry, the file store's follow:
+//! gofractally/psibase#3374), to show that none of them publishes alone.
 
 use super::*;
 use psibase::services::{packages, producers, setcode};
@@ -332,6 +334,83 @@ fn has(actions: &[Action], service: AccountNumber, method: &str) -> bool {
         .any(|action| action.service == service && action.method == MethodNumber::from(method))
 }
 
+/// THE SWITCH is in `main`, whole and in its order: the path
+/// (`ipfs.setPath`), then the app's OWN code entry (`setcode.setEntry`
+/// sent by the app's account), then the file store's follow
+/// (`ipfs.followEntry`).
+fn has_the_switch(main: &[Action]) -> bool {
+    let at = |service: AccountNumber, method: &str| {
+        main.iter().position(|action| {
+            action.sender == account!("site-app")
+                && action.service == service
+                && action.method == MethodNumber::from(method)
+        })
+    };
+    match (
+        at(IPFS, "setPath"),
+        at(setcode::SERVICE, "setEntry"),
+        at(IPFS, "followEntry"),
+    ) {
+        (Some(path), Some(entry), Some(follow)) => path < entry && entry < follow,
+        _ => false,
+    }
+}
+
+/// Is this action one of the switch? (Its path, the uploader's hold let
+/// go, the code entry, the store's follow.)
+fn of_the_switch(action: &Action) -> bool {
+    action.service == IPFS
+        || (action.service == setcode::SERVICE && action.method == MethodNumber::from("setEntry"))
+}
+
+/// THE HASH THE CHAIN'S CODE ROW HAS FOR THE APP once this install is
+/// applied: of the code the install STAGES for the app's account. That is
+/// the module as the package's compressor made it (`psibase::package_actions`
+/// compresses a package's modules). It is not the hash of the module, and
+/// not of the stream `deploy` sends of a module
+/// (`psibase::code_not_compressed`), which no install of a package sends.
+///
+/// The hash is read from the plan, which carries the code, and the code is
+/// not made a second time here: no bytes of any compressor are expected by
+/// this test. What is held: the plan stages one code, for the app; that
+/// code is `wasm` (it inflates to it, at the length stated for it); and the
+/// transaction that sets the app's code names the same hash.
+fn code_hash(install: &Install, wasm: &[u8]) -> [u8; 32] {
+    let of = |actions: &[Vec<Action>], method: &str| -> Vec<Action> {
+        actions
+            .iter()
+            .flatten()
+            .filter(|action| {
+                action.service == setcode::SERVICE && action.method == MethodNumber::from(method)
+            })
+            .cloned()
+            .collect()
+    };
+    let staged = of(&install.uploads, "stageCode");
+    assert_eq!(staged.len(), 1, "the package has one service");
+    let staged = psio::from_pssz::<setcode::action_structs::stageCode>(&staged[0].rawData).unwrap();
+    assert_eq!(staged.service, account!("site-app"));
+    assert_eq!(
+        psibase::stored_module(&staged.code, staged.inflatedSize).as_deref(),
+        Ok(wasm),
+        "the code the install stages is the package's module"
+    );
+    let hash = core::sha256(&staged.code);
+    let set = of(&install.main, "setCodeStaged");
+    assert_eq!(set.len(), 1);
+    assert_eq!(
+        (
+            set[0].sender,
+            psio::from_pssz::<setcode::action_structs::setCodeStaged>(&set[0].rawData)
+                .unwrap()
+                .codeHash
+        ),
+        (account!("site-app"), hash),
+        "the transaction that sets the app's code names the code that was staged"
+    );
+    hash
+}
+
 fn big(seed: u8) -> Vec<u8> {
     let mut bytes = core::pattern(2 * CHUNK + 300);
     bytes[CHUNK + 7] ^= seed;
@@ -345,8 +424,6 @@ fn the_pages_and_the_code_of_an_app_change_in_one_transaction_a_reader_never_see
     let (wasm1, info) = app_service();
     let wasm2 = other_build(&wasm1, b"two");
     let wasm3 = other_build(&wasm1, b"three");
-    // The chain's id of an app's code: the SHA-256 of the stream `deploy` sends of the module.
-    let hash = |wasm: &[u8]| core::sha256(&psibase::code_not_compressed(wasm));
     let (big1, big2) = (big(0), big(1));
     let site1: Vec<(&str, &[u8])> = vec![
         ("index.html", b"<p>pages 1</p>"),
@@ -375,6 +452,7 @@ fn the_pages_and_the_code_of_an_app_change_in_one_transaction_a_reader_never_see
     let mut v1 = package("1.0.0", &wasm1, &info, &site1);
     let id1 = v1.site_plans().unwrap()[0].id.to_string();
     let install = plan(&chain, &mut v1, None, 1);
+    let code1 = code_hash(&install, &wasm1);
     assert_eq!(
         install.chunks_sent, 6,
         "three small files and a file of three chunks"
@@ -387,7 +465,7 @@ fn the_pages_and_the_code_of_an_app_change_in_one_transaction_a_reader_never_see
     let main = &install.main[0];
     assert!(
         has(main, setcode::SERVICE, "setCodeStaged")
-            && has(main, IPFS, "setPath")
+            && has_the_switch(main)
             && has(main, packages::SERVICE, "postinstall"),
         "that transaction sets the code, switches the site and records the install"
     );
@@ -410,12 +488,21 @@ fn the_pages_and_the_code_of_an_app_change_in_one_transaction_a_reader_never_see
     assert_eq!(
         one,
         Seen {
-            code: Some(hash(&wasm1)),
+            code: Some(code1),
             page: Some("<p>pages 1</p>".into()),
             version: id1.clone(),
             script_version: id1.clone()
         }
     );
+    // WHAT THE INSTALL PUBLISHED IS WHAT THE STORE SERVES: the app's
+    // code entry names the folder by the digest of its id, so the entry's
+    // hash read as a content id is, in text, the very id the store gave
+    // the folder, holds as published and answers under.
+    let entry = site_entry(&chain, account!("site-app")).expect("the install set the entry");
+    assert_eq!(entry.to_string(), id1);
+    assert_eq!(entry, site_folder(&chain));
+    assert_eq!(published(&chain, account!("site-app")), Some(entry));
+    assert_eq!(one.version, entry.to_string());
     let manifest1 = install.manifest;
     assert_eq!(manifest1.site_accounts(), vec![account!("site-app")]);
     assert!(manifest1.data.is_empty(), "nothing of it is in `sites`");
@@ -425,11 +512,13 @@ fn the_pages_and_the_code_of_an_app_change_in_one_transaction_a_reader_never_see
     let id2 = v2.site_plans().unwrap()[0].id.to_string();
     assert_ne!(id2, id1);
     let upgrade = plan(&chain, &mut v2, Some(&manifest1), 2);
+    let code2 = code_hash(&upgrade, &wasm2);
+    assert_ne!(code2, code1);
     // Only what changed is uploaded: the page, the script, and the one megabyte of the big file that differs.
     assert_eq!(upgrade.chunks_sent, 3, "index.html, js/app.js and one chunk of media/big.bin; not the other two chunks, nor same.txt");
     assert_eq!(upgrade.main.len(), 1, "the upgrade is ONE transaction");
     let two = Seen {
-        code: Some(hash(&wasm2)),
+        code: Some(code2),
         page: Some("<p>pages 2</p>".into()),
         version: id2.clone(),
         script_version: id2.clone(),
@@ -467,6 +556,11 @@ fn the_pages_and_the_code_of_an_app_change_in_one_transaction_a_reader_never_see
     let mut again = package("2.0.0", &wasm2, &info, &site2);
     let reinstall = plan(&chain, &mut again, Some(&manifest2), 3);
     assert_eq!(
+        code_hash(&reinstall, &wasm2),
+        code2,
+        "the same package, planned again in this run, stages the same code"
+    );
+    assert_eq!(
         (reinstall.chunks_sent, reinstall.structure.len()),
         (0, 0),
         "the chain has every chunk, file tree and folder of it"
@@ -489,25 +583,75 @@ fn the_pages_and_the_code_of_an_app_change_in_one_transaction_a_reader_never_see
     let mut v3 = package("3.0.0", &wasm3, &info, &site3);
     let id3 = v3.site_plans().unwrap()[0].id.to_string();
     let split = plan(&chain, &mut v3, Some(&manifest2), 4);
+    let code3 = code_hash(&split, &wasm3);
     for actions in split.uploads.into_iter().chain(split.structure) {
         send(&chain, actions);
         assert_eq!(look(&chain), two);
     }
     let main = split.main.into_iter().next().unwrap();
-    let (switch, rest): (Vec<Action>, Vec<Action>) =
-        main.into_iter().partition(|action| action.service == IPFS);
+    assert!(has_the_switch(&main));
+    let (switch, rest): (Vec<Action>, Vec<Action>) = main.into_iter().partition(of_the_switch);
     send(&chain, rest);
     let mixed = look(&chain);
     assert_eq!(
         (mixed.code, mixed.page.as_deref(), mixed.version.as_str()),
-        (Some(hash(&wasm3)), Some("<p>pages 2</p>"), id2.as_str()),
+        (Some(code3), Some("<p>pages 2</p>"), id2.as_str()),
         "cut in two, a reader sees the new code with the old pages: the mix"
     );
-    send(&chain, switch);
+
+    // ---- And what it would see if THE SWITCH ITSELF were cut. ----
+    // Its three publish nothing apart. The path first (with the
+    // uploader's hold let go): the account's files have the new folder at
+    // `/site`, and the reader still has the old pages, whole. The path is
+    // where a folder is kept, not what is served.
+    let (path, publish): (Vec<Action>, Vec<Action>) = switch.into_iter().partition(|action| {
+        action.service == IPFS && action.method != MethodNumber::from("followEntry")
+    });
+    send(&chain, path);
+    assert_eq!(site_folder(&chain).to_string(), id3);
+    let kept = look(&chain);
+    assert_eq!(
+        (kept.page.as_deref(), kept.version.as_str()),
+        (Some("<p>pages 2</p>"), id2.as_str()),
+        "the path alone publishes nothing"
+    );
+    // Then the entry, without the store's follow: the entry names the new
+    // folder and the store still holds the old one as published, so there
+    // are NO pages, and the answer says so: not the old folder, which the
+    // entry no longer names, and not the new one by way of the path.
+    let (entry, follow): (Vec<Action>, Vec<Action>) = publish
+        .into_iter()
+        .partition(|action| action.service == setcode::SERVICE);
+    assert_eq!((entry.len(), follow.len()), (1, 1));
+    send(&chain, entry);
+    assert_eq!(
+        site_entry(&chain, account!("site-app")).map(|id| id.to_string()),
+        Some(id3.clone())
+    );
+    assert_eq!(
+        published(&chain, account!("site-app")).map(|id| id.to_string()),
+        Some(id2.clone())
+    );
+    let nothing_published = chain.get(account!("site-app"), "/")?;
+    assert_eq!(
+        (
+            nothing_published.status,
+            body(&nothing_published),
+            header(&nothing_published, VERSION)
+        ),
+        (
+            404,
+            format!("{}: {}", crate::NOT_PUBLISHED, crate::ENTRY_FOLDER_NOT_HELD),
+            String::new()
+        ),
+        "the entry without the follow: nothing is published"
+    );
+    // The follow: the new pages.
+    send(&chain, follow);
     assert_eq!(
         look(&chain),
         Seen {
-            code: Some(hash(&wasm3)),
+            code: Some(code3),
             page: Some("<p>pages 3</p>".into()),
             version: id3.clone(),
             script_version: id3
@@ -566,8 +710,6 @@ fn a_site_carried_compressed_is_installed_served_and_upgraded_in_one_transaction
 ) -> Result<(), psibase::Error> {
     let (wasm1, info) = app_service();
     let wasm2 = other_build(&wasm1, b"two");
-    // The chain's id of an app's code: the SHA-256 of the stream `deploy` sends of the module.
-    let hash = |wasm: &[u8]| core::sha256(&psibase::code_not_compressed(wasm));
     let text = |mark: &str, lines: u32| -> Vec<u8> {
         (0..lines)
             .flat_map(|i| {
@@ -622,6 +764,7 @@ fn a_site_carried_compressed_is_installed_served_and_upgraded_in_one_transaction
     );
     let id1 = plan1.id.to_string();
     let install = plan(&chain, &mut v1, None, 1);
+    let code1 = code_hash(&install, &wasm1);
     assert_eq!(install.chunks_sent, 4);
     assert_eq!(
         install.main.len(),
@@ -679,12 +822,14 @@ fn a_site_carried_compressed_is_installed_served_and_upgraded_in_one_transaction
         names,
         vec!["/index.html", "/js/app.js", "/js/same.js", "/logo.png"]
     );
-    assert_eq!(code_of(&chain), Some(hash(&wasm1)));
+    assert_eq!(code_of(&chain), Some(code1));
 
     // ---- The upgrade: only what changed is uploaded, and the switch is one transaction with the code. ----
     let mut v2 = package_as("2.0.0", &wasm2, &info, &site2, true);
     let id2 = v2.site_plans().unwrap()[0].id.to_string();
     let upgrade = plan(&chain, &mut v2, Some(&manifest1), 2);
+    let code2 = code_hash(&upgrade, &wasm2);
+    assert_ne!(code2, code1);
     assert_eq!(
         upgrade.chunks_sent, 2,
         "the page and the script that changed; not the script that did not, nor the picture"
@@ -699,7 +844,7 @@ fn a_site_carried_compressed_is_installed_served_and_upgraded_in_one_transaction
                 browse(&chain, "/js/app.js").1 == app1
             ),
             (
-                Some(hash(&wasm1)),
+                Some(code1),
                 (200, page1.clone(), "br".to_string(), id1.clone()),
                 true
             ),
@@ -714,7 +859,7 @@ fn a_site_carried_compressed_is_installed_served_and_upgraded_in_one_transaction
             browse(&chain, "/js/app.js").1 == app2
         ),
         (
-            Some(hash(&wasm2)),
+            Some(code2),
             (200, page2.clone(), "br".to_string(), id2.clone()),
             true
         ),
@@ -775,8 +920,9 @@ fn site_folder(chain: &Chain) -> Cid {
 /// with a site kept in Files is installed, then upgraded, with the
 /// actions `psibase install` builds: the uploads (chunks, staged code,
 /// file trees: inert, nothing names them), then ONE transaction that sets
-/// the account's code (`setcode.setCodeStaged`), names the new site in the
-/// file store (`ipfs.setPath`) and records the install
+/// the account's code (`setcode.setCodeStaged`), switches the site (its
+/// path in the file store, the app's own code entry, the store's follow)
+/// and records the install
 /// (`packages.postinstall`). That one transaction is refused with the
 /// bootstrap key and with no key, and taken with the producer's own; a
 /// reader sees the old code with the old pages before it and the new code
@@ -826,6 +972,7 @@ fn after_the_hand_over_the_producers_own_key_alone_upgrades_a_package_in_one_tra
     let mut v1 = package("1.0.0", &wasm1, &info, &site1);
     let id1 = v1.site_plans().unwrap()[0].id.to_string();
     let install = plan(chain, &mut v1, None, 1);
+    let code1 = code_hash(&install, &wasm1);
     assert_eq!(install.main.len(), 1);
     for actions in install
         .uploads
@@ -836,7 +983,7 @@ fn after_the_hand_over_the_producers_own_key_alone_upgrades_a_package_in_one_tra
         assert_eq!(signed(actions, &[&own]), None);
     }
     let one = Seen {
-        code: Some(core::sha256(&psibase::code_not_compressed(&wasm1))),
+        code: Some(code1),
         page: Some("<p>pages 1</p>".into()),
         version: id1.clone(),
         script_version: id1,
@@ -847,6 +994,8 @@ fn after_the_hand_over_the_producers_own_key_alone_upgrades_a_package_in_one_tra
     let mut v2 = package("2.0.0", &wasm2, &info, &site2);
     let id2 = v2.site_plans().unwrap()[0].id.to_string();
     let upgrade = plan(chain, &mut v2, Some(&install.manifest), 2);
+    let code2 = code_hash(&upgrade, &wasm2);
+    assert_ne!(code2, code1);
     for actions in upgrade.uploads.into_iter().chain(upgrade.structure) {
         assert_eq!(signed(actions, &[&own]), None);
         assert_eq!(look(chain), one, "what is uploaded is inert");
@@ -855,9 +1004,9 @@ fn after_the_hand_over_the_producers_own_key_alone_upgrades_a_package_in_one_tra
     let main = upgrade.main.into_iter().next().unwrap();
     assert!(
         has(&main, setcode::SERVICE, "setCodeStaged")
-            && has(&main, IPFS, "setPath")
+            && has_the_switch(&main)
             && has(&main, packages::SERVICE, "postinstall"),
-        "that transaction sets the code, names the new site and records the install"
+        "that transaction sets the code, switches the site and records the install"
     );
     // Not the bootstrap key, and not nobody.
     for keys in [&[held][..], &[][..]] {
@@ -869,7 +1018,7 @@ fn after_the_hand_over_the_producers_own_key_alone_upgrades_a_package_in_one_tra
     assert_eq!(
         look(chain),
         Seen {
-            code: Some(core::sha256(&psibase::code_not_compressed(&wasm2))),
+            code: Some(code2),
             page: Some("<p>pages 2</p>".into()),
             version: id2.clone(),
             script_version: id2,

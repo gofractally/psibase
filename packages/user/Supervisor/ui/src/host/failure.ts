@@ -31,3 +31,39 @@ export const markSent = <T>(error: T): T => {
     }
     return error;
 };
+
+/**
+ * THE VAULT WOULD NOT SIGN FOR THE ACCOUNT ON THIS DEVICE (gofractally/psibase#2905): its failure carries `keyNeeded`
+ * beside its text, from where that is known (../supervisor.ts `hostSubmit`: the vault's frame answered "locked" or
+ * "no-key") to the host that asked (host.ts: the page's call is answered `key-needed` in the host's own sentence, and
+ * the dock is told on that page's channel). Across a port it is a member of the message (remote.ts `submitted`).
+ * THE TEXT OF A FAILURE DOES NOT SAY IT: only the mark does.
+ *
+ * `why`: "locked", the account's vault is locked on this device; "no-key", it keeps no key the network takes for the
+ * account (none, or one from before the key was replaced elsewhere: the vault says one word for both).
+ * `enter`: a request of the vault's frame for its own page, where the browser keeps the vault apart under these pages
+ * (gofractally/psibase#2334): passed on as it came, and only in the form of one.
+ */
+export type KeyNeeded = { why: "locked" | "no-key"; enter?: string };
+/** A request of the vault's frame as the sign-in page takes one. What is not one is not passed on. */
+const ENTER_REQUEST = /^[A-Za-z0-9._~-]{1,512}$/;
+/** What `said` is as a `KeyNeeded`; undefined: it is not one. An `enter` that is not in form is left out. */
+export const asKeyNeeded = (said: unknown): KeyNeeded | undefined => {
+    if (typeof said !== "object" || said === null) return undefined;
+    const { why, enter } = said as { why?: unknown; enter?: unknown };
+    if (why !== "locked" && why !== "no-key") return undefined;
+    return { why, ...(typeof enter === "string" && ENTER_REQUEST.test(enter) ? { enter } : {}) };
+};
+/** The mark of `error` (`markKeyNeeded`); undefined: it carries none. */
+export const keyNeededOf = (error: unknown): KeyNeeded | undefined => (typeof error === "object" && error !== null ? asKeyNeeded((error as { keyNeeded?: unknown }).keyNeeded) : undefined);
+/** `error`, marked as the vault's refusal to sign for the account on this device; what is not an object cannot carry the mark and is handed back as it is. */
+export const markKeyNeeded = <T>(error: T, why: KeyNeeded["why"], enter?: string): T => {
+    if (typeof error === "object" && error !== null) {
+        try {
+            (error as { keyNeeded?: KeyNeeded }).keyNeeded = { why, ...(enter === undefined ? {} : { enter }) };
+        } catch {
+            /* an error that takes no member: its text still says what it is */
+        }
+    }
+    return error;
+};

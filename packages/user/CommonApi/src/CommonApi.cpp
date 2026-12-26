@@ -2,6 +2,7 @@
 
 #include <psibase/HttpHeaders.hpp>
 #include <psibase/check.hpp>
+#include <psibase/checker.hpp>
 #include <psibase/dispatch.hpp>
 #include <psibase/nativeTables.hpp>
 #include <psio/json.hpp>
@@ -973,6 +974,25 @@ main:has(#status:empty) .mark, main:has(#ways:not([hidden])) .mark { display: no
             return HttpReply{
                 .contentType = "application/octet-stream",
                 .body        = psio::to_pssz(to<Transact>().signingHead()),
+                .headers     = std::move(headers),
+            };
+         }
+         if (request.target == "/common/checkers")
+         {
+            // The checkers of this chain and the code each holds now
+            // (doc/consensus/claims-build.md, 3.4; psibase/checker.hpp):
+            // what a signer reads to name the checker of a key no auth
+            // service has stored. 16 bytes for each entry and nothing
+            // else, so a chain with no checker answers no bytes, with the
+            // same status and content type. Answered to anybody: the first
+            // claim a new person signs is of this kind, and that person
+            // has no session. Never out of a cache: an id of code the
+            // account no longer holds signs for nothing.
+            auto headers = allowCors();
+            headers.push_back({"Cache-Control", "no-store"});
+            return HttpReply{
+                .contentType = "application/octet-stream",
+                .body        = psio::to_pssz(checkers()),
                 .headers     = std::move(headers),
             };
          }
