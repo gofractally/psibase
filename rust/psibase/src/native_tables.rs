@@ -15,6 +15,8 @@ pub type NativeIndex = u8;
 /// multiply-add. Both are deterministic on every engine.
 pub const VM_VERSION_STRICT: u8 = 0;
 pub const VM_VERSION_PERFORMANCE: u8 = 1;
+/// Performance and the two tail-call instructions (doc/consensus/tail-calls.md).
+pub const VM_VERSION_TAIL_CALLS: u8 = 2;
 /// What genesis services get. SetCode stamps its own default on later
 /// deployments that do not ask for a version.
 pub const DEFAULT_VM_VERSION: u8 = VM_VERSION_PERFORMANCE;

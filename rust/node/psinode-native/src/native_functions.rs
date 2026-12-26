@@ -291,6 +291,31 @@ fn check_no_claim_names(tc: &TransactionContext, service: AccountNumber) -> Resu
     )
 }
 
+/// What an account's code row is refused with where it is flagged for
+/// verify mode and names a code version that admits tail calls, or one
+/// the node does not know.
+pub const VERIFY_CODE_WITH_TAIL_CALLS: &str =
+    "verify code is stored without tail calls: name version 1";
+
+/// Verify code is stored without tail calls (doc/consensus/tail-calls.md,
+/// section 1): the code that checks a claim is never code that may make
+/// one, whatever version a chain stores code under by default. A row that
+/// is flagged for verify mode names a version the node knows that admits
+/// none: 0 or 1. Held on an account's code row wherever the node writes
+/// or takes one (a write in a block, the services of the first block, a
+/// row of a state delta, the verify services a header or a state's
+/// consensus names), so that nothing leads to an account that verify mode
+/// refuses to run (`ExecutionContext::new`).
+pub(crate) fn check_verify_code_version(flags: u64, vm_version: u8) -> Result<()> {
+    let without_tail_calls = psizam::admission::FloatProfile::of_vm_version(vm_version).is_some()
+        && !psizam::admission::admits_tail_calls(vm_version);
+    check_as(
+        flags & CodeRow::IS_VERIFY == 0 || without_tail_calls,
+        Cause::Argument,
+        VERIFY_CODE_WITH_TAIL_CALLS,
+    )
+}
+
 fn verify_code_row(
     tc: &TransactionContext,
     key: &[u8],
@@ -303,6 +328,7 @@ fn verify_code_row(
         "CodeRow has invalid format",
     )?;
     let code: CodeRow = psio::from_pssz_trusted(value);
+    check_verify_code_version(code.flags, code.vmVersion)?;
     let mut old_is_auth = false;
     if let Some(old) = old_value {
         // A view over a row that was checked when it was written.
@@ -693,6 +719,8 @@ pub fn verify_native_row_of_delta(key: &[u8], value: Option<&[u8]>) -> Result<()
                 "CodeRow has invalid format",
             )?;
             let code: CodeRow = psio::from_pssz_trusted(value);
+            // (needs no block: a rule of the row alone)
+            check_verify_code_version(code.flags, code.vmVersion)?;
             check_as(
                 key == psio::to_key(&nt::code_key(code.codeNum)).as_slice(),
                 Cause::Argument,
