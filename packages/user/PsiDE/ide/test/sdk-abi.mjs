@@ -13,7 +13,7 @@ const projects = [
   resolve(home, "templates/funding"),
   ...process.argv.slice(2).map((name) => resolve(name)),
 ];
-const services = ["transact", "tokens", "nft"];
+const services = ["transact", "tokens", "nft", "setcode"];
 const driver = await cargoDriver(await readTree(projects[0]), console.log);
 const { psio, psibase } = driver.units.get("tickets").externs;
 const probe = await driver.helper(
@@ -25,6 +25,7 @@ pub extern "C" fn pside_schema(i: u32) -> u64 {
         0 => services::transact::Wrapper::schema(),
         1 => services::tokens::Wrapper::schema(),
         2 => services::nft::Wrapper::schema(),
+        3 => services::setcode::Wrapper::schema(),
         _ => return 0,
     };
     let bytes = Box::leak(psio::to_ijson(&schema).into_bytes().into_boxed_slice());
@@ -39,6 +40,14 @@ for (const id of services) {
   if (id === "transact") {
     assert.ok(service.actions.signingHead, "SDK predates signingHead");
     assert.ok(!service.actions.headTapos, "Old Transact ABI in Rust SDK");
+  }
+  if (id === "setcode") {
+    for (const action of ["setCode", "stageCode"]) {
+      const ref = service.actions[action].params.value.Type.type;
+      const row = service.types.types.find((entry) => entry.name === ref);
+      const fields = row.type.value.Object.members.map((m) => m.name);
+      assert.deepEqual(fields.slice(-2), ["inflatedSize", "code"], action);
+    }
   }
   const methods = Object.keys(service.actions);
   const result = compareContracts(service, catalog[id], { methods });

@@ -60,7 +60,14 @@ test("native and component clients preserve arguments, results and live fields",
   );
   assert.equal(method("nft", "offers").result, "Connection<Offer>");
   assert.equal(method("ipfs", "app_request").interface, "ipfs.apps");
-  assert.equal(method("accounts", "set_code").result, "Option<String>");
+  const setCode = method("accounts", "set_code");
+  assert.equal(setCode.result, "Option<String>");
+  assert.deepEqual(setCode.args, [
+    { name: "account", type: "String" },
+    { name: "inflated_size", type: "u32" },
+    { name: "code", type: "Vec<u8>" },
+    { name: "tx", type: "Option<u64>" },
+  ]);
   assert.equal(method("home", "settings_read").result, "Option<Vec<u8>>");
   assert.equal(
     method("appstore", "request_listing").args.at(-1).type,

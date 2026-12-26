@@ -15,6 +15,9 @@ const project = new Map([
     source,
     bytes(`
 #include <boost/mp11.hpp>
+#include <psibase/storedCode.hpp>
+#include <psibase/Actor.hpp>
+#include <services/system/SetCode.hpp>
 #include <psibase/dispatch.hpp>
 #include <services/system/Accounts.hpp>
 #include <services/system/InclusionProof.hpp>
@@ -34,6 +37,26 @@ namespace test {
         SystemService::InclusionProof proof{};
         proof.header.resize(static_cast<unsigned>(seats) % 16);
         if (SystemService::checkInclusionProof({}, proof, {})) return -1;
+        // doc/consensus/vectors/stored-code.json, setCode.
+        const psibase::AccountNumber account{std::uint64_t{655149500968468480ULL}};
+        const std::vector<char> module{
+          0,97,115,109,1,0,0,0,1,9,1,96,5,126,126,126,127,127,0,3,2,1,0,
+          7,10,1,6,99,97,108,108,101,100,0,0,10,4,1,2,0,11};
+        const auto frame = psibase::notCompressed(module);
+        if (frame.inflatedSize != 41) return -2;
+        std::vector<char> stream{-128,2,16};
+        stream.insert(stream.end(), module.begin(), module.end());
+        stream.push_back(3);
+        if (frame.code != stream) return -3;
+        std::vector<char> expected{18,0,0,0,0,0,0,0,0,-113,23,9,0,0,41,0,0,0,18,0,0,0};
+        expected.insert(expected.end(), stream.begin(), stream.end());
+        const psibase::transactor<SystemService::SetCode> tx{account, SystemService::SetCode::service};
+        auto uploaded = tx.setCode(account, 0, 0, frame.inflatedSize, frame.code);
+        if (uploaded.rawData != expected) return -4;
+        auto staged = tx.stageCode(account, std::uint64_t{7}, 0, 0, frame.inflatedSize, frame.code);
+        auto args = std::tuple{account, std::uint64_t{7}, std::uint8_t{0},
+                               std::uint8_t{0}, frame.inflatedSize, frame.code};
+        if (staged.rawData != psio::to_pssz(args)) return -5;
         return seats * (base + fee + tax + reserve);
       }
   };

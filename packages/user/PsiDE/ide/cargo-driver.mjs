@@ -107,6 +107,17 @@ class CargoWasi extends bufferedWasi(WASI) {
     }
   }
 }
+// JS receives Wasm i32 values as signed numbers. In Preview 1 the i32
+// arguments are addresses, lengths, descriptors or flags. A compiler heap
+// above 2 GiB can otherwise pass a negative offset to a typed array. Leave
+// i64 arguments (including signed file offsets) as BigInts.
+export function unsignedWasiArgs(api) {
+  for (const [name, call] of Object.entries(api)) {
+    if (typeof call !== "function") continue;
+    api[name] = (...args) => call(...args.map((arg) =>
+      typeof arg === "number" ? arg >>> 0 : arg));
+  }
+}
 function execute(module, fs, args, env = [], isCompiler = false) {
   let messages = "";
   const onLine = (line) => {
@@ -143,6 +154,7 @@ function execute(module, fs, args, env = [], isCompiler = false) {
     }
     return 0;
   };
+  unsignedWasiArgs(api);
   const task = new WebAssembly.Instance(module, imports);
   wasi.bind(task);
   let error;

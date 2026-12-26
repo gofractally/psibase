@@ -102,7 +102,9 @@ async function exercise(engine, browser) {
       .filter({ hasText: "tests/chain.json" })
       .waitFor();
     assert.equal(await p.inputValue("#project"), "tickets");
-    const script = JSON.parse(await p.inputValue("#source"));
+    const editor = p.locator("#source");
+    const original = await editor.inputValue();
+    const script = JSON.parse(original);
     assert.equal(script.steps.length, checks.length);
     await open();
     assert.equal(
@@ -130,26 +132,33 @@ async function exercise(engine, browser) {
       ...script,
       steps: [{ ...script.steps[0], expect: "<img src=x>" }],
     };
-    await p.fill("#source", JSON.stringify(broken));
+    const wrong = JSON.stringify(broken);
+    await editor.fill(wrong);
     await open();
     await run(false);
     assert.equal(await p.locator("#chain-dialog img").count(), 0);
     assert.equal(await p.locator(".chain-step.failed[open]").count(), 1);
     await snap("failed");
     await p.click("#chain-edit");
-    await p.fill("#source", "{");
+    await editor.fill("{");
     await open();
     await run(false);
     assert(await p.isHidden("#chain-result"));
     assert(await p.isHidden("#chain-download"));
     await p.click("#chain-edit");
-    const restored = JSON.stringify(script, null, 2);
-    await p.fill("#source", restored);
+    // Undo both edits and check the original buffer byte for byte.
+    // WebKit may group both replacements into a single edit.
+    await p.locator("#chain-dialog").waitFor({ state: "hidden" });
+    assert.equal(await editor.inputValue(), "{");
+    await editor.press("ControlOrMeta+z");
+    if ((await editor.inputValue()) === wrong)
+      await editor.press("ControlOrMeta+z");
+    assert.equal(await editor.inputValue(), original);
     // A failed run keeps the editor buffer alive for a one-key fix.
     await p.click("#vim");
     await p.waitForSelector(".cm-content");
     const line =
-      restored.split("\n").findIndex((s) => s.includes('"expect": "ok"')) + 1;
+      original.split("\n").findIndex((s) => s.includes('"expect": "ok"')) + 1;
     await p.keyboard.type(":" + line + "s/ok/wrong/");
     await p.keyboard.press("Enter");
     await open();
@@ -157,10 +166,15 @@ async function exercise(engine, browser) {
     assert.match(await p.innerText("#chain-status"), /wrong/);
     await p.click("#chain-edit");
     await p.keyboard.press("u");
-    assert.equal(await p.inputValue("#source"), restored);
+    assert.equal(await editor.inputValue(), original);
     await p.keyboard.type(":build");
     await p.keyboard.press("Enter");
-    await p.waitForSelector("#state.ok", { timeout: 900000 });
+    await p.waitForSelector("#state.ok, #state.error", { timeout: 900000 });
+    assert.equal(
+      await p.getAttribute("#state", "class"),
+      "ok",
+      await p.innerText("#log"),
+    );
     await snap("vim");
     await open();
     await run();

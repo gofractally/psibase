@@ -2,13 +2,15 @@
 
 Use Node 22.13 or newer. Start in `packages/user/PsiDE/ide` on the Psibase revision you want to test. A standalone copy of this directory works too.
 
-Git carries the IDE sources and [the input manifest](source-setup.json). A complete setup needs about 678 MiB of prepared files. The installer uses Node built-ins, reads no wallet or account credentials, and executes no code from the donor. There is no npm install step.
+Git carries the IDE sources and [the input manifest](source-setup.json). A complete setup needs about 700 MiB of prepared files. The installer uses Node built-ins, reads no wallet or account credentials, and executes no code from the donor. There is no npm install step.
 
 ## Targeting bytemaster/next
 
-This development kit targets Psibase `2568f8061e` with the PsiDE integration. The network version string alone cannot identify its transaction format. Transact replaced `headTapos` with `signingHead` and changed the fixed header returned by `getTransaction`. Restore the original SDK to verify an older release. To port a source project, work in a copy. Review the changed contract, update the project's SDK and Transact pins, and rebuild before deploying.
+This kit targets the compressed-code release on `bytemaster/next` at `f51c16cb95`, with PsiDE's App Store and Files services. Start the Rust node in a fresh data directory. Old chain data is incompatible. Rebuild your project against these inputs before deploying it.
 
-After restoring the kit, run these checks from the IDE directory. The first compiles a probe with the actual Wasm Rust compiler. It compares the linked Transact, Tokens and NFT interfaces with the catalog, then checks the Tickets example, funding template and any additional project directories passed on the command line.
+`setCode` and `stageCode` take the uncompressed byte count (`inflatedSize`) immediately before the complete Brotli stream. The code identity is the SHA-256 digest of that stored stream. Files keeps the original Wasm in the folder and uses the same uncompressed Brotli framing for local and stored deployments. For the wire format and limits see [the stored code rules](../../../../doc/consensus/claims.md).
+
+After restoring the kit, run these checks from the IDE directory. The first compiles a probe with the actual Wasm Rust compiler. It compares the linked Transact, Tokens, NFT and SetCode interfaces with the catalog, then checks the Tickets example, funding template and any additional project directories passed on the command line.
 
 ```sh
 node test/sdk-abi.mjs
@@ -25,7 +27,14 @@ node test/verify-release-browser.mjs app.zip report.json
 node test/verify-release-browser.mjs app.zip report.json /path/to/PsiDE-next.html
 ```
 
-The test chain preserves the historical ledger for replay. Staged applications use the branch's Transact module with the captured funded state. See [the test chain](../test-chain/README.md) for the distinction. The offline catalog contains the new C++ Transact schema and retained package metadata from the integration snapshot. Validate dependencies against the intended network before deployment.
+The [test chain](../test-chain/README.md) uses the funded native capture with a signed head and a proof budget. From a full checkout, `node prepare-test-kit.mjs` verifies the example, fork and offline CLI profile against that capture. Use `--update` only after regenerating and reviewing the capture.
+
+For deployment integration tests, point these commands at matching executables and a package mirror built from this branch. Each starts a new node on a private Unix socket and discards its temporary files. The signed test uses a fresh P-256 key registered with `verify-br1` and also checks that an unrelated key is refused.
+
+```sh
+node test/deploy-signed.mjs "$PSINODE_RS" "$PSIBASE" "$PSIBASE_PACKAGE_DIR"
+python3 ../../Ipfs/live/stored-deploy.py "$PSINODE_RS" "$PSIBASE" "$PSIBASE_PACKAGE_DIR"
+```
 
 ## Restore from a trusted kit
 
@@ -86,7 +95,7 @@ node source-setup.mjs --site https://pside.network.example --runtime-only
 node source-setup.mjs --check --runtime-only
 ```
 
-This installs all 399 runtime files. The two excluded fixtures belong to a particular historical Tickets build. For the complete tests, add the local `--tickets-from` directory shown above or use a Tickets site that still serves **exactly that build**. A more recent Tickets deployment can have different Wasm. Rerunning setup reuses every matching file.
+This installs the runtime files. The two excluded fixtures belong to a particular historical Tickets build. For the complete tests, add the local `--tickets-from` directory shown above or use a Tickets site that still serves **exactly that build**. A more recent Tickets deployment can have different Wasm. Rerunning setup reuses every matching file.
 
 ```sh
 node source-setup.mjs --site https://pside.network.example \

@@ -11,12 +11,12 @@
   },
   "pside": {
     "file": "pside/client/client-plugin.wasm",
-    "sha256": "c76e33ecec2e11fc7326f1368243ebf24ace085d7fbf7232a38bf0dd5f16ccde",
+    "sha256": "f0ee0d6c25b23cbfb4a16fa0d65c163e7af49392819014907ab7e1fe685a1e6f",
     "version": "0.29.0"
   },
   "base": {
     "file": "base.json",
-    "sha256": "85bcd41a0f423640622c3a13447d150f56f8264986f8674d0f9c90009ecb5b52",
+    "sha256": "0d43e4b7ecdd767d6af28d9787f7579a718e91b409a1efbea72d41ff3124ddb1",
     "version": "0.29.0"
   }
 }
