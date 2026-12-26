@@ -27,6 +27,25 @@
 // `cb` in the callback mode themselves, and then: `goeson` calls `denies`,
 // is told of its abort, and goes on; `traps` traps.
 //
+// THE FOUR MARKS (TransactionContext.hpp), and where each is set and
+// cleared in libraries/psibase/native/src/NativeFunctions.cpp (the lines
+// are of the commit that wrote this):
+//   serviceAbort  set at :1382 (abortMessage); CLEARED at :1667
+//                 (callService, before each call it runs) and at :1681
+//                 (callService, where the caller is told of the abort)
+//   abortError    set at :1383 (abortMessage); never cleared
+//   aborting      set at :1682 (callService, where the caller is told of
+//                 the abort); never cleared
+//   firstAbort    set at :1384-1385 (abortMessage, if there is none yet);
+//                 never cleared
+// So wherever a transaction can make a call, the four have their first
+// values: its caller is not aborting, serviceAbort was cleared for the
+// call, and the other two are set only by an abort that ends the
+// transaction or sets `aborting`. These cases therefore cannot tell marks
+// that are put back from marks that are cleared. The case "A dropped
+// callback run puts back what the transaction knew of aborts" of
+// PsizamTests.cpp sets the four by hand, and can.
+//
 // PSIBASE_CALLBACK_FIXTURES is the folder the modules are in.
 
 #include <catch2/catch_all.hpp>
