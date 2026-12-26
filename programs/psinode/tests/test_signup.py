@@ -343,15 +343,16 @@ class TestSignup(unittest.TestCase):
     def test_guest_roads_from_another_hosts_page(self, cluster):
         # WHAT A PAGE OF ANOTHER HOST CAN MAKE THE GUEST'S ROADS DO: NOTHING
         # (gofractally/psibase#3386). The service acts for a guest (a passkey
-        # with no account) on these roads, and takes the guest from the
-        # request's session as it comes, a cookie too: it records a grant to
-        # recover an account (/oauth/start), spends a sign-in that was begun
+        # with no account) on these roads: it records a grant to recover an
+        # account (/oauth/start), spends a sign-in that was begun
         # (/oauth/finish), has the node sign, as the recovery partner, a
         # change to the account, with new keys out of the request
         # (/partner/...), and replaces the guest's account list (PUT
         # /list/...). A cookie this host holds is sent by a browser with what
-        # a page of any app of the network asks of this host. What keeps such
-        # a page from making a road act is held here, at the service:
+        # a page of any app of the network asks of this host. Such a cookie
+        # is nobody's session (the next case). This case is the other thing
+        # that stands in such a page's way, the shape of what a road takes,
+        # which stood alone before that rule and stands whatever is read:
         #
         #  - every one of them takes a body of Content-Type application/json
         #    and nothing else, by the whole of the header. What a page can

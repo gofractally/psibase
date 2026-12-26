@@ -403,12 +403,30 @@ namespace SystemService::http_detail
       return !psibase::iequal(host, own);
    }
 
+   /// WHETHER A REQUEST'S SESSION SPEAKS FOR THE REQUEST. A session cookie
+   /// that comes with a request naming another origin does not: it is
+   /// nobody, account or guest, at every service. Browsers send a host's
+   /// cookies along when a page of another origin asks them to, so the
+   /// cookie is not whoever it names speaking. A caller that attaches a
+   /// token itself (`bearer`; the supervisor does) means it, wherever it
+   /// asks from.
+   ///
+   /// `sessionUser` is this rule for the account of a session. A reader of
+   /// anything else a session holds (the guest of a passkey that has no
+   /// account, `SessionInfo::guest`) asks this, and takes the session as
+   /// none where the answer is false.
+   template <typename Request>
+   bool sessionSpeaks(bool bearer, const Request& req)
+   {
+      return bearer || !crossOrigin(req);
+   }
+
    /// THE ACCOUNT A REQUEST IS SERVED AS: the one its session names
    /// (`user`), unless the request is a page of one origin asking another
    /// host. Browsers send that host's cookies along when the page asks
    /// them to, so the cookie is not taken as the user speaking: the
-   /// request is nobody's. A caller that attaches a token itself (`bearer`;
-   /// the supervisor does) means it.
+   /// request is nobody's (`sessionSpeaks`). A caller that attaches a token
+   /// itself (`bearer`; the supervisor does) means it.
    ///
    /// This is also whose usage the request is: a request that is nobody's
    /// is charged to no account (x-http's identifyUser).
@@ -417,7 +435,7 @@ namespace SystemService::http_detail
                                                      bool                                  bearer,
                                                      const Request&                        req)
    {
-      if (!bearer && crossOrigin(req))
+      if (!sessionSpeaks(bearer, req))
          return std::nullopt;
       return user;
    }

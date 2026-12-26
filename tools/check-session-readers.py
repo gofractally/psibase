@@ -5,17 +5,19 @@ Who a request is from is read from its session by the transaction service
 (`RTransact::getSession`, and `getUser`, which is its account). The session
 may have come as a token in the Authorization header, which the sender put
 there and means, or as a cookie, which a browser adds to whatever any page of
-the network asks of the host. A cookie on a request that names another
-host's origin is therefore not the account speaking, and one function says
-so for everybody: `sessionUser` (packages/system/HttpServer/include/services/
-system/HttpServerRequest.hpp). A reader that does not ask it serves another
-app's page as the person whose browser it runs in
-(gofractally/psibase#3386: x-events, x-peers and x-usage did not).
+the network asks of the host. A session cookie that comes with a request
+naming another origin is therefore nobody, account or guest, at every
+service, and one function says so for everybody: `sessionSpeaks`
+(packages/system/HttpServer/include/services/system/HttpServerRequest.hpp),
+with `sessionUser` beside it, which is that rule for the account of a
+session. A reader that asks neither serves another app's page as the person
+whose browser it runs in (gofractally/psibase#3386: x-events, x-peers and
+x-usage did not, and x-signup took a guest so).
 
 Every read of a session in a service's source has to be one of these:
 
- - HELD: `sessionUser(` is called on that line or one of the HELD_LINES
-   lines after it;
+ - HELD: `sessionUser(` or `sessionSpeaks(` is called on that line or one
+   of the HELD_LINES lines after it;
  - A TOKEN ALONE: the request that is read is built where it is read
    (`HttpRequest{`), and its only headers are an Authorization header with
    a Bearer token (a token out of a form or a message is checked this way);
@@ -34,8 +36,9 @@ only a comment are not reads.
 
 What this is not: a proof. It reads text. It does not see a session read
 through a helper of another name, it does not follow a session into the
-function it is passed to, and it says nothing of the guest of a session
-(`session.guest`), which sessionUser does not judge.
+function it is passed to, and it does not tell a reader that asked
+`sessionUser` for the account and then took the guest of the same session
+(`session.guest`) as it came: the guest is `sessionSpeaks`'s to judge.
 
 usage: check-session-readers.py SOURCE_DIR   every read not held, as file:line: text; exit 1 if any
        check-session-readers.py --self-test  the rules, on lines made here
@@ -53,7 +56,7 @@ NAMES = 'getSession|getUser'
 # only ends in one of these, and not the name given to a macro
 # (`method(getUser, request)`).
 READ = re.compile(r'(?<![A-Za-z0-9_])(?:%s)\s*\(|"(?:%s)"' % (NAMES, NAMES))
-HELD = 'sessionUser('
+HELD = ('sessionUser(', 'sessionSpeaks(')
 HELD_LINES = 3
 BUILT = re.compile(r'HttpRequest\s*\{')
 BEARER = re.compile(r'\.headers\s*=\s*\{\{\s*"[Aa]uthorization",\s*"Bearer " \+')
@@ -83,27 +86,6 @@ NAMED = [
     ('packages/system/HttpServer/src/HttpServer.cpp', 'before', 'SessionInfo sessionOf(',
      "the chain's HTTP service's one read; `serve`, its caller, passes the result "
      'through sessionUser'),
-    # The two reads of the sign-up service take the guest as it comes, a
-    # cookie too, and are not passed through sessionUser (it gives an
-    # account, and they read none). What stands between them and a page of
-    # another host is the shape of the request each road takes, which
-    # TestSignup.test_guest_roads_from_another_hosts_page
-    # (programs/psinode/tests/test_signup.py) holds road by road. A road
-    # added under either read is in nobody's hands until it is named in that
-    # test.
-    ('packages/local/XSignup/src/XSignup.cpp', 'line', '.getSession(req).guest',
-     'the guest of the session only, never its account, for the write of the guest\'s '
-     'account list. A page of another host cannot make it act: the write is a PUT, its '
-     'body is taken as application/json and as nothing else (refused on the line before '
-     'the read), a browser asks before it sends either and is answered for the '
-     "supervisor's origin alone, and the write is signed by the session's own key"),
-    ('packages/local/XSignup/src/XSignup.cpp', 'before', 'acting for a guest',
-     'the guest of the session only, never its account. A page of another host cannot '
-     'make these roads act: the ones that act are POST with a body taken as '
-     'application/json and as nothing else (refused before the guest is looked at), a '
-     "browser asks before it sends that and is answered for the supervisor's origin "
-     'alone; /status, the one that reads, changes nothing and names no reader for a '
-     "request from another host's page"),
 ]
 
 # From the repository's top. '*' crosses folders in a git pathspec.
@@ -121,7 +103,7 @@ def passes(path, lines, at):
     NAMED); or None."""
     if path in OWN:
         return ('own', path)
-    if any(HELD in line for line in lines[at:at + 1 + HELD_LINES]):
+    if any(call in line for line in lines[at:at + 1 + HELD_LINES] for call in HELD):
         return ('held',)
     span = lines[at:at + 1 + TOKEN_LINES]
     headers = [line for line in span if '.headers' in line]
@@ -173,6 +155,16 @@ def self_test():
         ('getUser, in a condition', anywhere,
          'if (auto user = to<RTransact>().getUser(credentials))\n'
          '   return UsageIdentity::account(*user);', [None]),
+        ("the guest of the session, as it comes (the sign-up service's two reads as they were)", anywhere,
+         'auto guest = to<RTransact>().getSession(req).guest;\n'
+         'if (guest.empty())\n'
+         '   return fail(req, HttpStatus::unauthorized, "Sign in with your passkey first.");', [None]),
+        ('the session, as it comes, for roads that act for its guest', anywhere,
+         '// Everything else is the sign-in page acting for a guest.\n'
+         'auto session = to<RTransact>().getSession(request);\n'
+         '\n'
+         'if (target == "/status")\n'
+         '   return serveStatus(request, session);', [None]),
         ('held, but too far below to be about this read', anywhere,
          'auto session = to<RTransact>().getSession(request);\n' + '\n' * HELD_LINES +
          'auto user = http_detail::sessionUser(session.user, session.bearer, request);', [None]),
@@ -201,6 +193,13 @@ def self_test():
          '// why\n'
          '// and more\n'
          'user = http_detail::sessionUser(session.user, session.bearer, req);', ['held']),
+        ('held for everything the session holds', anywhere,
+         'auto session = to<RTransact>().getSession(req);\n'
+         'if (!http_detail::sessionSpeaks(session.bearer, req))\n'
+         '{\n'
+         '   session.user.reset();\n'
+         '   session.guest.clear();\n'
+         '}', ['held']),
         # A token alone
         ('a token out of a message', anywhere,
          'auto session = to<RTransact>().getSession(HttpRequest{\n'
@@ -227,7 +226,7 @@ def self_test():
               for path in OWN]
     for file, where, words, _ in NAMED:
         read = 'auto session = to<RTransact>().getSession(req);'
-        text = {'line': 'auto guest = to<RTransact>()%s;' % words if words.startswith('.getSession(') else read + ' ' + words,
+        text = {'line': read + ' ' + words,
                 'after': read + '\n\n' + words,
                 'before': words + '\n\n' + read}[where]
         cases.append(('named: %s' % words, file, text, ['named']))
@@ -295,8 +294,9 @@ def main(argv):
         if raw:
             print('check-session-readers: %d read(s) of a request\'s session in %d file(s) are taken as they come.'
                   % (len(raw), len({name for name, _, _ in raw})))
-            print('A cookie on a request that names another host\'s origin is not the account speaking:')
-            print('pass what is read through sessionUser (services/system/HttpServerRequest.hpp), on the')
+            print('A session cookie that comes with a request naming another origin is nobody, account or')
+            print('guest: pass the account that is read through sessionUser, or ask sessionSpeaks before')
+            print('anything else of the session is taken (services/system/HttpServerRequest.hpp), on the')
             print('line of the read or one of the %d after it; or read a token alone; or, where the read is' % HELD_LINES)
             print('right as it is, name the place in this script with the reason.')
         if stale:
@@ -306,7 +306,8 @@ def main(argv):
         return 1
     kinds = [why[0] for _, _, _, why in found]
     print('check-session-readers: %d reads of a session in %d files, none taken as it comes '
-          '(%d held by sessionUser, %d of a token alone, %d the transaction service\'s own, %d at a named place)'
+          '(%d held by sessionUser or sessionSpeaks, %d of a token alone, %d the transaction service\'s own, '
+          '%d at a named place)'
           % (len(found), len({name for name, _, _, _ in found}), kinds.count('held'),
              kinds.count('token'), kinds.count('own'), kinds.count('named')))
     return 0
