@@ -347,8 +347,8 @@ fn a_record_with_a_key_is_not_answered_where_the_host_does_not_hand_over_the_lis
 /// under the 8 bytes of `checker`, and nothing of the name.
 #[test]
 fn the_name_shown_for_a_checker_is_left_out_or_ignored_where_a_member_is_handed_in() {
-    let host = psibase_broker::reflect::Reflect::new(APP, &auth_multi_client_plugin::__schema())
-        .unwrap();
+    let host =
+        psibase_broker::reflect::Reflect::new(APP, &auth_multi_client_plugin::__schema()).unwrap();
     let call = |key_member: &str| {
         format!(
             r#"{{"account":"acme-llc","members":[{{"account":"alice","checker":"","key":"","level":"approve","label":""}},{key_member}],"needed":1,"control":1,"public":false,"lifetime":86400,"reason":"a key"}}"#

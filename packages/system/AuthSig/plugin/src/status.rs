@@ -209,7 +209,12 @@ mod tests {
         let recovery = &told.recovery_requests[0];
         assert_eq!(
             said(&recovery.owner),
-            ("RECOVERY OWNER".to_string(), HELD_BY_NOBODY.to_vec(), None, 1)
+            (
+                "RECOVERY OWNER".to_string(),
+                HELD_BY_NOBODY.to_vec(),
+                None,
+                1
+            )
         );
         assert_eq!(
             said(&recovery.active),

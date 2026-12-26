@@ -53,7 +53,12 @@ fn list(request: u64, answer: &[u8]) -> Vec<u8> {
     assert_eq!(call.body, psio::to_pssz(&args::key_checkers {}));
     assert_eq!(call.body, psio::to_pssz(&()));
     // The answer: the bytes, packed as `read_file`'s are.
-    played::reply(dispatcher, call.request, OK, psio::to_pssz(&answer.to_vec()));
+    played::reply(
+        dispatcher,
+        call.request,
+        OK,
+        psio::to_pssz(&answer.to_vec()),
+    );
     let sent = played::sent();
     assert_eq!(sent.len(), 1, "{sent:?}");
     assert_eq!(sent[0].method, OK);

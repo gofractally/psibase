@@ -132,10 +132,7 @@ fn an_account_listed_twice_is_refused_wherever_its_entries_are() {
             account: first.account
         })
     );
-    assert_eq!(
-        of_bytes(&apart[..47]),
-        Err(NotCheckers::Size { bytes: 47 })
-    );
+    assert_eq!(of_bytes(&apart[..47]), Err(NotCheckers::Size { bytes: 47 }));
     // The id of the LAST entry is zero (the file's is in the middle).
     let mut no_code = three[..32].to_vec();
     no_code[24..].fill(0);

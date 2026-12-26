@@ -394,11 +394,9 @@ pub fn packed_member(member: &Member) -> Result<PackedMember> {
                 "a member is an account or a key, and this one is neither",
             ))
         }
-        (true, true, false) => {
-            return Err(Error::new(
-                "a key was listed without its checker: the 8 bytes that name the code that checks it",
-            ))
-        }
+        (true, true, false) => return Err(Error::new(
+            "a key was listed without its checker: the 8 bytes that name the code that checks it",
+        )),
         (true, false, true) => return Err(Error::new("a checker was listed without a key")),
         (true, false, false) => {
             let checker: [u8; 8] = member.checker.as_slice().try_into().map_err(|_| {

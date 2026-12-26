@@ -242,7 +242,8 @@ pub fn lines(m: &Model) -> Vec<String> {
         return out;
     };
     out.extend(status_lines(status, m.details));
-    if status.found && (checked_by(&status.sign_in).is_none() || checked_by(&status.owner).is_none())
+    if status.found
+        && (checked_by(&status.sign_in).is_none() || checked_by(&status.owner).is_none())
     {
         // Not read: nothing else is said as if it were.
         return out;

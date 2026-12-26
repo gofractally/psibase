@@ -282,10 +282,7 @@ pub fn set_record_proposal(
             // A KEY: with its checker, which is the 8 bytes of an id and nothing else.
             (None, Some(checker), Some(key)) => {
                 let checker: CodeId = checker.as_slice().try_into().map_err(|_| {
-                    format!(
-                        "A key's checker is 8 bytes; this one is {}.",
-                        checker.len()
-                    )
+                    format!("A key's checker is 8 bytes; this one is {}.", checker.len())
                 })?;
                 if key.is_empty() {
                     return Err("A member's key is empty.".to_string());
@@ -781,7 +778,9 @@ pub fn record_now(account: &str, record: &Value) -> Option<RecordNow> {
             // checker that is not the 8 bytes of an id, and the record is not whole.
             let key = match (&member["checker"], member["key"].as_str()) {
                 (Value::Null, None) | (Value::Null, Some("")) => None,
-                (checker, Some(key)) if !key.is_empty() => Some((checker_of(checker)?, unhex(key)?)),
+                (checker, Some(key)) if !key.is_empty() => {
+                    Some((checker_of(checker)?, unhex(key)?))
+                }
                 _ => return None,
             };
             let who = Who {

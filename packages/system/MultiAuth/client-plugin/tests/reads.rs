@@ -111,8 +111,8 @@ fn a_record_is_read_as_the_service_wrote_it() {
     );
     // A key that is not hex is not read as no key.
     for key in ["0g", "abc"] {
-        let said = read_record(&json!({ "members": [{ "checker": CHECKER, "key": key }] }))
-            .unwrap_err();
+        let said =
+            read_record(&json!({ "members": [{ "checker": CHECKER, "key": key }] })).unwrap_err();
         assert!(said.text().contains("not hex"), "{key}: {}", said.text());
     }
 }
@@ -124,7 +124,9 @@ fn a_record_is_read_as_the_service_wrote_it() {
 #[test]
 fn a_keys_checker_is_read_only_as_the_8_bytes_of_an_id() {
     let with = |checker: serde_json::Value, key: serde_json::Value| {
-        read_record(&json!({ "members": [{ "checker": checker, "key": key, "level": "approve", "label": "" }] }))
+        read_record(
+            &json!({ "members": [{ "checker": checker, "key": key, "level": "approve", "label": "" }] }),
+        )
     };
     let read = with(json!(CHECKER), json!("0aff10")).unwrap();
     assert_eq!(read.members[0].checker, CHECKER);
@@ -134,10 +136,15 @@ fn a_keys_checker_is_read_only_as_the_8_bytes_of_an_id() {
         ("7 bytes", json!(&CHECKER[..7])),
         ("9 bytes", json!([1, 2, 3, 4, 5, 6, 7, 8, 9])),
         ("no bytes", json!([])),
-        ("a number that is no byte", json!([1, 2, 3, 4, 5, 6, 7, 256])),
+        (
+            "a number that is no byte",
+            json!([1, 2, 3, 4, 5, 6, 7, 256]),
+        ),
         ("a number", json!(7)),
     ] {
-        let said = with(checker, json!("0aff10")).err().map(|e| e.text().to_string());
+        let said = with(checker, json!("0aff10"))
+            .err()
+            .map(|e| e.text().to_string());
         assert_eq!(
             said.as_deref(),
             Some("the shared-account service's answer: a checker that is not 8 bytes"),
@@ -519,7 +526,6 @@ fn a_change_of_the_people_is_packed_as_set_record_takes_it() {
     assert_eq!(psibase::claimed_code_id(key), CHECKER);
     assert_eq!(key.rawData, vec![4, 5, 6]);
     assert_eq!(packed[2].level, 2);
-
 
     let mut owner = members.to_vec();
     owner[0].level = "owner".to_string();

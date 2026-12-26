@@ -100,10 +100,15 @@ fn read(host: Host) -> Result<Vec<Checker>, Error> {
     assert_eq!(call.body, psio::to_pssz(&args::key_checkers {}));
     assert!(out.borrow().is_none(), "answered before the host was");
     match host {
-        Host::Bytes(bytes) => played::reply(plugin, call.request, OK, psio::to_pssz(&bytes.to_vec())),
-        Host::Fails(words) => {
-            played::reply(plugin, call.request, ERROR, psio::to_pssz(&words.to_string()))
+        Host::Bytes(bytes) => {
+            played::reply(plugin, call.request, OK, psio::to_pssz(&bytes.to_vec()))
         }
+        Host::Fails(words) => played::reply(
+            plugin,
+            call.request,
+            ERROR,
+            psio::to_pssz(&words.to_string()),
+        ),
     }
     // Asked once: a list that could not be read is not asked for again.
     assert!(played::sent().is_empty());

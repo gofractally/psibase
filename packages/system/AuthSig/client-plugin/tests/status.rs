@@ -9,8 +9,8 @@
 //! played against a host in `tests/checkers.rs`.
 
 use auth_sig_client_plugin::{
-    checker_account, ending, is_account, key_info, status_about, status_of, Checker,
-    PendingChange, Record, StoredKey,
+    checker_account, ending, is_account, key_info, status_about, status_of, Checker, PendingChange,
+    Record, StoredKey,
 };
 use psibase_client_plugin::AccountNumber;
 
@@ -230,7 +230,11 @@ fn what_waits_on_a_partner_is_told_with_what_is_pending() {
 /// of the three.
 #[test]
 fn a_records_state_is_one_of_three_in_whatever_letters() {
-    for (written, said) in [("Normal", "normal"), ("PAUSED", "paused"), ("frozen", "frozen")] {
+    for (written, said) in [
+        ("Normal", "normal"),
+        ("PAUSED", "paused"),
+        ("frozen", "frozen"),
+    ] {
         let mut record = alice();
         record.state = written.into();
         assert_eq!(status_of(&record, &checkers()).unwrap().state, said);
@@ -253,7 +257,13 @@ fn a_records_state_is_one_of_three_in_whatever_letters() {
 /// one more than a name may have.)
 #[test]
 fn what_is_no_account_name_is_not_asked_about() {
-    for name in ["alice", "a", "acme-llc", "abc123", "aaaaaaaaaaaaaaaaaaaaaaaa"] {
+    for name in [
+        "alice",
+        "a",
+        "acme-llc",
+        "abc123",
+        "aaaaaaaaaaaaaaaaaaaaaaaa",
+    ] {
         assert!(is_account(name), "{name:?} is an account name");
     }
     for bad in [
