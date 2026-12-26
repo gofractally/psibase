@@ -38,7 +38,9 @@ import {
     chainId,
     check,
     done,
+    equip,
     newAccount,
+    passkeys,
     person,
     prompts,
     rand,
@@ -82,6 +84,14 @@ const { claimWelcome } = await import(new URL("welcome.mjs", tokensE2e).href);
 const A = `ma${rand()}1`;
 const B = `mb${rand()}1`;
 const a = await newAccount("A", A);
+// THE WALK'S DEVICE IS NOT A PERSON'S IN ONE THING: a passkey of Chromium's virtual device is one window's, and a
+// passkey copied to another window no longer gives its secret (signup-steps.mjs `openVault`; sign-out-kept-apart.mjs
+// keeps two windows for the same reason). The vault's page then asks for "your passkey's password", which this
+// passkey never had. ${A}'s passkey was made in the window its sign-up ended in: THAT WINDOW IS KEPT. The second
+// account's sign-up is started in a tab of its own, and what ${A} does with its passkey once ${B} is made is done in
+// ${A}'s window again. The browser is one all along, and so is what it keeps (the list of accounts, the vault). A
+// person's device has no such limit.
+const windowOfA = { page: a.page, cdp: a.cdp, authenticatorId: a.authenticatorId };
 
 const manage = async (page, name) => {
     await page.goto(`${SIGN_IN}?step=manage&app=${app}&path=/&account=${name}`);
@@ -107,6 +117,19 @@ const hopped = (p) => ({
     hops: p.visited.filter((u) => u.includes("/passkey.html")).length,
     ...prompts(p),
 });
+/**
+ * A LOOK, NOT A CHECK: the passkey the vault's page was opened for in this step (the first 8 characters of its id,
+ * from that page's address), and whose passkey the device of the window at hand says that is. A passkey says whose
+ * it is as `<account>@<the chain>`.
+ */
+const passkeyAsked = async (p) => {
+    const hop = p.visited.find((u) => u.includes("/passkey.html"));
+    const asked = hop ? new URL(hop).searchParams.get("credential") : null;
+    if (!asked) return "the vault's page was not opened for a passkey named by its id";
+    const held = (await passkeys(p)).map((c) => ({ id: Buffer.from(c.credentialId, "base64").toString("base64url"), whose: c.says.split("@")[0] }));
+    const one = held.find((c) => c.id === asked);
+    return `the passkey asked for is ${asked.slice(0, 8)}…, ${one ? `${one.whose}'s on this window's device` : "which this window's device does NOT hold"} (it holds: ${held.map((c) => `${c.id.slice(0, 8)}… of ${c.whose}`).join(", ") || "none"})`;
+};
 const state = async (p, name) => String((await record(p, name))?.state ?? "").toLowerCase();
 /**
  * The sign-up service, as an account's recovery partner, is asked for
@@ -301,9 +324,13 @@ await step(a, `pause, and the sign-up service, ${A}'s recovery partner, ends it 
 // with a recovery partner of the visitor's own" (the supervisor's create-from-account screen: an account is not made
 // from another account). What stands in its place: a second account of the same visitor, made through the sign-up
 // service as every account is, with its own passkey and the service as its recovery partner.
-await step(a, `${B} is a second account of the same visitor, made through the sign-up service as every account is: it has its own record, and ${A} is not its recovery partner`, async (page) => {
-    await page.goto(`${SIGN_IN}?step=account&app=${app}&path=/`);
-    await page.click('#acct-list button[data-signup="provider"]', { timeout: 30000 });
+await step(a, `${B} is a second account of the same visitor, made through the sign-up service as every account is: it has its own record, and ${A} is not its recovery partner`, async () => {
+    // (In a tab of its own, with the passkeys the visitor has: a sign-up closes the tab it was started in on its way,
+    // and ${A}'s window is to stay. See `windowOfA`.)
+    const tab = await a.context.newPage();
+    Object.assign(a, { page: tab }, await equip(a, tab, a.hasPrf, windowOfA));
+    await tab.goto(`${SIGN_IN}?step=account&app=${app}&path=/`);
+    await tab.click('#acct-list button[data-signup="provider"]', { timeout: 30000 });
     a.handle = B;
     await carryOn(a, B);
     const made = await record(a, B);
@@ -350,6 +377,11 @@ await step(a, `for the frozen ${B}, whose recovery partner is the sign-up servic
     return `offered: ${offered.join(" | ")}`;
 });
 
+// (What ${B} had to do with its passkey is done. The tab it was made in is closed, and the visitor is in ${A}'s
+// window again, where ${A}'s passkey gives its secret: see `windowOfA`.)
+await a.page.close();
+Object.assign(a, windowOfA);
+
 await step(a, `change recovery partner: the name typed is carried through the vault's page, and ${A} waits for its present partner`, async (page) => {
     await manage(page, A);
     await security(page);
@@ -359,11 +391,14 @@ await step(a, `change recovery partner: the name typed is carried through the va
     // (sign-in/name-fields.ts, set by common-lib's quiet-field as `aria-label`). Never by the example drawn in it.)
     await page.locator("#view-manage").getByRole("textbox", { name: "New recovery partner", exact: true }).fill(B);
     await page.click('#view-manage button:has-text("Change recovery partner")');
-    const said = await mgNotice(page, "Requested.");
+    // (Where the notice does not come, the failure says which passkey was asked for: see `windowOfA`.)
+    const said = await mgNotice(page, "Requested.").catch(async (e) => {
+        throw new Error(`${e.message.split("\n")[0]}; ${await passkeyAsked(a).catch(() => "what the device holds could not be read")}`);
+    });
     const did = hopped(a);
     check(did.hops === 1 && did.get === 1, `the passkey: ${JSON.stringify(did)}`);
     check((await state(a, A)) === "paused", `${A} is ${await state(a, A)}`);
-    return `"${said}"`;
+    return `"${said}"; ${await passkeyAsked(a)}`;
 });
 
 await step(a, `the sign-up service, still ${A}'s partner, approves the change after a provider sign-in: ${B} is ${A}'s recovery partner`, async (page) => {
