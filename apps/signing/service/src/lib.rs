@@ -111,6 +111,22 @@ fn config() -> SigningConfig {
         .get(&())
         .expect("Signing service not initialized")
 }
+/// The last block the chain says is final: what THE HEAD BLOCK's header
+/// says, never the block an action runs in.
+///
+/// A node first tries a transaction in a block it starts for the try and
+/// never makes, and a query runs in one too. With one producer such a
+/// block names the head as final; with more it names block 0. An action
+/// that read its own block's `commitNum` was therefore refused at that
+/// first try on every chain with two producers, and its transaction never
+/// reached a block. The head block is the same in a try, in a query and
+/// in the block that is made, so the snapshot (`query`) and these checks
+/// say one thing.
+fn last_final() -> BlockNum {
+    psibase::services::transact::Wrapper::call()
+        .headBlock()
+        .commitNum
+}
 #[psibase::service(name = "signhash", tables = "tables")]
 #[allow(non_snake_case)]
 pub mod service {
@@ -188,14 +204,15 @@ pub mod service {
             "Key publication requires designated provider"
         );
         assert!(k.public_root.is_empty(), "Public key is immutable");
-        let block = psibase::services::transact::Wrapper::call().currentBlock();
         assert!(
-            block.commitNum >= k.requested_block,
+            last_final() >= k.requested_block,
             "Key request is not final"
         );
         must(signing_core::child_public(&public_root, &[]));
         k.public_root = public_root;
-        k.published_block = block.blockNum;
+        k.published_block = psibase::services::transact::Wrapper::call()
+            .currentBlock()
+            .blockNum;
         KeyTable::read_write().put(&k).unwrap();
         if let Some(p) = PendingKeyTable::read().get_index_pk().get(&key) {
             PendingKeyTable::read_write().remove(&p);
@@ -247,10 +264,7 @@ pub mod service {
             .expect("Unknown hash request");
         assert!(r.signature.is_empty(), "Signature already published");
         assert!(
-            psibase::services::transact::Wrapper::call()
-                .currentBlock()
-                .commitNum
-                >= r.requested_block,
+            last_final() >= r.requested_block,
             "Signing request is not final"
         );
         must(signing_core::verify(&r.public_key, &r.hash, &signature));
