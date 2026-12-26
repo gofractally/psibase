@@ -71,6 +71,10 @@ body[data-width="narrow"] .switch.on::after { transform: translateX(20px); }
 @media (prefers-reduced-motion: reduce) { .switch, .switch::after { transition: none; } }
 input.plain-input { flex: 1; min-width: 0; border: 0; outline: 0; background: none; color: inherit; font: inherit; min-height: 28px; }
 input.plain-input::placeholder { color: var(--dim); }
+/* A touch screen wider than the narrow rule (a phone on its side): a phone's browser zooms the whole page in when a
+   field whose text is under 16 px takes the caret, so the field has the narrow rule's size (shared.css, `.box`)
+   there too. A desk with a mouse keeps the body's size. */
+@media (pointer: coarse) { input.plain-input { font-size: 17px; } }
 /* (A field that is nobody's sign-in, common-lib quiet-field.ts: Safari's own two buttons are not drawn inside it.) */
 input[data-form-type="other"]::-webkit-credentials-auto-fill-button,
 input[data-form-type="other"]::-webkit-contacts-auto-fill-button { visibility: hidden; display: none !important; pointer-events: none; position: absolute; right: 0; }
