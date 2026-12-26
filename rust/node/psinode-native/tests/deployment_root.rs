@@ -1492,6 +1492,93 @@ fn a_stored_head_without_the_root_keeps_the_node_from_starting() {
     check(&node, &fourth, "the node goes on, with the row mended");
 }
 
+/// A STORE WITH NO CHAIN IS NOT ASKED FOR ITS TREE WHERE IT IS OPENED, AND
+/// ONE THAT HOLDS A ROOT ROW STOPS THE NODE AT ITS FIRST BLOCK. A store
+/// with no head has no header to hold its state to, so `ForkDb::new` does
+/// not look at the rows of the tree. No road of this node leaves a row of
+/// the tree in such a store: a row of the tree is written by the end of a
+/// block, or comes with a state delta or with a snapshot, and each of the
+/// three leaves a state with a head. So a store with no head that has one
+/// is damaged (a store whose head lost its status row is taken for one
+/// with no chain: the list above), and the first block finds it. The tree
+/// a chain's first block starts from is the one with no leaf, the root row
+/// names another, and the block's end stops with the store's failure. The
+/// node that is sent the first block does not take it and does not mark
+/// it; the node that produces the first block produces none. With the row
+/// removed each goes on.
+///
+/// The root row put here is a link to a leaf that is not there. Were the
+/// root row not compared, the block's end would put its own leaves beside
+/// that link and end with a root no other node has: a block of the
+/// producer's that nobody takes, and a node that lays its own damage to
+/// the block it was sent.
+///
+/// (What is not found, with a head or without one: a row of the tree that
+/// the root row does not lead to. The root row is all that is compared,
+/// and a block's end reads only the forks on the way to the leaves it
+/// changes.)
+#[test]
+fn a_store_with_no_chain_that_holds_a_root_row_stops_the_node_at_its_first_block() {
+    const WHY: &str = "deployment tree: the root row is not the root of the header before";
+    let mut source = Node::new("no-chain-source");
+    let first = source.produce(Vec::new());
+    let key = root_row();
+    let row = link(named("alice"), 64, &[0x5a; 32]);
+
+    // The node that is sent the first block.
+    let b = Node::new("no-chain-follower");
+    let none = b.head();
+    assert!(b.native().is_empty(), "a store with no chain has no row");
+    let mut b = b.with_row(&key, Some(&row));
+    assert_eq!(b.head(), none, "the store is taken for one with no chain");
+    assert_eq!(b.native().len(), 1, "and holds the one row");
+    let result = b.receive(&first);
+    let Err(ForkError::Other(error)) = &result else {
+        panic!(
+            "the block was judged or taken: {result:?}; rejected: {:?}",
+            b.db.last_rejected
+        );
+    };
+    assert!(matches!(error, Error::Storage(_)), "{error:?}");
+    let (what, why) =
+        b.db.store_failed()
+            .cloned()
+            .expect("what the store failed under");
+    assert!(
+        what.starts_with("block 2 ") && what.ends_with(": not executed"),
+        "{what}"
+    );
+    assert_eq!(why, WHY);
+    assert!(b.db.last_rejected.is_none(), "nothing is rejected");
+    let state = b.db.get_state(&id_of(&first)).expect("the block is held");
+    assert!(!state.invalid && state.revision.is_none());
+    assert_eq!(b.head(), none);
+    let mut b = b.with_row(&key, None);
+    assert_eq!(b.receive(&first), Ok(Some(id_of(&first))));
+    check(&b, &first, "the first block, with the row removed");
+
+    // The node that produces the first block.
+    let mut a = Node::new("no-chain-producer").with_row(&key, Some(&row));
+    assert!(
+        a.try_produce(Vec::new()).is_none(),
+        "a first block was produced"
+    );
+    let (what, why) =
+        a.db.store_failed()
+            .cloned()
+            .expect("what the store failed under");
+    assert_eq!(what, "block 2: not produced");
+    assert_eq!(why, WHY);
+    assert_eq!(a.head(), none);
+    let mut a = a.with_row(&key, None);
+    let made = a.produce(Vec::new());
+    check(
+        &a,
+        &made,
+        "the producer's first block, with the row removed",
+    );
+}
+
 /// One way the stored state of a block is damaged: the row of the `native`
 /// database, what is put for it (`None`: the row is removed), and how the
 /// store's failure begins.
