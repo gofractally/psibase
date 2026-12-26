@@ -259,14 +259,15 @@ fn named(account: &str) -> u64 {
     AccountNumber::from_exact(account).unwrap().value
 }
 
-/// Every form of code row and of row of code entries the write checks
-/// admit, each on an account of its own; five accounts by number, which
-/// part at the lowest bit, at the highest, and in between (256 is the first
-/// number that is an account, 257 and 511 its sub-numbers 1 and 255); and
-/// the numbers 0, 1 and 255, whose primary is 0: no account. Each of those
-/// three is given a code row here and has no leaf (no state holds such a
-/// row: the write checks refuse it,
-/// `a_code_row_of_no_account_is_refused_at_the_write`).
+/// The cases of the vectors, eighteen: ten forms of code row and of row
+/// of code entries that the write checks admit, each on an account of
+/// its own (not every row they admit: none here has more than three
+/// entries); five accounts by number, which part at the lowest bit, at
+/// the highest, and in between (256 is the first number that is an
+/// account, 257 and 511 its sub-numbers 1 and 255); and the numbers 0, 1
+/// and 255, whose primary is 0: no account. Each of those three is given
+/// a code row here and has no leaf (no state holds such a row: the write
+/// checks refuse it, `a_code_row_of_no_account_is_refused_at_the_write`).
 fn forms() -> Vec<Form> {
     let code = |fill: u8, vm_type: u8, vm_version: u8| Some(([fill; 32], vm_type, vm_version));
     let form = |name, account: &'static str, code, entries: &[(u8, u8)]| Form {
@@ -1065,8 +1066,13 @@ fn written(forms: &[Form]) -> Vec<Op> {
     ops
 }
 
-/// EVERY FORM THE WRITE CHECKS ADMIT ENDS ITS BLOCK, AND THE ROOT IS THE
-/// VECTORS'. Block 3 gives each case of the vectors its rows: no row of
+/// EACH CASE OF THE VECTORS ENDS ITS BLOCK, AND THE ROOT IS THE VECTORS'.
+/// The cases are eighteen (`forms`): ten forms of the two rows, and eight
+/// accounts by number. They are not every row the write checks admit: no
+/// case has more than three entries, and the longest row of code entries
+/// there is, one entry of each of the 255 kinds, is held to its form by
+/// the library's tests (rust/psibase/src/native_tables.rs) and is in no
+/// block here. Block 3 gives each case of the vectors its rows: no row of
 /// entries; kind 1 alone; kinds 1, 2 and 7; kind 7 alone and with a code
 /// row; kinds 2 and 255; a code row with no hash. Block 4 removes a code
 /// row, a row of entries, and both, and changes which kinds a row has.
