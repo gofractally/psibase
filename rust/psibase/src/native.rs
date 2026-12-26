@@ -858,14 +858,14 @@ pub fn sequence_seconds(sequence: u64) -> u32 {
 }
 
 impl KvHandle {
-    /// [KvHandle::open_direct] with the database and the mode as numbers,
-    /// for a service that opens for others (`db`) and passes on what its
-    /// caller gave: a number that names no database or no mode reaches the
-    /// node as it is, and the node refuses it in its own words. The handle
-    /// closes when it is dropped, as every `KvHandle` does.
-    pub fn open_direct_numbers(db: u32, prefix: &[u8], mode: u32) -> KvHandle {
+    /// [KvHandle::open_direct] with the mode as the number a caller gave,
+    /// for a service that opens for others (`db`) and passes the mode on:
+    /// a number that is no mode reaches the node as it is, and the node
+    /// refuses it in its own words. The handle closes when it is dropped,
+    /// as every `KvHandle` does.
+    pub fn open_direct_mode_number(db: DbId, prefix: &[u8], mode: u8) -> KvHandle {
         KvHandle(unsafe {
-            native_raw::kvOpenNumbers(db, prefix.as_ptr(), prefix.len() as u32, mode)
+            native_raw::kvOpenModeNumber(db, prefix.as_ptr(), prefix.len() as u32, mode)
         })
     }
 }

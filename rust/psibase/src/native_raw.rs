@@ -315,12 +315,12 @@ extern "C" {
 
 #[link(wasm_import_module = "env")]
 extern "C" {
-    /// [kvOpen] with the database and the mode as numbers that are not yet
-    /// a `DbId` and a `KvMode`, which a number that is neither cannot be
-    /// made. The library's own, behind `KvHandle::open_direct_numbers` of
-    /// [crate::native]: a service gets the closing type from it and never
-    /// the bare handle.
+    /// [kvOpen] with the mode as a number that is not yet a `KvMode`, which
+    /// a number that is no mode cannot be made (a `KvMode` is passed as
+    /// the same `u8`). The library's own, behind
+    /// `KvHandle::open_direct_mode_number` of [crate::native]: a service
+    /// gets the closing type from it and never the bare handle.
     #[link_name = "kvOpen"]
     #[allow(clashing_extern_declarations)]
-    pub(crate) fn kvOpenNumbers(db: u32, prefix: *const u8, len: u32, mode: u32) -> KvHandle;
+    pub(crate) fn kvOpenModeNumber(db: DbId, prefix: *const u8, len: u32, mode: u8) -> KvHandle;
 }

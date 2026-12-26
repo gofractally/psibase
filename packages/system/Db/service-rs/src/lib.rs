@@ -139,7 +139,7 @@ pub mod service {
         // The handle is this service's own from here to the end of `open`,
         // where it closes: one instance of this service answers every
         // caller in a transaction and has 64 handles there.
-        let handle = KvHandle::open_direct_numbers(db as u32, &prefix, mode as u32);
+        let handle = KvHandle::open_direct_mode_number(db, &prefix, mode);
         // What is exported is a copy, which the caller takes. The answer is
         // the handle's place among the exported ones.
         export_handles(&[&handle]);
